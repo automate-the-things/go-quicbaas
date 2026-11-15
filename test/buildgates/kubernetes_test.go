@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -235,6 +236,114 @@ func TestKubernetesThreeNodeRaftClusterForms(t *testing.T) {
 	}
 	if !sealed {
 		t.Error("QUICBAAS_SEAL_PASSPHRASE is not read from a Secret")
+	}
+}
+
+// runStartCommand runs the StatefulSet's start command as pod podName with
+// the raft-tls Secret mounted from tlsDir, and returns the environment it
+// hands to quicbaasd (the exec is replaced by env).
+func runStartCommand(t *testing.T, podName, tlsDir string) (map[string]string, string, error) {
+	t.Helper()
+	_, objs := kubernetesManifests(t)
+	sts := findObject(t, objs, "StatefulSet", "quicbaas")
+	script, _ := dig(quicbaasdContainer(t, sts), "command", 2).(string)
+
+	const tlsLine = "tls=/etc/quicbaas/raft-tls\n"
+	const execLine = "exec /usr/local/bin/quicbaasd node --config /etc/quicbaas/quicbaas.yaml"
+	if !strings.Contains(script, tlsLine) || !strings.Contains(script, execLine) {
+		t.Fatalf("start command no longer has %q and %q", tlsLine, execLine)
+	}
+	script = strings.Replace(script, tlsLine, "tls="+tlsDir+"\n", 1)
+	script = strings.Replace(script, execLine, "exec env", 1)
+
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"POD_NAME=" + podName,
+		"POD_NAMESPACE=quicbaas",
+		"POD_IP=10.0.0.2",
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	env := map[string]string{}
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			env[k] = v
+		}
+	}
+	return env, stderr.String(), err
+}
+
+func TestKubernetesStartCommandSuppliesTheFoundersIdentities(t *testing.T) {
+	const (
+		id1 = "1=spki:" + "aa11"
+		id2 = "2=spki:" + "bb22"
+		id3 = "3=spki:" + "cc33"
+	)
+	writeIDs := func(t *testing.T, body string) string {
+		dir := t.TempDir()
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(dir, "member-identities"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	t.Run("each replica gets the other two founders", func(t *testing.T) {
+		dir := writeIDs(t, id1+","+id2+","+id3+"\n")
+		for pod, want := range map[string]string{
+			"quicbaas-0": id2 + "," + id3,
+			"quicbaas-1": id1 + "," + id3,
+			"quicbaas-2": id1 + "," + id2,
+		} {
+			env, stderr, err := runStartCommand(t, pod, dir)
+			if err != nil {
+				t.Fatalf("%s: start command failed: %v\n%s", pod, err, stderr)
+			}
+			if got := env["QUICBAAS_RAFT_MEMBER_IDENTITIES"]; got != want {
+				t.Errorf("%s: QUICBAAS_RAFT_MEMBER_IDENTITIES = %q, want %q", pod, got, want)
+			}
+		}
+	})
+
+	t.Run("replica 1 exports its node and peers", func(t *testing.T) {
+		const peer = ".quicbaas-raft.quicbaas.svc.cluster.local:63000"
+		env, stderr, err := runStartCommand(t, "quicbaas-1", writeIDs(t, id1+"\n"+id2+"\n"+id3+"\n"))
+		if err != nil {
+			t.Fatalf("start command failed: %v\n%s", err, stderr)
+		}
+		for k, want := range map[string]string{
+			"QUICBAAS_RAFT_NODE_ID":           "2",
+			"QUICBAAS_RAFT_RAFT_ADDRESS":      "quicbaas-1" + peer,
+			"QUICBAAS_RAFT_LISTEN_HOST":       "10.0.0.2",
+			"QUICBAAS_RAFT_JOIN_ADDRESSES":    "1=quicbaas-0" + peer + ",2=quicbaas-1" + peer + ",3=quicbaas-2" + peer,
+			"QUICBAAS_RAFT_MEMBER_IDENTITIES": id1 + "," + id3,
+		} {
+			if got := env[k]; got != want {
+				t.Errorf("%s = %q, want %q", k, got, want)
+			}
+		}
+		if got := env["QUICBAAS_RAFT_TLS_CERT_FILE"]; !strings.HasSuffix(got, "/quicbaas-1.crt") {
+			t.Errorf("QUICBAAS_RAFT_TLS_CERT_FILE = %q, want the pod's own certificate", got)
+		}
+	})
+
+	for _, tc := range []struct{ name, body, wantErr string }{
+		{"no member-identities key", "", "no member-identities key"},
+		{"a founder is missing", id1 + "," + id2, "no identity for Raft node 3"},
+		{"a malformed entry", id1 + ",3=cc33", "is not <1-3>=spki:<hex>"},
+	} {
+		t.Run("refuses to start: "+tc.name, func(t *testing.T) {
+			_, stderr, err := runStartCommand(t, "quicbaas-1", writeIDs(t, tc.body))
+			if err == nil {
+				t.Fatal("start command succeeded; want a refusal before quicbaasd starts")
+			}
+			if !strings.Contains(stderr, tc.wantErr) {
+				t.Errorf("stderr = %q, want it to name %q", stderr, tc.wantErr)
+			}
+		})
 	}
 }
 

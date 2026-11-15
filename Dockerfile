@@ -10,7 +10,13 @@ ARG DATE=unknown
 # and dolthub/go-mysql-server's internal/regex has no file satisfying
 # `cgo && !gms_pure_go` without cgo, so the link fails on "build constraints
 # exclude all Go files". Callers passing BUILD_TAGS must keep it in the list.
-ARG BUILD_TAGS=gms_pure_go
+# The rest of the default is the server's feature set, the one
+# test/integration/Dockerfile.node builds for the cluster suites: without
+# `rest` the daemon registers no REST routes, so /api/v1/health/live and
+# /ready (the Kubernetes and compose probes) would not exist. The release
+# workflow never overrides BUILD_TAGS, so this default is what ships;
+# test/buildgates/image_tags_test.go holds it to the probe routes' constraints.
+ARG BUILD_TAGS="local quic raft rest rag timeseries vector qrdb_vector iam mcp hashicorpmetrics codec_json codec_yaml codec_toml codec_msgpack codec_bson codec_cbor codec_protobuf gms_pure_go awss3 gcpstorage azureblob minio"
 
 # Stage 1: Build stage
 FROM golang:${GO_VERSION}-alpine AS builder

@@ -52,22 +52,48 @@ spec:
           image: ghcr.io/jeremyhahn/quicbaasd
           imagePullPolicy: IfNotPresent
           # The pod's ordinal names the replica: quicbaas-0 is Raft node 1.
+          # go-quicraft admits a founding member only by its identity, so the
+          # start command also exports the other replicas' identities, read
+          # from the member-identities key of Secret quicbaas-raft-tls
+          # ("1=spki:<hex>,2=spki:<hex>,3=spki:<hex>"; see kustomization.yaml).
           command:
             - /bin/sh
             - -c
             - |
               set -eu
+              tls=/etc/quicbaas/raft-tls
               ordinal="${POD_NAME##*-}"
+              node_id="$((ordinal + 1))"
               peers=""
               for i in 0 1 2; do
                 peers="${peers:+$peers,}$((i + 1))=quicbaas-$i.quicbaas-raft.$POD_NAMESPACE.svc.cluster.local:63000"
               done
-              export QUICBAAS_RAFT_NODE_ID="$((ordinal + 1))"
+              if [ ! -s "$tls/member-identities" ]; then
+                echo "quicbaas: Secret quicbaas-raft-tls has no member-identities key" >&2
+                exit 1
+              fi
+              identities=""
+              for entry in $(tr ',\n' '  ' < "$tls/member-identities"); do
+                case "$entry" in
+                  "$node_id="*) ;;
+                  [123]=spki:*) identities="${identities:+$identities,}$entry" ;;
+                  *) echo "quicbaas: member-identities entry '$entry' is not <1-3>=spki:<hex>" >&2; exit 1 ;;
+                esac
+              done
+              for i in 1 2 3; do
+                [ "$i" = "$node_id" ] && continue
+                case ",$identities," in
+                  *",$i=spki:"*) ;;
+                  *) echo "quicbaas: member-identities has no identity for Raft node $i" >&2; exit 1 ;;
+                esac
+              done
+              export QUICBAAS_RAFT_NODE_ID="$node_id"
               export QUICBAAS_RAFT_RAFT_ADDRESS="$POD_NAME.quicbaas-raft.$POD_NAMESPACE.svc.cluster.local:63000"
               export QUICBAAS_RAFT_LISTEN_HOST="$POD_IP"
               export QUICBAAS_RAFT_JOIN_ADDRESSES="$peers"
-              export QUICBAAS_RAFT_TLS_CERT_FILE="/etc/quicbaas/raft-tls/$POD_NAME.crt"
-              export QUICBAAS_RAFT_TLS_KEY_FILE="/etc/quicbaas/raft-tls/$POD_NAME.key"
+              export QUICBAAS_RAFT_MEMBER_IDENTITIES="$identities"
+              export QUICBAAS_RAFT_TLS_CERT_FILE="$tls/$POD_NAME.crt"
+              export QUICBAAS_RAFT_TLS_KEY_FILE="$tls/$POD_NAME.key"
               exec /usr/local/bin/quicbaasd node --config /etc/quicbaas/quicbaas.yaml
           env:
             - name: POD_NAME

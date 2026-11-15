@@ -62,6 +62,8 @@ func TestKubernetesReplicaLoadsAsRaftNode2(t *testing.T) {
 	t.Setenv("QUICBAAS_RAFT_RAFT_ADDRESS", "quicbaas-1"+peer)
 	t.Setenv("QUICBAAS_RAFT_LISTEN_HOST", "10.0.0.2")
 	t.Setenv("QUICBAAS_RAFT_JOIN_ADDRESSES", strings.Join(members, ","))
+	founders := []string{"1=spki:" + strings.Repeat("a1", 32), "3=spki:" + strings.Repeat("c3", 32)}
+	t.Setenv("QUICBAAS_RAFT_MEMBER_IDENTITIES", strings.Join(founders, ","))
 	t.Setenv("QUICBAAS_RAFT_TLS_CERT_FILE", "/etc/quicbaas/raft-tls/quicbaas-1.crt")
 	t.Setenv("QUICBAAS_RAFT_TLS_KEY_FILE", "/etc/quicbaas/raft-tls/quicbaas-1.key")
 
@@ -77,6 +79,9 @@ func TestKubernetesReplicaLoadsAsRaftNode2(t *testing.T) {
 	assert.Equal(t, "quicbaas-1"+peer, cfg.Raft.RaftAddress)
 	assert.Equal(t, "10.0.0.2", cfg.Raft.ListenHost)
 	assert.ElementsMatch(t, members, cfg.Raft.JoinAddresses)
+	// go-quicraft refuses to bootstrap unless every other founder is
+	// identified; the daemon passes this list to go-qrdb unchanged.
+	assert.Equal(t, founders, cfg.Raft.MemberIdentities)
 	assert.True(t, cfg.Raft.MutualTLS)
 	assert.Equal(t, "/etc/quicbaas/raft-tls/ca.crt", cfg.Raft.TLSCAFile)
 	assert.Equal(t, "/etc/quicbaas/raft-tls/quicbaas-1.crt", cfg.Raft.TLSCertFile)

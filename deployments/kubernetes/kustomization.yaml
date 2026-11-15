@@ -1,8 +1,12 @@
 # QuicBaaS on Kubernetes: a 3-node Raft cluster, one go-quicbaas tag.
 #
 #   kubectl create namespace quicbaas
+#   spki() { openssl x509 -in "$1" -noout -pubkey |
+#     openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
+#   printf '1=spki:%s,2=spki:%s,3=spki:%s\n' "$(spki quicbaas-0.crt)" \
+#     "$(spki quicbaas-1.crt)" "$(spki quicbaas-2.crt)" > member-identities
 #   kubectl -n quicbaas create secret generic quicbaas-raft-tls \
-#     --from-file=ca.crt \
+#     --from-file=ca.crt --from-file=member-identities \
 #     --from-file=quicbaas-0.crt --from-file=quicbaas-0.key \
 #     --from-file=quicbaas-1.crt --from-file=quicbaas-1.key \
 #     --from-file=quicbaas-2.crt --from-file=quicbaas-2.key

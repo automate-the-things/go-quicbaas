@@ -36,7 +36,12 @@ data:
     raft:
       # Every node of one cluster shares one deployment ID.
       deployment_id: 1
-      # Raft runs over QUIC with mutual TLS between the nodes.
+      # Raft runs over QUIC with mutual TLS between the nodes. go-quicraft
+      # admits a founding member only by its identity (spki:<sha256 of the
+      # certificate's SubjectPublicKeyInfo>). The identities depend on the
+      # issued certificates, so they are not set here: the start command
+      # exports the other replicas' entries from the member-identities key of
+      # Secret quicbaas-raft-tls as QUICBAAS_RAFT_MEMBER_IDENTITIES.
       mutual_tls: true
       tls_ca_file: /etc/quicbaas/raft-tls/ca.crt
       election_rtt: 10

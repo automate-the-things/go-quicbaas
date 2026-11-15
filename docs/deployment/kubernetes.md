@@ -43,9 +43,17 @@ Create the namespace and three Secrets before the first apply:
 ```bash
 kubectl create namespace quicbaas
 
-# Raft mTLS: one CA, and one certificate per replica, named for its ordinal.
+# Raft member identities: spki: plus the SHA-256 of each replica
+# certificate's SubjectPublicKeyInfo, keyed by Raft node ID (ordinal + 1).
+spki() { openssl x509 -in "$1" -noout -pubkey |
+  openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1; }
+printf '1=spki:%s,2=spki:%s,3=spki:%s\n' "$(spki quicbaas-0.crt)" \
+  "$(spki quicbaas-1.crt)" "$(spki quicbaas-2.crt)" > member-identities
+
+# Raft mTLS: one CA, one certificate per replica named for its ordinal, and
+# the member identities.
 kubectl -n quicbaas create secret generic quicbaas-raft-tls \
-  --from-file=ca.crt \
+  --from-file=ca.crt --from-file=member-identities \
   --from-file=quicbaas-0.crt --from-file=quicbaas-0.key \
   --from-file=quicbaas-1.crt --from-file=quicbaas-1.key \
   --from-file=quicbaas-2.crt --from-file=quicbaas-2.key
@@ -62,6 +70,13 @@ kubectl -n quicbaas create secret generic quicbaas-seal \
 Issue each Raft certificate for its replica's stable name,
 `quicbaas-<ordinal>.quicbaas-raft.quicbaas.svc.cluster.local`. Issue the server
 certificate for the names clients use, such as `quicbaas.quicbaas.svc`.
+
+go-quicraft admits a founding member only by its identity. Without the
+`member-identities` key the cluster could not bootstrap, so the start command
+refuses to launch `quicbaasd` when the key is missing, malformed or lacks a
+peer. Regenerate the key, and restart the pods, whenever a replica certificate
+is reissued with a new key. The format matches `raft.member_identities` in
+[cluster architecture](../cluster/architecture.md).
 Keep the seal passphrase outside the cluster as well. Without it, a node's
 data cannot be unsealed.
 
@@ -81,6 +96,13 @@ publishes `v<VERSION>` as `ghcr.io/jeremyhahn/quicbaasd:<VERSION>`.
 `test/buildgates/kubernetes_test.go` fails when the pin and `VERSION` drift
 apart, when the pin is `latest`, or when a container carries a tag of its own.
 
+The image must serve REST, because the probes and clients use it. Releases
+build `Dockerfile` with its default `BUILD_TAGS`, which include `rest` from
+the first release after 0.16.0-alpha. 0.16.0-alpha itself was built with
+`gms_pure_go` alone and registers no REST routes, so its pods never pass a
+probe. `test/buildgates/image_tags_test.go` fails when a published
+Dockerfile's default tags exclude the probe routes.
+
 ## How the cluster forms
 
 Membership is static, the same shape as
@@ -94,6 +116,9 @@ Membership is static, the same shape as
   - `QUICBAAS_RAFT_RAFT_ADDRESS` is the node's own DNS name on port 63000.
   - `QUICBAAS_RAFT_LISTEN_HOST` is the pod IP.
   - `QUICBAAS_RAFT_JOIN_ADDRESSES` lists all three members as `id=host:63000`.
+  - `QUICBAAS_RAFT_MEMBER_IDENTITIES` holds the other two replicas' entries
+    from the `member-identities` Secret key. The node derives its own
+    identity from its certificate.
   - `QUICBAAS_RAFT_TLS_CERT_FILE` and `QUICBAAS_RAFT_TLS_KEY_FILE` point at
     the node's own certificate.
 - `podManagementPolicy: Parallel` starts all three pods at once. A Raft group
