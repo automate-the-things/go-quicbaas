@@ -76,8 +76,16 @@ spec:
               for entry in $(tr ',\n' '  ' < "$tls/member-identities"); do
                 case "$entry" in
                   "$node_id="*) ;;
-                  [123]=spki:*) identities="${identities:+$identities,}$entry" ;;
-                  *) echo "quicbaas: member-identities entry '$entry' is not <1-3>=spki:<hex>" >&2; exit 1 ;;
+                  [123]=spki:*)
+                    hex="${entry#?=spki:}"
+                    case "$hex" in *[!0-9a-f]*) hex="" ;; esac
+                    if [ "${#hex}" -ne 64 ]; then
+                      echo "quicbaas: member-identities entry '$entry' is not <1-3>=spki:<64 hex digits>" >&2
+                      exit 1
+                    fi
+                    identities="${identities:+$identities,}$entry"
+                    ;;
+                  *) echo "quicbaas: member-identities entry '$entry' is not <1-3>=spki:<64 hex digits>" >&2; exit 1 ;;
                 esac
               done
               for i in 1 2 3; do

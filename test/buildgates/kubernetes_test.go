@@ -217,6 +217,8 @@ func TestKubernetesThreeNodeRaftClusterForms(t *testing.T) {
 		"QUICBAAS_RAFT_NODE_ID=",
 		"QUICBAAS_RAFT_RAFT_ADDRESS=",
 		"QUICBAAS_RAFT_JOIN_ADDRESSES=",
+		"QUICBAAS_RAFT_MEMBER_IDENTITIES=",
+		"member-identities",
 		"for i in 0 1 2",
 		"." + serviceName + ".",
 		"quicbaasd node --config /etc/quicbaas/quicbaas.yaml",
@@ -277,9 +279,12 @@ func runStartCommand(t *testing.T, podName, tlsDir string) (map[string]string, s
 
 func TestKubernetesStartCommandSuppliesTheFoundersIdentities(t *testing.T) {
 	const (
-		id1 = "1=spki:" + "aa11"
-		id2 = "2=spki:" + "bb22"
-		id3 = "3=spki:" + "cc33"
+		hex1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		hex2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		hex3 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		id1  = "1=spki:" + hex1
+		id2  = "2=spki:" + hex2
+		id3  = "3=spki:" + hex3
 	)
 	writeIDs := func(t *testing.T, body string) string {
 		dir := t.TempDir()
@@ -333,7 +338,10 @@ func TestKubernetesStartCommandSuppliesTheFoundersIdentities(t *testing.T) {
 	for _, tc := range []struct{ name, body, wantErr string }{
 		{"no member-identities key", "", "no member-identities key"},
 		{"a founder is missing", id1 + "," + id2, "no identity for Raft node 3"},
-		{"a malformed entry", id1 + ",3=cc33", "is not <1-3>=spki:<hex>"},
+		{"a malformed entry", id1 + ",3=" + hex3, "is not <1-3>=spki:<64 hex digits>"},
+		{"a digest with a non-hex digit", id1 + ",3=spki:xyz" + hex3[3:], "is not <1-3>=spki:<64 hex digits>"},
+		{"a short digest", id1 + ",3=spki:" + hex3[1:], "is not <1-3>=spki:<64 hex digits>"},
+		{"an uppercase digest", id1 + ",3=spki:" + strings.ToUpper(hex3), "is not <1-3>=spki:<64 hex digits>"},
 	} {
 		t.Run("refuses to start: "+tc.name, func(t *testing.T) {
 			_, stderr, err := runStartCommand(t, "quicbaas-1", writeIDs(t, tc.body))
@@ -413,10 +421,3 @@ func TestKubernetesPortsMatchTheNodeConfig(t *testing.T) {
 		}
 	}
 }
-
-// TestKubernetesNodeConfigLoadsAsRaftNode2 loads the ConfigMap's node config
-// through the daemon's own loader with the overrides the start command
-// exports in pod quicbaas-1, and holds it to what Raft node 2 of a
-// three-member group needs. The validator's raft and server sections must
-// accept it; findings about files the pod mounts (certificates, /data) are
-// not this test's to make.
