@@ -230,6 +230,50 @@ func TestRegisterHTTP_ModuleRoutesSendCORSHeaders(t *testing.T) {
 	assert.Empty(t, w.Header().Get("Access-Control-Allow-Origin"))
 }
 
+// TestRegisterHTTP_UIMountSendsConnectCSP drives the unified listener's path
+// (registration, lazy bind, BindRoute) and pins that the served UI document
+// carries the configured Content-Security-Policy.
+func TestRegisterHTTP_UIMountSendsConnectCSP(t *testing.T) {
+	serveUI := func(t *testing.T, srv *restapi.Server) *httptest.ResponseRecorder {
+		t.Helper()
+		m := newHTTPModule(t, func() *restapi.Server { return srv })
+		reg, recs := newCaptureRegistrar()
+		m.RegisterHTTP(reg)
+
+		var ui http.HandlerFunc
+		for _, rec := range *recs {
+			if rec.method == "GET" && rec.pattern == "/ui/*" {
+				require.True(t, rec.public, "GET /ui/* must register public")
+				ui = rec.handler
+			}
+		}
+		require.NotNil(t, ui, "GET /ui/* must be registered")
+
+		w := httptest.NewRecorder()
+		ui(w, httptest.NewRequest("GET", "/ui/", nil))
+		return w
+	}
+
+	mockSvc := testutil.NewMockQuicBaaS()
+	mockSvc.On("Health", mock.Anything, mock.Anything).Return(&service.HealthResponse{
+		Status: service.HealthStatusHealthy,
+		NodeID: 1,
+	}, nil).Maybe()
+	cfg := restapi.DefaultConfig()
+	cfg.UIConnectOrigins = []string{"https://remote.example:8443"}
+	srv, err := restapi.NewServer(mockSvc, cfg, newTestLogger(t))
+	require.NoError(t, err)
+
+	w := serveUI(t, srv)
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "default-src 'self'; connect-src 'self' https://remote.example:8443",
+		w.Header().Get(restapi.HeaderContentSecurityPolicy))
+
+	w = serveUI(t, newModuleRESTServer(t))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "default-src 'self'", w.Header().Get(restapi.HeaderContentSecurityPolicy))
+}
+
 // TestRegisterHTTP_DisabledRouteAnswers501 proves a registered route whose
 // backing subsystem is absent on the resolved server answers 501 rather
 // than binding a dead handler. The cluster CA secret-delivery route is the

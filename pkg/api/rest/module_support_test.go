@@ -350,6 +350,81 @@ func TestBindRoute_CORSOrigins(t *testing.T) {
 	})
 }
 
+// TestBindRoute_UIMountCarriesConnectCSP pins that the web UI mount served
+// through BindRoute (the unified listener's path) carries the configured
+// Content-Security-Policy, and the same-origin default when none is
+// configured.
+func TestBindRoute_UIMountCarriesConnectCSP(t *testing.T) {
+	newServer := func(t *testing.T, origins []string) *Server {
+		t.Helper()
+		log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := DefaultConfig()
+		cfg.UIConnectOrigins = origins
+		srv, err := NewServer(testutil.NewMockQuicBaaS(), cfg, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv
+	}
+	var uiSpec RouteSpec
+	found := false
+	for _, spec := range Routes() {
+		if spec.Method == "GET" && spec.Pattern == "/ui/*" {
+			uiSpec = spec
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("GET /ui/* route spec not found in Routes()")
+	}
+	serveUI := func(srv *Server) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.BindRoute(uiSpec).ServeHTTP(w, httptest.NewRequest("GET", "/ui/", nil))
+		return w
+	}
+
+	t.Run("configured origins", func(t *testing.T) {
+		w := serveUI(newServer(t, []string{"https://remote.example:8443"}))
+		if w.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200", w.Code)
+		}
+		want := "default-src 'self'; connect-src 'self' https://remote.example:8443"
+		if got := w.Header().Get(HeaderContentSecurityPolicy); got != want {
+			t.Errorf("Content-Security-Policy = %q, want %q", got, want)
+		}
+		if got := w.Header().Get(HeaderXFrameOptions); got != "DENY" {
+			t.Errorf("X-Frame-Options = %q, want DENY", got)
+		}
+	})
+	t.Run("default", func(t *testing.T) {
+		w := serveUI(newServer(t, nil))
+		if w.Code != http.StatusOK {
+			t.Errorf("status = %d, want 200", w.Code)
+		}
+		if got := w.Header().Get(HeaderContentSecurityPolicy); got != "default-src 'self'" {
+			t.Errorf("Content-Security-Policy = %q, want %q", got, "default-src 'self'")
+		}
+	})
+	t.Run("API routes unchanged", func(t *testing.T) {
+		spec := RouteSpec{Method: "GET", Pattern: "/api/v1/health", Auth: RouteAuthPublic,
+			Handler: func(*Server) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusOK)
+				}
+			},
+		}
+		srv := newServer(t, []string{"https://remote.example:8443"})
+		w := httptest.NewRecorder()
+		srv.BindRoute(spec).ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/health", nil))
+		if got := w.Header().Get(HeaderContentSecurityPolicy); got != "" {
+			t.Errorf("Content-Security-Policy = %q, want empty", got)
+		}
+	})
+}
+
 // TestServer_AuthenticateHTTP_UserToken proves a platform token whose
 // subject is (or may be) a qrdb user is authenticated with Subject/TenantID
 // projected: qrdb's own finalizeIdentity resolves the real Roles from its

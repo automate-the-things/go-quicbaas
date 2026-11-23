@@ -38,7 +38,8 @@ import (
 // permission is carried in the request context instead, so urlTenant can
 // render it in the URL's tenant for a system caller that names another
 // tenant (go-quicbaas#2212). Module routes also carry the configured CORS
-// headers, as setupRouter's chain does.
+// headers, and the web UI mount the security headers and
+// Content-Security-Policy, as setupRouter's chain does.
 func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 	var h http.Handler = spec.Handler(s)
 	if spec.Resource != "" && spec.Action != "" {
@@ -53,6 +54,13 @@ func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 		h = BodyLimitMiddleware(s.config.MaxBodySize)(h)
 	case GroupAPIUpload:
 		h = BodyLimitMiddleware(s.config.MaxUploadBodySize)(h)
+	case GroupUIMount:
+		// The web UI document carries the same security headers and
+		// Content-Security-Policy setupRouter applies router-wide: default-src
+		// 'self', plus connect-src for the configured
+		// server.rest.ui_connect_origins. The unified listener does not run
+		// setupRouter's chain, so without this the served UI had no policy.
+		h = SecurityHeadersMiddleware(s.config.UIConnectOrigins...)(h)
 	}
 
 	h = s.projectQRDBIdentity(h)
