@@ -438,7 +438,11 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	return nil
 }
 
-// DeleteProvider deletes a provider.
+// DeleteProvider deletes a provider together with its account links. A
+// provider with linked accounts, or whose link store cannot say it has none,
+// also takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
+// context with none bound is refused (see WithCallerGrantDecider and
+// WithInProcessCaller).
 func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	if tenantID == "" || providerID == "" {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
@@ -452,6 +456,14 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		}
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to get provider", err)
+	}
+
+	// Removing linked accounts takes roles:assign from the caller, decided
+	// here so every transport that reaches this delete carries it.
+	if err := m.requireProviderDeleteGrant(ctx, provider); err != nil {
+		m.logProviderEvent(ctx, provider, "delete", false,
+			map[string]interface{}{"error": err.Error()})
+		return err
 	}
 
 	// The provider's account links go with it, before the provider record,

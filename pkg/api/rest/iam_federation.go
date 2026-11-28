@@ -559,22 +559,11 @@ func (h *IAMHandler) DeleteProvider(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Deleting a provider that has linked accounts removes those links, so it
-	// also takes roles:assign. The decision fails closed: an error refuses
-	// the delete.
-	needsRoleAssign, err := iam.ProviderDeleteNeedsRoleAssign(ctx, mgr, tenantID, providerID)
-	if err != nil {
-		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
-			Reason: "the grant this provider delete takes could not be decided",
-		})
-		return
-	}
-	if needsRoleAssign && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
-		return
-	}
-
-	// Delete provider
+	// also takes roles:assign. The manager decides that with the decider bound
+	// here, and refuses the delete when it cannot.
+	ctx = iam.WithCallerGrantDecider(ctx, h.server.tenantGrantDecider(tenantID))
 	if err := mgr.DeleteProvider(ctx, tenantID, providerID); err != nil {
-		h.server.handleServiceError(w, r, err)
+		h.server.respondGrantDecisionError(w, r, err)
 		return
 	}
 

@@ -17,20 +17,69 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
+
+// realFederationService serves a real federation manager to the handler.
+type realFederationService struct {
+	*mockServiceWithFederation
+	mgr iam.FederationManager
+}
+
+func (s *realFederationService) GetFederationManager(context.Context) (iam.FederationManager, error) {
+	return s.mgr, nil
+}
+
+// failingProviderLinks is a link store whose provider-wide lookup fails.
+type failingProviderLinks struct {
+	*iam.MemoryFederationStorage
+}
+
+func (failingProviderLinks) HasLinksForProvider(context.Context, string, string) (bool, error) {
+	return false, errors.New("store unavailable")
+}
+
+// newProviderDeleteHandler builds a handler over a real federation manager
+// holding provider prov_idp in tenant123, linked to an account when linked is
+// set.
+func newProviderDeleteHandler(t *testing.T, links iam.FederationStorage, linked bool) (*IAMHandler, *Server, *iam.MemoryProviderStorage) {
+	t.Helper()
+	ctx := context.Background()
+	providers := iam.NewMemoryProviderStorage()
+	mgr, err := iam.NewFederationManager(
+		iam.WithProviderStorage(providers),
+		iam.WithLinkStorage(links),
+		iam.WithStateStorage(iam.NewMemoryStateStorage()),
+		iam.WithFederationIdentityStore(iam.NewIdentityStore(iam.IdentityStoreOptions{})),
+	)
+	require.NoError(t, err)
+	require.NoError(t, providers.CreateProvider(ctx, rebindRESTProvider()))
+	if linked {
+		require.NoError(t, links.CreateLink(ctx, &iam.FederatedIdentity{
+			ID: "link-1", UserID: 501, TenantID: "tenant123", ProviderID: "prov_idp", ExternalID: "ext-1", LastLogin: time.Now(),
+		}))
+	}
+	server := &Server{service: &realFederationService{
+		mockServiceWithFederation: &mockServiceWithFederation{auditLogger: &mockAuditLogger{}},
+		mgr:                       mgr,
+	}}
+	return NewIAMHandler(IAMHandlerDependencies{Server: server}), server, providers
+}
 
 // providerDeleteRequest builds a DELETE of provider prov_idp made by an
 // authenticated tenant123 caller.
@@ -43,9 +92,16 @@ func providerDeleteRequest() *http.Request {
 	return req.WithContext(callerRouteContext(ctx, rctx))
 }
 
+// providerKept reports whether provider prov_idp is still stored.
+func providerKept(providers *iam.MemoryProviderStorage) bool {
+	_, err := providers.GetProvider(context.Background(), "tenant123", "prov_idp")
+	return err == nil
+}
+
 // TestDeleteProvider_WithLinksRequiresRolesAssign pins that a REST delete of
-// a provider with linked accounts takes roles:assign, and that a delete of a
-// provider without links asks for nothing more.
+// a provider with linked accounts takes roles:assign, decided by the
+// federation manager, and that a delete of a provider without links asks for
+// nothing more.
 func TestDeleteProvider_WithLinksRequiresRolesAssign(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -59,11 +115,7 @@ func TestDeleteProvider_WithLinksRequiresRolesAssign(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fedMgr := newMockFederationManager()
-			stored := rebindRESTProvider()
-			fedMgr.providers[stored.ID] = stored
-			fedMgr.linkedProviders = map[string]bool{stored.ID: tc.linked}
-			handler, server := createFederationTestHandler(fedMgr)
+			handler, server, providers := newProviderDeleteHandler(t, iam.NewMemoryFederationStorage(), tc.linked)
 			authz := &roleAssignAuthorizer{grantRolesAssign: tc.grant}
 			server.SetBarrierScopeAuthorizer(authz)
 
@@ -71,12 +123,8 @@ func TestDeleteProvider_WithLinksRequiresRolesAssign(t *testing.T) {
 			handler.DeleteProvider(rec, providerDeleteRequest())
 
 			assert.Equal(t, tc.wantStatus, rec.Code, "body: %s", rec.Body.String())
-			_, kept := fedMgr.providers[stored.ID]
-			if tc.wantStatus != http.StatusNoContent {
-				assert.True(t, kept, "a refused delete must not reach the manager")
-			} else {
-				assert.False(t, kept)
-			}
+			assert.Equal(t, tc.wantStatus != http.StatusNoContent, providerKept(providers),
+				"only an allowed delete removes the provider")
 			if tc.linked {
 				assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant123"})
 			} else {
@@ -90,32 +138,25 @@ func TestDeleteProvider_WithLinksRequiresRolesAssign(t *testing.T) {
 // link question errors or no authorizer is wired.
 func TestDeleteProvider_FailsClosed(t *testing.T) {
 	t.Run("link lookup error", func(t *testing.T) {
-		fedMgr := newMockFederationManager()
-		stored := rebindRESTProvider()
-		fedMgr.providers[stored.ID] = stored
-		fedMgr.hasLinksErr = errors.New("store unavailable")
-		handler, server := createFederationTestHandler(fedMgr)
+		handler, server, providers := newProviderDeleteHandler(t, failingProviderLinks{iam.NewMemoryFederationStorage()}, false)
 		server.SetBarrierScopeAuthorizer(&roleAssignAuthorizer{grantRolesAssign: true})
 
 		rec := httptest.NewRecorder()
 		handler.DeleteProvider(rec, providerDeleteRequest())
 
 		assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
-		assert.Contains(t, fedMgr.providers, stored.ID)
+		assert.NotContains(t, rec.Body.String(), "store unavailable")
+		assert.True(t, providerKept(providers))
 	})
 
 	t.Run("no authorizer wired", func(t *testing.T) {
-		fedMgr := newMockFederationManager()
-		stored := rebindRESTProvider()
-		fedMgr.providers[stored.ID] = stored
-		fedMgr.linkedProviders = map[string]bool{stored.ID: true}
-		handler, _ := createFederationTestHandler(fedMgr)
+		handler, _, providers := newProviderDeleteHandler(t, iam.NewMemoryFederationStorage(), true)
 
 		rec := httptest.NewRecorder()
 		handler.DeleteProvider(rec, providerDeleteRequest())
 
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, "body: %s", rec.Body.String())
-		assert.Contains(t, fedMgr.providers, stored.ID)
+		assert.True(t, providerKept(providers))
 	})
 }
 

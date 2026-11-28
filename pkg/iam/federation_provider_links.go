@@ -75,39 +75,60 @@ func (e *ProviderLinkRemovalError) Error() string {
 // Unwrap returns the underlying cause.
 func (e *ProviderLinkRemovalError) Unwrap() error { return e.Cause }
 
-// ProviderDeleteUndecidedError reports that whether a provider delete also
-// takes roles:assign could not be decided. The delete is refused.
-type ProviderDeleteUndecidedError struct {
+// ProviderDeleteGrantError reports that a provider delete was refused for
+// want of a further grant. A provider with linked accounts, or one whose link
+// store cannot say it has none, takes Permission on top of the delete grant,
+// since the delete removes those links. Undecided reports that the link
+// lookup failed, which refuses the delete whatever the caller holds. Cause,
+// when set, is the lookup or decision failure; it is not part of the message.
+type ProviderDeleteGrantError struct {
 	ProviderID string
+	Permission string
+	Undecided  bool
 	Cause      error
 }
 
-func (e *ProviderDeleteUndecidedError) Error() string {
-	msg := "cannot decide the grant deleting provider " + e.ProviderID + " takes"
-	if e.Cause != nil {
-		msg += ": " + e.Cause.Error()
+func (e *ProviderDeleteGrantError) Error() string {
+	if e.Undecided {
+		return "cannot confirm that provider " + e.ProviderID + " has no linked accounts"
 	}
-	return msg
+	return "deleting provider " + e.ProviderID + ", which has linked accounts, takes " + e.Permission
 }
 
 // Unwrap returns the underlying cause.
-func (e *ProviderDeleteUndecidedError) Unwrap() error { return e.Cause }
+func (e *ProviderDeleteGrantError) Unwrap() error { return e.Cause }
 
-// ProviderDeleteNeedsRoleAssign decides whether deleting providerID takes
-// roles:assign on top of the provider-delete grant. It does when the provider
-// has linked accounts, since the delete removes those links, and when the
-// manager cannot answer the link question. A link lookup that errors is an
-// error, and callers refuse the delete on it.
-func ProviderDeleteNeedsRoleAssign(ctx context.Context, mgr FederationManager, tenantID, providerID string) (bool, error) {
-	checker, ok := mgr.(ProviderLinkChecker)
-	if !ok {
-		return true, nil
-	}
-	linked, err := checker.HasProviderLinks(ctx, tenantID, providerID)
+// providerDeleteGrant is the further grant deleting a linked provider takes.
+const (
+	providerDeleteGrantResource = "roles"
+	providerDeleteGrantAction   = "assign"
+)
+
+// requireProviderDeleteGrant takes roles:assign from the caller deleting
+// provider when it has linked accounts or its link store cannot say it has
+// none. It fails closed: a link lookup that errors refuses the delete, and so
+// does a context whose caller grant decider is missing or denies.
+func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) error {
+	permission := providerDeleteGrantResource + ":" + providerDeleteGrantAction
+	linked, err := m.HasProviderLinks(ctx, provider.TenantID, provider.ID)
 	if err != nil {
-		return false, &ProviderDeleteUndecidedError{ProviderID: providerID, Cause: err}
+		return &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   "iam.federation.delete",
+			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Undecided: true, Cause: err},
+		}
 	}
-	return linked, nil
+	if !linked {
+		return nil
+	}
+	if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrForbidden,
+			Op:   "iam.federation.delete",
+			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Cause: err},
+		}
+	}
+	return nil
 }
 
 // ensureNoRemainingLinks refuses registering provider under an ID that

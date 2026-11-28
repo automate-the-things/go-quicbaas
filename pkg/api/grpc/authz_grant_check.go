@@ -18,6 +18,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // GrantUndecidableError is returned when a handler needs a further permission
@@ -40,7 +42,9 @@ type grantCheckerKey struct{}
 // contextWithGrantChecker binds to ctx a grantChecker that decides further
 // permissions with the same token and authorizer as the method grant. It is
 // for handlers whose further grant depends on stored state the request
-// fields alone do not show (grpcRequestPermissions covers the rest).
+// fields alone do not show (grpcRequestPermissions covers the rest). The
+// same checker is bound as the iam.CallerGrantDecider, so a manager
+// operation that decides such a grant itself decides it for this caller.
 func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthorizer) context.Context {
 	token := bearerFromContext(ctx)
 	check := grantChecker(func(ctx context.Context, resource, action string) error {
@@ -52,6 +56,7 @@ func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthor
 		}
 		return nil
 	})
+	ctx = iam.WithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
 	return context.WithValue(ctx, grantCheckerKey{}, check)
 }
 
