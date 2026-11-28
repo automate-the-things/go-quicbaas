@@ -1,0 +1,287 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"sort"
+	"strconv"
+	"strings"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+)
+
+// ProviderLinkRemover is the link-store capability DeleteProvider requires:
+// remove every link in tenantID that names providerID, together with its
+// external-id and user index entries, and return the removed links.
+// MemoryFederationStorage and BackendFederationStorage satisfy it. A
+// provider cannot be deleted over a link store without it.
+type ProviderLinkRemover interface {
+	DeleteLinksForProvider(ctx context.Context, tenantID, providerID string) ([]*FederatedIdentity, error)
+}
+
+// ProviderLinksRemainError reports that a provider ID cannot be registered
+// because account links naming it still exist, or because whether any exist
+// could not be confirmed (Undecided). A new provider under that ID would take
+// over those links, so the registration is refused whatever the caller's
+// grants. Cause, when set, is the lookup failure; it is not part of the
+// message.
+type ProviderLinksRemainError struct {
+	ProviderID string
+	Undecided  bool
+	Cause      error
+}
+
+func (e *ProviderLinksRemainError) Error() string {
+	if e.Undecided {
+		return "cannot confirm that provider ID " + e.ProviderID + " has no remaining account links"
+	}
+	return "provider ID " + e.ProviderID + " still has account links"
+}
+
+// Unwrap returns the underlying cause.
+func (e *ProviderLinksRemainError) Unwrap() error { return e.Cause }
+
+// ProviderLinkRemovalError reports that a provider delete was refused because
+// the provider's account links could not be removed with it.
+type ProviderLinkRemovalError struct {
+	ProviderID string
+	Reason     string
+	Cause      error
+}
+
+func (e *ProviderLinkRemovalError) Error() string {
+	msg := "cannot remove the account links of provider " + e.ProviderID
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the underlying cause.
+func (e *ProviderLinkRemovalError) Unwrap() error { return e.Cause }
+
+// ProviderDeleteUndecidedError reports that whether a provider delete also
+// takes roles:assign could not be decided. The delete is refused.
+type ProviderDeleteUndecidedError struct {
+	ProviderID string
+	Cause      error
+}
+
+func (e *ProviderDeleteUndecidedError) Error() string {
+	msg := "cannot decide the grant deleting provider " + e.ProviderID + " takes"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the underlying cause.
+func (e *ProviderDeleteUndecidedError) Unwrap() error { return e.Cause }
+
+// ProviderDeleteNeedsRoleAssign decides whether deleting providerID takes
+// roles:assign on top of the provider-delete grant. It does when the provider
+// has linked accounts, since the delete removes those links, and when the
+// manager cannot answer the link question. A link lookup that errors is an
+// error, and callers refuse the delete on it.
+func ProviderDeleteNeedsRoleAssign(ctx context.Context, mgr FederationManager, tenantID, providerID string) (bool, error) {
+	checker, ok := mgr.(ProviderLinkChecker)
+	if !ok {
+		return true, nil
+	}
+	linked, err := checker.HasProviderLinks(ctx, tenantID, providerID)
+	if err != nil {
+		return false, &ProviderDeleteUndecidedError{ProviderID: providerID, Cause: err}
+	}
+	return linked, nil
+}
+
+// ensureNoRemainingLinks refuses registering provider under an ID that
+// account links still name. A lookup that errors, or a link store that cannot
+// answer, refuses it too.
+func (m *DefaultFederationManager) ensureNoRemainingLinks(ctx context.Context, provider *ExternalProvider) error {
+	linked, err := m.HasProviderLinks(ctx, provider.TenantID, provider.ID)
+	if err != nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrConflict,
+			Op:   "iam.federation.register",
+			Err:  &ProviderLinksRemainError{ProviderID: provider.ID, Undecided: true, Cause: err},
+		}
+	}
+	if linked {
+		return &dberrors.QBError{
+			Code: dberrors.ErrConflict,
+			Op:   "iam.federation.register",
+			Err:  &ProviderLinksRemainError{ProviderID: provider.ID},
+		}
+	}
+	return nil
+}
+
+// removeProviderLinks removes every account link of provider and records the
+// removal in the audit log. It fails closed: a link store without the
+// ProviderLinkRemover capability, or a removal that errors, refuses the
+// delete.
+func (m *DefaultFederationManager) removeProviderLinks(ctx context.Context, provider *ExternalProvider) error {
+	remover, ok := m.linkStorage.(ProviderLinkRemover)
+	if !ok {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.federation.delete",
+			Err:  &ProviderLinkRemovalError{ProviderID: provider.ID, Reason: "the link store cannot remove a provider's links"},
+		}
+	}
+	removed, err := remover.DeleteLinksForProvider(ctx, provider.TenantID, provider.ID)
+	if len(removed) > 0 {
+		m.logProviderLinksRemoved(ctx, provider, removed)
+	}
+	if err != nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.federation.delete",
+			Err:  &ProviderLinkRemovalError{ProviderID: provider.ID, Cause: err},
+		}
+	}
+	return nil
+}
+
+// logProviderLinksRemoved records the account links removed with provider.
+func (m *DefaultFederationManager) logProviderLinksRemoved(ctx context.Context, provider *ExternalProvider, removed []*FederatedIdentity) {
+	linkIDs := make([]string, 0, len(removed))
+	userIDs := make([]string, 0, len(removed))
+	for _, link := range removed {
+		linkIDs = append(linkIDs, link.ID)
+		userIDs = append(userIDs, strconv.FormatUint(link.UserID, 10))
+	}
+	m.logProviderEvent(ctx, provider, "delete_links", true, map[string]interface{}{
+		"links_removed": len(removed),
+		"link_ids":      linkIDs,
+		"user_ids":      userIDs,
+	})
+}
+
+// DeleteLinksForProvider removes every link in tenantID that names providerID,
+// with its external-id and user index entries, and returns the removed links
+// ordered by ID.
+func (m *MemoryFederationStorage) DeleteLinksForProvider(_ context.Context, tenantID, providerID string) ([]*FederatedIdentity, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var removed []*FederatedIdentity
+	for id, link := range m.links {
+		if link.ProviderID != providerID || link.TenantID != tenantID {
+			continue
+		}
+		externalKey := makeKey(link.ProviderID, link.ExternalID)
+		if indexed, ok := m.linksByExternal[externalKey]; ok && indexed.ID == id {
+			delete(m.linksByExternal, externalKey)
+		}
+		m.removeFromUserLinks(link.UserID, id)
+		delete(m.links, id)
+		l := *link
+		removed = append(removed, &l)
+	}
+	sort.Slice(removed, func(i, j int) bool { return removed[i].ID < removed[j].ID })
+	return removed, nil
+}
+
+// providerLinkEntry is one entry of the external-id index under a provider:
+// the index key and the full ID of the link it names.
+type providerLinkEntry struct {
+	key    string
+	fullID string
+}
+
+// providerLinkIndex returns the external-id index entries under providerID in
+// the context's tenant. The prefix also matches a provider whose ID extends
+// providerID with "/", so callers check each record's ProviderID. The scan
+// only collects; records are read after it ends.
+func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, providerID string) ([]providerLinkEntry, error) {
+	prefix := keyPrefixLinkExternalIdx + providerID + "/"
+	var entries []providerLinkEntry
+	if err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		if !strings.HasPrefix(key, prefix) {
+			return nil
+		}
+		_, fullID := decodeTenantID(string(value))
+		entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// DeleteLinksForProvider routes by tenantID and removes every link of
+// providerID the tenant's external-id index holds: the index entry first, so
+// no login resolves through the link once its removal starts, then the user
+// index entry and the record. An index entry whose record is missing resolves
+// no login and is dropped. The link of a provider whose ID extends providerID
+// is left alone. It returns the links removed before any error.
+func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, tenantID, providerID string) ([]*FederatedIdentity, error) {
+	ctx = withTenant(ctx, tenantID)
+	entries, err := s.providerLinkIndex(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+
+	removed := make([]*FederatedIdentity, 0, len(entries))
+	for _, entry := range entries {
+		link, err := s.getRouted(ctx, entry.fullID)
+		if err != nil {
+			if !dberrors.IsNotFound(err) {
+				return removed, err
+			}
+			if err := s.deleteIfPresent(ctx, entry.key); err != nil {
+				return removed, err
+			}
+			continue
+		}
+		if link.ProviderID != providerID {
+			continue
+		}
+		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
+			return removed, err
+		}
+		if entry.key != linkExternalIdxKey(providerID, link.ExternalID) {
+			if err := s.deleteIfPresent(ctx, entry.key); err != nil {
+				return removed, err
+			}
+		}
+		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
+			return removed, err
+		}
+		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
+			return removed, err
+		}
+		removed = append(removed, link)
+	}
+	return removed, nil
+}
+
+// deleteIfPresent deletes key, treating a key that is already gone as deleted.
+func (s *BackendFederationStorage) deleteIfPresent(ctx context.Context, key string) error {
+	if err := s.kv.Delete(ctx, key); err != nil && !dberrors.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+var (
+	_ ProviderLinkRemover = (*MemoryFederationStorage)(nil)
+	_ ProviderLinkRemover = (*BackendFederationStorage)(nil)
+)

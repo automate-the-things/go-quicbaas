@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,6 +90,14 @@ func TestProviderUpdateRebinds(t *testing.T) {
 			cm.GroupRoleMappings = nil
 			p.ClaimMappings = &cm
 		}, true},
+		{"timestamps", func(p *ExternalProvider) { p.Updated = time.Now() }, false},
+		{"empty default roles", func(p *ExternalProvider) { p.DefaultRoles = []string{} }, false},
+		{"auto provision", func(p *ExternalProvider) { p.AutoProvision = true }, true},
+		{"allow linking", func(p *ExternalProvider) { p.AllowLinking = true }, true},
+		{"default roles", func(p *ExternalProvider) { p.DefaultRoles = []string{"role-user"} }, true},
+		{"default scopes", func(p *ExternalProvider) { p.DefaultScopes = []string{"read"} }, true},
+		{"allowed email domains", func(p *ExternalProvider) { p.AllowedEmailDomains = []string{"example.com"} }, true},
+		{"explicit role mapping", func(p *ExternalProvider) { p.RequireExplicitRoleMapping = true }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

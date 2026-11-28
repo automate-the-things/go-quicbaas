@@ -15,9 +15,10 @@ package iam
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"reflect"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // ProviderLinkChecker reports whether any account is linked through a
@@ -68,25 +69,54 @@ func ProviderGrantsRoles(p *ExternalProvider) bool {
 	return p.AutoProvision || p.AllowLinking || len(p.DefaultRoles) > 0
 }
 
+// providerRebindExempt names the ExternalProvider fields an update may change
+// without rebinding the provider: the display name, the requested scopes and
+// the timestamps. ClaimMappings is compared by claimMappingsEqual.
+var providerRebindExempt = map[string]bool{
+	"Name":          true,
+	"Scopes":        true,
+	"Created":       true,
+	"Updated":       true,
+	"ClaimMappings": true,
+}
+
 // ProviderUpdateRebinds reports whether updated changes any setting of stored
 // that decides which upstream identity a login through the provider resolves
-// to: the provider type, client credentials, issuer, endpoint URLs, the JWKS
-// URL, the claim mappings, or whether the provider is enabled. Display name and
-// requested scopes are not among them.
+// to, or what that login receives: every ExternalProvider field except the
+// display name, the requested scopes and the timestamps. That covers the
+// provider type, client credentials, issuer, endpoint and JWKS URLs, the claim
+// mappings, whether the provider is enabled, provisioning, account linking,
+// default roles and scopes, allowed email domains and the explicit role
+// mapping requirement. A field added to ExternalProvider counts as a rebind
+// until it is exempted here. Nil and empty collections are equal.
 func ProviderUpdateRebinds(stored, updated *ExternalProvider) bool {
 	if stored == nil || updated == nil {
 		return true
 	}
-	return stored.Type != updated.Type ||
-		stored.Enabled != updated.Enabled ||
-		stored.ClientID != updated.ClientID ||
-		stored.ClientSecret != updated.ClientSecret ||
-		stored.IssuerURL != updated.IssuerURL ||
-		stored.AuthURL != updated.AuthURL ||
-		stored.TokenURL != updated.TokenURL ||
-		stored.UserInfoURL != updated.UserInfoURL ||
-		stored.JWKSURL != updated.JWKSURL ||
-		!claimMappingsEqual(stored.ClaimMappings, updated.ClaimMappings)
+	if !claimMappingsEqual(stored.ClaimMappings, updated.ClaimMappings) {
+		return true
+	}
+	sv, uv := reflect.ValueOf(stored).Elem(), reflect.ValueOf(updated).Elem()
+	fields := sv.Type()
+	for i := 0; i < fields.NumField(); i++ {
+		field := fields.Field(i)
+		if providerRebindExempt[field.Name] {
+			continue
+		}
+		if !field.IsExported() || !rebindFieldEqual(sv.Field(i), uv.Field(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// rebindFieldEqual is reflect.DeepEqual over two values of one exported field,
+// with nil and empty slices and maps equal.
+func rebindFieldEqual(a, b reflect.Value) bool {
+	if kind := a.Kind(); (kind == reflect.Slice || kind == reflect.Map) && a.Len() == 0 && b.Len() == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
 }
 
 // ProviderUpdateNeedsRoleAssign decides whether replacing stored with updated
@@ -151,26 +181,27 @@ func (m *MemoryFederationStorage) HasLinksForProvider(_ context.Context, tenantI
 	return false, nil
 }
 
-// linkScanStopError ends a link-index scan at its first entry.
-type linkScanStopError struct{}
-
-func (linkScanStopError) Error() string { return "link scan stopped at first entry" }
-
 // HasLinksForProvider routes by tenantID and reports whether the tenant's
-// external-id index holds any entry under providerID.
+// external-id index holds a link of providerID. An index entry whose record is
+// missing resolves no login and does not count, and neither does the link of a
+// provider whose ID extends providerID.
 func (s *BackendFederationStorage) HasLinksForProvider(ctx context.Context, tenantID, providerID string) (bool, error) {
 	ctx = withTenant(ctx, tenantID)
-	found := false
-	err := s.kv.Scan(ctx, keyPrefixLinkExternalIdx+providerID+"/", func(string, []byte) error {
-		found = true
-		return linkScanStopError{}
-	})
-	if found {
-		return true, nil
-	}
-	var stop linkScanStopError
-	if err != nil && !errors.As(err, &stop) {
+	entries, err := s.providerLinkIndex(ctx, providerID)
+	if err != nil {
 		return false, err
+	}
+	for _, entry := range entries {
+		link, err := s.getRouted(ctx, entry.fullID)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return false, err
+		}
+		if link.ProviderID == providerID {
+			return true, nil
+		}
 	}
 	return false, nil
 }

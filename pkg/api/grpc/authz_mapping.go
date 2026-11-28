@@ -409,7 +409,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// decided by the handler from stored state
 	// (FederationServer.requireProviderRebindGrant).
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
+	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} — deleting a
+	// provider that has linked accounts removes those links and also takes
+	// roles:assign, decided by the handler from stored state
+	// (FederationServer.requireProviderDeleteGrant).
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},

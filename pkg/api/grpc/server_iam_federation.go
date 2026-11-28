@@ -162,7 +162,23 @@ func (s *FederationServer) requireProviderRebindGrant(ctx context.Context, store
 	return requireCallerGrant(ctx, "roles", "assign")
 }
 
-// DeleteProvider removes an external provider.
+// requireProviderDeleteGrant takes roles:assign from a caller deleting a
+// provider that has linked accounts, since the delete removes those links. A
+// link lookup that fails refuses the delete.
+func (s *FederationServer) requireProviderDeleteGrant(ctx context.Context, tenantID, providerID string) error {
+	needs, err := iam.ProviderDeleteNeedsRoleAssign(ctx, s.federationManager, tenantID, providerID)
+	if err != nil {
+		s.logger.WithError(err).Warn("Refused provider delete: its further grant could not be decided")
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	if !needs {
+		return nil
+	}
+	return requireCallerGrant(ctx, "roles", "assign")
+}
+
+// DeleteProvider removes an external provider and its account links. A
+// provider with linked accounts also takes roles:assign.
 func (s *FederationServer) DeleteProvider(ctx context.Context, req *iampb.DeleteProviderRequest) (*iampb.DeleteProviderResponse, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id":   req.TenantId,
@@ -177,6 +193,9 @@ func (s *FederationServer) DeleteProvider(ctx context.Context, req *iampb.Delete
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+	if err := s.requireProviderDeleteGrant(ctx, req.TenantId, req.ProviderId); err != nil {
+		return nil, err
 	}
 
 	if err := s.federationManager.DeleteProvider(ctx, req.TenantId, req.ProviderId); err != nil {
