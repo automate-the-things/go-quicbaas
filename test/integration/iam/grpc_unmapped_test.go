@@ -65,6 +65,24 @@ func expectRoleRefusedOnGRPC(t *testing.T, c *iamCLITestContext, args ...string)
 	return true
 }
 
+// crossScopeRefusal is the text of the refusal a tenant-local identity gets
+// for a permission that only the system tenant may hold (tenants:create).
+const crossScopeRefusal = "cross-scope permission requires system tenant"
+
+// expectCrossScopeRefusal runs args through c and asserts that the call was
+// refused because it takes a permission that only the system tenant may hold.
+// A tenant session holds only tenant-local grants, so every transport refuses
+// it alike.
+func expectCrossScopeRefusal(t *testing.T, c *iamCLITestContext, args ...string) {
+	t.Helper()
+	stderr, err := c.runExpectError(args...)
+	require.Error(t, err, "[%s] %v: a tenant session must be refused a system-tenant grant: %s", c.protocol, args, stderr)
+	require.True(t, strings.Contains(stderr, "PermissionDenied") || strings.Contains(stderr, "FORBIDDEN"),
+		"[%s] %v should be refused with PermissionDenied or FORBIDDEN: %s", c.protocol, args, stderr)
+	require.Contains(t, stderr, crossScopeRefusal,
+		"[%s] %v should be refused as a system-tenant permission: %s", c.protocol, args, stderr)
+}
+
 // expectRefusedOnGRPC runs call when protocol goes through the gRPC method
 // authorizer (gRPC and the Unix socket) and asserts that it was refused for
 // having no permission mapping. It returns true when it asserted the refusal

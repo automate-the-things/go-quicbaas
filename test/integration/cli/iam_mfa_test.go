@@ -388,9 +388,6 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
-		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
-			return
-		}
 		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa backup-codes status --output json should succeed: stdout=%s stderr=%s", stdout, stderr)
 
