@@ -66,9 +66,7 @@ type InviteMetadata struct {
 
 // InviteActivation is the outcome of a successful activation.
 type InviteActivation struct {
-	// UserID is the activated user. It is zero when PIV activation
-	// succeeded but the consumed invite could no longer be resolved to read
-	// it back; the activation itself committed.
+	// UserID is the activated user.
 	UserID uint64
 
 	// Warning records a non-fatal irregularity behind an otherwise
@@ -296,21 +294,14 @@ func (s *inviteActivationService) ActivatePIV(ctx context.Context, tenantID, tok
 	}
 
 	// PIVActivator resolves the invite before it parses the certificate and
-	// consumes it last, so the lookup, validation and redeem are its own.
-	if err := activator.Activate(ctx, tenantID, token, certPEM); err != nil {
+	// consumes it last, so the lookup, validation and redeem are its own. The
+	// user ID comes from the invite it resolved before consuming it: a
+	// consumed invite no longer resolves, so it cannot be read back here.
+	userID, err := activator.ActivateUser(ctx, tenantID, token, certPEM)
+	if err != nil {
 		return nil, err
 	}
-
-	// Activation committed; reading the user id back from the consumed
-	// invite is cosmetic, so a failure leaves it empty rather than failing
-	// a request whose side effect already happened.
-	activation := &InviteActivation{}
-	if inviteStore, storeErr := s.inviteStore(ctx); storeErr == nil {
-		if record, lookupErr := inviteStore.Lookup(ctx, tenantID, token); lookupErr == nil && record != nil {
-			activation.UserID = record.UserID
-		}
-	}
-	return activation, nil
+	return &InviteActivation{UserID: userID}, nil
 }
 
 // usableInvite validates the scope and resolves the token to an invite that
