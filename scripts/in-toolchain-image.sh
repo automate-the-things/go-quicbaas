@@ -39,17 +39,23 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+# require_cpu_count exits 2 unless $2 is a decimal integer from 1 to 999999
+# with no leading zero: "00" would be a zero CPU quota and -p=00, and a value
+# past the shell's integer range would make the -gt comparisons below fail
+# quietly inside an if, so Docker would still be asked.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
 # IN_IMAGE_CPUS_MAX (default 8) caps the stage's --cpus, GOMAXPROCS and -p,
 # whatever the job's cgroup or nproc reports: on a 112-CPU runner host with no
 # job quota the stage would otherwise take every CPU, outside the host's CI
 # CPU budget.
 cpus_max=${IN_IMAGE_CPUS_MAX:-8}
-case $cpus_max in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS_MAX must be a positive integer: $cpus_max" >&2; exit 2 ;;
-esac
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
 if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
 # CI_CGROUP_PARENT (default ci.slice) is the container's --cgroup-parent, so
 # the runner host's ci.slice bounds every CI container together; without it a

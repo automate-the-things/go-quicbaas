@@ -330,19 +330,25 @@ func TestInImageCPUsNeverExceedTheDefaultCapUnset(t *testing.T) {
 	}
 }
 
+// A zero-valued count such as "00" would pass a zero CPU quota and -p=00, and
+// one past the shell's integer range would make the cap comparison fail inside
+// an if, so Docker would still be asked: both exit 2 before Docker runs.
 func TestInImageCPUsMaxRejectsAnInvalidValueBeforeDocker(t *testing.T) {
-	for _, value := range []string{"0", "-1", "abc", "1.5"} {
-		t.Run(value, func(t *testing.T) {
-			run := runInToolchainImage(t, map[string]string{"IN_IMAGE_CPUS_MAX": value}, nil)
-			if run.exitCode != 2 {
-				t.Errorf("exit code = %d, want 2", run.exitCode)
-			}
-			if !strings.Contains(run.stderr, "IN_IMAGE_CPUS_MAX") {
-				t.Errorf("stderr %q does not name IN_IMAGE_CPUS_MAX", run.stderr)
-			}
-			if len(run.invocations) != 0 {
-				t.Errorf("docker was invoked: %q", run.invocations)
-			}
-		})
+	values := []string{"0", "00", "007", "-1", "abc", "1.5", "1000000", "9223372036854775808", "99999999999999999999"}
+	for _, name := range []string{"IN_IMAGE_CPUS_MAX", "IN_IMAGE_CPUS"} {
+		for _, value := range values {
+			t.Run(name+"="+value, func(t *testing.T) {
+				run := runInToolchainImage(t, map[string]string{name: value}, nil)
+				if run.exitCode != 2 {
+					t.Errorf("exit code = %d, want 2", run.exitCode)
+				}
+				if !strings.Contains(run.stderr, name+" must be") {
+					t.Errorf("stderr %q does not name %s", run.stderr, name)
+				}
+				if len(run.invocations) != 0 {
+					t.Errorf("docker was invoked: %q", run.invocations)
+				}
+			})
+		}
 	}
 }
