@@ -30,6 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// gdprDefaultGracePeriodDays is the server's default deletion grace period
+// (iam.DefaultGracePeriodDays), which an omitted or zero grace period takes.
+const gdprDefaultGracePeriodDays = 30
+
 // ConsentRequest represents a request to grant consent.
 type ConsentRequest struct {
 	Purpose   string     `json:"purpose"`
@@ -1030,7 +1034,7 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 		name            string
 		gracePeriodDays int
 	}{
-		{"ZeroDays_Immediate", 0},
+		{"ZeroDays_DefaultGrace", 0},
 		{"OneDay", 1},
 		{"FourteenDays", 14},
 		{"ThirtyDays", 30},
@@ -1063,21 +1067,19 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			err = json.NewDecoder(resp.Body).Decode(&result)
 			require.NoError(t, err)
 
-			if tc.gracePeriodDays == 0 {
-				// For immediate deletion, grace period should be now or very close
-				if result.GracePeriodEndsAt != nil {
-					diff := time.Until(*result.GracePeriodEndsAt)
-					assert.Less(t, diff, time.Minute, "Immediate deletion should have no grace period")
-				}
-			} else {
-				require.NotNil(t, result.GracePeriodEndsAt)
-				expectedEnd := time.Now().Add(time.Duration(tc.gracePeriodDays) * 24 * time.Hour)
-				diff := result.GracePeriodEndsAt.Sub(expectedEnd)
-				if diff < 0 {
-					diff = -diff
-				}
-				assert.Less(t, diff, 5*time.Minute, "Grace period should match requested days")
+			// A zero grace period takes the default window of 30 days; it
+			// never erases at once.
+			wantDays := tc.gracePeriodDays
+			if wantDays == 0 {
+				wantDays = gdprDefaultGracePeriodDays
 			}
+			require.NotNil(t, result.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(time.Duration(wantDays) * 24 * time.Hour)
+			diff := result.GracePeriodEndsAt.Sub(expectedEnd)
+			if diff < 0 {
+				diff = -diff
+			}
+			assert.Less(t, diff, 5*time.Minute, "Grace period should match requested days")
 		})
 	}
 }
@@ -1151,10 +1153,10 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
 
-	// Request immediate deletion
+	// Request deletion with a zero grace period (takes the default window)
 	deletionReq := DeletionRequest{
 		Reason:          "Immediate deletion",
-		GracePeriodDays: 0, // Immediate
+		GracePeriodDays: 0,
 	}
 
 	body, err := json.Marshal(deletionReq)
@@ -1234,7 +1236,9 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	require.NoError(t, err)
 	resp.Body.Close()
 
-	// Request immediate deletion
+	// A deletion request with a zero grace period takes the default window,
+	// so it stays pending and the user's data stays in place. Processing
+	// after the window is covered by the pkg/iam ProcessDeletion tests.
 	deletionReq := DeletionRequest{
 		Reason:          "Complete deletion test",
 		GracePeriodDays: 0,
@@ -1250,48 +1254,25 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	var result DeletionResponse
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
-	deletionID := result.ID
+	assert.Equal(t, "pending", result.Status, "Deletion should wait out its grace period")
+	require.NotNil(t, result.GracePeriodEndsAt, "Deletion should carry a grace window")
+	expectedEnd := time.Now().Add(gdprDefaultGracePeriodDays * 24 * time.Hour)
+	assert.WithinDuration(t, expectedEnd, *result.GracePeriodEndsAt, 5*time.Minute)
 
-	// Wait for deletion to complete
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	var finalStatus DeletionResponse
-	for {
-		resp, err = cluster.rawGet(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
-		require.NoError(t, err)
-
-		err = json.NewDecoder(resp.Body).Decode(&finalStatus)
-		resp.Body.Close()
-		require.NoError(t, err)
-
-		if finalStatus.Status == "completed" || finalStatus.Status == "failed" {
-			break
-		}
-
-		if !pause(ctx, 250*time.Millisecond) {
-			break
-		}
-	}
-
-	assert.Equal(t, "completed", finalStatus.Status, "Deletion should complete successfully")
-	assert.NotNil(t, finalStatus.CompletedAt, "CompletedAt should be set")
-	assert.NotNil(t, finalStatus.DeletedDataSummary, "Deletion summary should be provided")
-
-	// Verify user data is actually deleted
+	// The user still exists while the request is in its grace period
 	resp, err = cluster.rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID,
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
-	assert.Equal(t, http.StatusNotFound, resp.StatusCode, "User should not exist after deletion")
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "User should exist during the grace period")
 }
 
 // TestGDPR_ProcessDeletion_PartialCategories tests deleting specific categories only.
@@ -1828,7 +1809,7 @@ func TestGDPR_PartialDeletion(t *testing.T) {
 		Reason:             "User requested session cleanup",
 		DeleteCategories:   []string{"sessions"},
 		PreserveCategories: []string{"profile"},
-		GracePeriodDays:    0, // Immediate
+		GracePeriodDays:    0, // takes the default window
 	}
 
 	body, err := json.Marshal(deletionReq)

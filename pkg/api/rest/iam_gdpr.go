@@ -599,6 +599,19 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An omitted or zero grace period takes the default window, as the MCP
+	// deletion request does, so a request never erases at once by leaving
+	// the field out. A negative one is refused.
+	gracePeriodDays := req.GracePeriodDays
+	if gracePeriodDays < 0 {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "grace_period_days must not be negative"))
+		return
+	}
+	if gracePeriodDays == 0 {
+		gracePeriodDays = iam.DefaultGracePeriodDays
+	}
+
 	// Default requested_by to user if not specified
 	requestedBy := userID
 	if req.RequestedBy != "" {
@@ -633,7 +646,7 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Request deletion
-	deletionReq, err := manager.RequestDeletion(ctx, tenantID, userID, requestedBy, req.Reason, req.DeleteCategories, req.PreserveCategories, req.GracePeriodDays)
+	deletionReq, err := manager.RequestDeletion(ctx, tenantID, userID, requestedBy, req.Reason, req.DeleteCategories, req.PreserveCategories, gracePeriodDays)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
