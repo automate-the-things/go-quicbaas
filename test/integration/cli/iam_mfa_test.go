@@ -50,6 +50,9 @@ func TestIAMMFAStatus(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa status should succeed: stdout=%s stderr=%s", stdout, stderr)
 
@@ -84,6 +87,9 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 		}
 		stdout, stderr, err := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -122,6 +128,9 @@ func TestIAMMFAEnroll(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		stdout, stderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -167,6 +176,9 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 		if runner.IsSkipped(enrollCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa enroll --method totp should succeed: stdout=%s stderr=%s", stdout, stderr)
 
@@ -205,6 +217,9 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		stdout, enrollStderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+enrollStderr)
@@ -267,6 +282,9 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 		if runner.IsSkipped(disableCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		skipIfNoMFAService(t, err, stdout+stderr)
 
 		combined := stdout + stderr
@@ -314,6 +332,9 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
@@ -367,6 +388,9 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 		if runner.IsSkipped(statusCmd) {
 			return
 		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
+			return
+		}
 		skipIfNoMFAService(t, err, stdout+stderr)
 		require.NoError(t, err, "iam mfa backup-codes status --output json should succeed: stdout=%s stderr=%s", stdout, stderr)
 
@@ -406,6 +430,9 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
@@ -465,6 +492,9 @@ func TestIAMMFALifecycle(t *testing.T) {
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
 		statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, statusErr, statusStdout+statusStderr) {
 			return
 		}
 		skipIfNoMFAService(t, statusErr, statusStdout+statusStderr)
@@ -556,6 +586,10 @@ func extractEnrollmentID(stdout string) string {
 	return ""
 }
 
+// The MFA tools carry no MCP permission registration on purpose
+// (pkg/api/mcp/authz_qrdb_unmapped.go), so each test first asserts that MCP
+// refuses its first MFA command and ends there on MCP.
+//
 // skipIfNoMFAService skips the test when the node does not serve the gRPC
 // MFAService: pkg/server registers it only on nodes with an MFA manager, and
 // the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other
