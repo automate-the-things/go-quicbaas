@@ -466,38 +466,54 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Apply updates to existing provider
+	// Apply updates to a copy, so the stored provider stays the baseline
+	// the further-grant decision below compares against.
+	updated := *existing
 	if req.Name != nil {
-		existing.Name = *req.Name
+		updated.Name = *req.Name
 	}
 	if req.Enabled != nil {
-		existing.Enabled = *req.Enabled
+		updated.Enabled = *req.Enabled
 	}
 	if req.ClientID != nil {
-		existing.ClientID = *req.ClientID
+		updated.ClientID = *req.ClientID
 	}
 	if req.ClientSecret != nil {
-		existing.ClientSecret = *req.ClientSecret
+		updated.ClientSecret = *req.ClientSecret
 	}
 	if req.Issuer != nil {
-		existing.IssuerURL = *req.Issuer
+		updated.IssuerURL = *req.Issuer
 	}
 	if req.AuthURL != nil {
-		existing.AuthURL = *req.AuthURL
+		updated.AuthURL = *req.AuthURL
 	}
 	if req.TokenURL != nil {
-		existing.TokenURL = *req.TokenURL
+		updated.TokenURL = *req.TokenURL
 	}
 	if req.UserInfoURL != nil {
-		existing.UserInfoURL = *req.UserInfoURL
+		updated.UserInfoURL = *req.UserInfoURL
 	}
 	if req.Scopes != nil {
-		existing.Scopes = *req.Scopes
+		updated.Scopes = *req.Scopes
 	}
-	existing.Updated = time.Now()
+	updated.Updated = time.Now()
+
+	// An update that rebinds a provider which grants roles or already has
+	// linked accounts also takes roles:assign. The decision fails closed: an
+	// error refuses the update.
+	needsRoleAssign, err := iam.ProviderUpdateNeedsRoleAssign(ctx, mgr, existing, &updated)
+	if err != nil {
+		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+			Reason: "the grant this provider update takes could not be decided",
+		})
+		return
+	}
+	if needsRoleAssign && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
 
 	// Update provider
-	if err := mgr.UpdateProvider(ctx, existing); err != nil {
+	if err := mgr.UpdateProvider(ctx, &updated); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
@@ -508,11 +524,11 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		iam.AuditCategoryAdministration,
 		"update_provider",
 		iam.AuditOutcomeSuccess,
-		&iam.AuditResource{Type: "federation_provider", ID: existing.ID, Name: existing.Name},
+		&iam.AuditResource{Type: "federation_provider", ID: updated.ID, Name: updated.Name},
 		map[string]interface{}{"provider_id": providerID},
 	)
 
-	RespondJSON(w, r, http.StatusOK, existing.Redacted())
+	RespondJSON(w, r, http.StatusOK, updated.Redacted())
 }
 
 // DeleteProvider handles DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} - Delete a provider.

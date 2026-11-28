@@ -404,7 +404,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} — REST gates the
 	// update with tenants:create, and gRPC mirrors it. A request setting
 	// provisioning, account linking or default roles also takes roles:assign
-	// (grpcRequestPermissions).
+	// (grpcRequestPermissions). An update that rebinds a stored provider
+	// which grants roles or has linked accounts also takes roles:assign,
+	// decided by the handler from stored state
+	// (FederationServer.requireProviderRebindGrant).
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
 	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},

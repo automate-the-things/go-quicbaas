@@ -16,6 +16,8 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"maps"
+	"slices"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -127,6 +129,10 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 
 	provider := mergeProtoUpdateToExternalProvider(req, existing)
 
+	if err := s.requireProviderRebindGrant(ctx, existing, provider); err != nil {
+		return nil, err
+	}
+
 	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
 	}
@@ -138,6 +144,22 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	}
 
 	return convertExternalProviderToProto(updated), nil
+}
+
+// requireProviderRebindGrant refuses an update that rebinds a provider which
+// grants roles or already has linked accounts unless the caller also holds
+// roles:assign (iam.ProviderUpdateNeedsRoleAssign). It fails closed: a
+// decision that errors refuses the update.
+func (s *FederationServer) requireProviderRebindGrant(ctx context.Context, stored, updated *iam.ExternalProvider) error {
+	needs, err := iam.ProviderUpdateNeedsRoleAssign(ctx, s.federationManager, stored, updated)
+	if err != nil {
+		s.logger.WithError(err).Warn("Refused provider update: its further grant could not be decided")
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	if !needs {
+		return nil
+	}
+	return requireCallerGrant(ctx, "roles", "assign")
 }
 
 // DeleteProvider removes an external provider.
@@ -482,17 +504,44 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 		provider.DefaultRoles = req.DefaultRoles
 	}
 	if req.ClaimMappings != nil {
-		provider.ClaimMappings = &iam.ClaimMappings{
-			Subject:    req.ClaimMappings.Subject,
-			Email:      req.ClaimMappings.Email,
-			Name:       req.ClaimMappings.Name,
-			Groups:     req.ClaimMappings.Groups,
-			Roles:      req.ClaimMappings.Roles,
-			Attributes: req.ClaimMappings.Attributes,
-		}
+		provider.ClaimMappings = mergeProtoClaimMappings(req.ClaimMappings, existing.ClaimMappings)
 	}
 
 	return &provider
+}
+
+// mergeProtoClaimMappings overlays the claim-mapping fields an update sets
+// onto the stored mappings. A field the request leaves empty keeps its stored
+// value, so the group-to-role and group-to-scope mappings, which the proto
+// does not carry, survive a gRPC update. Attributes, when sent, replace the
+// stored attribute map. The stored mappings are not modified.
+func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings) *iam.ClaimMappings {
+	var merged iam.ClaimMappings
+	if stored != nil {
+		merged = *stored
+		merged.Attributes = maps.Clone(stored.Attributes)
+		merged.GroupRoleMappings = slices.Clone(stored.GroupRoleMappings)
+		merged.GroupScopeMappings = slices.Clone(stored.GroupScopeMappings)
+	}
+	if v := req.GetSubject(); v != "" {
+		merged.Subject = v
+	}
+	if v := req.GetEmail(); v != "" {
+		merged.Email = v
+	}
+	if v := req.GetName(); v != "" {
+		merged.Name = v
+	}
+	if v := req.GetGroups(); v != "" {
+		merged.Groups = v
+	}
+	if v := req.GetRoles(); v != "" {
+		merged.Roles = v
+	}
+	if attrs := req.GetAttributes(); len(attrs) > 0 {
+		merged.Attributes = maps.Clone(attrs)
+	}
+	return &merged
 }
 
 // convertExternalProviderToProto converts a domain ExternalProvider to proto.
