@@ -18,6 +18,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // RBACAuthorizer is the SINGLE decision point PolicyEngine.Evaluate
@@ -376,17 +378,37 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 	}
 
 	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
-		return &CheckResponse{
-			Allowed:          false,
-			Reason:           "denied: " + authErr.Error(),
-			EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-		}, nil
+		resp := deniedCheckResponse(authErr)
+		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+		return resp, nil
 	}
+	// qrdb's authorizer returns nil on an allow and names no policy, so
+	// MatchedPolicy and MatchedRule stay empty here (see SimulatePolicy's
+	// scope note).
 	return &CheckResponse{
 		Allowed:          true,
 		Reason:           "allowed",
 		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
 	}, nil
+}
+
+// deniedCheckResponse builds the denial Evaluate reports for authErr. When
+// an explicit ABAC deny rule decided the request, qrdb's authorizer returns
+// a *qrdbsdk.ABACPolicyDeniedError naming that policy and rule; the response
+// carries both. Any other error (an RBAC denial, an evaluation failure)
+// names no policy, so MatchedPolicy and MatchedRule stay empty. Only the
+// attribution comes from the error: the request is denied either way.
+func deniedCheckResponse(authErr error) *CheckResponse {
+	resp := &CheckResponse{
+		Allowed: false,
+		Reason:  "denied: " + authErr.Error(),
+	}
+	var denied *qrdbsdk.ABACPolicyDeniedError
+	if errors.As(authErr, &denied) {
+		resp.MatchedPolicy = denied.Policy
+		resp.MatchedRule = denied.Rule
+	}
+	return resp
 }
 
 // ClearCache clears the policy cache. Retained for API compatibility; qrdb's
