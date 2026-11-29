@@ -1,8 +1,9 @@
 #!/bin/sh
 # shard_packages.sh selects the integration packages one CI shard runs.
 #
-#   shard_packages.sh SHARD   read package import paths on stdin, one per line,
-#                             and print the ones shard SHARD runs
+#   shard_packages.sh SHARD   read package import paths on stdin, one per line
+#                             (the last line may lack its newline), and print
+#                             the ones shard SHARD runs
 #   shard_packages.sh --list  print the shard names, in order
 #
 # The shards split the suite by package so each fits its own job limit:
@@ -52,7 +53,7 @@ shard_of() {
 
 case "$shard" in
 '')
-	while IFS= read -r pkg; do
+	while IFS= read -r pkg || [ -n "$pkg" ]; do
 		[ -n "$pkg" ] || continue
 		echo "$pkg"
 	done
@@ -66,7 +67,7 @@ cli | iam | core | rest) ;;
 esac
 
 selected=0
-while IFS= read -r pkg; do
+while IFS= read -r pkg || [ -n "$pkg" ]; do
 	[ -n "$pkg" ] || continue
 	if [ "$(shard_of "$pkg")" = "$shard" ]; then
 		echo "$pkg"

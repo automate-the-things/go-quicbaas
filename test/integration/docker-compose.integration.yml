@@ -320,7 +320,7 @@ services:
           echo 'Phase 1: non-ollama integration packages...' &&
           echo '' &&
           BASE_PKGS=$$(go list -tags \"$$BASE_TAGS\" $$ALL_PKG_ROOT $$CMD_E2E_PKGS | grep -vE \"$$OLLAMA_PKGS_RE\" | grep -vE \"$$SEAL_LANE_PKGS_RE\") &&
-          BASE_PKGS=$$(printf '%s\n' $$BASE_PKGS | sh test/integration/shard_packages.sh \"$${QUICBAAS_TEST_SHARD:-}\") &&
+          BASE_PKGS=$$(printf '%s\\n' $$BASE_PKGS | sh test/integration/shard_packages.sh \"$${QUICBAAS_TEST_SHARD:-}\") &&
           echo \"Shard: $${QUICBAAS_TEST_SHARD:-all}\" &&
           sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" '' $$BASE_PKGS;
           OVERALL_EXIT=$$?;

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -112,5 +113,35 @@ func TestIntegrationShardsGetTheirOwnRunID(t *testing.T) {
 			t.Errorf("shards %s and %s share run id %q", other, shard, id)
 		}
 		seen[id] = shard
+	}
+}
+
+// TestIntegrationShardPipelineKeepsNewlines guards the integration-test
+// service's shard pipeline. Compose splits `command:` with shell-word rules,
+// and inside double quotes `\n` loses its backslash, so `printf '%s\n'`
+// reaches bash as `printf '%sn'`: every package on one unterminated line, and
+// every shard selects nothing. The command must write `\\n`, like its
+// BASE_TAGS line.
+func TestIntegrationShardPipelineKeepsNewlines(t *testing.T) {
+	compose, err := os.ReadFile(filepath.Join(repoRoot, "test/integration/docker-compose.integration.yml"))
+	if err != nil {
+		t.Fatalf("read docker-compose.integration.yml: %v", err)
+	}
+	singleBackslashN := regexp.MustCompile(`(^|[^\\])\\n`)
+	found := false
+	for i, line := range strings.Split(string(compose), "\n") {
+		if !strings.Contains(line, "shard_packages.sh") || !strings.Contains(line, "printf") {
+			continue
+		}
+		found = true
+		if singleBackslashN.MatchString(line) {
+			t.Errorf("docker-compose.integration.yml:%d: the shard pipeline writes a single-backslash \\n, which compose turns into n; write \\\\n:\n%s", i+1, strings.TrimSpace(line))
+		}
+		if !strings.Contains(line, `printf '%s\\n'`) {
+			t.Errorf("docker-compose.integration.yml:%d: the shard pipeline's printf format is not '%%s\\\\n':\n%s", i+1, strings.TrimSpace(line))
+		}
+	}
+	if !found {
+		t.Fatal("docker-compose.integration.yml has no printf line piping into shard_packages.sh")
 	}
 }
