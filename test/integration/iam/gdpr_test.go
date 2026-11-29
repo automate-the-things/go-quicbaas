@@ -34,6 +34,10 @@ import (
 // (iam.DefaultGracePeriodDays), which an omitted or zero grace period takes.
 const gdprDefaultGracePeriodDays = 30
 
+// gdprMaxGracePeriodDays is the longest grace period a deletion request may
+// ask for; a longer one is refused.
+const gdprMaxGracePeriodDays = 90
+
 // ConsentRequest represents a request to grant consent.
 type ConsentRequest struct {
 	Purpose   string     `json:"purpose"`
@@ -102,6 +106,7 @@ type DeletionResponse struct {
 	Status             string           `json:"status"`
 	DeleteCategories   []string         `json:"delete_categories,omitempty"`
 	PreserveCategories []string         `json:"preserve_categories,omitempty"`
+	RequestedBy        string           `json:"requested_by"`
 	RequestedAt        time.Time        `json:"requested_at"`
 	GracePeriodEndsAt  *time.Time       `json:"grace_period_ends_at,omitempty"`
 	StartedAt          *time.Time       `json:"started_at,omitempty"`
@@ -224,6 +229,15 @@ type MFAInfoExport struct {
 
 // generateGDPRUserID generates a unique user ID for GDPR tests, in the
 // decimal uint64 form the API reads a user ID in (since #389).
+// assertDeletionRequester asserts that a deletion request records its
+// requester as an account id.
+func assertDeletionRequester(t *testing.T, result DeletionResponse) {
+	t.Helper()
+	require.NotEmpty(t, result.RequestedBy, "Deletion should record its requester")
+	_, err := strconv.ParseUint(result.RequestedBy, 10, 64)
+	assert.NoError(t, err, "Requester should be an account id")
+}
+
 func generateGDPRUserID() string {
 	return generateUniqueUserID()
 }
@@ -1033,11 +1047,14 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 	testCases := []struct {
 		name            string
 		gracePeriodDays int
+		wantDays        int
 	}{
-		{"ZeroDays_DefaultGrace", 0},
-		{"OneDay", 1},
-		{"FourteenDays", 14},
-		{"ThirtyDays", 30},
+		{"ZeroDays_DefaultGrace", 0, gdprDefaultGracePeriodDays},
+		{"NegativeDays_DefaultGrace", -1, gdprDefaultGracePeriodDays},
+		{"OneDay", 1, 1},
+		{"FourteenDays", 14, 14},
+		{"ThirtyDays", 30, 30},
+		{"NinetyDays", gdprMaxGracePeriodDays, gdprMaxGracePeriodDays},
 	}
 
 	for _, tc := range testCases {
@@ -1061,18 +1078,17 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
-			assert.Equal(t, http.StatusAccepted, resp.StatusCode)
+			require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 			var result DeletionResponse
 			err = json.NewDecoder(resp.Body).Decode(&result)
 			require.NoError(t, err)
 
-			// A zero grace period takes the default window of 30 days; it
-			// never erases at once.
-			wantDays := tc.gracePeriodDays
-			if wantDays == 0 {
-				wantDays = gdprDefaultGracePeriodDays
-			}
+			// A grace period of zero or less takes the default window; no
+			// request is erased at once.
+			assert.Equal(t, "pending", result.Status)
+			assertDeletionRequester(t, result)
+			wantDays := tc.wantDays
 			require.NotNil(t, result.GracePeriodEndsAt)
 			expectedEnd := time.Now().Add(time.Duration(wantDays) * 24 * time.Hour)
 			diff := result.GracePeriodEndsAt.Sub(expectedEnd)
@@ -1080,6 +1096,42 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 				diff = -diff
 			}
 			assert.Less(t, diff, 5*time.Minute, "Grace period should match requested days")
+		})
+	}
+
+	// A grace period above the maximum is refused and records nothing.
+	for _, days := range []int{gdprMaxGracePeriodDays + 1, 106752} {
+		t.Run("AboveMaximum_"+strconv.Itoa(days), func(t *testing.T) {
+			userID := generateGDPRUserID()
+			userID = createTestUser(t, cluster, tenantID, userID)
+
+			body, err := json.Marshal(DeletionRequest{
+				Reason:          "Custom grace period test",
+				GracePeriodDays: days,
+			})
+			require.NoError(t, err)
+
+			resp, err := cluster.rawPost(
+				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+
+			assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+			// The user is untouched, and a valid request is still accepted.
+			body, err = json.Marshal(DeletionRequest{Reason: "Custom grace period test", GracePeriodDays: 1})
+			require.NoError(t, err)
+			retry, err := cluster.rawPost(
+				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
+				"application/json",
+				bytes.NewReader(body),
+			)
+			require.NoError(t, err)
+			defer retry.Body.Close()
+			assert.Equal(t, http.StatusAccepted, retry.StatusCode)
 		})
 	}
 }
@@ -1142,7 +1194,9 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	assert.NotNil(t, cancelResult.CancelledAt, "CancelledAt should be set")
 }
 
-// TestGDPR_CancelDeletion_AfterProcessing tests that cancellation fails after processing starts.
+// TestGDPR_CancelDeletion_AfterProcessing tests that a deletion request is
+// not processed on submission, that cancelling it records the authenticated
+// caller, and that a request no longer pending cannot be cancelled again.
 func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	cluster := setupGDPRCluster(t)
 	defer cluster.Close()
@@ -1169,48 +1223,71 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	var result DeletionResponse
 	err = json.NewDecoder(resp.Body).Decode(&result)
 	require.NoError(t, err)
 
 	deletionID := result.ID
+	require.NotEmpty(t, deletionID)
+	require.Equal(t, "pending", result.Status)
+	assertDeletionRequester(t, result)
 
-	// Poll the current status until processing starts (the status leaves
-	// "pending"), for at most 5 seconds: processing may not start at all
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Nothing processes the request on submission: for a short while it
+	// stays pending, with no processing timestamps.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	var statusResult DeletionResponse
+	deletionURL := cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID
 	for {
-		resp, err = cluster.rawGet(
-			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID,
-		)
+		resp, err = cluster.rawGet(deletionURL)
 		require.NoError(t, err)
 
+		var statusResult DeletionResponse
 		err = json.NewDecoder(resp.Body).Decode(&statusResult)
 		resp.Body.Close()
 		require.NoError(t, err)
 
-		if statusResult.Status != "pending" || !pause(ctx, 250*time.Millisecond) {
+		require.Equal(t, "pending", statusResult.Status, "Deletion should not be processed on submission")
+		require.Nil(t, statusResult.StartedAt)
+		require.Nil(t, statusResult.CompletedAt)
+
+		if !pause(ctx, 250*time.Millisecond) {
 			break
 		}
 	}
 
-	// If already processing or completed, cancellation should fail
-	if statusResult.Status == "processing" || statusResult.Status == "completed" {
-		req, err := http.NewRequest(
-			http.MethodDelete,
-			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion/"+deletionID,
-			nil,
-		)
-		require.NoError(t, err)
+	// Cancel it, naming another canceller in the query: the record names
+	// the authenticated caller instead.
+	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
+	require.NoError(t, err)
 
-		resp, err = cluster.rawDo(req)
-		require.NoError(t, err)
-		defer resp.Body.Close()
+	resp, err = cluster.rawDo(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
 
-		assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel after processing")
-	}
+	var cancelResult DeletionResponse
+	err = json.NewDecoder(resp.Body).Decode(&cancelResult)
+	require.NoError(t, err)
+
+	assert.Equal(t, deletionID, cancelResult.ID)
+	assert.Equal(t, "cancelled", cancelResult.Status)
+	assert.NotNil(t, cancelResult.CancelledAt)
+	assert.Equal(t, result.RequestedBy, cancelResult.CancelledBy,
+		"Cancellation should record the authenticated caller")
+	assert.NotEqual(t, userID, cancelResult.CancelledBy,
+		"Cancellation should not record the canceller named in the query")
+
+	// The request is no longer pending, so it cannot be cancelled again.
+	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
+	require.NoError(t, err)
+
+	resp, err = cluster.rawDo(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Equal(t, http.StatusConflict, resp.StatusCode, "Should not be able to cancel a request that is no longer pending")
 }
 
 // TestGDPR_ProcessDeletion_Success tests successful data deletion processing.
@@ -1235,16 +1312,18 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	)
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
 	// A deletion request with a zero grace period takes the default window,
 	// so it stays pending and the user's data stays in place. Processing
-	// after the window is covered by the pkg/iam ProcessDeletion tests.
-	deletionReq := DeletionRequest{
-		Reason:          "Complete deletion test",
-		GracePeriodDays: 0,
-	}
-
-	body, err = json.Marshal(deletionReq)
+	// after the window is covered by the pkg/iam ProcessDeletion tests. The
+	// body names another requester; the record names the authenticated
+	// caller instead.
+	body, err = json.Marshal(map[string]any{
+		"reason":            "Complete deletion test",
+		"grace_period_days": 0,
+		"requested_by":      userID,
+	})
 	require.NoError(t, err)
 
 	resp, err = cluster.rawPost(
@@ -1264,6 +1343,24 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	require.NotNil(t, result.GracePeriodEndsAt, "Deletion should carry a grace window")
 	expectedEnd := time.Now().Add(gdprDefaultGracePeriodDays * 24 * time.Hour)
 	assert.WithinDuration(t, expectedEnd, *result.GracePeriodEndsAt, 5*time.Minute)
+	assertDeletionRequester(t, result)
+	assert.NotEqual(t, userID, result.RequestedBy,
+		"Deletion should not record the requester named in the body")
+
+	// The request is still pending when read back
+	resp, err = cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + result.ID,
+	)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var statusResult DeletionResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&statusResult))
+	assert.Equal(t, "pending", statusResult.Status)
+	assert.Nil(t, statusResult.StartedAt)
+	assert.Nil(t, statusResult.CompletedAt)
+	assert.Equal(t, result.RequestedBy, statusResult.RequestedBy)
 
 	// The user still exists while the request is in its grace period
 	resp, err = cluster.rawGet(
@@ -1273,6 +1370,19 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	defer resp.Body.Close()
 
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "User should exist during the grace period")
+
+	// So does the data recorded for the user
+	resp, err = cluster.rawGet(
+		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/marketing",
+	)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "Consent should remain during the grace period")
+
+	var consentResult ConsentResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&consentResult))
+	assert.Equal(t, "marketing", consentResult.Purpose)
+	assert.Equal(t, "granted", consentResult.Status)
 }
 
 // TestGDPR_ProcessDeletion_PartialCategories tests deleting specific categories only.
