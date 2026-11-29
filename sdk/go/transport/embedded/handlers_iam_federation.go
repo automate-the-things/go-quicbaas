@@ -100,17 +100,18 @@ func handleIAMFederationCreateProvider(ctx context.Context, svc service.QuicBaaS
 		return nil, err
 	}
 	provider := &iam.ExternalProvider{
-		ID:            r.ProviderID,
-		TenantID:      tenantID,
-		Name:          r.Name,
-		Type:          iam.ProviderType(r.Type),
-		ClientID:      r.ClientID,
-		ClientSecret:  r.ClientSecret,
-		IssuerURL:     r.IssuerURL,
-		Scopes:        r.Scopes,
-		AutoProvision: r.AutoProvision,
-		AllowLinking:  r.AllowLinking,
-		DefaultRoles:  r.DefaultRoles,
+		ID:                  r.ProviderID,
+		TenantID:            tenantID,
+		Name:                r.Name,
+		Type:                iam.ProviderType(r.Type),
+		ClientID:            r.ClientID,
+		ClientSecret:        r.ClientSecret,
+		IssuerURL:           r.IssuerURL,
+		Scopes:              r.Scopes,
+		AutoProvision:       r.AutoProvision,
+		AllowLinking:        r.AllowLinking,
+		AllowedEmailDomains: r.AllowedEmailDomains,
+		DefaultRoles:        r.DefaultRoles,
 	}
 	if err := mgr.RegisterProvider(ctx, provider); err != nil {
 		return nil, err
@@ -143,7 +144,9 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 	if err != nil {
 		return nil, err
 	}
-	if r.AllowLinking != nil {
+	// Changing the domain list changes which accounts may be linked, so it
+	// needs the same permission as turning linking on.
+	if r.AllowLinking != nil || r.AllowedEmailDomains != nil {
 		if err := requireFederationLinkingPermission(ctx, svc, "UpdateProvider"); err != nil {
 			return nil, err
 		}
@@ -251,6 +254,9 @@ func applyProviderUpdate(p *iam.ExternalProvider, r *cli.UpdateProviderOptions) 
 	if r.AllowLinking != nil {
 		p.AllowLinking = *r.AllowLinking
 	}
+	if r.AllowedEmailDomains != nil {
+		p.AllowedEmailDomains = r.AllowedEmailDomains
+	}
 	if r.DefaultRoles != nil {
 		p.DefaultRoles = r.DefaultRoles
 	}
@@ -263,18 +269,19 @@ func toCLIProvider(p *iam.ExternalProvider) *cli.Provider {
 		return nil
 	}
 	return &cli.Provider{
-		ID:            p.ID,
-		TenantID:      p.TenantID,
-		Name:          p.Name,
-		Type:          string(p.Type),
-		Enabled:       p.Enabled,
-		ClientID:      p.ClientID,
-		IssuerURL:     p.IssuerURL,
-		Scopes:        p.Scopes,
-		AutoProvision: p.AutoProvision,
-		AllowLinking:  p.AllowLinking,
-		DefaultRoles:  p.DefaultRoles,
-		Created:       p.Created,
-		Updated:       p.Updated,
+		ID:                  p.ID,
+		TenantID:            p.TenantID,
+		Name:                p.Name,
+		Type:                string(p.Type),
+		Enabled:             p.Enabled,
+		ClientID:            p.ClientID,
+		IssuerURL:           p.IssuerURL,
+		Scopes:              p.Scopes,
+		AutoProvision:       p.AutoProvision,
+		AllowLinking:        p.AllowLinking,
+		AllowedEmailDomains: p.AllowedEmailDomains,
+		DefaultRoles:        p.DefaultRoles,
+		Created:             p.Created,
+		Updated:             p.Updated,
 	}
 }

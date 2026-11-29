@@ -221,15 +221,17 @@ func TestHandleCallback_LinkTargetGuard(t *testing.T) {
 		})
 	}
 
-	t.Run("empty domain list refuses the link", func(t *testing.T) {
-		h, user := newLinkByEmailHarness(t, NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil))
-		h.provider.AllowedEmailDomains = nil
-		mustUpdateProvider(t, h)
-		res, err := runLinkByEmailLogin(t, h)
-		if !isEmailDomainNotAllowed(err) {
-			t.Fatalf("HandleCallback err = %v, want ErrEmailDomainNotAllowed", err)
+	t.Run("empty domain list is refused at configuration", func(t *testing.T) {
+		h, _ := newLinkByEmailHarness(t, NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil))
+		cleared := *h.provider
+		cleared.AllowedEmailDomains = nil
+		if err := h.manager.UpdateProvider(h.ctx, &cleared); !errors.Is(err, ErrProviderInvalid) {
+			t.Fatalf("UpdateProvider err = %v, want a validation refusal", err)
 		}
-		assertNoLinkByEmail(t, h, user, res)
+		cleared.AllowedEmailDomains = []string{" "}
+		if err := h.manager.UpdateProvider(h.ctx, &cleared); !errors.Is(err, ErrProviderInvalid) {
+			t.Fatalf("UpdateProvider with a blank domain err = %v, want a validation refusal", err)
+		}
 	})
 }
 
@@ -272,13 +274,17 @@ func assertNoLinkAccount(t *testing.T, m *DefaultFederationManager, user *User) 
 func TestLinkAccount_LinkTargetRules(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("empty domain list is refused", func(t *testing.T) {
-		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, nil)
-		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
-		if !isEmailDomainNotAllowed(err) {
-			t.Fatalf("LinkAccount err = %v, want ErrEmailDomainNotAllowed", err)
+	t.Run("empty domain list is refused at configuration", func(t *testing.T) {
+		m, _, _, _, _, _ := setupTestFederationManager(t)
+		p := createTestProvider("tenant1", "nodomains")
+		p.AllowedEmailDomains = nil
+		if err := m.RegisterProvider(ctx, p); !errors.Is(err, ErrProviderInvalid) {
+			t.Fatalf("RegisterProvider err = %v, want a validation refusal", err)
 		}
-		assertNoLinkAccount(t, m, u)
+		p.AllowLinking = false
+		if err := m.RegisterProvider(ctx, p); err != nil {
+			t.Fatalf("RegisterProvider without linking: %v", err)
+		}
 	})
 
 	t.Run("email outside the list is refused", func(t *testing.T) {
