@@ -1711,6 +1711,45 @@ func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.
 	return creds
 }
 
+// setupTenantClient creates tenantID for a test that works inside it and
+// returns the client that acts there, with the function that ends the
+// tenant's use; the caller defers it.
+//
+// REST, QUIC and Embedded: client creates tenantID as the system admin and
+// stays the client. The REST IAM routes act for the tenant the URL names
+// (tenantctx.AdminTarget); ending deletes the tenant.
+//
+// gRPC and the Unix socket: the IAM handlers resolve tenant_id with
+// tenantctx.Target, which refuses a system caller naming another tenant
+// (#1150). The test therefore acts as the tenant's own admin, as a
+// production caller does: helpers.TenantAdmin provisions tenantID with its
+// admin and deletes it when t ends, and the returned client sends that
+// admin's bearer. Ending closes that client.
+func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID, name string) (ProtocolClient, func()) {
+	t.Helper()
+	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket {
+		_, err := client.CreateTenant(ctx, tenantID, name, nil)
+		require.NoError(t, err, "[%s] create tenant %s", protocol, tenantID)
+		return client, func() { _ = client.DeleteTenant(ctx, tenantID) }
+	}
+
+	session := helpers.TenantAdmin(t, cluster.httpEndpoint, tenantID)
+	creds, err := dataplane.NewBearerCredentials(session.Bearer)
+	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
+
+	var tenantClient ProtocolClient
+	if protocol == ProtocolUnixSocket {
+		unixClient, dialErr := NewUnixSocketClient(cluster.unixSocket, creds)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		tenantClient = unixClient
+	} else {
+		grpcClient, dialErr := NewGRPCClient(cluster.grpcEndpoint, creds)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		tenantClient = grpcClient
+	}
+	return tenantClient, func() { _ = tenantClient.Close() }
+}
+
 // allProtocols returns the list of all supported protocols to test.
 // All 5 protocols are included for comprehensive multi-protocol testing:
 // - Embedded: Direct in-process SDK access (skipped in integration tests)
@@ -1834,10 +1873,9 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-user-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "User Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant and act inside it
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
+			defer endTenant()
 
 			email := fmt.Sprintf("user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
@@ -1995,12 +2033,23 @@ func TestPolicyCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Policy Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant and act inside it
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Policy Test Tenant")
+			defer endTenant()
 
 			policyName := fmt.Sprintf("policy-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			// The gRPC policy RPCs take tenants:create/read/delete, a
+			// cross-scope grant only the system tenant holds, and the gRPC
+			// handlers give the system tenant no lift into another tenant
+			// (tenantctx.Target, #1150). The tenant's own admin is refused,
+			// as TestCLIPolicyApply asserts for a tenant session.
+			if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
+				_, err := client.CreatePolicy(ctx, tenantID, policyName, "Test Policy")
+				return err
+			}) {
+				return
+			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -2058,10 +2107,9 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-mfa-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant and user
-			_, err := client.CreateTenant(ctx, tenantID, "MFA Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			// Setup: create the tenant, act inside it, and create a user
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "MFA Test Tenant")
+			defer endTenant()
 
 			email := fmt.Sprintf("mfa-user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
