@@ -175,6 +175,66 @@ func deriveHandle(email string) string {
 	return handle
 }
 
+// provisionRegistrant returns the registrant's account in the new tenant,
+// shaped as a self-registered tenant creator in lifecycle state.
+//
+// The account the ceremony enrolled the passkey on is ADOPTED rather than
+// duplicated. go-xkms's public BeginRegistration creates it at begin, since
+// the WebAuthn user handle is the account id, so by the time finish runs the
+// tenant's email index already holds the registrant's address. A second create
+// was refused with ErrEmailAlreadyExists, and had it succeeded the session
+// minted here would have named an account the passkey does not sign in as.
+// The adopted account cannot belong to anyone else: the tenant was created by
+// this finish, so the only accounts in it are ones this ceremony's begin made.
+//
+// A ceremony that created no account (a manager that defers creation to the
+// caller) gets one created here, exactly as before.
+//
+// qrdb has no active -> pending edge, and the ceremony leaves the account
+// active. When a gate asks for pending and the adopted account cannot get
+// there, it is disabled instead: an account awaiting approval or verification
+// must not authenticate, and ApproveUser's disabled -> active move is legal.
+func provisionRegistrant(ctx context.Context, store *iam.IdentityStore, sess *registrationSession, state iam.Lifecycle) (*iam.User, error) {
+	handle := deriveHandle(sess.email)
+	name := sess.displayName
+	methods := []string{"webauthn"}
+	attributes := map[string]string{
+		"isolation_mode":    sess.isolationMode,
+		"self_registered":   "true",
+		"registration_time": time.Now().UTC().Format(time.RFC3339),
+	}
+
+	existing, err := store.GetUserByEmail(ctx, sess.tenantID, sess.email)
+	if err != nil && !errors.Is(err, iam.ErrUserNotFound) {
+		return nil, err
+	}
+	if err != nil || existing == nil {
+		return store.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
+			Email:       sess.email,
+			Username:    handle,
+			Name:        name,
+			AuthMethods: methods,
+			Lifecycle:   state,
+			Attributes:  attributes,
+		})
+	}
+
+	opts := iam.UpdateUserOptions{
+		Username:    &handle,
+		Name:        &name,
+		AuthMethods: &methods,
+		Attributes:  &attributes,
+	}
+	target := state
+	if existing.Lifecycle != state && !existing.Lifecycle.CanTransitionTo(state) {
+		target = iam.LifecycleDisabled
+	}
+	if target != existing.Lifecycle {
+		opts.Lifecycle = &target
+	}
+	return store.UpdateUser(ctx, sess.tenantID, existing.ID, opts)
+}
+
 // --------------------------------------------------------------------------
 // Registration session store (Option B: in-memory for Phase 2).
 // Phase 4 replaces this with the qrdb-backed persistent store.
@@ -591,18 +651,13 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// leaving an orphan tenant nobody could enter. The display name is the one
 	// the registrant supplied at begin; the store refuses an email-shaped
 	// display name too, which is why begin now rejects one.
-	createdUser, err := identityStore.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
-		Email:       sess.email,
-		Username:    deriveHandle(sess.email),
-		Name:        sess.displayName,
-		AuthMethods: []string{"webauthn"},
-		Lifecycle:   userState,
-		Attributes: map[string]string{
-			"isolation_mode":    sess.isolationMode,
-			"self_registered":   "true",
-			"registration_time": time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	//
+	// The account may already exist: go-xkms's public BeginRegistration creates
+	// it at begin, because the ceremony's user handle is the account's id, and
+	// the passkey this finish just stored is bound to THAT account. Creating a
+	// second one here collided on the tenant's email index and every
+	// self-registration answered 409 "email already exists".
+	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
