@@ -138,8 +138,8 @@ var tenantAdministeringRoutes = map[string]struct{}{
 	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {},
 	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {},
 	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}":  {},
-	// MFA enrollment and backup codes.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll":                   {},
+	// MFA. Enrollment and backup codes answer with second-factor secrets,
+	// which are tenant data, so they are reads and stay off this list.
 	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify":                   {},
 	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}": {},
 	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa":                        {},
