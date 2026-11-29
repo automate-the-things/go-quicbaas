@@ -55,6 +55,9 @@ let _client: Client | null = null;
 let _initPromise: Promise<Client> | null = null;
 let _originClient: Client | null = null;
 let _originInit: Promise<Client> | null = null;
+// True when getSDKClient's browser client was built with no override, so it
+// talks to the page origin and getOriginSDKClient may hand it back.
+let _initForOrigin = false;
 
 /**
  * getSDKClient returns the singleton Client, initialising it on first call.
@@ -79,6 +82,7 @@ export async function getSDKClient(): Promise<Client> {
       _client = await createClient({ transport: 'wails', token });
     } else {
       const o = connectionOverride();
+      _initForOrigin = o === null;
       const baseURL =
         o?.baseURL ?? (typeof window !== 'undefined' ? window.location.origin : '');
       _client = await createClient({ transport: 'rest', baseURL, token });
@@ -116,6 +120,7 @@ export function resetSDKClient(): void {
   _initPromise = null;
   _originClient = null;
   _originInit = null;
+  _initForOrigin = false;
 }
 
 /**
@@ -123,14 +128,20 @@ export function resetSDKClient(): void {
  * registration, invite activation, session validation and sign-out use it, so
  * a session always lives on the daemon that issued it, whatever the
  * Connection view points the other calls at. Under Wails it is the
- * getSDKClient client. In a browser it is always a separate client for the
- * page's own origin, built without reading the override, so another tab
- * changing or clearing the override cannot redirect session calls.
+ * getSDKClient client. In a browser it never reads the override: it reuses
+ * the getSDKClient client only when that one was built for the page origin
+ * (no override at build time), and otherwise builds its own client for the
+ * page origin, so another tab changing or clearing the override cannot
+ * redirect session calls.
  */
 export function getOriginSDKClient(): Promise<Client> {
   if (isWailsRuntime()) return getSDKClient();
   // Not async: an async wrapper would add microtask turns to every caller,
   // so a cached client is handed back as an already-settled promise.
+  if (_initForOrigin) {
+    if (_client !== null) return Promise.resolve(_client);
+    if (_initPromise !== null) return _initPromise;
+  }
   if (_originClient !== null) return Promise.resolve(_originClient);
   if (_originInit !== null) return _originInit;
 

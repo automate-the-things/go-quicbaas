@@ -663,16 +663,6 @@ export function setAuthenticated(tokens: AuthTokens): void {
   persistRefreshToken(tokens.refresh_token);
   generation++;
   endReason = '';
-  // Build the page-origin client now, before the session change below, so the
-  // next validateSession finds it cached and awaits it once instead of crossing
-  // createClient's turns while that change's background refresh runs. This is
-  // only a head start: a failure here must not stop the login, and
-  // validateSession asks again and fails the session closed if it still fails.
-  try {
-    getOriginSDKClient().catch(() => {});
-  } catch {
-    // validateSession reports it.
-  }
   applyStatus('authenticated');
   announceSessionScopeChange();
 }
