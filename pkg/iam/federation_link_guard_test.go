@@ -74,7 +74,7 @@ func mfaWithSecret(t *testing.T, userID uint64, tenantID string, verified bool) 
 }
 
 func isLinkRefusal(err error) bool {
-	var r *linkTargetRefusal
+	var r *linkTargetRefusalError
 	return errors.As(err, &r)
 }
 

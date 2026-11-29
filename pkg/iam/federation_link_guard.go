@@ -37,18 +37,18 @@ const (
 	linkRefusalWebAuthn      = "webauthn_second_factor"
 )
 
-// linkTargetRefusal is the error a guard returns. Reason names the rule that
+// linkTargetRefusalError is the error a guard returns. Reason names the rule that
 // matched, for the audit trail.
-type linkTargetRefusal struct {
+type linkTargetRefusalError struct {
 	Reason string
 	Cause  error
 }
 
-func (e *linkTargetRefusal) Error() string {
+func (e *linkTargetRefusalError) Error() string {
 	return "iam: account linking denied: " + e.Reason
 }
 
-func (e *linkTargetRefusal) Unwrap() error { return e.Cause }
+func (e *linkTargetRefusalError) Unwrap() error { return e.Cause }
 
 // linkTargetGuard refuses a link to an administrative account and to an
 // account that has a second factor (a verified TOTP secret or a WebAuthn
@@ -73,36 +73,36 @@ func NewLinkTargetGuard(admins WebAuthnAdminResolver, mfa MFAStorage, webauthn W
 // administrative role, a verified TOTP secret, then WebAuthn credentials.
 func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, user *User) error {
 	if g == nil || g.admins == nil || g.mfa == nil || user == nil || user.Email == "" || tenantID == "" {
-		return &linkTargetRefusal{Reason: linkRefusalUnresolvable}
+		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 
 	isAdmin, err := g.admins.IsAdministrativeAccount(ctx, tenantID, user.Email)
 	if err != nil {
-		return &linkTargetRefusal{Reason: linkRefusalAdministrator, Cause: err}
+		return &linkTargetRefusalError{Reason: linkRefusalAdministrator, Cause: err}
 	}
 	if isAdmin {
-		return &linkTargetRefusal{Reason: linkRefusalAdministrator}
+		return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
 	}
 
 	secret, err := g.mfa.GetSecret(ctx, user.ID, tenantID)
 	switch {
 	case err == nil:
 		if secret != nil && secret.Verified {
-			return &linkTargetRefusal{Reason: linkRefusalTOTP}
+			return &linkTargetRefusalError{Reason: linkRefusalTOTP}
 		}
 	case errors.Is(err, ErrMFANotEnrolled) || dberrors.IsNotFound(err):
 		// No TOTP secret.
 	default:
-		return &linkTargetRefusal{Reason: linkRefusalTOTP, Cause: err}
+		return &linkTargetRefusalError{Reason: linkRefusalTOTP, Cause: err}
 	}
 
 	if g.webauthn != nil {
 		creds, err := g.webauthn.ListCredentials(ctx, tenantID, user.Email)
 		if err != nil {
-			return &linkTargetRefusal{Reason: linkRefusalWebAuthn, Cause: err}
+			return &linkTargetRefusalError{Reason: linkRefusalWebAuthn, Cause: err}
 		}
 		if len(creds) > 0 {
-			return &linkTargetRefusal{Reason: linkRefusalWebAuthn}
+			return &linkTargetRefusalError{Reason: linkRefusalWebAuthn}
 		}
 	}
 
@@ -134,13 +134,13 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 
 	var guardErr error
 	if m.linkGuard == nil {
-		guardErr = &linkTargetRefusal{Reason: linkRefusalNoGuard}
+		guardErr = &linkTargetRefusalError{Reason: linkRefusalNoGuard}
 	} else {
 		guardErr = m.linkGuard.CheckLinkTarget(ctx, tenantID, user)
 	}
 	if guardErr != nil {
 		reason := "ineligible"
-		var refusal *linkTargetRefusal
+		var refusal *linkTargetRefusalError
 		if errors.As(guardErr, &refusal) {
 			reason = refusal.Reason
 		}
