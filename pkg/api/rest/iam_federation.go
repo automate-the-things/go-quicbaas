@@ -96,6 +96,9 @@ type RegisterProviderOptions struct {
 	Scopes       []string               `json:"scopes,omitempty"`
 	ClaimMapping map[string]string      `json:"claim_mapping,omitempty"`
 	Metadata     map[string]interface{} `json:"metadata,omitempty"`
+	// AllowLinking turns on federated account linking. Setting it needs
+	// federation_linking:manage in addition to the route's permission.
+	AllowLinking bool `json:"allow_linking,omitempty"`
 }
 
 // UpdateProviderOptions contains options for updating a provider.
@@ -112,6 +115,10 @@ type UpdateProviderOptions struct {
 	Scopes       *[]string               `json:"scopes,omitempty"`
 	ClaimMapping *map[string]string      `json:"claim_mapping,omitempty"`
 	Metadata     *map[string]interface{} `json:"metadata,omitempty"`
+	// AllowLinking changes the federated account linking setting. Sending
+	// it needs federation_linking:manage in addition to the route's
+	// permission.
+	AllowLinking *bool `json:"allow_linking,omitempty"`
 }
 
 // ListProvidersOptions contains options for listing providers.
@@ -270,6 +277,9 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "client_id is required"))
 		return
 	}
+	if req.AllowLinking && !h.authorizeFederationLinking(w, r, tenantID) {
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -292,6 +302,7 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 		TokenURL:     req.TokenURL,
 		UserInfoURL:  req.UserInfoURL,
 		Scopes:       req.Scopes,
+		AllowLinking: req.AllowLinking,
 		Created:      time.Now(),
 		Updated:      time.Now(),
 	}
@@ -451,6 +462,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
 		return
 	}
+	if req.AllowLinking != nil && !h.authorizeFederationLinking(w, r, tenantID) {
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
@@ -494,6 +508,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Scopes != nil {
 		existing.Scopes = *req.Scopes
 	}
+	if req.AllowLinking != nil {
+		existing.AllowLinking = *req.AllowLinking
+	}
 	existing.Updated = time.Now()
 
 	// Update provider
@@ -514,6 +531,28 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 
 	RespondJSON(w, r, http.StatusOK, existing.Redacted())
 }
+
+// authorizeFederationLinking renders federation_linking:manage
+// (permission.FederationLinkingManage) for the caller in tenantID. A provider
+// create or update that sets or changes AllowLinking needs it on top of the
+// route's own permission, because linking lets a federated login attach to
+// an existing local account. It fails closed; on false the response has been
+// written.
+func (h *IAMHandler) authorizeFederationLinking(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	if h == nil || h.server == nil {
+		RespondError(w, r, http.StatusServiceUnavailable,
+			&BarrierScopeAuthorizerUnavailableError{Reason: "not configured"})
+		return false
+	}
+	return h.server.authorizePermissionInTenant(w, r, tenantID, federationLinkingResource, federationLinkingAction)
+}
+
+// federationLinkingResource and federationLinkingAction spell
+// permission.FederationLinkingManage.
+const (
+	federationLinkingResource = "federation_linking"
+	federationLinkingAction   = "manage"
+)
 
 // DeleteProvider handles DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} - Delete a provider.
 func (h *IAMHandler) DeleteProvider(w http.ResponseWriter, r *http.Request) {

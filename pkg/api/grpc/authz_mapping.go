@@ -230,7 +230,36 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		}
 		return nil, nil
 	},
+	// Turning federated account linking on is administrative: a create or
+	// update that sets allow_linking also needs federation_linking:manage.
+	// The update applies allow_linking only when it is true, so false asks
+	// for nothing more.
+	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.CreateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
+	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.UpdateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
 }
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
 // permission it requires. Every value is a registered qrdb permission (the join

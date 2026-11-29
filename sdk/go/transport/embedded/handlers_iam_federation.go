@@ -56,6 +56,19 @@ func federationTarget(ctx context.Context, method, requested string) (string, er
 	return tenantctx.Target(ctx, federationServiceName+"/"+method, requested)
 }
 
+// Federated account linking is administrative: a provider create or update
+// that sets or changes AllowLinking also needs federation_linking:manage,
+// which only administrative roles hold. It is decided like the other
+// administrative verbs of this transport (requireAdminPermission).
+const (
+	federationLinkingResource = "federation_linking"
+	federationLinkingAction   = "manage"
+)
+
+func requireFederationLinkingPermission(ctx context.Context, svc service.QuicBaaS, method string) error {
+	return requireAdminPermission(ctx, svc, method, federationLinkingResource, federationLinkingAction)
+}
+
 // federationRequestField reads a string field from a request the SDK client
 // sends as an unexported struct. A request without the field is the wrong type.
 func federationRequestField(req interface{}, method, name string) (string, error) {
@@ -76,6 +89,11 @@ func handleIAMFederationCreateProvider(ctx context.Context, svc service.QuicBaaS
 	tenantID, err := federationTarget(ctx, "CreateProvider", r.TenantID)
 	if err != nil {
 		return nil, err
+	}
+	if r.AllowLinking {
+		if err := requireFederationLinkingPermission(ctx, svc, "CreateProvider"); err != nil {
+			return nil, err
+		}
 	}
 	mgr, err := federationManagerFor(ctx, svc, iamFederationServiceName)
 	if err != nil {
@@ -124,6 +142,11 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 	tenantID, err := federationTarget(ctx, "UpdateProvider", r.TenantID)
 	if err != nil {
 		return nil, err
+	}
+	if r.AllowLinking != nil {
+		if err := requireFederationLinkingPermission(ctx, svc, "UpdateProvider"); err != nil {
+			return nil, err
+		}
 	}
 	mgr, err := federationManagerFor(ctx, svc, iamFederationServiceName)
 	if err != nil {

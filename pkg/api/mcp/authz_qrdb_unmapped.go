@@ -65,18 +65,6 @@ var unmappedToolGroups = []unmappedToolGroup{
 		},
 	},
 	{
-		// The REST provider routes never set automatic provisioning,
-		// account linking or default roles; these two tools accept all
-		// three from the caller, so the REST grant is not a twin for them.
-		reason: "the tools accept provisioning, account-linking and default-role settings " +
-			"that the REST provider routes never set, so the REST grant is not their twin",
-		resolution: "gate those settings on roles:assign on every transport (#2863), then map both tools",
-		tools: []string{
-			"quicbaas_iam_federation_createprovider",
-			"quicbaas_iam_federation_updateprovider",
-		},
-	},
-	{
 		// Same gap as federation. users:update is the nearest verb the REST
 		// table borrows for session mutations, but binding a foreign identity
 		// to a local user is strictly stronger than touching a session, so it

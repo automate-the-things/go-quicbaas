@@ -798,9 +798,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// federated login handshake and the erasure processing and export
 	// generation tools stay dead (authz_qrdb_unmapped.go), and so do the gdpr
 	// export-status, deletion-cancel and deletion-status tools: their handlers
-	// look the record up by ID with no tenant check. The provider create and
-	// update tools stay dead as well: they accept provider settings the REST
-	// route never sets (#2863).
+	// look the record up by ID with no tenant check.
+	//
+	// The provider create and update tools accept account-linking,
+	// provisioning and default-role settings, and the MCP registry decides one
+	// permission per tool, so both need federation_linking:manage
+	// (permission.FederationLinkingManage), which only administrative roles
+	// hold, rather than the tenants:create grant of the REST provider routes.
+	"quicbaas_iam_federation_createprovider": {"federation_linking", "manage"},
+	"quicbaas_iam_federation_updateprovider": {"federation_linking", "manage"},
 	"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
 	"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
 	"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
