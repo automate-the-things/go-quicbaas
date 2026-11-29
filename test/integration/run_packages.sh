@@ -107,6 +107,30 @@ status_file=$(mktemp)
 trap 'rm -f "$summary" "$status_file"' EXIT
 
 overall=0
+
+# Build every package's test binary once, before the timed loop and without a
+# timer: each shard job starts with a cold build cache, and the loop's kill
+# timer would otherwise charge the whole compile and link of the first
+# package (run 46280816173 killed api/grpc at 660 s before its first test).
+# -exec /bin/true runs /bin/true in place of each test binary, so no TestMain
+# runs and nothing touches the cluster. A failed pre-build fails the run; the
+# loop still runs and reports each package's own compile error.
+BUILD_PARALLEL=${BUILD_PARALLEL:-2}
+build_start=$(date +%s)
+# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
+{
+	go test -p "$BUILD_PARALLEL" -tags "$tags" $flags -exec /bin/true "$@"
+	echo $? >"$status_file"
+} 2>&1 | tee -a "$log"
+read -r build_rc <"$status_file"
+build_seconds=$(($(date +%s) - build_start))
+if [ "$build_rc" = 0 ]; then
+	echo "prebuilt $# test binaries in ${build_seconds}s" | tee -a "$log"
+else
+	echo "prebuild of $# test binaries failed (exit $build_rc) after ${build_seconds}s" | tee -a "$log"
+	overall=1
+fi
+
 remaining=$#
 for pkg in "$@"; do
 	remaining=$((remaining - 1))
