@@ -520,6 +520,31 @@ func TestLinkAccount_LinkTargetRules(t *testing.T) {
 		assertNoLinkAccount(t, m, u)
 	})
 
+	t.Run("verified email of another address is refused", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, `{"sub":"ext-guard","email":"other@example.com","email_verified":true}`, []string{"example.com"})
+		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
+		if !isLinkTargetIneligible(err) {
+			t.Fatalf("LinkAccount err = %v, want ErrLinkTargetIneligible", err)
+		}
+		assertNoLinkAccount(t, m, u)
+	})
+
+	t.Run("local part differing only in case is refused", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, `{"sub":"ext-guard","email":"U@example.com","email_verified":true}`, []string{"example.com"})
+		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
+		if !isLinkTargetIneligible(err) {
+			t.Fatalf("LinkAccount err = %v, want ErrLinkTargetIneligible", err)
+		}
+		assertNoLinkAccount(t, m, u)
+	})
+
+	t.Run("same address with a differently cased domain is linked", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, `{"sub":"ext-guard","email":"u@EXAMPLE.com","email_verified":true}`, []string{"example.com"})
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err != nil {
+			t.Fatalf("LinkAccount: %v", err)
+		}
+	})
+
 	t.Run("eligible user with allowed verified email is linked", func(t *testing.T) {
 		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"Example.com"})
 		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err != nil {
@@ -530,4 +555,27 @@ func TestLinkAccount_LinkTargetRules(t *testing.T) {
 			t.Fatalf("GetUserLinks = %v, %v, want one link to ext-guard", links, err)
 		}
 	})
+}
+
+func TestSameLinkEmail(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"u@example.com", "u@example.com", true},
+		{"u@example.com", "u@EXAMPLE.COM", true},
+		{"u@bücher.example", "u@xn--bcher-kva.example", true},
+		{"u@BÜCHER.example", "u@xn--bcher-kva.example", true},
+		{"u@example.com", "U@example.com", false},
+		{"u@example.com", "v@example.com", false},
+		{"u@example.com", "u@sub.example.com", false},
+		{"u@example.com", "u@", false},
+		{"@example.com", "@example.com", false},
+		{"", "", false},
+	}
+	for _, tc := range cases {
+		if got := sameLinkEmail(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameLinkEmail(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

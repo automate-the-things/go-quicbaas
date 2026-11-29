@@ -13,7 +13,11 @@
 
 package iam
 
-import "strings"
+import (
+	"strings"
+
+	"golang.org/x/net/idna"
+)
 
 // RoleResolution is the outcome of mapping an IdP token's groups/roles claims to
 // tenant-scoped quicbaas roles.
@@ -258,6 +262,48 @@ func emailDomain(email string) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(email[at+1:]))
+}
+
+// normalizeEmailDomain returns the ASCII (IDNA lookup) form of domain in lower
+// case, so the Unicode, punycode and differently cased spellings of one domain
+// compare equal. ok is false for a blank or invalid domain.
+func normalizeEmailDomain(domain string) (string, bool) {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		return "", false
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil || ascii == "" {
+		return "", false
+	}
+	return asciiLower(ascii), true
+}
+
+// asciiLower lowercases ASCII letters only.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// sameLinkEmail reports whether two addresses name the same mailbox: the
+// local parts are equal exactly and the domains are equal after
+// normalizeEmailDomain.
+func sameLinkEmail(a, b string) bool {
+	ai, bi := strings.LastIndex(a, "@"), strings.LastIndex(b, "@")
+	if ai <= 0 || bi <= 0 {
+		return false
+	}
+	if a[:ai] != b[:bi] {
+		return false
+	}
+	ad, aok := normalizeEmailDomain(a[ai+1:])
+	bd, bok := normalizeEmailDomain(b[bi+1:])
+	return aok && bok && ad == bd
 }
 
 // emailDomainAllowed reports whether email's domain is permitted given the

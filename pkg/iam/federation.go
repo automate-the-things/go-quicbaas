@@ -760,6 +760,12 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		return NewIAMError(ErrEmailNotVerified, "iam.federation.link",
 			"IdP email is not verified", &EmailNotVerifiedError{Email: email})
 	}
+	// An explicit link joins the provider identity only to the account with
+	// the same email address.
+	if !sameLinkEmail(email, user.Email) {
+		return NewIAMError(ErrLinkTargetIneligible, "iam.federation.link",
+			"the provider's verified email does not match the account's email", &LinkTargetIneligibleError{})
+	}
 	if err := m.checkLinkAllowed(ctx, provider, tenantID, email, user, "iam.federation.link"); err != nil {
 		return err
 	}
