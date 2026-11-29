@@ -725,7 +725,7 @@ func TestPEPFailover(t *testing.T) {
 
 	// Policy should persist
 	var retrieved iam.Policy
-	require.NoError(t, admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
+	require.NoError(t, admin.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, "failover-test-policy"), &retrieved))
 	assert.Equal(t, "failover-test-policy", retrieved.Metadata.Name)
 }
 

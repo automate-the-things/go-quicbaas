@@ -104,7 +104,7 @@ func TestMFAStatusNotEnrolled(t *testing.T) {
 	defer cleanupMFATests(cluster, tenantID)
 
 	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	require.NoError(t, err, "Should get MFA status")
 
 	assert.False(t, status.Enabled, "MFA should not be enabled")
@@ -162,7 +162,7 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 
 	// Verify still not enrolled
 	var status MFAStatusResponse
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err = cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	require.NoError(t, err)
 	assert.False(t, status.Enabled, "MFA should not be enabled after cancel")
 }
@@ -179,7 +179,7 @@ func TestMFABackupCodesBeforeEnrollment(t *testing.T) {
 
 	// Get backup code status - should return zeros
 	var status BackupCodeStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/backup-codes", tenantID, userID), &status)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/backup-codes", tenantID, userID), &status)
 	require.NoError(t, err)
 
 	assert.Equal(t, 0, status.TotalCodes, "No backup codes should exist")
@@ -240,7 +240,7 @@ func TestMFAStatusNonExistentUser(t *testing.T) {
 	defer cleanupMFATests(cluster, tenantID)
 
 	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/nonexistent-user/mfa", tenantID), &status)
 
 	// Either returns error (user not found) or default disabled status
 	if err != nil {

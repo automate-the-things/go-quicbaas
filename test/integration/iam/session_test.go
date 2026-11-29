@@ -192,7 +192,7 @@ func TestSessionListEmpty(t *testing.T) {
 
 	// Mock authentication context by using tenant/user-specific endpoint
 	var sessions SessionListResponse
-	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	// Should succeed with empty list or not found
 	if err == nil {
@@ -235,7 +235,7 @@ func TestSessionListAfterCreate(t *testing.T) {
 
 	// List sessions
 	var sessions SessionListResponse
-	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	if err == nil {
 		assert.NotNil(t, sessions.Sessions, "Sessions list should not be nil")
@@ -352,7 +352,7 @@ func TestSessionRevokeAll(t *testing.T) {
 	if err == nil {
 		// Verify all sessions are revoked
 		var sessions SessionListResponse
-		listErr := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+		listErr := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 		if listErr == nil {
 			assert.Equal(t, 0, len(sessions.Sessions), "Should have no active sessions")
 		}
@@ -491,7 +491,7 @@ func TestSessionTenantIsolation(t *testing.T) {
 	// Try to access tenant1's session from tenant2's user context
 	// This should fail due to tenant isolation
 	var retrievedSession SessionResponse
-	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions/%s", tenant2ID, user2ID, session1.ID), &retrievedSession)
+	err := cluster.inTenant(t, tenant2ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions/%s", tenant2ID, user2ID, session1.ID), &retrievedSession)
 
 	// Should fail with forbidden or not found
 	assert.Error(t, err, "Should not be able to access session from different tenant")
@@ -517,7 +517,7 @@ func TestSessionMultipleConcurrent(t *testing.T) {
 
 	// List all sessions
 	var sessionList SessionListResponse
-	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessionList)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessionList)
 
 	if err == nil {
 		assert.GreaterOrEqual(t, len(sessionList.Sessions), numSessions, "Should have at least the created sessions")
@@ -687,7 +687,7 @@ func TestSessionListTenantEndpoint(t *testing.T) {
 
 	// List sessions via tenant-specific endpoint
 	var sessions SessionListResponse
-	err := cluster.asSystemAdmin().getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
+	err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), &sessions)
 
 	if err == nil {
 		assert.NotNil(t, sessions.Sessions, "Sessions list should not be nil")

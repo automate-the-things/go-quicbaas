@@ -97,7 +97,7 @@ func TestUserCRUD(t *testing.T) {
 			Users  []iam.User `json:"users"`
 			Cursor string     `json:"cursor"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
@@ -111,7 +111,7 @@ func TestUserCRUD(t *testing.T) {
 		var resp struct {
 			Users []iam.User `json:"users"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
@@ -137,7 +137,7 @@ func TestUserCRUD(t *testing.T) {
 		var resp struct {
 			Users []iam.User `json:"users"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
@@ -146,7 +146,7 @@ func TestUserCRUD(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		assert.NoError(t, err, "Deleted user should not be found")
 	})
 }
@@ -281,7 +281,7 @@ func TestRoleCRUD(t *testing.T) {
 	// Get role
 	t.Run("Get", func(t *testing.T) {
 		var role iam.Role
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
 		require.NoError(t, err)
 
 		assert.Equal(t, roleID, role.ID)
@@ -310,7 +310,7 @@ func TestRoleCRUD(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 		assert.NoError(t, err, "Deleted role should not be found")
 	})
 }

@@ -80,7 +80,7 @@ func TestPolicyCRUD(t *testing.T) {
 	// Get policy
 	t.Run("Get", func(t *testing.T) {
 		var policy iam.Policy
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
 		require.NoError(t, err)
 
 		assert.Equal(t, policyName, policy.Metadata.Name)
@@ -93,7 +93,7 @@ func TestPolicyCRUD(t *testing.T) {
 			Policies []iam.Policy `json:"policies"`
 			Cursor   string       `json:"cursor"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
 		require.NoError(t, err)
 
 		found := false
@@ -153,7 +153,7 @@ func TestPolicyCRUD(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
 		assert.NoError(t, err, "Deleted policy should not be found")
 	})
 }

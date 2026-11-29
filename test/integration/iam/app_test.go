@@ -70,7 +70,7 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 
 		assert.NotEmpty(t, resp.Apps)
@@ -89,14 +89,14 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
 		clientID := resp.Apps[0].ClientID
 
 		var app iam.Application
-		err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), &app)
+		err = cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), &app)
 		require.NoError(t, err)
 
 		assert.Equal(t, clientID, app.ClientID)
@@ -108,7 +108,7 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
@@ -136,7 +136,7 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
@@ -146,7 +146,7 @@ func TestAppRegistration(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 		assert.NoError(t, err, "Deleted app should not be found")
 	})
 }
@@ -475,7 +475,7 @@ func TestAppDeletion(t *testing.T) {
 	require.NoError(t, err)
 
 	// Verify cannot get deleted app - use expectNotFound which handles eventual consistency
-	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+	err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 	assert.NoError(t, err, "Deleted app should not be retrievable")
 }
 
@@ -515,7 +515,7 @@ func TestAppTenantIsolation(t *testing.T) {
 	var tenant2Resp struct {
 		Apps []iam.Application `json:"apps"`
 	}
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), &tenant2Resp)
+	err := cluster.inTenant(t, tenant2ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), &tenant2Resp)
 	require.NoError(t, err)
 
 	for _, app := range tenant2Resp.Apps {
@@ -526,7 +526,7 @@ func TestAppTenantIsolation(t *testing.T) {
 	var tenant1Resp struct {
 		Apps []iam.Application `json:"apps"`
 	}
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), &tenant1Resp)
+	err = cluster.inTenant(t, tenant1ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), &tenant1Resp)
 	require.NoError(t, err)
 
 	found := false

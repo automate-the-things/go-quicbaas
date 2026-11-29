@@ -182,7 +182,7 @@ func TestTenantIsolation(t *testing.T) {
 	var usersB struct {
 		Users []map[string]interface{} `json:"users"`
 	}
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
+	err = cluster.inTenant(t, tenantB).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
 	require.NoError(t, err, "Failed to list users in tenant B")
 
 	for _, user := range usersB.Users {
@@ -461,6 +461,11 @@ func TestTenantDeletionCascade(t *testing.T) {
 	// quicbaas keeps no groups of its own (identity is qrdb's), so the
 	// cascade covers the tenant's users only.
 
+	// The system admin never reads a tenant's records, so the tenant's own
+	// reader, enrolled before the deletion, checks that its users went with it
+	// (a read under a deleted tenant answers not-found, #2880).
+	reader := cluster.inTenant(t, tenantID)
+
 	// Delete the tenant
 	err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	require.NoError(t, err, "Failed to delete tenant")
@@ -470,7 +475,7 @@ func TestTenantDeletionCascade(t *testing.T) {
 	assert.NoError(t, err, "Deleted tenant should not be found")
 
 	// Verify users are deleted (tenant endpoint should return 404)
-	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID))
+	err = reader.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID))
 	assert.NoError(t, err, "User should be deleted with tenant")
 }
 

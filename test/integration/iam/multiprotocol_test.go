@@ -102,13 +102,17 @@ type ProtocolClient interface {
 
 // RESTClient implements ProtocolClient for REST API.
 type RESTClient struct {
+	t        *testing.T
 	cluster  *testCluster
 	protocol Protocol
 }
 
 // NewRESTClient creates a new REST protocol client.
-func NewRESTClient(cluster *testCluster) *RESTClient {
+// t is the test the client's tenant reads enroll their reader in
+// (testCluster.inTenant): the system admin never reads a tenant's records.
+func NewRESTClient(t *testing.T, cluster *testCluster) *RESTClient {
 	return &RESTClient{
+		t:        t,
 		cluster:  cluster,
 		protocol: ProtocolREST,
 	}
@@ -176,7 +180,7 @@ func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name strin
 
 func (c *RESTClient) GetUser(ctx context.Context, tenantID, userID string) (*iam.User, error) {
 	var user iam.User
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), &user)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), &user)
 	return &user, err
 }
 
@@ -198,7 +202,7 @@ func (c *RESTClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User
 	var resp struct {
 		Users []iam.User `json:"users"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 	return resp.Users, err
 }
 
@@ -217,7 +221,7 @@ func (c *RESTClient) CreateRole(ctx context.Context, tenantID, id, name, descrip
 
 func (c *RESTClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
 	var role iam.Role
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
 	return &role, err
 }
 
@@ -241,7 +245,7 @@ func (c *RESTClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 	var resp struct {
 		Roles []iam.Role `json:"roles"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), &resp)
 	return resp.Roles, err
 }
 
@@ -276,7 +280,7 @@ func (c *RESTClient) CreatePolicy(ctx context.Context, tenantID, name, descripti
 
 func (c *RESTClient) GetPolicy(ctx context.Context, tenantID, policyName string) (*iam.Policy, error) {
 	var policy iam.Policy
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
 	return &policy, err
 }
 
@@ -288,13 +292,13 @@ func (c *RESTClient) ListPolicies(ctx context.Context, tenantID string) ([]iam.P
 	var resp struct {
 		Policies []iam.Policy `json:"policies"`
 	}
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
 	return resp.Policies, err
 }
 
 func (c *RESTClient) GetMFAStatus(ctx context.Context, tenantID, userID string) (bool, string, error) {
 	var status MFAStatusResponse
-	err := c.cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err := c.cluster.inTenant(c.t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	return status.Enabled, status.Method, err
 }
 
@@ -1668,7 +1672,7 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 		// creates its own tenant and works inside it, so REST calls go as the
 		// system admin: tenant routes in the system tenant, the rest through
 		// the tenant lift.
-		return NewRESTClient(cluster.asSystemAdmin())
+		return NewRESTClient(t, cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
 		// The gRPC client goes as the system admin too, sending the same
@@ -2117,7 +2121,7 @@ func TestProtocolConsistency(t *testing.T) {
 	tenantID := fmt.Sprintf("tenant-consistency-%d", time.Now().UnixNano())
 
 	// Create tenant via REST, as the system admin
-	restClient := NewRESTClient(cluster.asSystemAdmin())
+	restClient := NewRESTClient(t, cluster.asSystemAdmin())
 	defer restClient.Close()
 
 	tenant, err := restClient.CreateTenant(ctx, tenantID, "Consistency Test", nil)
