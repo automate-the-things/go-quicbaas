@@ -1311,7 +1311,9 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #                               TEST_EXTRA_TAGS
 #   awskms gcpkms azurekv vault
 #   awss3 gcpstorage azureblob minio
-#                               need live cloud credentials / endpoints
+#                               need live cloud credentials / endpoints;
+#                               the awskms seal tests in pkg/server that run
+#                               on httptest have their own pass, test-awskms
 #   gpu                         needs an NVIDIA GPU
 # openvino_live drives a REAL OpenVINO Model Server on a REAL NPU
 # (pkg/orchestration/openvino_backend_live_test.go). It is exempt for the
@@ -1585,6 +1587,20 @@ test-lean: check-insecure-tls check-build-tags check-local-keygen ## Run unit te
 	@echo "$(BLUE)Running unit tests with the transports on, data-model extras off...$(NC)"
 	@echo "$(YELLOW)Build tags: $(LEAN_TEST_TAGS)$(NC)"
 	$(GOTEST) -p 2 -tags '$(LEAN_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) ./pkg/... ./cmd/... ./internal/...
+
+# AWSKMS_TEST_TAGS is the unit tag set with the AWS KMS seal compiled in.
+# AWSKMS_TEST_RUN selects the pkg/server AWS KMS seal tests: they drive the
+# real aws-sdk-go-v2 KMS client against an httptest server with static fake
+# credentials, so they need no AWS account and gate every SDK upgrade's retry
+# and error behaviour (#2588).
+AWSKMS_TEST_TAGS := $(TEST_TAGS) awskms
+AWSKMS_TEST_RUN := AWSKMS
+
+.PHONY: test-awskms
+test-awskms: check-build-tags ## Run the AWS KMS seal unit tests (awskms tag, httptest-backed, no AWS access)
+	@echo "$(BLUE)Running AWS KMS seal unit tests...$(NC)"
+	@echo "$(YELLOW)Build tags: $(AWSKMS_TEST_TAGS)$(NC)"
+	$(GOTEST) -p 2 -tags '$(AWSKMS_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) -run '$(AWSKMS_TEST_RUN)' ./pkg/server/
 
 INTEROP_LEGS := oidc http3 grpc mcp
 
@@ -3571,13 +3587,13 @@ TAG_PASS_TIMEOUT ?= 20m
 # `make coverage` runs all three with a single shard. It runs the same
 # TEST_CHECKS validations as `make test` first, so replacing `make test` with
 # it keeps every check.
-COVERAGE_PASSES := test-sdk-go test-minimal test-standard test-lean test-tooling test-software-factory-worker
+COVERAGE_PASSES := test-sdk-go test-minimal test-standard test-lean test-awskms test-tooling test-software-factory-worker
 
 # coverage_shard_profile is shard $(1)'s profile in a run of SHARDS shards.
 coverage_shard_profile = $(COVERAGE_DIR)/coverage-shard-$(1)-of-$(SHARDS).out
 
 .PHONY: coverage
-coverage: $(TEST_CHECKS) ## The CI test stage: unit tests with -race and coverage (fail below COVER_MIN, generated code excluded), then the Go SDK, the minimal/standard/lean tag passes, the tooling tests and the worker image package tests
+coverage: $(TEST_CHECKS) ## The CI test stage: unit tests with -race and coverage (fail below COVER_MIN, generated code excluded), then the Go SDK, the minimal/standard/lean tag passes, the AWS KMS seal pass, the tooling tests and the worker image package tests
 	@$(MAKE) --no-print-directory coverage-shard SHARD=0 SHARDS=1
 	@$(MAKE) --no-print-directory coverage-merge SHARDS=1
 	@$(MAKE) --no-print-directory $(COVERAGE_PASSES)
@@ -3639,7 +3655,7 @@ coverage-merge: ## Join the SHARDS coverage-shard profiles and fail below COVER_
 	printf "$(GREEN)Coverage gate passed (%s%% >= %s%%)$(NC)\n" "$$TOTAL" "$(COVER_MIN)"
 
 .PHONY: coverage-passes
-coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: the TEST_CHECKS validations, the Go SDK, the minimal/standard/lean tag passes, the tooling tests and the worker image package tests
+coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: the TEST_CHECKS validations, the Go SDK, the minimal/standard/lean tag passes, the AWS KMS seal pass, the tooling tests and the worker image package tests
 	@$(MAKE) --no-print-directory $(COVERAGE_PASSES)
 
 # shard-packages prints shard SHARD of SHARDS of SHARD_PKGS under the tags
