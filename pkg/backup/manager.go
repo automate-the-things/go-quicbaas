@@ -31,8 +31,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -48,8 +46,8 @@ type BackupManager struct {
 	config  *Config
 	storage interfaces.Storage
 	raft    interfaces.RaftNode
-	backend common.Storage // go-objstore storage facade
-	prefix  string         // key prefix for backup storage
+	backend ObjectStore // backup object store (go-qrdb object-storage engine)
+	prefix  string      // key prefix for backup storage
 	logger  *logger.Logger
 	metrics *backupMetrics
 
@@ -123,7 +121,7 @@ func NewBackupManager(
 		return nil, api.NewOperationFailedError("create work directory", err)
 	}
 
-	// Create storage backend using go-objstore factory
+	// Create the backup object store through go-qrdb's object-storage engine
 	backend, err := NewStorageBackend(config)
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
@@ -363,7 +361,7 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	backup.Checksum = ComputeChecksum(buf.Bytes())
 	backup.Size = int64(buf.Len())
 
-	// Upload to storage backend using go-objstore
+	// Upload to storage backend
 	if err := m.uploadBackup(ctx, backup, &buf); err != nil {
 		m.metrics.backupErrors.Inc()
 		return nil, api.NewOperationFailedError("upload backup", err)
@@ -476,7 +474,7 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		"backup_id": backupID,
 	}).Info("Starting restore")
 
-	// Download backup using go-objstore
+	// Download backup
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
@@ -663,7 +661,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		Errors:        make([]string, 0),
 	}
 
-	// Step 1: Load backup metadata from storage using go-objstore
+	// Step 1: Load backup metadata from storage
 	metadata, err := m.getBackupMetadata(ctx, backupID)
 	if err != nil {
 		result.Valid = false
@@ -673,7 +671,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		return result, nil
 	}
 
-	// Step 2: Verify backup files exist using go-objstore
+	// Step 2: Verify backup files exist
 	reader, err := m.downloadBackup(ctx, backupID)
 	if err != nil {
 		result.Valid = false
@@ -852,7 +850,7 @@ func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 		"max_age":     policy.MaxAge,
 	}).Info("Applying retention policy")
 
-	// List all backups using go-objstore
+	// List all backups
 	backups, err := m.listBackups(ctx, 0, "")
 	if err != nil {
 		return &RetentionPolicyError{
@@ -1169,7 +1167,7 @@ func readUint32(r io.Reader) (uint32, error) {
 	return uint32(buf[0])<<24 | uint32(buf[1])<<16 | uint32(buf[2])<<8 | uint32(buf[3]), nil
 }
 
-// Storage helper methods using go-objstore common.Storage directly
+// Storage helper methods over the backup ObjectStore
 
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {

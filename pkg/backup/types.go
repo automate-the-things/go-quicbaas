@@ -175,10 +175,6 @@ type VerificationResult struct {
 	Errors []string
 }
 
-// StorageBackend is now deprecated. Use common.Storage from go-objstore directly.
-// This type alias is kept for backward compatibility during migration.
-// type StorageBackend = common.Storage
-
 // RetentionPolicy defines backup retention rules.
 type RetentionPolicy struct {
 	// MaxBackups is the maximum number of backups to keep (0 = unlimited).
