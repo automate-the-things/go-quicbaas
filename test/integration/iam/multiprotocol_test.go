@@ -1878,6 +1878,12 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
+				if expectRefusedOnGRPC(t, protocol, func() error {
+					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+					return err
+				}) {
+					return
+				}
 				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
@@ -1915,6 +1921,14 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			defer client.DeleteTenant(ctx, tenantID)
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			// The role RPCs carry no gRPC permission mapping on purpose.
+			if expectRefusedOnGRPC(t, protocol, func() error {
+				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				return err
+			}) {
+				return
+			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -2054,6 +2068,13 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
 			require.NoError(t, err)
 			userID := strconv.FormatUint(user.ID, 10)
+
+			if expectMFARefusedOnGRPC(t, protocol, func() error {
+				_, _, err := client.GetMFAStatus(ctx, tenantID, userID)
+				return err
+			}) {
+				return
+			}
 
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
