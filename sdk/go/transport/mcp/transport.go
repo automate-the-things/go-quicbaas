@@ -422,7 +422,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// Likewise for the FIDO2 ceremony surface (xkms.fido2.* tools).
+	// Likewise for the FIDO2 ceremony surface (xkms_fido2_* tools).
 	if isFIDO2 {
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
@@ -488,6 +488,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments, err = th.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
+		}
+		if method == "Query" || method == "TSQuery" {
+			toolName = timeseriesQueryTool(arguments)
 		}
 	} else if isEmbedding {
 		// Use embedding handler to transform SDK request to MCP arguments
@@ -664,7 +667,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for TimeSeries service
 	if isTimeseries {
 		th := newTimeseriesHandler(t)
-		return th.transformResponse(method, result)
+		return th.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for Auth service
@@ -729,6 +732,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// accepts.
 	if isMCPKVService(service) {
 		return transformKVResponse(method, result)
+	}
+
+	// Decode the restore job status into the service response the backup
+	// client accepts.
+	if isMCPBackupService(service) {
+		return transformBackupResponse(method, result)
 	}
 
 	return result, nil
@@ -1135,7 +1144,7 @@ func ToolName(service, method string) string {
 	}
 
 	// FIDO2 ceremony tools are likewise the xkms compatibility set
-	// (xkms.fido2.*).
+	// (xkms_fido2_*).
 	if isMCPFIDO2Service(service) {
 		if toolName, ok := fido2ToolName(method); ok {
 			return toolName
