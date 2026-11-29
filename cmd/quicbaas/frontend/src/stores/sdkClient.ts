@@ -128,7 +128,9 @@ export function resetSDKClient(): void {
  * changing or clearing the override cannot redirect session calls.
  */
 export async function getOriginSDKClient(): Promise<Client> {
-  if (isWailsRuntime()) return getSDKClient();
+  // Without an override the shared client already talks to the page origin;
+  // reuse it rather than building a second client for the same address.
+  if (isWailsRuntime() || connectionOverride() === null) return getSDKClient();
   if (_originClient !== null) return _originClient;
   if (_originInit !== null) return _originInit;
 
