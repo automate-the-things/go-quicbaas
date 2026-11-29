@@ -127,11 +127,11 @@ export function resetSDKClient(): void {
  * page's own origin, built without reading the override, so another tab
  * changing or clearing the override cannot redirect session calls.
  */
-export async function getOriginSDKClient(): Promise<Client> {
-  // Without an override the shared client already talks to the page origin;
-  // reuse it rather than building a second client for the same address.
-  if (isWailsRuntime() || connectionOverride() === null) return getSDKClient();
-  if (_originClient !== null) return _originClient;
+export function getOriginSDKClient(): Promise<Client> {
+  if (isWailsRuntime()) return getSDKClient();
+  // Not async: an async wrapper would add microtask turns to every caller,
+  // so a cached client is handed back as an already-settled promise.
+  if (_originClient !== null) return Promise.resolve(_originClient);
   if (_originInit !== null) return _originInit;
 
   const token = async (): Promise<string> => getValidAccessToken();
