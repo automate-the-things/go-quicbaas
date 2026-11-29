@@ -338,13 +338,14 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
 
 	// Create multiple roles
-	roles := []string{"viewer", "editor", "admin"}
+	// "admin" is a reserved system role name, so the custom role is "kv-admin".
+	roles := []string{"viewer", "editor", "kv-admin"}
 	// Each broker role ID maps to a qrdb-registered colon permission — the
 	// qrdb PDP rejects unregistered permission strings at role creation.
 	rolePerms := map[string]string{
-		"viewer": "kv:get",
-		"editor": "kv:put",
-		"admin":  "kv:*",
+		"viewer":   "kv:get",
+		"editor":   "kv:put",
+		"kv-admin": "kv:*",
 	}
 	for _, roleID := range roles {
 		roleReq := map[string]interface{}{
@@ -381,7 +382,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Len(t, updated.Roles, 2)
-		assert.NotContains(t, updated.Roles, "admin")
+		assert.NotContains(t, updated.Roles, "kv-admin")
 	})
 
 	// Revoke all roles

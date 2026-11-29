@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	quictransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -319,8 +320,10 @@ type GRPCClient struct {
 	protocol  Protocol
 }
 
-// NewGRPCClient creates a new gRPC protocol client.
-func NewGRPCClient(endpoint string) (*GRPCClient, error) {
+// NewGRPCClient creates a new gRPC protocol client that sends creds on every
+// RPC. The gRPC server authenticates every IAM call, so a client without a
+// bearer is refused before any method runs.
+func NewGRPCClient(endpoint string, creds credentials.PerRPCCredentials) (*GRPCClient, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -330,6 +333,7 @@ func NewGRPCClient(endpoint string) (*GRPCClient, error) {
 	}
 	conn, err := grpc.DialContext(ctx, endpoint,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithBlock(),
 	)
 	if err != nil {
@@ -810,8 +814,9 @@ type UnixSocketClient struct {
 	*GRPCClient // Embed GRPCClient for all method implementations
 }
 
-// NewUnixSocketClient creates a new Unix socket protocol client.
-func NewUnixSocketClient(socketPath string) (*UnixSocketClient, error) {
+// NewUnixSocketClient creates a new Unix socket protocol client that sends
+// creds on every RPC, as NewGRPCClient does.
+func NewUnixSocketClient(socketPath string, creds credentials.PerRPCCredentials) (*UnixSocketClient, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -821,6 +826,7 @@ func NewUnixSocketClient(socketPath string) (*UnixSocketClient, error) {
 	}
 	conn, err := grpc.DialContext(ctx, "unix://"+socketPath,
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg)),
+		grpc.WithPerRPCCredentials(creds),
 		grpc.WithBlock(),
 	)
 	if err != nil {
@@ -1665,8 +1671,9 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 		return NewRESTClient(cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
-		// Try to create gRPC client - fail if not available
-		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint)
+		// The gRPC client goes as the system admin too, sending the same
+		// bearer as the REST and QUIC clients as "authorization" metadata.
+		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "gRPC protocol must be available - ensure the test cluster is properly configured with gRPC endpoint")
 		return grpcClient
 
@@ -1684,7 +1691,7 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 	case ProtocolUnixSocket:
 		// Unix socket client - gRPC over Unix domain socket
 		require.NotEmpty(t, cluster.unixSocket, "Unix socket must be configured for test cluster")
-		unixClient, err := NewUnixSocketClient(cluster.unixSocket)
+		unixClient, err := NewUnixSocketClient(cluster.unixSocket, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "Unix socket protocol must be available - ensure the test cluster is properly configured with Unix socket")
 		return unixClient
 
@@ -1692,6 +1699,16 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 		require.Fail(t, "Unknown protocol: %s", protocol)
 		return nil
 	}
+}
+
+// systemAdminGRPCCredentials returns per-RPC credentials that send the bearer
+// of cluster's fixture system admin, the principal the REST and QUIC clients
+// act as, on every gRPC call.
+func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.PerRPCCredentials {
+	t.Helper()
+	creds, err := dataplane.NewBearerCredentials(cluster.asSystemAdmin().bearer)
+	require.NoError(t, err, "system admin gRPC credentials")
+	return creds
 }
 
 // allProtocols returns the list of all supported protocols to test.
@@ -1861,6 +1878,12 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
+				if expectRefusedOnGRPC(t, protocol, func() error {
+					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+					return err
+				}) {
+					return
+				}
 				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
@@ -1898,6 +1921,14 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			defer client.DeleteTenant(ctx, tenantID)
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
+
+			// The role RPCs carry no gRPC permission mapping on purpose.
+			if expectRefusedOnGRPC(t, protocol, func() error {
+				_, err := client.CreateRole(ctx, tenantID, roleID, "Test Role", "Test Description", []string{"kv:get", "kv:put"})
+				return err
+			}) {
+				return
+			}
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
@@ -2037,6 +2068,13 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			user, err := client.CreateUser(ctx, tenantID, email, "MFA Test User")
 			require.NoError(t, err)
 			userID := strconv.FormatUint(user.ID, 10)
+
+			if expectMFARefusedOnGRPC(t, protocol, func() error {
+				_, _, err := client.GetMFAStatus(ctx, tenantID, userID)
+				return err
+			}) {
+				return
+			}
 
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
