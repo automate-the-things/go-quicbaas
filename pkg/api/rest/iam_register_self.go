@@ -205,7 +205,7 @@ func provisionRegistrant(ctx context.Context, store *iam.IdentityStore, sess *re
 	}
 
 	existing, err := store.GetUserByEmail(ctx, sess.tenantID, sess.email)
-	if err != nil && !errors.Is(err, iam.ErrUserNotFound) {
+	if err != nil && !iam.IsUserNotFound(err) {
 		return nil, err
 	}
 	if err != nil || existing == nil {
