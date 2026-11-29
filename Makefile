@@ -1393,6 +1393,7 @@ check-case-collisions: ## Fail if two tracked paths differ only by letter case
 # against stub curl, nc and sleep binaries, so every gate is proven without
 # Docker, and wait_stack_test.sh, which drives the integration-test and
 # integration-test-cluster wait loops (wait_stack.sh) the same way.
+# shard_packages_test.sh proves the CI integration shard selector (shard_packages.sh).
 WORKSPACE_INLINE_PATTERN := echo '(go [0-9]|use \(|replace \()|> *go\.work|<<.*go\.work
 check-workspace-script: ## Fail if a Dockerfile writes go.work inline instead of running mkworkspace.sh
 	@echo "$(BLUE)Checking Dockerfiles build go.work through mkworkspace.sh...$(NC)"
@@ -1404,6 +1405,7 @@ check-workspace-script: ## Fail if a Dockerfile writes go.work inline instead of
 	fi
 	@sh test/integration/mkworkspace_test.sh
 	@sh test/integration/run_packages_test.sh
+	@sh test/integration/shard_packages_test.sh
 	@sh test/integration/health_check_test.sh
 	@sh test/integration/wait_stack_test.sh
 
@@ -2864,6 +2866,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T \
 		-e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" \
+		-e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" \
 		-e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" \
 		-e QUICBAAS_TEST_GPU="$$TEST_GPU" \
 		-e OLLAMA_URL="$$OLLAMA_URL" \
