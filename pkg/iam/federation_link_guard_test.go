@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -606,4 +607,107 @@ func TestEmailDomainAllowed_Normalised(t *testing.T) {
 			}
 		})
 	}
+}
+
+// captureLinkAudit replaces the manager's audit logger with one the test reads.
+func captureLinkAudit(m *DefaultFederationManager) *federationTestAuditLogger {
+	l := newFederationTestAuditLogger()
+	m.auditLogger = l
+	return l
+}
+
+// linkEvents returns the federation_link events written so far.
+func linkEvents(l *federationTestAuditLogger) []*AuditEvent {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []*AuditEvent
+	for _, e := range l.events {
+		if e.Action == "federation_link" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// assertOneLinkEvent checks exactly one link event was written, with the
+// outcome, refusal reason (empty for a success), account and subject given.
+func assertOneLinkEvent(t *testing.T, l *federationTestAuditLogger, outcome AuditOutcome, reason string, user *User, subject string) {
+	t.Helper()
+	events := linkEvents(l)
+	if len(events) != 1 {
+		t.Fatalf("link audit events = %d, want 1", len(events))
+	}
+	e := events[0]
+	if e.Outcome != outcome {
+		t.Fatalf("outcome = %v, want %v", e.Outcome, outcome)
+	}
+	if reason != "" && e.Details["reason"] != reason {
+		t.Fatalf("reason = %v, want %q", e.Details["reason"], reason)
+	}
+	if e.Actor == nil || e.Actor.UserID != strconv.FormatUint(user.ID, 10) {
+		t.Fatalf("actor = %+v, want user %d", e.Actor, user.ID)
+	}
+	if e.Details["external_subject"] != subject {
+		t.Fatalf("external_subject = %v, want %q", e.Details["external_subject"], subject)
+	}
+}
+
+func TestLinkAudit_LinkAccount(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("success names the account and subject", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err != nil {
+			t.Fatalf("LinkAccount: %v", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeSuccess, "", u, "ext-guard")
+	})
+
+	refusals := []struct {
+		name   string
+		claims string
+		domain string
+		admin  bool
+		reason string
+	}{
+		{"unverified email", `{"sub":"ext-guard","email":"u@example.com","email_verified":false}`, "example.com", false, linkRefusalUnverified},
+		{"missing email", `{"sub":"ext-guard"}`, "example.com", false, linkRefusalMissingEmail},
+		{"email mismatch", `{"sub":"ext-guard","email":"v@example.com","email_verified":true}`, "example.com", false, linkRefusalEmailMismatch},
+		{"domain not allowed", verifiedLinkClaims, "corp.example", false, linkRefusalDomain},
+		{"administrative account", verifiedLinkClaims, "example.com", true, linkRefusalAdministrator},
+	}
+	for _, tc := range refusals {
+		t.Run(tc.name, func(t *testing.T) {
+			m, p, u := newLinkAccountFixture(t, tc.claims, []string{tc.domain})
+			if tc.admin {
+				m.linkGuard = adminAccountLinkGuard(t)
+			}
+			l := captureLinkAudit(m)
+			if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err == nil {
+				t.Fatal("LinkAccount = nil, want refusal")
+			}
+			assertOneLinkEvent(t, l, AuditOutcomeFailure, tc.reason, u, "ext-guard")
+		})
+	}
+}
+
+func TestLinkAudit_LoginLink(t *testing.T) {
+	t.Run("success names the account and subject", func(t *testing.T) {
+		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		l := captureLinkAudit(h.manager)
+		if _, err := runLinkByEmailLogin(t, h); err != nil {
+			t.Fatalf("HandleCallback: %v", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeSuccess, "", user, "idp|user-1")
+	})
+	t.Run("refusal records the reason", func(t *testing.T) {
+		h, user := newLinkByEmailHarness(t, nil)
+		h.manager.linkGuard = accountLinkGuard{mfa: mfaWithSecret(t, user.ID, user.TenantID, true), lister: stubLinkLister{}}
+		l := captureLinkAudit(h.manager)
+		if _, err := runLinkByEmailLogin(t, h); err == nil {
+			t.Fatal("HandleCallback = nil, want refusal")
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalTOTP, user, "idp|user-1")
+	})
 }

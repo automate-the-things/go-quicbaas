@@ -243,18 +243,50 @@ func WithFederationLinkTargetGuard(g LinkTargetGuard) FederationManagerOption {
 	}
 }
 
+// Link refusal reasons recorded by the manager itself, next to the guard's.
+const (
+	linkRefusalMissingEmail   = "email_missing"
+	linkRefusalUnverified     = "email_not_verified"
+	linkRefusalEmailMismatch  = "email_mismatch"
+	linkRefusalDomain         = "email_domain_not_allowed"
+	linkRefusalAlreadyLinked  = "already_linked"
+	linkRefusalLinkWrite      = "link_write_failed"
+	linkRefusalRoleSync       = "role_sync_failed"
+	linkRefusalAdminRoleGrant = "role_sync_grants_administrative_permission"
+)
+
+// auditLinkRefusal writes the audit event for a refused link and returns err.
+// user is the account the link would have joined (nil when none was found)
+// and externalID the provider subject that asked for it.
+func (m *DefaultFederationManager) auditLinkRefusal(ctx context.Context, tenantID string, user *User, provider *ExternalProvider, externalID, reason string, err error) error {
+	m.logLinkEvent(ctx, tenantID, user, provider, "link", false, map[string]interface{}{
+		"reason":           reason,
+		"external_subject": externalID,
+	})
+	return err
+}
+
+// auditLinkSuccess writes the audit event for a link that was written,
+// naming the account and the provider subject joined.
+func (m *DefaultFederationManager) auditLinkSuccess(ctx context.Context, tenantID string, user *User, provider *ExternalProvider, identity *FederatedIdentity) {
+	details := map[string]interface{}{}
+	if identity != nil {
+		details["external_subject"] = identity.ExternalID
+		details["link_id"] = identity.ID
+	}
+	m.logLinkEvent(ctx, tenantID, user, provider, "link", true, details)
+}
+
 // checkLinkAllowed applies the rules every link to an existing local account
 // must pass: the provider lists its allowed email domains, the email is in
 // that list, and the account is eligible for federated linking. A refusal is
 // audited and returned as a typed error.
-func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provider *ExternalProvider, tenantID, email string, user *User, op string) error {
+func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provider *ExternalProvider, tenantID, email, externalID string, user *User, op string) error {
 	if len(provider.AllowedEmailDomains) == 0 || !emailDomainAllowed(provider.AllowedEmailDomains, email) {
-		m.logLinkEvent(ctx, tenantID, user, provider, "link", false, map[string]interface{}{
-			"reason": "email_domain_not_allowed",
-		})
-		return NewIAMError(ErrEmailDomainNotAllowed, op,
-			"account linking requires the email domain to be in the provider allowlist",
-			&EmailDomainNotAllowedError{Domain: emailDomain(email)})
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalDomain,
+			NewIAMError(ErrEmailDomainNotAllowed, op,
+				"account linking requires the email domain to be in the provider allowlist",
+				&EmailDomainNotAllowedError{Domain: emailDomain(email)}))
 	}
 
 	var guardErr error
@@ -269,11 +301,9 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 		if errors.As(guardErr, &refusal) {
 			reason = refusal.Reason
 		}
-		m.logLinkEvent(ctx, tenantID, user, provider, "link", false, map[string]interface{}{
-			"reason": reason,
-		})
-		return NewIAMError(ErrLinkTargetIneligible, op,
-			"account is not eligible for federated linking", &LinkTargetIneligibleError{})
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, reason,
+			NewIAMError(ErrLinkTargetIneligible, op,
+				"account is not eligible for federated linking", &LinkTargetIneligibleError{}))
 	}
 	return nil
 }
