@@ -132,6 +132,21 @@ func TestClusterManagementService_DelegatesToClient(t *testing.T) {
 			t.Error("ClusterMgmt().Cache() should delegate to client.Cache()")
 		}
 	})
+
+	t.Run("QRDBCluster", func(t *testing.T) {
+		// A closed client answers without dialing, so both paths must give
+		// the same closed error.
+		closed := &client{transport: mockT, opts: defaultOptions()}
+		closed.qrdb.closed.Store(true)
+		viaSvc, errSvc := closed.ClusterMgmt().QRDBCluster()
+		direct, errDirect := closed.QRDBCluster()
+		if viaSvc != nil || direct != nil {
+			t.Fatalf("expected nil clients, got %v and %v", viaSvc, direct)
+		}
+		if errSvc == nil || errDirect == nil || errSvc.Error() != errDirect.Error() {
+			t.Errorf("ClusterMgmt().QRDBCluster() should delegate to client.QRDBCluster(): %v vs %v", errSvc, errDirect)
+		}
+	})
 }
 
 // =============================================================================

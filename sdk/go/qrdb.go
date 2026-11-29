@@ -28,8 +28,10 @@ import (
 	qrdbmcp "github.com/jeremyhahn/go-qrdb/sdk/go/transport/mcp"
 	qrdbrest "github.com/jeremyhahn/go-qrdb/sdk/go/transport/rest"
 	qrdbunix "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
+	"google.golang.org/grpc/metadata"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	qbtransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	qbmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -622,6 +624,54 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 		return plaintextOnlyBackupClient{QRDBBackupClient: b, noDurableSink: true}, nil
 	}
 	return plaintextOnlyBackupClient{QRDBBackupClient: b}, nil
+}
+
+// QRDBCluster returns go-qrdb's cluster membership and rebalance clients,
+// re-exported through the SDK's qrdbcluster package. The QRDB client is
+// lazily initialized on first call, and after Close the call returns the
+// closed error.
+//
+// Transport rules:
+//   - gRPC and Unix: the WithAuthToken bearer rides every call, WatchMembership
+//     polls included, as authorization metadata.
+//   - REST, QUIC and MCP: go-qrdb's sub-clients cannot carry credentials, so a
+//     client configured with credentials gets Unimplemented instead of clients
+//     that would fail authentication. Without credentials the calls go out
+//     as go-qrdb makes them.
+//   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil,
+//     because QRDBEmbeddedServicers has no rebalance servicer.
+//
+// On any transport, Rebalance is nil when the transport has no rebalance
+// service.
+func (c *client) QRDBCluster() (*qrdbcluster.Clients, error) {
+	network := c.opts.embeddedQRDB == nil
+	if network && !qrdbSubClientSpeaksGRPC(c.opts.transportType) &&
+		(c.opts.authToken != "" || c.opts.mcpAuthToken != "" || c.opts.mcpUsername != "") {
+		return nil, sdkerrors.NewUnimplemented("QRDBCluster",
+			"go-qrdb's REST and MCP cluster clients send no credentials; use the gRPC or Unix transport for an authenticated QRDBCluster")
+	}
+	qrdb, err := c.qrdbClient()
+	if err != nil {
+		return nil, err
+	}
+	var decorate func(context.Context) context.Context
+	if network && c.opts.authToken != "" {
+		bearer := "Bearer " + c.opts.authToken
+		decorate = func(ctx context.Context) context.Context {
+			return metadata.AppendToOutgoingContext(ctx, "authorization", bearer)
+		}
+	}
+	cl, err := qrdbcluster.New(qrdb, decorate)
+	if err != nil {
+		return nil, err
+	}
+	if !network {
+		// The embedded transport implements RebalanceClient, but
+		// QRDBEmbeddedServicers has no rebalance servicer, so every call
+		// would fail with a nil-service error. Report it as absent.
+		cl.Rebalance = nil
+	}
+	return cl, nil
 }
 
 // plaintextOnlyBackupClient wraps go-qrdb's BackupClient and refuses the
