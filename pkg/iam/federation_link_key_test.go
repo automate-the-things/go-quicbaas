@@ -1,0 +1,765 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+)
+
+// persistTestProvider stores provider and returns the stored copy, which
+// carries the Created time the store assigned.
+func persistTestProvider(t *testing.T, storage ProviderStorage, provider *ExternalProvider) *ExternalProvider {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, storage.CreateProvider(ctx, provider))
+	stored, err := storage.GetProvider(ctx, provider.TenantID, provider.ID)
+	require.NoError(t, err)
+	return stored
+}
+
+// newKeyTestManager builds a federation manager over the given provider and
+// link stores and returns its identity store.
+func newKeyTestManager(t *testing.T, providers ProviderStorage, links FederationStorage) (*DefaultFederationManager, *IdentityStore, *federationTestAuditLogger) {
+	t.Helper()
+	identityStore := NewIdentityStore(IdentityStoreOptions{
+		UserStorage: newMockUserStorage(),
+		RoleStorage: newMockRoleStorage(),
+	})
+	audit := newFederationTestAuditLogger()
+	manager, err := NewFederationManager(
+		WithProviderStorage(providers),
+		WithLinkStorage(links),
+		WithStateStorage(NewMemoryStateStorage()),
+		WithFederationIdentityStore(identityStore),
+		WithFederationAuditLogger(audit),
+	)
+	require.NoError(t, err)
+	return manager, identityStore, audit
+}
+
+// pairLinkStore is the link-store surface the pair-isolation tests drive.
+type pairLinkStore interface {
+	FederationStorage
+	ProviderLinkRemover
+	ProviderLinkStorage
+}
+
+// foreignLinkStore is a link store whose external lookup always returns
+// foreign, whatever pair is asked for. Every other verb is the wrapped
+// in-memory store's.
+type foreignLinkStore struct {
+	*MemoryFederationStorage
+	foreign *FederatedIdentity
+}
+
+func (s *foreignLinkStore) GetLinkByExternal(context.Context, string, string) (*FederatedIdentity, error) {
+	l := *s.foreign
+	return &l, nil
+}
+
+// TestLinkExternalKeys_DistinctPairsDistinctKeys pins that the external-id
+// index keys of both stores are distinct for distinct (provider, external)
+// pairs, including IDs that contain the separators, and that the legacy
+// backend key is the one that does not keep them apart.
+func TestLinkExternalKeys_DistinctPairsDistinctKeys(t *testing.T) {
+	pairs := []struct {
+		a, b [2]string
+	}{
+		{[2]string{"a", "b/c"}, [2]string{"a/b", "c"}},
+		{[2]string{"a:b", "c"}, [2]string{"a", "b:c"}},
+		{[2]string{"1:a", "b"}, [2]string{"1", "a:b"}},
+		{[2]string{"a", "/b"}, [2]string{"a/", "b"}},
+		{[2]string{"", "a/b"}, [2]string{"a", "b"}},
+	}
+	for _, p := range pairs {
+		assert.NotEqual(t, linkExternalIdxKey(p.a[0], p.a[1]), linkExternalIdxKey(p.b[0], p.b[1]),
+			"backend keys of %v and %v", p.a, p.b)
+		assert.NotEqual(t, linkExternalKey(p.a[0], p.a[1]), linkExternalKey(p.b[0], p.b[1]),
+			"memory keys of %v and %v", p.a, p.b)
+	}
+
+	// The legacy encoding joins the pair with "/", so these two pairs share
+	// one legacy key; reads through it check the record's pair.
+	assert.Equal(t, legacyLinkExternalIdxKey("a", "b/c"), legacyLinkExternalIdxKey("a/b", "c"))
+
+	// The provider prefix of "a" does not cover the keys of "a/b".
+	assert.Contains(t, linkExternalIdxKey("a", "b/c"), linkExternalIdxProviderPrefix("a"))
+	assert.NotContains(t, linkExternalIdxKey("a/b", "c"), linkExternalIdxProviderPrefix("a"))
+}
+
+// TestLinkStores_ProviderPairIsolation pins, over both link stores, that the
+// links of providers "a" and "a/b" with external IDs containing "/" resolve
+// only through their own pair, and that the provider-wide verbs of one
+// provider never reach the other's link.
+func TestLinkStores_ProviderPairIsolation(t *testing.T) {
+	cases := []struct {
+		name  string
+		store func() pairLinkStore
+	}{
+		{"memory", func() pairLinkStore { return NewMemoryFederationStorage() }},
+		{"backend", func() pairLinkStore {
+			kv := newRoutingTestKV()
+			kv.barrierTenant("acme")
+			return NewBackendFederationStorage(kv)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tc.store()
+			ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+			require.NoError(t, store.CreateLink(ctx, testLink("acme", 101, "l-short", "a", "b/c")))
+			require.NoError(t, store.CreateLink(ctx, testLink("acme", 202, "l-long", "a/b", "c")))
+
+			got, err := store.GetLinkByExternal(ctx, "a", "b/c")
+			require.NoError(t, err)
+			assert.Equal(t, uint64(101), got.UserID)
+			assert.Equal(t, "a", got.ProviderID)
+
+			got, err = store.GetLinkByExternal(ctx, "a/b", "c")
+			require.NoError(t, err)
+			assert.Equal(t, uint64(202), got.UserID)
+			assert.Equal(t, "a/b", got.ProviderID)
+
+			for _, pair := range [][2]string{{"a", "b"}, {"a", "c"}, {"a/b", "b/c"}, {"a/b/c", ""}, {"b", "c"}} {
+				_, err := store.GetLinkByExternal(ctx, pair[0], pair[1])
+				assert.ErrorIs(t, err, ErrLinkNotFound, "pair %v", pair)
+			}
+
+			for _, id := range []string{"a", "a/b"} {
+				linked, err := store.HasLinksForProvider(ctx, "acme", id)
+				require.NoError(t, err)
+				assert.True(t, linked, "provider %s", id)
+			}
+			linked, err := store.HasLinksForProvider(ctx, "acme", "a/b/c")
+			require.NoError(t, err)
+			assert.False(t, linked)
+
+			removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+			require.NoError(t, err)
+			require.Len(t, removed, 1)
+			assert.Equal(t, "a", removed[0].ProviderID)
+
+			_, err = store.GetLinkByExternal(ctx, "a", "b/c")
+			assert.ErrorIs(t, err, ErrLinkNotFound)
+			got, err = store.GetLinkByExternal(ctx, "a/b", "c")
+			require.NoError(t, err, "the other provider's link survives")
+			assert.Equal(t, uint64(202), got.UserID)
+
+			linked, err = store.HasLinksForProvider(ctx, "acme", "a")
+			require.NoError(t, err)
+			assert.False(t, linked)
+		})
+	}
+}
+
+// TestBackendLinkStore_LegacyExternalIndex pins that a link indexed under the
+// legacy external-id key stays readable through its own pair only, keeps its
+// pair taken, is left alone by verbs of the pair that shares its legacy key,
+// and goes with its provider's links.
+func TestBackendLinkStore_LegacyExternalIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	legacy := testLink("acme", 202, "l-legacy", "a/b", "c")
+	require.NoError(t, store.CreateLink(ctx, legacy))
+
+	// Move the index entry to the legacy key, as an older release wrote it.
+	value, err := kv.Get(ctx, linkExternalIdxKey("a/b", "c"))
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete(ctx, linkExternalIdxKey("a/b", "c")))
+	legacyKey := legacyLinkExternalIdxKey("a/b", "c")
+	require.NoError(t, kv.Put(ctx, legacyKey, value))
+
+	got, err := store.GetLinkByExternal(ctx, "a/b", "c")
+	require.NoError(t, err, "a legacy entry resolves through its own pair")
+	assert.Equal(t, uint64(202), got.UserID)
+
+	_, err = store.GetLinkByExternal(ctx, "a", "b/c")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the pair sharing the legacy key resolves nothing")
+
+	linked, err := store.HasLinksForProvider(ctx, "acme", "a")
+	require.NoError(t, err)
+	assert.False(t, linked, "another provider's legacy entry does not count")
+	linked, err = store.HasLinksForProvider(ctx, "acme", "a/b")
+	require.NoError(t, err)
+	assert.True(t, linked)
+
+	// The pair sharing the legacy key is free.
+	short := testLink("acme", 101, "l-short", "a", "b/c")
+	require.NoError(t, store.CreateLink(ctx, short))
+	got, err = store.GetLinkByExternal(ctx, "a", "b/c")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(101), got.UserID)
+
+	// The legacy link's own pair is still taken.
+	err = store.CreateLink(ctx, testLink("acme", 303, "l-dup", "a/b", "c"))
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	var exists *LinkExternalExistsError
+	require.ErrorAs(t, err, &exists)
+
+	// Removing provider "a"'s links leaves the legacy link of "a/b".
+	removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+	require.NoError(t, err)
+	require.Len(t, removed, 1)
+	assert.Equal(t, uint64(101), removed[0].UserID)
+	_, err = kv.Get(ctx, legacyKey)
+	require.NoError(t, err, "the legacy entry of another link is kept")
+
+	// Deleting a link of the sharing pair leaves the legacy entry too.
+	again := testLink("acme", 101, "l-short-2", "a", "b/c")
+	require.NoError(t, store.CreateLink(ctx, again))
+	require.NoError(t, store.DeleteLink(ctx, again.ID))
+	_, err = kv.Get(ctx, legacyKey)
+	require.NoError(t, err)
+	got, err = store.GetLinkByExternal(ctx, "a/b", "c")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(202), got.UserID)
+
+	// Removing provider "a/b"'s links removes the legacy link and its entry.
+	removed, err = store.DeleteLinksForProvider(ctx, "acme", "a/b")
+	require.NoError(t, err)
+	require.Len(t, removed, 1)
+	assert.Equal(t, uint64(202), removed[0].UserID)
+	_, err = kv.Get(ctx, legacyKey)
+	assert.True(t, dberrors.IsNotFound(err), "the legacy entry is gone: %v", err)
+	_, err = store.GetLinkByExternal(ctx, "a/b", "c")
+	assert.ErrorIs(t, err, ErrLinkNotFound)
+}
+
+// TestBackendLinkStore_DeleteLinkRemovesOwnLegacyEntry pins that deleting a
+// link indexed under the legacy key removes that entry.
+func TestBackendLinkStore_DeleteLinkRemovesOwnLegacyEntry(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 202, "l-legacy", "a/b", "c")
+	require.NoError(t, store.CreateLink(ctx, link))
+	value, err := kv.Get(ctx, linkExternalIdxKey("a/b", "c"))
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete(ctx, linkExternalIdxKey("a/b", "c")))
+	require.NoError(t, kv.Put(ctx, legacyLinkExternalIdxKey("a/b", "c"), value))
+
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("a/b", "c"))
+	assert.True(t, dberrors.IsNotFound(err), "the link's legacy entry is gone: %v", err)
+}
+
+// TestFederationManager_LinkOfAnotherPairIsNoLink pins that a link store
+// answer naming another provider or external ID is treated as no link by the
+// lookup, the login path and LinkAccount.
+func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("lookup", func(t *testing.T) {
+		for _, foreign := range []*FederatedIdentity{
+			testLink("tenant1", 999, "l-other-provider", "p1/x", "ext-1"),
+			testLink("tenant1", 999, "l-other-external", "p1", "ext-2"),
+		} {
+			links := &foreignLinkStore{MemoryFederationStorage: NewMemoryFederationStorage(), foreign: foreign}
+			manager, _, _ := newKeyTestManager(t, NewMemoryProviderStorage(), links)
+			got, err := manager.linkByExternal(ctx, "p1", "ext-1")
+			assert.ErrorIs(t, err, ErrLinkNotFound, "link %s", foreign.ID)
+			assert.Nil(t, got)
+		}
+	})
+
+	t.Run("login", func(t *testing.T) {
+		providers := NewMemoryProviderStorage()
+		links := &foreignLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}
+		manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+		victim, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+			Email:    "victim@example.com",
+			Username: "victim",
+		})
+		require.NoError(t, err)
+		links.foreign = testLink("tenant1", victim.ID, "l-victim", "other", "ext-1")
+
+		provider := createTestProvider("tenant1", "idp-p1")
+		provider.ID = "p1"
+		provider.ApplyDefaults()
+		provider.AutoProvision = false
+		provider.AllowLinking = false
+		provider = persistTestProvider(t, providers, provider)
+
+		state := &FederationCallbackState{Nonce: "n", ProviderID: provider.ID, TenantID: "tenant1"}
+		result, err := manager.processAuthentication(ctx, provider, map[string]interface{}{"sub": "ext-1"}, state)
+		require.Error(t, err)
+		var disabled *JITProvisioningDisabledError
+		assert.ErrorAs(t, err, &disabled, "the login finds no link: %v", err)
+		assert.Nil(t, result, "the login never signs in as the other link's user")
+	})
+
+	t.Run("link account", func(t *testing.T) {
+		providers := NewMemoryProviderStorage()
+		inner := NewMemoryFederationStorage()
+		links := &foreignLinkStore{
+			MemoryFederationStorage: inner,
+			foreign:                 testLink("tenant1", 999, "l-other", "other", "ext-1"),
+		}
+		manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+		srv := userInfoServer(t, `{"sub":"ext-1","email":"caller@example.com","name":"Caller"}`)
+		provider := createTestProvider("tenant1", "idp-p1")
+		provider.ID = "p1"
+		provider.UserInfoURL = srv.URL
+		provider.ApplyDefaults()
+		require.NoError(t, providers.CreateProvider(ctx, provider))
+
+		caller, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+			ID:       "caller",
+			Email:    "caller@example.com",
+			Username: "caller",
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, manager.LinkAccount(ctx, caller.ID, "tenant1", "p1", "ext-token"),
+			"another provider's link does not hold the pair")
+
+		got, err := inner.GetLinkByExternal(ctx, "p1", "ext-1")
+		require.NoError(t, err)
+		assert.Equal(t, caller.ID, got.UserID)
+		assert.Equal(t, "p1", got.ProviderID)
+	})
+}
+
+// TestProviderID_SeparatorRefusedOnCreate pins that no create path accepts a
+// provider ID containing "/", as a validation error, and stores nothing.
+func TestProviderID_SeparatorRefusedOnCreate(t *testing.T) {
+	ctx := context.Background()
+	requireInvalidID := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		requireErrorCode(t, err, dberrors.ErrValidation)
+		var invalid *ProviderIDInvalidError
+		require.ErrorAs(t, err, &invalid)
+		assert.Equal(t, "a/b", invalid.ProviderID)
+	}
+
+	t.Run("RegisterProvider", func(t *testing.T) {
+		manager, providers, _ := newLinksTestManager(t, NewMemoryFederationStorage())
+		requireInvalidID(t, manager.RegisterProvider(ctx, linksTestProvider("acme", "a/b")))
+		_, err := providers.GetProvider(ctx, "acme", "a/b")
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+	})
+
+	t.Run("memory CreateProvider", func(t *testing.T) {
+		providers := NewMemoryProviderStorage()
+		p := linksTestProvider("acme", "a/b")
+		p.ApplyDefaults()
+		requireInvalidID(t, providers.CreateProvider(ctx, p))
+		_, err := providers.GetProvider(ctx, "acme", "a/b")
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+		_, err = providers.GetProviderByName(ctx, "acme", p.Name)
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+	})
+
+	t.Run("backend CreateProvider", func(t *testing.T) {
+		kv := newRoutingTestKV()
+		kv.barrierTenant("acme")
+		providers := NewBackendProviderStorage(kv)
+		p := linksTestProvider("acme", "a/b")
+		p.ApplyDefaults()
+		requireInvalidID(t, providers.CreateProvider(ctx, p))
+		_, err := providers.GetProvider(ctx, "acme", "a/b")
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+		_, err = providers.GetProviderByName(ctx, "acme", p.Name)
+		assert.ErrorIs(t, err, ErrProviderNotFound)
+	})
+
+	t.Run("IDs without the separator are accepted", func(t *testing.T) {
+		manager, providers, _ := newLinksTestManager(t, NewMemoryFederationStorage())
+		require.NoError(t, manager.RegisterProvider(ctx, linksTestProvider("acme", "a:b")))
+		_, err := providers.GetProvider(ctx, "acme", "a:b")
+		require.NoError(t, err)
+	})
+}
+
+// TestProviderID_ExistingSeparatorIDStaysUsable pins that a provider stored
+// under an ID containing "/" before the create check existed can still be
+// read and updated.
+func TestProviderID_ExistingSeparatorIDStaysUsable(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("memory", func(t *testing.T) {
+		manager, providers, _ := newLinksTestManager(t, NewMemoryFederationStorage())
+		seeded := *linksTestProvider("acme", "a/b")
+		seeded.ApplyDefaults()
+		seeded.Created = time.Now().Add(-time.Hour)
+		providers.mu.Lock()
+		providers.providers[makeKey("acme", "a/b")] = &seeded
+		providers.providersByName[makeKey("acme", seeded.Name)] = &seeded
+		providers.mu.Unlock()
+
+		got, err := manager.GetProvider(ctx, "acme", "a/b")
+		require.NoError(t, err)
+		got.Scopes = []string{"openid"}
+		require.NoError(t, manager.UpdateProvider(ctx, got))
+
+		updated, err := providers.GetProvider(ctx, "acme", "a/b")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"openid"}, updated.Scopes)
+		assert.True(t, updated.Created.Equal(seeded.Created))
+	})
+
+	t.Run("backend", func(t *testing.T) {
+		kv := newRoutingTestKV()
+		kv.barrierTenant("acme")
+		providers := NewBackendProviderStorage(kv)
+		tctx := tenantctx.WithTenant(ctx, "acme")
+		seeded := linksTestProvider("acme", "a/b")
+		seeded.ApplyDefaults()
+		seeded.Created = time.Now().Add(-time.Hour)
+		data, err := json.Marshal(seeded)
+		require.NoError(t, err)
+		require.NoError(t, kv.Put(tctx, providerRecKey("a/b"), data))
+		require.NoError(t, kv.Put(tctx, providerNameIdxKey(seeded.Name), []byte("a/b")))
+
+		got, err := providers.GetProvider(ctx, "acme", "a/b")
+		require.NoError(t, err)
+		byName, err := providers.GetProviderByName(ctx, "acme", seeded.Name)
+		require.NoError(t, err)
+		assert.Equal(t, "a/b", byName.ID)
+
+		got.Scopes = []string{"openid"}
+		require.NoError(t, providers.UpdateProvider(ctx, got))
+		updated, err := providers.GetProvider(ctx, "acme", "a/b")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"openid"}, updated.Scopes)
+	})
+}
+
+// recreateProvider deletes loaded's provider and stores another under the same
+// ID with a later Created time.
+func recreateProvider(ctx context.Context, providers ProviderStorage, loaded *ExternalProvider) error {
+	if err := providers.DeleteProvider(ctx, loaded.TenantID, loaded.ID); err != nil {
+		return err
+	}
+	next := *loaded
+	next.Created = loaded.Created.Add(time.Second)
+	return providers.CreateProvider(ctx, &next)
+}
+
+// requireProviderChanged asserts err is the refusal of a request whose
+// provider changed under it.
+func requireProviderChanged(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	requireErrorCode(t, err, dberrors.ErrConflict)
+	var changed *ProviderChangedError
+	require.ErrorAs(t, err, &changed)
+}
+
+// TestProcessAuthentication_RefusesChangedProvider pins that a login whose
+// provider was deleted, or deleted and created again under the same ID, after
+// the login read it creates no link and provisions no user.
+func TestProcessAuthentication_RefusesChangedProvider(t *testing.T) {
+	ctx := context.Background()
+	changes := []struct {
+		name   string
+		change func(ProviderStorage, *ExternalProvider) error
+	}{
+		{"recreated", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return recreateProvider(ctx, p, loaded)
+		}},
+		{"deleted", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return p.DeleteProvider(ctx, loaded.TenantID, loaded.ID)
+		}},
+	}
+	for _, change := range changes {
+		t.Run(change.name+"/JIT", func(t *testing.T) {
+			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+			provider := createTestProvider("tenant1", "okta")
+			provider.ApplyDefaults()
+			provider.ID = "provider-jit"
+			provider.AutoProvision = true
+			provider.AllowLinking = false
+			loaded := persistTestProvider(t, providerStorage, provider)
+			require.NoError(t, change.change(providerStorage, loaded))
+
+			claims := map[string]interface{}{
+				"sub":            "jit-user",
+				"email":          "jit@example.com",
+				"email_verified": true,
+			}
+			state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+			result, err := manager.processAuthentication(ctx, loaded, claims, state)
+			requireProviderChanged(t, err)
+			assert.Nil(t, result)
+
+			_, err = linkStorage.GetLinkByExternal(ctx, loaded.ID, "jit-user")
+			assert.ErrorIs(t, err, ErrLinkNotFound, "no link is created")
+			_, err = identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+			assert.Error(t, err, "no user is provisioned")
+		})
+
+		t.Run(change.name+"/email", func(t *testing.T) {
+			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+				Email:    "linkable@example.com",
+				Username: "linkable",
+			})
+			require.NoError(t, err)
+
+			provider := createTestProvider("tenant1", "okta")
+			provider.ApplyDefaults()
+			provider.ID = "provider-link"
+			provider.AutoProvision = false
+			provider.AllowLinking = true
+			loaded := persistTestProvider(t, providerStorage, provider)
+			require.NoError(t, change.change(providerStorage, loaded))
+
+			claims := map[string]interface{}{
+				"sub":            "link-user",
+				"email":          "linkable@example.com",
+				"email_verified": true,
+			}
+			state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+			result, err := manager.processAuthentication(ctx, loaded, claims, state)
+			requireProviderChanged(t, err)
+			assert.Nil(t, result)
+
+			_, err = linkStorage.GetLinkByExternal(ctx, loaded.ID, "link-user")
+			assert.ErrorIs(t, err, ErrLinkNotFound, "no link is created")
+			userLinks, err := linkStorage.GetLinksByUser(ctx, user.ID)
+			require.NoError(t, err)
+			assert.Empty(t, userLinks)
+		})
+	}
+}
+
+// TestLinkAccount_RefusesProviderRecreatedDuringClaims pins that LinkAccount
+// creates no link when its provider is deleted and created again while the
+// claims are fetched.
+func TestLinkAccount_RefusesProviderRecreatedDuringClaims(t *testing.T) {
+	manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+	ctx := context.Background()
+
+	const providerID = "provider-link"
+	var once sync.Once
+	hookErrs := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			loaded, err := providerStorage.GetProvider(ctx, "tenant1", providerID)
+			if err == nil {
+				err = recreateProvider(ctx, providerStorage, loaded)
+			}
+			hookErrs <- err
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = providerID
+	provider.UserInfoURL = srv.URL
+	provider.ApplyDefaults()
+	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
+
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+		ID:       "user-link",
+		Email:    "u@example.com",
+		Username: "ulink",
+	})
+	require.NoError(t, err)
+
+	err = manager.LinkAccount(ctx, user.ID, "tenant1", provider.ID, "ext-token")
+	select {
+	case hookErr := <-hookErrs:
+		require.NoError(t, hookErr)
+	default:
+		t.Fatal("the userinfo endpoint was not called")
+	}
+	requireProviderChanged(t, err)
+
+	_, err = linkStorage.GetLinkByExternal(ctx, provider.ID, "ext-abc")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "no link is created")
+	userLinks, err := linkStorage.GetLinksByUser(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Empty(t, userLinks)
+}
+
+// TestUpdateProvider_KeepsCreated pins that an update keeps the provider's
+// Created time, so a login that read the provider before the update still
+// completes.
+func TestUpdateProvider_KeepsCreated(t *testing.T) {
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
+	ctx := context.Background()
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit"
+	provider.AutoProvision = true
+	provider.AllowLinking = false
+	loaded := persistTestProvider(t, providerStorage, provider)
+
+	update := *loaded
+	update.Created = loaded.Created.Add(time.Hour)
+	update.Scopes = []string{"openid", "email"}
+	require.NoError(t, manager.UpdateProvider(ctx, &update))
+
+	stored, err := providerStorage.GetProvider(ctx, "tenant1", loaded.ID)
+	require.NoError(t, err)
+	assert.True(t, stored.Created.Equal(loaded.Created), "Created is kept: %v vs %v", stored.Created, loaded.Created)
+
+	claims := map[string]interface{}{
+		"sub":            "jit-user",
+		"email":          "jit@example.com",
+		"email_verified": true,
+	}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	result, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Provisioned)
+}
+
+// TestDeleteProvider_LinkRemovalNamesCaller pins that the delete_links audit
+// event names the authenticated caller, by account ID when the transport
+// resolved one and by subject ID otherwise, and names no one without an
+// authenticated caller.
+func TestDeleteProvider_LinkRemovalNamesCaller(t *testing.T) {
+	cases := []struct {
+		name      string
+		subject   *interfaces.Subject
+		wantActor *AuditActor
+	}{
+		{
+			name:      "account ID",
+			subject:   &interfaces.Subject{ID: "admin", Username: "admin-user", Authenticated: true, UserID: 42},
+			wantActor: &AuditActor{UserID: "42", Username: "admin-user"},
+		},
+		{
+			name:      "subject ID",
+			subject:   &interfaces.Subject{ID: "svc-admin", Username: "svc", Authenticated: true},
+			wantActor: &AuditActor{UserID: "svc-admin", Username: "svc"},
+		},
+		{
+			name:    "unauthenticated subject",
+			subject: &interfaces.Subject{ID: "anon", Username: "anon"},
+		},
+		{name: "no subject"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			links := NewMemoryFederationStorage()
+			manager, providers, audit := newLinksTestManager(t, links)
+			ctx := withRolesAssign(context.Background())
+			if tc.subject != nil {
+				ctx = auth.SubjectIntoContext(ctx, *tc.subject)
+			}
+			require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
+			require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 501, "link-1", "prov-1", "ext-1")))
+
+			require.NoError(t, manager.DeleteProvider(ctx, "tenant1", "prov-1"))
+
+			events := providerEvents(audit, "delete_links")
+			require.Len(t, events, 1)
+			if tc.wantActor == nil {
+				assert.Nil(t, events[0].Actor)
+				return
+			}
+			require.NotNil(t, events[0].Actor)
+			assert.Equal(t, tc.wantActor.UserID, events[0].Actor.UserID)
+			assert.Equal(t, tc.wantActor.Username, events[0].Actor.Username)
+		})
+	}
+}
+
+// TestProviderLinkRemovalError_MessageOmitsCause pins that the refusal of a
+// delete whose link removal failed does not carry the store failure in its
+// message, and that the failure stays reachable.
+func TestProviderLinkRemovalError_MessageOmitsCause(t *testing.T) {
+	cause := errors.New("store unavailable")
+
+	direct := &ProviderLinkRemovalError{ProviderID: "prov-1", Cause: cause}
+	assert.NotContains(t, direct.Error(), cause.Error())
+	assert.Contains(t, direct.Error(), "prov-1")
+	assert.ErrorIs(t, direct, cause)
+
+	withReason := &ProviderLinkRemovalError{ProviderID: "prov-1", Reason: "fixed reason", Cause: cause}
+	assert.Contains(t, withReason.Error(), "fixed reason")
+	assert.NotContains(t, withReason.Error(), cause.Error())
+
+	manager, providers, audit := newLinksTestManager(t, failingLinkStore{
+		FederationStorage: NewMemoryFederationStorage(),
+		removeErr:         cause,
+	})
+	ctx := withRolesAssign(context.Background())
+	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
+
+	err := manager.DeleteProvider(ctx, "tenant1", "prov-1")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), cause.Error())
+	assert.ErrorIs(t, err, cause)
+	var removal *ProviderLinkRemovalError
+	require.ErrorAs(t, err, &removal)
+
+	deleteEvents := providerEvents(audit, "delete")
+	require.Len(t, deleteEvents, 1)
+	assert.NotContains(t, deleteEvents[0].Details["error"], cause.Error())
+}
+
+// TestDeleteProvider_MissingProviderBeforeLinkCheck pins that deleting a
+// provider that does not exist reports it missing before any link lookup, so
+// a failing link store neither changes the answer nor records a removal.
+func TestDeleteProvider_MissingProviderBeforeLinkCheck(t *testing.T) {
+	cases := []struct {
+		name  string
+		links FederationStorage
+	}{
+		{"lookup fails", failingLinkStore{FederationStorage: NewMemoryFederationStorage(), lookupErr: errors.New("lookup failed")}},
+		{"links reported", failingLinkStore{FederationStorage: NewMemoryFederationStorage(), removeErr: errors.New("removal failed")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, _, audit := newLinksTestManager(t, tc.links)
+			ctx := withRolesAssign(context.Background())
+
+			err := manager.DeleteProvider(ctx, "tenant1", "missing")
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrProviderNotFound)
+			var notFound *ProviderNotFoundError
+			assert.ErrorAs(t, err, &notFound)
+			var grant *ProviderDeleteGrantError
+			assert.False(t, errors.As(err, &grant), "no link lookup is reported")
+			var removal *ProviderLinkRemovalError
+			assert.False(t, errors.As(err, &removal), "no link removal is reported")
+
+			assert.Empty(t, providerEvents(audit, "delete_links"))
+			assert.Empty(t, providerEvents(audit, "delete"))
+		})
+	}
+}
