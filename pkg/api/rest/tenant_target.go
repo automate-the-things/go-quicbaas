@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -54,9 +55,12 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // honoured only as tenantctx.AdminTarget allows: a tenant caller names its
 // own tenant, the system admin acts in the tenant the URL names
 // (go-quicbaas#2212), and a request with no tenant bound is refused
-// (go-quicbaas#1150). A system admin that names another tenant acts there
-// only after authorizeTenantLift allowed the route's own permission in that
-// tenant; a caller acting in its own tenant gets no second decision. On
+// (go-quicbaas#1150). A system admin that names another tenant may only
+// administer it: a request that reads the tenant's data (readsTenantData) is
+// refused 403 before any decision is asked, because the system principal
+// holds no read of tenant data. Any other request acts there only after
+// authorizeTenantLift allowed the route's own permission in that tenant; a
+// caller acting in its own tenant gets no second decision. On
 // success it returns the context with the resolved tenant bound, and also
 // binds it into r. The caller must use the returned context for every
 // downstream call: a ctx it captured from r.Context() before this call still
@@ -74,11 +78,60 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 		s.handleServiceError(w, r, err)
 		return nil, "", false
 	}
-	if tenantID != callerTenant && !s.authorizeTenantLift(w, r, tenantID) {
-		return nil, "", false
+	if tenantID != callerTenant {
+		if tenantctx.IsSystem(callerTenant) && readsTenantData(r) {
+			RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+				Reason: "the system tenant cannot read another tenant's data",
+			})
+			return nil, "", false
+		}
+		if !s.authorizeTenantLift(w, r, tenantID) {
+			return nil, "", false
+		}
 	}
 	*r = *r.WithContext(ctx)
 	return ctx, tenantID, true
+}
+
+// tenantWriteMethods are the request methods that administer a tenant's
+// records. A request with any other method reads them.
+var tenantWriteMethods = map[string]struct{}{
+	http.MethodPost:   {},
+	http.MethodPut:    {},
+	http.MethodPatch:  {},
+	http.MethodDelete: {},
+}
+
+// tenantEvaluationRouteSuffixes are the route patterns of POST routes that
+// answer with a decision computed from the tenant's stored policies: each is
+// a read of tenant data although its method writes.
+var tenantEvaluationRouteSuffixes = []string{
+	"/policies/test",
+	"/policies/simulate",
+	"/policies/effective-permissions",
+}
+
+// readsTenantData reports whether r reads the data of the tenant its URL
+// names rather than administering it. It fails closed: a method that is not
+// a write is a read, and so is a write whose route is unknown. A write method
+// on a known route is a read only on an evaluation route,
+// matched on the registered route pattern, never on the request path, so a
+// record named like an evaluation route is still administered.
+func readsTenantData(r *http.Request) bool {
+	if _, write := tenantWriteMethods[r.Method]; !write {
+		return true
+	}
+	rctx := chi.RouteContext(r.Context())
+	if rctx == nil {
+		return true
+	}
+	pattern := strings.TrimSuffix(rctx.RoutePattern(), "/")
+	for _, suffix := range tenantEvaluationRouteSuffixes {
+		if strings.HasSuffix(pattern, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // authorizeTenantLift renders the route's own permission once more, in the

@@ -60,12 +60,14 @@ func systemAdminLiftRequest(t testing.TB, r *http.Request, resource, action stri
 	return r.WithContext(withRoutePermission(ctx, resource, action))
 }
 
-// urlTenantRequest is a request for a tenant-scoped IAM route that names
-// tenantID in its URL, made by the caller ctx carries.
+// urlTenantRequest is an administering (write) request for a tenant-scoped
+// IAM route that names tenantID in its URL, made by the caller ctx carries.
+// A read is refused to a system caller before any decision
+// (TestURLTenant_SystemCallerIsRefusedTenantDataReads).
 func urlTenantRequest(ctx context.Context, tenantID string) *http.Request {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", tenantID)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+tenantID+"/roles", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/"+tenantID+"/roles", nil)
 	return req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
 }
 

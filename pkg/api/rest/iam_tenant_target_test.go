@@ -128,27 +128,20 @@ func TestIAMHandlers_CallerNamingItsOwnTenantSucceeds(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
+// TestURLTenant_SystemCallerActsInTheNamedTenant: a system admin's
+// administering request acts in the tenant the URL names (go-quicbaas#2212).
 func TestURLTenant_SystemCallerActsInTheNamedTenant(t *testing.T) {
-	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
-	defer cleanup()
-	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
-	require.NoError(t, memStorage.CreateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}))
-
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", "acme")
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme/roles", nil)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/roles", nil)
 	req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
-	req = systemAdminLiftRequest(t, req, "tenants", "read")
+	req = systemAdminLiftRequest(t, req, "tenants", "create")
 	w := httptest.NewRecorder()
-
-	handler.ListRoles(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
 	var s Server
 	s.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 	ctx, tenantID, ok := s.urlTenant(w, req, "rest.IAM", "tenant_id")
-	require.True(t, ok)
+	require.True(t, ok, "body: %s", w.Body.String())
 	assert.Equal(t, "acme", tenantID)
 	resolved, err := tenantctx.FromContext(ctx, "rest.IAM")
 	require.NoError(t, err)
@@ -358,7 +351,12 @@ func TestIAMHandlers_TenantCatalogReadsUseTheSystemNamespace(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.serve(w, req)
 
-				assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+				// The system caller holds no read of another tenant's data.
+				want := http.StatusOK
+				if c.system && h.method == http.MethodGet {
+					want = http.StatusForbidden
+				}
+				assert.Equal(t, want, w.Code, "body: %s", w.Body.String())
 			})
 		}
 	}
