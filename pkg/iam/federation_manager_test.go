@@ -2745,6 +2745,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	provider.ApplyDefaults()
 	provider.ID = "provider-link"
 	provider.AllowLinking = true
+	provider.AllowedEmailDomains = []string{"example.com"}
 
 	claims := map[string]interface{}{
 		"sub":            "new-ext-id",
