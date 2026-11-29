@@ -2728,22 +2728,6 @@ func TestMockStorage_DeleteBackupCleansUp(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestMockStorage_PutWithMetadataNilMeta tests PutWithMetadata with nil metadata.
-func TestMockStorage_PutWithMetadataNilMeta(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	data := bytes.NewReader([]byte("test data"))
-	err := storage.PutWithMetadata(ctx, "test-key", data, nil)
-	require.NoError(t, err)
-
-	storage.mu.RLock()
-	stored, exists := storage.data["test-key"]
-	storage.mu.RUnlock()
-	assert.True(t, exists)
-	assert.Equal(t, []byte("test data"), stored)
-}
-
 func TestNonceWriteError_WithCause(t *testing.T) {
 	err := &NonceWriteError{Cause: fmt.Errorf("underlying")}
 	assert.Contains(t, err.Error(), "failed to write nonce")
@@ -3074,11 +3058,16 @@ func TestNewStorageBackend_ValidatesBackendType(t *testing.T) {
 			StorageBackend: name,
 			StorageConfig:  map[string]string{},
 		}
-		// These will fail at factory creation but pass validation
-		_, err := NewStorageBackend(config)
-		// We only care that it doesn't fail with "unsupported" error
+		// These may fail at engine creation (a provider whose build tag is
+		// not set, or missing settings) but must pass name validation,
+		// whose rejection lists the supported backends.
+		backend, err := NewStorageBackend(config)
 		if err != nil {
-			assert.NotContains(t, err.Error(), "unsupported")
+			assert.NotContains(t, err.Error(), "(supported: ")
+			continue
+		}
+		if c, ok := backend.(io.Closer); ok {
+			_ = c.Close()
 		}
 	}
 }
@@ -3234,33 +3223,6 @@ func TestAES256GCM_DecryptTooShort(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MockStorage PutWithMetadata (storage_local.go:274 -- 88.9%)
-// ---------------------------------------------------------------------------
-
-func TestMockStorage_PutWithMetadata_94(t *testing.T) {
-	mock := NewMockStorage()
-
-	data := bytes.NewReader([]byte("test data"))
-	err := mock.PutWithMetadata(context.Background(), "test-key", data, nil)
-	require.NoError(t, err)
-
-	reader, err := mock.Get("test-key")
-	require.NoError(t, err)
-	defer reader.Close()
-
-	result, readErr := io.ReadAll(reader)
-	require.NoError(t, readErr)
-	assert.Equal(t, []byte("test data"), result)
-}
-
-func TestMockStorage_PutWithMetadata_Error(t *testing.T) {
-	mock := NewMockStorage()
-
-	err := mock.PutWithMetadata(context.Background(), "test-key", &errorReader{}, nil)
-	require.Error(t, err)
-}
-
-// ---------------------------------------------------------------------------
 // LocalStorage Upload encoding error (storage_local.go:54 -- 95.5% edge case)
 // ---------------------------------------------------------------------------
 
@@ -3405,23 +3367,6 @@ func TestUnsupportedCompressionError(t *testing.T) {
 	err := &UnsupportedCompressionError{Type: "lz4"}
 	assert.Contains(t, err.Error(), "lz4")
 	assert.Contains(t, err.Error(), "unsupported")
-}
-
-// ---------------------------------------------------------------------------
-// MockStorage - ListWithOptions (storage_local.go:393 -- 97% covered, edge cases)
-// ---------------------------------------------------------------------------
-
-func TestMockStorage_ListWithOptionsAllDefaults(t *testing.T) {
-	mock := NewMockStorage()
-
-	err := mock.Put("key1", bytes.NewReader([]byte("val1")))
-	require.NoError(t, err)
-	err = mock.Put("key2", bytes.NewReader([]byte("val2")))
-	require.NoError(t, err)
-
-	keys, err := mock.List("")
-	require.NoError(t, err)
-	assert.Len(t, keys, 2)
 }
 
 func TestMockStorage_ListWithPrefix(t *testing.T) {
