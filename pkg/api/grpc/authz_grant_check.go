@@ -16,7 +16,6 @@ package grpc
 import (
 	"context"
 
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -70,30 +69,4 @@ func requireCallerGrant(ctx context.Context, resource, action string) error {
 		return status.Error(codes.PermissionDenied, (&GrantUndecidableError{Permission: resource + ":" + action}).Error())
 	}
 	return check(ctx, resource, action)
-}
-
-// admitEveryGrant is the grant checker of a server that enforces no
-// authorization: every RPC there is admitted without a permission check, so
-// the further grants a handler or manager operation decides are admitted too.
-func admitEveryGrant(context.Context, string, string) error { return nil }
-
-// contextWithAuthorizationDisabled binds admitEveryGrant as the request's
-// grant checker and iam.CallerGrantDecider.
-func contextWithAuthorizationDisabled(ctx context.Context) context.Context {
-	check := grantChecker(admitEveryGrant)
-	ctx = iam.WithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
-	return context.WithValue(ctx, grantCheckerKey{}, check)
-}
-
-// UnaryAuthorizationDisabledInterceptor is installed in place of
-// UnaryAuthorizationInterceptor on a server configured to enforce no
-// authorization (Security.RequireAuthz false). It states that server's
-// policy for the grants a handler decides from stored state: they are
-// admitted, as the RPC itself is. A server that enforces authorization
-// never installs it, and a request that reaches a handler with neither
-// interceptor bound is still refused those grants.
-func UnaryAuthorizationDisabledInterceptor() grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
-		return handler(contextWithAuthorizationDisabled(ctx), req)
-	}
 }

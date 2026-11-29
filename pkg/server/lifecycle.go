@@ -2421,11 +2421,6 @@ func (s *Server) grpcServerInterceptors() ([]ggrpc.UnaryServerInterceptor, []ggr
 		unaryInterceptors = append(unaryInterceptors, unaryAuthz)
 		streamInterceptors = append(streamInterceptors, streamAuthz)
 		s.logger.Info("gRPC platform-token validator authorization installed (RequireAuthz=true)")
-	} else {
-		// No authorization is enforced: the grants a handler decides from
-		// stored state (roles:assign on a provider rebind or a linked
-		// provider delete) are admitted as the RPCs themselves are.
-		unaryInterceptors = append(unaryInterceptors, grpcapi.UnaryAuthorizationDisabledInterceptor())
 	}
 	return unaryInterceptors, streamInterceptors, nil
 }
