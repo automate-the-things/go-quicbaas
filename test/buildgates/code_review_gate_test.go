@@ -41,9 +41,12 @@ const (
 	gateBaseSHA   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	gateRunID     = 77
 	gateReviewer  = "codex-reviewer[bot]"
+	// A row branch in this repository: code there is reviewed (ROW_BRANCH).
+	gateHeadRef = "row/7-gate"
 	// gateNameExpr and gateIfExpr are the gate's name and if as the
-	// workflow's folded scalars read.
-	gateNameExpr = "${{ github.event.pull_request.draft != true && 'Code Review (codex)' || 'Code Review (not requested)' }}"
+	// workflow's folded scalars read. v5.12.9: they are its draft clause,
+	// so a skipped (draft) gate never posts the required context.
+	gateNameExpr = "${{ github.event.pull_request.draft != true && '" + codexGateName + "' || 'Code Review (not requested)' }}"
 	gateIfExpr   = "always() && github.event.pull_request.draft != true"
 )
 
@@ -77,12 +80,14 @@ func gateStep(t *testing.T) (string, map[string]string) {
 	if gate == nil {
 		t.Fatal("code-review.yml has no gate job")
 	}
-	env := map[string]string{}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(body, &doc); err != nil {
-		t.Fatal(err)
+	// The step reads the workflow's env (NON_CODE_PATHS, ROW_BRANCH,
+	// FIX_BRANCH, TRUSTED_PR) as well as the gate job's own.
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte(readFile(t, codeReviewWorkflowPath)), &root); err != nil || len(root.Content) == 0 {
+		t.Fatalf("parse %s: %v", codeReviewWorkflowPath, err)
 	}
-	for _, e := range []*yaml.Node{mapValue(doc.Content[0], "env"), mapValue(gate, "env")} {
+	env := map[string]string{}
+	for _, e := range []*yaml.Node{mapValue(root.Content[0], "env"), mapValue(gate, "env")} {
 		if e == nil {
 			continue
 		}
@@ -225,8 +230,9 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 			}
 			writeJSON(w, map[string]any{
 				"number": 7,
-				"head":   map[string]any{"sha": gateHeadSHA, "ref": "row/7-gate"},
-				"base":   map[string]any{"ref": base, "sha": gateBaseSHA},
+				"user":   map[string]any{"login": "go-quicbaas-agent[bot]"},
+				"head":   map[string]any{"sha": gateHeadSHA, "ref": gateHeadRef, "repo": map[string]any{"full_name": "o/r"}},
+				"base":   map[string]any{"sha": gateBaseSHA, "ref": base, "repo": map[string]any{"full_name": "o/r"}},
 				"labels": []map[string]any{{"name": "code-review"}},
 			})
 		case "reviews":
@@ -288,7 +294,10 @@ func runGate(t *testing.T, tc gateCase) gateResult {
 		"BASE_SHA="+gateBaseSHA,
 		"BASE_REF=main",
 		fmt.Sprintf("GITHUB_RUN_ID=%d", gateRunID),
-		"HEAD_REF=row/7-gate",
+		"HEAD_REF="+gateHeadRef,
+		// The workflow's env above carries NON_CODE_PATHS, ROW_BRANCH,
+		// FIX_BRANCH and TRUSTED_PR; no author is trusted here, so the
+		// gate decides on the Codex review.
 		"TRUSTED_AUTHORS=",
 		"SCOPE_SKIP=false",
 		"SCOPE_RESULT=success",
@@ -341,6 +350,8 @@ func TestCodeReviewGateTwin(t *testing.T) {
 			},
 			wantCode: 3, wantText: twinText,
 		},
+		// v5.12.12 (ruling 1084): a twin reviewing the head is a requested
+		// re-review, so an earlier approval does not pass here either.
 		"twin, approved": {
 			tc: gateCase{
 				twins:  []gateTwin{{id: 88, runStatus: "queued", reviewStatus: "queued"}},
@@ -489,7 +500,7 @@ func gateHandoffProblems(body []byte) []string {
 	var problems []string
 	var named []string
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
-		if n := mapValue(jobs.Content[i+1], "name"); n != nil && (n.Value == codexGateName || n.Value == gateNameExpr) {
+		if n := mapValue(jobs.Content[i+1], "name"); n != nil && strings.Contains(n.Value, codexGateName) {
 			named = append(named, jobs.Content[i].Value)
 		}
 	}
@@ -503,8 +514,8 @@ func gateHandoffProblems(body []byte) []string {
 	// The name is the literal, or the expression that yields it for every
 	// PR that is not a draft and another name for a draft: never a name
 	// per run.
-	if n := mapValue(gate, "name"); n == nil || (n.Value != codexGateName && n.Value != gateNameExpr) {
-		problems = append(problems, fmt.Sprintf("gate name is neither the literal %q nor the draft expression", codexGateName))
+	if n := mapValue(gate, "name"); n == nil || (n.Value != codexGateName && strings.Join(strings.Fields(n.Value), " ") != gateNameExpr) {
+		problems = append(problems, fmt.Sprintf("gate name is neither the literal %q nor its draft clause", codexGateName))
 	}
 	needsReview := false
 	if needs := mapValue(gate, "needs"); needs != nil {
@@ -518,7 +529,7 @@ func gateHandoffProblems(body []byte) []string {
 	if !needsReview {
 		problems = append(problems, "gate needs does not include review")
 	}
-	if n := mapValue(gate, "if"); n == nil || (n.Value != "always()" && n.Value != gateIfExpr) {
+	if n := mapValue(gate, "if"); n == nil || (n.Value != "always()" && strings.Join(strings.Fields(n.Value), " ") != gateIfExpr) {
 		problems = append(problems, "gate if is not always() (and not a draft)")
 	}
 	if mapValue(gate, "continue-on-error") != nil {
@@ -555,8 +566,9 @@ func TestCodeReviewGateHandsOffToTheTwin(t *testing.T) {
 func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 	body := readFile(t, codeReviewWorkflowPath)
 	gateName := "    name: >-\n      ${{ github.event.pull_request.draft != true\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n"
+	needs := "    needs: [scope, review]\n"
 	gateIf := "    if: >-\n      always() && github.event.pull_request.draft != true\n"
-	gateHead := gateName + "    needs: [scope, review]\n" + gateIf
+	gateHead := gateName + needs + gateIf
 	cancel := gateGroup + "\n      cancel-in-progress: true\n"
 	cases := map[string]struct {
 		old, new string
@@ -567,23 +579,31 @@ func TestCodeReviewGateHandsOffToTheTwin_Mutations(t *testing.T) {
 			want: "gate needs does not include review",
 		},
 		"if success": {
-			old: gateHead, new: gateName + "    needs: [scope, review]\n    if: success()\n",
+			old: gateHead, new: gateName + needs + "    if: success()\n",
 			want: "gate if is not always()",
 		},
 		"if success and not a draft": {
-			old: gateHead, new: gateName + "    needs: [scope, review]\n    if: >-\n      success() && github.event.pull_request.draft != true\n",
+			old: gateHead, new: gateName + needs + "    if: >-\n      success() && github.event.pull_request.draft != true\n",
+			want: "gate if is not always()",
+		},
+		"if without always": {
+			old: gateHead, new: gateName + needs + "    if: github.event.pull_request.draft != true\n",
 			want: "gate if is not always()",
 		},
 		"name per run": {
-			old: gateHead, new: "    name: Code Review (codex) ${{ github.run_id }}\n    needs: [scope, review]\n" + gateIf,
+			old: gateHead, new: "    name: Code Review (codex) ${{ github.run_id }}\n" + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"name expression per run": {
-			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != true\n      && format('Code Review (codex) {0}', github.run_id) || 'Code Review (not requested)' }}\n    needs: [scope, review]\n" + gateIf,
+			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != true\n      && format('Code Review (codex) {0}', github.run_id) || 'Code Review (not requested)' }}\n" + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"name for a draft too": {
-			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != false\n      && 'Code Review (codex)' || 'Code Review (codex)' }}\n    needs: [scope, review]\n" + gateIf,
+			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft != false\n      && 'Code Review (codex)' || 'Code Review (codex)' }}\n" + needs + gateIf,
+			want: "gate name is neither the literal",
+		},
+		"name for drafts only": {
+			old: gateHead, new: "    name: >-\n      ${{ github.event.pull_request.draft == true\n      && 'Code Review (codex)' || 'Code Review (not requested)' }}\n" + needs + gateIf,
 			want: "gate name is neither the literal",
 		},
 		"second job of the name": {

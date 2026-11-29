@@ -857,7 +857,12 @@ type QUICClient struct {
 }
 
 // NewQUICClient creates a new QUIC protocol client that sends authToken as
-// its bearer. The SDK QUIC transport fixes the bearer when it is built, so a
+// its bearer. Calls name services the way the SDK clients do
+// ("quicbaas.IAM.Tenant", not "IAM.Tenant") and shape requests as the SDK's
+// REST IAM handler reads them (tenant_id/user_id/role_id keys, the body
+// under "request"): an unqualified service name skips that handler and falls
+// to the generic /api/v1/{service}/{method} mapping, which the server does not
+// route and answers 404. The SDK QUIC transport fixes the bearer when it is built, so a
 // client speaks for one principal only.
 func NewQUICClient(endpoint, authToken string) (*QUICClient, error) {
 	tlsCfg, err := helpers.IntegrationTLSConfig()
@@ -913,7 +918,7 @@ func (c *QUICClient) CreateTenant(ctx context.Context, id, name string, settings
 		req["settings"] = settings
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -923,10 +928,10 @@ func (c *QUICClient) CreateTenant(ctx context.Context, id, name string, settings
 
 func (c *QUICClient) GetTenant(ctx context.Context, id string) (*iam.Tenant, error) {
 	req := map[string]interface{}{
-		"id": id,
+		"tenant_id": id,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -936,14 +941,14 @@ func (c *QUICClient) GetTenant(ctx context.Context, id string) (*iam.Tenant, err
 
 func (c *QUICClient) UpdateTenant(ctx context.Context, id, name string, settings map[string]interface{}) (*iam.Tenant, error) {
 	req := map[string]interface{}{
-		"id":   id,
-		"name": name,
+		"tenant_id": id,
+		"name":      name,
 	}
 	if settings != nil {
 		req["settings"] = settings
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -953,15 +958,15 @@ func (c *QUICClient) UpdateTenant(ctx context.Context, id, name string, settings
 
 func (c *QUICClient) DeleteTenant(ctx context.Context, id string) error {
 	req := map[string]interface{}{
-		"id": id,
+		"tenant_id": id,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Tenant", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "Delete", req)
 	return err
 }
 
 func (c *QUICClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
-	resp, err := c.transport.Request(ctx, "IAM.Tenant", "List", map[string]interface{}{})
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Tenant", "List", map[string]interface{}{})
 	if err != nil {
 		return nil, err
 	}
@@ -972,12 +977,14 @@ func (c *QUICClient) ListTenants(ctx context.Context) ([]iam.Tenant, error) {
 func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name string) (*iam.User, error) {
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
-		"email":     email,
-		"name":      name,
-		"username":  fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+		"request": map[string]interface{}{
+			"email":        email,
+			"display_name": name,
+			"username":     fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -991,7 +998,7 @@ func (c *QUICClient) GetUser(ctx context.Context, tenantID, userID string) (*iam
 		"user_id":   userID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1003,10 +1010,12 @@ func (c *QUICClient) UpdateUser(ctx context.Context, tenantID, userID, name stri
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
 		"user_id":   userID,
-		"name":      name,
+		"request": map[string]interface{}{
+			"display_name": name,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,7 +1029,7 @@ func (c *QUICClient) DeleteUser(ctx context.Context, tenantID, userID string) er
 		"user_id":   userID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.User", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.User", "Delete", req)
 	return err
 }
 
@@ -1029,7 +1038,7 @@ func (c *QUICClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.User", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.User", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1039,14 +1048,16 @@ func (c *QUICClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User
 
 func (c *QUICClient) CreateRole(ctx context.Context, tenantID, id, name, description string, permissions []string) (*iam.Role, error) {
 	req := map[string]interface{}{
-		"tenant_id":   tenantID,
-		"id":          id,
-		"name":        name,
-		"description": description,
-		"permissions": permissions,
+		"tenant_id": tenantID,
+		"request": map[string]interface{}{
+			"id":          id,
+			"name":        name,
+			"description": description,
+			"permissions": permissions,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1060,7 +1071,7 @@ func (c *QUICClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam
 		"role_id":   roleID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1070,14 +1081,16 @@ func (c *QUICClient) GetRole(ctx context.Context, tenantID, roleID string) (*iam
 
 func (c *QUICClient) UpdateRole(ctx context.Context, tenantID, roleID, name, description string, permissions []string) (*iam.Role, error) {
 	req := map[string]interface{}{
-		"tenant_id":   tenantID,
-		"role_id":     roleID,
-		"name":        name,
-		"description": description,
-		"permissions": permissions,
+		"tenant_id": tenantID,
+		"role_id":   roleID,
+		"request": map[string]interface{}{
+			"name":        name,
+			"description": description,
+			"permissions": permissions,
+		},
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "Update", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Update", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1091,7 +1104,7 @@ func (c *QUICClient) DeleteRole(ctx context.Context, tenantID, roleID string) er
 		"role_id":   roleID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Role", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "Delete", req)
 	return err
 }
 
@@ -1100,7 +1113,7 @@ func (c *QUICClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Role", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Role", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1135,10 +1148,10 @@ func (c *QUICClient) CreatePolicy(ctx context.Context, tenantID, name, descripti
 
 	req := map[string]interface{}{
 		"tenant_id": tenantID,
-		"policy":    policySpec,
+		"request":   policySpec,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "Create", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Create", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,7 +1165,7 @@ func (c *QUICClient) GetPolicy(ctx context.Context, tenantID, policyName string)
 		"policy_name": policyName,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "Get", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Get", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1166,7 +1179,7 @@ func (c *QUICClient) DeletePolicy(ctx context.Context, tenantID, policyName stri
 		"policy_name": policyName,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.Policy", "Delete", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "Delete", req)
 	return err
 }
 
@@ -1175,7 +1188,7 @@ func (c *QUICClient) ListPolicies(ctx context.Context, tenantID string) ([]iam.P
 		"tenant_id": tenantID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.Policy", "List", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.Policy", "List", req)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,7 +1202,7 @@ func (c *QUICClient) GetMFAStatus(ctx context.Context, tenantID, userID string) 
 		"user_id":   userID,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.MFA", "GetStatus", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "GetStatus", req)
 	if err != nil {
 		return false, "", err
 	}
@@ -1211,7 +1224,7 @@ func (c *QUICClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 		"method":    method,
 	}
 
-	resp, err := c.transport.Request(ctx, "IAM.MFA", "BeginEnrollment", req)
+	resp, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "BeginEnrollment", req)
 	if err != nil {
 		return "", "", err
 	}
@@ -1233,7 +1246,7 @@ func (c *QUICClient) CancelMFAEnrollment(ctx context.Context, tenantID, userID, 
 		"enrollment_id": enrollmentID,
 	}
 
-	_, err := c.transport.Request(ctx, "IAM.MFA", "CancelEnrollment", req)
+	_, err := c.transport.Request(ctx, "quicbaas.IAM.MFA", "CancelEnrollment", req)
 	return err
 }
 
