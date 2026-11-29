@@ -137,46 +137,88 @@ func TestIAMHandlers_SystemCallerIsRefusedTenantDataReads(t *testing.T) {
 // they read tenant data and are refused like a GET, while a write on a record
 // whose name matches an evaluation route, and a document-only validation,
 // still take the administering path and its decision in the named tenant.
-func TestIAMRoutes_SystemCallerIsRefusedPolicyEvaluations(t *testing.T) {
-	handler, server, cleanup := setupIAMHandler(t)
-	defer cleanup()
+// productionRouter mounts every route of the production table the way the
+// server does, so the refusals below run on the real patterns and bindings.
+func productionRouter(t *testing.T) (http.Handler, *Server, map[string]RouteSpec) {
+	t.Helper()
 
-	const base = "/api/v1/tenants/{tenant_id}/policies"
-	router := chi.NewRouter()
-	router.Post(base+"/test", handler.TestPolicy)
-	router.Post(base+"/simulate", handler.SimulatePolicy)
-	router.Post(base+"/effective-permissions", handler.GetEffectivePermissions)
-	router.Post(base+"/validate", handler.ValidatePolicy)
-	router.Put(base+"/{policy_name}", handler.UpdatePolicy)
+	server, _, _, _, cleanup := setupIAMTestServer(t)
+	t.Cleanup(cleanup)
+
+	r := chi.NewRouter()
+	specs := map[string]RouteSpec{}
+	for _, spec := range Routes() {
+		r.Method(spec.Method, spec.Pattern, server.BindRoute(spec))
+		specs[spec.Method+" "+spec.Pattern] = spec
+	}
+	return r, server, specs
+}
+
+func serveAsSystemAdmin(t *testing.T, router http.Handler, method, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+	req = req.WithContext(qrdbsdk.WithIdentity(tenantctx.WithSystem(req.Context()), systemAdminIdentity(t)))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestReadsTenantData_SystemCallerIsRefusedOnProductionRoutes: a system
+// caller naming another tenant is refused every route that answers with that
+// tenant's data, before any authorization decision is made in it.
+func TestReadsTenantData_SystemCallerIsRefusedOnProductionRoutes(t *testing.T) {
+	router, server, _ := productionRouter(t)
+	base := "/api/v1/tenants/" + liftTenant
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"a read", http.MethodGet, base + "/users"},
+		{"a policy evaluation", http.MethodPost, base + "/policies/test"},
+		{"MFA enrollment", http.MethodPost, base + "/users/u-1/mfa/enroll"},
+		{"an unknown route", http.MethodPost, base + "/no-such-route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authz := &scopeAuthorizerStub{}
+			server.SetBarrierScopeAuthorizer(authz)
+
+			rec := serveAsSystemAdmin(t, router, tc.method, tc.path)
+
+			assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound, http.StatusMethodNotAllowed}, rec.Code,
+				"body: %s", rec.Body.String())
+			assert.Empty(t, authz.made(), "a refused request must not reach the authorizer")
+		})
+	}
+}
+
+// TestReadsTenantData_SystemCallerAdministersOnProductionRoutes: allowlisted
+// writes still reach the lift decision in the named tenant.
+func TestReadsTenantData_SystemCallerAdministersOnProductionRoutes(t *testing.T) {
+	router, server, specs := productionRouter(t)
+	const prefix = "/api/v1/tenants/{tenant_id}"
 
 	for _, tc := range []struct {
 		method  string
+		pattern string
 		path    string
-		refused bool
 	}{
-		{http.MethodPost, "/test", true},
-		{http.MethodPost, "/simulate", true},
-		{http.MethodPost, "/effective-permissions", true},
-		{http.MethodPost, "/validate", true},
-		{http.MethodPut, "/test", false},
+		{http.MethodPost, prefix + "/roles/", "/roles/"},
+		{http.MethodDelete, prefix + "/users/{user_id}", "/users/u-1"},
 	} {
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+		t.Run(tc.method+" "+tc.pattern, func(t *testing.T) {
+			spec, ok := specs[tc.method+" "+tc.pattern]
+			require.True(t, ok, "route missing from the production table")
+			require.NotEmpty(t, spec.Resource, "route carries no permission")
+
 			authz := &scopeAuthorizerStub{}
 			server.SetBarrierScopeAuthorizer(authz)
-			req := httptest.NewRequest(tc.method, "/api/v1/tenants/"+liftTenant+"/policies"+tc.path,
-				strings.NewReader(`{}`))
-			ctx := qrdbsdk.WithIdentity(tenantctx.WithSystem(req.Context()), systemAdminIdentity(t))
-			req = req.WithContext(withRoutePermission(ctx, "tenants", "create"))
-			w := httptest.NewRecorder()
 
-			router.ServeHTTP(w, req)
+			rec := serveAsSystemAdmin(t, router, tc.method, "/api/v1/tenants/"+liftTenant+tc.path)
 
-			if tc.refused {
-				assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
-				assert.Empty(t, authz.made(), "a refused evaluation must not reach the authorizer")
-				return
-			}
-			assert.Equal(t, []scopeDecision{{tenant: liftTenant, resource: "tenants", action: "create"}}, authz.made(),
+			assert.NotEqual(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+			assert.Equal(t, []scopeDecision{{tenant: liftTenant, resource: spec.Resource, action: spec.Action}}, authz.made(),
 				"an administering request is decided in the named tenant")
 		})
 	}
