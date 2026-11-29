@@ -157,7 +157,7 @@ func TestIAMRoutes_SystemCallerIsRefusedPolicyEvaluations(t *testing.T) {
 		{http.MethodPost, "/test", true},
 		{http.MethodPost, "/simulate", true},
 		{http.MethodPost, "/effective-permissions", true},
-		{http.MethodPost, "/validate", false},
+		{http.MethodPost, "/validate", true},
 		{http.MethodPut, "/test", false},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {

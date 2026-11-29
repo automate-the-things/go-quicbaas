@@ -133,6 +133,7 @@ func TestIAMHandlers_CallerNamingItsOwnTenantSucceeds(t *testing.T) {
 func TestURLTenant_SystemCallerActsInTheNamedTenant(t *testing.T) {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", "acme")
+	rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/roles/"}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/acme/roles", nil)
 	req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
 	req = systemAdminLiftRequest(t, req, "tenants", "create")
@@ -252,6 +253,7 @@ func TestUpdateRole_SystemAdminCannotReachAnotherTenantsRole(t *testing.T) {
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("tenant_id", "acme")
 		rctx.URLParams.Add("role_id", roleID)
+		rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/roles/{role_id}"}
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/acme/roles/"+roleID,
 			strings.NewReader(`{"name":"renamed"}`))
 		req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
@@ -343,6 +345,7 @@ func TestIAMHandlers_TenantCatalogReadsUseTheSystemNamespace(t *testing.T) {
 			t.Run(h.name+"/"+c.name, func(t *testing.T) {
 				rctx := chi.NewRouteContext()
 				rctx.URLParams.Add("tenant_id", "acme")
+				rctx.RoutePatterns = []string{strings.Replace(h.path, "/acme", "/{tenant_id}", 1)}
 				req := httptest.NewRequest(h.method, h.path, nil)
 				req = req.WithContext(context.WithValue(c.bind(req.Context()), chi.RouteCtxKey, rctx))
 				if c.system {

@@ -93,45 +93,76 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 	return ctx, tenantID, true
 }
 
-// tenantWriteMethods are the request methods that administer a tenant's
-// records. A request with any other method reads them.
-var tenantWriteMethods = map[string]struct{}{
-	http.MethodPost:   {},
-	http.MethodPut:    {},
-	http.MethodPatch:  {},
-	http.MethodDelete: {},
-}
-
-// tenantEvaluationRouteSuffixes are the route patterns of POST routes that
-// answer with a decision computed from the tenant's stored policies: each is
-// a read of tenant data although its method writes.
-var tenantEvaluationRouteSuffixes = []string{
-	"/policies/test",
-	"/policies/simulate",
-	"/policies/effective-permissions",
+// tenantAdministeringRoutes are the registered routes, as "METHOD pattern"
+// with no trailing slash, on which a caller administers the tenant its URL
+// names: each creates, updates or deletes that tenant's records and answers
+// with only the record administered or a status. Every other route that
+// resolves its tenant through urlTenant reads the tenant's data, including
+// the POST routes that answer with a decision or result computed from the
+// tenant's stored records (policy validate, test, simulate and effective
+// permissions, MFA challenge and its verification).
+var tenantAdministeringRoutes = map[string]struct{}{
+	// OAuth applications.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/apps":                           {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/apps/{client_id}":                {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/apps/{client_id}":             {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": {},
+	// Identity providers.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/providers":                 {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/providers/{provider_id}":    {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/providers/{provider_id}": {},
+	// Policies.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/policies":                 {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/policies/{policy_name}":    {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/policies/{policy_name}": {},
+	// Roles.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/roles":             {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/roles/{role_id}":    {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/roles/{role_id}": {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/roles/reconcile":   {},
+	// Users and their role bindings, account links and sessions.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users":                                 {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/users/{user_id}":                        {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}":                     {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/roles":                 {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}":        {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/links":                 {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}": {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/sessions":              {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/sessions":            {},
+	// GDPR consents, export and deletion requests (the export's data is
+	// read through GET routes, which this table never admits).
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent":                   {},
+	http.MethodPut + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw": {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}":       {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}":  {},
+	// MFA enrollment and backup codes.
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll":                   {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify":                   {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}": {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa":                        {},
+	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":             {},
+	// WebAuthn credentials.
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials":                 {},
+	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/{credential_id}": {},
 }
 
 // readsTenantData reports whether r reads the data of the tenant its URL
-// names rather than administering it. It fails closed: a method that is not
-// a write is a read, and so is a write whose route is unknown. A write method
-// on a known route is a read only on an evaluation route,
-// matched on the registered route pattern, never on the request path, so a
-// record named like an evaluation route is still administered.
+// names rather than administering it. It fails closed: a request
+// administers only when its method and registered route pattern are in
+// tenantAdministeringRoutes. It matches the route pattern, never the
+// request path, so a record named like a route segment changes nothing; a
+// request with no route context is a read.
 func readsTenantData(r *http.Request) bool {
-	if _, write := tenantWriteMethods[r.Method]; !write {
-		return true
-	}
 	rctx := chi.RouteContext(r.Context())
 	if rctx == nil {
 		return true
 	}
 	pattern := strings.TrimSuffix(rctx.RoutePattern(), "/")
-	for _, suffix := range tenantEvaluationRouteSuffixes {
-		if strings.HasSuffix(pattern, suffix) {
-			return true
-		}
-	}
-	return false
+	_, administers := tenantAdministeringRoutes[r.Method+" "+pattern]
+	return !administers
 }
 
 // authorizeTenantLift renders the route's own permission once more, in the

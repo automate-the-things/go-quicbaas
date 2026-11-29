@@ -67,6 +67,7 @@ func systemAdminLiftRequest(t testing.TB, r *http.Request, resource, action stri
 func urlTenantRequest(ctx context.Context, tenantID string) *http.Request {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", tenantID)
+	rctx.RoutePatterns = []string{"/api/v1/tenants/{tenant_id}/roles/"}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/"+tenantID+"/roles", nil)
 	return req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
 }
