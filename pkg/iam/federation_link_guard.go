@@ -16,8 +16,12 @@ package iam
 import (
 	"context"
 	"errors"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // LinkTargetGuard decides whether an existing local account may receive a
@@ -33,6 +37,7 @@ const (
 	linkRefusalNoGuard       = "no_guard"
 	linkRefusalUnresolvable  = "unresolvable"
 	linkRefusalAdministrator = "administrative_account"
+	linkRefusalOwner         = "tenant_owner"
 	linkRefusalTOTP          = "totp_second_factor"
 	linkRefusalWebAuthn      = "webauthn_second_factor"
 )
@@ -50,41 +55,135 @@ func (e *linkTargetRefusalError) Error() string {
 
 func (e *linkTargetRefusalError) Unwrap() error { return e.Cause }
 
-// linkTargetGuard refuses a link to an administrative account and to an
-// account that has a second factor (a verified TOTP secret or a WebAuthn
-// credential). Every check fails closed.
+// LinkTargetRoleReader reads one role by its identifier. The guard reads the
+// account's roles through it to learn the permissions they carry.
+type LinkTargetRoleReader interface {
+	GetRole(ctx context.Context, tenantID, roleID string) (*Role, error)
+}
+
+// LinkTargetGuardConfig holds what the production link guard reads.
+type LinkTargetGuardConfig struct {
+	// Users re-reads the account, so the roles the guard judges are the
+	// stored ones and not those of a caller's copy.
+	Users WebAuthnUserResolver
+	// RoleNames resolves the identifiers of the tenant's owner system role.
+	RoleNames qrdbsdk.RoleNameResolver
+	// Roles reads each role the account holds, for its permissions.
+	Roles LinkTargetRoleReader
+	// MFA holds TOTP secrets and recovery codes.
+	MFA MFAStorage
+	// WebAuthn lists the account's WebAuthn credentials. Nil means the node
+	// cannot read them, and every link is refused.
+	WebAuthn WebAuthnCredentialLister
+}
+
+// linkTargetGuard refuses a link to the tenant owner, to an account holding a
+// role that carries an administrative permission, and to an account that has
+// a second factor (a verified TOTP secret, a WebAuthn credential, a PIV or
+// mTLS certificate binding, or recovery codes). Every check fails closed.
 type linkTargetGuard struct {
-	admins   WebAuthnAdminResolver
-	mfa      MFAStorage
-	webauthn WebAuthnCredentialLister
+	cfg LinkTargetGuardConfig
 }
 
-// NewLinkTargetGuard returns the production LinkTargetGuard.
-//
-// A nil admins or mfa makes every check fail closed: without them the guard
-// cannot show the account is eligible. A nil webauthn means WebAuthn is not
-// configured on this node, so no account can hold a WebAuthn credential here
-// and that check is skipped.
-func NewLinkTargetGuard(admins WebAuthnAdminResolver, mfa MFAStorage, webauthn WebAuthnCredentialLister) LinkTargetGuard {
-	return &linkTargetGuard{admins: admins, mfa: mfa, webauthn: webauthn}
+// NewLinkTargetGuard returns the production LinkTargetGuard. Any nil
+// dependency makes every check fail closed: without it the guard cannot show
+// the account is eligible.
+func NewLinkTargetGuard(cfg LinkTargetGuardConfig) LinkTargetGuard {
+	return &linkTargetGuard{cfg: cfg}
 }
 
-// CheckLinkTarget implements LinkTargetGuard. The checks run in order: an
-// administrative role, a verified TOTP secret, then WebAuthn credentials.
+// administrativePermissions returns the permissions this build treats as
+// administrative: those the built-in Admin, Security Officer and Owner roles
+// are granted by default and the built-in User role is not. It reads the live
+// permission registry on every call, so a permission registered late counts.
+func administrativePermissions() map[string]struct{} {
+	ordinary := make(map[string]struct{})
+	for _, p := range qrdbsdk.PermissionsForRole(qrdbsdk.PermissionRoleUser) {
+		ordinary[string(p)] = struct{}{}
+	}
+	admin := make(map[string]struct{})
+	for _, roleName := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleSO, qrdbsdk.RoleNameOwner} {
+		for _, p := range qrdbsdk.PermissionsForRole(roleName) {
+			if _, ok := ordinary[string(p)]; !ok {
+				admin[string(p)] = struct{}{}
+			}
+		}
+	}
+	return admin
+}
+
+// isAdministrativePermission reports whether p is administrative. A wildcard
+// permission is administrative: it can stand for any permission.
+func isAdministrativePermission(admin map[string]struct{}, p string) bool {
+	if strings.Contains(p, "*") {
+		return true
+	}
+	_, ok := admin[p]
+	return ok
+}
+
+// CheckLinkTarget implements LinkTargetGuard. The checks run in order: the
+// tenant owner, an administrative permission on any role, then each second
+// factor.
 func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, user *User) error {
-	if g == nil || g.admins == nil || g.mfa == nil || user == nil || user.Email == "" || tenantID == "" {
+	if g == nil || user == nil || user.Email == "" || tenantID == "" {
+		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
+	}
+	cfg := g.cfg
+	if cfg.Users == nil || cfg.RoleNames == nil || cfg.Roles == nil || cfg.MFA == nil {
+		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
+	}
+	lookupCtx := tenantctx.WithTenant(ctx, tenantID)
+	stored, err := cfg.Users.GetUserByEmail(lookupCtx, tenantID, user.Email)
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable, Cause: err}
+	}
+	if stored == nil || stored.ID != user.ID {
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 
-	isAdmin, err := g.admins.IsAdministrativeAccount(ctx, tenantID, user.Email)
-	if err != nil {
-		return &linkTargetRefusalError{Reason: linkRefusalAdministrator, Cause: err}
+	if err := g.checkPrivilege(lookupCtx, tenantID, stored); err != nil {
+		return err
 	}
-	if isAdmin {
-		return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
-	}
+	return g.checkSecondFactors(lookupCtx, tenantID, stored)
+}
 
-	secret, err := g.mfa.GetSecret(ctx, user.ID, tenantID)
+// checkPrivilege refuses the tenant owner and an account any of whose roles
+// carries an administrative permission. It decides from the permissions the
+// stored roles carry, never from a role's name.
+func (g *linkTargetGuard) checkPrivilege(ctx context.Context, tenantID string, user *User) error {
+	ownerIDs, err := qrdbsdk.SystemRoleIDs(ctx, g.cfg.RoleNames, tenantID, qrdbsdk.RoleNameOwner)
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalOwner, Cause: err}
+	}
+	owner := make(map[string]struct{}, len(ownerIDs))
+	for _, id := range ownerIDs {
+		owner[id] = struct{}{}
+	}
+	admin := administrativePermissions()
+	for _, roleID := range user.Roles {
+		if _, ok := owner[roleID]; ok {
+			return &linkTargetRefusalError{Reason: linkRefusalOwner}
+		}
+		role, err := g.cfg.Roles.GetRole(ctx, tenantID, roleID)
+		if err != nil {
+			return &linkTargetRefusalError{Reason: linkRefusalAdministrator, Cause: err}
+		}
+		if role == nil {
+			return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
+		}
+		for _, p := range role.Permissions {
+			if isAdministrativePermission(admin, p) {
+				return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
+			}
+		}
+	}
+	return nil
+}
+
+// checkSecondFactors refuses an account that has any second factor.
+func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID string, user *User) error {
+	secret, err := g.cfg.MFA.GetSecret(ctx, user.ID, tenantID)
 	switch {
 	case err == nil:
 		if secret != nil && secret.Verified {
@@ -96,16 +195,16 @@ func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, 
 		return &linkTargetRefusalError{Reason: linkRefusalTOTP, Cause: err}
 	}
 
-	if g.webauthn != nil {
-		creds, err := g.webauthn.ListCredentials(ctx, tenantID, user.Email)
-		if err != nil {
-			return &linkTargetRefusalError{Reason: linkRefusalWebAuthn, Cause: err}
-		}
-		if len(creds) > 0 {
-			return &linkTargetRefusalError{Reason: linkRefusalWebAuthn}
-		}
+	if g.cfg.WebAuthn == nil {
+		return &linkTargetRefusalError{Reason: linkRefusalWebAuthn}
 	}
-
+	creds, err := g.cfg.WebAuthn.ListCredentials(ctx, tenantID, user.Email)
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalWebAuthn, Cause: err}
+	}
+	if len(creds) > 0 {
+		return &linkTargetRefusalError{Reason: linkRefusalWebAuthn}
+	}
 	return nil
 }
 

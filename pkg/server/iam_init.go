@@ -688,19 +688,22 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
 	}
 
-	// The federated link guard refuses a link to an administrative account or
-	// an account with a second factor. A nil lister means WebAuthn is not
-	// configured on this node; promote only a non-nil manager to the
-	// interface, as for the reaper above.
+	// The federated link guard refuses a link to the tenant owner, to an
+	// account whose roles carry an administrative permission, and to an
+	// account with a second factor. A nil lister means this node cannot read
+	// WebAuthn credentials, and the guard then refuses every link. Promote
+	// only a non-nil manager to the interface, as for the reaper above.
 	var linkLister iam.WebAuthnCredentialLister
 	if webauthnMgr != nil {
 		linkLister = webauthnMgr
 	}
-	linkGuard := iam.NewLinkTargetGuard(
-		iam.NewWebAuthnAdminResolver(userStorage, qrdbadapter.WrapRole(identityStore)),
-		mfaStorage,
-		linkLister,
-	)
+	linkGuard := iam.NewLinkTargetGuard(iam.LinkTargetGuardConfig{
+		Users:     userStorage,
+		RoleNames: qrdbadapter.WrapRole(identityStore),
+		Roles:     identityStore,
+		MFA:       mfaStorage,
+		WebAuthn:  linkLister,
+	})
 
 	// Create federation manager
 	var fedMgr iam.FederationManager

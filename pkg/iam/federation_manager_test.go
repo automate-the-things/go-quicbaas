@@ -250,7 +250,7 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 		WithFederationAuditLogger(auditLogger),
 		WithClientCacheTTL(1*time.Hour),
 		WithStateExpiry(5*time.Minute),
-		WithFederationLinkTargetGuard(NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil)),
+		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
 	)
 	if err != nil {
 		t.Fatalf("failed to create federation manager: %v", err)

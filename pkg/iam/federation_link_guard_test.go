@@ -16,19 +16,115 @@ package iam
 import (
 	"context"
 	"errors"
+	"sort"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // stubLinkAdminResolver answers IsAdministrativeAccount with a set answer or
 // error.
-type stubLinkAdminResolver struct {
-	admin bool
-	err   error
+// stubLinkDirectory answers the guard's account and role reads: users by
+// email, roles by identifier, and the owner system role by name.
+type stubLinkDirectory struct {
+	users   map[string]*User
+	roles   map[string]*Role
+	ownerID string
+	userErr error
+	roleErr error
 }
 
-func (s stubLinkAdminResolver) IsAdministrativeAccount(context.Context, string, string) (bool, error) {
-	return s.admin, s.err
+func (d stubLinkDirectory) GetUserByEmail(_ context.Context, _, email string) (*User, error) {
+	if d.userErr != nil {
+		return nil, d.userErr
+	}
+	u, ok := d.users[email]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (d stubLinkDirectory) GetRoleByName(_ context.Context, tenantID, name string) (*qrdbsdk.Role, error) {
+	id := d.ownerID
+	if id == "" {
+		id = "owner-role"
+	}
+	return &qrdbsdk.Role{ID: id, Name: name, TenantID: tenantID, System: true}, nil
+}
+
+func (d stubLinkDirectory) GetRole(_ context.Context, _, roleID string) (*Role, error) {
+	if d.roleErr != nil {
+		return nil, d.roleErr
+	}
+	r, ok := d.roles[roleID]
+	if !ok {
+		return nil, ErrRoleNotFound
+	}
+	return r, nil
+}
+
+// plainLinkDirectory holds one account, with the given roles, and the roles.
+func plainLinkDirectory(u *User, roles ...*Role) stubLinkDirectory {
+	d := stubLinkDirectory{users: map[string]*User{}, roles: map[string]*Role{}}
+	if u != nil {
+		cp := *u
+		for _, r := range roles {
+			cp.Roles = append(cp.Roles, r.ID)
+			d.roles[r.ID] = r
+		}
+		d.users[u.Email] = &cp
+	}
+	return d
+}
+
+// adminLinkDirectory holds the account with a custom-named role that carries
+// an administrative permission.
+func adminLinkDirectory(t *testing.T, u *User) stubLinkDirectory {
+	t.Helper()
+	return plainLinkDirectory(u, &Role{ID: "role-custom", Name: "helpdesk", Permissions: []string{anyAdministrativePermission(t)}})
+}
+
+func anyAdministrativePermission(t *testing.T) string {
+	t.Helper()
+	admin := administrativePermissions()
+	perms := make([]string, 0, len(admin))
+	for p := range admin {
+		perms = append(perms, p)
+	}
+	if len(perms) == 0 {
+		t.Fatal("the permission registry defines no administrative permission")
+	}
+	sort.Strings(perms)
+	return perms[0]
+}
+
+func testLinkGuard(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentialLister) LinkTargetGuard {
+	return NewLinkTargetGuard(LinkTargetGuardConfig{Users: d, RoleNames: d, Roles: d, MFA: mfa, WebAuthn: lister})
+}
+
+// accountLinkGuard runs the production guard over a directory holding the
+// account it is asked about, with the given roles. It serves harnesses that
+// create the account after the guard.
+type accountLinkGuard struct {
+	roles  []*Role
+	mfa    MFAStorage
+	lister WebAuthnCredentialLister
+}
+
+func (g accountLinkGuard) CheckLinkTarget(ctx context.Context, tenantID string, user *User) error {
+	return testLinkGuard(plainLinkDirectory(user, g.roles...), g.mfa, g.lister).CheckLinkTarget(ctx, tenantID, user)
+}
+
+func adminAccountLinkGuard(t *testing.T) accountLinkGuard {
+	t.Helper()
+	return accountLinkGuard{
+		roles:  []*Role{{ID: "role-custom", Name: "helpdesk", Permissions: []string{anyAdministrativePermission(t)}}},
+		mfa:    NewMemoryMFAStorage(),
+		lister: stubLinkLister{},
+	}
 }
 
 // stubLinkLister answers ListCredentials with a set list or error.
@@ -82,6 +178,23 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 	ctx := context.Background()
 	const tenant = "tenant-acme"
 	user := &User{ID: 42, TenantID: tenant, Email: "alice@acme.com"}
+	plain := plainLinkDirectory(user)
+	ordinary := qrdbsdk.PermissionsForRole(qrdbsdk.PermissionRoleUser)
+	if len(ordinary) == 0 {
+		t.Fatal("the built-in User role has no permissions")
+	}
+	ordinaryPerm := string(ordinary[0])
+	owner := plainLinkDirectory(user, &Role{ID: "owner-role", Name: "team", Permissions: []string{ordinaryPerm}})
+	adminNamed := plainLinkDirectory(user, &Role{ID: "role-admin-like", Name: "admin", Permissions: []string{ordinaryPerm}})
+	wildcard := plainLinkDirectory(user, &Role{ID: "role-wild", Name: "ops", Permissions: []string{"kv:*"}})
+	roleErr := plainLinkDirectory(user, &Role{ID: "role-x", Name: "x"})
+	roleErr.roleErr = errors.New("role store down")
+	dangling := plainLinkDirectory(user)
+	dangling.users[user.Email].Roles = []string{"role-gone"}
+	userErr := plainLinkDirectory(user)
+	userErr.userErr = errors.New("lookup failed")
+	otherID := plainLinkDirectory(&User{ID: 7, TenantID: tenant, Email: user.Email})
+	lister := stubLinkLister{}
 
 	cases := []struct {
 		name     string
@@ -89,20 +202,27 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 		user     *User
 		eligible bool
 	}{
-		{"plain user is eligible", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{}), user, true},
-		{"admin is refused", NewLinkTargetGuard(stubLinkAdminResolver{admin: true}, NewMemoryMFAStorage(), nil), user, false},
-		{"resolver error is refused", NewLinkTargetGuard(stubLinkAdminResolver{err: errors.New("lookup failed")}, NewMemoryMFAStorage(), nil), user, false},
-		{"verified TOTP secret is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, mfaWithSecret(t, 42, tenant, true), nil), user, false},
-		{"unverified TOTP secret is eligible", NewLinkTargetGuard(stubLinkAdminResolver{}, mfaWithSecret(t, 42, tenant, false), nil), user, true},
-		{"GetSecret error is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, failingSecretMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: errors.New("storage down")}, nil), user, false},
-		{"GetSecret not-enrolled is eligible", NewLinkTargetGuard(stubLinkAdminResolver{}, failingSecretMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: ErrMFANotEnrolled}, nil), user, true},
-		{"WebAuthn credential is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{creds: []WebAuthnCredentialSummary{{ID: "cred-1"}}}), user, false},
-		{"lister error is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{err: errors.New("list failed")}), user, false},
-		{"nil lister means WebAuthn not configured", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil), user, true},
-		{"user without email is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{}), &User{ID: 42, TenantID: tenant}, false},
-		{"nil user is refused", NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil), nil, false},
-		{"nil resolver fails closed", NewLinkTargetGuard(nil, NewMemoryMFAStorage(), nil), user, false},
-		{"nil MFA storage fails closed", NewLinkTargetGuard(stubLinkAdminResolver{}, nil, nil), user, false},
+		{"plain user is eligible", testLinkGuard(plain, NewMemoryMFAStorage(), lister), user, true},
+		{"custom-named role with an administrative permission is refused", testLinkGuard(adminLinkDirectory(t, user), NewMemoryMFAStorage(), lister), user, false},
+		{"admin-named role without an administrative permission is eligible", testLinkGuard(adminNamed, NewMemoryMFAStorage(), lister), user, true},
+		{"wildcard permission is refused", testLinkGuard(wildcard, NewMemoryMFAStorage(), lister), user, false},
+		{"tenant owner is refused", testLinkGuard(owner, NewMemoryMFAStorage(), lister), user, false},
+		{"role read error is refused", testLinkGuard(roleErr, NewMemoryMFAStorage(), lister), user, false},
+		{"unreadable role is refused", testLinkGuard(dangling, NewMemoryMFAStorage(), lister), user, false},
+		{"user lookup error is refused", testLinkGuard(userErr, NewMemoryMFAStorage(), lister), user, false},
+		{"stored account with another id is refused", testLinkGuard(otherID, NewMemoryMFAStorage(), lister), user, false},
+		{"verified TOTP secret is refused", testLinkGuard(plain, mfaWithSecret(t, 42, tenant, true), lister), user, false},
+		{"unverified TOTP secret is eligible", testLinkGuard(plain, mfaWithSecret(t, 42, tenant, false), lister), user, true},
+		{"GetSecret error is refused", testLinkGuard(plain, failingSecretMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: errors.New("storage down")}, lister), user, false},
+		{"GetSecret not-enrolled is eligible", testLinkGuard(plain, failingSecretMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: ErrMFANotEnrolled}, lister), user, true},
+		{"WebAuthn credential is refused", testLinkGuard(plain, NewMemoryMFAStorage(), stubLinkLister{creds: []WebAuthnCredentialSummary{{ID: "cred-1"}}}), user, false},
+		{"lister error is refused", testLinkGuard(plain, NewMemoryMFAStorage(), stubLinkLister{err: errors.New("list failed")}), user, false},
+		{"nil lister fails closed", testLinkGuard(plain, NewMemoryMFAStorage(), nil), user, false},
+		{"user without email is refused", testLinkGuard(plain, NewMemoryMFAStorage(), lister), &User{ID: 42, TenantID: tenant}, false},
+		{"nil user is refused", testLinkGuard(plain, NewMemoryMFAStorage(), lister), nil, false},
+		{"nil role reader fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{Users: plain, RoleNames: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister}), user, false},
+		{"nil user resolver fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{RoleNames: plain, Roles: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister}), user, false},
+		{"nil MFA storage fails closed", testLinkGuard(plain, nil, lister), user, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,7 +300,7 @@ func assertNoLinkByEmail(t *testing.T, h *callbackHarness, user *User, res *Fede
 
 func TestHandleCallback_LinkTargetGuard(t *testing.T) {
 	t.Run("plain user is linked and gets tokens", func(t *testing.T) {
-		h, user := newLinkByEmailHarness(t, NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{}))
+		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
 		res, err := runLinkByEmailLogin(t, h)
 		if err != nil {
 			t.Fatalf("HandleCallback: %v", err)
@@ -198,14 +318,14 @@ func TestHandleCallback_LinkTargetGuard(t *testing.T) {
 		name  string
 		guard func(t *testing.T, user *User) LinkTargetGuard
 	}{
-		{"admin is refused", func(*testing.T, *User) LinkTargetGuard {
-			return NewLinkTargetGuard(stubLinkAdminResolver{admin: true}, NewMemoryMFAStorage(), nil)
+		{"admin is refused", func(t *testing.T, _ *User) LinkTargetGuard {
+			return adminAccountLinkGuard(t)
 		}},
 		{"TOTP user is refused", func(t *testing.T, u *User) LinkTargetGuard {
-			return NewLinkTargetGuard(stubLinkAdminResolver{}, mfaWithSecret(t, u.ID, u.TenantID, true), nil)
+			return accountLinkGuard{mfa: mfaWithSecret(t, u.ID, u.TenantID, true), lister: stubLinkLister{}}
 		}},
 		{"WebAuthn user is refused", func(*testing.T, *User) LinkTargetGuard {
-			return NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), stubLinkLister{creds: []WebAuthnCredentialSummary{{ID: "cred-1"}}})
+			return accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{creds: []WebAuthnCredentialSummary{{ID: "cred-1"}}}}
 		}},
 		{"manager without guard refuses", func(*testing.T, *User) LinkTargetGuard { return nil }},
 	}
@@ -222,7 +342,7 @@ func TestHandleCallback_LinkTargetGuard(t *testing.T) {
 	}
 
 	t.Run("empty domain list is refused at configuration", func(t *testing.T) {
-		h, _ := newLinkByEmailHarness(t, NewLinkTargetGuard(stubLinkAdminResolver{}, NewMemoryMFAStorage(), nil))
+		h, _ := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
 		cleared := *h.provider
 		cleared.AllowedEmailDomains = nil
 		if err := h.manager.UpdateProvider(h.ctx, &cleared); !errors.Is(err, ErrProviderInvalid) {
@@ -318,7 +438,7 @@ func TestLinkAccount_LinkTargetRules(t *testing.T) {
 
 	t.Run("ineligible user is refused", func(t *testing.T) {
 		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
-		m.linkGuard = NewLinkTargetGuard(stubLinkAdminResolver{admin: true}, NewMemoryMFAStorage(), nil)
+		m.linkGuard = adminAccountLinkGuard(t)
 		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
 		if !isLinkTargetIneligible(err) {
 			t.Fatalf("LinkAccount err = %v, want ErrLinkTargetIneligible", err)
