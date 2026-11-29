@@ -128,7 +128,7 @@ func TestMFAEnrollmentBegin(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err, "Should begin enrollment")
 
 	assert.NotEmpty(t, enrollment.EnrollmentID, "EnrollmentID should not be empty")
@@ -153,7 +153,7 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err)
 
 	// Cancel enrollment
@@ -221,7 +221,7 @@ func TestMFAInvalidMethod(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 
 	// Should fail with invalid method
 	if err == nil && enrollment.EnrollmentID != "" {
@@ -266,12 +266,12 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 
 	// Start first enrollment
 	var enrollment1 MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
 	require.NoError(t, err)
 
 	// Start second enrollment (should either fail or replace first)
 	var enrollment2 MFAEnrollmentResponse
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
+	err = cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
 
 	if err != nil {
 		// Expected if concurrent enrollments not allowed
@@ -315,7 +315,9 @@ func TestMFAEndpointPaths(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, err := cluster.doHTTPRequest(tt.method, tt.path, tt.body)
+			// Both routes read the user's second-factor state, tenant
+			// data, so they go as the tenant's admin, not the system admin.
+			resp, err := cluster.inTenant(t, tenantID).doHTTPRequest(tt.method, tt.path, tt.body)
 			require.NoError(t, err)
 			defer resp.Body.Close()
 

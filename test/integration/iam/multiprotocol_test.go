@@ -308,7 +308,9 @@ func (c *RESTClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), req, &enrollment)
+	// The enroll answer carries the second-factor secret, tenant data, so
+	// it is requested as the tenant's admin, not the system admin.
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), req, &enrollment)
 	return enrollment.EnrollmentID, enrollment.Secret, err
 }
 

@@ -67,6 +67,15 @@ func TestUserCRUD(t *testing.T) {
 
 	email := generateUniqueEmail()
 
+	// The tenant is shared, so other tests' users are in it too. Every step
+	// after Create works on the user Create made, by its id, never by its
+	// place in a list.
+	var created iam.User
+	requireCreated := func(t *testing.T) {
+		t.Helper()
+		require.NotZero(t, created.ID, "Create did not return a user")
+	}
+
 	// Create user
 	t.Run("Create", func(t *testing.T) {
 		createReq := map[string]interface{}{
@@ -89,33 +98,23 @@ func TestUserCRUD(t *testing.T) {
 		assert.NotEmpty(t, user.ID)
 		assert.NotZero(t, user.Created)
 		assert.Equal(t, "engineering", user.Attributes["department"])
+		created = user
 	})
 
 	// Get user
 	t.Run("Get", func(t *testing.T) {
-		var resp struct {
-			Users  []iam.User `json:"users"`
-			Cursor string     `json:"cursor"`
-		}
-		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		requireCreated(t)
+		var user iam.User
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID), &user)
 		require.NoError(t, err)
-		require.NotEmpty(t, resp.Users)
-
-		user := resp.Users[0]
+		assert.Equal(t, created.ID, user.ID)
 		assert.Equal(t, email, user.Email)
 		assert.Equal(t, tenantID, user.TenantID)
 	})
 
 	// Update user
 	t.Run("Update", func(t *testing.T) {
-		var resp struct {
-			Users []iam.User `json:"users"`
-		}
-		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
-		require.NoError(t, err)
-		require.NotEmpty(t, resp.Users)
-
-		userID := resp.Users[0].ID
+		requireCreated(t)
 		updateReq := map[string]interface{}{
 			"name": "Updated User Name",
 			"attributes": map[string]interface{}{
@@ -125,28 +124,22 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var updated iam.User
-		err = cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
+		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID), updateReq, &updated)
 		require.NoError(t, err)
 
+		assert.Equal(t, created.ID, updated.ID)
 		assert.Equal(t, "Updated User Name", updated.Name)
 		assert.Equal(t, "platform", updated.Attributes["department"])
 	})
 
 	// Delete user
 	t.Run("Delete", func(t *testing.T) {
-		var resp struct {
-			Users []iam.User `json:"users"`
-		}
-		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
-		require.NoError(t, err)
-		require.NotEmpty(t, resp.Users)
-
-		userID := resp.Users[0].ID
-		err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
+		requireCreated(t)
+		err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID))
 		assert.NoError(t, err, "Deleted user should not be found")
 	})
 }
