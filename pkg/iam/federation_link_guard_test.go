@@ -711,3 +711,37 @@ func TestLinkAudit_LoginLink(t *testing.T) {
 		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalTOTP, user, "idp|user-1")
 	})
 }
+
+func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
+	h := newCallbackHarness(t, nil, []string{"role-escalate"})
+	perms := []string{anyAdministrativePermission(t)}
+	if _, err := h.identityStore.UpdateRole(h.ctx, h.provider.TenantID, "role-escalate", UpdateRoleOptions{Permissions: &perms}); err != nil {
+		t.Fatalf("UpdateRole: %v", err)
+	}
+	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
+	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
+		ID:       "alice",
+		Email:    "alice@acme.com",
+		Username: "alice",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	l := captureLinkAudit(h.manager)
+
+	res, err := runLinkByEmailLogin(t, h)
+	if !isLinkTargetIneligible(err) {
+		t.Fatalf("HandleCallback err = %v, want ErrLinkTargetIneligible", err)
+	}
+	assertNoLinkByEmail(t, h, user, res)
+	roles, err := h.identityStore.GetUserRoles(h.ctx, h.provider.TenantID, user.ID)
+	if err != nil {
+		t.Fatalf("GetUserRoles: %v", err)
+	}
+	for _, r := range roles {
+		if r.ID == "role-escalate" {
+			t.Fatal("the refused login still assigned the administrative role")
+		}
+	}
+	assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalAdminRoleGrant, user, "idp|user-1")
+}

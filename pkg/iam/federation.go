@@ -1247,13 +1247,19 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, email)
 		if err == nil && user != nil && user.TenantID == state.TenantID {
 			// Linking by email needs an explicit domain list and an eligible
-			// account. A refusal ends the login; it never falls through to
-			// provisioning.
+			// account, and the role sync below must not make the account
+			// administrative. A refusal ends the login; it never falls
+			// through to provisioning.
 			if err := m.checkLinkAllowed(ctx, provider, state.TenantID, email, externalID, user, "iam.federation.process"); err != nil {
 				return nil, err
 			}
 
-			// Re-sync roles from the current IdP groups.
+			if err := m.checkLinkRoleSync(ctx, provider, state.TenantID, externalID, user, resolution, "iam.federation.process"); err != nil {
+				return nil, err
+			}
+
+			// Re-sync roles from the current IdP groups. The check above
+			// refused any sync that grants an administrative permission.
 			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
 				return nil, err
 			}

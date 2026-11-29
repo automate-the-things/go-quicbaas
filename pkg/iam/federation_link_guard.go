@@ -307,3 +307,35 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 	}
 	return nil
 }
+
+// checkLinkRoleSync refuses a linking login whose federated role sync would
+// give the account a role carrying an administrative permission. The guard
+// judges the account's current roles; this judges the roles the sync is about
+// to assign, so the sync cannot make an account administrative in the same
+// login that links it. A role that cannot be read refuses.
+func (m *DefaultFederationManager) checkLinkRoleSync(ctx context.Context, provider *ExternalProvider, tenantID, externalID string, user *User, resolution *RoleResolution, op string) error {
+	if resolution == nil || len(resolution.RoleIDs) == 0 {
+		return nil
+	}
+	refuse := func(reason string) error {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, reason,
+			NewIAMError(ErrLinkTargetIneligible, op,
+				"account is not eligible for federated linking", &LinkTargetIneligibleError{}))
+	}
+	if m.identityStore == nil {
+		return refuse(linkRefusalRoleSync)
+	}
+	admin := administrativePermissions()
+	for _, roleID := range resolution.RoleIDs {
+		role, err := m.identityStore.GetRole(ctx, tenantID, roleID)
+		if err != nil || role == nil {
+			return refuse(linkRefusalRoleSync)
+		}
+		for _, p := range role.Permissions {
+			if isAdministrativePermission(admin, p) {
+				return refuse(linkRefusalAdminRoleGrant)
+			}
+		}
+	}
+	return nil
+}
