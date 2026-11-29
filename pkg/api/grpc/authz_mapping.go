@@ -313,8 +313,19 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// also outside brokerServiceDescs; they are mapped below by REST parity,
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
-	// Every other IAMService method stays unmapped and default-denied; a
-	// method is mapped only by REST parity, taking its REST twin's grant.
+	// A method is mapped only by REST parity, taking exactly its REST twin's
+	// grant; every other IAMService method stays unmapped and default-denied.
+	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// generation and erasure processing are refused on every transport.
+	// RequestExport stays unmapped with them: the request starts export
+	// generation in the background with no further check.
+	// The delegated-admin assignment verbs, CheckAdminPermission,
+	// EndImpersonation, GetActiveImpersonations, GetExportStatus,
+	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
+	// looks its object up by ID with no tenant check, so a grant would let a
+	// caller reach another tenant's record.
+	// AssignRole, RevokeRole and UpdateUser stay unmapped too, pending a
+	// separate change that gates role assignment on each of them.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// Mirrors QRDBService CreateUser (users:create). A request naming roles
@@ -325,7 +336,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
 	// Mirror QRDBService ListUsers (users:list).
-	"/quicbaas.iam.v1.IAMService/ListUsers":                 {"users", "list"},
+	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
+	// Mirror QRDBService DeleteUser (users:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
@@ -358,6 +371,55 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/ListTenants":  {"tenants", "list"},
 	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
+
+	// ---- IAMService apps, policies, impersonation, gdpr ----
+	//
+	// By owner ruling each takes exactly its REST route's grant
+	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
+	// under .../ are /api/v1/tenants/{tenant_id}/.
+
+	// Mirrors REST POST .../apps/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
+	// Mirrors REST GET .../apps/{client_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetApp": {"tenants", "read"},
+	// Mirrors REST GET .../apps/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListApps": {"tenants", "read"},
+	// Mirrors REST PUT .../apps/{client_id} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
+	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+
+	// Mirrors REST POST .../policies/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
+	// Mirrors REST GET .../policies/{policy_name} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetPolicy": {"tenants", "read"},
+	// Mirrors REST GET .../policies/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListPolicies": {"tenants", "read"},
+	// Mirrors REST PUT .../policies/{policy_name} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdatePolicy": {"tenants", "create"},
+	// Mirrors REST DELETE .../policies/{policy_name} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeletePolicy": {"tenants", "delete"},
+	// Mirrors REST POST .../policies/test (tenants:create).
+	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
+	// Mirrors REST POST .../policies/validate (tenants:create).
+	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
+
+	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
+	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/consent (tenants:create).
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
+	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (tenants:create).
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consents (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//

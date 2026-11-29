@@ -22,10 +22,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// grpcUnmappedMethodRefusal is the text of the gRPC method authorizer's
-// refusal of a method with no permission mapping (UnmappedMethodError in
-// pkg/api/grpc/authz_interceptor.go); the method name follows it.
-const grpcUnmappedMethodRefusal = "no qrdb permission mapping for gRPC method"
+// grpcUnmappedMethodRefusals are the texts with which the server refuses a
+// gRPC method that has no permission mapping; the method name follows either.
+// The qrdb auth middleware, which runs first, refuses with the first (go-qrdb
+// pkg/auth/middleware/grpc.go); the server's own method authorizer refuses
+// with the second (UnmappedMethodError in pkg/api/grpc/authz_interceptor.go).
+var grpcUnmappedMethodRefusals = []string{
+	"method not authorized (no permission mapping)",
+	"no qrdb permission mapping for gRPC method",
+}
+
+// isGRPCUnmappedRefusal reports whether out carries either refusal text.
+func isGRPCUnmappedRefusal(out string) bool {
+	for _, refusal := range grpcUnmappedMethodRefusals {
+		if strings.Contains(out, refusal) {
+			return true
+		}
+	}
+	return false
+}
 
 // expectGRPCUnmappedRefusal runs cmd and asserts the gRPC method authorizer
 // refuses it when the runner's transport goes through that authorizer (gRPC
@@ -45,7 +60,7 @@ func expectGRPCUnmappedRefusal(t *testing.T, runner *TestRunner, cmd CommandDef)
 		runner.transport, cmd.Name, stdout, stderr)
 	require.True(t, strings.Contains(combined, "PermissionDenied") || strings.Contains(combined, "FORBIDDEN"),
 		"[%s] %s should be refused with PermissionDenied or FORBIDDEN: %s", runner.transport, cmd.Name, combined)
-	require.Contains(t, combined, grpcUnmappedMethodRefusal,
+	require.True(t, isGRPCUnmappedRefusal(combined),
 		"[%s] %s should be refused for having no permission mapping: %s", runner.transport, cmd.Name, combined)
 	return true
 }
