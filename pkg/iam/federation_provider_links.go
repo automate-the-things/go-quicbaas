@@ -195,6 +195,23 @@ func (m *DefaultFederationManager) logProviderLinksRemoved(ctx context.Context, 
 	})
 }
 
+// createProviderLink writes an account link while no provider delete is in
+// progress, and only while the link's provider still exists, so a delete
+// that has decided its grant on the provider's links neither misses nor
+// outlives a link written alongside it.
+func (m *DefaultFederationManager) createProviderLink(ctx context.Context, identity *FederatedIdentity) error {
+	m.providerLinkMu.RLock()
+	defer m.providerLinkMu.RUnlock()
+
+	if _, err := m.providerStorage.GetProvider(ctx, identity.TenantID, identity.ProviderID); err != nil {
+		if dberrors.IsNotFound(err) {
+			return ErrProviderNotFound
+		}
+		return err
+	}
+	return m.linkStorage.CreateLink(ctx, identity)
+}
+
 // DeleteLinksForProvider removes every link in tenantID that names providerID,
 // with its external-id and user index entries, and returns the removed links
 // ordered by ID.
@@ -275,18 +292,21 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 		if link.ProviderID != providerID {
 			continue
 		}
-		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
-			return removed, err
-		}
-		if entry.key != linkExternalIdxKey(providerID, link.ExternalID) {
-			if err := s.deleteIfPresent(ctx, entry.key); err != nil {
-				return removed, err
-			}
-		}
+		// The external index is the one a retry scans, so it goes last: a
+		// delete that fails part way leaves it in place, and the next
+		// attempt finds the link again and finishes its removal.
 		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
 			return removed, err
 		}
 		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
+			return removed, err
+		}
+		if entry.key != linkExternalIdxKey(providerID, link.ExternalID) {
+			if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
+				return removed, err
+			}
+		}
+		if err := s.deleteIfPresent(ctx, entry.key); err != nil {
 			return removed, err
 		}
 		removed = append(removed, link)
