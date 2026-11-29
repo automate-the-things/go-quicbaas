@@ -21,6 +21,7 @@ import (
 
 	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // A fido2 factor stores the base64url text of the credential ID. One whose
@@ -70,5 +71,39 @@ func TestTenantWebAuthnVerifier_VerifyTenantKeepsCallerFactor(t *testing.T) {
 	}
 	if string(factor.Credential) != text {
 		t.Errorf("the caller's factor Credential = %q, want it unchanged %q", factor.Credential, text)
+	}
+}
+
+// TestTenantWebAuthnVerifier_VerifyTenantMatchesClientCredentialID pins the
+// credential form the xkms verifier receives: the CLI sends the credential ID
+// as base64url text in the challenge's credential_id metadata, and the pinned
+// verifier compares it with the factor's Credential as given. A stored
+// base64url Credential must therefore reach the verifier as that same text, so
+// the ceremony proceeds past the credential match (it then fails on the empty
+// assertion, which is not a credential mismatch).
+func TestTenantWebAuthnVerifier_VerifyTenantMatchesClientCredentialID(t *testing.T) {
+	v := newTenantWebAuthnVerifier()
+	v.setFactory(buildLiveWebAuthnFactory(t))
+
+	text := base64.RawURLEncoding.EncodeToString([]byte{9, 8, 7, 6, 5, 4})
+	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: []byte(text)}
+	challenge := qrdbtransport.VerifyChallenge{
+		MethodMetadata: map[string]string{"credential_id": text},
+	}
+	err := v.VerifyTenant(context.Background(), "tenant-a", factor, challenge)
+	if err == nil {
+		t.Fatal("an empty assertion must not verify")
+	}
+	var mismatch *xkmssdk.CredentialMismatchError
+	if errors.As(err, &mismatch) {
+		t.Fatalf("the client's credential_id %q did not match the stored credential: %v", text, err)
+	}
+
+	// The control: a credential_id the factor does not hold is a mismatch,
+	// so the check above is reached by this ceremony.
+	challenge.MethodMetadata["credential_id"] = base64.RawURLEncoding.EncodeToString([]byte{1})
+	err = v.VerifyTenant(context.Background(), "tenant-a", factor, challenge)
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("a foreign credential_id: error = %T (%v), want *CredentialMismatchError", err, err)
 	}
 }

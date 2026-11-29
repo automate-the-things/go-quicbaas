@@ -112,12 +112,12 @@ func (v *tenantWebAuthnVerifier) BeginChallenge(ctx context.Context, tenantID st
 // verification crypto (including revoked-factor rejection) to the xkms verifier.
 //
 // The stored fido2 factor's Credential is the base64url text of the credential
-// ID (the form qrdb indexes and every client looks up by). The xkms verifier
-// binds the assertion to the raw credential ID, so it is handed a COPY of the
-// factor whose Credential is that text decoded; the caller's factor is not
-// changed. A Credential that does not decode to a non-empty credential ID is
-// refused with FIDO2CredentialEncodingError before any tenant verifier is
-// resolved.
+// ID (the form qrdb indexes and every client looks up by). A Credential that
+// does not decode to a non-empty credential ID is refused with
+// FIDO2CredentialEncodingError before any tenant verifier is resolved. The
+// pinned xkms verifier compares the challenge's credential_id metadata (the
+// base64url text the client sends) with the factor's Credential as stored, so
+// the factor is handed to it unchanged.
 func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID string, factor *qrdbsdk.AuthFactor, challenge qrdbtransport.VerifyChallenge) error {
 	if tenantID == "" {
 		return &EmptyLoginTenantError{Op: "VerifyTenant"}
@@ -135,14 +135,12 @@ func (v *tenantWebAuthnVerifier) VerifyTenant(ctx context.Context, tenantID stri
 	if len(rawID) == 0 {
 		return &FIDO2CredentialEncodingError{}
 	}
-	decoded := *factor
-	decoded.Credential = rawID
 
 	verifier, err := v.tenantVerifier(ctx, tenantID, "VerifyTenant")
 	if err != nil {
 		return err
 	}
-	return verifier.Verify(ctx, &decoded, challenge)
+	return verifier.Verify(ctx, factor, challenge)
 }
 
 // Verify is the non-tenant fallback entry point. WebAuthn verification REQUIRES
