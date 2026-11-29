@@ -412,7 +412,7 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	assert.Equal(t, "granted", result.Status)
 
 	// Verify only one consent exists (not duplicate)
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -544,7 +544,7 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
 	// Get consent by purpose
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/functional",
 	)
 	require.NoError(t, err)
@@ -577,7 +577,7 @@ func TestGDPR_ListConsents_Empty(t *testing.T) {
 	userID := generateGDPRUserID()
 
 	// List consents for user that has none
-	resp, err := cluster.rawGet(
+	resp, err := cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -625,7 +625,7 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 	}
 
 	// List all consents
-	resp, err := cluster.rawGet(
+	resp, err := cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -807,7 +807,7 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 	lastStatus := "pending"
 
 	for {
-		resp, err = cluster.rawGet(
+		resp, err = cluster.inTenant(t, tenantID).rawGet(
 			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 		)
 		require.NoError(t, err)
@@ -1240,7 +1240,7 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	defer cancel()
 	deletionURL := cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + deletionID
 	for {
-		resp, err = cluster.rawGet(deletionURL)
+		resp, err = cluster.inTenant(t, tenantID).rawGet(deletionURL)
 		require.NoError(t, err)
 
 		var statusResult DeletionResponse
@@ -1348,7 +1348,7 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 		"Deletion should not record the requester named in the body")
 
 	// The request is still pending when read back
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + result.ID,
 	)
 	require.NoError(t, err)
@@ -1363,7 +1363,7 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, result.RequestedBy, statusResult.RequestedBy)
 
 	// The user still exists while the request is in its grace period
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID,
 	)
 	require.NoError(t, err)
@@ -1372,7 +1372,7 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "User should exist during the grace period")
 
 	// So does the data recorded for the user
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/marketing",
 	)
 	require.NoError(t, err)
@@ -1423,14 +1423,14 @@ func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
 	assert.Equal(t, []string{"sessions"}, result.DeleteCategories)
 
 	// The user's profile and consents stay in place during the grace period
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID,
 	)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode, "User profile should exist during the grace period")
 
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -1479,7 +1479,7 @@ func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
 	result := requestPendingDeletion(t, cluster, tenantID, userID, deletionReq)
 	assert.Equal(t, []string{"audit_logs", "consents"}, result.PreserveCategories)
 
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -1516,7 +1516,7 @@ func requestPendingDeletion(t *testing.T, cluster *testCluster, tenantID, userID
 	assert.WithinDuration(t, expectedEnd, *result.GracePeriodEndsAt, 5*time.Minute)
 	assertDeletionRequester(t, result)
 
-	statusResp, err := cluster.rawGet(
+	statusResp, err := cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/deletion/" + result.ID,
 	)
 	require.NoError(t, err)
@@ -1652,7 +1652,7 @@ func TestGDPR_ListConsents(t *testing.T) {
 	}
 
 	// List consents
-	resp, err := cluster.rawGet(
+	resp, err := cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consents",
 	)
 	require.NoError(t, err)
@@ -1734,7 +1734,7 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 	require.True(t, ok, "export response should carry a string id: %v", result)
 
 	// Get export status
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 	)
 	require.NoError(t, err)
@@ -1949,7 +1949,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	resp.Body.Close()
 
 	// Get consent - should show latest version
-	resp, err = cluster.rawGet(
+	resp, err = cluster.inTenant(t, tenantID).rawGet(
 		cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/consent/marketing",
 	)
 	require.NoError(t, err)
@@ -2131,7 +2131,7 @@ func waitForExportCompletion(t *testing.T, cluster *testCluster, tenantID, userI
 	defer cancel()
 
 	for {
-		resp, err := cluster.rawGet(
+		resp, err := cluster.inTenant(t, tenantID).rawGet(
 			cluster.httpEndpoint + "/api/v1/tenants/" + tenantID + "/users/" + userID + "/gdpr/export/" + exportID,
 		)
 		require.NoError(t, err)
@@ -2146,7 +2146,7 @@ func waitForExportCompletion(t *testing.T, cluster *testCluster, tenantID, userI
 			if status.DownloadURL != "" {
 				// DownloadURL is a relative path, construct full URL
 				fullURL := cluster.httpEndpoint + status.DownloadURL
-				dataResp, err := cluster.rawGet(fullURL)
+				dataResp, err := cluster.inTenant(t, tenantID).rawGet(fullURL)
 				if err != nil {
 					t.Fatalf("Failed to download export data: %v", err)
 				}
