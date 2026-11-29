@@ -177,6 +177,27 @@ func (e *NonTenantWebAuthnVerifyError) Error() string {
 	return "quicbaas/server: webauthn login verification requires a tenant; use the tenant-scoped login ceremony"
 }
 
+// FIDO2CredentialEncodingError is returned by the tenant-aware WebAuthn login
+// verifier when the fido2 factor's stored Credential is not the base64url
+// (unpadded, URL alphabet) text of a non-empty credential ID. The factor is
+// refused before any relying-party verifier sees it.
+type FIDO2CredentialEncodingError struct {
+	// Cause is the decode failure; nil when the text decoded to zero bytes.
+	Cause error
+}
+
+// Error implements the error interface.
+func (e *FIDO2CredentialEncodingError) Error() string {
+	msg := "quicbaas/server: the fido2 factor's credential is not a base64url credential id"
+	if e.Cause != nil {
+		msg += ": " + e.Cause.Error()
+	}
+	return msg
+}
+
+// Unwrap returns the decode failure.
+func (e *FIDO2CredentialEncodingError) Unwrap() error { return e.Cause }
+
 // UnboundPIVVerifierError is returned by the PIV login verifier when a
 // verification runs before the xkms PIV verifier has been built from the CA
 // trust roots (i.e. before the CA is initialized or IAM init completes). It
