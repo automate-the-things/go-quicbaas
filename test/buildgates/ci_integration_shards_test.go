@@ -1,7 +1,9 @@
 package buildgates
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,9 +59,58 @@ func TestIntegrationMatrixNamesEveryShard(t *testing.T) {
 		t.Errorf("integration matrix shards = %v; want %v (shard_packages.sh --list)", got, want)
 	}
 
+	// The Makefile's host-side run id is per shard through
+	// QUICBAAS_TEST_SHARD (TestIntegrationShardsGetTheirOwnRunID).
+	if v, ok := job.Env["RUN_ID"]; ok && !strings.Contains(v, "matrix.shard") {
+		t.Errorf("integration job's RUN_ID (%q) does not contain matrix.shard; the shards' host files would collide", v)
+	}
 	for _, k := range []string{"IT_PROJECT", "IT_IMAGE"} {
 		if !strings.Contains(job.Env[k], "matrix.shard") {
 			t.Errorf("integration job's %s (%q) does not contain matrix.shard; the shards' stacks would collide", k, job.Env[k])
 		}
+	}
+}
+
+// TestIntegrationShardsGetTheirOwnRunID checks that the Makefile's CI run id
+// differs per integration shard. The shards share GITHUB_JOB and may share a
+// host, and the run id names host-side files (/tmp/quicbaas-<id>-*: the module
+// credential file, the go.mod backups) that one shard must not clear under
+// another.
+func TestIntegrationShardsGetTheirOwnRunID(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	runID := func(shard string) string {
+		t.Helper()
+		cmd := exec.Command("make", "-s", "--no-print-directory",
+			"--eval", "buildgates-run-id: ; @echo $(RUN_ID_SLUG)", "buildgates-run-id",
+			"RUN_ID_FILE="+filepath.Join(t.TempDir(), "run-id"),
+			"QUICBAAS_TEST_SHARD="+shard)
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "RUN_ID=", "GITHUB_RUN_ID=42", "GITHUB_RUN_ATTEMPT=1", "GITHUB_JOB=integration")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make (shard %q): %v\n%s", shard, err, out)
+		}
+		lines := strings.Fields(string(out))
+		if len(lines) == 0 {
+			t.Fatalf("make (shard %q) printed no run id", shard)
+		}
+		return lines[len(lines)-1]
+	}
+
+	if got, want := runID(""), "42-1-integration"; got != want {
+		t.Errorf("unsharded run id = %q; want %q", got, want)
+	}
+	seen := map[string]string{}
+	for _, shard := range []string{"cli", "iam", "core", "rest"} {
+		id := runID(shard)
+		if want := "42-1-integration-" + shard; id != want {
+			t.Errorf("shard %s run id = %q; want %q", shard, id, want)
+		}
+		if other, ok := seen[id]; ok {
+			t.Errorf("shards %s and %s share run id %q", other, shard, id)
+		}
+		seen[id] = shard
 	}
 }

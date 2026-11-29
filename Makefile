@@ -339,9 +339,13 @@ DOCKER_TAG := $(VERSION)
 DOCKER_REGISTRY := ghcr.io/jeremyhahn
 
 # Per-run Docker identities. CI may supply RUN_ID; otherwise the first make
-# invocation creates a repo-local id that lifecycle commands reuse.
+# invocation creates a repo-local id that lifecycle commands reuse. In CI the
+# id is the run, the attempt and the job, plus QUICBAAS_TEST_SHARD when set:
+# the integration shards share a job id and may share a host, and the id names
+# host-side files (/tmp/quicbaas-<id>-*, the module credential file and the
+# go.mod backups among them) that one shard must not clear under another.
 RUN_ID_FILE ?= .quicbaas-run-id
-RUN_ID := $(or $(RUN_ID),$(shell if [ -s "$(RUN_ID_FILE)" ]; then tr -d '\n' < "$(RUN_ID_FILE)"; else id=$$(if [ -n "$${GITHUB_RUN_ID:-}" ]; then printf '%s-%s-%s' "$${GITHUB_RUN_ID}" "$${GITHUB_RUN_ATTEMPT:-1}" "$${GITHUB_JOB:-job}"; else printf '%s-%s-%s' "$$(basename "$$(pwd)")" "$$(date +%s%N)" "$$$$"; fi); printf '%s\n' "$$id" > "$(RUN_ID_FILE)"; printf '%s' "$$id"; fi))
+RUN_ID := $(or $(RUN_ID),$(shell if [ -s "$(RUN_ID_FILE)" ]; then tr -d '\n' < "$(RUN_ID_FILE)"; else id=$$(if [ -n "$${GITHUB_RUN_ID:-}" ]; then printf '%s-%s-%s%s' "$${GITHUB_RUN_ID}" "$${GITHUB_RUN_ATTEMPT:-1}" "$${GITHUB_JOB:-job}" '$(if $(QUICBAAS_TEST_SHARD),-$(QUICBAAS_TEST_SHARD))'; else printf '%s-%s-%s' "$$(basename "$$(pwd)")" "$$(date +%s%N)" "$$$$"; fi); printf '%s\n' "$$id" > "$(RUN_ID_FILE)"; printf '%s' "$$id"; fi))
 RUN_ID_SLUG := $(shell printf '%s' '$(RUN_ID)' | tr '[:upper:]_/' '[:lower:]--' | tr -cs 'a-z0-9_-' '-' | sed -e 's/^-*//' -e 's/-*$$//' -e 's/^$$/run/')
 DOCKER_TAG_RUN := $(DOCKER_TAG)-$(RUN_ID_SLUG)
 DOCKER_LATEST_TAG := latest-$(RUN_ID_SLUG)
