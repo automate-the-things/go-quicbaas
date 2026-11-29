@@ -426,13 +426,15 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 		if expectCrossTenantRefusal(t, runner, exportCmd) {
 			return
 		}
-		stdout, _, err := runner.Run(exportCmd)
+		// A data export request accepts JSON only, so a CSV request is refused as invalid input.
+		exportCmd.ExpectSuccess = false
+		stdout, stderr, err := runner.Run(exportCmd)
 		if !runner.IsSkipped(exportCmd) {
-			require.NoError(t, err, "CSV export request should succeed")
-			assert.Contains(t, stdout, userID,
-				"CSV export request output should contain the user ID")
-			assert.NotEmpty(t, strings.TrimSpace(stdout),
-				"CSV export request should return non-empty output")
+			require.Error(t, err, "a CSV export request must be refused: %s", stdout)
+			assert.Contains(t, stderr, "INVALID_INPUT",
+				"the CSV export refusal should be INVALID_INPUT: %s", stderr)
+			assert.Contains(t, stderr, "only json is supported",
+				"the CSV export refusal should name the supported format: %s", stderr)
 		}
 	})
 }
