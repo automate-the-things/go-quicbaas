@@ -378,12 +378,16 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// (GetQRDBNodeClient().RBAC()). ABACSync/Simulator keep that live
 	// decorator synchronized with the policy store on every CRUD mutation
 	// and back SimulatePolicy's isolated draft-policy dry run, respectively.
+	// AllowAttributor names the allow rule behind an allowed check from the
+	// set ABACSync last reloaded; it never takes part in the decision.
+	abacSync := newQRDBABACSync(s, tenantManager, backendStorage)
 	policyEngine := iam.NewPolicyEngine(iam.PolicyEngineOptions{
-		Storage:        backendStorage,
-		Cache:          policyCache,
-		RBACAuthorizer: newQRDBPEPRBACAuthorizer(s),
-		ABACSync:       newQRDBABACSync(s, tenantManager, backendStorage),
-		Simulator:      newQRDBPolicySimulator(),
+		Storage:         backendStorage,
+		Cache:           policyCache,
+		RBACAuthorizer:  newQRDBPEPRBACAuthorizer(s),
+		ABACSync:        abacSync,
+		Simulator:       newQRDBPolicySimulator(),
+		AllowAttributor: abacSync.allow,
 	})
 	// Initial ABAC load: post-unseal, now that the IAM policy store is
 	// readable and the qrdb node is already live (initializeIAMComponents

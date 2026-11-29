@@ -71,6 +71,20 @@ type PolicySimulator interface {
 	Simulate(ctx context.Context, policy *Policy, req *CheckRequest) (*CheckResponse, error)
 }
 
+// AllowAttributor names the ABAC policy and rule that granted a request the
+// RBACAuthorizer already allowed. qrdb's authorizer returns nil on an allow
+// and names nothing, so Evaluate asks this seam for the name after the
+// decision is made. It reports attribution only: it is never consulted for
+// a denial and its answer never changes Allowed. An allow that no ABAC
+// allow rule decided (an RBAC grant) names no policy, and both strings are
+// empty. This interface carries no qrdb dependency into pkg/iam; pkg/server
+// injects the implementation, kept in step with every ABAC reload.
+type AllowAttributor interface {
+	// AttributeAllow returns the policy and rule whose allow rule decided
+	// req, or two empty strings when no ABAC allow rule matches.
+	AttributeAllow(ctx context.Context, req *CheckRequest) (policy, rule string)
+}
+
 // PolicySimulatorUnavailableError is returned by SimulatePolicy when no
 // PolicySimulator was wired into PolicyEngineOptions (embedded/test
 // contexts with no qrdb node composed).
@@ -367,6 +381,7 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 
 	e.mu.RLock()
 	rbac := e.opts.RBACAuthorizer
+	attributor := e.opts.AllowAttributor
 	e.mu.RUnlock()
 
 	if rbac == nil {
@@ -382,14 +397,18 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
 		return resp, nil
 	}
-	// qrdb's authorizer returns nil on an allow and names no policy, so
-	// MatchedPolicy and MatchedRule stay empty here (see SimulatePolicy's
-	// scope note).
-	return &CheckResponse{
-		Allowed:          true,
-		Reason:           "allowed",
-		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-	}, nil
+	// qrdb's authorizer returns nil on an allow and names no policy; the
+	// AllowAttributor names the ABAC allow rule that decided it. The
+	// decision above is final: attribution only fills the names.
+	resp := &CheckResponse{
+		Allowed: true,
+		Reason:  "allowed",
+	}
+	if attributor != nil {
+		resp.MatchedPolicy, resp.MatchedRule = attributor.AttributeAllow(ctx, req)
+	}
+	resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+	return resp, nil
 }
 
 // deniedCheckResponse builds the denial Evaluate reports for authErr. When

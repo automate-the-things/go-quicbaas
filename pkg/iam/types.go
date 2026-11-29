@@ -1237,4 +1237,9 @@ type PolicyEngineOptions struct {
 	// enforcement state. Nil disables SimulatePolicy (returns
 	// ErrSimulatorUnavailable).
 	Simulator PolicySimulator
+
+	// AllowAttributor names the ABAC policy and rule behind an allow
+	// Evaluate reports. It never takes part in the decision. Nil leaves
+	// MatchedPolicy and MatchedRule empty on every allow.
+	AllowAttributor AllowAttributor
 }

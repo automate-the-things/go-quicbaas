@@ -37,11 +37,20 @@ type qrdbABACSync struct {
 	server        *Server
 	tenantManager iam.TenantManager
 	storage       iam.PolicyStorage
+
+	// allow names the allow rule behind an allowed check from the set
+	// last reloaded into the live decorator.
+	allow *qrdbAllowAttributor
 }
 
 // newQRDBABACSync builds the ABACSync the composed PolicyEngine drives.
 func newQRDBABACSync(s *Server, tenantManager iam.TenantManager, storage iam.PolicyStorage) *qrdbABACSync {
-	return &qrdbABACSync{server: s, tenantManager: tenantManager, storage: storage}
+	return &qrdbABACSync{
+		server:        s,
+		tenantManager: tenantManager,
+		storage:       storage,
+		allow:         newQRDBAllowAttributor(),
+	}
 }
 
 // Compile-time interface check.
@@ -87,7 +96,14 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 		converted = append(converted, sealedTenantDenyPolicy(tenantID))
 	}
 
-	return reloader.Reload(converted)
+	if err := reloader.Reload(converted); err != nil {
+		return err
+	}
+	// Only a set the live decorator accepted names allows.
+	if a.allow != nil {
+		a.allow.store(converted)
+	}
+	return nil
 }
 
 // policiesToABAC converts the stored policies for qrdb's ABAC engine. A
