@@ -142,10 +142,10 @@
 #   - No `schedule:` trigger and no soak job. No workflow here schedules
 #     itself (owner ruling 2026-10-11, test/buildgates): the nightly full
 #     tier is a workflow_dispatch on main and nightly.yml. Soak loops the
-#     integration suite, which does not gate yet (below), so it waits for it.
-#   - The integration job runs on every non-docs pull request as before and
-#     is not in CI Gate until row #1700 closes (CA m787); it then takes the
-#     template's full-tier `if:` and a `full` check line.
+#     integration suite, so it waits until that suite is green.
+#   - The integration job runs on every non-docs pull request and gates:
+#     it is in CI Gate's needs with a `code` check line, so a red
+#     integration run fails the one required check.
 #   - The integration image keeps its per-run name (IT_IMAGE) with no lease,
 #     no content hash and no Alpine index sum (v1.23, v1.25, v1.29): every
 #     job runs on a single-use runner (a hosted VM),
@@ -2229,9 +2229,8 @@ jobs:
     name: Integration [integration image]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     # CUSTOMIZE (go-quicbaas): the suite runs on every non-docs pull request
-    # and does not gate yet (row #1700, header note). v1.26: never on a
-    # draft; v1.30: only on the guard's `run`. When it gates, it takes the
-    # template's full-tier `if:` and a `full` check line in CI Gate.
+    # and gates (header note): CI Gate needs it and checks it as `code`.
+    # v1.26: never on a draft; v1.30: only on the guard's `run`.
     timeout-minutes: 120      # CUSTOMIZE
     needs: preflight   # v1.34
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
@@ -2375,10 +2374,9 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below. publish-images is outside the gate (see its comment).
-    # Integration still runs on every PR but does not gate until row #1700
-    # closes (CA m787). Restore it then in needs and as a full check line,
-    # and drop it from nonGatingJobs in test/buildgates/ci_gate_test.go.
-    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates]
+    # Integration gates: a red integration run fails CI Gate, the one
+    # required check.
+    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates, integration]
     steps:
       - name: Fail closed on any non-success
         env:
@@ -2447,4 +2445,5 @@ jobs:
           check coverage    "${{ needs.coverage.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
+          check integration "${{ needs.integration.result }}" code
           exit $BAD
