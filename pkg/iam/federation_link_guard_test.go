@@ -242,6 +242,70 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 	}
 }
 
+type failingBackupMFAStorage struct {
+	*MemoryMFAStorage
+	err error
+}
+
+func (s failingBackupMFAStorage) GetBackupCodes(context.Context, uint64, string) (*BackupCodeSet, error) {
+	return nil, s.err
+}
+
+func TestLinkTargetGuard_SecondFactors(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "tenant-acme"
+	base := User{ID: 42, TenantID: tenant, Email: "alice@acme.com"}
+
+	withCodes := NewMemoryMFAStorage()
+	if err := withCodes.SaveBackupCodes(ctx, &BackupCodeSet{ID: "set-1", UserID: 42, TenantID: tenant, Codes: []BackupCode{{Code: "hashed"}}}); err != nil {
+		t.Fatalf("SaveBackupCodes: %v", err)
+	}
+	piv := base
+	piv.CertBindings = []qrdbsdk.CertBinding{{Thumbprint: "ab12"}}
+	pivMethod := base
+	pivMethod.AuthMethods = []string{AuthMethodPIV}
+	mtlsMethod := base
+	mtlsMethod.AuthMethods = []string{AuthMethodMTLS}
+	webauthnMethod := base
+	webauthnMethod.AuthMethods = []string{AuthMethodWebAuthn}
+
+	cases := []struct {
+		name   string
+		user   User
+		mfa    MFAStorage
+		lister WebAuthnCredentialLister
+		reason string
+	}{
+		{"certificate binding is refused", piv, NewMemoryMFAStorage(), stubLinkLister{}, linkRefusalCertificate},
+		{"PIV login method is refused", pivMethod, NewMemoryMFAStorage(), stubLinkLister{}, linkRefusalCertificate},
+		{"mTLS login method is refused", mtlsMethod, NewMemoryMFAStorage(), stubLinkLister{}, linkRefusalCertificate},
+		{"recovery codes are refused", base, withCodes, stubLinkLister{}, linkRefusalRecoveryCodes},
+		{"recovery code read error is refused", base, failingBackupMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: errors.New("storage down")}, stubLinkLister{}, linkRefusalRecoveryCodes},
+		{"no WebAuthn manager is refused", base, NewMemoryMFAStorage(), nil, linkRefusalWebAuthn},
+		{"WebAuthn allowed but not enrolled is eligible", webauthnMethod, NewMemoryMFAStorage(), stubLinkLister{}, ""},
+		{"recovery codes not enrolled is eligible", base, failingBackupMFAStorage{MemoryMFAStorage: NewMemoryMFAStorage(), err: ErrMFANotEnrolled}, stubLinkLister{}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := tc.user
+			err := testLinkGuard(plainLinkDirectory(&u), tc.mfa, tc.lister).CheckLinkTarget(ctx, tenant, &base)
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("CheckLinkTarget = %v, want eligible", err)
+				}
+				return
+			}
+			var refusal *linkTargetRefusalError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("CheckLinkTarget = %v, want a link refusal", err)
+			}
+			if refusal.Reason != tc.reason {
+				t.Fatalf("refusal reason = %q, want %q", refusal.Reason, tc.reason)
+			}
+		})
+	}
+}
+
 func isLinkTargetIneligible(err error) bool {
 	var e *LinkTargetIneligibleError
 	return errors.As(err, &e) && errors.Is(err, ErrLinkTargetIneligible)

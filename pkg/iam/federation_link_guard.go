@@ -40,6 +40,8 @@ const (
 	linkRefusalOwner         = "tenant_owner"
 	linkRefusalTOTP          = "totp_second_factor"
 	linkRefusalWebAuthn      = "webauthn_second_factor"
+	linkRefusalCertificate   = "certificate_second_factor"
+	linkRefusalRecoveryCodes = "recovery_codes"
 )
 
 // linkTargetRefusalError is the error a guard returns. Reason names the rule that
@@ -195,6 +197,30 @@ func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID strin
 		return &linkTargetRefusalError{Reason: linkRefusalTOTP, Cause: err}
 	}
 
+	if len(user.CertBindings) > 0 {
+		return &linkTargetRefusalError{Reason: linkRefusalCertificate}
+	}
+	for _, method := range user.AuthMethods {
+		switch strings.ToLower(strings.TrimSpace(method)) {
+		case AuthMethodPIV, AuthMethodMTLS:
+			return &linkTargetRefusalError{Reason: linkRefusalCertificate}
+		}
+	}
+
+	codes, err := g.cfg.MFA.GetBackupCodes(ctx, user.ID, tenantID)
+	switch {
+	case err == nil:
+		if codes != nil && len(codes.Codes) > 0 {
+			return &linkTargetRefusalError{Reason: linkRefusalRecoveryCodes}
+		}
+	case errors.Is(err, ErrMFANotEnrolled) || dberrors.IsNotFound(err):
+		// No recovery codes.
+	default:
+		return &linkTargetRefusalError{Reason: linkRefusalRecoveryCodes, Cause: err}
+	}
+
+	// A node without a WebAuthn manager cannot read the stored credentials,
+	// so it cannot show the account has none: refuse.
 	if g.cfg.WebAuthn == nil {
 		return &linkTargetRefusalError{Reason: linkRefusalWebAuthn}
 	}
