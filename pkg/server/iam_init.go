@@ -501,8 +501,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	}
 
 	// Create MFA manager with in-memory storage
+	mfaStorage := iam.NewBackendMFAStorage(iamKV, tenantManager)
 	mfaManager, err := iam.NewMFAManager(
-		iam.WithMFAStorage(iam.NewBackendMFAStorage(iamKV, tenantManager)),
+		iam.WithMFAStorage(mfaStorage),
 		// Route to the qrdb-backed user store (not backendStorage): users live in
 		// qrdb, so MFA enrollment must consult the same store login resolves
 		// against. Wiring backendStorage here would consult an empty store.
@@ -687,6 +688,20 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
 	}
 
+	// The federated link guard refuses a link to an administrative account or
+	// an account with a second factor. A nil lister means WebAuthn is not
+	// configured on this node; promote only a non-nil manager to the
+	// interface, as for the reaper above.
+	var linkLister iam.WebAuthnCredentialLister
+	if webauthnMgr != nil {
+		linkLister = webauthnMgr
+	}
+	linkGuard := iam.NewLinkTargetGuard(
+		iam.NewWebAuthnAdminResolver(userStorage, qrdbadapter.WrapRole(identityStore)),
+		mfaStorage,
+		linkLister,
+	)
+
 	// Create federation manager
 	var fedMgr iam.FederationManager
 	fedMgr, err = iam.NewFederationManager(
@@ -701,6 +716,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// bootstrap admin exists. The AdminManager (built above) satisfies the
 		// AdminPresenceChecker via HasAdmin.
 		iam.WithFederationBootstrapGate(adminManager),
+		iam.WithFederationLinkTargetGuard(linkGuard),
 	)
 	if err != nil {
 		s.logger.WithError(err).Warn("Failed to create federation manager, federation features will be unavailable")

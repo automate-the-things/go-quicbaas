@@ -151,6 +151,10 @@ type DefaultFederationManager struct {
 	// fails closed (no gate => cannot verify the admin => deny). It is never
 	// consulted for non-system tenants, which federate independently.
 	bootstrapGate AdminPresenceChecker
+
+	// linkGuard decides whether an existing local account may receive a
+	// federated link. When nil, every link to an existing account is refused.
+	linkGuard LinkTargetGuard
 }
 
 // FederationManagerOption configures the federation manager.
@@ -721,6 +725,13 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		return ErrAccountLinkingDisabled
 	}
 
+	// Linking requires an explicit allowed email domain list.
+	if len(provider.AllowedEmailDomains) == 0 {
+		return NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.link",
+			"account linking requires the provider to list its allowed email domains",
+			&EmailDomainNotAllowedError{})
+	}
+
 	// Create OAuth2 token from the external token string
 	oauthToken := &oauth2.Token{AccessToken: externalToken}
 
@@ -736,6 +747,21 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	if externalID == "" {
 		return NewIAMError(ErrOIDCClaimMappingFailed, "iam.federation.link",
 			"external ID not found in claims", nil)
+	}
+
+	// The link needs a verified email in an allowed domain and an eligible
+	// account.
+	email := m.extractClaim(claims, provider.ClaimMappings.Email, DefaultEmailClaim)
+	if email == "" {
+		return NewIAMError(ErrMissingEmailClaim, "iam.federation.link",
+			"email claim missing from IdP token", &MissingEmailClaimError{})
+	}
+	if !claimEmailVerified(claims) {
+		return NewIAMError(ErrEmailNotVerified, "iam.federation.link",
+			"IdP email is not verified", &EmailNotVerifiedError{Email: email})
+	}
+	if err := m.checkLinkAllowed(ctx, provider, tenantID, email, user, "iam.federation.link"); err != nil {
+		return err
 	}
 
 	// Check if external ID is already linked
@@ -1208,6 +1234,13 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	if provider.AllowLinking && email != "" {
 		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, email)
 		if err == nil && user != nil && user.TenantID == state.TenantID {
+			// Linking by email needs an explicit domain list and an eligible
+			// account. A refusal ends the login; it never falls through to
+			// provisioning.
+			if err := m.checkLinkAllowed(ctx, provider, state.TenantID, email, user, "iam.federation.process"); err != nil {
+				return nil, err
+			}
+
 			// Re-sync roles from the current IdP groups.
 			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
 				return nil, err

@@ -38,11 +38,12 @@ func TestLinkAccount_SuccessAndAlreadyLinked(t *testing.T) {
 	manager, providerStorage, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
-	srv := userInfoServer(t, `{"sub":"ext-abc","email":"u@example.com","name":"U"}`)
+	srv := userInfoServer(t, `{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`)
 
 	provider := createTestProvider("tenant1", "okta")
 	provider.ID = "provider-link"
 	provider.UserInfoURL = srv.URL
+	provider.AllowedEmailDomains = []string{"example.com"}
 	provider.ApplyDefaults() // wire ClaimMappings as RegisterProvider would
 	if err := providerStorage.CreateProvider(ctx, provider); err != nil {
 		t.Fatalf("CreateProvider: %v", err)

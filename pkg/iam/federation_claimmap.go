@@ -262,7 +262,8 @@ func emailDomain(email string) string {
 
 // emailDomainAllowed reports whether email's domain is permitted given the
 // provider's AllowedEmailDomains allowlist. An empty allowlist permits all
-// domains (back-compatible). Matching is case-insensitive. An email with no
+// domains; that applies only to provisioning a new user, because linking to an
+// existing account separately requires a non-empty list. Matching is case-insensitive. An email with no
 // resolvable domain is rejected whenever an allowlist is configured.
 func emailDomainAllowed(allowed []string, email string) bool {
 	if len(allowed) == 0 {
