@@ -107,6 +107,12 @@ type PolicyEngine struct {
 	cache   *PolicyCache
 	opts    PolicyEngineOptions
 	mu      sync.RWMutex
+
+	// enforceMu keeps a decision and its attribution on one policy set:
+	// Evaluate holds it shared across Authorize and AttributeAllow, and
+	// syncABAC holds it exclusively while ABACSync reloads the enforced
+	// set and the attributor's copy of it.
+	enforceMu sync.RWMutex
 }
 
 // NewPolicyEngine creates a new policy engine. opts.RBACAuthorizer becomes
@@ -340,6 +346,10 @@ func (e *PolicyEngine) syncABAC(ctx context.Context) error {
 	if e.opts.ABACSync == nil {
 		return nil
 	}
+	// No decision runs while the enforced set and the attributor's copy
+	// of it are replaced, so an allow is named from the set that made it.
+	e.enforceMu.Lock()
+	defer e.enforceMu.Unlock()
 	return e.opts.ABACSync.Sync(ctx)
 }
 
@@ -391,6 +401,11 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 			EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
 		}, nil
 	}
+
+	// The decision and its attribution read one policy set: a reload
+	// (syncABAC) waits until both are done.
+	e.enforceMu.RLock()
+	defer e.enforceMu.RUnlock()
 
 	if authErr := rbac.Authorize(ctx, &req.Subject, req.Resource, req.Action); authErr != nil {
 		resp := deniedCheckResponse(authErr)
