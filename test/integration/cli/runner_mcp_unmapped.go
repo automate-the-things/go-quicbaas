@@ -16,30 +16,31 @@
 package cli
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-// expectMCPUnmappedRefusal runs cmd and asserts the MCP tool authorizer
-// refuses it when the runner's transport is MCP. The federated identity
-// list/unlink tools and the MFA tools carry no MCP permission registration on
-// purpose (pkg/api/mcp/authz_qrdb_unmapped.go), so MCP refuses them. It
-// returns true when it asserted the refusal (the caller ends the test there)
-// and false, without running cmd, on every other transport, which keeps its
-// own path.
-func expectMCPUnmappedRefusal(t *testing.T, runner *TestRunner, cmd CommandDef) bool {
+// mcpUnmappedToolRefusal is the text with which the server refuses an MCP tool
+// that has no permission registration (pkg/api/mcp/authz_qrdb_unmapped.go
+// lists those tools and why each stays unmapped).
+const mcpUnmappedToolRefusal = "tool not permitted (no permission registration)"
+
+// refusedAsUnmappedOnMCP asserts, when the runner's transport is MCP, that the
+// command whose result is err and output was refused for having no MCP
+// permission registration, and reports whether it asserted that (the caller
+// then skips its success-path checks). On every other transport it returns
+// false without asserting anything.
+func refusedAsUnmappedOnMCP(t *testing.T, runner *TestRunner, err error, output string) bool {
 	t.Helper()
 	if runner.transport != TransportMCP {
 		return false
 	}
-	stdout, stderr, err := runner.Run(cmd)
-	combined := stdout + stderr
-	require.Error(t, err, "[%s] %s: an unmapped MCP tool must be refused: stdout=%s stderr=%s",
-		runner.transport, cmd.Name, stdout, stderr)
-	require.Contains(t, combined, "FORBIDDEN",
-		"[%s] %s should be refused with FORBIDDEN: %s", runner.transport, cmd.Name, combined)
-	require.Contains(t, combined, "no permission registration",
-		"[%s] %s should be refused for having no permission registration", runner.transport, cmd.Name)
+	require.Error(t, err, "[%s] a tool with no permission registration must be refused: %s", runner.transport, output)
+	require.True(t, strings.Contains(output, "FORBIDDEN"),
+		"[%s] the refusal should be FORBIDDEN: %s", runner.transport, output)
+	require.True(t, strings.Contains(output, mcpUnmappedToolRefusal),
+		"[%s] the refusal should name the missing permission registration: %s", runner.transport, output)
 	return true
 }

@@ -632,12 +632,9 @@ func TestIAMIdentityListEmpty(t *testing.T) {
 
 		// List identities for a user with none linked
 		listIdentities := IAMIdentityListCommand(tenantID, userID)
-		if expectMCPUnmappedRefusal(t, runner, listIdentities) {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-			return
-		}
-		stdout, _, err := runner.Run(listIdentities)
-		if !runner.IsSkipped(listIdentities) {
+		stdout, stderr, err := runner.Run(listIdentities)
+		// The identity tools carry no MCP permission registration on purpose.
+		if !runner.IsSkipped(listIdentities) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			// The command should succeed even if there are no linked identities.
 			// Some implementations may return an empty list or a "no identities" message.
 			require.NoError(t, err, "list identities for user with none should succeed")
@@ -670,12 +667,8 @@ func TestIAMIdentityListJSON(t *testing.T) {
 			Timeout:        15 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		if expectMCPUnmappedRefusal(t, runner, listJSON) {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-			return
-		}
-		stdout, _, err := runner.Run(listJSON)
-		if !runner.IsSkipped(listJSON) {
+		stdout, stderr, err := runner.Run(listJSON)
+		if !runner.IsSkipped(listJSON) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			require.NoError(t, err, "list identities JSON should succeed")
 
 			// Validate JSON structure
@@ -713,12 +706,8 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		if expectMCPUnmappedRefusal(t, runner, unlinkNonExistent) {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-			return
-		}
 		stdout, stderr, err := runner.Run(unlinkNonExistent)
-		if !runner.IsSkipped(unlinkNonExistent) {
+		if !runner.IsSkipped(unlinkNonExistent) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			require.Error(t, err, "unlink nonexistent provider should fail")
 			combined := strings.ToLower(stdout + stderr)
 			assert.True(t,
