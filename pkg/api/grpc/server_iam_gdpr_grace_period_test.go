@@ -68,14 +68,19 @@ func deletionRequest(days int32) *iampb.RequestDeletionRequest {
 	}
 }
 
-// TestIAMServer_RequestDeletion_GracePeriodPassesThrough pins that the RPC
-// hands grace_period_days to the service unchanged: the default and the
-// bound belong to the GDPR manager.
+// TestIAMServer_RequestDeletion_GracePeriodPassesThrough pins what the RPC
+// hands the service: a positive grace_period_days unchanged, the bound being
+// the GDPR manager's, and 0 (which proto3 cannot tell from an omitted field)
+// as iam.DefaultGracePeriodDays.
 func TestIAMServer_RequestDeletion_GracePeriodPassesThrough(t *testing.T) {
-	for _, days := range []int32{0, -1, 7, iam.MaxGracePeriodDays + 1} {
+	for _, days := range []int32{0, 7, iam.MaxGracePeriodDays + 1} {
 		t.Run(strconv.Itoa(int(days)), func(t *testing.T) {
+			want := int(days)
+			if days == 0 {
+				want = iam.DefaultGracePeriodDays
+			}
 			srv, svc := newTestIAMServer(t)
-			svc.On("RequestDeletion", mock.Anything, "t1", uint64(30001), uint64(30021), "gdpr", mock.Anything, mock.Anything, int(days)).
+			svc.On("RequestDeletion", mock.Anything, "t1", uint64(30001), uint64(30021), "gdpr", mock.Anything, mock.Anything, want).
 				Return(&iam.DataDeletionRequest{ID: "d1", TenantID: "t1", UserID: 30001}, nil)
 
 			resp, err := srv.RequestDeletion(deletionCallerContext("t1", 30021), deletionRequest(days))
@@ -87,8 +92,8 @@ func TestIAMServer_RequestDeletion_GracePeriodPassesThrough(t *testing.T) {
 }
 
 // TestIAMServer_RequestDeletion_GracePeriod pins the grace window a gRPC
-// deletion request is filed with: an omitted, zero or negative value takes
-// the default window, and a positive one up to the maximum is kept.
+// deletion request is filed with: an omitted or zero value takes the default
+// window, and a positive one up to the maximum is kept.
 func TestIAMServer_RequestDeletion_GracePeriod(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -97,7 +102,6 @@ func TestIAMServer_RequestDeletion_GracePeriod(t *testing.T) {
 	}{
 		{"omitted takes the default", &iampb.RequestDeletionRequest{TenantId: "t1", UserId: "30001", RequestedBy: "30021", Reason: "gdpr"}, iam.DefaultGracePeriodDays},
 		{"zero takes the default", deletionRequest(0), iam.DefaultGracePeriodDays},
-		{"negative takes the default", deletionRequest(-1), iam.DefaultGracePeriodDays},
 		{"positive is kept", deletionRequest(7), 7},
 		{"maximum is kept", deletionRequest(iam.MaxGracePeriodDays), iam.MaxGracePeriodDays},
 	} {
@@ -112,6 +116,20 @@ func TestIAMServer_RequestDeletion_GracePeriod(t *testing.T) {
 			assert.WithinDuration(t, want, resp.GracePeriodEndsAt.AsTime(), 5*time.Minute)
 		})
 	}
+}
+
+// TestIAMServer_RequestDeletion_NegativeGracePeriodIsRefused pins that a
+// negative grace_period_days is refused InvalidArgument and nothing is filed.
+func TestIAMServer_RequestDeletion_NegativeGracePeriodIsRefused(t *testing.T) {
+	srv := newGDPRDeletionServer(t)
+
+	_, err := srv.RequestDeletion(deletionCallerContext("t1", 30021), deletionRequest(-1))
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// Nothing was filed, so a valid request afterwards is accepted.
+	_, err = srv.RequestDeletion(deletionCallerContext("t1", 30021), deletionRequest(0))
+	require.NoError(t, err)
 }
 
 // TestIAMServer_RequestDeletion_GracePeriodAboveMaximumIsRefused pins the
