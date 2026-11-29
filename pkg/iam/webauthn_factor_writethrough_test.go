@@ -382,8 +382,9 @@ func TestWriteThroughSave_EnrollsLoginResolvableFactor(t *testing.T) {
 	if req.Type != string(qrdbtransport.FactorTypeFIDO2) {
 		t.Errorf("factor type = %q, want %q", req.Type, qrdbtransport.FactorTypeFIDO2)
 	}
-	if string(req.Credential) != string(credID) {
-		t.Errorf("factor credential = %q, want the raw credential id %q", req.Credential, credID)
+	wantKey := base64.RawURLEncoding.EncodeToString(credID)
+	if string(req.Credential) != wantKey {
+		t.Errorf("factor credential = %q, want the base64url credential id %q", req.Credential, wantKey)
 	}
 	if req.Label != "alice's yubikey" {
 		t.Errorf("factor label = %q, want the WebAuthn display name", req.Label)
@@ -430,8 +431,7 @@ func TestWriteThroughSave_TenantRoutedFactorResolvesForSameTenantOnly(t *testing
 		t.Fatalf("Save tenant A credential: %v", err)
 	}
 
-	// qrdb resolves a fido2 login by the raw credential ID the factor holds.
-	lookupKey := append([]byte(nil), credID...)
+	lookupKey := []byte(webAuthnCredentialLookupKey(credID))
 	login, err := factors.LoginAuthFactor(ctxA, &qrdbtransport.AuthFactorLoginRequest{
 		Type:      string(qrdbtransport.FactorTypeFIDO2),
 		LookupKey: lookupKey,
@@ -516,7 +516,7 @@ func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
 			ID:         "factor-1",
 			Type:       string(qrdbtransport.FactorTypeFIDO2),
-			Credential: []byte{1, 2, 3},
+			Credential: []byte(webAuthnCredentialLookupKey([]byte{1, 2, 3})),
 		}}, Total: 1},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
@@ -532,7 +532,7 @@ func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
 	}
 }
 
-func TestWebAuthnWriteThrough_EnrolsRawCredentialID(t *testing.T) {
+func TestWebAuthnWriteThrough_EnrolsBase64URLCredentialID(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{}
 	wt, users, _ := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
@@ -545,11 +545,11 @@ func TestWebAuthnWriteThrough_EnrolsRawCredentialID(t *testing.T) {
 		t.Fatalf("expected exactly one factor enrollment, got %d", len(factors.added))
 	}
 	got := factors.added[0].Credential
-	if string(got) != string(credID) {
-		t.Fatalf("stored fido2 factor credential = %q, want the raw credential id %q", got, credID)
-	}
-	if string(got) == base64.RawURLEncoding.EncodeToString(credID) {
-		t.Fatal("stored fido2 factor credential is the base64url text, not the raw credential id")
+	// qrdb indexes the factor by its stored Credential and every client
+	// looks it up by the base64url text, so the stored form is that text.
+	if string(got) != base64.RawURLEncoding.EncodeToString(credID) {
+		t.Fatalf("stored fido2 factor credential = %q, want the base64url credential id %q",
+			got, base64.RawURLEncoding.EncodeToString(credID))
 	}
 }
 
@@ -601,7 +601,7 @@ func TestWebAuthnWriteThrough_ReRegisterSameAccountStaysIdempotent(t *testing.T)
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{{
 			ID:         "factor-1",
 			Type:       string(qrdbtransport.FactorTypeFIDO2),
-			Credential: append([]byte(nil), credID...),
+			Credential: []byte(webAuthnCredentialLookupKey(credID)),
 		}}, Total: 1},
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
@@ -644,7 +644,7 @@ func TestWebAuthnWriteThrough_OwnershipListErrorFailsClosed(t *testing.T) {
 	}
 }
 
-func TestWebAuthnWriteThrough_RevokeMatchesRawCredentialID(t *testing.T) {
+func TestWebAuthnWriteThrough_RevokeMatchesBase64URLCredentialID(t *testing.T) {
 	credID := []byte{0xde, 0xad, 0xbe, 0xef}
 	factors := &fakeUserAuthFactorClient{
 		listResp: &qrdbtransport.AuthFactorListResponse{Factors: []qrdbtransport.AuthFactorRecord{
@@ -668,8 +668,8 @@ func TestWebAuthnWriteThrough_RevokeMatchesRawCredentialID(t *testing.T) {
 	if err := wt.Delete(context.Background(), credID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if len(factors.removed) != 1 || factors.removed[0] != "factor-raw" {
-		t.Fatalf("revoked factors = %v, want only factor-raw", factors.removed)
+	if len(factors.removed) != 1 || factors.removed[0] != "factor-b64" {
+		t.Fatalf("revoked factors = %v, want only factor-b64", factors.removed)
 	}
 }
 

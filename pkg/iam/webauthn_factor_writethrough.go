@@ -14,7 +14,6 @@
 package iam
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -566,7 +565,7 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// account must not complete a ceremony here, and an ownership check that
 	// cannot complete fails closed the same way.
 	if isFactorAlreadyEnrolled(enrollErr) {
-		owned, ownErr := s.registrantHoldsFactor(ctx, userID, cred.ID)
+		owned, ownErr := s.registrantHoldsFactor(ctx, userID, lookupKey)
 		if owned {
 			return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 		}
@@ -585,9 +584,9 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 }
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
-// hold the raw credential ID. A listing that fails reports false with the
+// hold the credential, whose stored form is its base64url lookup key. A listing that fails reports false with the
 // cause, so the caller fails closed.
-func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, credID []byte) (bool, error) {
+func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, lookupKey string) (bool, error) {
 	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
 	if err != nil {
 		return false, err
@@ -596,7 +595,7 @@ func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, 
 		return false, nil
 	}
 	for _, factor := range list.Factors {
-		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && bytes.Equal(factor.Credential, credID) {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && string(factor.Credential) == lookupKey {
 			return true, nil
 		}
 	}
@@ -789,7 +788,7 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 		if factor.Type != string(qrdbtransport.FactorTypeFIDO2) {
 			continue
 		}
-		if !bytes.Equal(factor.Credential, cred.ID) {
+		if string(factor.Credential) != lookupKey {
 			continue
 		}
 		if factor.RevokedAt != nil {
@@ -806,8 +805,8 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// factor's Credential holds the raw credential ID bytes; the login lookup key
-// is its base64url form (webAuthnCredentialLookupKey).
+// stored Credential and the login lookup key are both the base64url text of
+// the credential ID (webAuthnCredentialLookupKey).
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
@@ -831,7 +830,7 @@ func (s *webAuthnFactorWriteThrough) enrollFactor(
 		UserID:     userID,
 		Type:       qrdbsdk.AuthFactorFIDO2,
 		Label:      s.factorLabel(ctx, cred.UserID),
-		Credential: append([]byte(nil), cred.ID...),
+		Credential: []byte(lookupKey),
 		Metadata:   s.factorMetadata(cred),
 		CreatedBy:  webAuthnFactorCreatedBy,
 	}, VerifiedAttestationFor(attestation, aaguidHex))

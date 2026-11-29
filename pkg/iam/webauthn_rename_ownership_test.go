@@ -495,9 +495,7 @@ func (f *renameFixture) factorCredentialIDs(t *testing.T) []string {
 	}
 	ids := make([]string, 0, len(resp.Factors))
 	for _, factor := range resp.Factors {
-		// The factor holds the raw credential ID; report it in its
-		// base64url lookup-key form.
-		ids = append(ids, webAuthnCredentialLookupKey(factor.Credential))
+		ids = append(ids, string(factor.Credential))
 	}
 	sort.Strings(ids)
 	return ids
