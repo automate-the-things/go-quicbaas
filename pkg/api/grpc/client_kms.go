@@ -19,6 +19,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -291,10 +292,6 @@ func (c *Client) KMSListKeys(ctx context.Context, req *service.ListKeysRequest) 
 		return nil, err
 	}
 
-	// The server pages by page size, so the limit sent is the page size it
-	// applies: a larger one would page by the limit but return only the cap.
-	limit = min(limit, xkmsMaxListKeysPageSize)
-
 	// xkms.v1 takes an offset; the cursor is the offset of the next page.
 	var offset int32
 	if req.Cursor != "" {
@@ -304,19 +301,26 @@ func (c *Client) KMSListKeys(ctx context.Context, req *service.ListKeysRequest) 
 		}
 		offset = int32(parsed)
 	}
-	// The server turns the offset into page offset/limit and lists from that
-	// page's start, so an offset off a page boundary, or any offset with no
-	// limit (an unpaginated listing), would silently return other keys.
-	if offset != 0 && (limit <= 0 || offset%limit != 0) {
-		return nil, api.NewInvalidInputError("list keys cursor " + req.Cursor + " is not a multiple of the page size " + strconv.Itoa(int(limit)))
-	}
-
-	if err := xkmsCheckListKeysFilter(req.Filter); err != nil {
+	prefix, err := xkmsCheckListKeysFilter(req.Filter)
+	if err != nil {
 		return nil, err
 	}
 
 	if err := c.ensureConnected(ctx); err != nil {
 		return nil, err
+	}
+	if prefix != "" {
+		return c.xkmsListKeysByPrefix(ctx, prefix, limit, offset)
+	}
+
+	// The server pages by page size, so the limit sent is the page size it
+	// applies: a larger one would page by the limit but return only the cap.
+	limit = min(limit, xkmsMaxListKeysPageSize)
+	// The server turns the offset into page offset/limit and lists from that
+	// page's start, so an offset off a page boundary, or any offset with no
+	// limit (an unpaginated listing), would silently return other keys.
+	if offset != 0 && (limit <= 0 || offset%limit != 0) {
+		return nil, api.NewInvalidInputError("list keys cursor " + req.Cursor + " is not a multiple of the page size " + strconv.Itoa(int(limit)))
 	}
 
 	xkmsReq := &kctypes.ProtoListKeysRequest{
@@ -353,26 +357,87 @@ func (c *Client) KMSListKeys(ctx context.Context, req *service.ListKeysRequest) 
 	return resp, nil
 }
 
-// xkmsCheckListKeysFilter refuses every filter the xkms.v1 ListKeys endpoint
-// cannot apply. go-xkms's handler applies only the backend, limit and offset;
-// it ignores the partition, and has no prefix or other filter. Filtering on
-// the client instead would leave the totals and cursors unfiltered. A
+// xkmsCheckListKeysFilter returns the filter's prefix and refuses every other
+// filter the xkms.v1 ListKeys endpoint cannot apply. go-xkms's handler applies
+// only the backend, limit and offset; it ignores the partition, and has no
+// prefix or other filter. The prefix is applied on the client by
+// xkmsListKeysByPrefix, which reads the whole store so the totals and cursors
+// count the filtered keys; a partition or any other filter is refused. A
 // backend other than the default one is refused too: KMSGenerateKey creates
 // keys only there, and KMSDeleteKey reaches no other. Empty values count as
 // absent.
-func xkmsCheckListKeysFilter(filter map[string]string) error {
+func xkmsCheckListKeysFilter(filter map[string]string) (string, error) {
+	var prefix string
 	for _, key := range slices.Sorted(maps.Keys(filter)) {
 		value := filter[key]
 		if value == "" || (key == "backend" && value == xkmsBackend("")) {
 			continue
 		}
-		return &errors.QBError{
+		if key == "prefix" {
+			prefix = value
+			continue
+		}
+		return "", &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "Client.KMSListKeys",
 			Err:  &KMSListKeysFilterUnsupportedError{Key: key, Value: value},
 		}
 	}
-	return nil
+	return prefix, nil
+}
+
+// xkmsListKeysByPrefix lists the default store's keys whose ID starts with
+// prefix. xkms.v1 ListKeys has no prefix filter, so the client reads every
+// page and filters them itself; the limit, the cursor (an offset into the
+// filtered keys), the total and HasMore then all count filtered keys only.
+func (c *Client) xkmsListKeysByPrefix(ctx context.Context, prefix string, limit, offset int32) (*service.ListKeysResponse, error) {
+	var matched []*kctypes.ProtoKeyInfo
+	for page := int32(0); ; page += xkmsMaxListKeysPageSize {
+		xkmsReq := &kctypes.ProtoListKeysRequest{
+			Backend: xkmsBackend(""),
+			Limit:   xkmsMaxListKeysPageSize,
+			Offset:  page,
+		}
+		xkmsResp := &kctypes.ProtoListKeysResponse{}
+		if err := c.conn.Invoke(ctx, xkmsKeystoreListKeys, xkmsReq, xkmsResp); err != nil {
+			return nil, convertError(err)
+		}
+		for _, info := range xkmsResp.GetKeys() {
+			if strings.HasPrefix(info.GetKeyId(), prefix) {
+				matched = append(matched, info)
+			}
+		}
+		if len(xkmsResp.GetKeys()) < int(xkmsMaxListKeysPageSize) || int(page)+len(xkmsResp.GetKeys()) >= int(xkmsResp.GetTotal()) {
+			break
+		}
+	}
+
+	total := len(matched)
+	start := min(int(offset), total)
+	end := total
+	if limit > 0 {
+		end = min(start+int(limit), total)
+	}
+	keys := make([]*service.KeyHandle, 0, end-start)
+	for _, info := range matched[start:end] {
+		keys = append(keys, &service.KeyHandle{
+			KeyID:     info.GetKeyId(),
+			Version:   uint64(info.GetKeyVersion()),
+			Algorithm: xkmsServiceKeyAlgorithm(info),
+			Status:    service.KeyStatusEnabled,
+			CreatedAt: info.GetCreatedAt().AsTime(),
+		})
+	}
+	resp := &service.ListKeysResponse{
+		Keys:       keys,
+		TotalCount: total,
+		Timestamp:  time.Now(),
+	}
+	if end < total {
+		resp.HasMore = true
+		resp.NextCursor = strconv.Itoa(end)
+	}
+	return resp, nil
 }
 
 // KMSRotateKey creates a new version of an existing key.

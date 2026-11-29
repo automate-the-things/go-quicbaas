@@ -18,8 +18,10 @@ import (
 	"crypto/elliptic"
 	"crypto/x509"
 	stderrors "errors"
+	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -358,11 +360,10 @@ func TestClientKMSListKeys_XKMSKeystoreUnappliedFilter(t *testing.T) {
 		filter map[string]string
 		key    string
 	}{
-		{name: "prefix", filter: map[string]string{"prefix": "app-"}, key: "prefix"},
 		{name: "partition", filter: map[string]string{"partition": "p1"}, key: "partition"},
 		{name: "non-default backend", filter: map[string]string{"backend": string(xkmssdk.StorePKCS11)}, key: "backend"},
 		{name: "unknown key", filter: map[string]string{"owner": "alice"}, key: "owner"},
-		{name: "prefix beside the default backend", filter: map[string]string{"backend": "software", "prefix": "app-"}, key: "prefix"},
+		{name: "partition beside a prefix", filter: map[string]string{"partition": "p1", "prefix": "app-"}, key: "partition"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -434,6 +435,71 @@ func TestClientKMSListKeys_XKMSKeystoreAppliedFilter(t *testing.T) {
 			require.NotNil(t, fake.listReq)
 			assert.Equal(t, "software", fake.listReq.GetBackend())
 			assert.Empty(t, fake.listReq.GetPartition())
+		})
+	}
+}
+
+// TestClientKMSListKeys_XKMSKeystorePrefixFilter pins the prefix filter that
+// xkms.v1 ListKeys cannot apply: the client reads every page of the default
+// store and filters the keys itself, so the limit, cursor, total and HasMore
+// count only the keys with the prefix.
+func TestClientKMSListKeys_XKMSKeystorePrefixFilter(t *testing.T) {
+	var stored []*xkmssdk.ProtoKeyInfo
+	for i := range 2500 {
+		name := fmt.Sprintf("other-%04d", i)
+		if i%2 == 0 {
+			name = fmt.Sprintf("app-%04d", i)
+		}
+		stored = append(stored, &xkmssdk.ProtoKeyInfo{KeyId: name, KeyType: "SECRET", Algorithm: "aes256-gcm", KeyVersion: 1})
+	}
+
+	tests := []struct {
+		name       string
+		filter     map[string]string
+		limit      int
+		cursor     string
+		first      string
+		count      int
+		hasMore    bool
+		nextCursor string
+	}{
+		{name: "every match over every page", filter: map[string]string{"prefix": "app-"}, count: 1250, first: "app-0000"},
+		{name: "beside the default backend", filter: map[string]string{"prefix": "app-", "backend": "software"}, count: 1250, first: "app-0000"},
+		{name: "limit and an unaligned cursor", filter: map[string]string{"prefix": "app-"}, limit: 10, cursor: "5", count: 10, first: "app-0010", hasMore: true, nextCursor: "15"},
+		{name: "last page", filter: map[string]string{"prefix": "app-"}, limit: 10, cursor: "1245", count: 5, first: "app-2490"},
+		{name: "cursor past the end", filter: map[string]string{"prefix": "app-"}, limit: 10, cursor: "5000", count: 0},
+		{name: "no match", filter: map[string]string{"prefix": "none-"}, count: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &recordingKeystoreServer{listKeys: stored}
+			client := newXKMSKeystoreClient(t, fake)
+
+			resp, err := client.KMSListKeys(context.Background(), &service.ListKeysRequest{
+				Filter: tt.filter, Limit: tt.limit, Cursor: tt.cursor,
+			})
+			require.NoError(t, err)
+			require.Len(t, resp.Keys, tt.count)
+			if tt.count > 0 {
+				assert.Equal(t, tt.first, resp.Keys[0].KeyID)
+			}
+			for _, k := range resp.Keys {
+				assert.True(t, strings.HasPrefix(k.KeyID, tt.filter["prefix"]), k.KeyID)
+			}
+			wantTotal := 1250
+			if tt.filter["prefix"] == "none-" {
+				wantTotal = 0
+			}
+			assert.Equal(t, wantTotal, resp.TotalCount)
+			assert.Equal(t, tt.hasMore, resp.HasMore)
+			assert.Equal(t, tt.nextCursor, resp.NextCursor)
+
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			require.NotNil(t, fake.listReq)
+			assert.Equal(t, "software", fake.listReq.GetBackend())
+			assert.Equal(t, int32(1000), fake.listReq.GetLimit())
+			assert.Equal(t, int32(2000), fake.listReq.GetOffset(), "the last page read is the store's third")
 		})
 	}
 }
