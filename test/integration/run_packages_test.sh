@@ -4,8 +4,8 @@
 # line, a failed package with a healthy cluster lets the rest run, a failed
 # package with a dead cluster stops the suite, exit 124 reads as timeout,
 # --filter splits go test flags from packages, and a probe that never answers
-# is cut off at HEALTH_PROBE_TIMEOUT, and the iam, cli and cluster packages get
-# their own go test -timeout.
+# is cut off at HEALTH_PROBE_TIMEOUT, the iam, cli and cluster packages get
+# their own go test -timeout, and no package's go test is given -failfast.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -181,6 +181,14 @@ grep -q -- ' -timeout 10m .*\./test/integration/login$' "$tmp/ran.args" ||
 	fail "other limit: ran '$(cat "$tmp/ran.args")', want -timeout 10m"
 grep -q -- '^--kill-after=30s 11m go test .*\./test/integration/login$' "$tmp/ran.timeout" ||
 	fail "other limit: timeout ran '$(cat "$tmp/ran.timeout")', want 11m"
+
+# (xiv) No package's go test is given -failfast: a package runs every test, so
+# one run reports every failing test in it.
+run_filter "./test/integration/iam ./test/integration/cli" || fail "no failfast: filter exit $?, want 0"
+if grep -q -- '-failfast' "$tmp/ran.args"; then
+	fail "no failfast: go test ran with -failfast: '$(cat "$tmp/ran.args")'"
+fi
+[ "$(calls)" = 2 ] || fail "no failfast: $(calls) go test calls, want 2"
 
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
