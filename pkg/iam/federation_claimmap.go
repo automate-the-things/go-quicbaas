@@ -309,18 +309,25 @@ func sameLinkEmail(a, b string) bool {
 // emailDomainAllowed reports whether email's domain is permitted given the
 // provider's AllowedEmailDomains allowlist. An empty allowlist permits all
 // domains; that applies only to provisioning a new user, because linking to an
-// existing account separately requires a non-empty list. Matching is case-insensitive. An email with no
-// resolvable domain is rejected whenever an allowlist is configured.
+// existing account separately requires a non-empty list. The email's domain
+// and each listed domain are compared after normalizeEmailDomain (IDNA lookup
+// form, ASCII lowercase); the match is exact, so a sub-domain of a listed
+// domain is not allowed. An email with no valid domain is rejected whenever an
+// allowlist is configured.
 func emailDomainAllowed(allowed []string, email string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	domain := emailDomain(email)
-	if domain == "" {
+	at := strings.LastIndex(email, "@")
+	if at < 0 {
+		return false
+	}
+	domain, ok := normalizeEmailDomain(email[at+1:])
+	if !ok {
 		return false
 	}
 	for _, a := range allowed {
-		if strings.EqualFold(strings.TrimSpace(a), domain) {
+		if listed, ok := normalizeEmailDomain(a); ok && listed == domain {
 			return true
 		}
 	}

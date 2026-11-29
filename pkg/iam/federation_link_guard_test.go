@@ -579,3 +579,31 @@ func TestSameLinkEmail(t *testing.T) {
 		}
 	}
 }
+
+func TestEmailDomainAllowed_Normalised(t *testing.T) {
+	cases := []struct {
+		name    string
+		allowed []string
+		email   string
+		want    bool
+	}{
+		{"exact", []string{"example.com"}, "u@example.com", true},
+		{"case", []string{"Example.COM"}, "u@eXample.com", true},
+		{"unicode list, punycode email", []string{"bücher.example"}, "u@xn--bcher-kva.example", true},
+		{"punycode list, unicode email", []string{"xn--bcher-kva.example"}, "u@bücher.example", true},
+		{"unicode case", []string{"BÜCHER.example"}, "u@bücher.example", true},
+		{"padded entry", []string{"  example.com "}, "u@example.com", true},
+		{"sub-domain is not allowed", []string{"example.com"}, "u@sub.example.com", false},
+		{"parent is not allowed", []string{"sub.example.com"}, "u@example.com", false},
+		{"suffix lookalike", []string{"example.com"}, "u@badexample.com", false},
+		{"no domain", []string{"example.com"}, "u", false},
+		{"blank entry matches nothing", []string{" "}, "u@example.com", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := emailDomainAllowed(tc.allowed, tc.email); got != tc.want {
+				t.Fatalf("emailDomainAllowed(%q, %q) = %v, want %v", tc.allowed, tc.email, got, tc.want)
+			}
+		})
+	}
+}

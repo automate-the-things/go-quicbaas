@@ -512,8 +512,11 @@ type ExternalProvider struct {
 
 	// AllowedEmailDomains restricts which IdP-asserted email domains may
 	// authenticate through this provider. When non-empty, a federated login
-	// whose verified email's domain is not in the list (case-insensitive) is
-	// rejected. Linking to an existing account requires a non-empty list; an
+	// whose verified email's domain is not in the list is rejected. Domains
+	// are compared in their IDNA lookup (punycode) form, lowercased, so the
+	// Unicode, punycode and differently cased spellings of one domain match.
+	// The match is exact: listing a domain does not allow its sub-domains,
+	// which must be listed themselves. Linking to an existing account requires a non-empty list; an
 	// empty list allows every domain only for provisioning a new user.
 	AllowedEmailDomains []string `json:"allowed_email_domains,omitempty"`
 
