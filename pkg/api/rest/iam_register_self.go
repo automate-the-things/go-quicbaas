@@ -447,6 +447,7 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 			h.server.handleServiceError(w, r, iam.ErrEmailAlreadyExists)
 			return
 		}
+		// coded-sentinel-ok: any not-found here means the new tenant has no users yet, so the email is free
 		if lookupErr != nil && !dberrors.IsNotFound(lookupErr) && !errors.Is(lookupErr, iam.ErrTenantNotFound) {
 			h.server.handleServiceError(w, r, lookupErr)
 			return
