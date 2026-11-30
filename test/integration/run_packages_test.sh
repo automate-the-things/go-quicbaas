@@ -4,8 +4,11 @@
 # line, a failed package with a healthy cluster lets the rest run, a failed
 # package with a dead cluster stops the suite, exit 124 reads as timeout,
 # --filter splits go test flags from packages, and a probe that never answers
-# is cut off at HEALTH_PROBE_TIMEOUT, and the iam, cli and cluster packages get
-# their own go test -timeout.
+# is cut off at HEALTH_PROBE_TIMEOUT, the iam, cli and cluster packages get
+# their own go test -timeout, and no package's go test is given -failfast.
+# The untimed pre-build runs once, before the first package, over every
+# package with -exec /bin/true; it logs the binaries it built, and when it
+# fails the run exits 1 but every package still runs.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -38,9 +41,20 @@ EOF
 
 # The stub go records the package it ran (its last argument) and its whole
 # command line, and exits with the code STUB_GO_EXIT_<name> names for it, 0 by
+# default. The untimed pre-build (a go test with -exec /bin/true) is not a
+# package run: it records, in $STUB_RAN.prebuild, how many packages had run
+# before it and its command line, and exits with STUB_GO_PREBUILD_EXIT, 0 by
 # default.
 cat >"$tmp/bin/go" <<'EOF'
 #!/bin/sh
+prev=
+for arg in "$@"; do
+	if [ "$prev" = -exec ] && [ "$arg" = /bin/true ]; then
+		echo "$(wc -l <"$STUB_RAN" | tr -d ' ') $*" >>"$STUB_RAN.prebuild"
+		exit "${STUB_GO_PREBUILD_EXIT:-0}"
+	fi
+	prev=$arg
+done
 for arg in "$@"; do
 	pkg=$arg
 done
@@ -62,7 +76,7 @@ chmod +x "$tmp/bin/timeout" "$tmp/bin/go" "$tmp/bin/health_check.sh"
 # run_suite runs run_packages.sh over packages a b c d, storing its output in
 # $tmp/out and the packages go ran in $tmp/ran; it returns the exit status.
 run_suite() {
-	rm -f "$tmp/ran" "$tmp/log"
+	rm -f "$tmp/ran" "$tmp/ran.prebuild" "$tmp/log"
 	: >"$tmp/ran"
 	PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" \
 		sh "$script" "$tmp/log" "integration" "-run TestX$" \
@@ -80,6 +94,23 @@ for p in a b c d; do
 done
 grep -q '^Package durations:$' "$tmp/out" || fail "all pass: no duration table"
 grep -q '^package example/a' "$tmp/log" || fail "all pass: the summary is not in the log"
+
+# (ia) The untimed pre-build runs once, before the first package, over every
+# package with -exec /bin/true.
+[ "$(wc -l <"$tmp/ran.prebuild" | tr -d ' ')" = 1 ] ||
+	fail "pre-build: ran '$(cat "$tmp/ran.prebuild")', want one call"
+grep -q -- '^0 .*-exec /bin/true example/a example/b example/c example/d$' "$tmp/ran.prebuild" ||
+	fail "pre-build: ran '$(cat "$tmp/ran.prebuild")', want before example/a, over every package"
+
+# (ib) A passing pre-build logs how many binaries it built.
+grep -q '^prebuilt 4 test binaries in [0-9]*s$' "$tmp/out" || fail "pre-build: no prebuilt line"
+
+# (ic) A failed pre-build fails the run, but every package still runs.
+status=0
+STUB_GO_PREBUILD_EXIT=1 run_suite || status=$?
+[ "$status" = 1 ] || fail "pre-build fails: exit $status, want 1"
+[ "$(ran)" = "example/a example/b example/c example/d " ] || fail "pre-build fails: ran '$(ran)'"
+grep -q '^prebuild of 4 test binaries failed' "$tmp/out" || fail "pre-build fails: no failure line"
 
 # (ii) b fails, the probe passes: c and d still run, exit 1.
 status=0
@@ -105,7 +136,7 @@ grep -q '^package example/c: [0-9]*s timeout$' "$tmp/out" || fail "c times out: 
 # run_filter runs run_packages.sh --filter with filter $1, storing the go
 # command lines in $tmp/ran.args; it returns the exit status.
 run_filter() {
-	rm -f "$tmp/ran" "$tmp/ran.args" "$tmp/ran.timeout" "$tmp/log"
+	rm -f "$tmp/ran" "$tmp/ran.args" "$tmp/ran.timeout" "$tmp/ran.prebuild" "$tmp/log"
 	: >"$tmp/ran"
 	: >"$tmp/ran.args"
 	: >"$tmp/ran.timeout"
@@ -163,10 +194,10 @@ run_filter "./test/integration/iam" || fail "iam limit: exit $?, want 0"
 grep -q -- ' -timeout 30m .*\./test/integration/iam$' "$tmp/ran.args" ||
 	fail "iam limit: ran '$(cat "$tmp/ran.args")', want -timeout 30m"
 
-# (xi) The cli package runs with its own limit, CLI_PACKAGE_TIMEOUT (41m).
+# (xi) The cli package runs with its own limit, CLI_PACKAGE_TIMEOUT (60m).
 run_filter "./test/integration/cli" || fail "cli limit: exit $?, want 0"
-grep -q -- ' -timeout 41m .*\./test/integration/cli$' "$tmp/ran.args" ||
-	fail "cli limit: ran '$(cat "$tmp/ran.args")', want -timeout 41m"
+grep -q -- ' -timeout 60m .*\./test/integration/cli$' "$tmp/ran.args" ||
+	fail "cli limit: ran '$(cat "$tmp/ran.args")', want -timeout 60m"
 
 # (xii) The cluster package runs with its own limit, CLUSTER_PACKAGE_TIMEOUT (30m).
 run_filter "./test/integration/cluster" || fail "cluster limit: exit $?, want 0"
@@ -181,6 +212,14 @@ grep -q -- ' -timeout 10m .*\./test/integration/login$' "$tmp/ran.args" ||
 	fail "other limit: ran '$(cat "$tmp/ran.args")', want -timeout 10m"
 grep -q -- '^--kill-after=30s 11m go test .*\./test/integration/login$' "$tmp/ran.timeout" ||
 	fail "other limit: timeout ran '$(cat "$tmp/ran.timeout")', want 11m"
+
+# (xiv) No package's go test is given -failfast: a package runs every test, so
+# one run reports every failing test in it.
+run_filter "./test/integration/iam ./test/integration/cli" || fail "no failfast: filter exit $?, want 0"
+if grep -q -- '-failfast' "$tmp/ran.args"; then
+	fail "no failfast: go test ran with -failfast: '$(cat "$tmp/ran.args")'"
+fi
+[ "$(calls)" = 2 ] || fail "no failfast: $(calls) go test calls, want 2"
 
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
