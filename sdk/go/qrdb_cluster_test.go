@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +54,8 @@ func serveQRDBClusterGRPC(t *testing.T, lis net.Listener) *clusterBearerRecorder
 	t.Helper()
 	rec := &clusterBearerRecorder{got: map[string][]string{}}
 	srv := grpc.NewServer(grpc.UnaryInterceptor(rec.intercept))
-	qrdbsdk.RegisterGRPCService(srv, nil, nil)
+	qrdbsdk.RegisterGRPCService(srv, nil, stubClusterAdmin{},
+		qrdbsdk.WithRegisterRebalanceService(stubClusterRebalance{}))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 	t.Cleanup(func() {
@@ -63,6 +65,38 @@ func serveQRDBClusterGRPC(t *testing.T, lis net.Listener) *clusterBearerRecorder
 		}
 	})
 	return rec
+}
+
+// stubClusterAdmin answers Health (the client's connect probe) and Peers
+// (shard 1 with no members); any other admin method panics, so a test reaching one
+// fails loudly.
+type stubClusterAdmin struct{ qrdbsdk.AdminServicer }
+
+func (stubClusterAdmin) Health(context.Context) (*qrdbsdk.HealthStatus, error) {
+	return &qrdbsdk.HealthStatus{}, nil
+}
+
+func (stubClusterAdmin) Peers(context.Context) (*qrdbsdk.PeersInfo, error) {
+	return &qrdbsdk.PeersInfo{Shards: []qrdbservice.ShardPeers{{ShardID: 1}}}, nil
+}
+
+// stubClusterRebalance answers every rebalance method with an empty result.
+type stubClusterRebalance struct{}
+
+func (stubClusterRebalance) GetShardStats(context.Context, uint64) (*qrdbservice.ShardStats, error) {
+	return &qrdbservice.ShardStats{}, nil
+}
+
+func (stubClusterRebalance) CreateRebalancePlan(context.Context, *qrdbservice.RebalancePlanOptions) (*qrdbservice.RebalancePlanResult, error) {
+	return &qrdbservice.RebalancePlanResult{}, nil
+}
+
+func (stubClusterRebalance) ExecuteRebalance(context.Context, *qrdbservice.RebalancePlanResult) (*qrdbservice.RebalanceExecutionResult, error) {
+	return &qrdbservice.RebalanceExecutionResult{}, nil
+}
+
+func (stubClusterRebalance) GetImbalanceReport(context.Context) (*qrdbservice.ImbalanceReportResult, error) {
+	return &qrdbservice.ImbalanceReportResult{}, nil
 }
 
 const (
@@ -97,10 +131,12 @@ func assertClusterBearer(t *testing.T, unix bool, want []string, options ...Opti
 	require.NotNil(t, cl.Rebalance)
 	ctx := context.Background()
 
-	// The node has no admin or rebalance service configured, so the calls
-	// may fail; the interceptor still sees each RPC.
-	_, _ = cl.Membership.Members(ctx, 1)
-	_, _ = cl.Rebalance.GetImbalanceReport(ctx)
+	// The node serves stub admin and rebalance services, so both calls
+	// succeed and the interceptor sees each RPC.
+	_, err = cl.Membership.Members(ctx, 1)
+	require.NoError(t, err)
+	_, err = cl.Rebalance.GetImbalanceReport(ctx)
+	require.NoError(t, err)
 
 	got := rec.snapshot()
 	for _, method := range []string{qrdbPeersMethod, qrdbImbalanceReportMethod} {
