@@ -200,8 +200,26 @@ var systemTenantOnlyGRPCMethods = map[string]struct{}{
 // isSystemTenantOnlyGRPCMethod reports whether fullMethod may only be called
 // by a system-tenant identity.
 func isSystemTenantOnlyGRPCMethod(fullMethod string) bool {
-	_, ok := systemTenantOnlyGRPCMethods[fullMethod]
+	if _, ok := systemTenantOnlyGRPCMethods[fullMethod]; ok {
+		return true
+	}
+	_, ok := systemTenantOnlyClusterGRPCMethods[fullMethod]
 	return ok
+}
+
+// systemTenantOnlyClusterGRPCMethods are the qrdb.v1 cluster membership and
+// rebalance RPCs whose permissions go-qrdb's cluster-admin cross scope
+// reserves for a system-tenant identity: they change or report on the whole
+// cluster, not one tenant. Peers (admin:peers) is deliberately absent, as it
+// is from go-qrdb's cross scope.
+var systemTenantOnlyClusterGRPCMethods = map[string]struct{}{
+	"/qrdb.v1.QRDBService/AddMember":                   {},
+	"/qrdb.v1.QRDBService/RemoveMember":                {},
+	"/qrdb.v1.QRDBService/GetShardState":               {},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {},
 }
 
 var qrdbIdentityGatedMethods = map[string]bool{
@@ -1154,6 +1172,20 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Health is public (see publicGRPCMethods). Status mirrors both qrdb's
 	// AdminStatus entry and the broker's own ClusterStatus mapping.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
+
+	// ---- qrdb.v1.QRDBService: cluster membership and rebalance ----
+	// The RPCs the SDK's QRDBCluster membership and rebalance clients call,
+	// with go-qrdb's own permissions. All but Peers are system-tenant only
+	// (see systemTenantOnlyClusterGRPCMethods). Other admin RPCs stay
+	// unmapped and so stay denied.
+	"/qrdb.v1.QRDBService/Peers":                       {"admin", "peers"},
+	"/qrdb.v1.QRDBService/AddMember":                   {"admin", "add_member"},
+	"/qrdb.v1.QRDBService/RemoveMember":                {"admin", "remove_member"},
+	"/qrdb.v1.QRDBService/GetShardState":               {"admin", "shard_state"},
+	"/qrdb.v1.QRDBService/RebalanceGetShardStats":      {"rebalance", "stats"},
+	"/qrdb.v1.QRDBService/RebalanceCreatePlan":         {"rebalance", "plan"},
+	"/qrdb.v1.QRDBService/RebalanceExecute":            {"rebalance", "execute"},
+	"/qrdb.v1.QRDBService/RebalanceGetImbalanceReport": {"rebalance", "report"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its

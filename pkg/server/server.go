@@ -2065,6 +2065,20 @@ func (s *Server) GetQRDBBackupServicer() qrdbservice.BackupServicer {
 	return svcs.Backup
 }
 
+// GetQRDBRebalanceServicer returns the embedded qrdb node's rebalance
+// service, or nil while the node is absent or sealed.
+func (s *Server) GetQRDBRebalanceServicer() qrdbservice.RebalanceServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil {
+		return nil
+	}
+	return svcs.Rebalance
+}
+
 // GetQRDBUserServicer returns the qrdb user.UserServicer exposed by the
 // embedded engine node. Composers wire this into the SDK's embedded qrdb
 // transport so user-login factor enrollment can resolve a subject

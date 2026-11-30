@@ -74,7 +74,13 @@ func qrdbWiredMethod(name string) bool {
 		strings.HasPrefix(name, "Backup") ||
 		strings.HasPrefix(name, "Ceremony") ||
 		strings.HasPrefix(name, "Credential") ||
-		strings.HasPrefix(name, "TS") {
+		strings.HasPrefix(name, "TS") ||
+		// Cluster admin and rebalance proxies (the SDK's QRDBCluster clients).
+		strings.HasPrefix(name, "Rebalance") {
+		return true
+	}
+	switch name {
+	case "Peers", "AddMember", "RemoveMember", "GetShardState":
 		return true
 	}
 	return qrdbUserSurfaceMethods[name] || name == "Health" || name == "Status"

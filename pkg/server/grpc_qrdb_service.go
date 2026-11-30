@@ -49,9 +49,17 @@ import (
 // grpc.Server. Sub-services are conditionally wired based on which
 // implementations are available.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
-	opts := s.buildQRDBRegisterOptions()
-	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
-	s.logger.Info("Registered qrdb.v1.QRDBService on gRPC server (credential/barrier/ceremony/user/user-auth-factor/backup surface)")
+	opts := append(s.buildQRDBRegisterOptions(),
+		// The rebalance proxy resolves the node's own rebalance service per call, so the
+		// Rebalance* RPCs the SDK's QRDBCluster clients call reach the node once it is up;
+		// while it is absent they answer Unimplemented, as an unregistered service did.
+		qrdbsdk.WithRegisterRebalanceService(newQRDBRebalanceServicerProxy(s)))
+	// The admin proxy resolves the embedded node's admin service per call (see
+	// sealed_window_servicers.go), so the cluster membership RPCs the SDK's
+	// QRDBCluster clients call come online once the node is up; while it is
+	// absent the proxy answers as an unconfigured admin service did.
+	qrdbsdk.RegisterGRPCService(grpcServer, nil, newSealedAdminServicerProxy(s), opts...)
+	s.logger.Info("Registered qrdb.v1.QRDBService on gRPC server (credential/barrier/ceremony/user/user-auth-factor/backup/cluster/rebalance surface)")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
