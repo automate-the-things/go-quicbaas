@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"sort"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -23,9 +24,13 @@ import (
 // compiled alone into a decorator over denyAllAuthorizer: the decorator
 // allows a request exactly when that one rule grants it.
 type abacAllowCandidate struct {
-	policy     string
-	rule       string
-	authorizer qrdbsdk.Authorizer
+	tenant         string
+	policyIndex    int
+	policyPriority int
+	rulePriority   int
+	policy         string
+	rule           string
+	authorizer     qrdbsdk.Authorizer
 }
 
 // abacAllowAttribution names the policy behind an ABAC allow. qrdb's live
@@ -38,11 +43,11 @@ type abacAllowAttribution struct {
 }
 
 // newABACAllowAttribution compiles one candidate per allow rule of
-// policies, in policy and rule order. A rule that does not compile alone is
+// policies, ordered as the evaluator orders allow rules. A rule that does not compile alone is
 // skipped: it names nothing, and the decision is qrdb's either way.
 func newABACAllowAttribution(policies []*qrdbsdk.ABACPolicy) *abacAllowAttribution {
 	attribution := &abacAllowAttribution{}
-	for _, policy := range policies {
+	for policyIndex, policy := range policies {
 		if policy == nil {
 			continue
 		}
@@ -58,25 +63,58 @@ func newABACAllowAttribution(policies []*qrdbsdk.ABACPolicy) *abacAllowAttributi
 				continue
 			}
 			attribution.candidates = append(attribution.candidates, abacAllowCandidate{
-				policy:     policy.Metadata.Name,
-				rule:       rule.Name,
-				authorizer: authorizer,
+				tenant:         policy.Metadata.Tenant,
+				policyIndex:    policyIndex,
+				policyPriority: policy.Metadata.Priority,
+				rulePriority:   rule.Priority,
+				policy:         policy.Metadata.Name,
+				rule:           rule.Name,
+				authorizer:     authorizer,
 			})
 		}
 	}
+	// Order the candidates as the evaluator orders allow rules within one
+	// tenant: policies by descending priority, the rules of a policy by
+	// descending priority. The sort is stable, so ties keep storage order.
+	sort.SliceStable(attribution.candidates, func(i, j int) bool {
+		a, b := attribution.candidates[i], attribution.candidates[j]
+		if a.policyPriority != b.policyPriority {
+			return a.policyPriority > b.policyPriority
+		}
+		if a.policyIndex != b.policyIndex {
+			return a.policyIndex < b.policyIndex
+		}
+		return a.rulePriority > b.rulePriority
+	})
 	return attribution
 }
 
-// allowedBy returns the policy and rule of the first candidate that grants
-// identity the action on resource in ctx's tenant, or empty strings when no
+// allowedBy returns the policy and rule of the first candidate, in the
+// evaluator's order, that grants identity the action on resource in ctx's
+// tenant, or empty strings when no
 // ABAC rule grants it (an RBAC allow).
 func (a *abacAllowAttribution) allowedBy(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) (string, string) {
 	if a == nil {
 		return "", ""
 	}
-	for _, candidate := range a.candidates {
-		if candidate.authorizer.Authorize(ctx, identity, resource, action) == nil {
-			return candidate.policy, candidate.rule
+	// The evaluator consults the request's target tenant (an unbound or
+	// empty tenant is the system tenant) before the system tenant's
+	// platform-wide policies; when the target is the system tenant the two
+	// sets are the same and are consulted once.
+	target, _ := qrdbsdk.TenantFromContext(ctx)
+	target = qrdbsdk.NormalizeTenantID(target)
+	tenants := []string{target}
+	if !qrdbsdk.IsSystemTenant(target) {
+		tenants = append(tenants, qrdbsdk.SystemTenantID)
+	}
+	for _, tenantID := range tenants {
+		for _, candidate := range a.candidates {
+			if candidate.tenant != tenantID {
+				continue
+			}
+			if candidate.authorizer.Authorize(ctx, identity, resource, action) == nil {
+				return candidate.policy, candidate.rule
+			}
 		}
 	}
 	return "", ""
