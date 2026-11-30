@@ -91,13 +91,18 @@ func TestUserCRUD(t *testing.T) {
 		assert.Equal(t, "engineering", user.Attributes["department"])
 	})
 
+	// The system principal is refused the tenant's users, so the reads,
+	// update and delete below act as the tenant's admin. The session is
+	// opened after the create so the test's user is the tenant's first.
+	admin := base.asTenantAdmin(t, tenantID)
+
 	// Get user
 	t.Run("Get", func(t *testing.T) {
 		var resp struct {
 			Users  []iam.User `json:"users"`
 			Cursor string     `json:"cursor"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
@@ -111,7 +116,7 @@ func TestUserCRUD(t *testing.T) {
 		var resp struct {
 			Users []iam.User `json:"users"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
@@ -125,7 +130,7 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var updated iam.User
-		err = cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
+		err = admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, "Updated User Name", updated.Name)
@@ -137,16 +142,16 @@ func TestUserCRUD(t *testing.T) {
 		var resp struct {
 			Users []iam.User `json:"users"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
 		userID := resp.Users[0].ID
-		err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
+		err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
+		err = admin.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		assert.NoError(t, err, "Deleted user should not be found")
 	})
 }
