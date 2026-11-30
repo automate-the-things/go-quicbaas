@@ -37,13 +37,10 @@ func TestIAMMFAStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-status")
+		tenantID := SharedTenantKey(t, "mfa-status")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
 		stdout, stderr, err := runner.Run(statusCmd)
@@ -70,13 +67,10 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-json")
+		tenantID := SharedTenantKey(t, "mfa-json")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa status json",
@@ -115,14 +109,13 @@ func TestIAMMFAEnroll(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-enroll")
+		tenantID := SharedTenantKey(t, "mfa-enroll")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
-			// Disable MFA before deleting tenant to clean up state
+			// Disable MFA to clean up state
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
@@ -155,13 +148,12 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-method")
+		tenantID := SharedTenantKey(t, "mfa-method")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := CommandDef{
@@ -204,13 +196,12 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-verify")
+		tenantID := SharedTenantKey(t, "mfa-verify")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll first so we have a valid enrollment to verify against
@@ -268,13 +259,10 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-dis-nop")
+		tenantID := SharedTenantKey(t, "mfa-dis-nop")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		disableCmd := IAMMFADisableCommand(tenantID, userID)
 		disableCmd.ExpectSuccess = false // May fail for unenrolled user
@@ -316,13 +304,12 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcs")
+		tenantID := SharedTenantKey(t, "mfa-bcs")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll user in MFA first (backup codes status requires MFA enrollment).
@@ -369,13 +356,10 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcj")
+		tenantID := SharedTenantKey(t, "mfa-bcj")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa backup-codes status json",
@@ -411,13 +395,12 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcg")
+		tenantID := SharedTenantKey(t, "mfa-bcg")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
@@ -477,13 +460,10 @@ func TestIAMMFALifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-life")
+		tenantID := SharedTenantKey(t, "mfa-life")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		// Step 1: Check initial MFA status (should not be enabled)
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
