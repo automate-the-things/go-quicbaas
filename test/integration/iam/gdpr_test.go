@@ -348,7 +348,7 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 
 	assert.NotEmpty(t, result.ID)
 	assert.Equal(t, "granted", result.Status)
-	assert.NotNil(t, result.ExpiresAt, "ExpiresAt should be set")
+	require.NotNil(t, result.ExpiresAt, "ExpiresAt should be set")
 
 	// Verify expiry is approximately 1 year from now (within 1 minute tolerance)
 	expectedExpiry := expiryTime.UTC()
@@ -916,7 +916,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 	exportData := waitForExportCompletion(t, cluster, tenantID, userID, exportResult.ID, 60*time.Second)
 
 	// Verify all categories are included
-	assert.NotNil(t, exportData, "Export data should not be nil")
+	require.NotNil(t, exportData, "Export data should not be nil")
 	assert.NotEmpty(t, exportData.ExportMetadata.ExportID)
 	assert.Equal(t, userID, exportData.ExportMetadata.UserID)
 	assert.Equal(t, tenantID, exportData.ExportMetadata.TenantID)
@@ -1055,7 +1055,7 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 	assert.Equal(t, tenantID, result.TenantID)
 	assert.Equal(t, "pending", result.Status)
 	assert.Equal(t, "User requested account deletion", result.Reason)
-	assert.NotNil(t, result.GracePeriodEndsAt, "Grace period end should be set")
+	require.NotNil(t, result.GracePeriodEndsAt, "Grace period end should be set")
 
 	// Verify grace period is approximately 7 days from now
 	expectedEnd := time.Now().Add(7 * 24 * time.Hour)
