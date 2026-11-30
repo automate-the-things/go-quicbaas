@@ -507,6 +507,14 @@ func (r *ToolRegistry) handleVectorBatchUpsert(ctx context.Context, svc service.
 	if namespace == "" {
 		return nil, api.NewRequiredFieldError("namespace")
 	}
+	// Every item must name the batch namespace (or none): a batch that mixes
+	// namespaces is rejected whole, before anything is written.
+	for i, v := range vectorsRaw {
+		if itemNS := getString(v, "namespace"); itemNS != "" && itemNS != namespace {
+			return nil, api.NewValidationError(fmt.Sprintf("vectors[%d].namespace", i),
+				fmt.Sprintf("namespace %q differs from the batch namespace %q; a batch has one namespace", itemNS, namespace))
+		}
+	}
 
 	vectors := make([]*service.VectorData, 0, len(vectorsRaw))
 	for _, v := range vectorsRaw {
@@ -780,20 +788,50 @@ func (r *ToolRegistry) handleVectorList(ctx context.Context, svc service.VectorS
 		return nil, api.NewRequiredFieldError("namespace")
 	}
 
-	// Get namespace info to retrieve vectors
-	req := &service.GetNamespaceInfoRequest{
-		Namespace: namespace,
-	}
-
-	resp, err := svc.GetNamespaceInfo(ctx, req)
+	resp, err := svc.ListVectors(ctx, &service.ListVectorsRequest{
+		Namespace:       namespace,
+		Limit:           getInt(args, "page_size"),
+		Cursor:          getString(args, "page_token"),
+		IncludeVectors:  getBool(args, "include_vectors"),
+		IncludeMetadata: getBool(args, "include_metadata"),
+	})
 	if err != nil {
 		return nil, err
 	}
 
+	vectors := make([]map[string]interface{}, 0, len(resp.Vectors))
+	for _, v := range resp.Vectors {
+		if v == nil {
+			continue
+		}
+		// Use the original string ID from metadata if available, otherwise
+		// the numeric ID; internal metadata fields are not returned.
+		entryID := fmt.Sprintf("%d", v.ID)
+		var metadata map[string]string
+		if v.Metadata != nil {
+			if origID, ok := v.Metadata["_original_id"]; ok {
+				entryID = fmt.Sprintf("%v", origID)
+			}
+			metadata = make(map[string]string)
+			for k, val := range v.Metadata {
+				if k == "_original_id" {
+					continue
+				}
+				metadata[k] = fmt.Sprintf("%v", val)
+			}
+		}
+		vectors = append(vectors, map[string]interface{}{
+			"id":        entryID,
+			"namespace": namespace,
+			"vector":    v.Vector,
+			"metadata":  metadata,
+		})
+	}
+
 	return map[string]interface{}{
-		"namespace":    namespace,
-		"vector_count": resp.VectorCount,
-		"message":      "Vector list retrieved successfully",
+		"vectors":         vectors,
+		"total_count":     resp.TotalCount,
+		"next_page_token": resp.NextCursor,
 	}, nil
 }
 
