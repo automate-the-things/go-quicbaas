@@ -4,16 +4,16 @@
 GO_VERSION := 1.27.4
 
 # golangci-lint pin.
-GOLANGCI_VERSION := v2.14.0
+GOLANGCI_VERSION := v2.15.0
 # gosec pin; an unpinned gosec changes findings without a commit.
-GOSEC_VERSION := v2.29.0
+GOSEC_VERSION := v2.30.0
 # Pins the tool; govulncheck fetches its database at run time.
-GOVULNCHECK_VERSION := v1.8.0
+GOVULNCHECK_VERSION := v1.10.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.
-SERENA_VERSION := v1.7.0
-GOPLS_VERSION := v0.23.0
+SERENA_VERSION := v2.1.0
+GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
-GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.41.0 golang.org/x/net@v0.62.0 golang.org/x/text@v0.43.0 golang.org/x/tools@v0.51.0 google.golang.org/grpc@v1.84.0
+GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
 TRIVY_VERSION := v0.76.2
 TRIVY_SHA256_X86_64 := bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
@@ -56,9 +56,9 @@ UV_SHA256_AARCH64 := 6524bd338177ed50d035d39354e12545e993bbeba2ecbddf0480c5b3a81
 # The language servers Serena drives, baked into the image.
 PYRIGHT_VERSION := 1.1.414
 TYPESCRIPT_VERSION := 6.0.3
-TYPESCRIPT_LANGUAGE_SERVER_VERSION := 6.0.1
+TYPESCRIPT_LANGUAGE_SERVER_VERSION := 6.1.0
 BASH_LANGUAGE_SERVER_VERSION := 5.8.1
-YAML_LANGUAGE_SERVER_VERSION := 1.24.0
+YAML_LANGUAGE_SERVER_VERSION := 2.0.0
 # Ruby's server, a gem installed against Debian's ruby.
 RUBY_LSP_VERSION := 0.26.11
 # Release binaries with each architecture's SHA-256; clangd has no aarch64 Linux build, so aarch64 uses Debian's clangd.
