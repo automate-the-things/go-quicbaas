@@ -109,7 +109,9 @@ test.describe('Connection view', () => {
     await page.getByRole('button', { name: 'Apply' }).click();
     await expect
       .poll(async () => {
-        const raw = await storedOverride(page);
+        // Apply reloads the page; a read during the reload has no execution
+        // context, so it counts as "not yet" and the poll retries.
+        const raw = await storedOverride(page).catch(() => null);
         return raw ? (JSON.parse(raw) as { baseURL?: string }).baseURL : null;
       }, { timeout: 10_000 })
       .toBe(REMOTE);
