@@ -533,26 +533,54 @@ class WailsOrchestratorClient implements OrchestratorClient {
     tenantID: string,
     jobID: string,
     onEvent: (event: JobEvent) => void,
+    onError?: () => void,
   ): () => void {
     const req: SubscribeJobEventsRequest = { tenant_id: tenantID, job_id: jobID };
-    void orchestratorBinding().SubscribeJobEvents(req);
-
     const eventName = `job-event:${jobID}`;
 
     if (!window.runtime) {
+      void orchestratorBinding().SubscribeJobEvents(req);
       return () => { /* no-op */ };
     }
 
-    const cleanup = window.runtime.EventsOn(eventName, (...args: unknown[]) => {
-      if (args.length > 0) {
+    let closed = false;
+    let unsub: (() => void) | undefined;
+    let unsubError: (() => void) | undefined;
+    const unregister = (): void => {
+      if (typeof unsub === 'function') unsub();
+      if (typeof unsubError === 'function') unsubError();
+      unsub = undefined;
+      unsubError = undefined;
+    };
+    // A failed stream is reported once, and never after the caller cleaned up.
+    const fail = (): void => {
+      if (closed) return;
+      closed = true;
+      unregister();
+      onError?.();
+    };
+
+    // Listen before the binding starts the stream: the Go side can emit the
+    // failure before SubscribeJobEvents returns.
+    unsub = window.runtime.EventsOn(eventName, (...args: unknown[]) => {
+      if (!closed && args.length > 0) {
         onEvent(args[0] as JobEvent);
       }
     });
+    unsubError = window.runtime.EventsOn(`${eventName}:error`, () => {
+      fail();
+    });
+    if (closed) {
+      unregister();
+    }
+
+    orchestratorBinding().SubscribeJobEvents(req).catch(() => {
+      fail();
+    });
 
     return () => {
-      if (typeof cleanup === 'function') {
-        cleanup();
-      }
+      closed = true;
+      unregister();
       const binding = orchestratorBinding();
       if (typeof binding.UnsubscribeJobEvents === 'function') {
         void binding.UnsubscribeJobEvents(req);

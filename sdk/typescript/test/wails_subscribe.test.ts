@@ -303,6 +303,102 @@ describe('WailsOrchestratorClient.subscribeSession', () => {
   });
 });
 
+describe('WailsOrchestratorClient.subscribeJobEvents', () => {
+  let stub: WailsWindowStub;
+  let client: WailsClient;
+  let listeners: Map<string, EventCallback>;
+  let unsubscribed: string[];
+
+  beforeEach(() => {
+    stub = makeWailsStub();
+    listeners = new Map();
+    unsubscribed = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'window', { value: stub, writable: true, configurable: true });
+    client = new WailsClient();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'window', { value: undefined, writable: true, configurable: true });
+    vi.clearAllMocks();
+  });
+
+  it('delivers events emitted on the job topic to onEvent', () => {
+    const onEvent = vi.fn();
+    const onError = vi.fn();
+    const cleanup = client.orchestrator.subscribeJobEvents('acme', 'job-1', onEvent, onError);
+
+    listeners.get('job-event:job-1')?.({ job_id: 'job-1', type: 'state', state: 'running' });
+
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onEvent.mock.calls[0][0]).toMatchObject({ job_id: 'job-1', state: 'running' });
+    expect(onError).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it('calls onError once and unregisters both listeners on the job error topic', () => {
+    const onError = vi.fn();
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+
+    const fireError = listeners.get('job-event:job-1:error');
+    expect(fireError).toBeDefined();
+    fireError?.({ job_id: 'job-1', error: 'stream reset' });
+    fireError?.({ job_id: 'job-1', error: 'stream reset' });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
+  });
+
+  it('registers both listeners before the binding subscription starts', () => {
+    const onError = vi.fn();
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn(() => {
+      expect(listeners.has('job-event:job-1')).toBe(true);
+      expect(listeners.has('job-event:job-1:error')).toBe(true);
+      // The Go side can fail the stream before the call returns.
+      listeners.get('job-event:job-1:error')?.({ job_id: 'job-1', error: 'immediate' });
+      return Promise.resolve();
+    });
+
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+
+    expect(stub.go.main.OrchestratorBinding.SubscribeJobEvents).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls onError once and unregisters when the binding call rejects', async () => {
+    const onError = vi.fn();
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn().mockRejectedValue(new Error('not connected'));
+
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
+  });
+
+  it('does not call onError after the caller cleaned up', async () => {
+    const onError = vi.fn();
+    let rejectSubscribe: (err: Error) => void = () => {};
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn(
+      () => new Promise<void>((_, reject) => { rejectSubscribe = reject; }),
+    );
+
+    const cleanup = client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+    const fireError = listeners.get('job-event:job-1:error');
+    cleanup();
+    fireError?.({ job_id: 'job-1', error: 'late' });
+    rejectSubscribe(new Error('late'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
+  });
+});
+
 describe('WailsOrchestratorClient.spawnSession', () => {
   let stub: WailsWindowStub;
   let client: WailsClient;
