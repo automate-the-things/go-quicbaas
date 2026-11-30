@@ -658,6 +658,43 @@ func TestRecoverAbandonedRun_RefusesAClusteredEngine(t *testing.T) {
 	}
 }
 
+// concluderWithoutGuardedWrites provides the run guard but not guarded job
+// writes: it has ConcludeRun and no MutateJob.
+type concluderWithoutGuardedWrites struct {
+	*mockJobStorage
+}
+
+func (s *concluderWithoutGuardedWrites) ConcludeRun(ctx context.Context, run *RunConclusion, transition RunTransition) (bool, error) {
+	return (&concludingStorage{mockJobStorage: s.mockJobStorage}).ConcludeRun(ctx, run, transition)
+}
+
+// TestRecoverAbandonedRun_RefusesAConcluderWithoutGuardedJobWrites: a
+// clustered store with the run guard but without guarded job writes cannot
+// keep an unguarded job update from overwriting a recovery's conclusion, so
+// the engine refuses recovery as it does for a store without the guard.
+func TestRecoverAbandonedRun_RefusesAConcluderWithoutGuardedJobWrites(t *testing.T) {
+	m := newMockJobStorage()
+	store := &concluderWithoutGuardedWrites{mockJobStorage: m}
+	engine, err := NewWithClustering(DefaultConfig(), store, "node-1", nil)
+	if err != nil {
+		t.Fatalf("NewWithClustering: %v", err)
+	}
+	job := seedRunningJob(t, m, runningRecoveryJob())
+
+	_, err = engine.RecoverAbandonedRun(context.Background(), job, goodAttestation())
+	var unsupported RecoveryUnsupportedClusteredError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("err = %v, want RecoveryUnsupportedClusteredError", err)
+	}
+	stored, getErr := m.GetJob(context.Background(), job.ID, JobTenantID(job))
+	if getErr != nil {
+		t.Fatalf("GetJob: %v", getErr)
+	}
+	if stored.Status != JobStatusRunning {
+		t.Fatalf("a refused recovery still moved the job to %s", stored.Status)
+	}
+}
+
 // TestRecoverAbandonedRun_RetryWithUnsetObservationIsStillIdempotent is the
 // idempotency contract under the caller that actually exercises it: the
 // firing liveness checker leaves ObservedAt unset. When the evidence string

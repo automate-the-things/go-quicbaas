@@ -110,8 +110,9 @@ type SchedulerEngine struct {
 	claims FiringClaimer
 
 	// concluder guards the conclusion of a run across nodes (#105). It is
-	// set when a clustered engine's storage provides it, and nil otherwise;
-	// a clustered engine without it refuses abandoned-run recovery.
+	// set only when a clustered engine's storage provides both the run guard
+	// and guarded job writes (GuardedJobWriter), and nil otherwise; a
+	// clustered engine without it refuses abandoned-run recovery.
 	concluder RunConcluder
 
 	// jobWriter guards every job change that is not a run conclusion across
@@ -296,11 +297,14 @@ func NewWithClustering(config *SchedulerConfig, storage JobStorage, nodeID strin
 		return nil, ClaimUnsupportedError{Backend: fmt.Sprintf("%T", storage)}
 	}
 	engine := newEngine(config, storage, nodeID, leader, claimer)
-	if concluder, ok := storage.(RunConcluder); ok {
-		engine.concluder = concluder
-	}
-	if w, ok := storage.(GuardedJobWriter); ok {
+	w, guardedWrites := storage.(GuardedJobWriter)
+	if guardedWrites {
 		engine.jobWriter = w
+	}
+	// The run guard is used only with guarded job writes: an unguarded
+	// job update could otherwise write a stale record over a conclusion.
+	if concluder, ok := storage.(RunConcluder); ok && guardedWrites {
+		engine.concluder = concluder
 	}
 	return engine, nil
 }
