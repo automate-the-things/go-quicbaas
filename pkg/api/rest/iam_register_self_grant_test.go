@@ -85,6 +85,49 @@ func TestRegisterSelfFinish_GrantsAdminAndDefaultRoleIDs(t *testing.T) {
 	}
 }
 
+// TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles checks that the
+// registrant's session is minted after the role grant: the access token's
+// Roles claim carries the tenant's admin role ID and the default role ID.
+func TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		defaultRole string
+		want        []string
+	}{
+		{"configured default role", "Auditor", []string{qrdbsdk.RoleNameAdmin, "auditor"}},
+		{"default role is Admin", "Admin", []string{qrdbsdk.RoleNameAdmin}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
+				Enabled:               true,
+				DefaultRole:           tc.defaultRole,
+				AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
+				DefaultIsolationMode:  config.TenantIsolationKeyspace,
+			})
+
+			sessionID := selfRegBegin(t, handler, "Grant Co", "grace@grant.example")
+			w := selfRegFinish(t, handler, sessionID)
+			require.Equal(t, http.StatusOK, w.Code, "finish body: %s", w.Body.String())
+
+			var resp SelfRegisterFinishResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+			require.NotEmpty(t, resp.AccessToken)
+
+			claims, err := svc.provider.ValidateAccessToken(context.Background(), resp.AccessToken)
+			require.NoError(t, err)
+
+			want := make([]string, 0, len(tc.want))
+			for _, name := range tc.want {
+				role, err := svc.store.GetRoleByName(context.Background(), "grant-co", name)
+				require.NoError(t, err, "tenant grant-co carries no built-in role %q", name)
+				want = append(want, role.ID)
+			}
+			assert.ElementsMatch(t, want, claims.Roles,
+				"the session token must carry the role IDs granted at registration")
+		})
+	}
+}
+
 func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
 		Enabled:               true,
