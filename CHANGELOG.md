@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - CLI and SDK vector commands over MCP accept string vector ids and report namespace details, as on the other transports.
+- PIV invite activation reports the activated user's ID on every transport.
 - **A refresh request can no longer widen scope beyond the original grant (go-quicbaas#1436).**
 
 ### Added
