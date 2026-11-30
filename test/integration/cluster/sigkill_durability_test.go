@@ -16,6 +16,7 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -25,10 +26,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials"
-
-	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
 
 const (
@@ -36,25 +33,11 @@ const (
 	// The Makefile's integration-test-cluster recipe exports it.
 	clusterContainersEnv = "QUICBAAS_CLUSTER_CONTAINERS"
 
-	sigkillClusterEntityType = "sigkill_cluster_durability"
-	sigkillClusterWrites     = 200
-	sigkillClusterVoters     = 3
-	sigkillDockerTimeout     = 2 * time.Minute
-	sigkillRecoveryTimeout   = 3 * time.Minute
+	sigkillClusterWrites   = 200
+	sigkillClusterVoters   = 3
+	sigkillDockerTimeout   = 2 * time.Minute
+	sigkillRecoveryTimeout = 3 * time.Minute
 )
-
-// dialClusterNode opens a lazy gRPC connection to endpoint, so it can be
-// created while the node is still down.
-func dialClusterNode(t *testing.T, endpoint string) pb.QuicBaaSClient {
-	t.Helper()
-	conn, err := grpc.NewClient(endpoint,
-		grpc.WithTransportCredentials(credentials.NewTLS(requireTLSConfig(t))),
-		withTenantOperator(t),
-	)
-	require.NoError(t, err, "dial %s", endpoint)
-	t.Cleanup(func() { _ = conn.Close() })
-	return pb.NewQuicBaaSClient(conn)
-}
 
 // runDocker runs one docker CLI command, fails the test with its output when
 // it does not succeed and returns its output otherwise.
@@ -67,21 +50,27 @@ func runDocker(t *testing.T, args ...string) string {
 	return string(out)
 }
 
-// containerGRPCClients dials the gRPC port of each container. The compose
-// file publishes container port 50051 on an ephemeral host port, which a
-// docker start may change, so the port is read from docker each time.
-func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient {
+// containerRESTURLs returns the plain-HTTP REST base URL of each container.
+// The compose file publishes container port 8080 on an ephemeral host port,
+// which a docker start may change, so the port is read from docker each time.
+func containerRESTURLs(t *testing.T, containers []string) []string {
 	t.Helper()
-	clients := make([]pb.QuicBaaSClient, len(containers))
+	urls := make([]string, len(containers))
 	for i, name := range containers {
-		lines := strings.Fields(runDocker(t, "port", name, "50051/tcp"))
-		require.NotEmpty(t, lines, "container %s publishes no gRPC port", name)
+		lines := strings.Fields(runDocker(t, "port", name, "8080/tcp"))
+		require.NotEmpty(t, lines, "container %s publishes no REST port", name)
 		// "0.0.0.0:32768" or "[::]:32768": the host port follows the last colon.
 		port := lines[0][strings.LastIndex(lines[0], ":")+1:]
-		require.NotEmpty(t, port, "container %s gRPC port mapping %q", name, lines[0])
-		clients[i] = dialClusterNode(t, "localhost:"+port)
+		require.NotEmpty(t, port, "container %s REST port mapping %q", name, lines[0])
+		urls[i] = "http://localhost:" + port
 	}
-	return clients
+	return urls
+}
+
+// sigkillAck is one write the cluster acknowledged.
+type sigkillAck struct {
+	key   string
+	value []byte
 }
 
 // TestSIGKILLAllVotersAcknowledgedWritesSurvive writes through the cluster,
@@ -94,44 +83,37 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	}
 	require.Len(t, containers, sigkillClusterVoters, "%s must name the %d voting node containers", clusterContainersEnv, sigkillClusterVoters)
 
-	clients := containerGRPCClients(t, containers)
+	urls := containerRESTURLs(t, containers)
+	require.True(t, waitReady(t, urls[0], clusterSettleTimeout), "node 1 ready before the writes")
 
-	// Writes go to the first container, which serves them through the Raft leader; a Put
-	// that returns nil is a write the cluster acknowledged.
-	pollUntil(t, clusterSettleTimeout, "cluster has a leader before the writes",
-		func(ctx context.Context) (bool, error) { return grpcClusterHasLeader(clients[0])(ctx) == nil, nil })
-
-	base := uint64(time.Now().UnixNano())
-	acked := make([]*pb.PutRequest, 0, sigkillClusterWrites)
+	// Writes go to the first container, which serves them through the Raft leader;
+	// kvPut fails the test unless the write gets a 2xx, so every write that
+	// returns is one the cluster acknowledged.
+	base := time.Now().UnixNano()
+	acked := make([]sigkillAck, 0, sigkillClusterWrites)
 	for i := 0; i < sigkillClusterWrites; i++ {
-		put := &pb.PutRequest{
-			EntityType: sigkillClusterEntityType,
-			Id:         base + uint64(i),
-			Data:       []byte(fmt.Sprintf("sigkill-cluster-%03d", i)),
+		w := sigkillAck{
+			key:   fmt.Sprintf("sigkill-%d-%03d", base, i),
+			value: []byte(fmt.Sprintf("sigkill-cluster-%03d", i)),
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), pollRequestTimeout)
-		_, err := clients[0].Put(ctx, put)
-		cancel()
-		require.NoError(t, err, "put %d", i)
-		acked = append(acked, put)
+		kvPut(t, urls[0], w.key, w.value)
+		acked = append(acked, w)
 	}
 	t.Logf("cluster acknowledged %d writes; SIGKILL %v", len(acked), containers)
 
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
-	clients = containerGRPCClients(t, containers)
+	urls = containerRESTURLs(t, containers)
 
-	for n, client := range clients {
-		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
-			func(ctx context.Context) (bool, error) { return grpcClusterHasLeader(client)(ctx) == nil, nil })
+	for n, url := range urls {
+		require.True(t, waitReady(t, url, sigkillRecoveryTimeout), "node %d ready after SIGKILL", n+1)
 	}
 
-	for n, client := range clients {
-		for _, put := range acked {
-			pollUntil(t, clusterSettleTimeout, fmt.Sprintf("node %d reads acknowledged entity %d", n+1, put.Id),
-				func(ctx context.Context) (bool, error) {
-					err := entityReadable(client, put)(ctx)
-					return err == nil, err
+	for n, url := range urls {
+		for _, w := range acked {
+			pollUntil(t, clusterSettleTimeout, fmt.Sprintf("node %d reads acknowledged key %s", n+1, w.key),
+				func(context.Context) (bool, error) {
+					return bytes.Equal(kvGet(t, url, w.key), w.value), nil
 				})
 		}
 	}
