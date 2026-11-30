@@ -174,7 +174,7 @@ func (c *RESTClient) CreateUser(ctx context.Context, tenantID, email, name strin
 	}
 
 	var user iam.User
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user)
 	return &user, err
 }
 
@@ -190,12 +190,12 @@ func (c *RESTClient) UpdateUser(ctx context.Context, tenantID, userID, name stri
 	}
 
 	var user iam.User
-	err := c.cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), req, &user)
+	err := c.cluster.inTenant(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID), req, &user)
 	return &user, err
 }
 
 func (c *RESTClient) DeleteUser(ctx context.Context, tenantID, userID string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, userID))
 }
 
 func (c *RESTClient) ListUsers(ctx context.Context, tenantID string) ([]iam.User, error) {
@@ -215,7 +215,7 @@ func (c *RESTClient) CreateRole(ctx context.Context, tenantID, id, name, descrip
 	}
 
 	var role iam.Role
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), req, &role)
 	return &role, err
 }
 
@@ -233,12 +233,12 @@ func (c *RESTClient) UpdateRole(ctx context.Context, tenantID, roleID, name, des
 	}
 
 	var role iam.Role
-	err := c.cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
+	err := c.cluster.inTenant(c.t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), req, &role)
 	return &role, err
 }
 
 func (c *RESTClient) DeleteRole(ctx context.Context, tenantID, roleID string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 }
 
 func (c *RESTClient) ListRoles(ctx context.Context, tenantID string) ([]iam.Role, error) {
@@ -274,7 +274,7 @@ func (c *RESTClient) CreatePolicy(ctx context.Context, tenantID, name, descripti
 	}
 
 	var policy iam.Policy
-	err := c.cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), req, &policy)
+	err := c.cluster.inTenant(c.t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), req, &policy)
 	return &policy, err
 }
 
@@ -285,7 +285,7 @@ func (c *RESTClient) GetPolicy(ctx context.Context, tenantID, policyName string)
 }
 
 func (c *RESTClient) DeletePolicy(ctx context.Context, tenantID, policyName string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
 }
 
 func (c *RESTClient) ListPolicies(ctx context.Context, tenantID string) ([]iam.Policy, error) {
@@ -315,7 +315,7 @@ func (c *RESTClient) BeginMFAEnrollment(ctx context.Context, tenantID, userID, m
 }
 
 func (c *RESTClient) CancelMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID string) error {
-	return c.cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollmentID))
+	return c.cluster.inTenant(c.t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollmentID))
 }
 
 // GRPCClient implements ProtocolClient for gRPC.

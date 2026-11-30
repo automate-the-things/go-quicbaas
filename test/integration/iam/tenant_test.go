@@ -175,7 +175,7 @@ func TestTenantIsolation(t *testing.T) {
 	var userA struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
+	err := cluster.inTenant(t, tenantA).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
 	require.NoError(t, err, "Failed to create user in tenant A")
 
 	// Verify user is not visible in tenant B
@@ -454,7 +454,7 @@ func TestTenantDeletionCascade(t *testing.T) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
 	require.NoError(t, err, "Failed to create user in tenant")
 	require.NotEmpty(t, user.ID, "User ID should not be empty")
 
