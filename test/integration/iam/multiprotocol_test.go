@@ -1671,9 +1671,9 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 
 	case ProtocolREST:
 		// REST is always available via the test cluster. Every test here
-		// creates its own tenant and works inside it, so REST calls go as the
-		// system admin: tenant routes in the system tenant, the rest through
-		// the tenant lift.
+		// creates its own tenant as the system admin and works inside it as
+		// the tenant's owner (RESTClient routes /tenants/{id}/ calls through
+		// inTenant).
 		return NewRESTClient(t, cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
