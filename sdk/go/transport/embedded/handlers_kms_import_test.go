@@ -133,6 +133,57 @@ func TestEmbeddedKMS_ImportKey_RefusesIncompleteSDKRequest(t *testing.T) {
 	assert.Empty(t, kms.imported)
 }
 
+func TestEmbeddedKMS_ImportKey_RefusesWrappingKey(t *testing.T) {
+	_, kms, tr := newImportVersionsClient(t)
+
+	_, err := tr.Request(context.Background(), "quicbaas.KMS", "ImportKey", &kmsclient.ImportKeyRequest{
+		Name:          "imported",
+		KeyMaterial:   []byte("wrapped-ciphertext"),
+		WrappingKeyID: "wrapping-key",
+		Algorithm:     kmsclient.AlgorithmAES256GCM,
+		Usage:         []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wrapped key import is not supported")
+	assert.Empty(t, kms.imported)
+}
+
+func TestEmbeddedKMS_ImportKey_RefusesUnknownAlgorithm(t *testing.T) {
+	_, kms, tr := newImportVersionsClient(t)
+
+	_, err := tr.Request(context.Background(), "quicbaas.KMS", "ImportKey", &kmsclient.ImportKeyRequest{
+		Name:        "imported",
+		KeyMaterial: []byte("k"),
+		Algorithm:   kmsclient.KeyAlgorithm(999),
+		Usage:       []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown key algorithm")
+	assert.Empty(t, kms.imported)
+}
+
+func TestEmbeddedKMS_ImportKey_RefusesUnknownUsage(t *testing.T) {
+	cases := map[string][]kmsclient.KeyUsage{
+		"alone":          {kmsclient.KeyUsage(999)},
+		"mixed-with-one": {kmsclient.KeyUsageEncrypt, kmsclient.KeyUsage(999)},
+	}
+	for name, usage := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, kms, tr := newImportVersionsClient(t)
+
+			_, err := tr.Request(context.Background(), "quicbaas.KMS", "ImportKey", &kmsclient.ImportKeyRequest{
+				Name:        "imported",
+				KeyMaterial: []byte("k"),
+				Algorithm:   kmsclient.AlgorithmAES256GCM,
+				Usage:       usage,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unknown key usage")
+			assert.Empty(t, kms.imported)
+		})
+	}
+}
+
 // A request of neither accepted type is refused, and the error names both.
 func TestEmbeddedKMS_ImportKey_WrongType(t *testing.T) {
 	_, kms, tr := newImportVersionsClient(t)

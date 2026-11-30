@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"fmt"
 	"reflect"
 	"time"
 
@@ -134,6 +135,33 @@ func convertSDKUsageToService(usage kmsclient.KeyUsage) service.KeyUsage {
 	}
 }
 
+// knownSDKAlgorithm reports whether alg is one of the SDK's defined key
+// algorithms (sdkAlgToKeyAttributes maps anything else to AES-256-GCM).
+func knownSDKAlgorithm(alg kmsclient.KeyAlgorithm) bool {
+	switch alg {
+	case kmsclient.AlgorithmAES256GCM, kmsclient.AlgorithmChaCha20Poly1305,
+		kmsclient.AlgorithmRSA2048, kmsclient.AlgorithmRSA4096,
+		kmsclient.AlgorithmECDSAP256, kmsclient.AlgorithmECDSAP384,
+		kmsclient.AlgorithmED25519:
+		return true
+	default:
+		return false
+	}
+}
+
+// knownSDKUsage reports whether usage is one of the SDK's defined key usages
+// (convertSDKUsageToService maps anything else to encrypt).
+func knownSDKUsage(usage kmsclient.KeyUsage) bool {
+	switch usage {
+	case kmsclient.KeyUsageEncrypt, kmsclient.KeyUsageDecrypt,
+		kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify,
+		kmsclient.KeyUsageWrap, kmsclient.KeyUsageUnwrap:
+		return true
+	default:
+		return false
+	}
+}
+
 func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	kms := svc.KMS()
 	if kms == nil {
@@ -151,6 +179,17 @@ func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface
 	}
 	if sdkReq.Name == "" {
 		return nil, errors.NewInvalidInput("embedded.kms.ImportKey", "key name is required")
+	}
+	if sdkReq.WrappingKeyID != "" {
+		return nil, errors.NewInvalidInput("embedded.kms.ImportKey", "wrapped key import is not supported over the embedded transport")
+	}
+	if !knownSDKAlgorithm(sdkReq.Algorithm) {
+		return nil, errors.NewInvalidInput("embedded.kms.ImportKey", fmt.Sprintf("unknown key algorithm %d", int(sdkReq.Algorithm)))
+	}
+	for _, u := range sdkReq.Usage {
+		if !knownSDKUsage(u) {
+			return nil, errors.NewInvalidInput("embedded.kms.ImportKey", fmt.Sprintf("unknown key usage %d", int(u)))
+		}
 	}
 	return kms.ImportKey(ctx, &service.ImportKeyRequest{
 		KeyMaterial:   sdkReq.KeyMaterial,
