@@ -1014,10 +1014,7 @@ func (s *Server) HandleOrchestratorSubscribeJobEvents(w http.ResponseWriter, r *
 	}
 
 	// Set SSE headers
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	setStreamingResponseHeaders(w.Header(), sseContentType)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {

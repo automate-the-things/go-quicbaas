@@ -14,9 +14,12 @@
 package grpc
 
 import (
+	"fmt"
+
 	"google.golang.org/grpc"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 )
 
 // brokerServiceDescs is the canonical list of gRPC service descriptors that the
@@ -180,11 +183,53 @@ type methodPermission struct {
 // permissions, and quicbaas already maps the identical verbs on its own
 // quicbaas.ceremony.v1.Ceremony surface to those permissions, so the qrdb.v1
 // mirror carries the same (strictly narrower than qrdb) scope requirement.
+// systemTenantOnlyGRPCMethods are the gRPC methods only a system-tenant
+// identity may call, whatever permissions a token carries. go-qrdb registers
+// the backup permissions as cross-tenant scope: a qrdb backup holds every
+// tenant's shard data and a restore rolls back every tenant, so a tenant that
+// grants itself backup:read or backup:restore must still be refused.
+var systemTenantOnlyGRPCMethods = map[string]struct{}{
+	"/qrdb.v1.QRDBService/BackupCreate":  {},
+	"/qrdb.v1.QRDBService/BackupList":    {},
+	"/qrdb.v1.QRDBService/BackupGet":     {},
+	"/qrdb.v1.QRDBService/BackupDelete":  {},
+	"/qrdb.v1.QRDBService/BackupRestore": {},
+	"/qrdb.v1.QRDBService/BackupVerify":  {},
+}
+
+// isSystemTenantOnlyGRPCMethod reports whether fullMethod may only be called
+// by a system-tenant identity.
+func isSystemTenantOnlyGRPCMethod(fullMethod string) bool {
+	_, ok := systemTenantOnlyGRPCMethods[fullMethod]
+	return ok
+}
+
 var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimBegin":            true,
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimBegin":    true,
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
+}
+
+// grpcRequestPermissions holds, per gRPC FullMethod, the further permissions a
+// request's own fields demand on top of the method's grpcMethodPermissions
+// grant. Each func returns the extra permissions for req (nil when the fields
+// demand none) and an error for a req it does not recognise, so the call fails
+// closed. The token's tenant is the target tenant for every entry: each
+// handler here refuses any tenant other than the caller's own.
+var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermission, error){
+	// go-qrdb's native CreateUser (AuthorizeRoleAssignmentWriteOnCreate):
+	// a create that names roles also needs roles:assign.
+	"/quicbaas.iam.v1.IAMService/CreateUser": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.CreateUserRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for CreateUser", req)
+		}
+		if len(r.GetRoles()) > 0 {
+			return []methodPermission{{"roles", "assign"}}, nil
+		}
+		return nil, nil
+	},
 }
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
@@ -242,12 +287,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// ---- quicbaas.iam.v1.IAMService: WebAuthn credential administration ----
 	//
-	// The IAMService methods mapped here are ApproveUser, GetUser,
-	// GetUserByUsername and the WebAuthn credential verbs, and only those;
-	// that needs saying out loud: the rest of quicbaas.iam.v1.IAMService is
-	// absent from brokerServiceDescs and unmapped, so under RequireAuthz it is
-	// denied wholesale. Mapping the WebAuthn verbs does not carve an exception
-	// into that posture — it is the minimum needed for the surface to exist.
+	// IAMService is absent from brokerServiceDescs, so a method of it that is
+	// not mapped in this table is denied wholesale under RequireAuthz. The
+	// methods mapped are ApproveUser, CreateUser, GetUser, GetUserByUsername, the
+	// WebAuthn credential verbs here, ReconcileRoles, and the tenant verbs
+	// (CreateTenant, GetTenant, ListTenants, UpdateTenant, DeleteTenant,
+	// ProvisionTenant) below. Mapping the WebAuthn verbs does not carve an
+	// exception into that posture — it is the minimum needed for the surface
+	// to exist.
 	// They are the operator's ONLY recovery path for a WebAuthn credential
 	// stranded by a deleted user (go-quicbaas#273): the credential blocks its
 	// email from ever registering an authenticator again, and every other way
@@ -265,14 +312,32 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// also outside brokerServiceDescs; they are mapped below by REST parity,
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
-	// Mapping the REST of IAMService is an authorization-policy decision for
-	// the owner, not a wiring change; it is tracked separately. Until then it
-	// stays unmapped and default-denied.
+	// A method is mapped only by REST parity, taking exactly its REST twin's
+	// grant; every other IAMService method stays unmapped and default-denied.
+	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// generation and erasure processing are refused on every transport.
+	// RequestExport stays unmapped with them: the request starts export
+	// generation in the background with no further check.
+	// The delegated-admin assignment verbs, CheckAdminPermission,
+	// EndImpersonation, GetActiveImpersonations, GetExportStatus,
+	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
+	// looks its object up by ID with no tenant check, so a grant would let a
+	// caller reach another tenant's record.
+	// AssignRole, RevokeRole and UpdateUser stay unmapped too, pending a
+	// separate change that gates role assignment on each of them.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
+	// Mirrors QRDBService CreateUser (users:create). A request naming roles
+	// also takes roles:assign (grpcRequestPermissions), as go-qrdb's native
+	// CreateUser requires (AuthorizeRoleAssignmentWriteOnCreate).
+	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
-	"/quicbaas.iam.v1.IAMService/GetUser":                   {"users", "read"},
-	"/quicbaas.iam.v1.IAMService/GetUserByUsername":         {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Mirror QRDBService ListUsers (users:list).
+	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
+	// Mirror QRDBService DeleteUser (users:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
@@ -294,6 +359,66 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// tenant-create family, the same grant REST's
 	// POST /api/v1/tenants/{tenant_id}/provision requires (go-quicbaas#358).
 	"/quicbaas.iam.v1.IAMService/ProvisionTenant": {"tenants", "create"},
+	// The tenant CRUD verbs the CLI calls over gRPC take their REST twin's
+	// grant (pkg/api/rest/routes_permissions_generated.go): POST
+	// /api/v1/tenants/ tenants:create, GET /api/v1/tenants/{tenant_id}
+	// tenants:read, GET /api/v1/tenants/ tenants:list, PUT
+	// /api/v1/tenants/{tenant_id} tenants:create, DELETE
+	// /api/v1/tenants/{tenant_id} tenants:delete.
+	"/quicbaas.iam.v1.IAMService/CreateTenant": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/GetTenant":    {"tenants", "read"},
+	"/quicbaas.iam.v1.IAMService/ListTenants":  {"tenants", "list"},
+	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
+	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
+
+	// ---- IAMService apps, policies, impersonation, gdpr ----
+	//
+	// By owner ruling each takes exactly its REST route's grant
+	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
+	// under .../ are /api/v1/tenants/{tenant_id}/.
+
+	// Mirrors REST POST .../apps/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
+	// Mirrors REST GET .../apps/{client_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetApp": {"tenants", "read"},
+	// Mirrors REST GET .../apps/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListApps": {"tenants", "read"},
+	// Mirrors REST PUT .../apps/{client_id} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
+	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+
+	// Mirrors REST POST .../policies/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
+	// Mirrors REST GET .../policies/{policy_name} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetPolicy": {"tenants", "read"},
+	// Mirrors REST GET .../policies/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListPolicies": {"tenants", "read"},
+	// Mirrors REST PUT .../policies/{policy_name} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdatePolicy": {"tenants", "create"},
+	// Mirrors REST DELETE .../policies/{policy_name} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeletePolicy": {"tenants", "delete"},
+	// Mirrors REST POST .../policies/test (tenants:create).
+	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
+	// Mirrors REST POST .../policies/validate (tenants:create).
+	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
+
+	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
+	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/consent (tenants:create).
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
+	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (tenants:create).
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consents (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
@@ -333,6 +458,26 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.SessionService/RevokeAllSessions": {"users", "update"},
 	// POST /api/v1/iam/sessions/revoke-others
 	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": {"users", "update"},
+
+	// ---- quicbaas.iam.v1.AuditService ----
+	//
+	// Each RPC takes the grant its REST twin requires. RecordAuditEvent stays
+	// unmapped, so it is default-denied on the node.
+	//
+	// GET /api/v1/iam/audit
+	"/quicbaas.iam.v1.AuditService/QueryAuditEvents": {"audit", "query"},
+	// GET /api/v1/iam/audit/{id}
+	"/quicbaas.iam.v1.AuditService/GetAuditEvent": {"audit", "read"},
+
+	// ---- quicbaas.iam.v1.PEPService ----
+	//
+	// Each RPC takes the grant its REST twin requires. Subscribe stays
+	// unmapped, so it is default-denied on the node.
+	//
+	// POST /api/v1/iam/check
+	"/quicbaas.iam.v1.PEPService/Check": {"permissions", "resolve"},
+	// POST /api/v1/iam/check/batch
+	"/quicbaas.iam.v1.PEPService/CheckBatch": {"permissions", "resolve"},
 
 	// ---- quicbaas.v1.QuicBaaS: auth (token lifecycle) ----
 	"/quicbaas.v1.QuicBaaS/Logout":        {"user_authfactors", "login"},
@@ -987,16 +1132,17 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// qrdb.v1.UserAuthFactorService) on the SAME grpc.Server as the quicbaas
 	// services (pkg/server/grpc_qrdb_service.go), so the qrdb SDK's gRPC and
 	// Unix transports (go-qrdb sdk/go buildQRDBTransport) can dial the
-	// barrier / ceremony / credential / user / user-auth-factor surfaces
-	// through the broker listener. The entries below mirror go-qrdb's OWN
-	// gRPC permission map (go-qrdb/pkg/auth/middleware/mapping.go
-	// grpcPermissions) verbatim, so a permission grant authorizes the same
-	// verb identically on a direct qrdb node and through the broker.
+	// barrier / ceremony / credential / user / user-auth-factor /
+	// time-series surfaces through the broker listener. The entries below
+	// mirror go-qrdb's OWN gRPC permission map (go-qrdb/pkg/auth/middleware/
+	// mapping.go grpcPermissions, and the (qrdb.v1.permission) method
+	// options) verbatim, so a permission grant authorizes the same verb
+	// identically on a direct qrdb node and through the broker.
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
-	// actually wires — barrier, ceremony, credential, user, user-auth-factor
-	// — plus Health (public, above) and Status. Every other qrdb.v1 method
-	// (KV, lease, lock, index, timeseries, vector, ...) dispatches to
+	// actually wires — barrier, backup, ceremony, credential, user,
+	// user-auth-factor, timeseries — plus Health (public, above) and Status.
+	// Every other qrdb.v1 method (KV, lease, lock, index, vector, ...) dispatches to
 	// codes.Unimplemented server-side and stays default-denied here; the
 	// quicbaas-namespaced services are the canonical broker surface for
 	// those capabilities.
@@ -1008,6 +1154,20 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Health is public (see publicGRPCMethods). Status mirrors both qrdb's
 	// AdminStatus entry and the broker's own ClusterStatus mapping.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
+
+	// ---- qrdb.v1.QRDBService: time-series ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/TSWrite":        {"timeseries", "write"},
+	"/qrdb.v1.QRDBService/TSWriteBatch":   {"timeseries", "write_batch"},
+	"/qrdb.v1.QRDBService/TSQuery":        {"timeseries", "query"},
+	"/qrdb.v1.QRDBService/TSAggregate":    {"timeseries", "aggregate"},
+	"/qrdb.v1.QRDBService/TSWritePoint":   {"timeseries", "write_point"},
+	"/qrdb.v1.QRDBService/TSRichQuery":    {"timeseries", "rich_query"},
+	"/qrdb.v1.QRDBService/TSDeleteSeries": {"timeseries", "delete_series"},
+	"/qrdb.v1.QRDBService/TSGetRetention": {"timeseries", "get_retention"},
+	"/qrdb.v1.QRDBService/TSSetRetention": {"timeseries", "set_retention"},
+	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
@@ -1083,6 +1243,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
 	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
 	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+
+	// ---- qrdb.v1.QRDBService: backup ----
+	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's
+	// own transports use for these verbs.
+	"/qrdb.v1.QRDBService/BackupCreate":  {"backup", "create"},
+	"/qrdb.v1.QRDBService/BackupList":    {"backup", "list"},
+	"/qrdb.v1.QRDBService/BackupGet":     {"backup", "read"},
+	"/qrdb.v1.QRDBService/BackupDelete":  {"backup", "delete"},
+	"/qrdb.v1.QRDBService/BackupRestore": {"backup", "restore"},
+	"/qrdb.v1.QRDBService/BackupVerify":  {"backup", "verify"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
