@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rulings. A deployment whose administrative agent uses another login names
   it in `sdlc.rulers.default`.
 
+### Security
+
+- The system tenant provisions a tenant and issues its first owner invite.
+  Once the tenant has an active owner, the system tenant has no reach into its
+  users, roles, sessions, secrets or certificates on any transport; suspend,
+  delete, quotas and barrier seal remain.
+
 ## [0.16.0-alpha] - 2026-10-18
 
 ### Fixed
