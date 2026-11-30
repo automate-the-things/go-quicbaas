@@ -79,3 +79,93 @@ func TestQRDBPEPRBACAuthorizer_AllowedBy_NoSync(t *testing.T) {
 	assert.Empty(t, policy)
 	assert.Empty(t, rule)
 }
+
+// attributionTestRule is an allow rule granting every action on kv/**.
+func attributionTestRule(name string, priority int) iam.Rule {
+	return iam.Rule{
+		Name:      name,
+		Effect:    iam.EffectAllow,
+		Priority:  priority,
+		Actions:   []string{"*"},
+		Resources: []string{"kv/**"},
+	}
+}
+
+// attributionTestPolicy is a policy of tenant, for user alice, holding rules.
+func attributionTestPolicy(name, tenant string, priority int, rules ...iam.Rule) *iam.Policy {
+	return &iam.Policy{
+		APIVersion: "abac.qrdb.io/v1",
+		Kind:       "Policy",
+		Metadata:   iam.PolicyMetadata{Name: name, Tenant: tenant, Priority: priority},
+		Spec: iam.PolicySpec{
+			Subjects: iam.SubjectSelector{Users: []string{"alice"}},
+			Rules:    rules,
+		},
+	}
+}
+
+// TestABACAllowAttribution_EvaluatorOrder checks that when several allow
+// rules grant a request, the attribution names the one qrdb's evaluator
+// picks rather than the first in storage order.
+func TestABACAllowAttribution_EvaluatorOrder(t *testing.T) {
+	const tenant = "acme"
+	tests := []struct {
+		name       string
+		policies   []*iam.Policy
+		wantPolicy string
+		wantRule   string
+	}{
+		{
+			name: "higher policy priority wins over storage order",
+			policies: []*iam.Policy{
+				attributionTestPolicy("low", tenant, 1, attributionTestRule("low-rule", 0)),
+				attributionTestPolicy("high", tenant, 10, attributionTestRule("high-rule", 0)),
+			},
+			wantPolicy: "high",
+			wantRule:   "high-rule",
+		},
+		{
+			name: "tenant policy wins over system policy",
+			policies: []*iam.Policy{
+				attributionTestPolicy("platform", qrdbsdk.SystemTenantID, 100, attributionTestRule("platform-rule", 100)),
+				attributionTestPolicy("own", tenant, 0, attributionTestRule("own-rule", 0)),
+			},
+			wantPolicy: "own",
+			wantRule:   "own-rule",
+		},
+		{
+			name: "higher rule priority wins within a policy",
+			policies: []*iam.Policy{
+				attributionTestPolicy("single", tenant, 0,
+					attributionTestRule("low-rule", 1),
+					attributionTestRule("high-rule", 5)),
+			},
+			wantPolicy: "single",
+			wantRule:   "high-rule",
+		},
+		{
+			name: "rule priority does not reorder policies of equal priority",
+			policies: []*iam.Policy{
+				attributionTestPolicy("first", tenant, 0, attributionTestRule("first-rule", 0)),
+				attributionTestPolicy("second", tenant, 0, attributionTestRule("second-rule", 9)),
+			},
+			wantPolicy: "first",
+			wantRule:   "first-rule",
+		},
+	}
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
+	identity := &qrdbsdk.Identity{Subject: "alice", TenantID: tenant}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			converted := make([]*qrdbsdk.ABACPolicy, 0, len(tt.policies))
+			for _, p := range tt.policies {
+				c, err := policyToABAC(p)
+				require.NoError(t, err)
+				converted = append(converted, c)
+			}
+			policy, rule := newABACAllowAttribution(converted).allowedBy(ctx, identity, "kv/orders", "read")
+			assert.Equal(t, tt.wantPolicy, policy)
+			assert.Equal(t, tt.wantRule, rule)
+		})
+	}
+}
