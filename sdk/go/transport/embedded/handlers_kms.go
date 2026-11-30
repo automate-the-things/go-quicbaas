@@ -139,11 +139,28 @@ func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface
 	if kms == nil {
 		return nil, NewServiceNotConfiguredError("KMS")
 	}
-	r, ok := req.(*service.ImportKeyRequest)
-	if !ok {
-		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "ImportKey", "*service.ImportKeyRequest", typeNameOf(req))
+	if r, ok := req.(*service.ImportKeyRequest); ok {
+		return kms.ImportKey(ctx, r)
 	}
-	return kms.ImportKey(ctx, r)
+	sdkReq, ok := req.(*kmsclient.ImportKeyRequest)
+	if !ok || sdkReq == nil {
+		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "ImportKey", "*service.ImportKeyRequest or *kms.ImportKeyRequest", typeNameOf(req))
+	}
+	if len(sdkReq.KeyMaterial) == 0 {
+		return nil, errors.NewInvalidInput("embedded.kms.ImportKey", "key material is required")
+	}
+	if sdkReq.Name == "" {
+		return nil, errors.NewInvalidInput("embedded.kms.ImportKey", "key name is required")
+	}
+	return kms.ImportKey(ctx, &service.ImportKeyRequest{
+		KeyMaterial:   sdkReq.KeyMaterial,
+		WrappingKeyID: sdkReq.WrappingKeyID,
+		KeyAttributes: sdkAlgToKeyAttributes(sdkReq.Algorithm),
+		Name:          sdkReq.Name,
+		Description:   sdkReq.Description,
+		Usage:         convertSDKUsagesToService(sdkReq.Usage),
+		Tags:          sdkReq.Tags,
+	})
 }
 
 func handleKMSGetKey(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
