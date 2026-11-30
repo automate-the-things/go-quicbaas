@@ -1690,8 +1690,9 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 		return NewRESTClient(t, cluster.asSystemAdmin())
 
 	case ProtocolGRPC:
-		// The gRPC client goes as the system admin too, sending the same
-		// bearer as the REST and QUIC clients as "authorization" metadata.
+		// This client sends the system admin's bearer as "authorization"
+		// metadata and serves only tenant lifecycle calls (create, delete);
+		// in-tenant calls go through setupTenantClient as the tenant's admin.
 		grpcClient, err := NewGRPCClient(cluster.grpcEndpoint, systemAdminGRPCCredentials(t, cluster))
 		require.NoError(t, err, "gRPC protocol must be available - ensure the test cluster is properly configured with gRPC endpoint")
 		return grpcClient
@@ -1699,8 +1700,9 @@ func requireProtocolClient(t *testing.T, protocol Protocol, cluster *testCluster
 	case ProtocolQUIC:
 		// QUIC client - uses SDK QUIC transport
 		require.NotEmpty(t, cluster.quicEndpoint, "QUIC endpoint must be configured for test cluster")
-		// The QUIC transport carries the same REST routes, so it also goes as
-		// the system admin, with the bearer fixed when the client is built.
+		// This client carries the system admin's bearer, fixed when it is
+		// built, and serves only tenant lifecycle calls; in-tenant calls go
+		// through setupTenantClient as the tenant's admin.
 		bearer, err := cluster.asSystemAdmin().bearer(context.Background())
 		require.NoError(t, err, "system admin bearer for the QUIC client")
 		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
@@ -1734,11 +1736,12 @@ func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.
 // returns the client that acts there, with the function that ends the
 // tenant's use; the caller defers it.
 //
-// REST, QUIC and Embedded: client creates tenantID as the system admin and
-// stays the client. The REST IAM routes act for the tenant the URL names
-// (tenantctx.AdminTarget); ending deletes the tenant.
+// REST and Embedded: client creates tenantID as the system admin and stays
+// the client. The REST client sends every in-tenant call as the tenant's
+// owner (inTenant); ending deletes the tenant.
 //
-// gRPC and the Unix socket: the IAM handlers resolve tenant_id with
+// gRPC, QUIC and the Unix socket: the system tenant has no reach into a
+// tenant once it has an owner, and the IAM handlers resolve tenant_id with
 // tenantctx.Target, which refuses a system caller naming another tenant
 // (#1150). The test therefore acts as the tenant's own admin, as a
 // production caller does: helpers.TenantAdmin provisions tenantID with its
@@ -1746,17 +1749,26 @@ func systemAdminGRPCCredentials(t *testing.T, cluster *testCluster) credentials.
 // admin's bearer. Ending closes that client.
 func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID, name string) (ProtocolClient, func()) {
 	t.Helper()
-	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket {
+	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket && protocol != ProtocolQUIC {
 		_, err := client.CreateTenant(ctx, tenantID, name, nil)
 		require.NoError(t, err, "[%s] create tenant %s", protocol, tenantID)
 		return client, func() { _ = client.DeleteTenant(ctx, tenantID) }
 	}
 
 	session := helpers.TenantAdmin(t, cluster.httpEndpoint, tenantID)
-	creds, err := dataplane.NewBearerCredentials(session.Bearer)
-	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
 
 	var tenantClient ProtocolClient
+	if protocol == ProtocolQUIC {
+		// The QUIC client fixes its bearer when it is built.
+		bearer, err := session.Bearer(ctx)
+		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
+		quicClient, dialErr := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
+		return quicClient, func() { _ = quicClient.Close() }
+	}
+
+	creds, err := dataplane.NewBearerCredentials(session.Bearer)
+	require.NoError(t, err, "[%s] tenant admin gRPC credentials for %s", protocol, tenantID)
 	if protocol == ProtocolUnixSocket {
 		unixClient, dialErr := NewUnixSocketClient(cluster.unixSocket, creds)
 		require.NoError(t, dialErr, "[%s] dial as the admin of %s", protocol, tenantID)
@@ -1972,10 +1984,8 @@ func TestRoleCRUD_AllProtocols(t *testing.T) {
 			ctx := context.Background()
 			tenantID := fmt.Sprintf("tenant-role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
-			// Setup: Create tenant
-			_, err := client.CreateTenant(ctx, tenantID, "Role Test Tenant", nil)
-			require.NoError(t, err)
-			defer client.DeleteTenant(ctx, tenantID)
+			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "Role Test Tenant")
+			defer endTenant()
 
 			roleID := fmt.Sprintf("role-%s-%d", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
