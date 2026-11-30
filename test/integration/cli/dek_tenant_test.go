@@ -75,14 +75,19 @@ func requireDEKTenantFails(t *testing.T, runner *TestRunner, cmd CommandDef, why
 }
 
 // TestDEKTenantKeyring drives the tenant DEK keyring through
-// `quicbaas dek tenant` on every transport, as a fresh tenant's admin: the
-// lifecycle (status, rotate, encrypt, decrypt, rewrap, retire), the AAD
-// binding, the refusal to retire the current version, and that a ciphertext
-// under a retired version is unreadable while its rewrapped copy opens.
+// `quicbaas dek tenant` on every transport in a fresh tenant, with two of its
+// identities: the tenant admin manages the keyring (status, rotate, retire)
+// and a tenant operator uses it (encrypt, decrypt, rewrap), as go-qrdb's
+// Admin role holds no data-encryption grant. It covers the lifecycle, the
+// AAD binding, the refusal to retire the current version, and that a
+// ciphertext under a retired version is unreadable while its rewrapped copy
+// opens.
 func TestDEKTenantKeyring(t *testing.T) {
 	RunForAllTransports(t, "TenantKeyring", func(t *testing.T, runner *TestRunner) {
-		// The keyring is tenant data: act as a fresh tenant's admin, so the
-		// keyring starts empty and version numbers are absolute.
+		// The keyring is tenant data: act in a fresh tenant, so the keyring
+		// starts empty and version numbers are absolute. The tenant admin
+		// rotates and retires; a tenant operator of the same tenant encrypts,
+		// decrypts and rewraps.
 		runner.ActAsTenantAdmin(UniqueKey("dek-tenant"))
 		tr := runner.transport
 
@@ -91,37 +96,45 @@ func TestDEKTenantKeyring(t *testing.T) {
 		require.Equal(t, uint64(0), status.CurrentVersion, "[%s] a fresh tenant has no keyring", tr)
 		require.Empty(t, status.Versions, "[%s] a fresh tenant has no keyring versions", tr)
 
+		op := runner.NewTenantOperatorSession()
+
 		status = dekTenantStatus{}
 		runDEKTenantJSON(t, runner, DEKTenantRotateCommand(), &status)
 		require.Equal(t, uint64(1), status.CurrentVersion, "[%s] the first rotate creates version 1", tr)
 
+		requireDEKTenantFails(t, runner, DEKTenantEncryptCommand(dekTenantPlaintextValue, dekTenantAADValue), "admin holds no dek:encrypt")
+
 		var ct1 dekTenantSealed
-		runDEKTenantJSON(t, runner, DEKTenantEncryptCommand(dekTenantPlaintextValue, dekTenantAADValue), &ct1)
-		require.NotEmpty(t, ct1.Ciphertext, "[%s] encrypt returned no ciphertext", tr)
-		require.Equal(t, uint64(1), ct1.Version, "[%s] encrypt seals under the current version", tr)
-
 		var opened dekTenantOpened
-		runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantAADValue), &opened)
-		assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] decrypt of ct1", tr)
-		assert.Equal(t, uint64(1), opened.Version, "[%s] decrypt of ct1 reports its version", tr)
+		runner.AsTenantOperator(op, func() {
+			runDEKTenantJSON(t, runner, DEKTenantEncryptCommand(dekTenantPlaintextValue, dekTenantAADValue), &ct1)
+			require.NotEmpty(t, ct1.Ciphertext, "[%s] encrypt returned no ciphertext", tr)
+			require.Equal(t, uint64(1), ct1.Version, "[%s] encrypt seals under the current version", tr)
 
-		requireDEKTenantFails(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantWrongAADValue), "wrong aad")
+			runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantAADValue), &opened)
+			assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] decrypt of ct1", tr)
+			assert.Equal(t, uint64(1), opened.Version, "[%s] decrypt of ct1 reports its version", tr)
+
+			requireDEKTenantFails(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantWrongAADValue), "wrong aad")
+		})
 
 		status = dekTenantStatus{}
 		runDEKTenantJSON(t, runner, DEKTenantRotateCommand(), &status)
 		require.Equal(t, uint64(2), status.CurrentVersion, "[%s] the second rotate creates version 2", tr)
 
 		var ct2 dekTenantSealed
-		runDEKTenantJSON(t, runner, DEKTenantRewrapCommand(ct1.Ciphertext, dekTenantAADValue), &ct2)
-		require.NotEmpty(t, ct2.Ciphertext, "[%s] rewrap returned no ciphertext", tr)
-		assert.Equal(t, uint64(1), ct2.FromVersion, "[%s] rewrap from version", tr)
-		assert.Equal(t, uint64(2), ct2.ToVersion, "[%s] rewrap to version", tr)
-		require.NotEqual(t, ct1.Ciphertext, ct2.Ciphertext, "[%s] rewrap must return a new ciphertext", tr)
+		runner.AsTenantOperator(op, func() {
+			runDEKTenantJSON(t, runner, DEKTenantRewrapCommand(ct1.Ciphertext, dekTenantAADValue), &ct2)
+			require.NotEmpty(t, ct2.Ciphertext, "[%s] rewrap returned no ciphertext", tr)
+			assert.Equal(t, uint64(1), ct2.FromVersion, "[%s] rewrap from version", tr)
+			assert.Equal(t, uint64(2), ct2.ToVersion, "[%s] rewrap to version", tr)
+			require.NotEqual(t, ct1.Ciphertext, ct2.Ciphertext, "[%s] rewrap must return a new ciphertext", tr)
 
-		opened = dekTenantOpened{}
-		runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct2.Ciphertext, dekTenantAADValue), &opened)
-		assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] decrypt of the rewrapped ct2", tr)
-		assert.Equal(t, uint64(2), opened.Version, "[%s] decrypt of ct2 reports version 2", tr)
+			opened = dekTenantOpened{}
+			runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct2.Ciphertext, dekTenantAADValue), &opened)
+			assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] decrypt of the rewrapped ct2", tr)
+			assert.Equal(t, uint64(2), opened.Version, "[%s] decrypt of ct2 reports version 2", tr)
+		})
 
 		requireDEKTenantFails(t, runner, DEKTenantRetireCommand(2), "current version")
 
@@ -140,12 +153,14 @@ func TestDEKTenantKeyring(t *testing.T) {
 		assert.True(t, retired[1], "[%s] version 1 is retired", tr)
 		assert.False(t, retired[2], "[%s] version 2 is not retired", tr)
 
-		// The proof that retirement makes data unreadable: ct1 was sealed
-		// under version 1, whose key is now destroyed.
-		requireDEKTenantFails(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantAADValue), "retired version")
+		runner.AsTenantOperator(op, func() {
+			// The proof that retirement makes data unreadable: ct1 was sealed
+			// under version 1, whose key is now destroyed.
+			requireDEKTenantFails(t, runner, DEKTenantDecryptCommand(ct1.Ciphertext, dekTenantAADValue), "retired version")
 
-		opened = dekTenantOpened{}
-		runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct2.Ciphertext, dekTenantAADValue), &opened)
-		assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] the rewrapped ct2 still opens after retire", tr)
+			opened = dekTenantOpened{}
+			runDEKTenantJSON(t, runner, DEKTenantDecryptCommand(ct2.Ciphertext, dekTenantAADValue), &opened)
+			assert.Equal(t, dekTenantPlaintextValue, opened.Plaintext, "[%s] the rewrapped ct2 still opens after retire", tr)
+		})
 	})
 }
