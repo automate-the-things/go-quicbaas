@@ -24,6 +24,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -68,7 +69,7 @@ func routePermissionFromContext(ctx context.Context) (routePermission, bool) {
 // handleServiceError, or as authorizeTenantLift answers, returns ok=false
 // and leaves r's context unresolved.
 func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
-	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param))
+	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), op, chi.URLParam(r, param), systemOperation(r), s.tenantOwnerProbe)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return nil, "", false
@@ -79,12 +80,6 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 		return nil, "", false
 	}
 	if tenantID != callerTenant {
-		if tenantctx.IsSystem(callerTenant) && readsTenantData(r) {
-			RespondError(w, r, http.StatusForbidden, &ForbiddenError{
-				Reason: "the system tenant cannot read another tenant's data",
-			})
-			return nil, "", false
-		}
 		if !s.authorizeTenantLift(w, r, tenantID) {
 			return nil, "", false
 		}
@@ -93,76 +88,43 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 	return ctx, tenantID, true
 }
 
-// tenantAdministeringRoutes are the registered routes, as "METHOD pattern"
-// with no trailing slash, on which a caller administers the tenant its URL
-// names: each creates, updates or deletes that tenant's records and answers
-// with only the record administered or a status. Every other route that
-// resolves its tenant through urlTenant reads the tenant's data, including
-// the POST routes that answer with a decision or result computed from the
-// tenant's stored records (policy validate, test, simulate and effective
-// permissions, MFA challenge and its verification).
-var tenantAdministeringRoutes = map[string]struct{}{
-	// OAuth applications.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/apps":                           {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/apps/{client_id}":                {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/apps/{client_id}":             {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret": {},
-	// Identity providers.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/providers":                 {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/providers/{provider_id}":    {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/providers/{provider_id}": {},
-	// Policies.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/policies":                 {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/policies/{policy_name}":    {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/policies/{policy_name}": {},
-	// Roles.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/roles":             {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/roles/{role_id}":    {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/roles/{role_id}": {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/roles/reconcile":   {},
-	// Users and their role bindings, account links and sessions.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users":                                 {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/users/{user_id}":                        {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}":                     {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/roles":                 {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}":        {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/links":                 {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}": {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/sessions":              {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/sessions":            {},
-	// GDPR consents, export and deletion requests (the export's data is
-	// read through GET routes, which this table never admits).
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent":                   {},
-	http.MethodPut + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw": {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}":       {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}":  {},
-	// MFA. Enrollment and backup codes answer with second-factor secrets,
-	// which are tenant data, so they are reads and stay off this list.
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify":                   {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}": {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa":                        {},
-	http.MethodPost + " /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":             {},
-	// WebAuthn credentials.
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials":                 {},
-	http.MethodDelete + " /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/{credential_id}": {},
-}
+// ownerInviteRoute is the registered route, as "METHOD pattern", through
+// which the system tenant issues a tenant's first owner invite.
+const ownerInviteRoute = http.MethodPost + " /api/v1/tenants/{tenant_id}/users"
 
-// readsTenantData reports whether r reads the data of the tenant its URL
-// names rather than administering it. It fails closed: a request
-// administers only when its method and registered route pattern are in
-// tenantAdministeringRoutes. It matches the route pattern, never the
-// request path, so a record named like a route segment changes nothing; a
-// request with no route context is a read.
-func readsTenantData(r *http.Request) bool {
+// systemOperation classifies r for tenantctx.SystemReach. It fails closed:
+// only the owner-invite route is FirstOwnerInvite; every other route, and a
+// request with no route context, is Other. It matches the route pattern,
+// never the request path.
+func systemOperation(r *http.Request) tenantctx.Operation {
 	rctx := chi.RouteContext(r.Context())
 	if rctx == nil {
-		return true
+		return tenantctx.Other
 	}
-	pattern := strings.TrimSuffix(rctx.RoutePattern(), "/")
-	_, administers := tenantAdministeringRoutes[r.Method+" "+pattern]
-	return !administers
+	if r.Method+" "+strings.TrimSuffix(rctx.RoutePattern(), "/") == ownerInviteRoute {
+		return tenantctx.FirstOwnerInvite
+	}
+	return tenantctx.Other
+}
+
+// tenantOwnerProbe is the tenantctx.OwnerProbe of the REST server: it asks
+// the identity store whether tenantID has an active owner. It fails closed:
+// no identity store counts as an owner existing.
+func (s *Server) tenantOwnerProbe(ctx context.Context, tenantID string) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	provider, ok := s.service.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	if !ok {
+		return true, nil
+	}
+	store, err := provider.GetIdentityStore(ctx)
+	if err != nil || store == nil {
+		return true, err
+	}
+	return store.HasActiveOwner(ctx, tenantID)
 }
 
 // authorizeTenantLift renders the route's own permission once more, in the
