@@ -320,16 +320,18 @@
   let checkSerial = $state('');
   let checking = $state(false);
   let checkResult = $state<{ revoked: boolean; message?: string } | null>(null);
+  let checkError = $state('');
 
   async function submitCheckRevoked(): Promise<void> {
     if (!checkSerial.trim()) return;
     checking = true;
     checkResult = null;
+    checkError = '';
     try {
       const client = await getSDKClient();
       checkResult = await client.ca.isRevoked(checkSerial.trim());
     } catch (err: unknown) {
-      checkResult = { revoked: false, message: err instanceof Error ? err.message : String(err) };
+      checkError = `Could not check revocation: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
       checking = false;
     }
@@ -448,7 +450,7 @@
       <ScanLine class="h-3 w-3" />
       Verify Certificate
     </button>
-    <button class="btn btn-ghost btn-xs gap-1" onclick={() => { showCheckRevokedDialog = true; checkSerial = ''; checkResult = null; }}>
+    <button class="btn btn-ghost btn-xs gap-1" onclick={() => { showCheckRevokedDialog = true; checkSerial = ''; checkResult = null; checkError = ''; }}>
       <Search class="h-3 w-3" />
       Check Revocation Status
     </button>
@@ -809,6 +811,9 @@
         <label class="label label-text" for="check-serial">Serial Number</label>
         <input id="check-serial" class="input input-bordered input-sm font-mono" type="text" bind:value={checkSerial} />
       </div>
+      {#if checkError}
+        <div class="alert alert-error text-sm mt-3" role="alert">{checkError}</div>
+      {/if}
       {#if checkResult}
         <div class="alert {checkResult.revoked ? 'alert-warning' : 'alert-success'} text-sm mt-3" role="alert">
           {checkResult.revoked ? 'Certificate is revoked.' : 'Certificate is not revoked.'}
