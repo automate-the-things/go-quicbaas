@@ -763,10 +763,46 @@ func provisionRegistrant(ctx context.Context, store *iam.IdentityStore, sess *re
 	if existing.Username != username {
 		opts.Username = &username
 	}
-	if existing.Lifecycle != state {
-		opts.Lifecycle = &state
+	target := adoptionLifecycle(existing.Lifecycle, state)
+	if existing.Lifecycle != target {
+		opts.Lifecycle = &target
 	}
-	return store.UpdateUser(ctx, sess.tenantID, existing.ID, opts)
+	updated, err := store.UpdateUser(ctx, sess.tenantID, existing.ID, opts)
+	if err != nil {
+		// Fail closed: an account the tenant requires to be held must not
+		// survive a failed adoption able to authenticate.
+		if !state.CanAuthenticate() && existing.Lifecycle.CanAuthenticate() {
+			err = errors.Join(err, closeAdoptedAccount(context.WithoutCancel(ctx), store, sess.tenantID, existing.ID))
+		}
+		return nil, err
+	}
+	return updated, nil
+}
+
+// adoptionLifecycle is the state an adopted account moves to when the
+// registration requires `want`. It never asks for a move the lifecycle table
+// rejects when `want` is a held state: an account that cannot reach `want`
+// keeps a state that cannot authenticate if it already holds one, and is
+// otherwise disabled, which an administrator's approval can still lift. A
+// required active state is passed through unchanged.
+func adoptionLifecycle(current, want iam.Lifecycle) iam.Lifecycle {
+	if current == want || current.CanTransitionTo(want) || want.CanAuthenticate() {
+		return want
+	}
+	if !current.CanAuthenticate() {
+		return current
+	}
+	return iam.LifecycleDisabled
+}
+
+// closeAdoptedAccount leaves an account that could not be adopted unable to
+// authenticate: disabled when the store allows it, deleted otherwise.
+func closeAdoptedAccount(ctx context.Context, store *iam.IdentityStore, tenantID string, userID uint64) error {
+	disabled := iam.LifecycleDisabled
+	if _, err := store.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{Lifecycle: &disabled}); err == nil {
+		return nil
+	}
+	return store.DeleteUser(ctx, tenantID, userID)
 }
 
 // --------------------------------------------------------------------------
