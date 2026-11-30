@@ -65,6 +65,22 @@ func TestUserCRUD(t *testing.T) {
 
 	email := generateUniqueEmail()
 
+	// The shared tenant also holds its bootstrap administrator, which may
+	// list before the test's user, so every later step acts on the ID the
+	// create returned and finds that user in a listing by ID.
+	var createdID uint64
+	findCreated := func(t *testing.T, users []iam.User) iam.User {
+		t.Helper()
+		require.NotZero(t, createdID, "the Create step must record the user's ID")
+		for _, u := range users {
+			if u.ID == createdID {
+				return u
+			}
+		}
+		require.Failf(t, "created user not listed", "user %d not in the tenant's users", createdID)
+		return iam.User{}
+	}
+
 	// Create user
 	t.Run("Create", func(t *testing.T) {
 		createReq := map[string]interface{}{
@@ -87,11 +103,11 @@ func TestUserCRUD(t *testing.T) {
 		assert.NotEmpty(t, user.ID)
 		assert.NotZero(t, user.Created)
 		assert.Equal(t, "engineering", user.Attributes["department"])
+		createdID = user.ID
 	})
 
 	// The system principal is refused the tenant's users, so the reads,
-	// update and delete below act as the tenant's admin. The session is
-	// opened after the create so the test's user is the tenant's first.
+	// update and delete below act as the tenant's admin.
 	admin := base.asTenantAdmin(t, tenantID)
 
 	// Get user
@@ -104,7 +120,7 @@ func TestUserCRUD(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
-		user := resp.Users[0]
+		user := findCreated(t, resp.Users)
 		assert.Equal(t, email, user.Email)
 		assert.Equal(t, tenantID, user.TenantID)
 	})
@@ -118,7 +134,7 @@ func TestUserCRUD(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
-		userID := resp.Users[0].ID
+		userID := findCreated(t, resp.Users).ID
 		updateReq := map[string]interface{}{
 			"name": "Updated User Name",
 			"attributes": map[string]interface{}{
@@ -144,7 +160,7 @@ func TestUserCRUD(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Users)
 
-		userID := resp.Users[0].ID
+		userID := findCreated(t, resp.Users).ID
 		err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		require.NoError(t, err)
 
