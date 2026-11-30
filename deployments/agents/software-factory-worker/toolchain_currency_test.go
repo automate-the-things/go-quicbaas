@@ -20,6 +20,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/semver"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/version"
 )
 
 // check-toolchain-currency.sh reads Node's newest release from the dist
@@ -58,6 +62,146 @@ func latestNode(t *testing.T, index string) (int, string) {
 		t.Fatalf("running %s: %v\n%s", toolchainCurrencyScript, err, out)
 	}
 	return exitErr.ExitCode(), string(out)
+}
+
+// fixtureNPMLatest is the release the fixture registry reports for both agent
+// CLIs, and the pin the full check is given for them.
+const fixtureNPMLatest = "1.0.0"
+
+// writeFixtureFile writes body at root/rel, creating its directories.
+func writeFixtureFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// checkGosecPin runs the full check, offline, over a toolchain.mk holding
+// only GOSEC_VERSION (and GOSEC_HELD_RELEASE when held is set), against a
+// fixture module proxy reporting latest for gosec and a fixture npm registry
+// for the two agent CLIs the script always checks.
+func checkGosecPin(t *testing.T, pin, held, latest string) (int, string) {
+	t.Helper()
+	dir := t.TempDir()
+	proxy := filepath.Join(dir, "proxy")
+	registry := filepath.Join(dir, "registry")
+	writeFixtureFile(t, proxy, "github.com/securego/gosec/v2/@latest", `{"Version":"`+latest+`"}`)
+	for _, pkg := range []string{"@anthropic-ai/claude-code", "@openai/codex"} {
+		writeFixtureFile(t, registry, "-/package/"+pkg+"/dist-tags", `{"latest":"`+fixtureNPMLatest+`"}`)
+	}
+	mk := "GOSEC_VERSION := " + pin + "\n"
+	if held != "" {
+		mk += "GOSEC_HELD_RELEASE := " + held + "\n"
+	}
+	toolchain := filepath.Join(dir, "toolchain.mk")
+	if err := os.WriteFile(toolchain, []byte(mk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", toolchainCurrencyScript, toolchain)
+	cmd.Env = append(os.Environ(),
+		"CLAUDE_CODE_VERSION="+fixtureNPMLatest,
+		"CODEX_VERSION="+fixtureNPMLatest,
+		"TOOLCHAIN_GOPROXY=file://"+proxy,
+		"TOOLCHAIN_NPM_REGISTRY=file://"+registry,
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return 0, string(out)
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running %s: %v\n%s", toolchainCurrencyScript, err, out)
+	}
+	return exitErr.ExitCode(), string(out)
+}
+
+// heldLine reports whether out has a held line naming name and release.
+func heldLine(out, name, release string) bool {
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, "held ") && strings.Contains(line, name) && strings.Contains(line, release) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestToolchainCurrency_HeldPinPassesWhileTheHeldReleaseIsLatest(t *testing.T) {
+	code, out := checkGosecPin(t, "v2.29.0", "v2.30.0", "v2.30.0")
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	if !heldLine(out, "GOSEC_VERSION", "v2.30.0") {
+		t.Errorf("no held line naming GOSEC_VERSION and v2.30.0\n%s", out)
+	}
+	if strings.Contains(out, "BEHIND") {
+		t.Errorf("a held pin is reported BEHIND\n%s", out)
+	}
+}
+
+func TestToolchainCurrency_HeldPinIsBehindPastTheHeldRelease(t *testing.T) {
+	code, out := checkGosecPin(t, "v2.29.0", "v2.30.0", "v2.31.0")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "BEHIND     GOSEC_VERSION") {
+		t.Errorf("no BEHIND line for GOSEC_VERSION\n%s", out)
+	}
+}
+
+func TestToolchainCurrency_PinWithNoHoldIsBehind(t *testing.T) {
+	code, out := checkGosecPin(t, "v2.29.0", "", "v2.30.0")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "BEHIND     GOSEC_VERSION") {
+		t.Errorf("no BEHIND line for GOSEC_VERSION\n%s", out)
+	}
+}
+
+func TestToolchainCurrency_HoldAtOrBelowThePinIsObsolete(t *testing.T) {
+	code, out := checkGosecPin(t, "v2.30.0", "v2.30.0", "v2.30.0")
+	if code != 1 {
+		t.Fatalf("exit %d, want 1\n%s", code, out)
+	}
+	if !strings.Contains(out, "OBSOLETE   GOSEC_HELD_RELEASE") {
+		t.Errorf("no OBSOLETE line for GOSEC_HELD_RELEASE\n%s", out)
+	}
+}
+
+// Every hold in the real toolchain.mk names a pin it holds back, and that pin
+// sorts before the held release.
+func TestToolchainCurrency_HoldsInToolchainMKHoldTheirPinBack(t *testing.T) {
+	pins, err := version.Toolchain()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"GOSEC_HELD_RELEASE", "GOLANGCI_HELD_RELEASE"} {
+		if _, ok := pins[want]; !ok {
+			t.Errorf("toolchain.mk has no %s", want)
+		}
+	}
+	for key, held := range pins {
+		prefix, ok := strings.CutSuffix(key, "_HELD_RELEASE")
+		if !ok {
+			continue
+		}
+		pin, ok := pins[prefix+"_VERSION"]
+		if !ok {
+			t.Errorf("%s holds no pin: toolchain.mk has no %s_VERSION", key, prefix)
+			continue
+		}
+		if !semver.IsValid(pin) || !semver.IsValid(held) {
+			t.Errorf("%s_VERSION %q or %s %q is not a semantic version", prefix, pin, key, held)
+			continue
+		}
+		if semver.Compare(pin, held) >= 0 {
+			t.Errorf("%s_VERSION %s does not sort before %s %s", prefix, pin, key, held)
+		}
+	}
 }
 
 func TestToolchainCurrency_NodeSkipsPrereleases(t *testing.T) {

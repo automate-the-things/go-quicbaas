@@ -9,8 +9,10 @@ GOLANGCI_VERSION := v2.15.0
 # Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
 # golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
 # chunks it type-checks apart, so pkg/orchestration (236 files) fails with
-# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it.
+# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it;
+# the currency check accepts the pin only while v2.30.0 is gosec's latest release.
 GOSEC_VERSION := v2.29.0
+GOSEC_HELD_RELEASE := v2.30.0
 # Pins the tool; govulncheck fetches its database at run time.
 GOVULNCHECK_VERSION := v1.10.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.

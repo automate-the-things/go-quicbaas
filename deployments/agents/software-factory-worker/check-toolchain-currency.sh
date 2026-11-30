@@ -78,7 +78,7 @@ latest_go() {
 }
 
 latest_goproxy() {
-	fetch "https://proxy.golang.org/$1/@latest" | json_string Version
+	fetch "${TOOLCHAIN_GOPROXY:-https://proxy.golang.org}/$1/@latest" | json_string Version
 }
 
 # The newest non-prerelease release, from where releases/latest redirects.
@@ -93,7 +93,9 @@ latest_github() {
 
 # The newest release in the dist index; prereleases (v27.0.0-alpha...) are
 # skipped, and an index with no release in it reads as none. NODE_DIST_INDEX
-# overrides where the index is read from (the tests point it at a fixture).
+# overrides where the index is read from (the tests point it at a fixture);
+# TOOLCHAIN_GOPROXY overrides the module proxy latest_goproxy reads, and
+# TOOLCHAIN_NPM_REGISTRY the registry latest_npm reads (the tests point them at a fixture).
 latest_node() {
 	fetch "${NODE_DIST_INDEX:-https://nodejs.org/dist/index.json}" |
 		first_match '"version" *: *"v[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*: *"([^"]*)"/\1/'
@@ -102,7 +104,7 @@ latest_node() {
 # From the dist-tags document, which holds nothing but tags: the /latest
 # manifest nests other "version" keys before its own (npm's has a 5.1.1).
 latest_npm() {
-	fetch "https://registry.npmjs.org/-/package/$1/dist-tags" | json_string latest
+	fetch "${TOOLCHAIN_NPM_REGISTRY:-https://registry.npmjs.org}/-/package/$1/dist-tags" | json_string latest
 }
 
 # The newest release on one major line: argument PACKAGE@MAJOR.
@@ -142,7 +144,9 @@ behind=0
 checked=0
 
 # check NAME PIN SOURCE: reports the pin and counts it behind when upstream's
-# latest release sorts after it, or when upstream cannot be read.
+# latest release sorts after it, or when upstream cannot be read. A NAME_VERSION
+# pin with a NAME_HELD_RELEASE is not behind while that release is upstream's
+# latest; the hold is obsolete once the pin sorts at or after the held release.
 check() {
 	local name="$1" pin="$2" kind="${3%%:*}" argument="${3#*:}" latest
 	checked=$((checked + 1))
@@ -154,6 +158,26 @@ check() {
 	local have want
 	have="$(normalize "$pin")"
 	want="$(normalize "$latest")"
+	local hold="" held=""
+	case "$name" in
+		*_VERSION)
+			hold="${name%_VERSION}_HELD_RELEASE"
+			held="${pins[$hold]:-}"
+			;;
+	esac
+	if [ -n "$held" ]; then
+		local stop
+		stop="$(normalize "$held")"
+		if [ "$(printf '%s\n%s\n' "$have" "$stop" | sort -V | sed -n '$p')" = "$have" ]; then
+			echo "OBSOLETE   $hold: pinned $pin, held $held"
+			behind=$((behind + 1))
+			return
+		fi
+		if [ "$want" = "$stop" ]; then
+			echo "held       $name $pin (latest $latest is held: $hold)"
+			return
+		fi
+	fi
 	if [ "$have" != "$want" ] && [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | sed -n '$p')" = "$want" ]; then
 		echo "BEHIND     $name: pinned $pin, latest $latest"
 		behind=$((behind + 1))
