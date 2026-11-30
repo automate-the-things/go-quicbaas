@@ -223,6 +223,16 @@ describe('RAGView document view', () => {
     });
   }
 
+  it('a failed document listing shows the error', async () => {
+    mockListDocuments.mockRejectedValue(new Error('boom'));
+    render(RAGView);
+    const inputs = screen.getAllByPlaceholderText('e.g. docs');
+    await fireEvent.input(inputs[1], { target: { value: 'docs' } });
+    await fireEvent.click(screen.getByRole('button', { name: /List documents/i }));
+
+    expect(await screen.findByText(/failed to load documents: boom/i)).toBeInTheDocument();
+  });
+
   it('the View button calls client.rag.getDocument with the id', async () => {
     await listDocs();
     await fireEvent.click(screen.getByRole('button', { name: 'View document #42' }));
