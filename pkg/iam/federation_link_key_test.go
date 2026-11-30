@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -469,6 +470,214 @@ func recreateProvider(ctx context.Context, providers ProviderStorage, loaded *Ex
 	next := *loaded
 	next.Created = loaded.Created.Add(time.Second)
 	return providers.CreateProvider(ctx, &next)
+}
+
+// changingProviderStorage counts GetProvider calls. On call number changeAt
+// it first runs change, then reads through, so the change lands in exactly
+// that read. A changeAt of 0 only counts.
+type changingProviderStorage struct {
+	ProviderStorage
+	mu        sync.Mutex
+	calls     int
+	changeAt  int
+	change    func(context.Context) error
+	changed   bool
+	changeErr error
+	// witness, when set, is evaluated on every read; lastWitness keeps the
+	// value seen by the latest read.
+	witness     func() bool
+	lastWitness bool
+}
+
+func (s *changingProviderStorage) GetProvider(ctx context.Context, tenantID, providerID string) (*ExternalProvider, error) {
+	seen := s.witness != nil && s.witness()
+	s.mu.Lock()
+	s.calls++
+	s.lastWitness = seen
+	fire := s.changeAt > 0 && s.calls == s.changeAt && s.change != nil
+	s.mu.Unlock()
+	if fire {
+		err := s.change(ctx)
+		s.mu.Lock()
+		s.changed, s.changeErr = true, err
+		s.mu.Unlock()
+	}
+	return s.ProviderStorage.GetProvider(ctx, tenantID, providerID)
+}
+
+// linkFlowRun is the outcome of one federated link flow.
+type linkFlowRun struct {
+	err        error
+	calls      int
+	changed    bool
+	changeErr  error
+	afterWork  bool // the last provider read came after the flow's work
+	links      *MemoryFederationStorage
+	providerID string
+	externalID string
+	userID     uint64 // 0 when the flow has no pre-existing user
+}
+
+// TestProviderChangedBeforeCreateLink_RefusesLink pins the provider re-check
+// that sits right before each CreateLink. A first run of each flow with no
+// change counts n, its GetProvider calls; a fresh run then changes the
+// provider inside read n. Read n is the last re-read of the flow: the check
+// right before CreateLink in processAuthentication's email-link path and JIT
+// path, and the one right before CreateLink in LinkAccount. The earlier
+// checks have already passed by then, so only that last check can refuse.
+func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
+	ctx := context.Background()
+	changes := []struct {
+		name   string
+		change func(ProviderStorage, *ExternalProvider) error
+	}{
+		{"recreated", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return recreateProvider(ctx, p, loaded)
+		}},
+		{"deleted", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return p.DeleteProvider(ctx, loaded.TenantID, loaded.ID)
+		}},
+	}
+
+	type changeFunc = func(ProviderStorage, *ExternalProvider) error
+	newStores := func(t *testing.T) (*MemoryProviderStorage, *changingProviderStorage, *MemoryFederationStorage, *DefaultFederationManager, *IdentityStore) {
+		inner := NewMemoryProviderStorage()
+		wrapper := &changingProviderStorage{ProviderStorage: inner}
+		links := NewMemoryFederationStorage()
+		manager, identityStore, _ := newKeyTestManager(t, wrapper, links)
+		return inner, wrapper, links, manager, identityStore
+	}
+	arm := func(wrapper *changingProviderStorage, inner ProviderStorage, loaded *ExternalProvider, changeAt int, change changeFunc) {
+		wrapper.changeAt = changeAt
+		if change != nil {
+			wrapper.change = func(context.Context) error { return change(inner, loaded) }
+		}
+	}
+	finish := func(wrapper *changingProviderStorage, run linkFlowRun) linkFlowRun {
+		wrapper.mu.Lock()
+		defer wrapper.mu.Unlock()
+		run.calls, run.changed, run.changeErr = wrapper.calls, wrapper.changed, wrapper.changeErr
+		run.afterWork = wrapper.lastWitness
+		return run
+	}
+
+	flows := []struct {
+		name string
+		// reads is the flow's GetProvider count: one per provider check.
+		// A removed check changes it.
+		reads int
+		// witnessed: the flow sets a witness of the work that comes before
+		// the last check (JIT provisioning, the LinkAccount userinfo call).
+		witnessed bool
+		run       func(t *testing.T, changeAt int, change changeFunc) linkFlowRun
+	}{
+		{"JIT", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+			inner, wrapper, links, manager, identityStore := newStores(t)
+			wrapper.witness = func() bool {
+				_, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+				return err == nil
+			}
+			provider := createTestProvider("tenant1", "okta")
+			provider.ApplyDefaults()
+			provider.ID = "provider-jit"
+			provider.AutoProvision = true
+			provider.AllowLinking = false
+			loaded := persistTestProvider(t, inner, provider)
+			arm(wrapper, inner, loaded, changeAt, change)
+
+			claims := map[string]interface{}{
+				"sub":            "jit-user",
+				"email":          "jit@example.com",
+				"email_verified": true,
+			}
+			state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+			_, err := manager.processAuthentication(ctx, loaded, claims, state)
+			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "jit-user"})
+		}},
+		{"email", 2, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+			inner, wrapper, links, manager, identityStore := newStores(t)
+			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+				Email:    "linkable@example.com",
+				Username: "linkable",
+			})
+			require.NoError(t, err)
+
+			provider := createTestProvider("tenant1", "okta")
+			provider.ApplyDefaults()
+			provider.ID = "provider-link"
+			provider.AutoProvision = false
+			provider.AllowLinking = true
+			loaded := persistTestProvider(t, inner, provider)
+			arm(wrapper, inner, loaded, changeAt, change)
+
+			claims := map[string]interface{}{
+				"sub":            "link-user",
+				"email":          "linkable@example.com",
+				"email_verified": true,
+			}
+			state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+			_, err = manager.processAuthentication(ctx, loaded, claims, state)
+			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "link-user", userID: user.ID})
+		}},
+		{"LinkAccount", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+			inner, wrapper, links, manager, identityStore := newStores(t)
+			var served atomic.Bool
+			wrapper.witness = served.Load
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served.Store(true)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+			}))
+			t.Cleanup(srv.Close)
+
+			provider := createTestProvider("tenant1", "okta")
+			provider.ID = "provider-link"
+			provider.UserInfoURL = srv.URL
+			provider.ApplyDefaults()
+			loaded := persistTestProvider(t, inner, provider)
+
+			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+				ID:       "user-link",
+				Email:    "u@example.com",
+				Username: "ulink",
+			})
+			require.NoError(t, err)
+			arm(wrapper, inner, loaded, changeAt, change)
+
+			err = manager.LinkAccount(ctx, user.ID, "tenant1", loaded.ID, "ext-token")
+			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "ext-abc", userID: user.ID})
+		}},
+	}
+
+	for _, change := range changes {
+		for _, flow := range flows {
+			t.Run(change.name+"/"+flow.name, func(t *testing.T) {
+				probe := flow.run(t, 0, nil)
+				require.NoError(t, probe.err, "the unchanged flow links")
+				_, err := probe.links.GetLinkByExternal(ctx, probe.providerID, probe.externalID)
+				require.NoError(t, err, "the unchanged flow writes its link")
+				n := probe.calls
+				require.Equal(t, flow.reads, n, "one provider read per provider check")
+				if flow.witnessed {
+					require.True(t, probe.afterWork, "the last provider read follows the flow's work")
+				}
+
+				got := flow.run(t, n, change.change)
+				require.True(t, got.changed, "the change ran in the last provider read")
+				require.NoError(t, got.changeErr)
+				require.Equal(t, n, got.calls, "the refused flow makes no further provider read")
+				requireProviderChanged(t, got.err)
+
+				_, err = got.links.GetLinkByExternal(ctx, got.providerID, got.externalID)
+				assert.ErrorIs(t, err, ErrLinkNotFound, "no link is created")
+				if got.userID != 0 {
+					userLinks, err := got.links.GetLinksByUser(ctx, got.userID)
+					require.NoError(t, err)
+					assert.Empty(t, userLinks)
+				}
+			})
+		}
+	}
 }
 
 // requireProviderChanged asserts err is the refusal of a request whose

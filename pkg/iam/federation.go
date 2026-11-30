@@ -795,12 +795,6 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		}
 	}
 
-	// The provider must still be the one read above: a delete and re-create
-	// under the same ID while the claims were fetched refuses the link.
-	if err := m.confirmProviderCurrent(ctx, tenantID, provider, "iam.federation.link"); err != nil {
-		return err
-	}
-
 	// Create identity link
 	now := time.Now()
 	identity := &FederatedIdentity{
@@ -817,6 +811,12 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		Updated:       now,
 	}
 
+	// The provider must still be the one read above: a delete and re-create
+	// under the same ID while the claims were fetched refuses the link. This
+	// is the last step before the link is written.
+	if err := m.confirmProviderCurrent(ctx, tenantID, provider, "iam.federation.link"); err != nil {
+		return err
+	}
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"failed to create identity link", err)
