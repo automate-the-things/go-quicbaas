@@ -77,15 +77,7 @@ func setupUserForMFATests(t *testing.T, cluster *testCluster) (string, string) {
 // assertion is about a user the test creates (or a fixed nonexistent user).
 func sharedMFATenantID(t *testing.T, cluster *testCluster) string {
 	t.Helper()
-	return sharedTenantFor(t, cluster.httpEndpoint, "mfa", func(t *testing.T) string {
-		tenantID := generateUniqueTenantID()
-		createTenantReq := map[string]interface{}{
-			"id":   tenantID,
-			"name": "MFA Test Tenant",
-		}
-		require.NoError(t, cluster.postJSON("/api/v1/tenants", createTenantReq, nil))
-		return tenantID
-	}).id
+	return provisionSharedTenant(t, cluster.httpEndpoint, "mfa", generateUniqueTenantID).id
 }
 
 // cleanupMFATests cleans up test resources.

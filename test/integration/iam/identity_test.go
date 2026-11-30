@@ -47,9 +47,7 @@ func setupTenantForTests(t *testing.T, cluster *testCluster) string {
 // from a baseline it reads first.
 func sharedTenantForTests(t *testing.T, cluster *testCluster, name string) string {
 	t.Helper()
-	return sharedTenantFor(t, cluster.httpEndpoint, name, func(t *testing.T) string {
-		return setupTenantForTests(t, cluster)
-	}).id
+	return provisionSharedTenant(t, cluster.httpEndpoint, name, generateUniqueTenantID).id
 }
 
 // TestUserCRUD tests complete user lifecycle.

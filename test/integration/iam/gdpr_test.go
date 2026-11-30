@@ -2123,11 +2123,7 @@ func createTestTenant(t *testing.T, cluster *testCluster, tenantID string) {
 // uniquely (generateGDPRUserID / createTestUser), so the GDPR tests share it.
 func sharedGDPRTenantID(t *testing.T, cluster *testCluster) string {
 	t.Helper()
-	return sharedTenantFor(t, cluster.httpEndpoint, "gdpr", func(t *testing.T) string {
-		tenantID := generateUniqueTenantID()
-		createTestTenant(t, cluster, tenantID)
-		return tenantID
-	}).id
+	return provisionSharedTenant(t, cluster.httpEndpoint, "gdpr", generateUniqueTenantID).id
 }
 
 // cleanupTestTenant removes a test tenant.
