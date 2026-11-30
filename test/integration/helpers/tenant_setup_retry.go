@@ -75,10 +75,10 @@ func leaderLossError(err error) bool {
 // error is returned at once, and when the window or ctx ends the last error
 // is returned unchanged.
 func retryTenantSetup(ctx context.Context, op, tenantID string, call func() error) error {
-	start := time.Now()
+	start := tenantSetupNow()
 	err := call()
 	for attempt := 1; err != nil && leaderLossError(err); attempt++ {
-		remaining := tenantSetupRetryWindow - time.Since(start)
+		remaining := tenantSetupRetryWindow - tenantSetupNow().Sub(start)
 		if remaining <= 0 || ctx.Err() != nil {
 			return err
 		}
@@ -86,19 +86,31 @@ func retryTenantSetup(ctx context.Context, op, tenantID string, call func() erro
 		if pause > remaining {
 			pause = remaining
 		}
-		timer := time.NewTimer(pause)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if tenantSetupSleep(ctx, pause) != nil {
 			return err
-		case <-timer.C:
 		}
 		// The pause can end the window: no call starts after it.
-		if time.Since(start) >= tenantSetupRetryWindow {
+		if tenantSetupNow().Sub(start) >= tenantSetupRetryWindow {
 			return err
 		}
 		log.Printf("tenant setup retry after leader loss: op=%s tenant=%s attempt=%d: %v", op, tenantID, attempt, err)
 		err = call()
 	}
 	return err
+}
+
+// tenantSetupNow is the clock retryTenantSetup reads; tests replace it.
+var tenantSetupNow = time.Now
+
+// tenantSetupSleep pauses retryTenantSetup for d. It returns ctx.Err() when
+// ctx ends first and nil when the pause is over; tests replace it.
+var tenantSetupSleep = func(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

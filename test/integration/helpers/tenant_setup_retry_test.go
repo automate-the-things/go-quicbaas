@@ -76,6 +76,33 @@ func shrinkTenantSetupRetry(t *testing.T, window, pause time.Duration) {
 	})
 }
 
+// fakeClock is the clock retryTenantSetup reads in a test: time moves only
+// when the helper pauses, by exactly the pause.
+type fakeClock struct {
+	start  time.Time
+	offset time.Duration
+}
+
+// elapsed is the fake time that has passed since the clock was installed.
+func (c *fakeClock) elapsed() time.Duration { return c.offset }
+
+// fakeTenantSetupClock installs a fake clock for tenantSetupNow and
+// tenantSetupSleep until the test ends. A pause returns at once, after
+// moving the clock forward by its length, so no assertion depends on the
+// scheduler.
+func fakeTenantSetupClock(t *testing.T) *fakeClock {
+	t.Helper()
+	c := &fakeClock{start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	oldNow, oldSleep := tenantSetupNow, tenantSetupSleep
+	tenantSetupNow = func() time.Time { return c.start.Add(c.offset) }
+	tenantSetupSleep = func(ctx context.Context, d time.Duration) error {
+		c.offset += d
+		return ctx.Err()
+	}
+	t.Cleanup(func() { tenantSetupNow, tenantSetupSleep = oldNow, oldSleep })
+	return c
+}
+
 func TestTenantSetupRetry(t *testing.T) {
 	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
 
@@ -117,13 +144,13 @@ func TestTenantSetupRetry(t *testing.T) {
 		// third call may start and the helper returns when the window ends.
 		window := 300 * time.Millisecond
 		shrinkTenantSetupRetry(t, window, 250*time.Millisecond)
+		clock := fakeTenantSetupClock(t)
 		calls := 0
-		start := time.Now()
 		err := retryTenantSetup(context.Background(), "provision", "t3", func() error {
 			calls++
 			return badStatus(503, "unavailable")
 		})
-		elapsed := time.Since(start)
+		elapsed := clock.elapsed()
 		var bad *AuthBadStatusError
 		if !errors.As(err, &bad) || bad.Status != 503 {
 			t.Fatalf("err = %v, want the 503", err)
@@ -132,10 +159,10 @@ func TestTenantSetupRetry(t *testing.T) {
 			t.Fatalf("calls = %d, want 2: no call may start after the window", calls)
 		}
 		if elapsed < window {
-			t.Fatalf("returned after %v, before the window ended", elapsed)
+			t.Fatalf("returned after %v of fake time, before the window ended", elapsed)
 		}
-		if elapsed > window+150*time.Millisecond {
-			t.Fatalf("returned after %v, past the %v window", elapsed, window)
+		if elapsed > window {
+			t.Fatalf("returned after %v of fake time, past the %v window", elapsed, window)
 		}
 	})
 
