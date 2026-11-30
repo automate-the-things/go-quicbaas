@@ -95,17 +95,17 @@ done
 grep -q '^Package durations:$' "$tmp/out" || fail "all pass: no duration table"
 grep -q '^package example/a' "$tmp/log" || fail "all pass: the summary is not in the log"
 
-# (i-a) The untimed pre-build runs once, before the first package, over every
+# (ia) The untimed pre-build runs once, before the first package, over every
 # package with -exec /bin/true.
 [ "$(wc -l <"$tmp/ran.prebuild" | tr -d ' ')" = 1 ] ||
 	fail "pre-build: ran '$(cat "$tmp/ran.prebuild")', want one call"
 grep -q -- '^0 .*-exec /bin/true example/a example/b example/c example/d$' "$tmp/ran.prebuild" ||
 	fail "pre-build: ran '$(cat "$tmp/ran.prebuild")', want before example/a, over every package"
 
-# (i-b) A passing pre-build logs how many binaries it built.
+# (ib) A passing pre-build logs how many binaries it built.
 grep -q '^prebuilt 4 test binaries in [0-9]*s$' "$tmp/out" || fail "pre-build: no prebuilt line"
 
-# (i-c) A failed pre-build fails the run, but every package still runs.
+# (ic) A failed pre-build fails the run, but every package still runs.
 status=0
 STUB_GO_PREBUILD_EXIT=1 run_suite || status=$?
 [ "$status" = 1 ] || fail "pre-build fails: exit $status, want 1"
