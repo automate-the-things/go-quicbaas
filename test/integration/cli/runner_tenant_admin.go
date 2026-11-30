@@ -188,9 +188,13 @@ func (s *tenantAdminSession) prepare(t *testing.T) error {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantAdminLoginTimeout)
 	defer cancel()
 
+	start := time.Now()
 	bearer, expiresAt, err := s.admin.BearerSession(ctx)
 	if err != nil {
 		return &TenantAdminModeError{Step: "tenant admin login", TenantID: s.tenantID, Cause: err}
+	}
+	if s.bearer == "" {
+		t.Logf("tenant %s: session's first admin login took %s", s.tenantID, time.Since(start))
 	}
 	if bearer == s.bearer {
 		return nil
