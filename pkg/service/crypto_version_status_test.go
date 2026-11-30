@@ -381,6 +381,70 @@ func TestUpdateKeyStatus_AlternatingAcrossNodes_RealXKMS(t *testing.T) {
 	shared.failGet = false
 }
 
+// A grace-period disable reads the replicated version status, not this
+// node's cache: a version another node re-enabled is disabled again, and a
+// failed status lookup fails the disable.
+func TestDisableKeyVersion_GraceJobReadsReplicatedStatus_RealXKMS(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	shared := &getFailingKVStore{mockKVStore: newMockKVStore()}
+	newNode := func() (*kmsServiceImpl, *cryptoService) {
+		logger := newMockLogger()
+		kmsSvc := newKMSService(manager, logger)
+		kmsSvc.SetKVStore(shared)
+		cs := newCryptoService(crypto.NewMemoryCryptoManager(manager), manager, logger, kmsSvc.GetSafetyTracker())
+		cs.kmsSvc = kmsSvc
+		return kmsSvc, cs
+	}
+	kmsA, _ := newNode()
+	kmsB, csB := newNode()
+	ctx := systemTenantCtx()
+
+	const keyID = "vstatus-grace-disable-key"
+	_, err := kmsA.GenerateKey(ctx, &GenerateKeyRequest{
+		Name:  keyID,
+		Usage: []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			StoreType:          xkmssdk.StoreType("software"),
+			KeyType:            xkmssdk.KeyTypeEncryption,
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+		},
+	})
+	require.NoError(t, err)
+	v1, err := csB.Encrypt(ctx, &EncryptRequest{KeyID: keyID, Plaintext: []byte("sealed under v1")})
+	require.NoError(t, err)
+	_, err = kmsA.RotateKey(ctx, &RotateKeyRequest{KeyID: keyID})
+	require.NoError(t, err)
+
+	scoped, err := scopeKeyID(ctx, keyID)
+	require.NoError(t, err)
+
+	// Node A's grace job disables v1 and caches it disabled.
+	_, err = kmsA.disableKeyVersion(ctx, scoped, 1)
+	require.NoError(t, err)
+	// Node B re-enables v1.
+	resp, err := kmsB.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyID, Version: 1, Status: KeyStatusEnabled})
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusDisabled, resp.OldStatus)
+	// Node A's grace job runs again; it must read the replicated enable.
+	resp, err = kmsA.disableKeyVersion(ctx, scoped, 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusEnabled, resp.OldStatus, "node A must read the replicated enable, not its stale cache")
+	status, err := kmsB.authoritativeVersionStatus(ctx, scoped, 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusDisabled, status, "node A's second disable must be written")
+	_, err = csB.Decrypt(ctx, &DecryptRequest{KeyID: keyID, Ciphertext: v1.Ciphertext})
+	var disabled *KeyVersionDisabledError
+	require.ErrorAs(t, err, &disabled)
+
+	// A status lookup that fails fails the disable (fail closed).
+	shared.failGet = true
+	_, err = kmsA.disableKeyVersion(ctx, scoped, 1)
+	require.Error(t, err)
+	shared.failGet = false
+}
+
 // TestCryptoDecrypt_FailedDisableWriteStaysDisabled_RealXKMS persists an
 // enabled record for v1, then makes the disable write fail. The disable must
 // report failure, the node must still refuse v1 ciphertexts rather than trust

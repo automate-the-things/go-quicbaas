@@ -2725,8 +2725,15 @@ func (k *kmsServiceImpl) disableKeyVersion(ctx context.Context, keyID string, ve
 		return nil, NewError(errors.ErrInvalidInput, "kms.disableKeyVersion", "version must be positive")
 	}
 
-	// Get current version status
-	oldStatus, _ := k.getVersionStatus(ctx, keyID, version)
+	// Read the replicated status, not this node's cache: another node may
+	// have re-enabled the version since this node cached it as disabled.
+	oldStatus, err := k.authoritativeVersionStatus(ctx, keyID, version)
+	if err != nil {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("storage_error", "disable_key_version").Inc()
+		}
+		return nil, err
+	}
 	if oldStatus == "" {
 		oldStatus = KeyStatusEnabled
 	}
