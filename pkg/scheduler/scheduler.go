@@ -1889,6 +1889,13 @@ func (s *SchedulerEngine) persistJobOutcome(ctx context.Context, job *Job, apply
 	switch {
 	case isJobNotFound(getErr), getErr == nil && current == nil:
 		// Job was deleted concurrently; do not resurrect it.
+		if res := runResultOf(ctx); res != nil {
+			// A remote worker waits on this run: it is told the run is
+			// no longer open, and no history is written for the deleted
+			// job.
+			res.won = false
+			return false
+		}
 		return true
 	case getErr == nil:
 		next := *current

@@ -317,6 +317,41 @@ func TestRemoteHandler_AStandaloneEngineRefusesARunItIsNotWaitingOn(t *testing.T
 	}
 }
 
+// TestRemoteHandler_AStandaloneEngineRefusesAResultForADeletedJob: the job
+// of a remote run is deleted while the worker holds the run. The worker's
+// result is refused as no longer open, and no history is written for the
+// deleted job, which stays deleted.
+func TestRemoteHandler_AStandaloneEngineRefusesAResultForADeletedJob(t *testing.T) {
+	storage := newMockJobStorage()
+	engine := New(DefaultConfig(), storage)
+	job := seedRunningJob(t, storage, remoteJob(time.Minute))
+
+	done := fire(engine, job)
+	run := openRun(t, engine, job.ID)
+	if err := storage.DeleteJob(context.Background(), job.ID, "tenant-a"); err != nil {
+		t.Fatalf("DeleteJob: %v", err)
+	}
+	before := storage.saveExecutionCount.Load()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, &JobResult{Success: true, Message: "renewed"}, nil)
+	if !errors.Is(err, ErrRemoteRunNotOpen) {
+		t.Fatalf("CompleteRemoteRun for a deleted job = %v, want ErrRemoteRunNotOpen", err)
+	}
+	waitDone(t, done)
+
+	storage.mu.RLock()
+	_, present := storage.jobs[job.ID]
+	storage.mu.RUnlock()
+	if present {
+		t.Fatal("the deleted job was recreated")
+	}
+	if after := storage.saveExecutionCount.Load(); after != before {
+		t.Fatalf("%d history records were written for the deleted job", after-before)
+	}
+}
+
 // TestRemoteHandler_ClusteredCompletionOnAnotherNode: the worker reports to a
 // node other than the one that fired the run. That node concludes it through
 // the run guard and records it; the firing node's wait then times out, loses
