@@ -17,6 +17,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // --------------------------------------------------------------------------
@@ -174,6 +176,99 @@ func newRegSession(tenantID, tenantName, email, isolationMode string, ttlSeconds
 		isolationMode: isolationMode,
 		expiresAt:     time.Now().Add(time.Duration(ttlSeconds) * time.Second),
 	}
+}
+
+// selfRegFinishState is the lifecycle RegisterSelfFinish asks for.
+func selfRegFinishState(cfg config.IAMSelfServiceRegistrationConfig) iam.Lifecycle {
+	if cfg.RequireAdminApproval || cfg.RequireEmailVerification {
+		return iam.LifecyclePending
+	}
+	return iam.LifecycleActive
+}
+
+// TestProvisionRegistrant_AdoptsCeremonyAccountInRequiredState covers finish
+// adopting the account the passkey ceremony already created active. The
+// lifecycle table has no active -> pending move, so a held registration must
+// still succeed and leave the account unable to authenticate.
+func TestProvisionRegistrant_AdoptsCeremonyAccountInRequiredState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cfg        config.IAMSelfServiceRegistrationConfig
+		wantUsable bool
+	}{
+		{"admin approval", config.IAMSelfServiceRegistrationConfig{RequireAdminApproval: true}, false},
+		{"email verification", config.IAMSelfServiceRegistrationConfig{RequireEmailVerification: true}, false},
+		{"no gates", config.IAMSelfServiceRegistrationConfig{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			mem := iam.NewMemoryStorage()
+			store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+			sess := newRegSession("acme", "Acme", "alice@acme.example", "keyspace", 60)
+			sess.displayName = "Alice"
+
+			ceremony, err := store.CreateUser(ctx, "acme", iam.CreateUserOptions{
+				Email:     sess.email,
+				Username:  deriveHandle(sess.email),
+				Lifecycle: iam.LifecycleActive,
+			})
+			require.NoError(t, err)
+
+			got, err := provisionRegistrant(ctx, store, sess, selfRegFinishState(tc.cfg))
+			require.NoError(t, err, "finish must succeed")
+			require.Equal(t, ceremony.ID, got.ID, "finish adopts the ceremony's account")
+
+			stored, err := store.GetUser(ctx, "acme", ceremony.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantUsable, stored.Lifecycle.CanAuthenticate(),
+				"stored lifecycle %q", stored.Lifecycle)
+			if tc.wantUsable {
+				assert.Equal(t, iam.LifecycleActive, stored.Lifecycle)
+			}
+		})
+	}
+}
+
+// TestProvisionRegistrant_CreatesHeldAccountPending covers finish when no
+// account exists yet: a held registration creates it pending.
+func TestProvisionRegistrant_CreatesHeldAccountPending(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.IAMSelfServiceRegistrationConfig
+		want iam.Lifecycle
+	}{
+		{"admin approval", config.IAMSelfServiceRegistrationConfig{RequireAdminApproval: true}, iam.LifecyclePending},
+		{"email verification", config.IAMSelfServiceRegistrationConfig{RequireEmailVerification: true}, iam.LifecyclePending},
+		{"no gates", config.IAMSelfServiceRegistrationConfig{}, iam.LifecycleActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			mem := iam.NewMemoryStorage()
+			store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+			sess := newRegSession("acme", "Acme", "alice@acme.example", "keyspace", 60)
+			sess.displayName = "Alice"
+
+			got, err := provisionRegistrant(ctx, store, sess, selfRegFinishState(tc.cfg))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Lifecycle)
+		})
+	}
+}
+
+// TestAdoptionLifecycle_NeverRequestsARejectedMove pins that the adoption
+// target is always reachable from the current state, and that a held target
+// never yields a state that can authenticate.
+func TestAdoptionLifecycle_NeverRequestsARejectedMove(t *testing.T) {
+	all := []iam.Lifecycle{
+		iam.LifecyclePending, iam.LifecycleActive, iam.LifecycleSuspended,
+		iam.LifecycleLocked, iam.LifecycleDisabled, iam.LifecycleDeleting,
+	}
+	for _, current := range all {
+		target := adoptionLifecycle(current, iam.LifecyclePending)
+		assert.True(t, current.CanTransitionTo(target), "%s -> %s is rejected", current, target)
+		assert.False(t, target.CanAuthenticate(), "%s adopted for a held registration became %s", current, target)
+	}
+	assert.Equal(t, iam.LifecycleActive, adoptionLifecycle(iam.LifecyclePending, iam.LifecycleActive))
 }
 
 // --------------------------------------------------------------------------

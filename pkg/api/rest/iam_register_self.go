@@ -797,7 +797,7 @@ func adoptionLifecycle(current, want iam.Lifecycle) iam.Lifecycle {
 
 // closeAdoptedAccount leaves an account that could not be adopted unable to
 // authenticate: disabled when the store allows it, deleted otherwise.
-func closeAdoptedAccount(ctx context.Context, store *iam.IdentityStore, tenantID, userID string) error {
+func closeAdoptedAccount(ctx context.Context, store *iam.IdentityStore, tenantID string, userID uint64) error {
 	disabled := iam.LifecycleDisabled
 	if _, err := store.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{Lifecycle: &disabled}); err == nil {
 		return nil
