@@ -380,14 +380,9 @@ func sharedIAMCLITenantID(t *testing.T) string {
 // tenant deleted when t ends.
 func iamCLITenantAdmin(t *testing.T, tenantID string) *helpers.TenantAdminSession {
 	t.Helper()
-	sharedTenants.Lock()
-	for _, s := range sharedTenants.byName {
-		if s.id == tenantID && s.admin != nil {
-			sharedTenants.Unlock()
-			return s.admin
-		}
+	if s := sharedTenantAdmin(tenantID); s != nil {
+		return s
 	}
-	sharedTenants.Unlock()
 	return helpers.TenantAdmin(t, getRESTEndpointForCLI(), tenantID)
 }
 

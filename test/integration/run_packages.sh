@@ -84,10 +84,13 @@ IAM_PACKAGE_KILL_TIMEOUT=${IAM_PACKAGE_KILL_TIMEOUT:-31m}
 # barrier_test.go spawns per-test daemons), at about 2 s each:
 #   523 s + 15 s (TestBarrierAuthPosture_DefaultDeny) + 551 x 2 s = 1640 s,
 #   ceil(1.5 x 1640 s) = 2460 s (41m). A loaded runner used all of a 30m cap
-#   (TestAgentAccount* 87-164 s each), so the package keeps the measured 41m.
+#   (TestAgentAccount* 87-164 s each), so the package took the measured 41m.
+#   The 41m limit then fired on a CI runner with the package still passing
+#   (about 2000 tests passed, one still running), so the limit is raised to
+#   60m to give the package headroom on a CI runner.
 # The kill limit stays one minute above it.
-CLI_PACKAGE_TIMEOUT=${CLI_PACKAGE_TIMEOUT:-41m}
-CLI_PACKAGE_KILL_TIMEOUT=${CLI_PACKAGE_KILL_TIMEOUT:-42m}
+CLI_PACKAGE_TIMEOUT=${CLI_PACKAGE_TIMEOUT:-60m}
+CLI_PACKAGE_KILL_TIMEOUT=${CLI_PACKAGE_KILL_TIMEOUT:-61m}
 # CLUSTER_PACKAGE_TIMEOUT is the cluster package's own limit. Its length is
 # legitimate, not a hang: on main e2a3ed26 the 34 top-level tests before
 # TestDataPersistence passed in 588 s (TestClusterConsistency 202 s,
@@ -107,6 +110,30 @@ status_file=$(mktemp)
 trap 'rm -f "$summary" "$status_file"' EXIT
 
 overall=0
+
+# Build every package's test binary once, before the timed loop and without a
+# timer: each shard job starts with a cold build cache, and the loop's kill
+# timer would otherwise charge the whole compile and link of the first
+# package (run 46280816173 killed api/grpc at 660 s before its first test).
+# -exec /bin/true runs /bin/true in place of each test binary, so no TestMain
+# runs and nothing touches the cluster. A failed pre-build fails the run; the
+# loop still runs and reports each package's own compile error.
+BUILD_PARALLEL=${BUILD_PARALLEL:-2}
+build_start=$(date +%s)
+# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
+{
+	go test -p "$BUILD_PARALLEL" -tags "$tags" $flags -exec /bin/true "$@"
+	echo $? >"$status_file"
+} 2>&1 | tee -a "$log"
+read -r build_rc <"$status_file"
+build_seconds=$(($(date +%s) - build_start))
+if [ "$build_rc" = 0 ]; then
+	echo "prebuilt $# test binaries in ${build_seconds}s" | tee -a "$log"
+else
+	echo "prebuild of $# test binaries failed (exit $build_rc) after ${build_seconds}s" | tee -a "$log"
+	overall=1
+fi
+
 remaining=$#
 for pkg in "$@"; do
 	remaining=$((remaining - 1))

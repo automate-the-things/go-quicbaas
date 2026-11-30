@@ -82,6 +82,28 @@ func (s *Server) urlTenant(w http.ResponseWriter, r *http.Request, op, param str
 	return ctx, tenantID, true
 }
 
+// urlTenantData is urlTenant for the routes that serve a tenant's own data:
+// its users and their records (profile, roles, GDPR, MFA, sessions, WebAuthn
+// credentials, federation links). The system principal manages tenants, it
+// does not read their data: a read (GET or HEAD) resolves through
+// tenantctx.DataTarget, so a system caller that names another tenant is
+// refused 403 while a tenant caller still reads its own tenant. A write
+// resolves exactly as urlTenant does, so the system admin still enrolls a
+// tenant's users and binds their roles in the tenant the URL names. Its
+// results are urlTenant's.
+func (s *Server) urlTenantData(w http.ResponseWriter, r *http.Request, op, param string) (context.Context, string, bool) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return s.urlTenant(w, r, op, param)
+	}
+	ctx, tenantID, err := tenantctx.DataTarget(r.Context(), op, chi.URLParam(r, param))
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return nil, "", false
+	}
+	*r = *r.WithContext(ctx)
+	return ctx, tenantID, true
+}
+
 // authorizeTenantLift renders the route's own permission once more, in the
 // tenant the URL names, before a system caller acts there
 // (go-quicbaas#2212). go-qrdb authorized the route against the caller's own
