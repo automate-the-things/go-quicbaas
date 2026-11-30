@@ -78,6 +78,16 @@ func TestToRuntimeSpec_SeccompConverts(t *testing.T) {
 	assert.NotEmpty(t, cfg.Syscalls)
 }
 
+func TestToRuntimeSpec_AppArmorConverts(t *testing.T) {
+	spec, err := toRuntimeSpec(&ociConfig{
+		OCIVersion: "1.0.2",
+		Process:    &ociProcess{Args: []string{"/bin/true"}, ApparmorProfile: "quicbaas-sandbox"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, spec.Process)
+	assert.Equal(t, "quicbaas-sandbox", spec.Process.ApparmorProfile)
+}
+
 func TestLibcontainerEngine_CreateRejectsAConfigWithoutRoot(t *testing.T) {
 	engine := newLibcontainerEngine(t.TempDir())
 

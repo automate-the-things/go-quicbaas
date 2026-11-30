@@ -37,13 +37,10 @@ func TestIAMGDPRConsentLifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-lc-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-lc-tenant")
 
 		// Create tenant for GDPR operations
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-lc-user")
 
 		// Step 1: Grant marketing consent
@@ -95,12 +92,9 @@ func TestIAMGDPRConsentGrant(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-grant-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-grant-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-grant-user")
 
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
@@ -119,12 +113,9 @@ func TestIAMGDPRConsentGrantJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-json-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-json-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-json-user")
 
 		// Grant consent
@@ -168,12 +159,9 @@ func TestIAMGDPRConsentGet(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-get-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-get-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-get-user")
 
 		// Grant consent for personalization
@@ -207,12 +195,9 @@ func TestIAMGDPRConsentWithdraw(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-wd-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-wd-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-wd-user")
 
 		// Grant consent
@@ -248,12 +233,9 @@ func TestIAMGDPRConsentList(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-list-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-list-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-list-user")
 
 		// Grant multiple purposes
@@ -288,12 +270,9 @@ func TestIAMGDPRConsentGrantInvalidPurpose(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-inv-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-inv-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-inv-user")
 
 		// Attempt to grant consent with an invalid purpose
@@ -323,12 +302,9 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-multi-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-multi-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-multi-user")
 
 		// Grant marketing consent
@@ -379,12 +355,9 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-exp-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-exp-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-exp-user")
 
 		// Request JSON export
@@ -412,12 +385,9 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-csv-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-csv-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-csv-user")
 
 		// Request CSV export
@@ -446,12 +416,9 @@ func TestIAMGDPRExportStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-expst-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-expst-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-expst-user")
 
 		// Request export to get an export ID
@@ -492,12 +459,9 @@ func TestIAMGDPRExportInvalidFormat(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-invfmt-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-invfmt-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-invfmt-user")
 
 		// Request export with invalid format
@@ -531,12 +495,9 @@ func TestIAMGDPRDeletionRequest(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-del-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-del-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-del-user")
 
 		// Request deletion
@@ -564,12 +525,9 @@ func TestIAMGDPRDeletionRequestCustomGracePeriod(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-grace-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-grace-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-grace-user")
 
 		// Request deletion with custom grace period
@@ -609,12 +567,9 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-cancel-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-cancel-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-cancel-user")
 
 		// Request deletion
@@ -653,12 +608,9 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("gdpr-delst-tenant")
+		tenantID := SharedTenantKey(t, "gdpr-delst-tenant")
 
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-delst-user")
 
 		// Request deletion

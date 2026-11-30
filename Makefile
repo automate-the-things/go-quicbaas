@@ -339,9 +339,13 @@ DOCKER_TAG := $(VERSION)
 DOCKER_REGISTRY := ghcr.io/jeremyhahn
 
 # Per-run Docker identities. CI may supply RUN_ID; otherwise the first make
-# invocation creates a repo-local id that lifecycle commands reuse.
+# invocation creates a repo-local id that lifecycle commands reuse. In CI the
+# id is the run, the attempt and the job, plus QUICBAAS_TEST_SHARD when set:
+# the integration shards share a job id and may share a host, and the id names
+# host-side files (/tmp/quicbaas-<id>-*, the module credential file and the
+# go.mod backups among them) that one shard must not clear under another.
 RUN_ID_FILE ?= .quicbaas-run-id
-RUN_ID := $(or $(RUN_ID),$(shell if [ -s "$(RUN_ID_FILE)" ]; then tr -d '\n' < "$(RUN_ID_FILE)"; else id=$$(if [ -n "$${GITHUB_RUN_ID:-}" ]; then printf '%s-%s-%s' "$${GITHUB_RUN_ID}" "$${GITHUB_RUN_ATTEMPT:-1}" "$${GITHUB_JOB:-job}"; else printf '%s-%s-%s' "$$(basename "$$(pwd)")" "$$(date +%s%N)" "$$$$"; fi); printf '%s\n' "$$id" > "$(RUN_ID_FILE)"; printf '%s' "$$id"; fi))
+RUN_ID := $(or $(RUN_ID),$(shell if [ -s "$(RUN_ID_FILE)" ]; then tr -d '\n' < "$(RUN_ID_FILE)"; else id=$$(if [ -n "$${GITHUB_RUN_ID:-}" ]; then printf '%s-%s-%s%s' "$${GITHUB_RUN_ID}" "$${GITHUB_RUN_ATTEMPT:-1}" "$${GITHUB_JOB:-job}" '$(if $(QUICBAAS_TEST_SHARD),-$(QUICBAAS_TEST_SHARD))'; else printf '%s-%s-%s' "$$(basename "$$(pwd)")" "$$(date +%s%N)" "$$$$"; fi); printf '%s\n' "$$id" > "$(RUN_ID_FILE)"; printf '%s' "$$id"; fi))
 RUN_ID_SLUG := $(shell printf '%s' '$(RUN_ID)' | tr '[:upper:]_/' '[:lower:]--' | tr -cs 'a-z0-9_-' '-' | sed -e 's/^-*//' -e 's/-*$$//' -e 's/^$$/run/')
 DOCKER_TAG_RUN := $(DOCKER_TAG)-$(RUN_ID_SLUG)
 DOCKER_LATEST_TAG := latest-$(RUN_ID_SLUG)
@@ -1395,6 +1399,7 @@ check-case-collisions: ## Fail if two tracked paths differ only by letter case
 # against stub curl, nc and sleep binaries, so every gate is proven without
 # Docker, and wait_stack_test.sh, which drives the integration-test and
 # integration-test-cluster wait loops (wait_stack.sh) the same way.
+# shard_packages_test.sh proves the CI integration shard selector (shard_packages.sh).
 WORKSPACE_INLINE_PATTERN := echo '(go [0-9]|use \(|replace \()|> *go\.work|<<.*go\.work
 check-workspace-script: ## Fail if a Dockerfile writes go.work inline instead of running mkworkspace.sh
 	@echo "$(BLUE)Checking Dockerfiles build go.work through mkworkspace.sh...$(NC)"
@@ -1406,6 +1411,7 @@ check-workspace-script: ## Fail if a Dockerfile writes go.work inline instead of
 	fi
 	@sh test/integration/mkworkspace_test.sh
 	@sh test/integration/run_packages_test.sh
+	@sh test/integration/shard_packages_test.sh
 	@sh test/integration/health_check_test.sh
 	@sh test/integration/wait_stack_test.sh
 
@@ -2880,6 +2886,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T \
 		-e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" \
+		-e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" \
 		-e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" \
 		-e QUICBAAS_TEST_GPU="$$TEST_GPU" \
 		-e OLLAMA_URL="$$OLLAMA_URL" \
