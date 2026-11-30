@@ -97,27 +97,29 @@ func enrollDataPlanePrincipal(ctx context.Context, baseURL string) (*enrolledPri
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "system admin login", Cause: err}
 	}
 
-	// The system admin provisions the tenant, then creates the data-plane
-	// role, enrolls its PIV user and binds the role (go-quicbaas#2212).
+	// The system admin provisions the tenant and its admin; the tenant's
+	// admin then creates the data-plane role and enrolls the PIV user with
+	// that role in the create request (go-quicbaas#2212). The system tenant
+	// has no reach into the tenant's roles or users.
 	tenantID := dataplane.TenantPrefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "provision tenant", TenantID: tenantID, Cause: err}
 	}
+	tenantBearer := NewTenantAdminSession(baseURL, tenant).Bearer
+	adminBearer, err := tenantBearer(ctx)
+	if err != nil {
+		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "tenant admin login", TenantID: tenantID, Cause: err}
+	}
 
-	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, systemBearer, NewTenantAdminSession(baseURL, tenant).Bearer)
+	roleID, err := ensureDataPlaneRole(ctx, baseURL, tenantID, adminBearer, tenantBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "create role", TenantID: tenantID, Cause: err}
 	}
 
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, systemBearer)
+	_, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, adminBearer, roleID)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
-	}
-
-	binding := map[string]interface{}{"role_id": roleID}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", systemBearer, binding); err != nil {
-		return nil, &PrincipalAuthError{Principal: dataPlanePrincipalName, Step: "bind role to user " + userID, TenantID: tenantID, Cause: err}
 	}
 
 	return &enrolledPrincipal{tenantID: tenantID, certPEM: certPEM, keyPEM: keyPEM}, nil
@@ -150,10 +152,10 @@ func (e *DataPlaneRoleMismatchError) Error() string {
 // id. A 409 means the id is already claimed: the existing role is reused when
 // it is this tenant's role holding exactly dataplane.Permissions (an earlier
 // attempt that created it before failing a later step), and refused otherwise.
-// systemBearer creates the role; the existing role is read with the bearer
-// tenantBearer returns, an identity inside tenantID, because the system
-// tenant does not read another tenant's data.
-func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, systemBearer string, tenantBearer func(context.Context) (string, error)) (string, error) {
+// adminBearer, the tenant admin's, creates the role; the existing role is read
+// with the bearer tenantBearer returns, an identity inside tenantID, because
+// the system tenant has no reach into another tenant's roles.
+func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, adminBearer string, tenantBearer func(context.Context) (string, error)) (string, error) {
 	roleID := dataplane.TenantRoleID(tenantID)
 	role := map[string]interface{}{
 		"id":          roleID,
@@ -161,14 +163,13 @@ func ensureDataPlaneRole(ctx context.Context, baseURL, tenantID, systemBearer st
 		"permissions": dataplane.Permissions,
 	}
 	rolesURL := baseURL + "/api/v1/tenants/" + tenantID + "/roles"
-	_, err := postJSON(ctx, rolesURL, systemBearer, role)
+	_, err := postJSON(ctx, rolesURL, adminBearer, role)
 	var status *AuthBadStatusError
 	if err == nil || !errors.As(err, &status) || status.Status != http.StatusConflict {
 		return roleID, err
 	}
 
-	// The system admin administers the tenant but does not read its data:
-	// the existing role is read as the tenant's own admin.
+	// The existing role is read as the tenant's own admin.
 	readerBearer, berr := tenantBearer(ctx)
 	if berr != nil {
 		return "", errors.Join(err, berr)
