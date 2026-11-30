@@ -364,26 +364,6 @@ describe('LoginView', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it("on successful sign-in with a saved override: marks the override's daemon connected", async () => {
-    mockActiveConnection.mockReturnValue({
-      transport: 'rest',
-      address: 'https://remote.example:8443',
-      overridden: true,
-    });
-    mockWebAuthnBeginLogin.mockResolvedValueOnce(makeChallengeEnvelope());
-    mockCredentialsGet.mockResolvedValueOnce(makeCredentialStub());
-    mockWebAuthnFinishLogin.mockResolvedValueOnce(makeFinishTokens());
-
-    render(LoginView);
-    await submitPasskey('bob@example.com');
-
-    await waitFor(() => {
-      expect(mockSetConnected).toHaveBeenCalledWith('https://remote.example:8443', 'rest');
-      expect(mockRouteDashboard).toHaveBeenCalledTimes(1);
-    });
-    expect(mockSetConnected).not.toHaveBeenCalledWith(window.location.origin, 'rest');
-  });
-
   // --------------------------------------------------------------------------
   // 5. Successful PIV finish flips auth status + redirects.
   // --------------------------------------------------------------------------

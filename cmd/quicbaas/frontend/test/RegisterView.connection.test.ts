@@ -12,10 +12,9 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 /**
- * After a registration that signs the user in, RegisterView marks the daemon
- * the UI talks to as connected: the saved override's daemon when there is one,
- * the page's own daemon otherwise. Registration itself stays on the page
- * daemon through getOriginSDKClient.
+ * After a registration that signs the user in, RegisterView marks the page's
+ * own daemon, the one the UI talks to, as connected. Registration goes
+ * through getOriginSDKClient.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -60,8 +59,6 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
 
 import RegisterView from '../src/views/orchestrator/RegisterView.svelte';
 
-const REMOTE = 'https://remote.example:8443';
-
 async function register(): Promise<void> {
   render(RegisterView);
   await fireEvent.input(screen.getByLabelText('Organization name'), { target: { value: 'Acme' } });
@@ -90,20 +87,6 @@ beforeEach(() => {
 });
 
 describe('RegisterView connection state after registration', () => {
-  it("marks the saved override's daemon connected", async () => {
-    mockActiveConnection.mockReturnValue({ transport: 'rest', address: REMOTE, overridden: true });
-
-    await register();
-
-    await waitFor(() => expect(mockSetConnected).toHaveBeenCalledWith(REMOTE, 'rest'));
-    expect(mockSetConnected).not.toHaveBeenCalledWith(window.location.origin, 'rest');
-    expect(mockRegisterBegin).toHaveBeenCalledTimes(1);
-    expect(mockSetAuthenticated).toHaveBeenCalledWith({
-      access_token: 'tok-access',
-      refresh_token: 'tok-refresh',
-    });
-  });
-
   it("marks the page's daemon connected without an override", async () => {
     mockActiveConnection.mockReturnValue({
       transport: 'rest',

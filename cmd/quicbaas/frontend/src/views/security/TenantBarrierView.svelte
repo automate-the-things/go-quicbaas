@@ -71,10 +71,8 @@
   // RestTenantBarrierClient against the current origin rather than going
   // through the auto-detected SDK singleton (which may be a Wails client whose
   // tenantBarrier accessor is intentionally null). The IAM tenant list and the
-  // enable-encryption call go through getOriginSDKClient, so the tenants
-  // offered are the ones this barrier client can act on, and a migration starts
-  // on the daemon that listed the tenant, whatever the Connection view points
-  // other calls at.
+  // enable-encryption call go through getOriginSDKClient, the page's own
+  // daemon, like the barrier client.
   // ---------------------------------------------------------------------------
 
   const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
