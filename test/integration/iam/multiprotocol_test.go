@@ -1911,24 +1911,24 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
 			defer endTenant()
 
+			// The system principal is refused the tenant's users: the create,
+			// reads, update and delete act as the tenant's admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
+
 			email := fmt.Sprintf("user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			var userID string
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				user, err := client.CreateUser(ctx, tenantID, email, "Test User")
+				user, err := admin.CreateUser(ctx, tenantID, email, "Test User")
 				require.NoError(t, err, "Failed to create user via %s", protocol)
 				assert.Equal(t, email, user.Email)
 				assert.Equal(t, "Test User", user.Name)
 				assert.NotZero(t, user.ID)
 				userID = strconv.FormatUint(user.ID, 10)
 			})
-
-			// The system principal is refused the tenant's users: the reads,
-			// update and delete act as the tenant's admin.
-			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
-			defer endAdmin()
 
 			// Get
 			t.Run("Get", func(t *testing.T) {

@@ -54,14 +54,15 @@ func sharedTenantForTests(t *testing.T, cluster *testCluster, name string) strin
 func TestUserCRUD(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin creates and deletes the tenant.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+
+	// The system principal is refused the tenant's users, so every call
+	// inside the tenant, the user create included, acts as the tenant's admin.
+	admin := base.asTenantAdmin(t, tenantID)
 
 	email := generateUniqueEmail()
 
@@ -94,7 +95,7 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var user iam.User
-		err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user)
+		err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user)
 		require.NoError(t, err, "Failed to create user")
 
 		assert.Equal(t, email, user.Email)
@@ -105,10 +106,6 @@ func TestUserCRUD(t *testing.T) {
 		assert.Equal(t, "engineering", user.Attributes["department"])
 		createdID = user.ID
 	})
-
-	// The system principal is refused the tenant's users, so the reads,
-	// update and delete below act as the tenant's admin.
-	admin := base.asTenantAdmin(t, tenantID)
 
 	// Get user
 	t.Run("Get", func(t *testing.T) {
