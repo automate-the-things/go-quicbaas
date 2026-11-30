@@ -759,15 +759,23 @@ func (r *ToolRegistry) handleVectorBatchDelete(ctx context.Context, svc service.
 		return nil, api.NewInvalidFormatError("ids", err)
 	}
 
-	// Delete each vector individually (batch delete not directly supported)
+	// Delete each vector individually (batch delete not directly supported).
+	// The first failure ends the batch and is reported, with the vectors
+	// already deleted, so a partial batch never reads as success.
 	deletedCount := 0
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("batch delete in namespace %q stopped before vector %q after %d deleted: %w", namespace, id, deletedCount, err)
+		}
 		req := &service.DeleteVectorRequest{
 			Namespace: namespace,
 			ID:        hashStringToID(id),
 		}
 		resp, err := svc.DeleteVector(ctx, req)
-		if err == nil && resp.Success {
+		if err != nil {
+			return nil, fmt.Errorf("batch delete in namespace %q failed on vector %q after %d deleted: %w", namespace, id, deletedCount, err)
+		}
+		if resp != nil && resp.Success {
 			deletedCount++
 		}
 	}

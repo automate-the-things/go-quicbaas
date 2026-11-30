@@ -1025,6 +1025,72 @@ func TestVectorBatchDelete_Success(t *testing.T) {
 	assert.Contains(t, resultMap, "deleted_count")
 }
 
+// TestVectorBatchDelete_StopsAtFirstFailure checks that a failed deletion
+// ends the batch with an error naming the failing ID, rather than success.
+func TestVectorBatchDelete_StopsAtFirstFailure(t *testing.T) {
+	failID := hashStringToID("vec-2")
+	var calls []uint64
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		deleteVectorFunc: func(_ context.Context, req *service.DeleteVectorRequest) (*service.DeleteVectorResponse, error) {
+			calls = append(calls, req.ID)
+			if req.ID == failID {
+				return nil, fmt.Errorf("storage unavailable")
+			}
+			return &service.DeleteVectorResponse{Success: true}, nil
+		},
+	})
+
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2", "vec-3"})
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Contains(t, err.Error(), "vec-2")
+	assert.Contains(t, err.Error(), "1 deleted")
+	assert.Contains(t, err.Error(), "storage unavailable")
+	assert.Len(t, calls, 2, "the batch stops at the failing ID")
+}
+
+// TestVectorBatchDelete_CancelledContext checks that a cancelled request is
+// reported as an error, not as a completed batch.
+func TestVectorBatchDelete_CancelledContext(t *testing.T) {
+	deleted := 0
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		deleteVectorFunc: func(_ context.Context, _ *service.DeleteVectorRequest) (*service.DeleteVectorResponse, error) {
+			deleted++
+			return &service.DeleteVectorResponse{Success: true}, nil
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2"})
+	_, err := registry.ExecuteTool(ctx, "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Zero(t, deleted)
+}
+
+// TestVectorBatchDelete_AllSucceedCountsEach checks the all-success result.
+func TestVectorBatchDelete_AllSucceedCountsEach(t *testing.T) {
+	registry := newVectorRegistryWithMock(t, &mockVectorService{})
+	idsJSON, _ := json.Marshal([]string{"vec-1", "vec-2", "vec-3"})
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_batch_delete", map[string]interface{}{
+		"namespace": "test-ns",
+		"ids":       string(idsJSON),
+	})
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, 3, resultMap["deleted_count"])
+	assert.Equal(t, 3, resultMap["total_ids"])
+}
+
 func TestVectorBatchDelete_Errors(t *testing.T) {
 	ctx := context.Background()
 
