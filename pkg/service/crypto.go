@@ -252,7 +252,7 @@ func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*Encr
 		return nil, err
 	}
 
-	keyVersion := t.keyVersion(ctx, scopedKeyID)
+	keyVersion := t.sealedResponseVersion(ctx, scopedKeyID, ciphertext)
 
 	resp := &EncryptResponse{
 		KeyID:      req.KeyID,
@@ -298,6 +298,24 @@ func (t *cryptoService) keyVersion(ctx context.Context, scopedKeyID string) uint
 		}
 	}
 	return version
+}
+
+// sealedResponseVersion reports the key version an encrypt response carries:
+// the version the ciphertexts are sealed under when they all name the same
+// one, and otherwise the version this node's key metadata reports.
+func (t *cryptoService) sealedResponseVersion(ctx context.Context, scopedKeyID string, ciphertexts ...[]byte) uint64 {
+	var sealed uint64
+	for _, ciphertext := range ciphertexts {
+		version := sealedKeyVersion(ciphertext)
+		if version == 0 || (sealed != 0 && version != sealed) {
+			return t.keyVersion(ctx, scopedKeyID)
+		}
+		sealed = version
+	}
+	if sealed == 0 {
+		return t.keyVersion(ctx, scopedKeyID)
+	}
+	return sealed
 }
 
 // cryptoItemFunc encrypts or decrypts one item under keyID bound to encContext.
@@ -674,7 +692,7 @@ func (t *cryptoService) EncryptBatch(ctx context.Context, req *EncryptBatchReque
 
 	resp := &EncryptBatchResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: t.keyVersion(ctx, scopedKeyID),
+		KeyVersion: t.sealedResponseVersion(ctx, scopedKeyID, ciphertexts...),
 		Results:    results,
 		Timestamp:  time.Now(),
 	}

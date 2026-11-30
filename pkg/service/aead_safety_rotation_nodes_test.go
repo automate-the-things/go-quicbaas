@@ -121,3 +121,65 @@ func TestAEADSafety_RotationOnOtherNodeRestartsUsage_RealXKMS(t *testing.T) {
 	ops, _, _ := kmsB.GetSafetyTracker().GetKeyUsage(scoped)
 	require.Equal(t, uint64(1), ops, "node B's count must restart at the new version")
 }
+
+// After another node rotates a key, Encrypt and EncryptBatch on this node
+// report the version the ciphertext is sealed under, so passing the reported
+// version back to Decrypt round-trips.
+func TestCrypto_EncryptReportsSealedVersionAfterOtherNodeRotates_RealXKMS(t *testing.T) {
+	_, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	shared := newMockKVStore()
+	newNode := func() (*kmsServiceImpl, *cryptoService) {
+		manager := kmsManagerOverInitializedXKMSForTest(t)
+		logger := newMockLogger()
+		kmsSvc := newKMSService(manager, logger)
+		kmsSvc.SetKVStore(shared)
+		cs := newCryptoService(crypto.NewMemoryCryptoManager(manager), manager, logger, kmsSvc.GetSafetyTracker())
+		cs.kmsSvc = kmsSvc
+		return kmsSvc, cs
+	}
+	kmsA, _ := newNode()
+	_, csB := newNode()
+	ctx := systemTenantCtx()
+
+	const keyID = "encrypt-reports-sealed-version-key"
+	_, err := kmsA.GenerateKey(ctx, &GenerateKeyRequest{
+		Name:  keyID,
+		Usage: []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			StoreType:          xkmssdk.StoreType("software"),
+			KeyType:            xkmssdk.KeyTypeEncryption,
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+		},
+	})
+	require.NoError(t, err)
+
+	first, err := csB.Encrypt(ctx, &EncryptRequest{KeyID: keyID, Plaintext: []byte("before rotation")})
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), first.KeyVersion)
+
+	rotated, err := kmsA.RotateKey(ctx, &RotateKeyRequest{KeyID: keyID})
+	require.NoError(t, err)
+	require.Greater(t, rotated.NewVersion, rotated.OldVersion)
+
+	resp, err := csB.Encrypt(ctx, &EncryptRequest{KeyID: keyID, Plaintext: []byte("after rotation")})
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), resp.KeyVersion, "Encrypt must report the version the ciphertext is sealed under")
+	dec, err := csB.Decrypt(ctx, &DecryptRequest{KeyID: keyID, KeyVersion: resp.KeyVersion, Ciphertext: resp.Ciphertext})
+	require.NoError(t, err)
+	require.Equal(t, []byte("after rotation"), dec.Plaintext)
+
+	batch, err := csB.EncryptBatch(ctx, &EncryptBatchRequest{KeyID: keyID, Items: []BatchEncryptItem{
+		{Plaintext: []byte("item one")},
+		{Plaintext: []byte("item two")},
+	}})
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), batch.KeyVersion, "EncryptBatch must report the version the ciphertexts are sealed under")
+	require.Len(t, batch.Results, 2)
+	for i, want := range [][]byte{[]byte("item one"), []byte("item two")} {
+		dec, err := csB.Decrypt(ctx, &DecryptRequest{KeyID: keyID, KeyVersion: batch.KeyVersion, Ciphertext: batch.Results[i].Ciphertext})
+		require.NoError(t, err, "item %d", i)
+		require.Equal(t, want, dec.Plaintext, "item %d", i)
+	}
+}
