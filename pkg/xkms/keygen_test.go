@@ -311,7 +311,7 @@ func TestGenerateRequesterKey_KeysAreDistinct(t *testing.T) {
 // intent: the claim in pkg/xkms/keygen.go about where entropy comes from should
 // not be able to go stale in silence.
 //
-// In FIPS 140-only mode the Ed25519 path uses crypto/rand.Reader instead of the
+// In FIPS 140 mode (fips140=on or fips140=only) the Ed25519 path uses crypto/rand.Reader instead of the
 // resolver, so there the failing resolver must NOT break generation.
 func TestGenerateRequesterKey_XKMSResolverIsOnTheEd25519Path(t *testing.T) {
 	restore := swapRNGResolver(t, failingRandResolver{})
@@ -320,7 +320,7 @@ func TestGenerateRequesterKey_XKMSResolverIsOnTheEd25519Path(t *testing.T) {
 	signer, alg, err := GenerateRequesterKey(KeyAlgorithmEd25519)
 	if fips140.Enabled() {
 		if err != nil {
-			t.Fatalf("in FIPS 140-only mode Ed25519 generation should not use the xkms RNG, got %v", err)
+			t.Fatalf("in FIPS 140 mode Ed25519 generation should not use the xkms RNG, got %v", err)
 		}
 		if _, ok := signer.(ed25519.PrivateKey); !ok {
 			t.Fatalf("signer = %T, want ed25519.PrivateKey", signer)
