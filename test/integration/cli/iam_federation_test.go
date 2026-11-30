@@ -49,6 +49,10 @@ func TestIAMProviderLifecycle(t *testing.T) {
 			tenantID, providerID, "Lifecycle OIDC Provider", "oidc",
 			"lifecycle-client-id", "lifecycle-client-secret",
 			"https://idp.lifecycle.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider
@@ -109,6 +113,10 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Verify the provider was created with correct details
@@ -157,6 +165,10 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Verify via get
@@ -189,6 +201,10 @@ func TestIAMProviderGet(t *testing.T) {
 			tenantID, providerID, "Get Test Provider", "oidc",
 			"get-client-id", "get-client-secret",
 			"https://idp.get.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider and verify details
@@ -222,6 +238,10 @@ func TestIAMProviderGetJSON(t *testing.T) {
 			tenantID, providerID, "JSON Get Provider", "oidc",
 			"json-get-client-id", "json-get-client-secret",
 			"https://idp.json-get.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Get provider with JSON output
@@ -266,6 +286,10 @@ func TestIAMProviderUpdate(t *testing.T) {
 			tenantID, providerID, "Original Provider Name", "oidc",
 			"update-client-id", "update-client-secret",
 			"https://idp.update.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Update provider name
@@ -304,6 +328,10 @@ func TestIAMProviderUpdateEnabled(t *testing.T) {
 			tenantID, providerID, "Enabled Toggle Provider", "oidc",
 			"enabled-client-id", "enabled-client-secret",
 			"https://idp.enabled.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Disable provider
@@ -364,6 +392,10 @@ func TestIAMProviderDelete(t *testing.T) {
 			tenantID, providerID, "Delete Test Provider", "oidc",
 			"del-client-id", "del-client-secret",
 			"https://idp.del.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider) {
+			return
+		}
 		runner.RunAndAssert(createProvider)
 
 		// Delete provider
@@ -414,6 +446,10 @@ func TestIAMProviderList(t *testing.T) {
 			tenantID, providerID1, "List Provider One", "oidc",
 			"list1-client-id", "list1-client-secret",
 			"https://idp.list1.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider1) {
+			return
+		}
 		runner.RunAndAssert(createProvider1)
 
 		createProvider2 := IAMProviderCreateCustomCommand(
@@ -455,6 +491,10 @@ func TestIAMProviderListJSON(t *testing.T) {
 			tenantID, providerID1, "JSON List Provider One", "oidc",
 			"listjson1-client-id", "listjson1-client-secret",
 			"https://idp.listjson1.example.com")
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, createProvider1) {
+			return
+		}
 		runner.RunAndAssert(createProvider1)
 
 		createProvider2 := IAMProviderCreateCustomCommand(
@@ -509,6 +549,10 @@ func TestIAMProviderGetNonExistent(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, getNonExistent) {
+			return
+		}
 		stdout, stderr, err := runner.Run(getNonExistent)
 		if !runner.IsSkipped(getNonExistent) {
 			require.Error(t, err, "get nonexistent provider should fail")
@@ -547,6 +591,10 @@ func TestIAMProviderDeleteNonExistent(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, deleteNonExistent) {
+			return
+		}
 		stdout, stderr, err := runner.Run(deleteNonExistent)
 		if !runner.IsSkipped(deleteNonExistent) {
 			require.Error(t, err, "delete nonexistent provider should fail")
@@ -577,15 +625,16 @@ func TestIAMIdentityListEmpty(t *testing.T) {
 		}
 
 		tenantID := UniqueKey("fed-idlist-t")
-		userID := UniqueKey("fed-idlist-u")
 
-		// Create tenant
+		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "fed-idlist-u")
 
 		// List identities for a user with none linked
 		listIdentities := IAMIdentityListCommand(tenantID, userID)
-		stdout, _, err := runner.Run(listIdentities)
-		if !runner.IsSkipped(listIdentities) {
+		stdout, stderr, err := runner.Run(listIdentities)
+		// The identity tools carry no MCP permission registration on purpose.
+		if !runner.IsSkipped(listIdentities) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			// The command should succeed even if there are no linked identities.
 			// Some implementations may return an empty list or a "no identities" message.
 			require.NoError(t, err, "list identities for user with none should succeed")
@@ -605,10 +654,10 @@ func TestIAMIdentityListJSON(t *testing.T) {
 		}
 
 		tenantID := UniqueKey("fed-idjson-t")
-		userID := UniqueKey("fed-idjson-u")
 
-		// Create tenant
+		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "fed-idjson-u")
 
 		// List identities with JSON output
 		listJSON := CommandDef{
@@ -618,8 +667,8 @@ func TestIAMIdentityListJSON(t *testing.T) {
 			Timeout:        15 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		stdout, _, err := runner.Run(listJSON)
-		if !runner.IsSkipped(listJSON) {
+		stdout, stderr, err := runner.Run(listJSON)
+		if !runner.IsSkipped(listJSON) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			require.NoError(t, err, "list identities JSON should succeed")
 
 			// Validate JSON structure
@@ -644,10 +693,10 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 		}
 
 		tenantID := UniqueKey("fed-unlinkne-t")
-		userID := UniqueKey("fed-unlinkne-u")
 
-		// Create tenant
+		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
+		userID := createTenantUserID(t, runner, tenantID, "fed-unlinkne-u")
 
 		// Attempt to unlink a nonexistent provider from a user
 		unlinkNonExistent := CommandDef{
@@ -658,7 +707,7 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 			SkipTransports: iamTransportsToSkip,
 		}
 		stdout, stderr, err := runner.Run(unlinkNonExistent)
-		if !runner.IsSkipped(unlinkNonExistent) {
+		if !runner.IsSkipped(unlinkNonExistent) && !refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			require.Error(t, err, "unlink nonexistent provider should fail")
 			combined := strings.ToLower(stdout + stderr)
 			assert.True(t,
