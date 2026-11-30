@@ -3,8 +3,10 @@
 # The Go toolchain the projects this factory builds pin in their go.mod.
 GO_VERSION := 1.27.4
 
-# golangci-lint pin.
-GOLANGCI_VERSION := v2.15.0
+# golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
+# error-channel receives the tree has not been swept for; bump with that sweep.
+GOLANGCI_VERSION := v2.14.0
+GOLANGCI_HELD_RELEASE := v2.15.0
 # gosec pin; an unpinned gosec changes findings without a commit.
 # Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
 # golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
