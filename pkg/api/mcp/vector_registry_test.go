@@ -1091,6 +1091,40 @@ func TestVectorBatchDelete_AllSucceedCountsEach(t *testing.T) {
 	assert.Equal(t, 3, resultMap["total_ids"])
 }
 
+// TestVectorCreateNamespace_ForwardsIndexConfig checks that the requested
+// index settings reach the vector service.
+func TestVectorCreateNamespace_ForwardsIndexConfig(t *testing.T) {
+	var got *service.CreateNamespaceRequest
+	registry := newVectorRegistryWithMock(t, &mockVectorService{
+		createNamespaceFunc: func(_ context.Context, req *service.CreateNamespaceRequest) (*service.CreateNamespaceResponse, error) {
+			got = req
+			return &service.CreateNamespaceResponse{Namespace: req.Namespace, Dimension: req.Dimension, Success: true}, nil
+		},
+	})
+
+	_, err := registry.ExecuteTool(context.Background(), "quicbaas_vector_create_namespace", map[string]interface{}{
+		"namespace":  "ns-hnsw",
+		"dimension":  float64(8),
+		"index_type": "HNSW",
+		"index_config": map[string]interface{}{
+			"m":               "32",
+			"ef_construction": float64(200),
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, map[string]string{"m": "32", "ef_construction": "200"}, got.IndexConfig)
+
+	got = nil
+	_, err = registry.ExecuteTool(context.Background(), "quicbaas_vector_create_namespace", map[string]interface{}{
+		"namespace": "ns-default",
+		"dimension": float64(8),
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Nil(t, got.IndexConfig, "no index_config leaves the service default")
+}
+
 func TestVectorBatchDelete_Errors(t *testing.T) {
 	ctx := context.Background()
 

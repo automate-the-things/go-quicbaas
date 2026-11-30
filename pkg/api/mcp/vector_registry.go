@@ -255,11 +255,37 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 		indexType = "HNSW" // Default
 	}
 
+	// index_config carries the index's tuning parameters (HNSW, IVF) as an
+	// object of strings; the SDK's MCP transport sends NamespaceConfig's
+	// IndexParams here. A non-string value is formatted with %v.
+	var indexConfig map[string]string
+	if raw, ok := args["index_config"]; ok && raw != nil {
+		switch m := raw.(type) {
+		case map[string]interface{}:
+			indexConfig = make(map[string]string, len(m))
+			for k, v := range m {
+				if s, isString := v.(string); isString {
+					indexConfig[k] = s
+				} else {
+					indexConfig[k] = fmt.Sprintf("%v", v)
+				}
+			}
+		case map[string]string:
+			indexConfig = make(map[string]string, len(m))
+			for k, v := range m {
+				indexConfig[k] = v
+			}
+		default:
+			return nil, api.NewInvalidTypeError("index_config", "object")
+		}
+	}
+
 	req := &service.CreateNamespaceRequest{
 		Namespace:      namespace,
 		Dimension:      dimensions,
 		DistanceMetric: distanceMetric,
 		IndexType:      indexType,
+		IndexConfig:    indexConfig,
 	}
 
 	resp, err := svc.CreateNamespace(ctx, req)
