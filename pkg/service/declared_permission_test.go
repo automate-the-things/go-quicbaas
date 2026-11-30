@@ -285,7 +285,7 @@ func TestTransaction_WithoutTenantIsRefusedBeforeDispatch(t *testing.T) {
 }
 
 func TestBatchGet_DeclaredGrantAloneReads(t *testing.T) {
-	tr := newAuthorizingTransport(permBatchExecute)
+	tr := newAuthorizingTransport(permKVGet)
 	tr.data["user:1"] = []byte("one")
 	svc := newAuthorizingService(t, tr)
 
@@ -301,7 +301,7 @@ func TestBatchGet_DeclaredGrantAloneReads(t *testing.T) {
 }
 
 func TestBatchGet_ReadsTenantKeysPerShardInRequestOrder(t *testing.T) {
-	tr := newAuthorizingTransport(permBatchExecute)
+	tr := newAuthorizingTransport(permKVGet)
 	tr.data["__t:tenant-a:user:1"] = []byte("a1")
 	tr.data["__t:tenant-a:user:3"] = []byte("a3")
 	tr.data["user:2"] = []byte("system")
@@ -322,7 +322,7 @@ func TestBatchGet_ReadsTenantKeysPerShardInRequestOrder(t *testing.T) {
 }
 
 func TestBatchGet_NilRequestEntryIsInvalidInput(t *testing.T) {
-	tr := newAuthorizingTransport(permBatchExecute)
+	tr := newAuthorizingTransport(permKVGet)
 	svc := newAuthorizingService(t, tr)
 
 	_, err := svc.BatchGet(tenantctx.WithSystem(context.Background()), &BatchGetRequest{Requests: []*GetRequest{nil}})
@@ -332,9 +332,9 @@ func TestBatchGet_NilRequestEntryIsInvalidInput(t *testing.T) {
 	assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
 }
 
-func TestBatchGet_WithoutDeclaredGrantIsRefusedNotNotFound(t *testing.T) {
-	// The caller holds kv:get but not the entry point's batch:execute.
-	tr := newAuthorizingTransport(permKVGet)
+func TestBatchGet_WithoutKVGetIsRefusedNotNotFound(t *testing.T) {
+	// The caller holds batch:execute but not kv:get.
+	tr := newAuthorizingTransport(permBatchExecute)
 	tr.data["user:1"] = []byte("one")
 	svc := newAuthorizingService(t, tr)
 
@@ -343,4 +343,33 @@ func TestBatchGet_WithoutDeclaredGrantIsRefusedNotNotFound(t *testing.T) {
 	})
 	requirePermissionRefusal(t, err)
 	assert.Nil(t, resp, "a refusal must never be reported as Found:false")
+}
+
+func TestBatchGet_KVGetGrantAloneReads(t *testing.T) {
+	// The caller holds kv:get only: each key is read with go-qrdb's KV Get,
+	// never through an atomic batch.
+	tr := newAuthorizingTransport(permKVGet)
+	tr.data["user:1"] = []byte("one")
+	svc := newAuthorizingService(t, tr)
+
+	resp, err := svc.BatchGet(tenantctx.WithSystem(context.Background()), &BatchGetRequest{
+		Requests: []*GetRequest{{EntityType: "user", ID: 1}, {EntityType: "user", ID: 7}},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Responses, 2)
+	assert.True(t, resp.Responses[0].Found)
+	assert.Equal(t, []byte("one"), resp.Responses[0].Data)
+	assert.Equal(t, uint64(7), resp.Responses[1].ID)
+	assert.False(t, resp.Responses[1].Found, "an absent key reads as not found")
+}
+
+func TestBatchGet_ReadFailureIsAnErrorNotNotFound(t *testing.T) {
+	svc := createTestService(t, withQRDBClientProvider(newSvcBoostMockQRDBProviderWithGet(nil, stderrors.New("disk"))))
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+
+	resp, err := svc.BatchGet(tenantctx.WithSystem(context.Background()), &BatchGetRequest{
+		Requests: []*GetRequest{{EntityType: "user", ID: 1}},
+	})
+	require.Error(t, err, "a read failure must fail the call")
+	assert.Nil(t, resp, "a read failure must never be reported as Found:false")
 }

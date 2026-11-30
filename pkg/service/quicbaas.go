@@ -1781,13 +1781,8 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 		}
 	}
 
-	// Read every key through the qrdb SDK atomic batch API, grouped by
-	// per-request ShardID. ExecuteBatch carries the entry point's declared
-	// batch:execute permission; a refusal is returned as an error, and only
-	// an absent key is reported as Found:false.
-	shardOrder := make([]uint64, 0, 1)
-	shardOps := make(map[uint64][]qrdbtransport.Op)
-	shardIndexes := make(map[uint64][]int)
+	// Validate every entry and build every key before any read.
+	keys := make([][]byte, len(req.Requests))
 	for i, getReq := range req.Requests {
 		if getReq == nil {
 			if b.svc.metrics != nil {
@@ -1806,37 +1801,37 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 			}
 			return nil, batchKeyError("service.BatchGet", getReq.EntityType, err)
 		}
+		keys[i] = key
+	}
+
+	// Each key is read with go-qrdb's KV Get, which go-qrdb authorizes as
+	// kv:get, so every storage engine serves it. A refusal or any other read
+	// failure fails the whole call; only an absent key is Found:false.
+	timestamp := time.Now().UnixNano()
+	responses := make([]*GetResponse, len(req.Requests))
+	for i, getReq := range req.Requests {
 		shardID := getReq.ShardID
 		if shardID == 0 {
 			shardID = 1
 		}
-		if _, ok := shardOps[shardID]; !ok {
-			shardOrder = append(shardOrder, shardID)
-		}
-		shardOps[shardID] = append(shardOps[shardID], qrdbtransport.Op{Type: qrdbtransport.OpGet, Key: key})
-		shardIndexes[shardID] = append(shardIndexes[shardID], i)
-	}
-
-	timestamp := time.Now().UnixNano()
-	responses := make([]*GetResponse, len(req.Requests))
-	for _, shardID := range shardOrder {
-		results, err := b.executeShardBatch(ctx, shardID, shardOps[shardID], "service.BatchGet")
-		if err == nil && len(results) != len(shardOps[shardID]) {
-			err = &errors.QBError{
-				Code: errors.ErrRaft,
-				Op:   "service.BatchGet",
-				Err:  &api.LengthMismatchError{FieldA: "gets", LenA: len(shardOps[shardID]), FieldB: "results", LenB: len(results)},
+		client, err := b.svc.qrdbForShard(shardID)
+		if err == nil {
+			var data []byte
+			data, err = client.KV().Get(ctx, string(keys[i]))
+			var notFound *qrdbtransport.KeyNotFoundError
+			if stderrors.As(err, &notFound) || (err == nil && data == nil) {
+				responses[i] = &GetResponse{ID: getReq.ID, Timestamp: timestamp}
+				continue
+			}
+			if err == nil {
+				responses[i] = &GetResponse{ID: getReq.ID, Data: data, Version: 1, Found: true, Timestamp: timestamp}
+				continue
 			}
 		}
-		if err != nil {
-			if b.svc.metrics != nil {
-				b.svc.metrics.requestsTotal.With("BatchGet", "error").Inc()
-			}
-			return nil, err
+		if b.svc.metrics != nil {
+			b.svc.metrics.requestsTotal.With("BatchGet", "error").Inc()
 		}
-		for j, i := range shardIndexes[shardID] {
-			responses[i] = batchGetResponse(req.Requests[i].ID, results[j], timestamp)
-		}
+		return nil, qrdbFailure("service.BatchGet", err)
 	}
 
 	resp := &BatchGetResponse{
@@ -1852,16 +1847,6 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 
 // batchGetResponse maps one OpGet result. qrdb returns no key-value pair for
 // an absent key, which is the only case reported as Found:false.
-func batchGetResponse(id uint64, result qrdbtransport.OpResponse, timestamp int64) *GetResponse {
-	resp := &GetResponse{ID: id, Timestamp: timestamp}
-	if len(result.Kvs) > 0 {
-		resp.Data = result.Kvs[0].Value
-		resp.Version = 1
-		resp.Found = true
-	}
-	return resp
-}
-
 func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error) {
 	start := time.Now()
 	if b.svc.metrics != nil {
