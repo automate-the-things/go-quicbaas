@@ -1939,6 +1939,35 @@ integration-test-%: ## Run integration tests for a specific package in Docker (e
 		exit 1; \
 	fi
 
+# The go test tags of the default (unfiltered) integration run: the
+# integration image's tags without rag and gpu, as BASE_TAGS in
+# test/integration/docker-compose.integration.yml. A filtered run keeps rag,
+# so CI's package shards (.github/workflows/integration.yml) pass these tags
+# in their filter (comma separated: the filter is split on spaces).
+INTEGRATION_DEFAULT_TAGS = $(filter-out rag gpu,integration $(INTEGRATION_BUILD_TAGS))
+INTEGRATION_EMPTY :=
+INTEGRATION_SPACE := $(INTEGRATION_EMPTY) $(INTEGRATION_EMPTY)
+INTEGRATION_DEFAULT_TAGS_CSV = $(subst $(INTEGRATION_SPACE),$(COMMA_SEP),$(strip $(INTEGRATION_DEFAULT_TAGS)))
+COMMA_SEP := ,
+INTEGRATION_COMPOSE_FILE := test/integration/docker-compose.integration.yml
+
+# Prints the default integration run's packages, one per line, as ./ paths:
+# the compose file's ALL_PKG_ROOT and CMD_E2E_PKGS listed with the default
+# tags, less OLLAMA_PKGS_RE and SEAL_LANE_PKGS_RE, all read from the compose
+# file so the list cannot drift from the run. test/buildgates checks that
+# integration.yml's shards hold each of them exactly once.
+.PHONY: print-integration-packages
+print-integration-packages: ## Print the default integration run's packages, one per line
+	@set -e; \
+	v() { val=$$(sed -n "s/^ *$$1='\(.*\)' &&\$$/\1/p" $(INTEGRATION_COMPOSE_FILE) | sed 's/\$$\$$/$$/g'); \
+		[ -n "$$val" ] || { echo "print-integration-packages: $$1 not found in $(INTEGRATION_COMPOSE_FILE)" >&2; exit 1; }; \
+		echo "$$val"; }; \
+	roots=$$(v ALL_PKG_ROOT); cmds=$$(v CMD_E2E_PKGS); \
+	ollama=$$(v OLLAMA_PKGS_RE); seal=$$(v SEAL_LANE_PKGS_RE); \
+	mod=$$($(GOCMD) list -m); \
+	pkgs=$$($(GOCMD) list -tags '$(strip $(INTEGRATION_DEFAULT_TAGS))' $$roots $$cmds); \
+	echo "$$pkgs" | grep -vE "$$ollama" | grep -vE "$$seal" | sed "s|^$$mod/|./|"
+
 # Go SDK integration tests: sdk/go/test/integration/<pkg>_test.go
 integration-test-sdk-go-%: ## Run Go SDK integration tests for a specific feature (e.g., make integration-test-sdk-go-scheduler)
 	@PKG="$*"; \
