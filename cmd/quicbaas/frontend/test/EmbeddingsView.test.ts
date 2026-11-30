@@ -130,6 +130,26 @@ describe('EmbeddingsView', () => {
     });
   });
 
+  it('shows the provider and model from the flat body the server returns', async () => {
+    mockGenerate.mockResolvedValueOnce({
+      embedding: [0.1, 0.2, 0.3],
+      model: 'text-embedding-3-small',
+      provider: 'openai',
+      dimensions: 3,
+      cache_hit: true,
+      timestamp: '2026-01-01T00:00:00Z',
+    });
+    render(EmbeddingsView);
+    await waitFor(() => screen.getByRole('button', { name: /Generate Embedding/i }));
+
+    const ta = screen.getByPlaceholderText(/Enter text to embed/i);
+    await fireEvent.input(ta, { target: { value: 'test input' } });
+    await fireEvent.click(screen.getByRole('button', { name: /Generate Embedding/i }));
+
+    expect(await screen.findByText('text-embedding-3-small')).toBeInTheDocument();
+    expect(screen.getAllByText('openai').length).toBeGreaterThan(0);
+  });
+
   it('shows error message when generate fails', async () => {
     mockGenerate.mockRejectedValueOnce(new Error('model not loaded'));
     render(EmbeddingsView);

@@ -93,6 +93,12 @@
   let generateErrorHint = $state('');
   let result = $state<GenerateEmbeddingResponse | null>(null);
 
+  /** The REST body is flat (provider, model, cache_hit at the top level); older shapes nest them under metadata. */
+  type FlatEmbedding = { provider?: string; model?: string; cache_hit?: boolean };
+  const meta = $derived<FlatEmbedding | null>(
+    result ? (result.metadata ?? (result as unknown as FlatEmbedding)) : null,
+  );
+
   // Number of embedding values to display inline.
   const PREVIEW_COUNT = 8;
 
@@ -356,15 +362,15 @@
 
         {#if result}
           <div class="rounded-lg bg-base-300 p-4 space-y-3">
-            {#if result.metadata}
+            {#if meta && (meta.provider || meta.model)}
               <div class="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
                 <div>
                   <span class="text-base-content/50 text-xs uppercase tracking-wider">Provider</span>
-                  <p class="font-mono">{result.metadata.provider}</p>
+                  <p class="font-mono">{meta.provider}</p>
                 </div>
                 <div>
                   <span class="text-base-content/50 text-xs uppercase tracking-wider">Model</span>
-                  <p class="font-mono text-xs">{result.metadata.model}</p>
+                  <p class="font-mono text-xs">{meta.model}</p>
                 </div>
                 <div>
                   <span class="text-base-content/50 text-xs uppercase tracking-wider">Dimensions</span>
@@ -372,7 +378,7 @@
                 </div>
                 <div>
                   <span class="text-base-content/50 text-xs uppercase tracking-wider">Cache Hit</span>
-                  <p>{result.metadata.cache_hit ? 'yes' : 'no'}</p>
+                  <p>{meta.cache_hit ? 'yes' : 'no'}</p>
                 </div>
               </div>
             {/if}
