@@ -62,6 +62,10 @@
 // special-casing of a decision that belongs to the toolchain, and because a
 // FIPS-approved DRBG is the correct source when the reader is refused.
 //
+// In FIPS 140-only mode (GODEBUG=fips140=only) the Ed25519 path passes
+// crypto/rand.Reader, Go's FIPS 140-3 approved DRBG, instead of the resolver,
+// because the toolchain refuses any other reader there.
+//
 // The value of this file is therefore NOT the entropy: it is that there is one
 // audited site instead of six, and a build gate that keeps it that way.
 
@@ -72,6 +76,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/fips140"
+	cryptorand "crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"io"
@@ -139,6 +145,11 @@ var requesterKeyGenerators = map[string]requesterKeyGenerator{
 		return key, x509.RSA, err
 	},
 	KeyAlgorithmEd25519: func(rand io.Reader) (crypto.Signer, x509.PublicKeyAlgorithm, error) {
+		if fips140.Enabled() {
+			// In FIPS 140-only mode the toolchain refuses any reader but
+			// crypto/rand.Reader here; see the file comment.
+			rand = cryptorand.Reader
+		}
 		_, key, err := ed25519.GenerateKey(rand) // local-keygen-ok: the single audited requester-key generator; see the file comment.
 		return key, x509.Ed25519, err
 	},
