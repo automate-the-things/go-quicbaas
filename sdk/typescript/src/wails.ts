@@ -838,13 +838,17 @@ class WailsOrchestratorClient implements OrchestratorClient {
   async *subscribeSession(
     req: SubscribeSessionEventsRequest,
   ): AsyncIterable<SessionEventEnvelope> {
-    // Fetch historical events from the Go binding.
-    const history = (await sessionBinding().Subscribe(req)) as SessionEventEnvelope[];
-    for (const h of history) {
-      yield h;
+    if (!req.follow || !window.runtime) {
+      // Fetch historical events from the Go binding. Without follow, or
+      // without a Wails runtime (e.g. a test environment without the stub),
+      // the replay is the whole stream.
+      const history = (await sessionBinding().Subscribe(req)) as SessionEventEnvelope[];
+      for (const h of history) {
+        yield h;
+      }
+      return;
     }
 
-    if (!req.follow) return;
 
     // Queue to buffer events that arrive while the generator is suspended.
     const queue: SessionEventEnvelope[] = [];
@@ -854,10 +858,9 @@ class WailsOrchestratorClient implements OrchestratorClient {
 
     const eventTopic = `session-event:${req.session_id}`;
 
-    if (!window.runtime) {
-      // No Wails runtime available (e.g. test environment without the stub).
-      return;
-    }
+    // Both listeners are registered before Subscribe is called: the Go
+    // binding starts forwarding before Subscribe returns, so a stream that
+    // fails at once emits its single error event before the call resolves.
 
     const unsub = window.runtime.EventsOn(
       eventTopic,
@@ -891,6 +894,13 @@ class WailsOrchestratorClient implements OrchestratorClient {
     );
 
     try {
+      // Fetch historical events from the Go binding, then the live events
+      // queued meanwhile.
+      const history = (await sessionBinding().Subscribe(req)) as SessionEventEnvelope[];
+      for (const h of history) {
+        yield h;
+      }
+
       while (true) {
         if (req.signal?.aborted) return;
 

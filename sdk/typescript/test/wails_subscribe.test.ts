@@ -301,6 +301,60 @@ describe('WailsOrchestratorClient.subscribeSession', () => {
 
     await expect(next).rejects.toThrow('the session event stream failed');
   });
+
+  it('rejects when the stream fails before SessionBinding.Subscribe returns', async () => {
+    const listeners = new Map<string, EventCallback>();
+    const unsubscribed: string[] = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.SessionBinding.Subscribe.mockImplementation(() => {
+      // The Go binding starts forwarding before Subscribe returns, so it can
+      // emit the single error event first.
+      listeners.get('session-event:sess-early:error')?.({
+        session_id: 'sess-early',
+        error: 'stream reset at start',
+      });
+      return Promise.resolve([]);
+    });
+
+    const consumed = (async () => {
+      try {
+        await collectAll(client.orchestrator.subscribeSession({ session_id: 'sess-early', follow: true }));
+        return null;
+      } catch (err: unknown) {
+        return err;
+      }
+    })();
+    const err = await Promise.race([
+      consumed,
+      new Promise((r) => setTimeout(() => r('timed out'), 200)),
+    ]);
+
+    expect(err).toBeInstanceOf(ConnectionError);
+    expect((err as Error).message).toContain('stream reset at start');
+    expect(unsubscribed.sort()).toEqual([
+      'session-event:sess-early',
+      'session-event:sess-early:error',
+    ]);
+  });
+
+  it('rejects with the Subscribe error and unregisters both listeners', async () => {
+    const unsubscribed: string[] = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string) => {
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.SessionBinding.Subscribe.mockRejectedValue(new Error('session not found'));
+
+    await expect(
+      collectAll(client.orchestrator.subscribeSession({ session_id: 'sess-gone', follow: true })),
+    ).rejects.toThrow('session not found');
+    expect(unsubscribed.sort()).toEqual([
+      'session-event:sess-gone',
+      'session-event:sess-gone:error',
+    ]);
+  });
 });
 
 describe('WailsOrchestratorClient.subscribeJobEvents', () => {
