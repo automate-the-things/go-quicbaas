@@ -8,33 +8,42 @@
  *  2. Create takes a full backup of the live keyspace: exactly one new backup
  *     id appears through REST, and its row shows status "completed".
  *  3. Verify on that row shows "Valid" or the issues the server found.
- *  4. Delete on that row, after the confirm dialog, removes the row.
- *  5. The sidebar Backup entry is not marked soon.
+ *  4. Restore on that row opens an in-page confirm dialog naming the backup;
+ *     Cancel closes it without a request, and "Restore backup" sends exactly
+ *     one POST .../restore. A 200 shows the success toast and Restore turns
+ *     back on; a refusal shows the error toast and is annotated
+ *     `restore-refused` (the server refusing is a valid outcome to show).
+ *  5. Delete on that row, after the confirm dialog, removes the row.
+ *  6. The sidebar Backup entry is not marked soon.
  *
  * Gated daemon: when the daemon's config turns backup off, or no embedded node
  * runs, every /api/v1/backups handler answers 500 with a plain-text body
  * ("backup manager service not configured", "backup store unavailable"). The
  * beforeAll probe records that as `gated`; test 1 then asserts the view's error
- * alert with Retry and a disabled Create, and tests 2-4 return after the same
+ * alert with Retry and a disabled Create, and tests 2-5 return after the same
  * assertion. Any other probe failure fails the suite.
  *
  * Refused create: if the daemon lists backups but refuses to create one, test 2
- * asserts the error toast, annotates `refused`, and tests 3-4 return early.
+ * asserts the error toast, annotates `refused`, and tests 3-5 return early.
  *
  * Selectors (cmd/quicbaas/frontend/src/views/cluster/BackupView.svelte):
- *  - Heading:     PageHeader title="Backup" (h1)                     (line 178)
- *  - Create:      role="button" name "Create"                        (lines 189-195)
- *  - List error:  div role="alert" with a Retry button               (lines 200-203)
- *  - Table:       DataTable ariaLabel="Backups"                      (line 222)
- *  - Row Verify:  role="button" name "Verify"                        (line 239)
- *  - Row Delete:  role="button" name "Delete", window.confirm first  (lines 132, 244)
- *  - Verify:      "Valid" badge, or the issues text                  (lines 248, 251)
+ *  - Heading:     PageHeader title="Backup" (h1)                     (line 202)
+ *  - Create:      role="button" name "Create"                        (lines 213-219)
+ *  - List error:  div role="alert" with a Retry button               (lines 224-227)
+ *  - Table:       DataTable ariaLabel="Backups"                      (line 246)
+ *  - Row Verify:  role="button" name "Verify"                        (line 263)
+ *  - Row Restore: role="button" name "Restore"                       (lines 264-269)
+ *  - Restore:     div role="dialog" name "Restore backup confirmation" (line 293),
+ *                 its "Cancel" (line 300) and "Restore backup" (line 301) buttons
+ *  - Row Delete:  role="button" name "Delete", window.confirm first  (lines 135, 274)
+ *  - Verify:      "Valid" badge, or the issues text                  (lines 278, 281)
  *  - Toasts:      ToastContainer div role="alert" .alert-error / .alert-success
  *
  * REST routes (pkg/api/rest/handlers_backup.go):
  *  GET    /api/v1/backups?limit=N          list, with total_count
  *  POST   /api/v1/backups                  create (empty body), 201
  *  POST   /api/v1/backups/{id}/verify      verify
+ *  POST   /api/v1/backups/{id}/restore     restore (writes the live keyspace), 200
  *  DELETE /api/v1/backups/{id}             delete
  */
 
@@ -166,6 +175,54 @@ test.describe('Cluster > Backup', () => {
     await expect(valid.or(issues)).toBeVisible();
     const outcome = (await valid.count()) > 0 ? 'Valid' : `issues: ${await issues.textContent()}`;
     test.info().annotations.push({ type: 'verify', description: outcome });
+  });
+
+  test('restores the new backup after the confirm dialog', async ({ page }) => {
+    await gotoBackup(page);
+    if (gated) { await expectGated(page); return; }
+    if (refused || !createdId) return;
+
+    const row = backupRow(page, createdId);
+    await expect(row).toBeVisible();
+    const restoreButton = row.getByRole('button', { name: 'Restore', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Restore backup confirmation' });
+
+    let restorePosts = 0;
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().includes('/restore')) restorePosts++;
+    });
+
+    await restoreButton.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(createdId);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(restorePosts, 'restore POSTs after Cancel').toBe(0);
+
+    await restoreButton.click();
+    await expect(dialog).toBeVisible();
+    const posted = page.waitForResponse(
+      (r) => r.url().includes(`/api/v1/backups/${encodeURIComponent(createdId!)}/restore`)
+        && r.request().method() === 'POST',
+      { timeout: 60_000 },
+    );
+    await dialog.getByRole('button', { name: 'Restore backup', exact: true }).click();
+    const post = await posted;
+
+    if (post.ok()) {
+      await expect(page.locator('div[role="alert"].alert-success', { hasText: createdId })).toBeVisible();
+      expect(((await post.json()) as { status: string }).status).toBe('completed');
+      await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
+      test.info().annotations.push({ type: 'restore', description: 'completed' });
+    } else {
+      await expect(page.locator('div[role="alert"].alert-error').first()).toBeVisible();
+      test.info().annotations.push({
+        type: 'restore-refused',
+        description: `${post.status()} ${await post.text()}`,
+      });
+      await expect(row).toBeVisible();
+    }
+    expect(restorePosts, 'restore POSTs in total').toBe(1);
   });
 
   test('deletes the new backup', async ({ page }) => {
