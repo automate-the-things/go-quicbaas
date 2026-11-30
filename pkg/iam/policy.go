@@ -40,6 +40,15 @@ type RBACAuthorizer interface {
 	Authorize(ctx context.Context, subject *Subject, resource, action string) error
 }
 
+// AllowAttributor is implemented by an RBACAuthorizer that can name the
+// policy behind an allow. Evaluate consults it only after Authorize allowed
+// the request, so it names the decider and never changes the decision.
+type AllowAttributor interface {
+	// AllowedBy returns the policy and rule that grant subject the action
+	// on resource, or empty strings when no policy does (an RBAC grant).
+	AllowedBy(ctx context.Context, subject *Subject, resource, action string) (policy, rule string)
+}
+
 // ABACSync is the seam PolicyEngine drives after every policy CRUD mutation
 // (Create/Update/Delete), and once at startup, to keep qrdb's live-reloaded
 // ABAC decorator synchronized with the FULL current policy store across
@@ -382,14 +391,21 @@ func (e *PolicyEngine) Evaluate(ctx context.Context, req *CheckRequest) (*CheckR
 		resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
 		return resp, nil
 	}
-	// qrdb's authorizer returns nil on an allow and names no policy, so
-	// MatchedPolicy and MatchedRule stay empty here (see SimulatePolicy's
-	// scope note).
-	return &CheckResponse{
-		Allowed:          true,
-		Reason:           "allowed",
-		EvaluationTimeNs: time.Since(startTime).Nanoseconds(),
-	}, nil
+	// qrdb's authorizer returns nil on an allow and names no policy; an
+	// authorizer that can name the policy behind the allow does so. An
+	// allow no policy names (an RBAC grant) leaves both empty.
+	resp := &CheckResponse{
+		Allowed: true,
+		Reason:  "allowed",
+	}
+	if attributor, ok := rbac.(AllowAttributor); ok {
+		resp.MatchedPolicy, resp.MatchedRule = attributor.AllowedBy(ctx, &req.Subject, req.Resource, req.Action)
+		if resp.MatchedPolicy != "" {
+			resp.Reason = "allowed by policy '" + resp.MatchedPolicy + "'"
+		}
+	}
+	resp.EvaluationTimeNs = time.Since(startTime).Nanoseconds()
+	return resp, nil
 }
 
 // deniedCheckResponse builds the denial Evaluate reports for authErr. When
