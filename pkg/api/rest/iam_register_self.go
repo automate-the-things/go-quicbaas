@@ -31,6 +31,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -435,6 +436,23 @@ func (h *IAMHandler) RegisterSelfBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An email that already holds an account in the tenant is refused HERE,
+	// before the ceremony. The public ceremony creates the registrant's account
+	// itself (an unknown email becomes an account), so by finish an account
+	// with this email exists either way; this is the last point at which a
+	// pre-existing one can be told apart from the one this registration makes.
+	if identityStore != nil {
+		existing, lookupErr := identityStore.GetUserByEmail(ctx, tenantID, req.Email)
+		if lookupErr == nil && existing != nil {
+			h.server.handleServiceError(w, r, iam.ErrEmailAlreadyExists)
+			return
+		}
+		if lookupErr != nil && !dberrors.IsNotFound(lookupErr) && !errors.Is(lookupErr, iam.ErrTenantNotFound) {
+			h.server.handleServiceError(w, r, lookupErr)
+			return
+		}
+	}
+
 	options, err := mgr.BeginRegistration(ctx, tenantID, req.Email)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -591,18 +609,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// leaving an orphan tenant nobody could enter. The display name is the one
 	// the registrant supplied at begin; the store refuses an email-shaped
 	// display name too, which is why begin now rejects one.
-	createdUser, err := identityStore.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
-		Email:       sess.email,
-		Username:    deriveHandle(sess.email),
-		Name:        sess.displayName,
-		AuthMethods: []string{"webauthn"},
-		Lifecycle:   userState,
-		Attributes: map[string]string{
-			"isolation_mode":    sess.isolationMode,
-			"self_registered":   "true",
-			"registration_time": time.Now().UTC().Format(time.RFC3339),
-		},
-	})
+	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
@@ -702,6 +709,63 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
 	})
+}
+
+// provisionRegistrant gives the registrant exactly one account in the new
+// tenant, in the state decided by the finish handler.
+//
+// The public WebAuthn ceremony creates the account itself: an email it has not
+// seen becomes an account, and the passkey is enrolled against that account's
+// id. Creating the user again afterwards was refused by the store's
+// tenant-unique email index, so every self-registration failed at its last
+// step with "email already exists". When the ceremony has made the account,
+// it is completed here (handle, display name, auth methods, state, attributes)
+// rather than created a second time; only a ceremony that made none gets a
+// create. A pre-existing account with the email is refused at begin, before
+// the ceremony runs, so the record adopted here is always this registration's.
+func provisionRegistrant(ctx context.Context, store *iam.IdentityStore, sess *registrationSession, state iam.Lifecycle) (*iam.User, error) {
+	attributes := map[string]string{
+		"isolation_mode":    sess.isolationMode,
+		"self_registered":   "true",
+		"registration_time": time.Now().UTC().Format(time.RFC3339),
+	}
+	authMethods := []string{"webauthn"}
+	username := deriveHandle(sess.email)
+
+	existing, err := store.GetUserByEmail(ctx, sess.tenantID, sess.email)
+	if err != nil && !dberrors.IsNotFound(err) {
+		return nil, err
+	}
+	if err != nil || existing == nil {
+		return store.CreateUser(ctx, sess.tenantID, iam.CreateUserOptions{
+			Email:       sess.email,
+			Username:    username,
+			Name:        sess.displayName,
+			AuthMethods: authMethods,
+			Lifecycle:   state,
+			Attributes:  attributes,
+		})
+	}
+
+	merged := make(map[string]string, len(existing.Attributes)+len(attributes))
+	for k, v := range existing.Attributes {
+		merged[k] = v
+	}
+	for k, v := range attributes {
+		merged[k] = v
+	}
+	opts := iam.UpdateUserOptions{
+		Name:        &sess.displayName,
+		AuthMethods: &authMethods,
+		Attributes:  &merged,
+	}
+	if existing.Username != username {
+		opts.Username = &username
+	}
+	if existing.Lifecycle != state {
+		opts.Lifecycle = &state
+	}
+	return store.UpdateUser(ctx, sess.tenantID, existing.ID, opts)
 }
 
 // --------------------------------------------------------------------------
