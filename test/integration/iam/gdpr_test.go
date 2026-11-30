@@ -253,6 +253,8 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
+	// The system principal is refused a tenant's own records.
+	cluster = cluster.asTenantAdmin(t, tenantID)
 
 	purposes := []string{
 		"marketing",
