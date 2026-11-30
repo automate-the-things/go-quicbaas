@@ -788,12 +788,16 @@ func (r *ToolRegistry) handleVectorList(ctx context.Context, svc service.VectorS
 		return nil, api.NewRequiredFieldError("namespace")
 	}
 
+	// Metadata is always fetched: it carries the original string ID, the
+	// only ID the get and delete tools resolve to this vector. It is
+	// returned only when the request asks for it.
+	includeMetadata := getBool(args, "include_metadata")
 	resp, err := svc.ListVectors(ctx, &service.ListVectorsRequest{
 		Namespace:       namespace,
 		Limit:           getInt(args, "page_size"),
 		Cursor:          getString(args, "page_token"),
 		IncludeVectors:  getBool(args, "include_vectors"),
-		IncludeMetadata: getBool(args, "include_metadata"),
+		IncludeMetadata: true,
 	})
 	if err != nil {
 		return nil, err
@@ -812,6 +816,8 @@ func (r *ToolRegistry) handleVectorList(ctx context.Context, svc service.VectorS
 			if origID, ok := v.Metadata["_original_id"]; ok {
 				entryID = fmt.Sprintf("%v", origID)
 			}
+		}
+		if includeMetadata && v.Metadata != nil {
 			metadata = make(map[string]string)
 			for k, val := range v.Metadata {
 				if k == "_original_id" {

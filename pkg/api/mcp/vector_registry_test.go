@@ -1107,6 +1107,73 @@ func TestVectorList_Success(t *testing.T) {
 	assert.Equal(t, "9", entries[1]["id"])
 }
 
+// newVectorListGetRegistry serves one vector stored under the hash of
+// "doc-a". Like the service, ListVectors strips metadata (and with it
+// _original_id) unless the request asks for it, and GetVector resolves the
+// hashed ID.
+func newVectorListGetRegistry(t *testing.T) *ToolRegistry {
+	t.Helper()
+	storedID := hashStringToID("doc-a")
+	storedMeta := func() map[string]interface{} {
+		return map[string]interface{}{"_original_id": "doc-a", "kind": "x"}
+	}
+	return newVectorRegistryWithMock(t, &mockVectorService{
+		listVectorsFunc: func(_ context.Context, req *service.ListVectorsRequest) (*service.ListVectorsResponse, error) {
+			v := &service.VectorData{ID: storedID, Vector: []float32{0.1, 0.2}}
+			if req.IncludeMetadata {
+				v.Metadata = storedMeta()
+			}
+			return &service.ListVectorsResponse{Vectors: []*service.VectorData{v}, TotalCount: 1}, nil
+		},
+		getVectorFunc: func(_ context.Context, req *service.GetVectorRequest) (*service.GetVectorResponse, error) {
+			if req.ID != storedID {
+				return &service.GetVectorResponse{Found: false}, nil
+			}
+			return &service.GetVectorResponse{Vector: []float32{0.1, 0.2}, Metadata: storedMeta(), Found: true}, nil
+		},
+	})
+}
+
+func vectorListEntries(t *testing.T, registry *ToolRegistry, args map[string]interface{}) []map[string]interface{} {
+	t.Helper()
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_list", args)
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	entries, ok := resultMap["vectors"].([]map[string]interface{})
+	require.True(t, ok, "vectors must be a list of entries")
+	require.Len(t, entries, 1)
+	return entries
+}
+
+func TestVectorList_WithoutMetadataReturnsOriginalID(t *testing.T) {
+	registry := newVectorListGetRegistry(t)
+	entries := vectorListEntries(t, registry, map[string]interface{}{"namespace": "test-ns"})
+	assert.Equal(t, "doc-a", entries[0]["id"], "the list must return the original string ID")
+	assert.Nil(t, entries[0]["metadata"], "metadata was not requested")
+
+	// The listed ID addresses the same vector through the get tool.
+	result, err := registry.ExecuteTool(context.Background(), "qrdb_vector_get", map[string]interface{}{
+		"namespace": "test-ns",
+		"id":        entries[0]["id"],
+	})
+	require.NoError(t, err)
+	got, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, true, got["found"], "the listed ID must fetch the vector")
+	assert.Equal(t, "doc-a", got["id"])
+}
+
+func TestVectorList_WithMetadataOmitsOriginalID(t *testing.T) {
+	registry := newVectorListGetRegistry(t)
+	entries := vectorListEntries(t, registry, map[string]interface{}{
+		"namespace":        "test-ns",
+		"include_metadata": true,
+	})
+	assert.Equal(t, "doc-a", entries[0]["id"])
+	assert.Equal(t, map[string]string{"kind": "x"}, entries[0]["metadata"])
+}
+
 // TestVectorBatchUpsert_MixedNamespacesRejected: an item naming a namespace
 // other than the batch's fails the whole call, and nothing is written.
 func TestVectorBatchUpsert_MixedNamespacesRejected(t *testing.T) {
