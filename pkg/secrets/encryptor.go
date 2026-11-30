@@ -18,6 +18,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"errors"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -324,32 +325,49 @@ func encryptAES128GCMAEAD(key []byte, plaintext, aad []byte) (nonce, ciphertext,
 		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to create AES cipher", blockErr)
 	}
 
-	gcm, gcmErr := cipher.NewGCM(block)
+	gcm, gcmErr := cipher.NewGCMWithRandomNonce(block)
 	if gcmErr != nil {
 		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to create GCM", gcmErr)
 	}
 
-	// Generate random nonce
-	nonceSize := gcm.NonceSize()
-	nonce = make([]byte, nonceSize)
-	if _, randErr := rand.Read(nonce); randErr != nil {
-		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to generate nonce", randErr)
-	}
-
-	// Encrypt and authenticate
-	sealed := gcm.Seal(nil, nonce, plaintext, aad)
-
-	// Split ciphertext and tag (tag is last 16 bytes)
-	tagSize := 16
-	if len(sealed) < tagSize {
-		ciphertext = []byte{}
-		tag = sealed
-	} else {
-		ciphertext = sealed[:len(sealed)-tagSize]
-		tag = sealed[len(sealed)-tagSize:]
-	}
-
+	// Encrypt and authenticate under a fresh random nonce; the nonce, the
+	// ciphertext and the 16-byte tag are returned separately as before.
+	nonce, ciphertext, tag = sealRandomNonce(gcm, plaintext, aad)
 	return nonce, ciphertext, tag, nil
+}
+
+// gcmStandardNonceSize and gcmStandardTagSize are the sizes of the nonce and
+// tag that AES-GCM stores beside each ciphertext.
+const (
+	gcmStandardNonceSize = 12
+	gcmStandardTagSize   = 16
+)
+
+// errGCMPartSize reports a stored nonce or tag of the wrong length.
+var errGCMPartSize = errors.New("AES-GCM nonce or tag has the wrong length")
+
+// sealRandomNonce seals plaintext with an AEAD from cipher.NewGCMWithRandomNonce
+// and splits its nonce||ciphertext||tag output into its three parts.
+func sealRandomNonce(gcm cipher.AEAD, plaintext, aad []byte) (nonce, ciphertext, tag []byte) {
+	out := gcm.Seal(nil, nil, plaintext, aad)
+	nonce = out[:gcmStandardNonceSize]
+	ciphertext = out[gcmStandardNonceSize : len(out)-gcmStandardTagSize]
+	tag = out[len(out)-gcmStandardTagSize:]
+	return nonce, ciphertext, tag
+}
+
+// openRandomNonce joins a stored nonce, ciphertext and tag into the
+// nonce||ciphertext||tag layout and opens it with an AEAD from
+// cipher.NewGCMWithRandomNonce.
+func openRandomNonce(gcm cipher.AEAD, nonce, ciphertext, tag, aad []byte) ([]byte, error) {
+	if len(nonce) != gcmStandardNonceSize || len(tag) != gcmStandardTagSize {
+		return nil, errGCMPartSize
+	}
+	sealed := make([]byte, 0, len(nonce)+len(ciphertext)+len(tag))
+	sealed = append(sealed, nonce...)
+	sealed = append(sealed, ciphertext...)
+	sealed = append(sealed, tag...)
+	return gcm.Open(nil, nil, sealed, aad)
 }
 
 // decryptAEAD performs AEAD decryption with the given key.
@@ -406,18 +424,13 @@ func decryptAES128GCMAEAD(key []byte, nonce, ciphertext, tag, aad []byte) ([]byt
 		return nil, api.NewCryptoOperationError("secrets.encryptor.decryptAEAD", "failed to create AES cipher", blockErr)
 	}
 
-	gcm, gcmErr := cipher.NewGCM(block)
+	gcm, gcmErr := cipher.NewGCMWithRandomNonce(block)
 	if gcmErr != nil {
 		return nil, api.NewCryptoOperationError("secrets.encryptor.decryptAEAD", "failed to create GCM", gcmErr)
 	}
 
-	// Reconstruct sealed data (ciphertext || tag)
-	sealed := make([]byte, len(ciphertext)+len(tag))
-	copy(sealed, ciphertext)
-	copy(sealed[len(ciphertext):], tag)
-
 	// Decrypt and verify
-	plaintext, openErr := gcm.Open(nil, nonce, sealed, aad)
+	plaintext, openErr := openRandomNonce(gcm, nonce, ciphertext, tag, aad)
 	if openErr != nil {
 		return nil, api.NewAuthenticationFailedError("secrets.encryptor.decryptAEAD", openErr)
 	}
