@@ -1763,6 +1763,27 @@ func setupTenantClient(ctx context.Context, t *testing.T, protocol Protocol, clu
 	return tenantClient, func() { _ = tenantClient.Close() }
 }
 
+// tenantDataClient returns the client that reads and writes tenantID's own
+// data (its users and their MFA state). The system principal is refused a
+// tenant's data, so on REST and QUIC, whose client goes as the system admin,
+// it is a client as the tenant's admin; on the other protocols client already
+// acts in the tenant and is returned as is. Close the returned func when done.
+func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, cluster *testCluster, client ProtocolClient, tenantID string) (ProtocolClient, func()) {
+	t.Helper()
+	switch protocol {
+	case ProtocolREST:
+		return NewRESTClient(cluster.asTenantAdmin(t, tenantID)), func() {}
+	case ProtocolQUIC:
+		bearer, err := cluster.asTenantAdmin(t, tenantID).bearer(ctx)
+		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
+		quicClient, err := NewQUICClient(cluster.quicEndpoint, bearer)
+		require.NoError(t, err, "[%s] QUIC client as the admin of %s", protocol, tenantID)
+		return quicClient, func() { _ = quicClient.Close() }
+	default:
+		return client, func() {}
+	}
+}
+
 // allProtocols returns the list of all supported protocols to test.
 // All 5 protocols are included for comprehensive multi-protocol testing:
 // - Embedded: Direct in-process SDK access (skipped in integration tests)
@@ -1890,13 +1911,18 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			client, endTenant := setupTenantClient(ctx, t, protocol, cluster, client, tenantID, "User Test Tenant")
 			defer endTenant()
 
+			// The system principal is refused the tenant's users: the create,
+			// reads, update and delete act as the tenant's admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
+
 			email := fmt.Sprintf("user-%s-%d@test.local", strings.ToLower(string(protocol)), time.Now().UnixNano())
 
 			var userID string
 
 			// Create
 			t.Run("Create", func(t *testing.T) {
-				user, err := client.CreateUser(ctx, tenantID, email, "Test User")
+				user, err := admin.CreateUser(ctx, tenantID, email, "Test User")
 				require.NoError(t, err, "Failed to create user via %s", protocol)
 				assert.Equal(t, email, user.Email)
 				assert.Equal(t, "Test User", user.Name)
@@ -1906,7 +1932,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Get
 			t.Run("Get", func(t *testing.T) {
-				user, err := client.GetUser(ctx, tenantID, userID)
+				user, err := admin.GetUser(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to get user via %s", protocol)
 				assert.Equal(t, userID, strconv.FormatUint(user.ID, 10))
 				assert.Equal(t, email, user.Email)
@@ -1914,7 +1940,7 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// List
 			t.Run("List", func(t *testing.T) {
-				users, err := client.ListUsers(ctx, tenantID)
+				users, err := admin.ListUsers(ctx, tenantID)
 				require.NoError(t, err, "Failed to list users via %s", protocol)
 
 				found := false
@@ -1930,23 +1956,23 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 			// Update
 			t.Run("Update", func(t *testing.T) {
 				if expectRefusedOnGRPC(t, protocol, func() error {
-					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+					_, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 					return err
 				}) {
 					return
 				}
-				user, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+				user, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 				require.NoError(t, err, "Failed to update user via %s", protocol)
 				assert.Equal(t, "Updated Test User", user.Name)
 			})
 
 			// Delete
 			t.Run("Delete", func(t *testing.T) {
-				err := client.DeleteUser(ctx, tenantID, userID)
+				err := admin.DeleteUser(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to delete user via %s", protocol)
 
 				// Verify deletion
-				_, err = client.GetUser(ctx, tenantID, userID)
+				_, err = admin.GetUser(ctx, tenantID, userID)
 				assert.Error(t, err, "Deleted user should not be found")
 			})
 		})
@@ -2130,8 +2156,13 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 			require.NoError(t, err)
 			userID := strconv.FormatUint(user.ID, 10)
 
+			// The system principal is refused the tenant's MFA state: the
+			// status reads and the cancel act as the tenant's admin.
+			admin, endAdmin := tenantDataClient(ctx, t, protocol, cluster, client, tenantID)
+			defer endAdmin()
+
 			if expectMFARefusedOnGRPC(t, protocol, func() error {
-				_, _, err := client.GetMFAStatus(ctx, tenantID, userID)
+				_, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
 				return err
 			}) {
 				return
@@ -2139,7 +2170,7 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 
 			// Get MFA Status (not enrolled)
 			t.Run("StatusNotEnrolled", func(t *testing.T) {
-				enabled, method, err := client.GetMFAStatus(ctx, tenantID, userID)
+				enabled, method, err := admin.GetMFAStatus(ctx, tenantID, userID)
 				require.NoError(t, err, "Failed to get MFA status via %s", protocol)
 				assert.False(t, enabled, "MFA should not be enabled initially")
 				assert.Empty(t, method, "MFA method should be empty")
@@ -2157,11 +2188,11 @@ func TestMFAOperations_AllProtocols(t *testing.T) {
 
 			// Cancel MFA Enrollment
 			t.Run("CancelEnrollment", func(t *testing.T) {
-				err := client.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
+				err := admin.CancelMFAEnrollment(ctx, tenantID, userID, enrollmentID)
 				require.NoError(t, err, "Failed to cancel MFA enrollment via %s", protocol)
 
 				// Verify still not enrolled
-				enabled, _, err := client.GetMFAStatus(ctx, tenantID, userID)
+				enabled, _, err := admin.GetMFAStatus(ctx, tenantID, userID)
 				require.NoError(t, err)
 				assert.False(t, enabled, "MFA should not be enabled after cancellation")
 			})
