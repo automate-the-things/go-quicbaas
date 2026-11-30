@@ -18,7 +18,9 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -29,12 +31,12 @@ import (
 )
 
 const (
-	// clusterContainersEnv names the voting node containers, space-separated.
+	// clusterContainersEnv names all admitted voting node containers,
+	// space-separated.
 	// The Makefile's integration-test-cluster recipe exports it.
 	clusterContainersEnv = "QUICBAAS_CLUSTER_CONTAINERS"
 
 	sigkillClusterWrites   = 200
-	sigkillClusterVoters   = 3
 	sigkillDockerTimeout   = 2 * time.Minute
 	sigkillRecoveryTimeout = 3 * time.Minute
 )
@@ -67,6 +69,22 @@ func containerRESTURLs(t *testing.T, containers []string) []string {
 	return urls
 }
 
+// clusterMemberCount returns the number of members the node at url lists in
+// its cluster status.
+func clusterMemberCount(t *testing.T, url string) int {
+	t.Helper()
+	client := newTenantOperatorRESTClient(t, 10*time.Second)
+	resp, err := client.Get(url + "/api/v1/cluster/status")
+	require.NoError(t, err, "GET %s/api/v1/cluster/status", url)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, "GET %s/api/v1/cluster/status", url)
+	var status struct {
+		Members []json.RawMessage `json:"members"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&status), "decode cluster status from %s", url)
+	return len(status.Members)
+}
+
 // sigkillAck is one write the cluster acknowledged.
 type sigkillAck struct {
 	key   string
@@ -74,17 +92,22 @@ type sigkillAck struct {
 }
 
 // TestSIGKILLAllVotersAcknowledgedWritesSurvive writes through the cluster,
-// SIGKILLs all three voting node containers at once, starts them again and
+// SIGKILLs all admitted voting node containers at once, starts them again and
 // checks that every write the cluster acknowledged is readable on each node.
 func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	containers := strings.Fields(os.Getenv(clusterContainersEnv))
 	if len(containers) == 0 {
 		t.Skip(clusterContainersEnv + " not set: the voting node containers to SIGKILL are unknown")
 	}
-	require.Len(t, containers, sigkillClusterVoters, "%s must name the %d voting node containers", clusterContainersEnv, sigkillClusterVoters)
+	require.GreaterOrEqual(t, len(containers), 3, "%s must name all admitted voting node containers", clusterContainersEnv)
 
 	urls := containerRESTURLs(t, containers)
 	require.True(t, waitReady(t, urls[0], clusterSettleTimeout), "node 1 ready before the writes")
+
+	// A voter left out of the variable would survive the kill and could supply
+	// the entries the others lost, so the cluster must name no other member.
+	pollUntil(t, clusterSettleTimeout, "every admitted voter is named in "+clusterContainersEnv,
+		func(context.Context) (bool, error) { return clusterMemberCount(t, urls[0]) == len(containers), nil })
 
 	// Writes go to the first container, which serves them through the Raft leader;
 	// kvPut fails the test unless the write gets a 2xx, so every write that
