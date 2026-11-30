@@ -30,6 +30,7 @@ import (
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // NOTE: the PEPService test double for this file is mockPEPServiceCoverage,
@@ -86,7 +87,7 @@ func TestPEPServer_Check(t *testing.T) {
 			}, nil
 		}
 
-		resp, err := srv.Check(ctx, &iampb.CheckRequest{
+		resp, err := srv.Check(tenantctx.WithTenant(context.Background(), "tenant1"), &iampb.CheckRequest{
 			Subject:  &iampb.Subject{Id: "user1", TenantId: "tenant1"},
 			Action:   "read",
 			Resource: "document:123",
@@ -110,7 +111,7 @@ func TestPEPServer_Check(t *testing.T) {
 			}, nil
 		}
 
-		resp, err := srv.Check(ctx, &iampb.CheckRequest{
+		resp, err := srv.Check(tenantctx.WithTenant(context.Background(), "tenant1"), &iampb.CheckRequest{
 			Subject:  &iampb.Subject{Id: "user1", TenantId: "tenant1"},
 			Action:   "delete",
 			Resource: "document:123",
@@ -169,7 +170,7 @@ func TestPEPServer_Check(t *testing.T) {
 			return nil, errors.New("service error")
 		}
 
-		resp, err := srv.Check(ctx, &iampb.CheckRequest{
+		resp, err := srv.Check(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckRequest{
 			Subject:  &iampb.Subject{Id: "user1"},
 			Action:   "read",
 			Resource: "document:123",
@@ -189,7 +190,7 @@ func TestPEPServer_CheckBatch(t *testing.T) {
 			return []bool{true, true, true}, 10000, nil
 		}
 
-		resp, err := srv.CheckBatch(ctx, &iampb.CheckBatchRequest{
+		resp, err := srv.CheckBatch(tenantctx.WithTenant(ctx, "tenant1"), &iampb.CheckBatchRequest{
 			Subject:   &iampb.Subject{Id: "user1", TenantId: "tenant1"},
 			Action:    "read",
 			Resources: []string{"doc:1", "doc:2", "doc:3"},
@@ -211,7 +212,7 @@ func TestPEPServer_CheckBatch(t *testing.T) {
 			return []bool{true, false, true}, 8000, nil
 		}
 
-		resp, err := srv.CheckBatch(ctx, &iampb.CheckBatchRequest{
+		resp, err := srv.CheckBatch(tenantctx.WithTenant(ctx, "t1"), &iampb.CheckBatchRequest{
 			Subject:   &iampb.Subject{Id: "user1"},
 			Action:    "write",
 			Resources: []string{"doc:1", "doc:2", "doc:3"},
@@ -271,7 +272,7 @@ func TestPEPServer_CheckBatch(t *testing.T) {
 			return nil, 0, errors.New("batch error")
 		}
 
-		resp, err := srv.CheckBatch(ctx, &iampb.CheckBatchRequest{
+		resp, err := srv.CheckBatch(tenantctx.WithTenant(ctx, "t1"), &iampb.CheckBatchRequest{
 			Subject:   &iampb.Subject{Id: "user1"},
 			Action:    "read",
 			Resources: []string{"doc:1"},
@@ -280,6 +281,69 @@ func TestPEPServer_CheckBatch(t *testing.T) {
 		require.Error(t, err)
 		assert.Nil(t, resp)
 	})
+}
+
+// TestPEPServer_CheckBatch_RefusesOtherTenant verifies a batch naming a
+// subject in another tenant is refused before the service runs.
+func TestPEPServer_CheckBatch_RefusesOtherTenant(t *testing.T) {
+	srv, mockSvc := createTestPEPServer(t)
+	called := false
+	mockSvc.checkBatchFunc = func(_ context.Context, _ *iam.Subject, _ string, _ []string, _ map[string]interface{}, _ bool) ([]bool, int64, error) {
+		called = true
+		return []bool{true}, 1, nil
+	}
+
+	resp, err := srv.CheckBatch(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckBatchRequest{
+		Subject:   &iampb.Subject{Id: "user1", TenantId: "t2"},
+		Action:    "read",
+		Resources: []string{"doc:1"},
+	})
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, called, "the service must not evaluate another tenant's subject")
+}
+
+// TestPEPServer_CheckBatch_UsesCallerTenant verifies a subject without a
+// tenant is evaluated in the caller's bound tenant.
+func TestPEPServer_CheckBatch_UsesCallerTenant(t *testing.T) {
+	srv, mockSvc := createTestPEPServer(t)
+	var got *iam.Subject
+	mockSvc.checkBatchFunc = func(_ context.Context, subject *iam.Subject, _ string, resources []string, _ map[string]interface{}, _ bool) ([]bool, int64, error) {
+		got = subject
+		return make([]bool, len(resources)), 1, nil
+	}
+
+	_, err := srv.CheckBatch(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckBatchRequest{
+		Subject:   &iampb.Subject{Id: "user1"},
+		Action:    "read",
+		Resources: []string{"doc:1"},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, got, "the service must be called")
+	assert.Equal(t, "t1", got.TenantID)
+}
+
+// TestPEPServer_CheckBatch_RequiresBoundTenant verifies a request with no
+// bound tenant is refused before the service runs.
+func TestPEPServer_CheckBatch_RequiresBoundTenant(t *testing.T) {
+	srv, mockSvc := createTestPEPServer(t)
+	called := false
+	mockSvc.checkBatchFunc = func(_ context.Context, _ *iam.Subject, _ string, _ []string, _ map[string]interface{}, _ bool) ([]bool, int64, error) {
+		called = true
+		return []bool{true}, 1, nil
+	}
+
+	_, err := srv.CheckBatch(context.Background(), &iampb.CheckBatchRequest{
+		Subject:   &iampb.Subject{Id: "user1"},
+		Action:    "read",
+		Resources: []string{"doc:1"},
+	})
+
+	require.Error(t, err)
+	assert.False(t, called, "the service must not run without a bound tenant")
 }
 
 func TestConvertPolicyUpdateType(t *testing.T) {
@@ -500,7 +564,7 @@ func TestPEPServerCoverage_Check_Success(t *testing.T) {
 	}
 	srv := newTestPEPServer(t, svc)
 
-	resp, err := srv.Check(context.Background(), &iampb.CheckRequest{
+	resp, err := srv.Check(tenantctx.WithTenant(context.Background(), "tenant1"), &iampb.CheckRequest{
 		Subject:  &iampb.Subject{Id: "user1", TenantId: "tenant1"},
 		Action:   "read",
 		Resource: "document:123",
@@ -521,7 +585,7 @@ func TestPEPServerCoverage_Check_Denied(t *testing.T) {
 	}
 	srv := newTestPEPServer(t, svc)
 
-	resp, err := srv.Check(context.Background(), &iampb.CheckRequest{
+	resp, err := srv.Check(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckRequest{
 		Subject:  &iampb.Subject{Id: "user1"},
 		Action:   "delete",
 		Resource: "document:123",
@@ -570,7 +634,7 @@ func TestPEPServerCoverage_Check_ServiceError(t *testing.T) {
 		},
 	}
 	srv := newTestPEPServer(t, svc)
-	_, err := srv.Check(context.Background(), &iampb.CheckRequest{
+	_, err := srv.Check(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckRequest{
 		Subject:  &iampb.Subject{Id: "user1"},
 		Action:   "read",
 		Resource: "doc:1",
@@ -587,7 +651,7 @@ func TestPEPServerCoverage_CheckBatch_Success(t *testing.T) {
 	}
 	srv := newTestPEPServer(t, svc)
 
-	resp, err := srv.CheckBatch(context.Background(), &iampb.CheckBatchRequest{
+	resp, err := srv.CheckBatch(tenantctx.WithTenant(context.Background(), "tenant1"), &iampb.CheckBatchRequest{
 		Subject:   &iampb.Subject{Id: "user1", TenantId: "tenant1"},
 		Action:    "read",
 		Resources: []string{"doc:1", "doc:2", "doc:3"},
@@ -641,7 +705,7 @@ func TestPEPServerCoverage_CheckBatch_ServiceError(t *testing.T) {
 		},
 	}
 	srv := newTestPEPServer(t, svc)
-	_, err := srv.CheckBatch(context.Background(), &iampb.CheckBatchRequest{
+	_, err := srv.CheckBatch(tenantctx.WithTenant(context.Background(), "t1"), &iampb.CheckBatchRequest{
 		Subject:   &iampb.Subject{Id: "user1"},
 		Action:    "read",
 		Resources: []string{"doc:1"},

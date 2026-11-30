@@ -217,7 +217,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 		{"quicbaas.Cache", "Clear", "quicbaas_cache_clear"},
 
 		// Vector operations
-		{"quicbaas.Vector", "Upsert", "qrdb_vector_upsert"},
+		{"quicbaas.Vector", "Upsert", "quicbaas_vector_upsert"},
+		{"quicbaas.Vector", "CreateNamespace", "quicbaas_vector_create_namespace"},
+		{"quicbaas.Vector", "SearchByID", "quicbaas_vector_search_by_id"},
 		{"quicbaas.Vector", "Search", "quicbaas_vector_search"},
 
 		// Embedding operations
@@ -599,8 +601,11 @@ func TestOptions(t *testing.T) {
 		}
 		defer tr.Close()
 
-		if tr.client != customClient {
-			t.Error("expected custom HTTP client to be set")
+		if tr.client.Timeout != 60*time.Second {
+			t.Error("expected custom HTTP client's Timeout to be kept")
+		}
+		if customClient.Transport != nil {
+			t.Error("expected the caller's HTTP client Transport to be unchanged")
 		}
 	})
 
