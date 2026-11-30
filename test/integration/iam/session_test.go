@@ -101,7 +101,7 @@ func createSessionUser(t *testing.T, cluster *testCluster, tenantID string) stri
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 	return user.ID
 }
@@ -147,7 +147,7 @@ func createMockSession(t *testing.T, cluster *testCluster, tenantID, userID stri
 	// Otherwise, return a mock session for testing purposes. The create needs
 	// tenants:create: the system admin, by the tenant lift.
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
 
 	if err != nil {
 		// If session creation endpoint doesn't exist, return mock data
@@ -453,7 +453,7 @@ func TestSessionExpiration(t *testing.T) {
 	}
 
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
 
 	if err != nil {
 		t.Logf("Session creation with expiration not supported: %v", err)
@@ -559,7 +559,7 @@ func TestSessionDeviceInfo(t *testing.T) {
 	}
 
 	var session SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &session)
 
 	if err != nil {
 		t.Logf("Session creation with device info not supported: %v", err)
@@ -603,7 +603,7 @@ func TestSessionMFAStatus(t *testing.T) {
 	}
 
 	var sessionMFA SessionResponse
-	err := cluster.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
+	err := cluster.asResolver(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/sessions", tenantID, userID), sessionReq, &sessionMFA)
 
 	if err == nil {
 		assert.True(t, sessionMFA.MFAVerified, "Session should have MFA verified")
