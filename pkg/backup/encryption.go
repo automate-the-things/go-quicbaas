@@ -16,7 +16,6 @@ package backup
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -89,29 +88,15 @@ func NewAES256GCMEncryptor(key []byte) (*aes256gcmEncryptor, error) {
 // Encrypt creates an encrypting writer. The nonce is generated and written eagerly
 // to the underlying writer. If the nonce write fails, an error is returned immediately.
 func (e *aes256gcmEncryptor) Encrypt(w io.Writer) (io.WriteCloser, error) {
-	block, err := aes.NewCipher(e.key)
-	if err != nil {
+	if _, err := aes.NewCipher(e.key); err != nil {
 		return nil, api.NewCipherError("backup.aes256gcmEncryptor.Encrypt", "create cipher", 0, err)
 	}
 
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, api.NewCipherError("backup.aes256gcmEncryptor.Encrypt", "create GCM", 0, err)
-	}
-
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, &NonceGenerateError{Cause: err}
-	}
-
-	if _, err := w.Write(nonce); err != nil {
-		return nil, &NonceWriteError{Cause: err}
-	}
-
+	// The AEAD and its random nonce are created when the writer seals at
+	// Close, so nothing is written to w before then.
 	return &gcmWriter{
 		writer: w,
 		key:    e.key,
-		nonce:  nonce,
 		buf:    make([]byte, 0, 4096),
 	}, nil
 }
@@ -136,11 +121,11 @@ func (e *aes256gcmEncryptor) Decrypt(r io.Reader) (io.ReadCloser, error) {
 	}, nil
 }
 
-// gcmWriter buffers data and encrypts on close using the pre-generated nonce.
+// gcmWriter buffers data and, on close, seals it under a fresh random nonce
+// and writes nonce||ciphertext||tag in one Write.
 type gcmWriter struct {
 	writer io.Writer
 	key    []byte
-	nonce  []byte
 	buf    []byte
 	closed bool
 }
@@ -164,19 +149,19 @@ func (w *gcmWriter) Close() error {
 		return api.NewCipherError("backup.gcmWriter.Close", "create cipher", 0, err)
 	}
 
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return api.NewCipherError("backup.gcmWriter.Close", "create GCM", 0, err)
 	}
 
-	// Encrypt using the pre-generated nonce. Seal appends ciphertext+tag.
-	ciphertext := aead.Seal(nil, w.nonce, w.buf, nil)
+	// Seal under a fresh random nonce. The output is nonce||ciphertext||tag.
+	sealed := aead.Seal(nil, nil, w.buf, nil)
 
 	// Zero the plaintext buffer.
 	xkms.SecureMemZero(w.buf)
 
-	// Write the ciphertext+tag (nonce was already written eagerly in Encrypt).
-	if _, err := w.writer.Write(ciphertext); err != nil {
+	// Write the nonce, ciphertext and tag in one Write.
+	if _, err := w.writer.Write(sealed); err != nil {
 		return api.NewWriteError("backup.gcmWriter.Close", "ciphertext", err)
 	}
 
