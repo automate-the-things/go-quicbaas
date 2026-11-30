@@ -13,12 +13,17 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
 const BASE = process.env['QUICBAAS_UI_URL'] ?? 'https://localhost:18080/ui/';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Sessions view — UI smoke tests', () => {
+  // Orchestrator permissions are tenant-scoped: run as the factory tenant's
+  // admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   test('1. Load /ui/ and see QuicBaaS brand in header', async ({ page }) => {
     await page.goto(BASE, { waitUntil: 'networkidle' });
     await expect(page.locator('header .gradient-text').getByText(/^QuicBaaS$/)).toBeVisible({

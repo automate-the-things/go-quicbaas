@@ -14,6 +14,7 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -35,20 +36,6 @@ test.describe('Dashboard layout split', () => {
     await expect(heading).toBeVisible();
   });
 
-  test('#/orchestration renders the Software Factory dashboard with stat cards', async ({ page }) => {
-    await page.goto('/ui/#/orchestration', { waitUntil: 'networkidle' });
-
-    // Main heading.
-    const heading = page.locator('h1', { hasText: 'Software Factory' });
-    await expect(heading).toBeVisible();
-
-    // Stat card labels — scoped to .stat-title to avoid sidebar/breadcrumb matches.
-    await expect(page.locator('.stat-title', { hasText: 'Active Jobs' })).toBeVisible();
-    await expect(page.locator('.stat-title', { hasText: 'Fleet nodes' })).toBeVisible();
-    await expect(page.locator('.stat-title', { hasText: 'Sessions' })).toBeVisible();
-    await expect(page.locator('.stat-title', { hasText: 'Pending Tasks' })).toBeVisible();
-  });
-
   test('OVERVIEW sidebar "Overview" navigates to #/dashboard (system-wide)', async ({ page }) => {
     // The OVERVIEW item is now labelled "Overview" so each of the three
     // dashboard entries is uniquely addressable in the sidebar.
@@ -57,18 +44,6 @@ test.describe('Dashboard layout split', () => {
 
     await expect(page).toHaveURL(/#\/dashboard/);
     const heading = page.locator('h1', { hasText: 'System Status' });
-    await expect(heading).toBeVisible();
-  });
-
-  test('SOFTWARE FACTORY sidebar "Software Factory" navigates to #/orchestration', async ({ page }) => {
-    // The SOFTWARE FACTORY item is labelled "Software Factory" — disambiguates
-    // the OVERVIEW > Overview, SOFTWARE FACTORY > Software Factory, CLUSTER > Cluster
-    // sidebar entries that all rendered as "Dashboard" before the fix.
-    const btn = page.locator('aside nav button', { hasText: 'Software Factory' }).first();
-    await btn.click();
-
-    await expect(page).toHaveURL(/#\/orchestration/);
-    const heading = page.locator('h1', { hasText: 'Software Factory' });
     await expect(heading).toBeVisible();
   });
 
@@ -81,5 +56,39 @@ test.describe('Dashboard layout split', () => {
     await page.goto('/ui/#/dashboard', { waitUntil: 'networkidle' });
     // Scope to main content area to avoid matching the "Connection" sidebar button.
     await expect(page.locator('main').getByText('Connection').first()).toBeVisible();
+  });
+
+  // The orchestration dashboard reads tenant-only orchestrator, fleet and
+  // scheduler data, refused to the system admin: these tests run as the
+  // factory tenant's admin. The system-dashboard tests above stay on the
+  // system admin.
+  test.describe('Software Factory dashboard', () => {
+    test.use({ storageState: FACTORY_STORAGE_STATE });
+
+    test('#/orchestration renders the Software Factory dashboard with stat cards', async ({ page }) => {
+      await page.goto('/ui/#/orchestration', { waitUntil: 'networkidle' });
+
+      // Main heading.
+      const heading = page.locator('h1', { hasText: 'Software Factory' });
+      await expect(heading).toBeVisible();
+
+      // Stat card labels — scoped to .stat-title to avoid sidebar/breadcrumb matches.
+      await expect(page.locator('.stat-title', { hasText: 'Active Jobs' })).toBeVisible();
+      await expect(page.locator('.stat-title', { hasText: 'Fleet nodes' })).toBeVisible();
+      await expect(page.locator('.stat-title', { hasText: 'Sessions' })).toBeVisible();
+      await expect(page.locator('.stat-title', { hasText: 'Pending Tasks' })).toBeVisible();
+    });
+
+    test('SOFTWARE FACTORY sidebar "Software Factory" navigates to #/orchestration', async ({ page }) => {
+      // The SOFTWARE FACTORY item is labelled "Software Factory" — disambiguates
+      // the OVERVIEW > Overview, SOFTWARE FACTORY > Software Factory, CLUSTER > Cluster
+      // sidebar entries that all rendered as "Dashboard" before the fix.
+      const btn = page.locator('aside nav button', { hasText: 'Software Factory' }).first();
+      await btn.click();
+
+      await expect(page).toHaveURL(/#\/orchestration/);
+      const heading = page.locator('h1', { hasText: 'Software Factory' });
+      await expect(heading).toBeVisible();
+    });
   });
 });
