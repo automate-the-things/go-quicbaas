@@ -221,6 +221,15 @@ type Server struct {
 	config *config.Config
 	logger *logger.Logger
 
+	// abacAllowAttribution names the policy behind an ABAC allow on the
+	// PEP check path; the ABAC sync replaces it after every reload.
+	abacAllowAttribution atomic.Pointer[abacAllowAttribution]
+	// abacPolicyMu serializes an ABAC reload (the live policy set and its
+	// attribution, published together under the write lock) against a PEP
+	// decision and its attribution (read together under the read lock), so
+	// an allow names a policy from the set that decided it.
+	abacPolicyMu sync.RWMutex
+
 	// Functional options provided at construction time
 	opts serverOptions
 
@@ -269,9 +278,10 @@ type Server struct {
 
 	// Backup manager - handles backup and restore operations
 	backupManager *backup.BackupManager
-	// backupStorage provides the interfaces.Storage needed by the backup manager.
-	// Created during startBackupManager and closed during stopBackupManager.
-	backupStorage *backupStorageAdapter
+	// backupStorage is the backup manager's data store: the embedded qrdb
+	// node's live platform-shard keyspace. Created during startBackupManager
+	// and cleared during stopBackupManager.
+	backupStorage *backupLiveStorage
 
 	// Object storage catalog components
 	catalogManager catalog.CatalogManager
@@ -290,6 +300,10 @@ type Server struct {
 	// never wired serves no certificate operation, so swapping its CA would
 	// report a success that changes nothing.
 	caWired atomic.Bool
+	// caSettled is set once initializeCA has returned. Until then the go-xkms
+	// module's resolver yields no XKMS service, so the module cannot build
+	// and cache its KeystoreService before the node's CA is bound.
+	caSettled atomic.Bool
 
 	// xkmsKeyStorage is the file-backed XKMS key store created by
 	// initializeCA. startKMS reuses this same storage root so that the CA
@@ -352,6 +366,10 @@ type Server struct {
 	// tenant's barrier is unsealed; the boot migrations register here to
 	// reach the tenants that were sealed at boot.
 	tenantUnsealHooks service.TenantUnsealHooks
+	// tenantCreatedHooks is told by the tenant manager after every tenant it
+	// creates; per-tenant defaults register here to reach tenants created
+	// after startup, whatever their isolation.
+	tenantCreatedHooks tenantCreatedHooks
 	// tenantUnsealRouter is the tenant servicer the embedded node's native transports call, built in unifiedModuleServerOptions.
 	tenantUnsealRouter *tenantUnsealRouter
 
@@ -404,10 +422,6 @@ type Server struct {
 	// started by startOrchestration and stopped at shutdown.
 	orchSweeps *orchestrationSweeps
 
-	// orchContainerReaper is the orchestrator's sandbox-container reaper
-	// goroutine, started with the container runtime and stopped at shutdown.
-	orchContainerReaper *orchestrationSweeps
-
 	// orchWorkspaceSweep is the periodic sweep of concluded tasks' session
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
@@ -425,10 +439,10 @@ type Server struct {
 	// when the node has a container engine; see lifecycle_sdlc_worker_image.go.
 	sdlcWorkerImage *sdlcWorkerImageLoop
 
-	// orchContainerRuntime is the container engine the orchestration service
-	// spawns sandboxed sessions on, nil on a node without docker or podman.
-	// The worker image refresh builds on the same engine, so the image it
-	// builds is the image this node's workers run.
+	// orchContainerRuntime is the engine the worker image refresh builds,
+	// tags and pushes images on. It is nil on a node without docker or podman
+	// or with the refresh disabled. No session runs on it: sessions run in
+	// containers only on the co-located fleet node agent.
 	orchContainerRuntime *orchestration.ExecContainerRuntime
 
 	// gitProvisioner is the managed-workspace git path wireProjectWorkspaces
@@ -568,6 +582,11 @@ type Server struct {
 	// bootstrap ceremony stack) while the listeners already run, so it is
 	// read and written atomically. Empty answers not-configured.
 	barrierServicer atomic.Pointer[barrierServicerRef]
+
+	// credentialServicer is the qrdb.v1 credential servicer the credential
+	// proxy serves on a seal-off node, published by startService while the
+	// listeners run, so it is read and written atomically. Empty answers not-configured.
+	credentialServicer atomic.Pointer[credentialServicerRef]
 
 	// tenantSDKClient is the in-process qrdb SDK client whose embedded
 	// transport carries the node's TenantServicer. It backs the per-tenant
@@ -1337,7 +1356,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// Stop the job sweep before the stores it reads leases and tasks
 		// from go away.
 		s.stopOrchestrationSweeps()
-		s.stopContainerReaper()
 		s.stopWorkspaceSweep()
 
 		// Nothing starts new jobs from here on, so the running ones can be
@@ -1996,8 +2014,8 @@ func (s *Server) GetQRDBClient() *ShardedClient {
 // Returns nil when the server has not yet been started or when no qrdb node was
 // constructed (e.g. test stubs with only a mock ShardedClient). Callers should
 // prefer GetQRDBNodeClient over GetQRDBClient().ForShard(1) for barrier/ceremony
-// operations so that the SDK client is used directly rather than via the
-// BaasTransport layer.
+// operations so that the SDK client is used directly rather than through a
+// per-shard transport.
 func (s *Server) GetQRDBNodeClient() *qrdbsdk.Client {
 	node := s.getQRDBNode()
 	if node == nil {
@@ -2032,6 +2050,19 @@ func (s *Server) GetQRDBAdminServicer() qrdbsdk.AdminServicer {
 		return nil
 	}
 	return svcs.Admin
+}
+
+// GetQRDBBackupServicer returns the embedded qrdb node's backup service, or nil when the node is absent.
+func (s *Server) GetQRDBBackupServicer() qrdbservice.BackupServicer {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil
+	}
+	svcs := node.Services()
+	if svcs == nil {
+		return nil
+	}
+	return svcs.Backup
 }
 
 // GetQRDBUserServicer returns the qrdb user.UserServicer exposed by the

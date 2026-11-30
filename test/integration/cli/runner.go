@@ -377,6 +377,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	} else if systemAdminEnv != nil {
 		execCmd.Env = systemAdminEnv
 	}
+	execCmd.Env = commandEnv(execCmd.Env, cmd.Env)
 
 	var outBuf, errBuf bytes.Buffer
 	execCmd.Stdout = &outBuf
@@ -435,6 +436,17 @@ func (r *TestRunner) RunAndAssert(cmd CommandDef) {
 // RunSuite executes a suite of commands with setup and cleanup.
 func (r *TestRunner) RunSuite(commands []CommandDef) {
 	r.t.Helper()
+
+	// The tenant admin's tenant is provisioned lazily by the first command
+	// and deleted by the cleanup of the t it was provisioned on. Provision it
+	// here, on the suite's t, so it lives until the suite ends: provisioned
+	// inside the first subtest it would be deleted when that subtest ends,
+	// and a deleted tenant id cannot be reused.
+	if r.tenantAdmin != nil {
+		if err := r.tenantAdmin.prepare(r.t); err != nil {
+			r.t.Fatalf("[%s] %v", r.transport, err)
+		}
+	}
 
 	for _, cmd := range commands {
 		// Run setup if present
@@ -533,6 +545,8 @@ func RunForAllTransports(t *testing.T, name string, fn func(t *testing.T, runner
 // Use this when certain transports don't support the test's functionality.
 func RunForTransports(t *testing.T, name string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	configs := GetTransportConfigs()
+	// SharedTenantKey finds t here to share one tenant across the transports.
+	registerTransportParent(t)
 
 	for _, cfg := range configs {
 		if !cfg.Enabled {
