@@ -103,8 +103,11 @@ func TestMFAStatusNotEnrolled(t *testing.T) {
 	tenantID, userID := setupUserForMFATests(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
+	// The system principal is refused the tenant's data; the tenant admin reads it.
+	admin := base.asTenantAdmin(t, tenantID)
+
 	var status MFAStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	require.NoError(t, err, "Should get MFA status")
 
 	assert.False(t, status.Enabled, "MFA should not be enabled")
@@ -156,13 +159,16 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err)
 
+	// The system principal is refused the tenant's data; the tenant admin acts on it.
+	admin := base.asTenantAdmin(t, tenantID)
+
 	// Cancel enrollment
-	err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment.EnrollmentID))
+	err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment.EnrollmentID))
 	require.NoError(t, err, "Should cancel enrollment")
 
 	// Verify still not enrolled
 	var status MFAStatusResponse
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
+	err = admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa", tenantID, userID), &status)
 	require.NoError(t, err)
 	assert.False(t, status.Enabled, "MFA should not be enabled after cancel")
 }
@@ -177,9 +183,12 @@ func TestMFABackupCodesBeforeEnrollment(t *testing.T) {
 	tenantID, userID := setupUserForMFATests(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
 
+	// The system principal is refused the tenant's data; the tenant admin reads it.
+	admin := base.asTenantAdmin(t, tenantID)
+
 	// Get backup code status - should return zeros
 	var status BackupCodeStatusResponse
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/backup-codes", tenantID, userID), &status)
+	err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/backup-codes", tenantID, userID), &status)
 	require.NoError(t, err)
 
 	assert.Equal(t, 0, status.TotalCodes, "No backup codes should exist")
@@ -291,6 +300,8 @@ func TestMFAEndpointPaths(t *testing.T) {
 
 	tenantID, userID := setupUserForMFATests(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
+	// The system principal is refused the tenant's data; the tenant admin reads it.
+	admin := base.asTenantAdmin(t, tenantID)
 
 	tests := []struct {
 		name       string
@@ -315,7 +326,7 @@ func TestMFAEndpointPaths(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resp, err := cluster.doHTTPRequest(tt.method, tt.path, tt.body)
+			resp, err := admin.doHTTPRequest(tt.method, tt.path, tt.body)
 			require.NoError(t, err)
 			defer resp.Body.Close()
 
