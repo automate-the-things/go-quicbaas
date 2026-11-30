@@ -104,7 +104,7 @@ func TestApproveUser_RejectsBadRequests(t *testing.T) {
 }
 
 // ApproveUser carries REST's users:enable grant through the real
-// authorization interceptor, and UpdateUser stays unmapped.
+// authorization interceptor.
 func TestApproveUser_Authorization(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: approveUserMethod}
 	for _, tc := range []struct {

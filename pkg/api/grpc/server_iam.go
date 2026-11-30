@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	stderrors "errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,10 @@ type IAMServer struct {
 	// the WebAuthn relying party accepts. Empty leaves invite_url unset.
 	inviteOrigin string
 
+	// callers resolves the authenticated caller to its qrdb account, the id
+	// a deletion request and its cancellation are recorded under. Nil
+	// refuses those calls.
+	callers service.CallerAccountResolver
 	// argumentAuthz resolves go-qrdb's authorizer for the permissions a user
 	// write's own arguments demand (SetArgumentAuthorizer).
 	argumentAuthz func() qrdbsdk.Authorizer
@@ -146,6 +151,35 @@ func NewIAMServer(iamService IAMService, log *logger.Logger) *IAMServer {
 // and the ceremony is then refused.
 func (s *IAMServer) SetInviteOrigin(origin string) {
 	s.inviteOrigin = origin
+}
+
+// SetCallerAccounts sets the resolver that maps the authenticated caller to
+// its qrdb account. RequestDeletion and CancelDeletion record that account
+// as the actor and are refused while it is unset.
+func (s *IAMServer) SetCallerAccounts(callers service.CallerAccountResolver) {
+	s.callers = callers
+}
+
+// callerAccountID returns the qrdb account id of the authenticated caller,
+// in any tenant, the system tenant included. No authenticated principal is
+// Unauthenticated, no resolver Internal, and a principal that names no user
+// account PermissionDenied.
+func (s *IAMServer) callerAccountID(ctx context.Context) (uint64, error) {
+	subject, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subject.Authenticated || subject.ID == "" {
+		return 0, status.Error(codes.Unauthenticated, "caller is not authenticated")
+	}
+	if s.callers == nil {
+		return 0, status.Error(codes.Internal, "caller account resolution not available")
+	}
+	userID, err := s.callers.ResolveCallerAccount(ctx, subject)
+	if err != nil {
+		if service.IsCallerAccountRefused(err) {
+			return 0, status.Error(codes.PermissionDenied, "caller is not a user")
+		}
+		return 0, convertIAMError(err)
+	}
+	return userID, nil
 }
 
 // SetArgumentAuthorizer installs go-qrdb's authorizer, resolved per call
@@ -1955,6 +1989,12 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 // =============================================================================
 
 // RequestDeletion creates a new data deletion request.
+//
+// grace_period_days passes through to the GDPR manager, which applies the
+// default to a zero or negative value and refuses one above
+// iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
+// user id, but the request is always recorded as made by the authenticated
+// caller's own account.
 func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDeletionRequest) (*iampb.DataDeletionRequest, error) {
 	s.logger.WithFields(map[string]interface{}{
 		"tenant_id": req.TenantId,
@@ -1978,9 +2018,25 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
-	requestedBy, err := parseUserID("requested_by", req.RequestedBy)
+	if _, err := parseUserID("requested_by", req.RequestedBy); err != nil {
+		return nil, err
+	}
+	// The requester is the authenticated caller, never the request field.
+	requestedBy, err := s.callerAccountID(ctx)
 	if err != nil {
 		return nil, err
+	}
+	// A grace period of zero makes the manager erase the user's data at once,
+	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
+	// an omitted grace_period_days from an explicit 0, so both take the
+	// default grace period, as an omitted field does over MCP; a negative
+	// value is refused.
+	if req.GracePeriodDays < 0 {
+		return nil, status.Error(codes.InvalidArgument, "grace_period_days must not be negative")
+	}
+	gracePeriodDays := int(req.GracePeriodDays)
+	if gracePeriodDays == 0 {
+		gracePeriodDays = iam.DefaultGracePeriodDays
 	}
 	deletionReq, err := s.iamService.RequestDeletion(
 		ctx,
@@ -1990,7 +2046,7 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 		req.Reason,
 		req.DeleteCategories,
 		req.PreserveCategories,
-		int(req.GracePeriodDays),
+		gracePeriodDays,
 	)
 	if err != nil {
 		return nil, convertIAMError(err)
@@ -1999,7 +2055,9 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	return convertDataDeletionRequestToProto(deletionReq)
 }
 
-// CancelDeletion cancels a pending deletion request.
+// CancelDeletion cancels a pending deletion request. cancelled_by is still
+// required, but the cancellation is always recorded as made by the
+// authenticated caller's own account.
 func (s *IAMServer) CancelDeletion(ctx context.Context, req *iampb.CancelDeletionRequest) (*iampb.CancelDeletionResponse, error) {
 	s.logger.WithField("deletion_id", req.DeletionId).Info("Processing CancelDeletion request")
 
@@ -2010,7 +2068,12 @@ func (s *IAMServer) CancelDeletion(ctx context.Context, req *iampb.CancelDeletio
 		return nil, status.Error(codes.InvalidArgument, "cancelled_by is required")
 	}
 
-	err := s.iamService.CancelDeletion(ctx, req.DeletionId, req.CancelledBy)
+	// The canceller is the authenticated caller, never the request field.
+	callerID, err := s.callerAccountID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = s.iamService.CancelDeletion(ctx, req.DeletionId, strconv.FormatUint(callerID, 10))
 	if err != nil {
 		return nil, convertIAMError(err)
 	}

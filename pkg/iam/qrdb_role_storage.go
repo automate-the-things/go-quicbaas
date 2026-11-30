@@ -335,6 +335,13 @@ func mapQRDBRoleError(op string, err error) error {
 	if errors.As(err, &reservedName) {
 		return ErrReservedRoleName
 	}
+	// A deleted tenant's id is retired and qrdb refuses to route it. The tenant
+	// and its roles are gone, so the answer is not-found rather than a server
+	// fault; not-found grants nothing.
+	var tenantDeleted *qrdbsdk.TenantDeletedError
+	if errors.As(err, &tenantDeleted) {
+		return ErrTenantNotFound
+	}
 	var invalidPerm *qrdbsdk.RoleInvalidPermissionError
 	if errors.As(err, &invalidPerm) {
 		return &dberrors.QBError{

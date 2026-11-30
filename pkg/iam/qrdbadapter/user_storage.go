@@ -471,6 +471,17 @@ func mapQRDBUserError(op string, err error) error {
 	if isQRDBUserNotFound(err) {
 		return iam.ErrUserNotFound
 	}
+	// A deleted tenant's id is retired: qrdb's store resolver refuses to route
+	// it, so every user lookup that lands there (a read through the URL's
+	// tenant, or a global id whose owning tenant was deleted) fails with
+	// TenantDeletedError. That is an answer, not a server fault: the tenant and
+	// everything in it are gone. Without this branch it was wrapped as an
+	// internal error, and reading a user of a deleted tenant answered 500
+	// instead of 404. Not-found grants nothing, so the mapping is fail-safe.
+	var tenantDeleted *qrdbsdk.TenantDeletedError
+	if errors.As(err, &tenantDeleted) {
+		return iam.ErrTenantNotFound
+	}
 	// The email index is tenant-unique in the STORE, so a duplicate can arrive
 	// here even though IdentityStore checked first: two concurrent creates both
 	// pass that check, qrdb accepts one and refuses the other. Without this the

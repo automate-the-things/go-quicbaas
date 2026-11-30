@@ -23,7 +23,9 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -50,6 +52,16 @@ type MissingTokenError struct {
 
 func (e *MissingTokenError) Error() string {
 	return "authentication required for gRPC method: " + e.Method
+}
+
+// CrossTenantMethodError is returned when a gRPC method restricted to the
+// system tenant is invoked by an identity of any other tenant.
+type CrossTenantMethodError struct {
+	Method string
+}
+
+func (e *CrossTenantMethodError) Error() string {
+	return "gRPC method is restricted to the system tenant: " + e.Method
 }
 
 // bearerFromContext extracts the bearer token from the inbound "authorization"
@@ -152,6 +164,13 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 	if err := rbacAuthorize(authedCtx, cfg, authzCtx, resource+":"+action); err != nil {
 		return ctx, err
 	}
+	// Cross-tenant methods (the qrdb.v1 backup RPCs act on every tenant's
+	// data): the permission alone is not enough, the caller must be the
+	// system tenant. Fail closed when the authorizer returns no context.
+	if isSystemTenantOnlyGRPCMethod(fullMethod) && (authzCtx == nil || authzCtx.TenantID != qrdbsdk.SystemTenantID) {
+		return ctx, status.Error(codes.PermissionDenied, (&CrossTenantMethodError{Method: fullMethod}).Error())
+	}
+
 	return authedCtx, nil
 }
 

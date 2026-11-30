@@ -360,6 +360,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	if s.promptSeeder != nil {
 		tenantManager.SetPromptSeeder(s.promptSeeder)
 	}
+	// Tell the server's created-hooks after every new tenant (its defaults).
+	tenantManager.AddCreatedObserver(&s.tenantCreatedHooks)
 
 	// Create policy cache and engine
 	policyCache := iam.NewPolicyCache(&iam.CacheConfig{
@@ -680,7 +682,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// erased them: a stored credential is personal data, and it would go on
 		// to block the next account issued that address (go-quicbaas#273).
 		WebAuthnCredentials: webauthnReaper,
-	})
+	}, iam.WithDefaultDeletionGracePeriodDays(s.config.IAM.GDPR.DeletionGracePeriodDays))
 	if err != nil {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
 	}
@@ -1964,6 +1966,13 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	}
 	iamServer := grpcapi.NewIAMServer(iamAdapter, s.logger)
 	iamServer.SetInviteOrigin(s.inviteOrigin())
+	// The deletion RPCs record the caller's own account as the actor, so they
+	// resolve it the way the REST routes do; without a resolver they refuse.
+	if callers, ok := s.quicBaaSServiceRef().(service.CallerAccountResolver); ok {
+		iamServer.SetCallerAccounts(callers)
+	} else {
+		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
+	}
 	iamServer.SetArgumentAuthorizer(s.capturedNodeAuthorizer)
 	return iamServer
 }

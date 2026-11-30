@@ -226,10 +226,7 @@ func (s *Server) HandleStreamFetchObjects(w http.ResponseWriter, r *http.Request
 	}
 
 	// Set NDJSON headers for streaming response
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	setStreamingResponseHeaders(w.Header(), ndjsonContentType)
 	w.WriteHeader(http.StatusOK)
 
 	encoder := json.NewEncoder(w)

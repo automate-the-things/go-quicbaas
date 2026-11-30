@@ -431,6 +431,9 @@ func newTestIAMServer(t *testing.T) (*IAMServer, *mockIAMService) {
 	require.NoError(t, err)
 	svc := &mockIAMService{}
 	srv := NewIAMServer(svc, log)
+	// A subject named by its account id resolves to that account; the
+	// deletion RPCs record it as the actor.
+	srv.SetCallerAccounts(userIDCallerAccounts{})
 	allowArgumentWrites(srv)
 	return srv, svc
 }
@@ -1824,7 +1827,7 @@ func TestIAMServer_RequestDeletion_Success(t *testing.T) {
 	svc.On("RequestDeletion", mock.Anything, "t1", uint64(30001), uint64(30021), "gdpr", mock.Anything, mock.Anything, 30).
 		Return(&iam.DataDeletionRequest{ID: "d1", TenantID: "t1", UserID: 30001}, nil)
 
-	resp, err := srv.RequestDeletion(callerContext("t1"), &iampb.RequestDeletionRequest{
+	resp, err := srv.RequestDeletion(deletionCallerContext("t1", 30021), &iampb.RequestDeletionRequest{
 		TenantId:           "t1",
 		UserId:             "30001",
 		RequestedBy:        "30021",
@@ -1842,9 +1845,9 @@ func TestIAMServer_RequestDeletion_Success(t *testing.T) {
 func TestIAMServer_CancelDeletion_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
-	svc.On("CancelDeletion", mock.Anything, "d1", "admin1").Return(nil)
+	svc.On("CancelDeletion", mock.Anything, "d1", "30021").Return(nil)
 
-	resp, err := srv.CancelDeletion(callerContext("t1"), &iampb.CancelDeletionRequest{DeletionId: "d1", CancelledBy: "admin1"})
+	resp, err := srv.CancelDeletion(deletionCallerContext("t1", 30021), &iampb.CancelDeletionRequest{DeletionId: "d1", CancelledBy: "admin1"})
 
 	require.NoError(t, err)
 	assert.True(t, resp.Success)
