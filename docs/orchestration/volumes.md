@@ -91,7 +91,13 @@ never own one volume at once: a launch whose volume another daemon holds is
 refused with `ErrVolumeInUse`, and so is a restart that recovers one. For the
 local provider that is the volume group alone, and drbd volumes share one
 namespace per host, so daemons whose wipe, preflight, encryption or mount
-settings differ still share each volume's lock. The agent refuses a
+settings differ still share each volume's lock. Beside each lock, a
+`<claim>.owner` marker names the owning daemon's state file until the volume's
+release, so ownership outlives the daemon process: when a daemon dies while its
+containers keep running, another daemon is still refused the volume with
+`ErrVolumeInUse` until the owner restarts and releases its recovered volumes.
+An operator clears a marker only after confirming the owner's containers are
+gone. The agent refuses a
 volume launch whose `quicbaas.owner` label is not its work dir
 (`ErrVolumeOwnerLabel`), so every volume container is one the startup sweep
 removes before the recovered volumes are released.

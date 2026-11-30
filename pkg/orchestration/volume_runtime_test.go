@@ -986,6 +986,11 @@ func TestNewVolumeRuntimeRefusesARecoveredVolumeAnotherRuntimeHolds(t *testing.T
 	if err := a.Close(); err != nil {
 		t.Fatalf("a.Close: %v", err)
 	}
+	// An operator, having confirmed a's containers are gone after a died,
+	// clears a's ownership marker so another runtime may take the volume.
+	if err := os.Remove(filepath.Join(locks, "data.owner")); err != nil {
+		t.Fatalf("remove a's ownership marker: %v", err)
+	}
 	b, err := newLockedVolumeRuntime(t, prov, "", locks)
 	if err != nil {
 		t.Fatalf("NewVolumeRuntime b: %v", err)
@@ -996,6 +1001,109 @@ func TestNewVolumeRuntimeRefusesARecoveredVolumeAnotherRuntimeHolds(t *testing.T
 	restarted, err := newLockedVolumeRuntime(t, prov, staging, locks)
 	if !errors.Is(err, ErrVolumeInUse) || restarted != nil {
 		t.Fatalf("restart over a volume b holds = %v, %v; want nil, ErrVolumeInUse", restarted, err)
+	}
+}
+
+// A daemon that dies while its container keeps running loses its flock, but
+// not its ownership: another daemon over the same lock dir is still refused.
+func TestVolumeRuntimeRefusesAVolumeADeadRuntimeStillOwns(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the volume lock is a Linux flock")
+	}
+	ctx := context.Background()
+	prov := newFakeVolumeProvider()
+	locks := t.TempDir()
+	a, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime a: %v", err)
+	}
+	if _, err := a.Run(ctx, dataSpec("a")); err != nil {
+		t.Fatalf("a.Run: %v", err)
+	}
+	// a dies; its container, and so its use of data, survives.
+	if err := a.Close(); err != nil {
+		t.Fatalf("a.Close: %v", err)
+	}
+	b, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime b: %v", err)
+	}
+	attaches := countCalls(prov.calls, "attach data")
+	if _, err := b.Run(ctx, dataSpec("b")); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("b.Run of a volume a dead runtime owns = %v; want ErrVolumeInUse", err)
+	}
+	if got := countCalls(prov.calls, "attach data"); got != attaches {
+		t.Fatalf("attach data calls = %d; want %d (no new attach)", got, attaches)
+	}
+}
+
+// The dead daemon's restart is the recorded owner: it recovers the volume,
+// releases it, and only then may another daemon attach it.
+func TestVolumeRuntimeOwnerRestartReleasesADeadRuntimesVolume(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the volume lock is a Linux flock")
+	}
+	ctx := context.Background()
+	prov := newFakeVolumeProvider()
+	locks := t.TempDir()
+	staging := t.TempDir()
+	a, err := newLockedVolumeRuntime(t, prov, staging, locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime a: %v", err)
+	}
+	if _, err := a.Run(ctx, dataSpec("a")); err != nil {
+		t.Fatalf("a.Run: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("a.Close: %v", err)
+	}
+	b, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime b: %v", err)
+	}
+	if _, err := b.Run(ctx, dataSpec("b")); !errors.Is(err, ErrVolumeInUse) {
+		t.Fatalf("b.Run while a owns data = %v; want ErrVolumeInUse", err)
+	}
+	restarted, err := newLockedVolumeRuntime(t, prov, staging, locks)
+	if err != nil {
+		t.Fatalf("restart of the owner: %v", err)
+	}
+	if err := restarted.ReleaseRecovered(ctx); err != nil {
+		t.Fatalf("ReleaseRecovered: %v", err)
+	}
+	if _, err := b.Run(ctx, dataSpec("b")); err != nil {
+		t.Fatalf("b.Run after the owner released data: %v", err)
+	}
+}
+
+// A volume released normally leaves no ownership behind.
+func TestVolumeRuntimeReleasedVolumeLeavesNoOwnership(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the volume lock is a Linux flock")
+	}
+	ctx := context.Background()
+	prov := newFakeVolumeProvider()
+	locks := t.TempDir()
+	a, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime a: %v", err)
+	}
+	id, err := a.Run(ctx, dataSpec("a"))
+	if err != nil {
+		t.Fatalf("a.Run: %v", err)
+	}
+	if err := a.Remove(ctx, id); err != nil {
+		t.Fatalf("a.Remove: %v", err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatalf("a.Close: %v", err)
+	}
+	b, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime b: %v", err)
+	}
+	if _, err := b.Run(ctx, dataSpec("b")); err != nil {
+		t.Fatalf("b.Run of a released volume: %v", err)
 	}
 }
 

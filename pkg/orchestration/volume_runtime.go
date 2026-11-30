@@ -41,6 +41,12 @@ const VolumeStateLockFile = ".quicbaas-attachments.lock"
 // releases them through ReleaseRecovered once the startup sweep has removed
 // their containers.
 //
+// With WithVolumeLockDir, that ownership is host-wide and persists in the
+// lock dir until release: Close keeps it, since the containers outlive the
+// runtime, and a dead daemon's volumes stay refused to other runtimes until
+// that daemon restarts and releases them (or an operator removes the marker
+// after confirming its containers are gone).
+//
 // It must be the outermost runtime, so an attesting runtime inside it measures
 // the resolved mounts: the launch measurement covers where each volume is
 // mounted, not just that one was asked for.
@@ -101,6 +107,13 @@ type VolumeRuntimeOption func(*VolumeRuntime)
 // <dir>/<claim name>.lock, from its reservation until its release, so two
 // runtimes over the same backing storage never own one volume at once. dir
 // names the storage namespace; empty means no cross-process lock.
+//
+// Ownership also persists in dir as <claim name>.owner, naming the owning
+// runtime's state file, until the volume's release. The flock ends with the
+// process, but the marker does not: a dead daemon's volumes, which its
+// surviving containers may still use, stay refused to every other runtime
+// until that daemon restarts and releases them, or an operator removes the
+// marker after confirming its containers are gone.
 func WithVolumeLockDir(dir string) VolumeRuntimeOption {
 	return func(r *VolumeRuntime) { r.lockDir = dir }
 }
@@ -207,16 +220,26 @@ func (r *VolumeRuntime) lockVolumesLocked(names []string) error {
 	if err := os.MkdirAll(r.lockDir, 0o700); err != nil {
 		return fmt.Errorf("volume runtime: lock dir: %w", err)
 	}
-	var took []string
+	self, err := r.ownerIdentity()
+	if err != nil {
+		return err
+	}
+	var took, marked []string
+	rollback := func() {
+		for _, n := range marked {
+			_ = os.Remove(r.ownerMarkerPath(n))
+		}
+		for _, n := range took {
+			r.unlockVolumeLocked(n)
+		}
+	}
 	for _, name := range names {
 		if _, ok := r.volLocks[name]; ok {
 			continue
 		}
 		f, err := lockVolumeState(filepath.Join(r.lockDir, name+".lock"))
 		if err != nil {
-			for _, n := range took {
-				r.unlockVolumeLocked(n)
-			}
+			rollback()
 			if errors.Is(err, ErrVolumeStateLocked) {
 				return fmt.Errorf("%w: volume %q: held by another volume runtime on this host", ErrVolumeInUse, name)
 			}
@@ -224,8 +247,92 @@ func (r *VolumeRuntime) lockVolumesLocked(names []string) error {
 		}
 		r.volLocks[name] = f
 		took = append(took, name)
+		owner, found, err := r.readOwnerMarker(name)
+		if err != nil {
+			rollback()
+			return err
+		}
+		if found && owner != self {
+			rollback()
+			return fmt.Errorf("%w: volume %q: owned by another volume runtime whose containers may still use it", ErrVolumeInUse, name)
+		}
+		if !found {
+			if err := r.writeOwnerMarker(name, self); err != nil {
+				rollback()
+				return err
+			}
+			marked = append(marked, name)
+		}
 	}
 	return nil
+}
+
+// ownerIdentity is what this runtime writes in the ownership markers: the
+// absolute path of its state file, which names its staging dir across
+// restarts.
+func (r *VolumeRuntime) ownerIdentity() (string, error) {
+	abs, err := filepath.Abs(r.statePath)
+	if err != nil {
+		return "", fmt.Errorf("volume runtime: owner identity: %w", err)
+	}
+	return abs, nil
+}
+
+// ownerMarkerPath is the file under lockDir recording which runtime owns the
+// named volume. Unlike the flock, it outlives the owning process.
+func (r *VolumeRuntime) ownerMarkerPath(name string) string {
+	return filepath.Join(r.lockDir, name+".owner")
+}
+
+// readOwnerMarker returns the identity recorded as the named volume's owner,
+// and whether a marker exists.
+func (r *VolumeRuntime) readOwnerMarker(name string) (string, bool, error) {
+	data, err := os.ReadFile(r.ownerMarkerPath(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("volume %q: read owner marker: %w", name, err)
+	}
+	return string(data), true, nil
+}
+
+// writeOwnerMarker durably records identity as the named volume's owner.
+func (r *VolumeRuntime) writeOwnerMarker(name, identity string) error {
+	path := r.ownerMarkerPath(name)
+	f, err := os.CreateTemp(r.lockDir, name+".owner.*.tmp")
+	if err != nil {
+		return fmt.Errorf("volume %q: write owner marker: %w", name, err)
+	}
+	tmp := f.Name()
+	werr := f.Chmod(0o600)
+	if werr == nil {
+		_, werr = f.WriteString(identity)
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("volume %q: write owner marker %s: %w", name, path, werr)
+	}
+	return nil
+}
+
+// disownVolumeLocked ends this runtime's ownership of the named volume: it
+// removes the ownership marker, then drops the flock. A marker that cannot be
+// removed keeps the volume refused to other runtimes, which fails closed.
+func (r *VolumeRuntime) disownVolumeLocked(name string) {
+	if _, ok := r.volLocks[name]; ok {
+		_ = os.Remove(r.ownerMarkerPath(name))
+	}
+	r.unlockVolumeLocked(name)
 }
 
 // unlockVolumeLocked drops the named volume's host-wide lock. The lock file
@@ -493,7 +600,7 @@ func (r *VolumeRuntime) settle(vols, held []AttachedVolume, pend bool) error {
 	}
 	for _, v := range vols {
 		if _, ok := r.owned[v.Claim.Name]; !ok {
-			r.unlockVolumeLocked(v.Claim.Name)
+			r.disownVolumeLocked(v.Claim.Name)
 		}
 	}
 	if pend {
