@@ -22,12 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rulings. A deployment whose administrative agent uses another login names
   it in `sdlc.rulers.default`.
 
-## [0.16.0-alpha] - 2026-10-18
-
 ### Fixed
 
 - CLI and SDK vector commands over MCP accept string vector ids and report namespace details, as on the other transports.
 - PIV invite activation reports the activated user's ID on every transport.
+
+## [0.16.0-alpha] - 2026-10-18
+
+### Fixed
+
 - **A refresh request can no longer widen scope beyond the original grant (go-quicbaas#1436).**
 
 ### Added
