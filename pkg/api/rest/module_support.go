@@ -37,9 +37,7 @@ import (
 // decision is not repeated for a caller acting in its own tenant. The route's
 // permission is carried in the request context instead, so urlTenant can
 // render it in the URL's tenant for a system caller that names another
-// tenant (go-quicbaas#2212). Module routes also carry the configured CORS
-// headers, and the web UI mount the security headers and
-// Content-Security-Policy, as setupRouter's chain does.
+// tenant (go-quicbaas#2212).
 func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 	var h http.Handler = spec.Handler(s)
 	if spec.Resource != "" && spec.Action != "" {
@@ -54,13 +52,6 @@ func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 		h = BodyLimitMiddleware(s.config.MaxBodySize)(h)
 	case GroupAPIUpload:
 		h = BodyLimitMiddleware(s.config.MaxUploadBodySize)(h)
-	case GroupUIMount:
-		// The web UI document carries the same security headers and
-		// Content-Security-Policy setupRouter applies router-wide: default-src
-		// 'self', plus connect-src for the configured
-		// server.rest.ui_connect_origins. The unified listener does not run
-		// setupRouter's chain, so without this the served UI had no policy.
-		h = SecurityHeadersMiddleware(s.config.UIConnectOrigins...)(h)
 	}
 
 	h = s.projectQRDBIdentity(h)
@@ -72,13 +63,6 @@ func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 	// way the core routes do (#156); the limiter keys its buckets on it.
 	if s.rateLimit != nil {
 		h = s.rateLimit(h)
-	}
-	// The configured CORS origins (server.rest.cors_origins). The unified
-	// server does not run setupRouter's chain, so module routes apply the
-	// same CORSMiddleware here. It sits outside the rate limiter so a 429
-	// still carries the headers the browser needs to read it.
-	if len(s.config.CORSOrigins) > 0 {
-		h = CORSMiddleware(s.config.CORSOrigins)(h)
 	}
 	return ClientIPMiddleware(s.clientIP)(h)
 }
