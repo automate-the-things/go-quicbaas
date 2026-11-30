@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Once the tenant has an active owner, the system tenant has no reach into its
   users, roles, sessions, secrets or certificates on any transport; suspend,
   delete, quotas and barrier seal remain.
+- REST tenant IAM routes require the same resource permission as their gRPC
+  twins, from one shared table; tenant-level permissions remain only on tenant
+  lifecycle routes.
 
 ## [0.16.0-alpha] - 2026-10-18
 
