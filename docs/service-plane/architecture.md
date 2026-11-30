@@ -14,12 +14,12 @@ Code that another layer owns today moves here with its history and tests,
 through a path-filtered history merge, and is wired here before the copy it
 replaces is removed. Code that belongs to a lower layer moves there and is
 consumed through `sdk/go`. Package names are this repo's:
-`pkg/containerruntime`, `pkg/ociregistry`, and the Verifier in `pkg/service`.
+`internal/containerruntime`, `pkg/ociregistry`, and the Verifier in `pkg/service`.
 
 ## Container runtime
 
 The row `container-runtime` provides one container runtime,
-`pkg/containerruntime`. It is moved in from go-trusted-platform
+`internal/containerruntime`, internal to this module and not a public API. It is moved in from go-trusted-platform
 `pkg/compute/podman`. The parts already built are described in
 [agent-fleet: Container runtime](../agent-fleet/architecture.md#container-runtime).
 
@@ -263,12 +263,17 @@ it appears in the node's evidence.
 ## Service policy
 
 The row `service-policy` moves the Go-coded policies into one engine. The
-policies come from `pkg/orchestration` and `pkg/fleet/sandbox_policy.go`:
+policies come from `pkg/orchestration` and the fleet's sandbox resolver:
 admission, sandbox, sandbox-network, mount, trust tiers, communication, role,
 lifecycle and spend.
 
-The engine dispatches on the policy kind through a map. Each kind's evaluator
-is its existing Go code and tests, moved rather than rewritten.
+The engine (`pkg/policy`) dispatches on the policy kind through a map, one
+evaluator per kind, each in `pkg/policy/<kind>`. Each kind's evaluator is its
+existing Go code and tests, moved rather than rewritten. `Engine.Load` verifies
+a document's signature and validates its spec before anything in it is used.
+The sandbox kind (`pkg/policy/sandbox`) is the first moved: the daemon's
+resolver, and an evaluator whose document is the tenant's sandbox policy,
+which can only tighten the daemon's.
 
 - **Policy documents** are data. They are signed with the tenant key through
   go-xkms, stored in go-qrdb, and verified on load.

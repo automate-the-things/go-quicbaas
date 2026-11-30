@@ -448,6 +448,35 @@ type IAMConfig struct {
 	// on home-realm discovery. This value is also propagated to the embedded
 	// qrdb mTLS authenticator and the xkms CA at startup.
 	SPIFFETrustDomain string `mapstructure:"spiffe_trust_domain"`
+
+	// GDPR holds the data-subject-request settings.
+	GDPR IAMGDPRConfig `mapstructure:"gdpr"`
+}
+
+// MaxDeletionGracePeriodDays is the longest deletion grace period, in days,
+// the server accepts. It matches iam.MaxGracePeriodDays.
+const MaxDeletionGracePeriodDays = 90
+
+// IAMGDPRConfig holds the GDPR data-subject-request settings.
+type IAMGDPRConfig struct {
+	// DeletionGracePeriodDays is the grace period, in days, a deletion
+	// request takes when the caller asks for none (or for zero or less).
+	// Zero, the unset value, keeps the built-in 30 days. Must be between 0
+	// and MaxDeletionGracePeriodDays.
+	DeletionGracePeriodDays int `mapstructure:"deletion_grace_period_days"`
+}
+
+// Validate returns an error if the IAMGDPRConfig holds a value out of range.
+// The boot gate (Validate, through Validator.validateIAM) calls it, so
+// quicbaasd refuses to start rather than fail at the first deletion request.
+func (c *IAMGDPRConfig) Validate() error {
+	if c.DeletionGracePeriodDays < 0 || c.DeletionGracePeriodDays > MaxDeletionGracePeriodDays {
+		return &ConfigValidationError{
+			Field:   "iam.gdpr.deletion_grace_period_days",
+			Message: "must be between 0 and " + strconv.Itoa(MaxDeletionGracePeriodDays) + "; got " + strconv.Itoa(c.DeletionGracePeriodDays),
+		}
+	}
+	return nil
 }
 
 // Config represents the complete QuicBaaS configuration.
@@ -465,7 +494,6 @@ type Config struct {
 	Discovery     DiscoveryConfig     `mapstructure:"discovery"`
 	Cache         EnhancedCacheConfig `mapstructure:"cache"`
 	Metrics       MetricsConfig       `mapstructure:"metrics"`
-	Codec         CodecConfig         `mapstructure:"codec"`
 	KMS           KMSConfig           `mapstructure:"kms"`
 	Secrets       SecretsConfig       `mapstructure:"secrets"`
 	Vector        VectorConfig        `mapstructure:"vector"`
@@ -2714,14 +2742,6 @@ type MetricsConfig struct {
 	// and more detailed breakdowns. May increase memory usage.
 	// Default: false
 	AdvancedEnabled bool `mapstructure:"advanced_enabled"`
-}
-
-// CodecConfig contains codec-related configuration.
-type CodecConfig struct {
-	DefaultFormat string `mapstructure:"default_format"` // "json", "msgpack", "binary"
-	EnableBinary  bool   `mapstructure:"enable_binary"`
-	EnableJSON    bool   `mapstructure:"enable_json"`
-	EnableMsgpack bool   `mapstructure:"enable_msgpack"`
 }
 
 // SealConfig contains seal/unseal configuration for encryption at rest.

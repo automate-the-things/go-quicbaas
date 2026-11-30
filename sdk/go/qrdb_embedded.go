@@ -15,8 +15,14 @@ package quicbaas
 
 import (
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtimeseries "github.com/jeremyhahn/go-qrdb/pkg/timeseries"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
+
+// QRDBBackupServicer is a re-export of the qrdb service.BackupServicer
+// interface. Required to enable Storage().QRDBBackup() (go-qrdb's
+// BackupClient) through the embedded transport.
+type QRDBBackupServicer = qrdbservice.BackupServicer
 
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
@@ -60,6 +66,11 @@ type QRDBCustodianGroupServicer = qrdbsdk.CustodianGroupServicer
 // interface. Required to enable Shamir share submission and tracking
 // through the embedded transport.
 type QRDBShareServicer = qrdbsdk.ShareServicer
+
+// QRDBTimeSeriesServicer is a re-export of the qrdb
+// timeseries.TimeSeriesServicer interface. Required to serve
+// Search().QRDBTimeSeries() through the embedded transport.
+type QRDBTimeSeriesServicer = qrdbtimeseries.TimeSeriesServicer
 
 // QRDBUserAuthFactorServicer is a re-export of the qrdb
 // service.UserAuthFactorServicer interface. Required to enable per-user
@@ -177,4 +188,13 @@ type QRDBEmbeddedServicers struct {
 	// nil, the embedded client's embedding calls fail as unavailable in
 	// go-qrdb.
 	Embedding QRDBEmbeddingServicer
+
+	// Backup exposes go-qrdb's backup service (create, list, get, delete,
+	// restore, verify). Must be non-nil for Storage().QRDBBackup() calls to
+	// succeed against the embedded transport. Optional otherwise.
+	Backup QRDBBackupServicer
+	// TimeSeries exposes the qrdb time-series service that backs
+	// Search().QRDBTimeSeries(). Optional: without it the time-series
+	// calls return an error.
+	TimeSeries QRDBTimeSeriesServicer
 }
