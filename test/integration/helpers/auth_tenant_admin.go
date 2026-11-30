@@ -33,10 +33,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/test/integration/certfixture"
 )
 
-// tenantSetupTimeout bounds provisioning a tenant and deleting it, so a hung
-// server fails the test instead of stalling it.
-const tenantSetupTimeout = 30 * time.Second
-
 // provisionedTenants memoises (baseURL, tenantID) → the admin session of the
 // tenant provisioned for it, so a second call for the same tenant reuses its
 // admin instead of provisioning the tenant twice. An entry lives until the
@@ -114,7 +110,7 @@ func ProvisionTestTenant(t *testing.T, baseURL, tenantID string) *ProvisionedTen
 }
 
 func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTenant, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
 	defer cancel()
 
 	start := time.Now()
@@ -138,7 +134,7 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 // because the test may have outlived any earlier system bearer. A failure is
 // a test error: a tenant left behind accumulates across a soak.
 func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
-	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
 	defer cancel()
 
 	start := time.Now()

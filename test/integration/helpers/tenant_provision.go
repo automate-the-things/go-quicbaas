@@ -99,8 +99,12 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
 	var body []byte
 	err = retryTenantSetup(ctx, "provision", tenantID, func() error {
+		// Each attempt has its own timeout, so a timed-out attempt leaves
+		// ctx live for the next one.
+		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
+		defer cancel()
 		var e error
-		body, e = postJSON(ctx, endpoint, systemBearer, reqBody)
+		body, e = postJSON(actx, endpoint, systemBearer, reqBody)
 		return e
 	})
 	if err != nil {
@@ -153,13 +157,17 @@ func (e *TenantDeleteError) Unwrap() error { return e.Cause }
 func DeleteTenant(ctx context.Context, baseURL, tenantID, systemBearer string) error {
 	endpoint := strings.TrimRight(baseURL, "/") + "/api/v1/tenants/" + url.PathEscape(tenantID)
 	return retryTenantSetup(ctx, "delete", tenantID, func() error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+		// Each attempt has its own timeout, so a timed-out attempt leaves
+		// ctx live for the next one.
+		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(actx, http.MethodDelete, endpoint, nil)
 		if err != nil {
 			return &TenantDeleteError{TenantID: tenantID, Cause: err}
 		}
 		req.Header.Set("Authorization", "Bearer "+systemBearer)
 
-		resp, err := NewHTTPClient(tenantSetupTimeout).Do(req)
+		resp, err := NewHTTPClient(tenantSetupRequestTimeout).Do(req)
 		if err != nil {
 			return &TenantDeleteError{TenantID: tenantID, Cause: err}
 		}

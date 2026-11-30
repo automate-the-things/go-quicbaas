@@ -114,3 +114,16 @@ var tenantSetupSleep = func(ctx context.Context, d time.Duration) error {
 		return nil
 	}
 }
+
+// tenantSetupRequestTimeout bounds one tenant setup HTTP attempt. An attempt
+// that times out is retried like a leader loss while the caller's ctx is
+// live; tests shrink it.
+var tenantSetupRequestTimeout = 30 * time.Second
+
+// tenantSetupBudget is the ctx timeout fixture callers give tenant setup:
+// one system-admin login, the retry window, and one last attempt that
+// starts at the window's end. It is larger than the window plus one request
+// timeout, so a timed-out attempt leaves the caller's ctx live for a retry.
+func tenantSetupBudget() time.Duration {
+	return tenantSetupRetryWindow + 2*tenantSetupRequestTimeout
+}

@@ -303,3 +303,67 @@ func TestDeleteTenantRetriesLeaderLoss(t *testing.T) {
 		}
 	})
 }
+
+// shrinkTenantSetupRequestTimeout sets the per-attempt timeout until the
+// test ends.
+func shrinkTenantSetupRequestTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := tenantSetupRequestTimeout
+	tenantSetupRequestTimeout = d
+	t.Cleanup(func() { tenantSetupRequestTimeout = old })
+}
+
+// slowReply writes 200 only after d, past a shrunk per-attempt timeout.
+func slowReply(d time.Duration) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		time.Sleep(d)
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func TestTenantSetupBudgetCoversWindow(t *testing.T) {
+	if got, min := tenantSetupBudget(), tenantSetupRetryWindow+tenantSetupRequestTimeout; got <= min {
+		t.Fatalf("tenantSetupBudget() = %v, want more than the window plus one request timeout (%v)", got, min)
+	}
+}
+
+func TestTenantSetupRecoversFromRequestTimeout(t *testing.T) {
+	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
+	shrinkTenantSetupRequestTimeout(t, 100*time.Millisecond)
+
+	t.Run("provision", func(t *testing.T) {
+		const path = "/api/v1/tenants/t1/provision"
+		srv, calls := tenantServer(t, http.MethodPost, path,
+			slowReply(300*time.Millisecond),
+			reply(http.StatusOK, `{}`))
+		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
+		defer cancel()
+		_, err := ProvisionTenant(ctx, srv.URL, "t1", "system-token")
+		var perr *TenantProvisionError
+		if !errors.As(err, &perr) || perr.Step != "decode provision response" {
+			t.Fatalf("err = %v, want the decode step after a successful provision", err)
+		}
+		var missing *MissingAdminCertError
+		if !errors.As(err, &missing) {
+			t.Fatalf("err = %v, want MissingAdminCertError", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("provision requests = %d, want 2", got)
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		const path = "/api/v1/tenants/t1"
+		srv, calls := tenantServer(t, http.MethodDelete, path,
+			slowReply(300*time.Millisecond),
+			reply(http.StatusNoContent, ``))
+		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
+		defer cancel()
+		if err := DeleteTenant(ctx, srv.URL, "t1", "system-token"); err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("delete requests = %d, want 2", got)
+		}
+	})
+}
