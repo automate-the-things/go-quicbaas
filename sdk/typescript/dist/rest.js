@@ -3501,6 +3501,13 @@ export class RestBackupClient {
         const resp = await this.http.fetchJSON(`/api/v1/backups${qs ? `?${qs}` : ''}`, { method: 'GET' });
         return { ...resp, backups: resp?.backups ?? [], total_count: resp?.total_count ?? 0 };
     }
+    async create() {
+        return this.http.fetchJSON('/api/v1/backups', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+    }
     async delete(id) {
         return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
     }

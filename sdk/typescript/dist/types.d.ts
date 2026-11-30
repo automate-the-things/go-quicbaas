@@ -2135,6 +2135,14 @@ export interface ListBackupsResponse {
     /** Number of backups stored; `backups` can hold fewer when a record's metadata is unreadable. */
     total_count: number;
 }
+/** CreateBackupResponse is the 201 body of POST /api/v1/backups. */
+export interface CreateBackupResponse {
+    backup_id: string;
+    /** Unix nanoseconds. */
+    timestamp: number;
+    size: number;
+    status: string;
+}
 /** RestoreBackupRequest is the body of POST /api/v1/backups/{id}/restore. */
 export interface RestoreBackupRequest {
     target_shards?: number[];

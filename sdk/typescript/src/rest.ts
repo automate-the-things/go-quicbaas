@@ -369,6 +369,7 @@ import type {
   ClusterStatusResponse,
   ListClusterNodesResponse,
   BackupStatusResponse,
+  CreateBackupResponse,
   DeleteBackupResponse,
   ListBackupsOptions,
   ListBackupsResponse,
@@ -4904,6 +4905,14 @@ export class RestBackupClient implements BackupClient {
       { method: 'GET' },
     );
     return { ...resp, backups: resp?.backups ?? [], total_count: resp?.total_count ?? 0 };
+  }
+
+  async create(): Promise<CreateBackupResponse> {
+    return this.http.fetchJSON<CreateBackupResponse>('/api/v1/backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   }
 
   async delete(id: string): Promise<DeleteBackupResponse> {
