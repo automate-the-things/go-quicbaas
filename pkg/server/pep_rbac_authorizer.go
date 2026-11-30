@@ -79,6 +79,28 @@ func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subj
 	return a.server.abacAllowAttribution.Load().allowedBy(ctx, subjectToABACIdentity(subject), resource, action)
 }
 
+// AuthorizeAttributed decides the request and names the policy behind an
+// allow against one policy set: it holds the ABAC policy read lock across
+// both, so an ABAC sync cannot replace the set between them.
+func (a *qrdbPEPRBACAuthorizer) AuthorizeAttributed(ctx context.Context, subject *iam.Subject, resource, action string) (string, string, error) {
+	a.server.abacPolicyMu.RLock()
+	defer a.server.abacPolicyMu.RUnlock()
+	if err := a.Authorize(ctx, subject, resource, action); err != nil {
+		return "", "", err
+	}
+	if hook := pepAfterDecisionHook; hook != nil {
+		hook()
+	}
+	policy, rule := a.AllowedBy(ctx, subject, resource, action)
+	return policy, rule, nil
+}
+
+// pepAfterDecisionHook, when set by a test, runs in AuthorizeAttributed
+// between the decision and its attribution. It is nil outside tests.
+var pepAfterDecisionHook func()
+
+var _ iam.AttributedAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
+
 // subjectToQRDBIdentity projects an iam.Subject onto the qrdb transport's
 // Identity contract: ID -> Subject, TenantID (falling back to the legacy
 // Tenant alias), Roles verbatim, and string-valued Attributes flattened

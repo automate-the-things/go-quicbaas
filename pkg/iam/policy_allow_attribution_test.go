@@ -91,3 +91,52 @@ func TestPolicyEngine_Evaluate_NamesTheDecidingPolicy(t *testing.T) {
 	}
 	assert.Equal(t, 2, authorizer.asked, "only an allow asks who granted it")
 }
+
+// oneStepAuthorizer decides and attributes in one call. Its two-step
+// methods answer differently, so a test can tell which path Evaluate took.
+type oneStepAuthorizer struct {
+	attributingAuthorizer
+	oneStep int
+}
+
+func (a *oneStepAuthorizer) AuthorizeAttributed(_ context.Context, subject *Subject, _, _ string) (string, string, error) {
+	a.oneStep++
+	if subject.ID == "mallory" {
+		return "", "", &qrdbsdk.ABACPolicyDeniedError{Policy: "policy-q", Rule: "deny-all"}
+	}
+	return "policy-same-set", "allow-read", nil
+}
+
+func TestPolicyEngine_Evaluate_PrefersAuthorizeAttributed(t *testing.T) {
+	authorizer := &oneStepAuthorizer{attributingAuthorizer: attributingAuthorizer{
+		allowedBy: map[string][2]string{"alice": {"policy-other-set", "other"}},
+	}}
+	engine := NewPolicyEngine(PolicyEngineOptions{
+		Storage:        NewMemoryStorage(),
+		RBACAuthorizer: authorizer,
+	})
+
+	resp, err := engine.Evaluate(context.Background(), &CheckRequest{
+		Subject:  Subject{ID: "alice", Authenticated: true},
+		Resource: "data/file.txt",
+		Action:   "read",
+	})
+	require.NoError(t, err)
+	assert.True(t, resp.Allowed)
+	assert.Equal(t, "policy-same-set", resp.MatchedPolicy)
+	assert.Equal(t, "allow-read", resp.MatchedRule)
+	assert.Equal(t, "allowed by policy 'policy-same-set'", resp.Reason)
+
+	resp, err = engine.Evaluate(context.Background(), &CheckRequest{
+		Subject:  Subject{ID: "mallory", Authenticated: true},
+		Resource: "data/file.txt",
+		Action:   "read",
+	})
+	require.NoError(t, err)
+	assert.False(t, resp.Allowed)
+	assert.Equal(t, "policy-q", resp.MatchedPolicy)
+	assert.Equal(t, "deny-all", resp.MatchedRule)
+
+	assert.Equal(t, 2, authorizer.oneStep)
+	assert.Zero(t, authorizer.asked, "the two-step attribution is not consulted")
+}
