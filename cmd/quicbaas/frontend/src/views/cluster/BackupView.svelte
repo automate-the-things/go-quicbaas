@@ -16,9 +16,8 @@
 <!--
   BackupView creates a full backup of the embedded node's live keyspace,
   lists every backup from /api/v1/backups with its ID and type, verifies and
-  deletes them, and marks backups that captured no shards. Restore is
-  SDK-only for now: it overwrites the live data and needs its own
-  confirmation.
+  deletes them, and marks backups that captured no shards. Restore writes
+  a backup over the live keyspace after a confirm dialog.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -68,6 +67,10 @@
   let busyId: string | null = $state(null);
   /** creating is true while a create request runs. */
   let creating = $state(false);
+  /** restoreTarget is the backup the confirm dialog asks about, or null. */
+  let restoreTarget: BackupInfo | null = $state(null);
+  /** restoringId is the backup a restore is running on, or null. */
+  let restoringId: string | null = $state(null);
 
   // ---------------------------------------------------------------------------
   // Data loading and actions
@@ -144,6 +147,27 @@
     }
   }
 
+  /**
+   * confirmRestore restores the backup the confirm dialog asked about into
+   * the live keyspace. The list is not reloaded: a restore does not change it.
+   */
+  async function confirmRestore(): Promise<void> {
+    const b = restoreTarget;
+    if (!b) return;
+    restoreTarget = null;
+    restoringId = b.backup_id;
+    try {
+      const client = await getSDKClient();
+      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
+      await client.backups.restore(b.backup_id);
+      showToast('success', `Backup "${b.backup_id}" restored into the live data`);
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Failed to restore backup');
+    } finally {
+      restoringId = null;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Display helpers
   // ---------------------------------------------------------------------------
@@ -189,7 +213,7 @@
         <button
           class="btn btn-primary btn-sm"
           type="button"
-          disabled={creating || loading || !!error}
+          disabled={creating || loading || !!error || restoringId !== null}
           onclick={() => { void createBackup(); }}
         >{#if creating}<span class="loading loading-spinner loading-xs"></span>{/if}Create</button>
       </div>
@@ -234,12 +258,18 @@
             <div class="flex items-center gap-2">
               <button
                 class="btn btn-xs btn-ghost"
-                disabled={busyId === b.backup_id}
+                disabled={busyId === b.backup_id || restoringId === b.backup_id}
                 onclick={() => { void verifyBackup(b); }}
               >Verify</button>
               <button
+                class="btn btn-xs btn-ghost text-warning"
+                disabled={restoringId !== null || busyId === b.backup_id || !b.shards || b.shards.length === 0}
+                title={!b.shards || b.shards.length === 0 ? 'This backup holds no shard data to restore' : undefined}
+                onclick={() => { restoreTarget = b; }}
+              >{#if restoringId === b.backup_id}<span class="loading loading-spinner loading-xs"></span>{/if}Restore</button>
+              <button
                 class="btn btn-xs btn-ghost text-error"
-                disabled={busyId === b.backup_id}
+                disabled={busyId === b.backup_id || restoringId === b.backup_id}
                 onclick={() => { void deleteBackup(b); }}
               >Delete</button>
               {#if verifyResults[b.backup_id]}
@@ -257,5 +287,21 @@
         </tr>
       {/snippet}
     </DataTable>
+  {/if}
+
+  {#if restoreTarget}
+    <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Restore backup confirmation">
+      <div class="modal-box max-w-md">
+        <h3 class="text-base font-semibold mb-2">Restore this backup?</h3>
+        <p class="text-sm text-base-content/70">
+          Restore <span class="font-mono font-semibold">{restoreTarget.backup_id}</span> into the live data on this node? Every key in the backup is written over its current value; keys created since the backup was taken are kept. This cannot be undone.
+        </p>
+        <div class="modal-action">
+          <button class="btn btn-ghost" onclick={() => { restoreTarget = null; }}>Cancel</button>
+          <button class="btn btn-warning" onclick={() => { void confirmRestore(); }}>Restore backup</button>
+        </div>
+      </div>
+      <button type="button" class="modal-backdrop" tabindex="-1" aria-label="Close" onclick={() => { restoreTarget = null; }}></button>
+    </div>
   {/if}
 </div>

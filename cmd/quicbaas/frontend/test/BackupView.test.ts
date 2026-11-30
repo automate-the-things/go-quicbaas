@@ -4,12 +4,13 @@
  * Verifies that BackupView lists every backup through client.backups.list
  * (asking again with total_count), shows ID and type, marks backups with no
  * shards, shows the empty state, creates a backup and lists again, verifies one inline and
- * deletes one only after confirmation, and that its error alert retries.
+ * deletes one only after confirmation, restores one only after its confirm
+ * dialog, and that its error alert retries.
  * Also checks that #/backup is routed to the view.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
   getSDKClient: vi.fn(),
@@ -29,6 +30,7 @@ const mockList = vi.fn();
 const mockCreate = vi.fn();
 const mockDelete = vi.fn();
 const mockVerify = vi.fn();
+const mockRestore = vi.fn();
 
 const BACKUPS = [
   { backup_id: 'backup-1', name: 'full', description: 'Backup created at 2023-11-14T22:13:20Z', timestamp: 1700000000000000000, size: 2048, status: 'completed', shards: [1, 2] },
@@ -47,8 +49,9 @@ beforeEach(() => {
   mockCreate.mockResolvedValue({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'pending' });
   mockDelete.mockResolvedValue({ success: true });
   mockVerify.mockResolvedValue({ valid: true, checksum_match: true });
+  mockRestore.mockResolvedValue({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
   vi.mocked(getSDKClient).mockResolvedValue({
-    backups: { list: mockList, create: mockCreate, delete: mockDelete, verify: mockVerify },
+    backups: { list: mockList, create: mockCreate, delete: mockDelete, verify: mockVerify, restore: mockRestore },
   } as never);
 });
 
@@ -225,6 +228,76 @@ describe('BackupView', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Backups are not available over this connection'),
     );
     expect(mockList).not.toHaveBeenCalled();
+  });
+
+  const restoreDialog = () => screen.getByRole('dialog', { name: 'Restore backup confirmation' });
+  const queryRestoreDialog = () => screen.queryByRole('dialog', { name: 'Restore backup confirmation' });
+
+  async function openRestore(index = 0): Promise<HTMLElement> {
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Restore' })[index]);
+    return restoreDialog();
+  }
+
+  it('asks for confirmation before a restore', async () => {
+    const dialog = await openRestore();
+    expect(dialog).toHaveTextContent('backup-1');
+    expect(dialog).toHaveTextContent('cannot be undone');
+    expect(mockRestore).not.toHaveBeenCalled();
+  });
+
+  it('restores after confirmation and says so', async () => {
+    const dialog = await openRestore();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    expect(mockRestore).toHaveBeenCalledWith('backup-1');
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('success', expect.stringContaining('backup-1')),
+    );
+    expect(queryRestoreDialog()).toBeNull();
+  });
+
+  it('does not restore when the dialog is cancelled', async () => {
+    const dialog = await openRestore();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(queryRestoreDialog()).toBeNull());
+    expect(mockRestore).not.toHaveBeenCalled();
+  });
+
+  it('shows a restore failure as an error toast', async () => {
+    mockRestore.mockRejectedValueOnce(new Error('backup store unavailable'));
+    const dialog = await openRestore();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('error', 'backup store unavailable'));
+    expect(screen.getByText('backup-1')).toBeInTheDocument();
+    expect(screen.getByText('backup-2')).toBeInTheDocument();
+  });
+
+  it('disables every Restore and Create while a restore runs', async () => {
+    let resolve!: (v: unknown) => void;
+    mockRestore.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const dialog = await openRestore();
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    });
+    resolve({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
+  });
+
+  it('disables Restore for a backup with no shard data', async () => {
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-2')).toBeInTheDocument());
+    const [first, second] = screen.getAllByRole('button', { name: 'Restore' });
+    expect(second).toBeDisabled();
+    expect(second.getAttribute('title')).toContain('no shard data');
+    expect(first).toBeEnabled();
   });
 });
 
