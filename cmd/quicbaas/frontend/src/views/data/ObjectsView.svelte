@@ -25,7 +25,9 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import type { ObjectEntry } from '@quicbaas/sdk';
-  import { APIError } from '@quicbaas/sdk';
+  import UnavailableNotice from '../../components/core/UnavailableNotice.svelte';
+  import { FEATURES, unavailableReason } from '../../lib/capabilities.ts';
+  import { capabilities } from '../../stores/capabilities.svelte.ts';
   import { Upload, Trash2, Download, Copy, Search, RefreshCw, FolderOpen, Package } from 'lucide-svelte';
   import EmptyState from '../../components/core/EmptyState.svelte';
   import { formatDateTime } from '../../lib/time.ts';
@@ -46,20 +48,12 @@
   ];
   let loading = $state(false);
   let fetchError: string | null = $state(null);
-  let subsystemDisabled = $state(false);
-
-  function isDisabledError(err: unknown): boolean {
-    if (err instanceof APIError && (err.status === 408 || err.status === 503 || err.status === 500 || err.status === 501)) {
-      const msg = err.message.toLowerCase();
-      return msg.includes('not available') || msg.includes('not configured') || msg.includes('not compiled');
-    }
-    return false;
-  }
+  const unavailable = $derived(capabilities.unavailable('objects') !== undefined);
 
   async function fetchObjects(): Promise<void> {
     loading = true;
     fetchError = null;
-    subsystemDisabled = false;
+    capabilities.clear('objects');
     try {
       const client = await getSDKClient();
       const resp = await client.objects.listObjects(prefix || undefined);
@@ -70,8 +64,9 @@
         return true;
       });
     } catch (err: unknown) {
-      if (isDisabledError(err)) {
-        subsystemDisabled = true;
+      const r = unavailableReason(err);
+      if (r) {
+        capabilities.markUnavailable('objects', r);
         objects = [];
       } else {
         const msg = err instanceof Error ? err.message : String(err);
@@ -223,8 +218,9 @@
       <button
         class="btn btn-primary btn-sm"
         onclick={openUploadDialog}
-        disabled={subsystemDisabled}
-        title={subsystemDisabled ? 'Object storage subsystem is not enabled on this node' : undefined}
+        disabled={unavailable}
+        title={unavailable ? FEATURES.objects.disabledTitle : undefined}
+        aria-describedby={unavailable ? 'objects-unavailable' : undefined}
       >
         <Upload class="h-4 w-4" />
         Upload
@@ -232,16 +228,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if subsystemDisabled}
-    <div class="alert alert-info text-sm mb-4" role="alert">
-      <span>
-        Object storage is not enabled on this node. Start the daemon with
-        <code class="font-mono">QUICBAAS_OBJECTSTORAGE_ENABLED=true</code>
-        or set <code class="font-mono">object_storage.enabled: true</code>
-        in the config file.
-      </span>
-    </div>
-  {/if}
+  <UnavailableNotice feature="objects" id="objects-unavailable" />
 
   <!-- Prefix filter -->
   <label class="flex items-center gap-2 mb-4">
@@ -259,7 +246,7 @@
     <div class="flex justify-center py-12">
       <span class="loading loading-spinner loading-md"></span>
     </div>
-  {:else if subsystemDisabled}
+  {:else if unavailable}
     <div class="text-center text-base-content/30 py-8 text-sm">Subsystem disabled.</div>
   {:else if fetchError}
     <div class="alert alert-error text-sm flex items-center justify-between" role="alert">

@@ -7,7 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
-import { APIError } from '@quicbaas/sdk';
+import { APIError, TransportNotSupportedError } from '@quicbaas/sdk';
+import { capabilities } from '../src/stores/capabilities.svelte.ts';
 
 // ---------------------------------------------------------------------------
 // Mock data
@@ -184,5 +185,46 @@ describe('TimeSeriesView', () => {
     await waitFor(() => screen.getByRole('alert'));
     const queryBtn = screen.getByRole('button', { name: /^Query$/i });
     expect(queryBtn).toBeDisabled();
+  });
+
+  // #2576: the controls are gated through the capabilities store.
+
+  beforeEach(() => {
+    capabilities.reset();
+  });
+
+  it('describes "Write Point" and "Query" by the unavailable banner (#2576)', async () => {
+    vi.mocked(getSDKClient).mockResolvedValueOnce({
+      timeseries: {
+        listMetrics:  vi.fn().mockRejectedValueOnce(new APIError(503, 'timeseries storage service not configured')),
+        write:        vi.fn(),
+        query:        vi.fn(),
+        deleteSeries: vi.fn(),
+      },
+    } as never);
+    render(TimeSeriesView);
+    const alert = await screen.findByRole('alert');
+    expect(alert.id).not.toBe('');
+    expect(screen.getByRole('button', { name: /Write Point/i })).toHaveAttribute('aria-describedby', alert.id);
+    expect(screen.getByRole('button', { name: /^Query$/i })).toHaveAttribute('aria-describedby', alert.id);
+  });
+
+  it('shows the transport reason and disables "Write Point" when the transport refuses timeseries (#2576)', async () => {
+    vi.mocked(getSDKClient).mockResolvedValueOnce({
+      timeseries: {
+        listMetrics:  vi.fn().mockRejectedValueOnce(
+          new TransportNotSupportedError('grpc-web', 'timeseries', 'no gRPC-Web service', 'listMetrics'),
+        ),
+        write:        vi.fn(),
+        query:        vi.fn(),
+        deleteSeries: vi.fn(),
+      },
+    } as never);
+    render(TimeSeriesView);
+    const alert = await screen.findByRole('alert');
+    expect(alert.className).toContain('alert-info');
+    expect(alert).toHaveTextContent('grpc-web');
+    expect(alert).toHaveTextContent('no gRPC-Web service');
+    expect(screen.getByRole('button', { name: /Write Point/i })).toBeDisabled();
   });
 });
