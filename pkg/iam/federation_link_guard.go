@@ -41,6 +41,7 @@ const (
 	linkRefusalWebAuthn      = "webauthn_second_factor"
 	linkRefusalCertificate   = "certificate_second_factor"
 	linkRefusalRecoveryCodes = "recovery_codes"
+	linkRefusalAuthFactor    = "auth_factor_second_factor"
 )
 
 // linkTargetRefusalError is the error a guard returns. Reason names the rule that
@@ -76,12 +77,18 @@ type LinkTargetGuardConfig struct {
 	// WebAuthn lists the account's WebAuthn credentials. Nil means the node
 	// cannot read them, and every link is refused.
 	WebAuthn WebAuthnCredentialLister
+	// Factors resolves qrdb's user-factor store, which holds the factors
+	// added through the auth-factor service (mTLS, PIV, FIDO2, PKCS#11). It
+	// is resolved on every check because the store comes up independently
+	// of IAM. A nil resolver, or one returning nil, refuses every link.
+	Factors func() qrdbsdk.ActiveFactorChecker
 }
 
 // linkTargetGuard refuses a link to the tenant owner, to an account holding a
 // role that carries an administrative permission, and to an account that has
 // a second factor (a verified TOTP secret, a WebAuthn credential, a PIV or
-// mTLS certificate binding, or recovery codes). Every check fails closed.
+// mTLS certificate binding, an active factor in qrdb's user-factor store, or
+// recovery codes). Every check fails closed.
 type linkTargetGuard struct {
 	cfg LinkTargetGuardConfig
 }
@@ -182,7 +189,9 @@ func (g *linkTargetGuard) checkPrivilege(ctx context.Context, tenantID string, u
 	return nil
 }
 
-// checkSecondFactors refuses an account that has any second factor.
+// checkSecondFactors refuses an account that has any second factor: in the
+// MFA store, on the account's certificate bindings or login methods, in qrdb's
+// user-factor store, or in the WebAuthn credential store.
 func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID string, user *User) error {
 	secret, err := g.cfg.MFA.GetSecret(ctx, user.ID, tenantID)
 	switch {
@@ -204,6 +213,24 @@ func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID strin
 		case AuthMethodPIV, AuthMethodMTLS:
 			return &linkTargetRefusalError{Reason: linkRefusalCertificate}
 		}
+	}
+
+	// Factors added through qrdb's auth-factor service live only in the
+	// user-factor store. A node that cannot reach it cannot show the
+	// account has none: refuse.
+	var factors qrdbsdk.ActiveFactorChecker
+	if g.cfg.Factors != nil {
+		factors = g.cfg.Factors()
+	}
+	if factors == nil {
+		return &linkTargetRefusalError{Reason: linkRefusalAuthFactor}
+	}
+	hasFactor, err := factors.HasActiveFactor(qrdbsdk.ContextWithTenant(ctx, tenantID), user.ID)
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalAuthFactor, Cause: err}
+	}
+	if hasFactor {
+		return &linkTargetRefusalError{Reason: linkRefusalAuthFactor}
 	}
 
 	codes, err := g.cfg.MFA.GetBackupCodes(ctx, user.ID, tenantID)

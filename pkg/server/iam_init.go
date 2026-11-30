@@ -693,6 +693,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// account with a second factor. A nil lister means this node cannot read
 	// WebAuthn credentials, and the guard then refuses every link. Promote
 	// only a non-nil manager to the interface, as for the reaper above.
+	// qrdb's user-factor store comes up independently of IAM, so the guard
+	// resolves it on every check and refuses the link while it is absent.
 	var linkLister iam.WebAuthnCredentialLister
 	if webauthnMgr != nil {
 		linkLister = webauthnMgr
@@ -703,6 +705,10 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		Roles:     identityStore,
 		MFA:       mfaStorage,
 		WebAuthn:  linkLister,
+		Factors: func() qrdbsdk.ActiveFactorChecker {
+			c, _ := s.GetQRDBUserAuthFactorServicer().(qrdbsdk.ActiveFactorChecker)
+			return c
+		},
 	})
 
 	// Create federation manager

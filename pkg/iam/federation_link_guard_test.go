@@ -103,7 +103,29 @@ func anyAdministrativePermission(t *testing.T) string {
 }
 
 func testLinkGuard(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentialLister) LinkTargetGuard {
-	return NewLinkTargetGuard(LinkTargetGuardConfig{Users: d, RoleNames: d, Roles: d, MFA: mfa, WebAuthn: lister})
+	empty := &stubFactorChecker{}
+	return testLinkGuardWithFactors(d, mfa, lister, func() qrdbsdk.ActiveFactorChecker { return empty })
+}
+
+// testLinkGuardWithFactors is testLinkGuard with an explicit user-factor
+// store resolver.
+func testLinkGuardWithFactors(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentialLister, factors func() qrdbsdk.ActiveFactorChecker) LinkTargetGuard {
+	return NewLinkTargetGuard(LinkTargetGuardConfig{Users: d, RoleNames: d, Roles: d, MFA: mfa, WebAuthn: lister, Factors: factors})
+}
+
+// stubFactorChecker stands in for qrdb's user-factor store: active lists the
+// users owning an active factor, err fails every read. (pkg/testutil imports
+// this package, so its memory store cannot be used here.)
+type stubFactorChecker struct {
+	active map[uint64]bool
+	err    error
+}
+
+func (s *stubFactorChecker) HasActiveFactor(_ context.Context, userID uint64) (bool, error) {
+	if s.err != nil {
+		return false, s.err
+	}
+	return s.active[userID], nil
 }
 
 // accountLinkGuard runs the production guard over a directory holding the
@@ -302,6 +324,54 @@ func TestLinkTargetGuard_SecondFactors(t *testing.T) {
 			}
 			if refusal.Reason != tc.reason {
 				t.Fatalf("refusal reason = %q, want %q", refusal.Reason, tc.reason)
+			}
+		})
+	}
+}
+
+// TestLinkTargetGuard_UserFactorStore covers factors that live only in qrdb's
+// user-factor store (added through the SDK's auth-factor service): an active
+// one refuses the link, and a store the guard cannot read refuses it too.
+func TestLinkTargetGuard_UserFactorStore(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "tenant-acme"
+	base := User{ID: 42, TenantID: tenant, Email: "alice@acme.com"}
+
+	withFactor := &stubFactorChecker{active: map[uint64]bool{42: true}}
+	otherUser := &stubFactorChecker{active: map[uint64]bool{7: true}}
+	failing := &stubFactorChecker{err: errors.New("factor store down")}
+
+	cases := []struct {
+		name    string
+		factors func() qrdbsdk.ActiveFactorChecker
+		reason  string
+		cause   bool
+	}{
+		{"active factor in the store is refused", func() qrdbsdk.ActiveFactorChecker { return withFactor }, linkRefusalAuthFactor, false},
+		{"factor read error is refused", func() qrdbsdk.ActiveFactorChecker { return failing }, linkRefusalAuthFactor, true},
+		{"no factor store resolver is refused", nil, linkRefusalAuthFactor, false},
+		{"unresolved factor store is refused", func() qrdbsdk.ActiveFactorChecker { return nil }, linkRefusalAuthFactor, false},
+		{"another user's factor is eligible", func() qrdbsdk.ActiveFactorChecker { return otherUser }, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := base
+			err := testLinkGuardWithFactors(plainLinkDirectory(&u), NewMemoryMFAStorage(), stubLinkLister{}, tc.factors).CheckLinkTarget(ctx, tenant, &base)
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("CheckLinkTarget = %v, want eligible", err)
+				}
+				return
+			}
+			var refusal *linkTargetRefusalError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("CheckLinkTarget = %v, want a link refusal", err)
+			}
+			if refusal.Reason != tc.reason {
+				t.Fatalf("refusal reason = %q, want %q", refusal.Reason, tc.reason)
+			}
+			if tc.cause && refusal.Cause == nil {
+				t.Fatalf("refusal has no cause, want the read error")
 			}
 		})
 	}
