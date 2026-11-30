@@ -92,13 +92,12 @@ func TestEmbeddedKMS_ImportKey_SDKRequest(t *testing.T) {
 	client, kms, _ := newImportVersionsClient(t)
 
 	resp, err := client.ImportKey(context.Background(), &kmsclient.ImportKeyRequest{
-		KeyMaterial:   []byte("0123456789abcdef0123456789abcdef"),
-		WrappingKeyID: "wrap-1",
-		Name:          "imported",
-		Description:   "an imported key",
-		Algorithm:     kmsclient.AlgorithmAES256GCM,
-		Usage:         []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt, kmsclient.KeyUsageDecrypt},
-		Tags:          map[string]string{"team": "a"},
+		KeyMaterial: []byte("0123456789abcdef0123456789abcdef"),
+		Name:        "imported",
+		Description: "an imported key",
+		Algorithm:   kmsclient.AlgorithmAES256GCM,
+		Usage:       []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt, kmsclient.KeyUsageDecrypt},
+		Tags:        map[string]string{"team": "a"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "imported-1", resp.KeyID)
@@ -107,7 +106,6 @@ func TestEmbeddedKMS_ImportKey_SDKRequest(t *testing.T) {
 	require.Len(t, kms.imported, 1)
 	got := kms.imported[0]
 	assert.Equal(t, []byte("0123456789abcdef0123456789abcdef"), got.KeyMaterial)
-	assert.Equal(t, "wrap-1", got.WrappingKeyID)
 	assert.Equal(t, "imported", got.Name)
 	assert.Equal(t, "an imported key", got.Description)
 	assert.Equal(t, []service.KeyUsage{service.KeyUsageEncrypt, service.KeyUsageDecrypt}, got.Usage)
