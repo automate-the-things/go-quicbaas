@@ -46,12 +46,12 @@ func TestVectorHandler_TransformCreateNamespaceRequest(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "test-ns", args["namespace"])
 		// The server's MCP tool reads "dimension", a lower-case
-		// "index_type" and "index_config" as a JSON string.
+		// "index_type" and "index_config" as an object.
 		assert.Equal(t, int32(128), args["dimension"])
 		assert.NotContains(t, args, "dimensions")
 		assert.Equal(t, "hnsw", args["index_type"])
 		assert.Equal(t, "cosine", args["distance_metric"])
-		assert.JSONEq(t, `{"m":"16","ef_construction":"200"}`, args["index_config"].(string))
+		assert.Equal(t, map[string]interface{}{"m": "16", "ef_construction": "200"}, args["index_config"])
 		assert.NotContains(t, args, "index_params")
 		assert.NotNil(t, args["metadata"])
 	})
