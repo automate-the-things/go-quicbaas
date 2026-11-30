@@ -68,9 +68,11 @@ test.describe('Dashboard layout split', () => {
     test('#/orchestration renders the Software Factory dashboard with stat cards', async ({ page }) => {
       await page.goto('/ui/#/orchestration', { waitUntil: 'networkidle' });
 
-      // Main heading.
-      const heading = page.locator('h1', { hasText: 'Software Factory' });
+      // Main heading: the page is titled "Dashboard"; "Software Factory" is
+      // its breadcrumb parent.
+      const heading = page.locator('h1', { hasText: 'Dashboard' });
       await expect(heading).toBeVisible();
+      await expect(page.locator('.breadcrumbs li', { hasText: 'Software Factory' })).toBeVisible();
 
       // Stat card labels — scoped to .stat-title to avoid sidebar/breadcrumb matches.
       await expect(page.locator('.stat-title', { hasText: 'Active Jobs' })).toBeVisible();
@@ -79,16 +81,16 @@ test.describe('Dashboard layout split', () => {
       await expect(page.locator('.stat-title', { hasText: 'Pending Tasks' })).toBeVisible();
     });
 
-    test('SOFTWARE FACTORY sidebar "Software Factory" navigates to #/orchestration', async ({ page }) => {
-      // The SOFTWARE FACTORY item is labelled "Software Factory" — disambiguates
-      // the OVERVIEW > Overview, SOFTWARE FACTORY > Software Factory, CLUSTER > Cluster
-      // sidebar entries that all rendered as "Dashboard" before the fix.
-      const btn = page.locator('aside nav button', { hasText: 'Software Factory' }).first();
+    test('SOFTWARE FACTORY sidebar "Dashboard" navigates to #/orchestration', async ({ page }) => {
+      // The SOFTWARE FACTORY item is labelled "Dashboard"; it is the only
+      // sidebar entry with that text (OVERVIEW > Overview, CLUSTER > Cluster).
+      const btn = page.locator('aside nav button', { hasText: 'Dashboard' }).first();
       await btn.click();
 
       await expect(page).toHaveURL(/#\/orchestration/);
-      const heading = page.locator('h1', { hasText: 'Software Factory' });
+      const heading = page.locator('h1', { hasText: 'Dashboard' });
       await expect(heading).toBeVisible();
+      await expect(page.locator('.breadcrumbs li', { hasText: 'Software Factory' })).toBeVisible();
     });
   });
 });
