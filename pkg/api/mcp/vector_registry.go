@@ -507,6 +507,14 @@ func (r *ToolRegistry) handleVectorBatchUpsert(ctx context.Context, svc service.
 	if namespace == "" {
 		return nil, api.NewRequiredFieldError("namespace")
 	}
+	// Every item must name the batch namespace (or none): a batch that mixes
+	// namespaces is rejected whole, before anything is written.
+	for i, v := range vectorsRaw {
+		if itemNS := getString(v, "namespace"); itemNS != "" && itemNS != namespace {
+			return nil, api.NewValidationError(fmt.Sprintf("vectors[%d].namespace", i),
+				fmt.Sprintf("namespace %q differs from the batch namespace %q; a batch has one namespace", itemNS, namespace))
+		}
+	}
 
 	vectors := make([]*service.VectorData, 0, len(vectorsRaw))
 	for _, v := range vectorsRaw {
