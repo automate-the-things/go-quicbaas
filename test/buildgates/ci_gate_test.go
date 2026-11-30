@@ -59,13 +59,11 @@ var (
 // nonGatingJobs are the ci.yml jobs that run but deliberately do not gate
 // CI Gate: they are in neither its needs nor a check line.
 //
-// Integration still runs on every PR but does not gate until row #1700
-// closes (CA m787). Remove it from this set when the row closes, and restore
-// it in ci-gate's needs and as a full check line. publish-images is outside
-// the gate by the ci-template's design (v1.30): a registry fault must not turn
-// main red, and every consumer falls back to a local build.
+// Only publish-images is outside the gate, by the ci-template's design
+// (v1.30): a registry fault must not turn main red, and every consumer falls
+// back to a local build. Integration gates: CI Gate needs every shard of its
+// matrix and checks it as `code`.
 var nonGatingJobs = map[string]bool{
-	"integration":    true,
 	"publish-images": true,
 }
 
@@ -553,9 +551,9 @@ var stageInvocations = []struct {
 	invocations []stageInvocation
 }{
 	{target: "coverage", invocations: []stageInvocation{
-		{role: "package discovery go list", count: 1, cmd: regexp.MustCompile(`^pkgs=\$\(go list .*\./pkg/\.\.\. \./cmd/\.\.\.\)`), tags: singleQuotedTags},
+		{role: "package discovery go list", count: 1, cmd: regexp.MustCompile(`^pkgs=\$\(go list .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?\)`), tags: singleQuotedTags},
 		{role: "coverage go test", count: 1, cmd: regexp.MustCompile(`\bgo test -race .*-coverprofile=`), tags: singleQuotedTags},
-		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^go test -p 2 .*\./pkg/\.\.\. \./cmd/\.\.\.$`), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^go test -p 2 .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?$`), tags: singleQuotedTags},
 		{role: "tooling go test", count: 1, cmd: regexp.MustCompile(`^go test -p 2 .*\./scripts/\.\.\. \./test/buildgates/\.\.\.$`), tags: singleQuotedTags},
 	}},
 	{target: "lint", invocations: []stageInvocation{
