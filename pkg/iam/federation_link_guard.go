@@ -279,6 +279,9 @@ const (
 	linkRefusalLinkWrite      = "link_write_failed"
 	linkRefusalRoleSync       = "role_sync_failed"
 	linkRefusalAdminRoleGrant = "role_sync_grants_administrative_permission"
+	linkRefusalDisabled       = "linking_disabled"
+	linkRefusalClaims         = "claims_unavailable"
+	linkRefusalMissingSubject = "subject_missing"
 )
 
 // auditLinkRefusal writes the audit event for a refused link and returns err.

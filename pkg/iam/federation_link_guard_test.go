@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -734,6 +735,38 @@ func TestLinkAudit_LinkAccount(t *testing.T) {
 		assertOneLinkEvent(t, l, AuditOutcomeSuccess, "", u, "ext-guard")
 	})
 
+	t.Run("linking disabled records the reason", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		p.AllowLinking = false
+		if err := m.providerStorage.UpdateProvider(ctx, p); err != nil {
+			t.Fatalf("UpdateProvider: %v", err)
+		}
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err == nil {
+			t.Fatal("LinkAccount = nil, want refusal")
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalDisabled, u, "")
+	})
+
+	claimRefusals := []struct {
+		name   string
+		claims string
+		reason string
+	}{
+		{"unreadable claims", `not json`, linkRefusalClaims},
+		{"missing subject", `{"email":"u@example.com","email_verified":true}`, linkRefusalMissingSubject},
+	}
+	for _, tc := range claimRefusals {
+		t.Run(tc.name+" records the reason", func(t *testing.T) {
+			m, p, u := newLinkAccountFixture(t, tc.claims, []string{"example.com"})
+			l := captureLinkAudit(m)
+			if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err == nil {
+				t.Fatal("LinkAccount = nil, want refusal")
+			}
+			assertOneLinkEvent(t, l, AuditOutcomeFailure, tc.reason, u, "")
+		})
+	}
+
 	refusals := []struct {
 		name   string
 		claims string
@@ -779,6 +812,50 @@ func TestLinkAudit_LoginLink(t *testing.T) {
 			t.Fatal("HandleCallback = nil, want refusal")
 		}
 		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalTOTP, user, "idp|user-1")
+	})
+
+	// Refusals before a link target is resolved name no account.
+	assertAnonymousRefusal := func(t *testing.T, l *federationTestAuditLogger, reason string) {
+		t.Helper()
+		events := linkEvents(l)
+		if len(events) != 1 {
+			t.Fatalf("link audit events = %d, want 1", len(events))
+		}
+		e := events[0]
+		if e.Outcome != AuditOutcomeFailure {
+			t.Fatalf("outcome = %v, want failure", e.Outcome)
+		}
+		if e.Details["reason"] != reason {
+			t.Fatalf("reason = %v, want %q", e.Details["reason"], reason)
+		}
+		if e.Details["external_subject"] != "idp|user-1" {
+			t.Fatalf("external_subject = %v, want idp|user-1", e.Details["external_subject"])
+		}
+		if e.Actor != nil {
+			t.Fatalf("actor = %+v, want none", e.Actor)
+		}
+	}
+	t.Run("disallowed domain records the reason", func(t *testing.T) {
+		h, _ := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		h.provider.AllowedEmailDomains = []string{"other.example"}
+		mustUpdateProvider(t, h)
+		l := captureLinkAudit(h.manager)
+		if _, err := runLinkByEmailLogin(t, h); err == nil {
+			t.Fatal("HandleCallback = nil, want refusal")
+		}
+		assertAnonymousRefusal(t, l, linkRefusalDomain)
+	})
+	t.Run("unverified email records the reason", func(t *testing.T) {
+		h, _ := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		l := captureLinkAudit(h.manager)
+		stateToken, nonce := h.begin(t)
+		h.idp.idTokenFn = func(issuer string) string {
+			return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) { c["email_verified"] = false })
+		}
+		if _, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code"); err == nil {
+			t.Fatal("HandleCallback = nil, want refusal")
+		}
+		assertAnonymousRefusal(t, l, linkRefusalUnverified)
 	})
 }
 

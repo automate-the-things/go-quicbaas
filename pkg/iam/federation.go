@@ -722,7 +722,7 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	}
 
 	if !provider.AllowLinking {
-		return ErrAccountLinkingDisabled
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalDisabled, ErrAccountLinkingDisabled)
 	}
 
 	// Linking requires an explicit allowed email domain list.
@@ -740,13 +740,14 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// sourced from the provider userinfo endpoint.
 	claims, err := m.extractClaims(ctx, provider, oauthToken, nil)
 	if err != nil {
-		return err
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalClaims, err)
 	}
 
 	externalID := m.extractClaim(claims, provider.ClaimMappings.Subject, DefaultSubjectClaim)
 	if externalID == "" {
-		return NewIAMError(ErrOIDCClaimMappingFailed, "iam.federation.link",
-			"external ID not found in claims", nil)
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalMissingSubject,
+			NewIAMError(ErrOIDCClaimMappingFailed, "iam.federation.link",
+				"external ID not found in claims", nil))
 	}
 
 	// The link needs a verified email in an allowed domain and an eligible
@@ -1171,18 +1172,27 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	//      the allowlist.
 	emailBased := provider.AllowLinking || provider.AutoProvision
 	if emailBased {
+		// On a linking provider these refusals are link refusals too, and
+		// are audited as such. No account is resolved yet, so the event
+		// names none.
+		refuse := func(reason string, err error) (*FederationResult, error) {
+			if provider.AllowLinking {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, reason, err)
+			}
+			return nil, err
+		}
 		if email == "" {
-			return nil, NewIAMError(ErrMissingEmailClaim, "iam.federation.process",
-				"email claim missing from IdP token", &MissingEmailClaimError{})
+			return refuse(linkRefusalMissingEmail, NewIAMError(ErrMissingEmailClaim, "iam.federation.process",
+				"email claim missing from IdP token", &MissingEmailClaimError{}))
 		}
 		if !claimEmailVerified(claims) {
-			return nil, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
-				"IdP email is not verified", &EmailNotVerifiedError{Email: email})
+			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
+				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
 		}
 		if !emailDomainAllowed(provider.AllowedEmailDomains, email) {
-			return nil, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
+			return refuse(linkRefusalDomain, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
 				"IdP email domain is not in the provider allowlist",
-				&EmailDomainNotAllowedError{Domain: emailDomain(email)})
+				&EmailDomainNotAllowedError{Domain: emailDomain(email)}))
 		}
 	}
 
@@ -1261,7 +1271,7 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			// Re-sync roles from the current IdP groups. The check above
 			// refused any sync that grants an administrative permission.
 			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
-				return nil, err
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
 			}
 
 			// Link to existing user
