@@ -14,11 +14,11 @@
 -->
 
 <!--
-  BackupView lists every backup from /api/v1/backups with its ID and type,
-  keeps backup creation turned off until the daemon's backup service
-  captures the cluster's data, verifies and deletes them, and marks backups
-  that captured no shards. Restore is in the SDK client but
-  has no button here: it overwrites shards and needs its own confirmation.
+  BackupView creates a full backup of the embedded node's live keyspace,
+  lists every backup from /api/v1/backups with its ID and type, verifies and
+  deletes them, and marks backups that captured no shards. Restore is
+  SDK-only for now: it overwrites the live data and needs its own
+  confirmation.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -36,9 +36,6 @@
 
   /** Shown when the connection's SDK client has no backups client. */
   const UNAVAILABLE = 'Backups are not available over this connection';
-
-  /** Why Create is off: the daemon's backup service captures no cluster data yet. */
-  const CREATE_OFF = "Creating backups is turned off: this daemon's backup service does not capture the cluster's data yet, so a new backup could not restore it.";
 
   const COLUMNS: Column<BackupInfo>[] = [
     { key: 'backup_id', label: 'Backup ID', sortable: true, searchable: true },
@@ -69,6 +66,8 @@
   let verifyResults: Record<string, VerifyBackupResponse> = $state({});
   /** busyId is the backup a verify or delete is running on. */
   let busyId: string | null = $state(null);
+  /** creating is true while a create request runs. */
+  let creating = $state(false);
 
   // ---------------------------------------------------------------------------
   // Data loading and actions
@@ -98,6 +97,21 @@
   }
 
   $effect(() => { void loadBackups(); });
+
+  async function createBackup(): Promise<void> {
+    creating = true;
+    try {
+      const client = await getSDKClient();
+      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
+      const r = await client.backups.create();
+      showToast('success', `Backup "${r.backup_id}" created`);
+      await loadBackups();
+    } catch (e) {
+      showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
+    } finally {
+      creating = false;
+    }
+  }
 
   async function verifyBackup(b: BackupInfo): Promise<void> {
     busyId = b.backup_id;
@@ -170,9 +184,14 @@
   <section class="card bg-base-200 shadow-sm" aria-label="Create backup">
     <div class="card-body py-4 gap-3">
       <h2 class="font-medium">Create backup</h2>
-      <p id="backup-create-off" class="text-sm text-base-content/70">{CREATE_OFF}</p>
+      <p class="text-sm text-base-content/70">Takes a full backup of this node's data now.</p>
       <div>
-        <button class="btn btn-primary btn-sm" type="button" disabled aria-describedby="backup-create-off">Create</button>
+        <button
+          class="btn btn-primary btn-sm"
+          type="button"
+          disabled={creating || loading || !!error}
+          onclick={() => { void createBackup(); }}
+        >{#if creating}<span class="loading loading-spinner loading-xs"></span>{/if}Create</button>
       </div>
     </div>
   </section>

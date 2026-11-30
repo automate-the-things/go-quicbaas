@@ -3,7 +3,7 @@
  *
  * Verifies that BackupView lists every backup through client.backups.list
  * (asking again with total_count), shows ID and type, marks backups with no
- * shards, shows the empty state, keeps creation turned off and says why, verifies one inline and
+ * shards, shows the empty state, creates a backup and lists again, verifies one inline and
  * deletes one only after confirmation, and that its error alert retries.
  * Also checks that #/backup is routed to the view.
  */
@@ -132,17 +132,47 @@ describe('BackupView', () => {
     await waitFor(() => expect(screen.getByText('No backups yet')).toBeInTheDocument());
   });
 
-  it('turns creation off and says why', async () => {
+  it('creates a backup and lists again', async () => {
     render(BackupView);
-    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
     const button = screen.getByRole('button', { name: /^create$/i });
-    expect(button).toBeDisabled();
-    expect(screen.getByText(/does not capture the cluster's data yet/)).toBeInTheDocument();
-    expect(screen.queryByLabelText('Type')).toBeNull();
+    expect(button).toBeEnabled();
     await fireEvent.click(button);
-    expect(mockCreate).not.toHaveBeenCalled();
-    expect(showToast).not.toHaveBeenCalled();
-    expect(mockList).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    expect(mockCreate).toHaveBeenCalledWith();
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('success', expect.stringContaining('backup-3')),
+    );
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+  });
+
+  it('shows a create failure as an error toast and keeps the list', async () => {
+    mockCreate.mockRejectedValueOnce(new Error('backup store unavailable'));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('error', 'backup store unavailable'));
+    expect(screen.getByText('backup-1')).toBeInTheDocument();
+    expect(screen.getByText('backup-2')).toBeInTheDocument();
+  });
+
+  it('disables Create while it runs', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled());
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled());
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables Create while the list shows an error', async () => {
+    mockList.mockRejectedValueOnce(new Error('boom'));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('boom'));
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
   });
 
   it('shows Valid after verify', async () => {

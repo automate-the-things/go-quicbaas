@@ -1,15 +1,48 @@
 /**
  * backup_view.spec.ts
  *
- * Cluster > Backup: the sidebar entry is enabled, #/backup lists the backups
- * GET /api/v1/backups returns, and Create is turned off.
- * The backups API is stubbed with page.route so the spec does not depend on
- * the daemon's backup store.
+ * Cluster > Backup (#/backup) against the real daemon: no request is stubbed.
+ *
+ * Flows (run serially; state builds across tests):
+ *  1. The view renders: heading, the Backups table and an enabled Create.
+ *  2. Create takes a full backup of the live keyspace: exactly one new backup
+ *     id appears through REST, and its row shows status "completed".
+ *  3. Verify on that row shows "Valid" or the issues the server found.
+ *  4. Delete on that row, after the confirm dialog, removes the row.
+ *  5. The sidebar Backup entry is not marked soon.
+ *
+ * Gated daemon: when the daemon's config turns backup off, or no embedded node
+ * runs, every /api/v1/backups handler answers 500 with a plain-text body
+ * ("backup manager service not configured", "backup store unavailable"). The
+ * beforeAll probe records that as `gated`; test 1 then asserts the view's error
+ * alert with Retry and a disabled Create, and tests 2-4 return after the same
+ * assertion. Any other probe failure fails the suite.
+ *
+ * Refused create: if the daemon lists backups but refuses to create one, test 2
+ * asserts the error toast, annotates `refused`, and tests 3-4 return early.
+ *
+ * Selectors (cmd/quicbaas/frontend/src/views/cluster/BackupView.svelte):
+ *  - Heading:     PageHeader title="Backup" (h1)                     (line 178)
+ *  - Create:      role="button" name "Create"                        (lines 189-195)
+ *  - List error:  div role="alert" with a Retry button               (lines 200-203)
+ *  - Table:       DataTable ariaLabel="Backups"                      (line 222)
+ *  - Row Verify:  role="button" name "Verify"                        (line 239)
+ *  - Row Delete:  role="button" name "Delete", window.confirm first  (lines 132, 244)
+ *  - Verify:      "Valid" badge, or the issues text                  (lines 248, 251)
+ *  - Toasts:      ToastContainer div role="alert" .alert-error / .alert-success
+ *
+ * REST routes (pkg/api/rest/handlers_backup.go):
+ *  GET    /api/v1/backups?limit=N          list, with total_count
+ *  POST   /api/v1/backups                  create (empty body), 201
+ *  POST   /api/v1/backups/{id}/verify      verify
+ *  DELETE /api/v1/backups/{id}             delete
  */
 
 import { test, expect, type Page } from '@playwright/test';
+import { authFetch, serverBase } from './fixtures/_http.ts';
 
 test.use({ ignoreHTTPSErrors: true });
+test.describe.configure({ mode: 'serial' });
 
 async function navigateTo(page: Page, hash: string): Promise<void> {
   await page.goto('/ui/', { waitUntil: 'networkidle' });
@@ -17,41 +50,137 @@ async function navigateTo(page: Page, hash: string): Promise<void> {
   await page.waitForLoadState('networkidle');
 }
 
-const BACKUPS = [
-  { backup_id: 'backup-1', name: 'full', timestamp: 1700000000000000000, size: 2048, status: 'completed', shards: [1, 2] },
-  { backup_id: 'backup-2', name: 'incremental', timestamp: 1700100000000000000, size: 4096, status: 'completed', shards: [1] },
-];
+/** gated holds the probe's 500 body when the daemon has backup turned off. */
+let gated: string | null = null;
+/** createdId is the backup test 2 made, or null. */
+let createdId: string | null = null;
+/** refused holds the create error when the daemon refused to create. */
+let refused: string | null = null;
+
+const BACKUPS = (): string => `${serverBase()}/api/v1/backups`;
+
+/** listIds returns every backup id the daemon stores, through REST. */
+async function listIds(): Promise<string[]> {
+  const first = await authFetch(`${BACKUPS()}?limit=1`);
+  expect(first.ok, `GET /api/v1/backups?limit=1: ${first.status}`).toBe(true);
+  const { total_count } = (await first.json()) as { total_count: number };
+  const limit = Math.max(total_count, 1);
+  const resp = await authFetch(`${BACKUPS()}?limit=${limit}`);
+  expect(resp.ok, `GET /api/v1/backups?limit=${limit}: ${resp.status}`).toBe(true);
+  const body = (await resp.json()) as { backups: { backup_id: string }[] | null };
+  return (body.backups ?? []).map((b) => b.backup_id);
+}
+
+async function gotoBackup(page: Page): Promise<void> {
+  await navigateTo(page, '#/backup');
+  await expect(page.getByRole('heading', { name: 'Backup', level: 1 })).toBeVisible();
+}
+
+const createButton = (page: Page) => page.getByRole('button', { name: 'Create', exact: true });
+
+/** expectGated asserts the view's gated state: error alert with Retry, Create off. */
+async function expectGated(page: Page): Promise<void> {
+  const alert = page.locator('div[role="alert"]', { has: page.getByRole('button', { name: 'Retry' }) });
+  await expect(alert).toBeVisible();
+  await expect(createButton(page)).toBeDisabled();
+}
+
+const backupRow = (page: Page, id: string) => page.getByRole('row').filter({ hasText: id });
 
 test.describe('Cluster > Backup', () => {
-  test('lists backups and keeps creation off', async ({ page }) => {
-    const posted: unknown[] = [];
-    await page.route('**/api/v1/backups**', async (route) => {
-      const req = route.request();
-      if (req.method() === 'POST') {
-        posted.push(req.postDataJSON());
-        await route.fulfill({
-          status: 201,
-          contentType: 'application/json',
-          body: JSON.stringify({ backup_id: 'backup-3', timestamp: 1700200000, size: 0, status: 'pending' }),
-        });
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ backups: BACKUPS, total_count: BACKUPS.length }),
-      });
-    });
+  test.beforeAll(async () => {
+    const resp = await authFetch(`${BACKUPS()}?limit=1`);
+    if (resp.ok) return;
+    const body = await resp.text();
+    if (resp.status === 500 && /not configured|backup store unavailable/.test(body)) {
+      gated = body.trim();
+      return;
+    }
+    throw new Error(`GET /api/v1/backups?limit=1: ${resp.status} ${body}`);
+  });
 
-    await navigateTo(page, '#/backup');
-    await expect(page.getByRole('heading', { name: 'Backup', level: 1 })).toBeVisible();
+  test.afterAll(async () => {
+    if (!createdId) return;
+    const resp = await authFetch(`${BACKUPS()}/${encodeURIComponent(createdId)}`, { method: 'DELETE' });
+    if (!resp.ok && resp.status !== 404) {
+      // A cleanup failure must not hide the tests' result; report it.
+      console.warn(`cleanup DELETE ${createdId}: ${resp.status} ${await resp.text()}`);
+    }
+  });
 
-    const table = page.getByRole('table', { name: 'Backups' });
-    await expect(table.locator('tbody tr')).toHaveCount(2);
+  test('renders the Backup view', async ({ page }) => {
+    await gotoBackup(page);
+    if (gated) {
+      test.info().annotations.push({ type: 'gated', description: gated });
+      await expectGated(page);
+      return;
+    }
+    await expect(page.locator('table[aria-label="Backups"]')).toBeVisible();
+    await expect(createButton(page)).toBeEnabled();
+  });
 
-    await expect(page.getByRole('button', { name: 'Create', exact: true })).toBeDisabled();
-    await expect(page.getByText("does not capture the cluster's data yet")).toBeVisible();
-    expect(posted).toHaveLength(0);
+  test('creates a backup of the live keyspace', async ({ page }) => {
+    await gotoBackup(page);
+    if (gated) { await expectGated(page); return; }
+
+    const before = await listIds();
+    await expect(createButton(page)).toBeEnabled();
+
+    const posted = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/backups') && r.request().method() === 'POST',
+    );
+    await createButton(page).click();
+    const post = await posted;
+
+    if (!post.ok()) {
+      refused = `${post.status()} ${await post.text()}`;
+      test.info().annotations.push({ type: 'refused', description: refused });
+      await expect(page.locator('div[role="alert"].alert-error').first()).toBeVisible();
+      return;
+    }
+
+    // The view lists again after a create; wait until Create is back on.
+    await expect(createButton(page)).toBeEnabled({ timeout: 15_000 });
+
+    const after = await listIds();
+    const added = after.filter((id) => !before.includes(id));
+    expect(added, `new backup ids: ${added.join(', ')}`).toHaveLength(1);
+    createdId = added[0];
+
+    const row = backupRow(page, createdId);
+    await expect(row).toBeVisible();
+    await expect(row).toContainText('completed');
+  });
+
+  test('verifies the new backup', async ({ page }) => {
+    await gotoBackup(page);
+    if (gated) { await expectGated(page); return; }
+    if (refused || !createdId) return;
+
+    const row = backupRow(page, createdId);
+    await expect(row).toBeVisible();
+    await row.getByRole('button', { name: 'Verify' }).click();
+
+    const valid = row.getByText('Valid', { exact: true });
+    const issues = row.locator('span.text-error');
+    await expect(valid.or(issues)).toBeVisible();
+    const outcome = (await valid.count()) > 0 ? 'Valid' : `issues: ${await issues.textContent()}`;
+    test.info().annotations.push({ type: 'verify', description: outcome });
+  });
+
+  test('deletes the new backup', async ({ page }) => {
+    await gotoBackup(page);
+    if (gated) { await expectGated(page); return; }
+    if (refused || !createdId) return;
+
+    const row = backupRow(page, createdId);
+    await expect(row).toBeVisible();
+    page.once('dialog', (d) => { void d.accept(); });
+    await row.getByRole('button', { name: 'Delete' }).click();
+    await expect(row).toHaveCount(0, { timeout: 10_000 });
+    const ids = await listIds();
+    expect(ids).not.toContain(createdId);
+    createdId = null;
   });
 
   test('the sidebar Backup entry is not marked soon', async ({ page }) => {
