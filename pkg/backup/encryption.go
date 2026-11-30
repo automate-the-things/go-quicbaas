@@ -160,6 +160,7 @@ func (w *gcmWriter) Close() error {
 	}
 
 	// Seal under a fresh random nonce. The output is nonce||ciphertext||tag.
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
 	sealed := aead.Seal(nil, nil, w.buf, nil)
 
 	// Zero the plaintext buffer.

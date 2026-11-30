@@ -349,6 +349,7 @@ var errGCMPartSize = errors.New("AES-GCM nonce or tag has the wrong length")
 // sealRandomNonce seals plaintext with an AEAD from cipher.NewGCMWithRandomNonce
 // and splits its nonce||ciphertext||tag output into its three parts.
 func sealRandomNonce(gcm cipher.AEAD, plaintext, aad []byte) (nonce, ciphertext, tag []byte) {
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
 	out := gcm.Seal(nil, nil, plaintext, aad)
 	// Three-index slices cap each part at its own end, so an append to one
 	// part reallocates instead of writing into the part after it.
