@@ -278,7 +278,7 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 			body, err := json.Marshal(consent)
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
+			resp, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 				"application/json",
 				bytes.NewReader(body),
@@ -328,7 +328,7 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -375,7 +375,7 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	body, err := json.Marshal(consent1)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -393,7 +393,7 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 	body, err = json.Marshal(consent2)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawPost(
+	resp, err = cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -451,7 +451,7 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -468,7 +468,7 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -501,7 +501,7 @@ func TestGDPR_WithdrawConsent_NotFound(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawDo(req)
+	resp, err := cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -534,7 +534,7 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -614,7 +614,7 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -670,7 +670,7 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 			body, err := json.Marshal(ExportRequest{Format: format})
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
+			resp, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+generateGDPRUserID()+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
@@ -693,7 +693,7 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 			body, err := json.Marshal(exportReq)
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
+			resp, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 				"application/json",
 				bytes.NewReader(body),
@@ -735,7 +735,7 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -745,7 +745,7 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.StatusCode)
 
 	// Request second export before first completes
-	resp, err = cluster.rawPost(
+	resp, err = cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -779,7 +779,7 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -856,7 +856,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -873,7 +873,7 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -918,7 +918,7 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -935,7 +935,7 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
@@ -965,7 +965,7 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 		userID2 := generateGDPRUserID()
 		userID2 = createTestUser(t, cluster, tenantID, userID2)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID2+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
@@ -1006,7 +1006,7 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1070,7 +1070,7 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			body, err := json.Marshal(deletionReq)
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
+			resp, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 				"application/json",
 				bytes.NewReader(body),
@@ -1111,7 +1111,7 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			resp, err := cluster.rawPost(
+			resp, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 				"application/json",
 				bytes.NewReader(body),
@@ -1124,7 +1124,7 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 			// The user is untouched, and a valid request is still accepted.
 			body, err = json.Marshal(DeletionRequest{Reason: "Custom grace period test", GracePeriodDays: 1})
 			require.NoError(t, err)
-			retry, err := cluster.rawPost(
+			retry, err := cluster.inTenant(t, tenantID).rawPost(
 				cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 				"application/json",
 				bytes.NewReader(body),
@@ -1156,7 +1156,7 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1179,7 +1179,7 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1216,7 +1216,7 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1262,7 +1262,7 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -1283,7 +1283,7 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1305,7 +1305,7 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1326,7 +1326,7 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err = cluster.rawPost(
+	resp, err = cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1404,7 +1404,7 @@ func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
 	consent := ConsentRequest{Purpose: "analytics", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1461,7 +1461,7 @@ func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
 	consent := ConsentRequest{Purpose: "data_processing", Version: "1.0"}
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1499,7 +1499,7 @@ func requestPendingDeletion(t *testing.T, cluster *testCluster, tenantID, userID
 
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1553,7 +1553,7 @@ func TestGDPR_GrantConsent(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1591,7 +1591,7 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1610,7 +1610,7 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1642,7 +1642,7 @@ func TestGDPR_ListConsents(t *testing.T) {
 		body, err := json.Marshal(consent)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 			"application/json",
 			bytes.NewReader(body),
@@ -1682,7 +1682,7 @@ func TestGDPR_RequestDataExport(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1717,7 +1717,7 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1768,7 +1768,7 @@ func TestGDPR_RequestDataDeletion(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1804,7 +1804,7 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1827,7 +1827,7 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawDo(req)
+	resp, err = cluster.inTenant(t, tenantID).rawDo(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 
@@ -1857,7 +1857,7 @@ func TestGDPR_SelectiveExport(t *testing.T) {
 	body, err := json.Marshal(exportReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 		"application/json",
 		bytes.NewReader(body),
@@ -1893,7 +1893,7 @@ func TestGDPR_PartialDeletion(t *testing.T) {
 	body, err := json.Marshal(deletionReq)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/deletion",
 		"application/json",
 		bytes.NewReader(body),
@@ -1927,7 +1927,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	body, err := json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1940,7 +1940,7 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 	body, err = json.Marshal(consent)
 	require.NoError(t, err)
 
-	resp, err = cluster.rawPost(
+	resp, err = cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/consent",
 		"application/json",
 		bytes.NewReader(body),
@@ -1981,7 +1981,7 @@ func TestGDPR_ExportFormats(t *testing.T) {
 		body, err := json.Marshal(exportReq)
 		require.NoError(t, err)
 
-		resp, err := cluster.rawPost(
+		resp, err := cluster.inTenant(t, tenantID).rawPost(
 			cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/gdpr/export",
 			"application/json",
 			bytes.NewReader(body),
@@ -2102,7 +2102,7 @@ func createTestUser(t *testing.T, cluster *testCluster, tenantID, name string) s
 	body, err := json.Marshal(user)
 	require.NoError(t, err)
 
-	resp, err := cluster.rawPost(
+	resp, err := cluster.inTenant(t, tenantID).rawPost(
 		cluster.httpEndpoint+"/api/v1/tenants/"+tenantID+"/users",
 		"application/json",
 		bytes.NewReader(body),
