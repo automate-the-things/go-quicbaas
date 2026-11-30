@@ -1069,6 +1069,11 @@ func parseMCPSearchResults(m map[string]interface{}) []*vector.SearchResult {
 				}
 				if vm, ok := rm["vector"].(map[string]interface{}); ok {
 					result.Vector = parseMCPVectorEntity(vm)
+				} else if _, ok := rm["id"]; ok {
+					// Flat result: the entity's id, namespace, metadata and
+					// values sit at the result's top level, with `vector`
+					// holding the values.
+					result.Vector = parseMCPVectorEntity(rm)
 				}
 				results = append(results, result)
 			}
