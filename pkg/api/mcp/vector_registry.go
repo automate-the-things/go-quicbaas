@@ -33,11 +33,16 @@ import (
 func (r *ToolRegistry) registerVectorTools() {
 	vectorTools := getAllVectorTools()
 	for _, tool := range vectorTools {
-		r.addTool(ToolDefinition{
+		def := ToolDefinition{
 			Name:        tool.Name,
 			Description: tool.Description,
 			InputSchema: convertInputSchema(tool.InputSchema),
-		})
+		}
+		r.addTool(def)
+		if twin, ok := quicbaasVectorTwinName(tool.Name); ok {
+			def.Name = twin
+			r.addTool(def)
+		}
 	}
 
 	// Also register the simplified search alias for compatibility
@@ -70,11 +75,70 @@ func isVectorTool(name string) bool {
 	return strings.HasPrefix(name, "quicbaas_vector_") || strings.HasPrefix(name, "qrdb_vector_")
 }
 
+// quicbaasVectorTwinVerbs are the vector tools quicbaas registers as
+// qrdb_vector_<verb> AND as quicbaas_vector_<verb>, with the same schema and
+// handler (string vector ids). On a full node go-qrdb owns qrdb_vector_<verb>
+// natively (qrdbNativeDuplicateTools), with uint64 ids and its own result
+// shape, so the SDK's MCP transport sends quicbaas.Vector to the
+// quicbaas_vector_<verb> twin, which every surface serves (the same split as
+// the quicbaas_kv_<verb> twins, kvEntityToolPrefix).
+var quicbaasVectorTwinVerbs = map[string]struct{}{
+	"create_namespace":   {},
+	"delete_namespace":   {},
+	"list_namespaces":    {},
+	"get_namespace_info": {},
+	"upsert":             {},
+	"batch_upsert":       {},
+	"get":                {},
+	"delete":             {},
+	"update_metadata":    {},
+	"batch_delete":       {},
+	"list":               {},
+	"search_similar":     {},
+	"search_by_id":       {},
+	"rebuild_index":      {},
+}
+
+const (
+	qrdbVectorToolPrefix     = "qrdb_vector_"
+	quicbaasVectorToolPrefix = "quicbaas_vector_"
+)
+
+// quicbaasVectorTwinName returns the quicbaas_vector_<verb> twin of a
+// qrdb_vector_<verb> tool, if it has one.
+func quicbaasVectorTwinName(qrdbName string) (string, bool) {
+	verb, ok := strings.CutPrefix(qrdbName, qrdbVectorToolPrefix)
+	if !ok {
+		return "", false
+	}
+	if _, twin := quicbaasVectorTwinVerbs[verb]; !twin {
+		return "", false
+	}
+	return quicbaasVectorToolPrefix + verb, true
+}
+
+// qrdbVectorNameForTwin returns the qrdb_vector_<verb> tool a
+// quicbaas_vector_<verb> twin dispatches as, if name is a twin.
+func qrdbVectorNameForTwin(name string) (string, bool) {
+	verb, ok := strings.CutPrefix(name, quicbaasVectorToolPrefix)
+	if !ok {
+		return "", false
+	}
+	if _, twin := quicbaasVectorTwinVerbs[verb]; !twin {
+		return "", false
+	}
+	return qrdbVectorToolPrefix + verb, true
+}
+
 // executeVectorTool executes a vector database tool and returns the result.
 func (r *ToolRegistry) executeVectorTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	vectorService := r.service.Vector()
 	if vectorService == nil {
 		return nil, api.NewServiceUnavailableError("vector")
+	}
+
+	if qrdbName, ok := qrdbVectorNameForTwin(name); ok {
+		name = qrdbName
 	}
 
 	switch name {
