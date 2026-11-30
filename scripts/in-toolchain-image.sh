@@ -60,10 +60,14 @@ if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
 # CI_CGROUP_PARENT (default ci.slice) is the container's --cgroup-parent, so
 # the runner host's ci.slice bounds every CI container together; without it a
 # container runs in system.slice, outside that bound. Set it empty to pass no
-# --cgroup-parent (a developer host with no ci.slice).
+# --cgroup-parent (a developer host with no ci.slice). A nested or absolute
+# path (ci.slice/builds, /ci/builds for the cgroupfs driver) is accepted; each
+# /-separated component must start with a letter, digit or underscore, so an
+# empty, dot (. or ..) or dash-led component is refused.
 cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
-if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ ^[A-Za-z0-9][A-Za-z0-9_.@:/-]*$ ]]; then
-  echo "CI_CGROUP_PARENT must be a cgroup name such as ci.slice, or empty: $cgroup_parent" >&2
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
   exit 2
 fi
 # cgroup_memory_limit prints the tightest numeric memory.max from the

@@ -252,9 +252,11 @@ func TestInImageCgroupParentDefaultsToCISlice(t *testing.T) {
 		env        map[string]string
 		wantParent string
 	}{
-		"set":   {env: map[string]string{"CI_CGROUP_PARENT": "runner.slice"}, wantParent: "runner.slice"},
-		"unset": {env: nil, wantParent: "ci.slice"},
-		"empty": {env: map[string]string{"CI_CGROUP_PARENT": ""}},
+		"set":      {env: map[string]string{"CI_CGROUP_PARENT": "runner.slice"}, wantParent: "runner.slice"},
+		"unset":    {env: nil, wantParent: "ci.slice"},
+		"empty":    {env: map[string]string{"CI_CGROUP_PARENT": ""}},
+		"absolute": {env: map[string]string{"CI_CGROUP_PARENT": "/ci/builds"}, wantParent: "/ci/builds"},
+		"nested":   {env: map[string]string{"CI_CGROUP_PARENT": "ci.slice/builds"}, wantParent: "ci.slice/builds"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -274,7 +276,10 @@ func TestInImageCgroupParentDefaultsToCISlice(t *testing.T) {
 }
 
 func TestInImageCgroupParentRejectsAnInvalidNameBeforeDocker(t *testing.T) {
-	for _, value := range []string{"-ci.slice", "ci slice", "ci;slice", "../ci.slice"} {
+	for _, value := range []string{
+		"-ci.slice", "ci slice", "ci;slice", "../ci.slice",
+		"/", "//ci", "/ci/", "ci/../x", "/ci/./x", "/../ci", "/-ci",
+	} {
 		t.Run(value, func(t *testing.T) {
 			run := runInToolchainImage(t, map[string]string{"CI_CGROUP_PARENT": value}, nil)
 			if run.exitCode != 2 {
