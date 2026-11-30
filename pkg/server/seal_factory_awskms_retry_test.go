@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +58,7 @@ type kmsFaultServer struct {
 
 	mu       sync.Mutex
 	calls    map[string]int
+	times    map[string][]time.Time
 	scripts  map[string][]kmsFaultResponse
 	fallback map[string]*kmsFaultResponse
 }
@@ -65,6 +67,7 @@ func newKMSFaultServer(t *testing.T) *kmsFaultServer {
 	t.Helper()
 	s := &kmsFaultServer{
 		calls:    map[string]int{},
+		times:    map[string][]time.Time{},
 		scripts:  map[string][]kmsFaultResponse{},
 		fallback: map[string]*kmsFaultResponse{},
 	}
@@ -94,6 +97,13 @@ func (s *kmsFaultServer) count(op string) int {
 	return s.calls[op]
 }
 
+// requestTimes returns a copy of the arrival times of the requests for op.
+func (s *kmsFaultServer) requestTimes(op string) []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]time.Time(nil), s.times[op]...)
+}
+
 func (s *kmsFaultServer) handle(w http.ResponseWriter, r *http.Request) {
 	target := r.Header.Get("X-Amz-Target")
 	op := strings.TrimPrefix(target, "TrentService.")
@@ -101,6 +111,7 @@ func (s *kmsFaultServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	s.calls[op]++
+	s.times[op] = append(s.times[op], time.Now())
 	var resp *kmsFaultResponse
 	if q := s.scripts[op]; len(q) > 0 {
 		resp = &q[0]
@@ -209,8 +220,8 @@ func withWatchdog(t *testing.T, fn func()) {
 
 // TestAWSKMSStrategy_RetryBehaviour drives the composed AWS KMS sealing
 // strategy against a fault-injecting KMS endpoint, covering the SDK's
-// default retry behaviour: transient recovery, the unmodeled 429 with
-// x-amz-retry-after, retry exhaustion, terminal errors reaching the
+// default retry behaviour: transient recovery, the unmodeled 429 whose
+// retry waits out x-amz-retry-after, retry exhaustion, terminal errors reaching the
 // strategy, and a cancelled caller context.
 func TestAWSKMSStrategy_RetryBehaviour(t *testing.T) {
 	kmsInternal500 := kmsFaultResponse{status: http.StatusInternalServerError, body: `{"__type":"KMSInternalException","message":"internal"}`}
@@ -243,10 +254,14 @@ func TestAWSKMSStrategy_RetryBehaviour(t *testing.T) {
 	})
 
 	t.Run("unmodeled 429 with x-amz-retry-after then success", func(t *testing.T) {
+		// retryAfter is above the first throttle retry's maximum default
+		// jitter (1s) and below the SDK's 5s cap on x-amz-retry-after, so
+		// the retry waits exactly this long only if the SDK honours the header.
+		retryAfter := 2500 * time.Millisecond
 		srv := newKMSFaultServer(t)
 		srv.script("Encrypt", kmsFaultResponse{
 			status: http.StatusTooManyRequests,
-			header: map[string]string{"x-amz-retry-after": "50"},
+			header: map[string]string{"x-amz-retry-after": strconv.Itoa(int(retryAfter.Milliseconds()))},
 			body:   `{"__type":"TooManyRequests","message":"slow down"}`,
 		})
 		strategy := newFaultStrategy(t, srv.URL)
@@ -257,6 +272,16 @@ func TestAWSKMSStrategy_RetryBehaviour(t *testing.T) {
 			}
 			if n := srv.count("Encrypt"); n != 2 {
 				t.Errorf("Encrypt calls = %d, want 2", n)
+			}
+			times := srv.requestTimes("Encrypt")
+			if len(times) != 2 {
+				t.Errorf("Encrypt request times = %d, want 2", len(times))
+				return
+			}
+			gap := times[1].Sub(times[0])
+			t.Logf("429 retry gap: %s", gap)
+			if gap < retryAfter {
+				t.Errorf("retry after the 429 came %s after the first request, want at least %s (x-amz-retry-after)", gap, retryAfter)
 			}
 		})
 	})
