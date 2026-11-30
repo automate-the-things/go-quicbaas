@@ -305,7 +305,7 @@ services:
         echo \"Ollama enabled: $${QUICBAAS_TEST_OLLAMA:-0}  |  Ollama test tags: $$RAG_TAGS  |  Ollama URL: $${OLLAMA_URL:-unset}\" &&
         echo 'Test configuration:' &&
         echo '  - Sequential execution (-p 1) to prevent connection storms' &&
-        echo '  - Per package: go test -timeout 10m, killed at 11m (run_packages.sh)' &&
+        echo '  - Per package: go test -timeout 10m, killed at 11m; iam, cli and cluster 30m, killed at 31m (run_packages.sh)' &&
         echo '' &&
         : > /test-results/integration-test.log &&
         OVERALL_EXIT=0 &&
@@ -320,9 +320,14 @@ services:
           echo 'Phase 1: non-ollama integration packages...' &&
           echo '' &&
           BASE_PKGS=$$(go list -tags \"$$BASE_TAGS\" $$ALL_PKG_ROOT $$CMD_E2E_PKGS | grep -vE \"$$OLLAMA_PKGS_RE\" | grep -vE \"$$SEAL_LANE_PKGS_RE\") &&
+          BASE_PKGS=$$(printf '%s\\n' $$BASE_PKGS | sh test/integration/shard_packages.sh \"$${QUICBAAS_TEST_SHARD:-}\") &&
+          echo \"Shard: $${QUICBAAS_TEST_SHARD:-all}\" &&
           sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" '' $$BASE_PKGS;
           OVERALL_EXIT=$$?;
-          if [ \"$$QUICBAAS_TEST_OLLAMA\" = '1' ] || [ \"$$QUICBAAS_TEST_OLLAMA\" = 'true' ]; then
+          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest' ]; then
+            echo '' &&
+            echo 'Ollama phases run in the rest shard only.';
+          elif [ \"$$QUICBAAS_TEST_OLLAMA\" = '1' ] || [ \"$$QUICBAAS_TEST_OLLAMA\" = 'true' ]; then
             echo '' &&
             echo 'Phase 2: ollama-dependent packages (serialized, one inference at a time)...' &&
             echo '' &&
