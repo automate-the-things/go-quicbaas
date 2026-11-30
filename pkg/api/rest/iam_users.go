@@ -117,6 +117,12 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
+	// Whether a system caller is issuing into another tenant is read before
+	// urlTenant rebinds the request to the URL's tenant.
+	systemIssued := false
+	if caller, err := tenantctx.FromContext(r.Context(), "rest.IAM"); err == nil {
+		systemIssued = tenantctx.IsSystem(caller) && caller != tenantID
+	}
 	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
@@ -210,6 +216,15 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The system tenant's one user create in another tenant is the first
+	// owner invite: a pending account bound to the tenant's administrator
+	// role. Anything else is refused, whether or not the tenant has an owner.
+	if systemIssued && !isOwnerInvite(ctx, store, tenantID, opts) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "the system tenant may only invite a tenant's first owner"))
+		return
+	}
+
 	// A pending account is activated through an invite, so the invite store is
 	// resolved before anything is written: failing here leaves nothing behind.
 	// An unwired store is passed on as nil: CreateInvitedUser judges the
@@ -300,6 +315,23 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		InviteExpiresAt: invite.ExpiresAt,
 		InviteURL:       inviteURL,
 	})
+}
+
+// isOwnerInvite reports whether opts describe a first owner invite into
+// tenantID: a pending account whose every role is one of the tenant's owner
+// roles, with at least one role named. A role that cannot be read is not an
+// owner role.
+func isOwnerInvite(ctx context.Context, store *iam.IdentityStore, tenantID string, opts iam.CreateUserOptions) bool {
+	if opts.EffectiveLifecycle() != iam.LifecyclePending || len(opts.Roles) == 0 {
+		return false
+	}
+	for _, roleID := range opts.Roles {
+		role, err := store.GetRole(ctx, tenantID, roleID)
+		if err != nil || !iam.IsTenantOwnerRole(role) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetUser handles GET /api/v1/tenants/{tenant_id}/users/{user_id} - Get a specific user.

@@ -24,11 +24,11 @@ import (
 // tenantOwnerPageSize is how many users HasActiveOwner reads per page.
 const tenantOwnerPageSize = 100
 
-// isTenantOwnerRole reports whether a role makes its holder the tenant's
+// IsTenantOwnerRole reports whether a role makes its holder the tenant's
 // owner: the tenant's built-in administrator role, under either of the
 // names it carries (tenant_admin, and the built-in Admin role a
 // self-registrant and an accepted owner invite are bound to).
-func isTenantOwnerRole(role *Role) bool {
+func IsTenantOwnerRole(role *Role) bool {
 	if role == nil {
 		return false
 	}
@@ -58,7 +58,7 @@ func (s *IdentityStore) HasActiveOwner(ctx context.Context, tenantID string) (bo
 				return false, err
 			}
 			for _, role := range roles {
-				if isTenantOwnerRole(role) {
+				if IsTenantOwnerRole(role) {
 					return true, nil
 				}
 			}

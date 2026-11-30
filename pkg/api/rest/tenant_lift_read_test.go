@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -193,33 +194,110 @@ func TestReadsTenantData_SystemCallerIsRefusedOnProductionRoutes(t *testing.T) {
 	}
 }
 
-// TestReadsTenantData_SystemCallerAdministersOnProductionRoutes: allowlisted
-// writes still reach the lift decision in the named tenant.
-func TestReadsTenantData_SystemCallerAdministersOnProductionRoutes(t *testing.T) {
-	router, server, specs := productionRouter(t)
-	const prefix = "/api/v1/tenants/{tenant_id}"
-
-	for _, tc := range []struct {
-		method  string
-		pattern string
-		path    string
-	}{
-		{http.MethodPost, prefix + "/roles/", "/roles/"},
-		{http.MethodDelete, prefix + "/users/{user_id}", "/users/u-1"},
-	} {
-		t.Run(tc.method+" "+tc.pattern, func(t *testing.T) {
-			spec, ok := specs[tc.method+" "+tc.pattern]
-			require.True(t, ok, "route missing from the production table")
-			require.NotEmpty(t, spec.Resource, "route carries no permission")
-
-			authz := &scopeAuthorizerStub{}
-			server.SetBarrierScopeAuthorizer(authz)
-
-			rec := serveAsSystemAdmin(t, router, tc.method, "/api/v1/tenants/"+liftTenant+tc.path)
-
-			assert.NotEqual(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
-			assert.Equal(t, []scopeDecision{{tenant: liftTenant, resource: spec.Resource, action: spec.Action}}, authz.made(),
-				"an administering request is decided in the named tenant")
-		})
+// TestSystemReach_ProductionRoutes drives the production route table as the
+// system tenant. Before the tenant has an owner, its one user create is a
+// pending invite bound to the tenant's administrator role; once an owner
+// exists, user, role and session routes are refused 403, while suspend,
+// quotas and delete still pass the tenant check.
+func TestSystemReach_ProductionRoutes(t *testing.T) {
+	server, mockService, memStorage, _, cleanup := setupIAMTestServer(t)
+	t.Cleanup(cleanup)
+	require.NoError(t, memStorage.CreateTenant(tenantctx.WithSystem(context.Background()),
+		&iam.Tenant{ID: liftTenant, Name: "Acme"}))
+	router := chi.NewRouter()
+	specs := map[string]RouteSpec{}
+	for _, spec := range Routes() {
+		router.Method(spec.Method, spec.Pattern, server.BindRoute(spec))
+		specs[spec.Method+" "+spec.Pattern] = spec
 	}
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
+
+	store := mockService.identityStore
+	ctx := tenantctx.WithTenant(context.Background(), liftTenant)
+	ownerRole, err := store.CreateRole(ctx, liftTenant, iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
+	require.NoError(t, err)
+	readerRole, err := store.CreateRole(ctx, liftTenant, iam.CreateRoleOptions{Name: "reader"})
+	require.NoError(t, err)
+
+	const prefix = "/api/v1/tenants/{tenant_id}"
+	serve := func(t *testing.T, method, pattern, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		_, ok := specs[method+" "+pattern]
+		require.True(t, ok, "%s %s is missing from the production table", method, pattern)
+		req := httptest.NewRequest(method, "/api/v1/tenants/"+liftTenant+path, strings.NewReader(body))
+		req = req.WithContext(qrdbsdk.WithIdentity(tenantctx.WithSystem(req.Context()), systemAdminIdentity(t)))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	invite := func(email string, roles ...string) string {
+		quoted := make([]string, len(roles))
+		for i, role := range roles {
+			quoted[i] = `"` + role + `"`
+		}
+		return `{"email":"` + email + `","username":"` + strings.Split(email, "@")[0] + `","lifecycle":"pending","roles":[` + strings.Join(quoted, ",") + `]}`
+	}
+
+	t.Run("before an owner exists", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{"an active user", `{"email":"active@acme.test","username":"active","lifecycle":"active","roles":["` + ownerRole.ID + `"]}`},
+			{"a pending user without a role", `{"email":"bare@acme.test","username":"bare","lifecycle":"pending"}`},
+			{"a pending user with another role", invite("reader@acme.test", readerRole.ID)},
+			{"a pending owner with another role too", invite("mixed@acme.test", ownerRole.ID, readerRole.ID)},
+		} {
+			t.Run(tc.name+" is refused", func(t *testing.T) {
+				rec := serve(t, http.MethodPost, prefix+"/users/", "/users/", tc.body)
+				assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+			})
+		}
+		has, err := store.HasActiveOwner(ctx, liftTenant)
+		require.NoError(t, err)
+		require.False(t, has, "a refused create wrote a user")
+
+		rec := serve(t, http.MethodPost, prefix+"/users/", "/users/", invite("owner@acme.test", ownerRole.ID))
+		require.Equal(t, http.StatusCreated, rec.Code, "the first owner invite: %s", rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "invite_token")
+	})
+
+	// The invitee accepts: the tenant now has an active owner.
+	_, err = store.CreateUser(ctx, liftTenant, iam.CreateUserOptions{
+		Email: "admin@acme.test", Username: "admin", Roles: []string{ownerRole.ID}, Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+
+	t.Run("once an owner exists", func(t *testing.T) {
+		for _, tc := range []struct {
+			method, pattern, path, body string
+		}{
+			{http.MethodPost, prefix + "/users/", "/users/", invite("second@acme.test", ownerRole.ID)},
+			{http.MethodGet, prefix + "/users/", "/users/", ""},
+			{http.MethodDelete, prefix + "/users/{user_id}", "/users/1", ""},
+			{http.MethodGet, prefix + "/roles/", "/roles/", ""},
+			{http.MethodPost, prefix + "/roles/", "/roles/", `{"name":"ops"}`},
+			{http.MethodPut, prefix + "/roles/{role_id}", "/roles/" + ownerRole.ID, `{"name":"renamed"}`},
+			{http.MethodGet, prefix + "/users/{user_id}/sessions/", "/users/1/sessions/", ""},
+			{http.MethodDelete, prefix + "/users/{user_id}/sessions/", "/users/1/sessions/", ""},
+		} {
+			t.Run(tc.method+" "+tc.pattern+" is refused", func(t *testing.T) {
+				rec := serve(t, tc.method, tc.pattern, tc.path, tc.body)
+				assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+			})
+		}
+		for _, tc := range []struct {
+			name, method, pattern, path, body string
+		}{
+			{"suspend", http.MethodPut, prefix, "", `{"status":"suspended"}`},
+			{"quotas", http.MethodPatch, prefix + "/quotas", "/quotas", `{}`},
+			{"delete", http.MethodDelete, prefix, "", ""},
+		} {
+			t.Run(tc.name+" passes the tenant check", func(t *testing.T) {
+				rec := serve(t, tc.method, tc.pattern, tc.path, tc.body)
+				assert.NotEqual(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
+				assert.NotEqual(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
+			})
+		}
+	})
 }
