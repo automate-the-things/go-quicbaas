@@ -1,4 +1,10 @@
-# ci-template: v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.61 concurrency (handbook 58b8e40b) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.61 (handbook 58b8e40b): a push to main is its own concurrency group,
+# `main-push-{sha}`, so a later push to main never cancels an earlier
+# commit's run and every main commit gets a finished CI result. A
+# workflow_dispatch run on main keeps `main-workflow_dispatch`, a schedule
+# run keeps `schedule-{repository}`, and a pull request keeps its ref
+# group. Nothing else of v1.60 or v1.61 is taken.
 # v1.54 and v1.59 (handbook b18e6499; Tenant Agent ruling 1137, owner
 # order): the preflight step `Balanced runner pool (ruling 1137)`, copied
 # from the template at v1.59, replaces `Hosted or overflow runner (ruling
@@ -768,6 +774,10 @@ on:
                                         # created (see v1.3 correction above)
   # CUSTOMIZE (go-quicbaas): no `schedule:` trigger (header note).
 
+# v1.61 (the Tenant Agent's 11:34Z order, 11-27): a push to main is grouped
+# by its sha, `main-push-{sha}`, and is never cancelled; cancel-in-progress
+# stays a literal true and only reaches a group with a second run in it.
+# Before v1.61:
 # v1.53 (ruling 1087): on main the group is the workflow and the event,
 # `main-{event}`, so a newer main run cancels the older one. Before v1.53:
 # v1.26.2: on main the group is the workflow, the event and the commit sha,
@@ -777,7 +787,7 @@ on:
 # run cancels the older. No expression reaches cancel-in-progress.
 # v1.29.3: a schedule run's group is `schedule-{repository}`, with no sha.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
   cancel-in-progress: true
 
 permissions:
