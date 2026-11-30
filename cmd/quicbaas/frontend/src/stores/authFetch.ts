@@ -58,9 +58,8 @@
  *   • unauthenticated requests (no Authorization header and no stored session)
  *     are passed straight through: a 401 from a public endpoint is a real
  *     answer, not a stale-token symptom.
- *   • requests to another origin (a daemon chosen in the Connection view, or
- *     the Connection view's readiness probe) are passed straight through.
- *     Their 401 never renews, replays or ends the page's session.
+ *   • requests to another origin are passed straight through; their 401
+ *     never renews, replays or ends the page's session.
  */
 
 import {

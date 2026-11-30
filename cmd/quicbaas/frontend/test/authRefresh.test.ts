@@ -35,7 +35,6 @@ import {
   setAuthStatus,
 } from '../src/stores/auth.svelte.ts';
 import { installAuthFetch, uninstallAuthFetch } from '../src/stores/authFetch.ts';
-import { probeDaemon } from '../src/stores/connection.svelte.ts';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -272,23 +271,6 @@ describe('SPA session renewal', () => {
     expect(window.localStorage.getItem(REFRESH_TOKEN_KEY)).toBe('refresh-1');
   });
 
-  it('the cross-origin readiness probe is never replayed with a bearer', async () => {
-    setAuthenticated({ access_token: jwtExpiringIn(600), refresh_token: 'refresh-1' });
-    const base = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes(REFRESH_PATH)) {
-        return jsonResponse(200, { access_token: jwtExpiringIn(900) });
-      }
-      return jsonResponse(401, { error: 'Invalid or expired token' });
-    });
-    vi.stubGlobal('fetch', base);
-    installAuthFetch();
-
-    await probeDaemon('https://other.example:8443');
-
-    expect(base).toHaveBeenCalledTimes(1);
-    const init = (base.mock.calls[0]?.[1] ?? {}) as RequestInit;
-    expect(new Headers(init.headers ?? {}).get('Authorization')).toBeNull();
-  });
 
   // -------------------------------------------------------------------------
   // go-quicbaas#256 — the refresh→401 storm.

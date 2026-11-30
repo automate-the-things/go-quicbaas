@@ -46,7 +46,7 @@
   import { routeDashboard } from '../../stores/router.svelte.ts';
   import { setConnected } from '../../stores/connection.svelte.ts';
   import { setAuthenticated, authStore, clearSessionEndReason } from '../../stores/auth.svelte.ts';
-  import { activeConnection, getOriginSDKClient } from '../../stores/sdkClient.ts';
+  import { getSDKClient } from '../../stores/sdkClient.ts';
   import { parseRequestOptions, encodeAssertionResponse } from '../../lib/webauthn.ts';
   import type { AuthTokenResponse } from '@quicbaas/sdk';
 
@@ -182,8 +182,7 @@
       access_token: tokens.access_token,
       refresh_token: tokens.refresh_token,
     });
-    const active = activeConnection();
-    setConnected(active.address || window.location.origin, active.transport);
+    setConnected(window.location.origin, 'rest');
     routeDashboard();
   }
 
@@ -249,7 +248,7 @@
     errorMessage = '';
 
     try {
-      const client = await getOriginSDKClient();
+      const client = await getSDKClient();
 
       // Step 1: Begin login — fetch WebAuthn challenge from server via SDK.
       //
@@ -330,7 +329,7 @@
     errorMessage = '';
     clearSessionEndReason();
     try {
-      const client = await getOriginSDKClient();
+      const client = await getSDKClient();
       const tokens = await client.auth.loginPIV();
       handleAuthSuccess(tokens);
     } catch (e: unknown) {
