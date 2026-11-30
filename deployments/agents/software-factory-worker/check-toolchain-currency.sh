@@ -44,6 +44,7 @@ declare -A SOURCES=(
 	[CLANGD_VERSION]="github:clangd/clangd"
 	[RUST_ANALYZER_VERSION]="github:rust-lang/rust-analyzer"
 	[MARKSMAN_VERSION]="github:artempyanykh/marksman"
+	[TRIVY_VERSION]="github:aquasecurity/trivy"
 	[NODE_VERSION]="node:"
 	[NPM_VERSION]="npm:npm"
 	[PYRIGHT_VERSION]="npm:pyright"
