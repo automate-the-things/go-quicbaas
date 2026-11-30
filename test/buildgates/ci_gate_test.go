@@ -59,13 +59,11 @@ var (
 // nonGatingJobs are the ci.yml jobs that run but deliberately do not gate
 // CI Gate: they are in neither its needs nor a check line.
 //
-// Integration still runs on every PR but does not gate until row #1700
-// closes (CA m787). Remove it from this set when the row closes, and restore
-// it in ci-gate's needs and as a full check line. publish-images is outside
-// the gate by the ci-template's design (v1.30): a registry fault must not turn
-// main red, and every consumer falls back to a local build.
+// Only publish-images is outside the gate, by the ci-template's design
+// (v1.30): a registry fault must not turn main red, and every consumer falls
+// back to a local build. Integration gates: CI Gate needs every shard of its
+// matrix and checks it as `code`.
 var nonGatingJobs = map[string]bool{
-	"integration":    true,
 	"publish-images": true,
 }
 
