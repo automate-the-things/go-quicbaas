@@ -168,3 +168,28 @@ func TestEmbeddedKMS_UpdateKeyStatus_SDKRequestDisablesVersion(t *testing.T) {
 	assert.Equal(t, service.KeyStatusDisabled, kms.versions[2].Status)
 	assert.Equal(t, service.KeyStatusEnabled, kms.versions[1].Status)
 }
+
+// After a version is disabled, ListKeyVersions returns when it was
+// disabled; a version that is still enabled has the zero time.
+func TestEmbeddedKMS_ListKeyVersions_ReturnsDisabledAt(t *testing.T) {
+	client, _, _ := newImportVersionsClient(t)
+	ctx := context.Background()
+
+	before := time.Now().UTC()
+	_, err := client.UpdateKeyStatus(ctx, &kmsclient.UpdateKeyStatusRequest{
+		KeyID: "key-1", Version: 2, Status: kmsclient.KeyStatusDisabled,
+	})
+	require.NoError(t, err)
+
+	resp, err := client.ListKeyVersions(ctx, "key-1")
+	require.NoError(t, err)
+	require.Len(t, resp.Versions, 2)
+
+	enabled, disabled := resp.Versions[0], resp.Versions[1]
+	assert.Equal(t, 1, enabled.Version)
+	assert.True(t, enabled.DisabledAt.IsZero())
+	assert.Equal(t, 2, disabled.Version)
+	assert.Equal(t, kmsclient.KeyStatusDisabled, disabled.Status)
+	assert.False(t, disabled.DisabledAt.IsZero())
+	assert.False(t, disabled.DisabledAt.Before(before))
+}
