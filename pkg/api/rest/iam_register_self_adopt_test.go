@@ -53,6 +53,12 @@ func (m *ceremonyAccountManager) BeginRegistration(ctx context.Context, tenantID
 	return m.fakeWebAuthnManager.BeginRegistration(ctx, tenantID, email)
 }
 
+// ListCredentials reports exactly the one credential the finish enrolls,
+// which selfRegFinish sends as "abc".
+func (m *ceremonyAccountManager) ListCredentials(ctx context.Context, tenantID, email string) ([]iam.WebAuthnCredentialSummary, error) {
+	return stubCredentialLister{"abc"}.ListCredentials(ctx, tenantID, email)
+}
+
 // ceremonyAccountFixture is selfRegFixture with a manager that creates the
 // registrant's account, active, at begin.
 func ceremonyAccountFixture(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig) (*IAMHandler, *selfRegService, *ceremonyAccountManager) {
