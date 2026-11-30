@@ -327,12 +327,10 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// separate change that gates role assignment on each of them.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
-	// Mirrors QRDBService CreateUser (users:create). A request naming roles
+	// CreateUser, GetUser, GetUserByUsername, ListUsers and DeleteUser take
+	// their permission from pkg/authzmap. A CreateUser request naming roles
 	// also takes roles:assign (grpcRequestPermissions), as go-qrdb's native
 	// CreateUser requires (AuthorizeRoleAssignmentWriteOnCreate).
-	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
-	// Mirror QRDBService ListUsers (users:list).
-	// Mirror QRDBService DeleteUser (users:delete).
 
 	// ---- quicbaas.iam.v1.IAMService: built-in role reconciliation ----
 	//
@@ -362,52 +360,22 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
 
-	// ---- IAMService apps, policies, impersonation, gdpr ----
+	// ---- IAMService apps, policies, gdpr ----
 	//
-	// By owner ruling each takes exactly its REST route's grant
-	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
-	// under .../ are /api/v1/tenants/{tenant_id}/.
-
-	// Mirrors REST POST .../apps/ (tenants:create).
-	// Mirrors REST GET .../apps/{client_id} (tenants:read).
-	// Mirrors REST GET .../apps/ (tenants:read).
-	// Mirrors REST PUT .../apps/{client_id} (tenants:create).
-	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
-	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
-
-	// Mirrors REST POST .../policies/ (tenants:create).
-	// Mirrors REST GET .../policies/{policy_name} (tenants:read).
-	// Mirrors REST GET .../policies/ (tenants:read).
-	// Mirrors REST PUT .../policies/{policy_name} (tenants:create).
-	// Mirrors REST DELETE .../policies/{policy_name} (tenants:delete).
-	// Mirrors REST POST .../policies/test (tenants:create).
-	// Mirrors REST POST .../policies/validate (tenants:create).
+	// The app, policy and GDPR consent/deletion RPCs are the gRPC twins of
+	// in-tenant REST routes under /api/v1/tenants/{tenant_id}/: both take
+	// their permission from pkg/authzmap (withSharedIAMPermissions).
 
 	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
 
-	// Mirrors REST POST .../users/{user_id}/gdpr/consent (tenants:create).
-	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (tenants:create).
-	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (tenants:read).
-	// Mirrors REST GET .../users/{user_id}/gdpr/consents (tenants:read).
-
-	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
-
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
-	// Each RPC takes the grant its REST twin requires (go-quicbaas#1624).
-	// BeginFederatedLogin and HandleFederatedCallback are public
-	// (publicGRPCMethods) and carry no grant.
-	//
-	// POST /api/v1/tenants/{tenant_id}/providers/
-	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	// GET /api/v1/tenants/{tenant_id}/providers/
-	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} — REST gates the
-	// update with tenants:create, and gRPC mirrors it.
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
+	// Provider and account-link RPCs are the gRPC twins of the in-tenant
+	// REST routes .../providers/ and .../users/{user_id}/links/: both take
+	// their permission from pkg/authzmap. BeginFederatedLogin and
+	// HandleFederatedCallback are public (publicGRPCMethods) and carry no
+	// grant.
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//

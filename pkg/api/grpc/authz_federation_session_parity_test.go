@@ -32,22 +32,16 @@ import (
 // grant: an authenticated caller holding it is admitted, one without it is
 // refused, whichever transport carried the call (go-quicbaas#1624).
 var federationSessionGrants = map[string]methodPermission{
-	// POST /api/v1/tenants/{tenant_id}/providers/
-	"/quicbaas.iam.v1.FederationService/CreateProvider": {"tenants", "create"},
-	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/GetProvider": {"tenants", "read"},
-	// GET /api/v1/tenants/{tenant_id}/providers/
-	"/quicbaas.iam.v1.FederationService/ListProviders": {"tenants", "read"},
-	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
-	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
-	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
-	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"tenants", "read"},
-	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
+	// Provider and account-link RPCs mirror in-tenant REST routes and take
+	// their permission from pkg/authzmap.
+	"/quicbaas.iam.v1.FederationService/CreateProvider": sharedGrant("/quicbaas.iam.v1.FederationService/CreateProvider"),
+	"/quicbaas.iam.v1.FederationService/GetProvider":    sharedGrant("/quicbaas.iam.v1.FederationService/GetProvider"),
+	"/quicbaas.iam.v1.FederationService/ListProviders":  sharedGrant("/quicbaas.iam.v1.FederationService/ListProviders"),
+	"/quicbaas.iam.v1.FederationService/UpdateProvider": sharedGrant("/quicbaas.iam.v1.FederationService/UpdateProvider"),
+	"/quicbaas.iam.v1.FederationService/DeleteProvider": sharedGrant("/quicbaas.iam.v1.FederationService/DeleteProvider"),
+	"/quicbaas.iam.v1.FederationService/LinkAccount":    sharedGrant("/quicbaas.iam.v1.FederationService/LinkAccount"),
+	"/quicbaas.iam.v1.FederationService/GetUserLinks":   sharedGrant("/quicbaas.iam.v1.FederationService/GetUserLinks"),
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount":  sharedGrant("/quicbaas.iam.v1.FederationService/UnlinkAccount"),
 	// GET /api/v1/iam/sessions
 	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
 	// GET /api/v1/iam/sessions/{id}
