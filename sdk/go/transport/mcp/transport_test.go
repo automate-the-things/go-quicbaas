@@ -217,7 +217,9 @@ func TestTransport_MapToToolName(t *testing.T) {
 		{"quicbaas.Cache", "Clear", "quicbaas_cache_clear"},
 
 		// Vector operations
-		{"quicbaas.Vector", "Upsert", "qrdb_vector_upsert"},
+		{"quicbaas.Vector", "Upsert", "quicbaas_vector_upsert"},
+		{"quicbaas.Vector", "CreateNamespace", "quicbaas_vector_create_namespace"},
+		{"quicbaas.Vector", "SearchByID", "quicbaas_vector_search_by_id"},
 		{"quicbaas.Vector", "Search", "quicbaas_vector_search"},
 
 		// Embedding operations
