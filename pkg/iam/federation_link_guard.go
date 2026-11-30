@@ -20,7 +20,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -191,7 +190,7 @@ func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID strin
 		if secret != nil && secret.Verified {
 			return &linkTargetRefusalError{Reason: linkRefusalTOTP}
 		}
-	case errors.Is(err, ErrMFANotEnrolled) || dberrors.IsNotFound(err):
+	case IsMFANotEnrolled(err):
 		// No TOTP secret.
 	default:
 		return &linkTargetRefusalError{Reason: linkRefusalTOTP, Cause: err}
@@ -213,7 +212,7 @@ func (g *linkTargetGuard) checkSecondFactors(ctx context.Context, tenantID strin
 		if codes != nil && len(codes.Codes) > 0 {
 			return &linkTargetRefusalError{Reason: linkRefusalRecoveryCodes}
 		}
-	case errors.Is(err, ErrMFANotEnrolled) || dberrors.IsNotFound(err):
+	case IsMFANotEnrolled(err):
 		// No recovery codes.
 	default:
 		return &linkTargetRefusalError{Reason: linkRefusalRecoveryCodes, Cause: err}
