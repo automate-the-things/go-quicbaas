@@ -83,6 +83,25 @@ func expectCrossScopeRefusal(t *testing.T, c *iamCLITestContext, args ...string)
 		"[%s] %v should be refused as a system-tenant permission: %s", c.protocol, args, stderr)
 }
 
+// expectCrossScopeRefusedOnGRPC runs call when protocol goes through the gRPC
+// server (gRPC and the Unix socket) and asserts that it was refused because
+// it takes a permission only the system tenant may hold. It returns true when
+// it asserted the refusal (the caller ends the test there) and false, without
+// running call, on every other protocol, which keeps its success path.
+func expectCrossScopeRefusedOnGRPC(t *testing.T, protocol Protocol, call func() error) bool {
+	t.Helper()
+	if protocol != ProtocolGRPC && protocol != ProtocolUnixSocket {
+		return false
+	}
+	err := call()
+	require.Error(t, err, "[%s] a tenant caller must be refused a system-tenant grant", protocol)
+	require.Equal(t, codes.PermissionDenied, status.Code(err),
+		"[%s] the refusal should be PermissionDenied: %v", protocol, err)
+	require.Contains(t, err.Error(), crossScopeRefusal,
+		"[%s] the refusal should be for a system-tenant permission: %v", protocol, err)
+	return true
+}
+
 // expectRefusedOnGRPC runs call when protocol goes through the gRPC method
 // authorizer (gRPC and the Unix socket) and asserts that it was refused for
 // having no permission mapping. It returns true when it asserted the refusal
