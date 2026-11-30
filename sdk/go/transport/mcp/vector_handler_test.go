@@ -45,11 +45,35 @@ func TestVectorHandler_TransformCreateNamespaceRequest(t *testing.T) {
 		args, err := vh.transformCreateNamespace(req)
 		require.NoError(t, err)
 		assert.Equal(t, "test-ns", args["namespace"])
-		assert.Equal(t, int32(128), args["dimensions"])
+		// The server's MCP tool reads "dimension", a lower-case
+		// "index_type" and "index_config" as an object.
+		assert.Equal(t, int32(128), args["dimension"])
+		assert.NotContains(t, args, "dimensions")
 		assert.Equal(t, "hnsw", args["index_type"])
 		assert.Equal(t, "cosine", args["distance_metric"])
-		assert.NotNil(t, args["index_params"])
+		assert.Equal(t, map[string]interface{}{"m": "16", "ef_construction": "200"}, args["index_config"])
+		assert.NotContains(t, args, "index_params")
 		assert.NotNil(t, args["metadata"])
+	})
+
+	t.Run("unset index type defaults to hnsw like gRPC", func(t *testing.T) {
+		vh := &vectorHandler{}
+		args, err := vh.transformCreateNamespace(&vector.CreateNamespaceRequest{
+			Config: &vector.NamespaceConfig{Namespace: "ns", Dimensions: 4},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(4), args["dimension"])
+		assert.Equal(t, "hnsw", args["index_type"])
+		assert.NotContains(t, args, "index_config")
+	})
+
+	t.Run("index type is lower-cased", func(t *testing.T) {
+		vh := &vectorHandler{}
+		args, err := vh.transformCreateNamespace(&vector.CreateNamespaceRequest{
+			Config: &vector.NamespaceConfig{Namespace: "ns", Dimensions: 4, IndexType: vector.IndexType("FLAT")},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "flat", args["index_type"])
 	})
 
 	t.Run("nil config returns error", func(t *testing.T) {
@@ -300,6 +324,119 @@ func TestVectorHandler_TransformSearchSimilarResponse(t *testing.T) {
 		require.True(t, ok)
 		assert.Empty(t, searchResp.Results)
 	})
+}
+
+func TestVectorHandler_SearchResultsFlatAndObject(t *testing.T) {
+	vh := &vectorHandler{}
+
+	t.Run("flat result decodes the entity from the result", func(t *testing.T) {
+		resp := map[string]interface{}{
+			"results": []interface{}{
+				map[string]interface{}{
+					"id":        "vec-flat",
+					"namespace": "flat-ns",
+					"metadata":  map[string]interface{}{"color": "red"},
+					"vector":    []interface{}{float64(0.5), float64(0.25)},
+					"score":     float64(0.9),
+					"distance":  float64(0.1),
+					"rank":      float64(1),
+				},
+			},
+		}
+
+		result, err := vh.transformSearchSimilarResponse(resp)
+		require.NoError(t, err)
+		searchResp := result.(*vector.SearchSimilarResponse)
+		require.Len(t, searchResp.Results, 1)
+		r := searchResp.Results[0]
+		assert.Equal(t, float32(0.9), r.Score)
+		require.NotNil(t, r.Vector)
+		assert.Equal(t, "vec-flat", r.Vector.ID)
+		assert.Equal(t, "flat-ns", r.Vector.Namespace)
+		assert.Equal(t, map[string]string{"color": "red"}, r.Vector.Metadata)
+		assert.Equal(t, []float32{0.5, 0.25}, r.Vector.Vector)
+	})
+
+	t.Run("flat result without values still decodes the id", func(t *testing.T) {
+		resp := map[string]interface{}{
+			"results": []interface{}{
+				map[string]interface{}{"id": "vec-novals", "namespace": "ns", "score": float64(0.7)},
+			},
+		}
+
+		result, err := vh.transformSearchByIDResponse(resp)
+		require.NoError(t, err)
+		searchResp := result.(*vector.SearchByIDResponse)
+		require.Len(t, searchResp.Results, 1)
+		require.NotNil(t, searchResp.Results[0].Vector)
+		assert.Equal(t, "vec-novals", searchResp.Results[0].Vector.ID)
+		assert.Empty(t, searchResp.Results[0].Vector.Vector)
+	})
+
+	t.Run("object-shaped result still decodes", func(t *testing.T) {
+		resp := map[string]interface{}{
+			"results": []interface{}{
+				map[string]interface{}{
+					"score": float64(0.8),
+					"vector": map[string]interface{}{
+						"id":        "vec-obj",
+						"namespace": "obj-ns",
+						"vector":    []interface{}{float64(1)},
+					},
+				},
+			},
+		}
+
+		result, err := vh.transformSearchSimilarResponse(resp)
+		require.NoError(t, err)
+		searchResp := result.(*vector.SearchSimilarResponse)
+		require.Len(t, searchResp.Results, 1)
+		require.NotNil(t, searchResp.Results[0].Vector)
+		assert.Equal(t, "vec-obj", searchResp.Results[0].Vector.ID)
+		assert.Equal(t, "obj-ns", searchResp.Results[0].Vector.Namespace)
+		assert.Equal(t, []float32{1}, searchResp.Results[0].Vector.Vector)
+	})
+}
+
+func TestVectorHandler_ListFlatEntries(t *testing.T) {
+	vh := &vectorHandler{}
+
+	args, err := vh.transformList(&vector.ListVectorsRequest{
+		Namespace: "ns", PageSize: 10, PageToken: "p1",
+		IncludeVectors: true, IncludeMetadata: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ns", args["namespace"])
+	assert.EqualValues(t, 10, args["page_size"])
+	assert.Equal(t, "p1", args["page_token"])
+	assert.Equal(t, true, args["include_vectors"])
+	assert.Equal(t, true, args["include_metadata"])
+
+	resp := map[string]interface{}{
+		"vectors": []interface{}{
+			map[string]interface{}{
+				"id":        "v1",
+				"namespace": "ns",
+				"vector":    []interface{}{float64(0.5)},
+				"metadata":  map[string]interface{}{"k": "v"},
+			},
+			map[string]interface{}{"id": "v2", "namespace": "ns"},
+		},
+		"total_count":     float64(7),
+		"next_page_token": "p2",
+	}
+
+	result, err := vh.transformListResponse(resp)
+	require.NoError(t, err)
+	listResp := result.(*vector.ListVectorsResponse)
+	require.Len(t, listResp.Vectors, 2)
+	assert.Equal(t, "v1", listResp.Vectors[0].ID)
+	assert.Equal(t, "ns", listResp.Vectors[0].Namespace)
+	assert.Equal(t, []float32{0.5}, listResp.Vectors[0].Vector)
+	assert.Equal(t, map[string]string{"k": "v"}, listResp.Vectors[0].Metadata)
+	assert.Equal(t, "v2", listResp.Vectors[1].ID)
+	assert.Equal(t, int64(7), listResp.TotalCount)
+	assert.Equal(t, "p2", listResp.NextPageToken)
 }
 
 func TestVectorHandler_TransformListNamespacesResponse(t *testing.T) {

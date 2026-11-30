@@ -145,6 +145,23 @@ func TestCreateUser_CoreErrorIsWrapped(t *testing.T) {
 // GetUser / GetUserByEmail / GetUserByUsername
 // -----------------------------------------------------------------------------
 
+// TestGetUser_DeletedTenantIsNotFound: once a tenant is deleted, qrdb refuses
+// to route its id. Reading a user through it is answered not-found, not
+// surfaced as an internal failure.
+func TestGetUser_DeletedTenantIsNotFound(t *testing.T) {
+	svc := newFakeUserServicer()
+	svc.forceErr = &qrdbsdk.TenantDeletedError{TenantID: testTenant}
+	store := newTestUserStorage(t, svc)
+	ctx := context.Background()
+
+	if _, err := store.GetUser(ctx, testTenant, 1001); !errors.Is(err, iam.ErrTenantNotFound) {
+		t.Fatalf("GetUser err = %v, want iam.ErrTenantNotFound", err)
+	}
+	if _, err := store.GetUserByEmail(ctx, testTenant, "alice@acme.example"); !errors.Is(err, iam.ErrTenantNotFound) {
+		t.Fatalf("GetUserByEmail err = %v, want iam.ErrTenantNotFound", err)
+	}
+}
+
 func TestGetUser_RoundTripsEveryProjectedField(t *testing.T) {
 	svc := newFakeUserServicer()
 	store := newTestUserStorage(t, svc)
@@ -199,18 +216,18 @@ func TestGetUserByEmail_ResolvesThroughTheCanonicalIndex(t *testing.T) {
 	// Seeded straight into qrdb — never through this adapter, so no broker-side
 	// index could have been written for it.
 	svc.seed(&qrdbsdk.User{
-		Username: "burnin-operator@automatethethings.com",
-		Email:    "burnin-operator@automatethethings.com",
+		Username: "burnin-operator@example.com",
+		Email:    "burnin-operator@example.com",
 		Name:     "Burn-in Operator",
 		TenantID: testTenant,
 		RoleIDs:  []string{"role-operator"},
 	})
 
-	got, err := store.GetUserByEmail(ctx, testTenant, "burnin-operator@automatethethings.com")
+	got, err := store.GetUserByEmail(ctx, testTenant, "burnin-operator@example.com")
 	if err != nil {
 		t.Fatalf("a record present in qrdb must resolve by its canonical email: %v", err)
 	}
-	if got.Email != "burnin-operator@automatethethings.com" {
+	if got.Email != "burnin-operator@example.com" {
 		t.Fatalf("Email = %q", got.Email)
 	}
 	if len(got.Roles) != 1 || got.Roles[0] != "role-operator" {
@@ -754,6 +771,11 @@ func TestMapQRDBUserError(t *testing.T) {
 	}
 	if got := mapQRDBUserError("create", &qrdbsdk.UsernameExistsError{Username: "a"}); !errors.Is(got, iam.ErrAlreadyExists) {
 		t.Fatalf("got = %v, want iam.ErrAlreadyExists", got)
+	}
+	// A deleted tenant holds no users: the lookup is answered not-found, never
+	// reported as an internal failure.
+	if got := mapQRDBUserError("get", &qrdbsdk.TenantDeletedError{TenantID: testTenant}); !errors.Is(got, iam.ErrTenantNotFound) {
+		t.Fatalf("got = %v, want iam.ErrTenantNotFound for a deleted tenant", got)
 	}
 	// An error the mapper does not recognise is wrapped, never swallowed.
 	got := mapQRDBUserError("update", errInjected)
