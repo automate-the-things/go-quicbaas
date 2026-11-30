@@ -601,7 +601,10 @@ const gcmStandardNonceSize = 12
 // nonce.
 func sealRandomNonce(gcm cipher.AEAD, plaintext []byte) (ciphertext, nonce []byte) {
 	out := gcm.Seal(nil, nil, plaintext, nil)
-	return out[gcmStandardNonceSize:], out[:gcmStandardNonceSize]
+	// Three-index slices cap each part at its own end, so an append to one
+	// part reallocates instead of writing into the part after it.
+	n := len(out)
+	return out[gcmStandardNonceSize:n:n], out[:gcmStandardNonceSize:gcmStandardNonceSize]
 }
 
 // openRandomNonce joins a stored nonce and ciphertext||tag into the

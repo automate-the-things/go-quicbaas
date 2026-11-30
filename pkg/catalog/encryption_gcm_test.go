@@ -61,6 +61,32 @@ func TestAES128GCM_RoundTrip(t *testing.T) {
 	require.Equal(t, catalogGCMTestPlain, plaintext)
 }
 
+// TestSealRandomNonce_PartsAreCapped checks that the nonce and ciphertext
+// returned from one Seal buffer are capped at their own ends: appending to
+// the nonce must not change the ciphertext that follows it.
+func TestSealRandomNonce_PartsAreCapped(t *testing.T) {
+	block, err := aes.NewCipher(catalogGCMTestKey)
+	require.NoError(t, err)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	require.NoError(t, err)
+
+	ciphertext, nonce := sealRandomNonce(gcm, catalogGCMTestPlain)
+	require.Equal(t, len(nonce), cap(nonce))
+	require.Equal(t, len(ciphertext), cap(ciphertext))
+	wantCiphertext := bytes.Clone(ciphertext)
+
+	_ = append(nonce, 0xAA, 0xBB, 0xCC, 0xDD)
+	require.Equal(t, wantCiphertext, ciphertext, "append to nonce changed the ciphertext")
+
+	_ = append(ciphertext, 0xAA)
+	require.Equal(t, wantCiphertext, ciphertext)
+
+	m := &encryptionManager{}
+	plaintext, err := m.decryptAES128GCM(ciphertext, catalogGCMTestKey, nonce)
+	require.NoError(t, err)
+	require.Equal(t, catalogGCMTestPlain, plaintext)
+}
+
 func TestAES128GCM_TamperedTagFailsDecryption(t *testing.T) {
 	m := &encryptionManager{}
 	ciphertext, nonce, err := m.encryptAES128GCM(catalogGCMTestPlain, catalogGCMTestKey)

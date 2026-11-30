@@ -67,8 +67,9 @@ func (e *noneEncryptor) Decrypt(r io.Reader) (io.ReadCloser, error) {
 //
 // Wire format: [nonce:12][ciphertext+tag]
 //
-// On Encrypt, the nonce is generated and written eagerly to the underlying writer.
-// Plaintext is buffered in Write() and encrypted on Close() using the pre-generated nonce.
+// Plaintext is buffered in Write(). On Close() it is sealed under a fresh random
+// nonce and the whole stream, nonce||ciphertext||tag, is written to the underlying
+// writer in one Write. Nothing reaches the underlying writer before Close.
 // Decryption eagerly reads the entire stream, validates the nonce size, and decrypts on Read().
 type aes256gcmEncryptor struct {
 	key []byte
@@ -85,8 +86,11 @@ func NewAES256GCMEncryptor(key []byte) (*aes256gcmEncryptor, error) {
 	}, nil
 }
 
-// Encrypt creates an encrypting writer. The nonce is generated and written eagerly
-// to the underlying writer. If the nonce write fails, an error is returned immediately.
+// Encrypt creates an encrypting writer. Nothing is written to w until the
+// returned writer is closed: Close seals the buffered plaintext under a fresh
+// random nonce and writes nonce||ciphertext||tag to w in one Write. Any sealing
+// failure and any failure writing to w is returned by Close, so callers must
+// check the error from Close.
 func (e *aes256gcmEncryptor) Encrypt(w io.Writer) (io.WriteCloser, error) {
 	if _, err := aes.NewCipher(e.key); err != nil {
 		return nil, api.NewCipherError("backup.aes256gcmEncryptor.Encrypt", "create cipher", 0, err)
@@ -122,7 +126,8 @@ func (e *aes256gcmEncryptor) Decrypt(r io.Reader) (io.ReadCloser, error) {
 }
 
 // gcmWriter buffers data and, on close, seals it under a fresh random nonce
-// and writes nonce||ciphertext||tag in one Write.
+// and writes nonce||ciphertext||tag in one Write. Close returns any sealing
+// error and any error from the destination's Write; callers must check it.
 type gcmWriter struct {
 	writer io.Writer
 	key    []byte

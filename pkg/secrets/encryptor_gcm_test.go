@@ -65,6 +65,34 @@ func TestAES128GCMAEAD_RoundTrip(t *testing.T) {
 	require.Equal(t, gcmTestPlain, plaintext)
 }
 
+// TestSealRandomNonce_PartsAreCapped checks that the nonce, ciphertext and tag
+// returned from one Seal buffer are capped at their own ends: appending to the
+// nonce must not change the ciphertext, and appending to the ciphertext must
+// not change the tag.
+func TestSealRandomNonce_PartsAreCapped(t *testing.T) {
+	block, err := aes.NewCipher(gcmTestKey)
+	require.NoError(t, err)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	require.NoError(t, err)
+
+	nonce, ciphertext, tag := sealRandomNonce(gcm, gcmTestPlain, gcmTestAAD)
+	require.Equal(t, len(nonce), cap(nonce))
+	require.Equal(t, len(ciphertext), cap(ciphertext))
+	require.Equal(t, len(tag), cap(tag))
+	wantCiphertext := bytes.Clone(ciphertext)
+	wantTag := bytes.Clone(tag)
+
+	_ = append(nonce, 0xAA, 0xBB, 0xCC, 0xDD)
+	require.Equal(t, wantCiphertext, ciphertext, "append to nonce changed the ciphertext")
+
+	_ = append(ciphertext, 0xAA, 0xBB, 0xCC, 0xDD)
+	require.Equal(t, wantTag, tag, "append to ciphertext changed the tag")
+
+	plaintext, err := decryptAES128GCMAEAD(gcmTestKey, nonce, ciphertext, tag, gcmTestAAD)
+	require.NoError(t, err)
+	require.Equal(t, gcmTestPlain, plaintext)
+}
+
 func TestAES128GCMAEAD_TamperedTagFailsAuthentication(t *testing.T) {
 	nonce, ciphertext, tag, err := encryptAES128GCMAEAD(gcmTestKey, gcmTestPlain, gcmTestAAD)
 	require.NoError(t, err)
