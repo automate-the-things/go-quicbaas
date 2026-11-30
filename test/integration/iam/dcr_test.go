@@ -17,6 +17,7 @@ package iam_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -94,7 +95,10 @@ func doFormPost(t *testing.T, cluster *testCluster, path string, form url.Values
 // initial access token and registration returns a client; the client's
 // scoped token request is refused with invalid_scope before any grant; the
 // admin grants the registered scopes through the app-update route; and the
-// client then gets a client_credentials access token.
+// client then gets a client_credentials access token. The grantor gate lets a
+// caller grant only scopes it holds, so the granting admin first takes a
+// test-only role carrying the granted scopes (test setup; the fixture admin's
+// product roles are unchanged) and grants with a fresh bearer naming it.
 func TestDCR_InitialAccessTokenRegistersClient(t *testing.T) {
 	cluster := setupTestCluster(t)
 	defer cluster.Close()
@@ -123,8 +127,9 @@ func TestDCR_InitialAccessTokenRegistersClient(t *testing.T) {
 
 	// The initial-access-token holder grants the scopes through the admin
 	// app-update route, where the grantor gate checks it holds them.
+	grantorBearer := grantAdminDCRTestRole(t, cluster, initialAccessToken)
 	status, body = doBearerRequest(t, cluster, http.MethodPut,
-		"/api/v1/tenants/"+qrdbsdk.SystemTenantID+"/apps/"+client.ClientID, initialAccessToken,
+		"/api/v1/tenants/"+qrdbsdk.SystemTenantID+"/apps/"+client.ClientID, grantorBearer,
 		map[string]interface{}{"scopes": strings.Fields(dcrTokenScope)})
 	require.Equal(t, http.StatusOK, status,
 		"the admin must be able to grant the DCR client its scopes: %s", body)
@@ -138,6 +143,62 @@ func TestDCR_InitialAccessTokenRegistersClient(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &tok), "decode token response: %s", body)
 	require.NotEmpty(t, tok.AccessToken, "token response has no access_token: %s", body)
+}
+
+// grantAdminDCRTestRole is test setup for the DCR scope grant: it creates a
+// test-only system-tenant role carrying the DCR client's scopes, binds it to
+// the admin named by adminBearer, and returns a fresh (uncached) admin bearer
+// whose roles include it. Bearer roles are captured at login, so the cached
+// adminBearer does not carry the new role. Cleanup unbinds and deletes the
+// role.
+func grantAdminDCRTestRole(t *testing.T, cluster *testCluster, adminBearer string) string {
+	t.Helper()
+
+	userID := bearerSubject(t, adminBearer)
+	roleID := "dcr-it-grantor-" + generateUniqueTenantID()
+	rolesPath := "/api/v1/tenants/" + qrdbsdk.SystemTenantID + "/roles"
+	bindingsPath := "/api/v1/tenants/" + qrdbsdk.SystemTenantID + "/users/" + userID + "/roles"
+
+	status, body := doBearerRequest(t, cluster, http.MethodPost, rolesPath, adminBearer,
+		map[string]interface{}{"id": roleID, "name": roleID, "permissions": strings.Fields(dcrTokenScope)})
+	require.True(t, status >= 200 && status < 300,
+		"create the DCR grantor test role %s: status %d: %s", roleID, status, body)
+
+	status, body = doBearerRequest(t, cluster, http.MethodPost, bindingsPath, adminBearer,
+		map[string]interface{}{"role_id": roleID})
+	require.True(t, status >= 200 && status < 300,
+		"bind the DCR grantor test role %s to user %s: status %d: %s", roleID, userID, status, body)
+
+	t.Cleanup(func() {
+		if st, b := doBearerRequest(t, cluster, http.MethodDelete, bindingsPath+"/"+roleID, adminBearer, nil); st < 200 || st >= 300 {
+			t.Logf("cleanup: unbind DCR grantor test role %s: status %d: %s", roleID, st, b)
+		}
+		if st, b := doBearerRequest(t, cluster, http.MethodDelete, rolesPath+"/"+roleID, adminBearer, nil); st < 200 || st >= 300 {
+			t.Logf("cleanup: delete DCR grantor test role %s: status %d: %s", roleID, st, b)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	defer cancel()
+	session, err := helpers.AuthPIVFullSession(ctx, cluster.httpEndpoint, "", "", "")
+	require.NoError(t, err, "fresh admin login after binding the DCR grantor test role")
+	require.NotEmpty(t, session.AccessToken, "fresh admin login returned no access token")
+	return session.AccessToken
+}
+
+// bearerSubject returns the sub claim (the decimal user ID) of a JWT bearer.
+func bearerSubject(t *testing.T, bearer string) string {
+	t.Helper()
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "admin bearer is not a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err, "decode admin bearer payload")
+	var claims struct {
+		Sub string `json:"sub"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims), "unmarshal admin bearer claims")
+	require.NotEmpty(t, claims.Sub, "admin bearer has no sub claim")
+	return claims.Sub
 }
 
 // dcrTokenForm is the client_credentials form a DCR client posts for
