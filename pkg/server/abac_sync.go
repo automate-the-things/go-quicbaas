@@ -87,7 +87,11 @@ func (a *qrdbABACSync) Sync(ctx context.Context) error {
 		converted = append(converted, sealedTenantDenyPolicy(tenantID))
 	}
 
-	return reloader.Reload(converted)
+	if err := reloader.Reload(converted); err != nil {
+		return err
+	}
+	a.server.abacAllowAttribution.Store(newABACAllowAttribution(converted))
+	return nil
 }
 
 // policiesToABAC converts the stored policies for qrdb's ABAC engine. A

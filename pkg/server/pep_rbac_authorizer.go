@@ -71,6 +71,14 @@ func (a *qrdbPEPRBACAuthorizer) Authorize(ctx context.Context, subject *iam.Subj
 	return node.RBAC().Authorize(ctx, identity, resource, action)
 }
 
+// AllowedBy implements iam.AllowAttributor: it names the ABAC policy and
+// rule that grant subject the action on resource in ctx's tenant, from the
+// policy set the last ABAC sync loaded. Empty strings mean no ABAC rule
+// grants it (an RBAC grant, or no sync has loaded policies yet).
+func (a *qrdbPEPRBACAuthorizer) AllowedBy(ctx context.Context, subject *iam.Subject, resource, action string) (string, string) {
+	return a.server.abacAllowAttribution.Load().allowedBy(ctx, subjectToABACIdentity(subject), resource, action)
+}
+
 // subjectToQRDBIdentity projects an iam.Subject onto the qrdb transport's
 // Identity contract: ID -> Subject, TenantID (falling back to the legacy
 // Tenant alias), Roles verbatim, and string-valued Attributes flattened

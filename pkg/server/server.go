@@ -221,6 +221,10 @@ type Server struct {
 	config *config.Config
 	logger *logger.Logger
 
+	// abacAllowAttribution names the policy behind an ABAC allow on the
+	// PEP check path; the ABAC sync replaces it after every reload.
+	abacAllowAttribution atomic.Pointer[abacAllowAttribution]
+
 	// Functional options provided at construction time
 	opts serverOptions
 
