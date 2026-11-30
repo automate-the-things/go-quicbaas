@@ -405,6 +405,15 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 		if chargeVersion == 0 {
 			chargeVersion = req.KeyVersion
 		}
+		if err := t.safetyTracker.ValidateKeyVersion(ctx, scopedKeyID, chargeVersion); err != nil {
+			t.metrics.decryptOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "crypto.Decrypt",
+				Err:  err,
+			}
+		}
 		if err := t.safetyTracker.RecordKeyVersionUse(ctx, scopedKeyID, chargeVersion, 1, uint64(len(req.Ciphertext))); err != nil {
 			t.metrics.decryptOperationsTotal.With(req.KeyID, "safety_limit_exceeded").Inc()
 			t.metrics.errorsByType.With("safety_limit_error").Inc()
@@ -501,8 +510,18 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 				Err:  err,
 			}
 		}
+		source := sealedKeyVersion(req.Ciphertext)
+		if err := t.safetyTracker.ValidateKeyVersion(ctx, scopedKeyID, source); err != nil {
+			t.metrics.encryptOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "crypto.Rewrap",
+				Err:  err,
+			}
+		}
 		reserved = t.safetyTracker.currentKeyVersion(ctx, scopedKeyID)
-		if source := sealedKeyVersion(req.Ciphertext); source != 0 && source != reserved {
+		if source != 0 && source != reserved {
 			if err := t.safetyTracker.RecordKeyVersionUse(ctx, scopedKeyID, source, 1, uint64(len(req.Ciphertext))); err != nil {
 				return nil, limitErr(err)
 			}
@@ -728,6 +747,19 @@ func (t *cryptoService) DecryptBatch(ctx context.Context, req *DecryptBatchReque
 			}
 			c.operations++
 			c.bytes += uint64(len(item.Ciphertext))
+		}
+
+		// A version that does not exist is refused before anything is counted.
+		for _, version := range order {
+			if err := t.safetyTracker.ValidateKeyVersion(ctx, scopedKeyID, version); err != nil {
+				t.metrics.decryptOperationsTotal.With(req.KeyID, "invalid").Inc()
+				t.metrics.errorsByType.With("validation_error").Inc()
+				return nil, &errors.QBError{
+					Code: errors.ErrInvalidInput,
+					Op:   "crypto.DecryptBatch",
+					Err:  err,
+				}
+			}
 		}
 
 		// Reserve one operation per item before processing the batch, so a

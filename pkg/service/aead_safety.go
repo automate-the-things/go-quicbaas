@@ -768,6 +768,32 @@ func (t *AEADSafetyTracker) currentKeyVersion(ctx context.Context, keyID string)
 	return version
 }
 
+// ValidateKeyVersion reports an error when version is newer than the key's
+// current version per the version source, so a version that does not exist
+// is never counted (and never becomes the key's tracked latest). It returns
+// nil for version 0 or when no version source is set, and the source's
+// error when the source cannot answer (fail closed).
+func (t *AEADSafetyTracker) ValidateKeyVersion(ctx context.Context, keyID string, version uint64) error {
+	if version == 0 {
+		return nil
+	}
+	source := t.keyVersionSource.Load()
+	if source == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	current, err := (*source)(ctx, keyID)
+	if err != nil {
+		return fmt.Errorf("resolve current key version: %w", err)
+	}
+	if version > current {
+		return fmt.Errorf("key version %d does not exist", version)
+	}
+	return nil
+}
+
 // retiredUsageKey names the counters of a version of keyID that is no longer
 // its latest.
 func retiredUsageKey(keyID string, version uint64) string {

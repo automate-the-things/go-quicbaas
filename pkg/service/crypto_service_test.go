@@ -2176,3 +2176,58 @@ func TestCryptoService_GenerateDataKey_ChargesSealedVersion(t *testing.T) {
 		})
 	}
 }
+
+// A ciphertext naming a key version that does not exist is refused before it
+// is counted, so it cannot become the key's tracked latest version and block
+// a later real rotation.
+func TestCryptoService_Decrypt_ForgedVersionDoesNotBlockRotation(t *testing.T) {
+	methods := []struct {
+		name string
+		call func(svc CryptoService, ctx context.Context, ciphertext []byte) error
+	}{
+		{"Decrypt", func(svc CryptoService, ctx context.Context, ciphertext []byte) error {
+			_, err := svc.Decrypt(ctx, &DecryptRequest{KeyID: "forged-kv", Ciphertext: ciphertext})
+			return err
+		}},
+		{"DecryptBatch", func(svc CryptoService, ctx context.Context, ciphertext []byte) error {
+			_, err := svc.DecryptBatch(ctx, &DecryptBatchRequest{KeyID: "forged-kv", Items: []BatchDecryptItem{{Ciphertext: ciphertext}}})
+			return err
+		}},
+	}
+	for _, m := range methods {
+		t.Run(m.name, func(t *testing.T) {
+			tracker := NewAEADSafetyTracker()
+			var current atomic.Uint64
+			current.Store(1)
+			tracker.SetKeyVersionSource(func(context.Context, string) (uint64, error) {
+				return current.Load(), nil
+			})
+
+			ctx := systemTenantCtx()
+			scoped, err := scopeKeyID(ctx, "forged-kv")
+			require.NoError(t, err)
+			tracker.SetKeyConfig(scoped, AEADSafetyConfig{MaxOperations: 3, MaxBytes: 1 << 30})
+
+			forged, err := json.Marshal(&xkmssdk.EncryptedData{Metadata: map[string][]byte{
+				"kv": []byte(strconv.FormatUint(1000000, 10)),
+			}})
+			require.NoError(t, err)
+
+			svc := newCryptoService(newMockCryptoManager(), newMockKMSManager(), newMockLogger(), tracker)
+			for i := 1; i <= 5; i++ {
+				err := m.call(svc, ctx, forged)
+				require.Error(t, err, "call %d: version 1000000 does not exist", i)
+				var qbErr *quicbaasErrors.QBError
+				require.True(t, errors.As(err, &qbErr), "call %d", i)
+				assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code, "call %d", i)
+			}
+
+			current.Store(2)
+			require.NoError(t, tracker.RotateKeyUsage(scoped, func() (uint64, error) { return 2, nil }))
+
+			resp, err := svc.Encrypt(ctx, &EncryptRequest{KeyID: "forged-kv", Plaintext: []byte("after rotation")})
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+		})
+	}
+}
