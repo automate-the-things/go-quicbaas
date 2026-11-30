@@ -130,6 +130,17 @@ func qrdbVectorNameForTwin(name string) (string, bool) {
 	return qrdbVectorToolPrefix + verb, true
 }
 
+// vectorTimestampRFC3339 renders a vector service timestamp (unix
+// nanoseconds) as RFC 3339, the form the SDK's MCP transport decodes. Zero
+// reads as now, as the REST surface reports it.
+func vectorTimestampRFC3339(ts int64) string {
+	t := time.Now()
+	if ts != 0 {
+		t = time.Unix(0, ts)
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
 // executeVectorTool executes a vector database tool and returns the result.
 func (r *ToolRegistry) executeVectorTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	vectorService := r.service.Vector()
@@ -213,7 +224,15 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 	}
 
 	ints := newIntArgReader(args)
-	dimensionsArg := ints.Int("dimensions")
+	// The tool schema names it "dimensions"; the SDK's MCP transport sends
+	// "dimension".
+	dimensionsKey := "dimensions"
+	if _, ok := args[dimensionsKey]; !ok {
+		if _, alt := args["dimension"]; alt {
+			dimensionsKey = "dimension"
+		}
+	}
+	dimensionsArg := ints.Int(dimensionsKey)
 	if err := ints.Err(); err != nil {
 		return nil, err
 	}
@@ -251,7 +270,7 @@ func (r *ToolRegistry) handleVectorCreateNamespace(ctx context.Context, svc serv
 	return map[string]interface{}{
 		"namespace":  resp.Namespace,
 		"dimensions": resp.Dimension,
-		"timestamp":  resp.Timestamp,
+		"timestamp":  vectorTimestampRFC3339(resp.Timestamp),
 		"success":    resp.Success,
 		"message":    "Namespace created successfully",
 	}, nil
@@ -458,19 +477,35 @@ func (r *ToolRegistry) handleVectorUpsert(ctx context.Context, svc service.Vecto
 
 // handleVectorBatchUpsert batch upserts multiple vectors.
 func (r *ToolRegistry) handleVectorBatchUpsert(ctx context.Context, svc service.VectorService, args map[string]interface{}) (interface{}, error) {
-	namespace := getString(args, "namespace")
-	if namespace == "" {
-		return nil, api.NewRequiredFieldError("namespace")
-	}
-
-	vectorsStr, ok := args["vectors"].(string)
-	if !ok {
+	// vectors is a JSON string (the tool schema) or an array of objects
+	// (the SDK's MCP transport).
+	var vectorsRaw []map[string]interface{}
+	switch v := args["vectors"].(type) {
+	case string:
+		if err := json.Unmarshal([]byte(v), &vectorsRaw); err != nil {
+			return nil, api.NewInvalidFormatError("vectors", err)
+		}
+	case []interface{}:
+		for _, item := range v {
+			m, ok := item.(map[string]interface{})
+			if !ok {
+				return nil, api.NewInvalidTypeError("vectors", "array of objects")
+			}
+			vectorsRaw = append(vectorsRaw, m)
+		}
+	case []map[string]interface{}:
+		vectorsRaw = v
+	default:
 		return nil, api.NewRequiredFieldError("vectors")
 	}
 
-	var vectorsRaw []map[string]interface{}
-	if err := json.Unmarshal([]byte(vectorsStr), &vectorsRaw); err != nil {
-		return nil, api.NewInvalidFormatError("vectors", err)
+	// The SDK names the namespace on each vector; a batch has one namespace.
+	namespace := getString(args, "namespace")
+	if namespace == "" && len(vectorsRaw) > 0 {
+		namespace = getString(vectorsRaw[0], "namespace")
+	}
+	if namespace == "" {
+		return nil, api.NewRequiredFieldError("namespace")
 	}
 
 	vectors := make([]*service.VectorData, 0, len(vectorsRaw))
