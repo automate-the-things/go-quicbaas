@@ -117,7 +117,8 @@ func waiverProblem(comment string) string {
 // ci-template v1.48's two runs-on expressions exactly (overflowRunnerDocker,
 // overflowRunnerGate: the pool v1.54's balanced selector picks), or on a
 // self-hosted label with a categorised waiver, and never on
-// any other expression, which can pick a self-hosted label.
+// any other expression, which can pick a self-hosted label. No job runs on a
+// review-only runner label (reviewRunnerLabels), waiver or not.
 func runnerProblems(body []byte) []string {
 	jobs, problem := runnerJobs(body)
 	if problem != "" {
@@ -126,6 +127,9 @@ func runnerProblems(body []byte) []string {
 	var problems []string
 	for _, j := range jobs {
 		where := "job " + j.name
+		for _, l := range reservedRunnerLabels(j.runsOn) {
+			problems = append(problems, where+" runs on the review-only runner label "+strconv.Quote(l)+"; only code-review.yml may name it")
+		}
 		switch {
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
@@ -235,6 +239,10 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a waiver with neither category nor reason", coverage("bigdisk  " + selfHostedWaiver), "names no category"},
 		{"a hardware waiver is allowed", coverage("gpu  " + selfHostedWaiver + "hardware: needs the GPU host"), ""},
 		{"an oversize waiver is allowed", coverage("bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk"), ""},
+		{"the codex label with a hardware waiver", coverage("codex  " + selfHostedWaiver + "hardware: x"), "review-only runner label"},
+		{"the qwen label with a hardware waiver", coverage("qwen  " + selfHostedWaiver + "hardware: x"), "review-only runner label"},
+		{"a label list naming codex", coverage("[self-hosted, codex]  " + selfHostedWaiver + "hardware: x"), "review-only runner label"},
+		{"an expression naming qwen", coverage("${{ fromJSON('[\"self-hosted\",\"qwen\"]') }}"), "review-only runner label"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)
