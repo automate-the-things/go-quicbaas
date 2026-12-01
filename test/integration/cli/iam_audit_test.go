@@ -37,11 +37,8 @@ func TestIAMAuditQuery(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-query")
+		tenantID := SharedTenantKey(t, "audit-query")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		queryCmd := IAMAuditQueryCommand(tenantID)
 		stdout, _, err := runner.Run(queryCmd)
@@ -58,11 +55,8 @@ func TestIAMAuditQueryJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-json")
+		tenantID := SharedTenantKey(t, "audit-json")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		queryCmd := CommandDef{
 			Name:           "iam audit query json",
@@ -91,11 +85,8 @@ func TestIAMAuditQueryWithCategory(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-cat")
+		tenantID := SharedTenantKey(t, "audit-cat")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		queryCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "authentication", "")
 		stdout, _, err := runner.Run(queryCmd)
@@ -112,11 +103,8 @@ func TestIAMAuditQueryWithOutcome(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-outcome")
+		tenantID := SharedTenantKey(t, "audit-outcome")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		// Query with outcome=success
 		successCmd := IAMAuditQueryWithFiltersCommand(tenantID, "", "", "success")
@@ -140,11 +128,8 @@ func TestIAMAuditQueryWithLimit(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-limit")
+		tenantID := SharedTenantKey(t, "audit-limit")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		queryCmd := CommandDef{
 			Name:           "iam audit query with limit",
@@ -167,11 +152,8 @@ func TestIAMAuditQueryWithTimeRange(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-time")
+		tenantID := SharedTenantKey(t, "audit-time")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		startTime := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
 		endTime := time.Now().Add(1 * time.Hour).Format(time.RFC3339)
@@ -202,11 +184,8 @@ func TestIAMAuditQueryCombinedFilters(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-combined")
+		tenantID := SharedTenantKey(t, "audit-combined")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		startTime := time.Now().Add(-1 * time.Hour).Format(time.RFC3339)
 		endTime := time.Now().Add(1 * time.Hour).Format(time.RFC3339)
@@ -251,11 +230,8 @@ func TestIAMAuditGetNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-get-missing")
+		tenantID := SharedTenantKey(t, "audit-get-missing")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		nonExistentEventID := UniqueKey("nonexistent-event")
 		getCmd := CommandDef{
@@ -282,11 +258,8 @@ func TestIAMAuditQueryInvalidOutcome(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-bad-outcome")
+		tenantID := SharedTenantKey(t, "audit-bad-outcome")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		invalidCmd := CommandDef{
 			Name:           "iam audit query invalid outcome",
@@ -315,13 +288,14 @@ func TestIAMAuditQueryAfterOperations(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("audit-ops")
+		tenantID := SharedTenantKey(t, "audit-ops")
 		runner.ActAsTenantAdmin(tenantID)
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		// Perform IAM operations that should generate audit events
+		// Tenants are isolated: the system admin may not act for this test tenant.
+		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, UniqueKey("audit-app"))) {
+			return
+		}
 		clientID := extractClientID(t, registerAppJSON(t, runner, tenantID, UniqueKey("audit-app")))
 		runner.RunAndAssert(IAMAppDeleteCommand(tenantID, clientID))
 
