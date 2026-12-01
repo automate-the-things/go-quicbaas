@@ -298,6 +298,54 @@ func TestListRemoteRuns_ListsOnlyTheTenantsOpenRunsOfRemoteHandlers(t *testing.T
 	}
 }
 
+// TestRemoteRunDeadlineSurvivesTimeoutUpdate: a remote run keeps the deadline
+// it started with when the job's Timeout is changed while it runs, both when
+// the timeout is lengthened and when it is shortened.
+func TestRemoteRunDeadlineSurvivesTimeoutUpdate(t *testing.T) {
+	for name, tc := range map[string]struct{ started, updated time.Duration }{
+		"lengthened": {started: time.Minute, updated: time.Hour},
+		"shortened":  {started: time.Hour, updated: time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := newMockJobStorage()
+			engine := New(DefaultConfig(), storage)
+			engine.running.Store(true)
+			job := seedRunningJob(t, storage, remoteJob(tc.started))
+
+			done := fire(engine, job)
+			run := openRun(t, engine, job.ID)
+			started := storedJob(t, storage, job.ID)
+			if started.Status != JobStatusRunning || started.RunStartedAt.IsZero() {
+				t.Fatalf("job is %s with run start %s, want a started Running run", started.Status, started.RunStartedAt)
+			}
+			want := started.RunStartedAt.Add(tc.started)
+			if !run.Deadline.Equal(want) {
+				t.Fatalf("deadline before the update %s, want %s", run.Deadline, want)
+			}
+
+			if _, err := engine.UpdateJob(context.Background(), job.ID, "tenant-a", &JobUpdateParams{Timeout: tc.updated}); err != nil {
+				t.Fatalf("UpdateJob: %v", err)
+			}
+			updated := storedJob(t, storage, job.ID)
+			if updated.Timeout != tc.updated {
+				t.Fatalf("STORED timeout %s, want the update's %s", updated.Timeout, tc.updated)
+			}
+			if got := openRun(t, engine, job.ID).Deadline; !got.Equal(want) {
+				t.Fatalf("listed deadline after the update %s, want the started %s", got, want)
+			}
+			// The deadline a report is checked against is the started one.
+			if got := engine.runDeadline(updated); !got.Equal(want) {
+				t.Fatalf("report deadline after the update %s, want the started %s", got, want)
+			}
+
+			if err := engine.CompleteRemoteRun(context.Background(), run.RemoteRunRef, &JobResult{Success: true}, nil); err != nil {
+				t.Fatalf("CompleteRemoteRun: %v", err)
+			}
+			waitDone(t, done)
+		})
+	}
+}
+
 // TestRemoteHandler_AStandaloneEngineRefusesARunItIsNotWaitingOn: with no
 // run guard there is no other node that could have fired the run, so a
 // result for a run no execution here waits on is refused, not written.

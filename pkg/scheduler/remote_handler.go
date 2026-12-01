@@ -382,11 +382,21 @@ func remoteAnswer(ref RemoteRunRef, res *ownRunResult, interrupted bool) error {
 }
 
 // runDeadline is when the job's current run times out: its start plus the
-// effective timeout.
+// effective timeout fixed at its Running transition. The deadline is fixed for
+// the run: an update to the job's Timeout while it runs does not move it.
 func (s *SchedulerEngine) runDeadline(job *Job) time.Time {
-	timeout := job.Timeout
-	if timeout == 0 {
-		timeout = s.config.DefaultTimeout
+	return runStartedAt(job).Add(s.runTimeout(job))
+}
+
+// runTimeout is the effective timeout of the job's current run: the one fixed
+// at its Running transition, or, on a record written before that was kept,
+// the job's Timeout or the engine default.
+func (s *SchedulerEngine) runTimeout(job *Job) time.Duration {
+	if job.RunTimeout > 0 {
+		return job.RunTimeout
 	}
-	return runStartedAt(job).Add(timeout)
+	if job.Timeout != 0 {
+		return job.Timeout
+	}
+	return s.config.DefaultTimeout
 }

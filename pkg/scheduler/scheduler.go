@@ -1569,6 +1569,10 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		next.Status = JobStatusRunning
 		next.UpdatedAt = time.Now()
 		next.RunStartedAt = next.UpdatedAt
+		next.RunTimeout = current.Timeout
+		if next.RunTimeout == 0 {
+			next.RunTimeout = s.config.DefaultTimeout
+		}
 		return &next, nil
 	})
 	if errors.Is(err, errNoJobWrite) {
@@ -1634,10 +1638,7 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 	}
 
 	// Determine timeout
-	timeout := job.Timeout
-	if timeout == 0 {
-		timeout = s.config.DefaultTimeout
-	}
+	timeout := s.runTimeout(job)
 
 	// A tenant-owned job runs with its tenant bound, so a handler that reads
 	// the tenant from its context acts for that tenant and no other. A

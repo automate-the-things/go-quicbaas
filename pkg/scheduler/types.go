@@ -134,6 +134,13 @@ type Job struct {
 	// changes it, so an update to a running job keeps its run's identity.
 	RunStartedAt time.Time `json:"run_started_at,omitempty"`
 
+	// RunTimeout is the effective timeout fixed at the Running transition:
+	// the job's Timeout, or the engine default when that is zero. The current
+	// run's deadline is RunStartedAt plus it, so an update to Timeout during
+	// the run does not change it. It is zero on a record written before it
+	// existed.
+	RunTimeout time.Duration `json:"run_timeout,omitempty"`
+
 	// ConcludedRunAt is the RunStartedAt of the last run whose conclusion a
 	// clustered engine wrote through its guarded transition (RunConcluder).
 	// It makes a run concludable once: a second writer of the same run finds
