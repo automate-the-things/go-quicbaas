@@ -1593,6 +1593,18 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 	[ -z "$$new$$stale" ]
 	@echo "$(GREEN)Every //nolint is on the allowlist$(NC)"
 
+.PHONY: check-cloud-free
+# Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
+# listed), then each umbrella alone at 1 (only its own provider may be listed,
+# and at least one of its packages must be). Run by lint-pre.
+check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
+	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
+	@none="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 GO_BUILD_TAGS=)" && \
+	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure"
+
 .PHONY: check-build-tags
 # The -pass / -localpass split is not cosmetic: -pass means CI RUNS IT, and a
 # constraint reachable only from a -localpass is reported as a note rather than
@@ -3541,7 +3553,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # 2026-10-16 (load average 70-217): vet-integration 153 s, verify-naming and
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s. secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint)
+lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
