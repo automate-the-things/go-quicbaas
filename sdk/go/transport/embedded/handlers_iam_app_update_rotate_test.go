@@ -233,3 +233,71 @@ func TestHandleIAMAppUpdateAndRotate_StayInCallerTenant(t *testing.T) {
 		t.Errorf("the victim's name changed to %q", stored.Name)
 	}
 }
+
+// registerEmbeddedApp registers an app through the embedded handler and
+// returns the SDK application it answers with.
+func registerEmbeddedApp(t *testing.T, ctx context.Context, svc *mockQuicBaaSForApps, app *iamsdk.RegisterAppRequest) *iamsdk.Application {
+	t.Helper()
+	resp, err := handleIAMAppRegister(ctx, svc, &embeddedRegisterAppRequest{TenantID: "tenant-a", App: app})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	registered, ok := resp.(*iamsdk.Application)
+	if !ok {
+		t.Fatalf("register returned %T, want *iam.Application", resp)
+	}
+	if registered.ClientID == "" {
+		t.Fatal("register returned no client id")
+	}
+	return registered
+}
+
+// getEmbeddedApp reads an app back through the embedded handler.
+func getEmbeddedApp(t *testing.T, ctx context.Context, svc *mockQuicBaaSForApps, clientID string) *iamsdk.Application {
+	t.Helper()
+	resp, err := handleIAMAppGet(ctx, svc, &embeddedAppRequest{TenantID: "tenant-a", ClientID: clientID})
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	got, ok := resp.(*iamsdk.Application)
+	if !ok {
+		t.Fatalf("get returned %T, want *iam.Application", resp)
+	}
+	return got
+}
+
+func TestHandleIAMAppRegister_KeepsResourcePrefix(t *testing.T) {
+	t.Parallel()
+	ctx, svc, _ := newAppUpdateRotateFixture(t)
+
+	registered := registerEmbeddedApp(t, ctx, svc, &iamsdk.RegisterAppRequest{
+		Name:           "Billing",
+		RedirectURIs:   []string{"https://billing.example/callback"},
+		ResourcePrefix: "billing",
+	})
+	if registered.ResourcePrefix != "billing" {
+		t.Errorf("register resource prefix = %q, want %q", registered.ResourcePrefix, "billing")
+	}
+	if got := getEmbeddedApp(t, ctx, svc, registered.ClientID); got.ResourcePrefix != "billing" {
+		t.Errorf("stored resource prefix = %q, want %q", got.ResourcePrefix, "billing")
+	}
+}
+
+func TestHandleIAMAppRegister_ReturnsClientSecretOnce(t *testing.T) {
+	t.Parallel()
+	ctx, svc, _ := newAppUpdateRotateFixture(t)
+
+	registered := registerEmbeddedApp(t, ctx, svc, &iamsdk.RegisterAppRequest{
+		Name:         "Confidential",
+		RedirectURIs: []string{"https://confidential.example/callback"},
+	})
+	if registered.ClientSecret == "" {
+		t.Fatal("register did not return the issued client secret")
+	}
+	if _, err := svc.apps.ValidateClient(context.Background(), registered.ClientID, registered.ClientSecret); err != nil {
+		t.Errorf("the returned secret does not validate: %v", err)
+	}
+	if got := getEmbeddedApp(t, ctx, svc, registered.ClientID); got.ClientSecret != "" {
+		t.Error("get returned a client secret; it must only be returned at registration")
+	}
+}
