@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -700,6 +701,12 @@ func TestEmailDomainAllowed_Normalised(t *testing.T) {
 		{"suffix lookalike", []string{"example.com"}, "u@badexample.com", false},
 		{"no domain", []string{"example.com"}, "u", false},
 		{"blank entry matches nothing", []string{" "}, "u@example.com", false},
+		{"empty email domain", []string{"example.com"}, "u@", false},
+		{"invalid email domain", []string{"example.com"}, "u@exa mple.com", false},
+		{"invalid list entry matches nothing", []string{"exa mple.com"}, "u@example.com", false},
+	}
+	if got := asciiLower("MiXed.Example-1"); got != "mixed.example-1" {
+		t.Errorf("asciiLower = %q, want %q", got, "mixed.example-1")
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -825,6 +832,79 @@ func TestLinkAudit_LinkAccount(t *testing.T) {
 	}
 }
 
+// failingCreateLinkStorage is a federation store whose link writes fail.
+type failingCreateLinkStorage struct{ FederationStorage }
+
+func (failingCreateLinkStorage) CreateLink(context.Context, *FederatedIdentity) error {
+	return errors.New("link store down")
+}
+
+// storedProviderStorage serves one fixed provider record, as read from a
+// store that holds it unvalidated.
+type storedProviderStorage struct {
+	ProviderStorage
+	provider *ExternalProvider
+}
+
+func (s storedProviderStorage) GetProvider(context.Context, string, string) (*ExternalProvider, error) {
+	return s.provider, nil
+}
+
+func TestLinkAudit_LinkAccountStoredStateRefusals(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("stored provider without domains records the reason", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		// A record stored before the domain list was required.
+		p.AllowedEmailDomains = nil
+		m.providerStorage = storedProviderStorage{ProviderStorage: m.providerStorage, provider: p}
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); !isEmailDomainNotAllowed(err) {
+			t.Fatalf("LinkAccount err = %v, want ErrEmailDomainNotAllowed", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalDomain, u, "")
+		assertNoLinkAccount(t, m, u)
+	})
+
+	t.Run("subject already linked to the account records the reason", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err != nil {
+			t.Fatalf("first LinkAccount: %v", err)
+		}
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); !errors.Is(err, ErrFederatedIdentityAlreadyLinked) {
+			t.Fatalf("LinkAccount err = %v, want ErrFederatedIdentityAlreadyLinked", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalAlreadyLinked, u, "ext-guard")
+	})
+
+	t.Run("account already linked to the provider records the reason", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		now := time.Now()
+		if err := m.linkStorage.CreateLink(ctx, &FederatedIdentity{
+			ID: "link-other", UserID: u.ID, TenantID: "tenant1", ProviderID: p.ID,
+			ExternalID: "ext-other", Created: now, Updated: now, LastLogin: now,
+		}); err != nil {
+			t.Fatalf("CreateLink: %v", err)
+		}
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); !errors.Is(err, ErrFederatedIdentityAlreadyLinked) {
+			t.Fatalf("LinkAccount err = %v, want ErrFederatedIdentityAlreadyLinked", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalAlreadyLinked, u, "ext-guard")
+	})
+
+	t.Run("failed link write records the reason", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		m.linkStorage = failingCreateLinkStorage{m.linkStorage}
+		l := captureLinkAudit(m)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err == nil {
+			t.Fatal("LinkAccount = nil, want refusal")
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalLinkWrite, u, "ext-guard")
+	})
+}
+
 func TestLinkAudit_LoginLink(t *testing.T) {
 	t.Run("success names the account and subject", func(t *testing.T) {
 		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
@@ -889,6 +969,37 @@ func TestLinkAudit_LoginLink(t *testing.T) {
 	})
 }
 
+func TestLinkAudit_LoginLinkWriteAndProvisionOnly(t *testing.T) {
+	t.Run("failed link write records the reason", func(t *testing.T) {
+		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		h.manager.linkStorage = failingCreateLinkStorage{h.manager.linkStorage}
+		l := captureLinkAudit(h.manager)
+		if _, err := runLinkByEmailLogin(t, h); err == nil {
+			t.Fatal("HandleCallback = nil, want refusal")
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalLinkWrite, user, "idp|user-1")
+	})
+	t.Run("provision-only provider refuses an unverified email without a link event", func(t *testing.T) {
+		h, _ := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		h.provider.AllowLinking = false
+		h.provider.AutoProvision = true
+		mustUpdateProvider(t, h)
+		l := captureLinkAudit(h.manager)
+		stateToken, nonce := h.begin(t)
+		h.idp.idTokenFn = func(issuer string) string {
+			return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) { c["email_verified"] = false })
+		}
+		_, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code")
+		var e *EmailNotVerifiedError
+		if !errors.As(err, &e) {
+			t.Fatalf("HandleCallback err = %v, want ErrEmailNotVerified", err)
+		}
+		if events := linkEvents(l); len(events) != 0 {
+			t.Fatalf("link audit events = %d, want 0", len(events))
+		}
+	})
+}
+
 func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
 	h := newCallbackHarness(t, nil, []string{"role-escalate"})
 	perms := []string{anyAdministrativePermission(t)}
@@ -921,4 +1032,92 @@ func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
 		}
 	}
 	assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalAdminRoleGrant, user, "idp|user-1")
+}
+
+// failingRoleNames is a role-name resolver whose every lookup fails.
+type failingRoleNames struct{ err error }
+
+func (f failingRoleNames) GetRoleByName(context.Context, string, string) (*qrdbsdk.Role, error) {
+	return nil, f.err
+}
+
+func TestLinkTargetRefusalError_ReasonAndCause(t *testing.T) {
+	cause := errors.New("role store down")
+	err := &linkTargetRefusalError{Reason: linkRefusalOwner, Cause: cause}
+	if got := err.Error(); got != "iam: account linking denied: "+linkRefusalOwner {
+		t.Errorf("Error() = %q", got)
+	}
+	if !errors.Is(err, cause) {
+		t.Error("the refusal does not unwrap to its cause")
+	}
+}
+
+func TestLinkTargetGuard_PrivilegeLookupFailures(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "tenant-acme"
+	user := &User{ID: 42, TenantID: tenant, Email: "alice@acme.com", Roles: []string{"role-nil"}}
+	nilRole := plainLinkDirectory(user)
+	nilRole.roles["role-nil"] = nil
+	plain := plainLinkDirectory(&User{ID: 42, TenantID: tenant, Email: user.Email})
+	empty := &stubFactorChecker{}
+	factors := func() qrdbsdk.ActiveFactorChecker { return empty }
+
+	cases := []struct {
+		name  string
+		guard LinkTargetGuard
+	}{
+		{"a role read as nil is refused", testLinkGuard(nilRole, NewMemoryMFAStorage(), stubLinkLister{})},
+		{"an owner-role lookup error is refused", NewLinkTargetGuard(LinkTargetGuardConfig{
+			Users: plain, RoleNames: failingRoleNames{err: errors.New("lookup failed")}, Roles: plain,
+			MFA: NewMemoryMFAStorage(), WebAuthn: stubLinkLister{}, Factors: factors,
+		})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.guard.CheckLinkTarget(ctx, tenant, user)
+			if err == nil {
+				t.Fatal("CheckLinkTarget = nil, want refusal")
+			}
+			if !isLinkRefusal(err) {
+				t.Fatalf("CheckLinkTarget = %T, want a link refusal", err)
+			}
+		})
+	}
+}
+
+func TestExpandPermissionGrant(t *testing.T) {
+	registered := []qrdbsdk.Permission{"kv:get", "kv:put", "keys:get", "kv:*"}
+	cases := []struct {
+		grant string
+		want  []string
+	}{
+		{"kv:get", []string{"kv:get"}},
+		{"kv:*", []string{"kv:get", "kv:put"}},
+		{"*:get", []string{"kv:get", "keys:get"}},
+		{"*:*", []string{"kv:get", "kv:put", "keys:get"}},
+		{"nope:*", nil},
+	}
+	for _, tc := range cases {
+		got := expandPermissionGrant(tc.grant, registered)
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("expandPermissionGrant(%q) = %v, want %v", tc.grant, got, tc.want)
+		}
+	}
+}
+
+func TestCheckLinkRoleSync_RefusesUnreadableRoles(t *testing.T) {
+	h := newCallbackHarness(t, nil, nil)
+	user := &User{ID: 42, TenantID: h.provider.TenantID, Email: "alice@acme.com"}
+	missing := &RoleResolution{RoleIDs: []string{"role-missing"}}
+
+	if err := h.manager.checkLinkRoleSync(h.ctx, h.provider, h.provider.TenantID, "idp|user-1", user, nil, "test"); err != nil {
+		t.Fatalf("no role resolution: err = %v, want nil", err)
+	}
+	if err := h.manager.checkLinkRoleSync(h.ctx, h.provider, h.provider.TenantID, "idp|user-1", user, missing, "test"); !isLinkTargetIneligible(err) {
+		t.Fatalf("missing role: err = %v, want ErrLinkTargetIneligible", err)
+	}
+	h.manager.identityStore = nil
+	if err := h.manager.checkLinkRoleSync(h.ctx, h.provider, h.provider.TenantID, "idp|user-1", user, missing, "test"); !isLinkTargetIneligible(err) {
+		t.Fatalf("no identity store: err = %v, want ErrLinkTargetIneligible", err)
+	}
 }
