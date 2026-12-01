@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -295,12 +296,18 @@ func (h *IAMHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 
 // GetTenant handles GET /api/v1/tenants/{tenant_id} - Get a specific tenant.
 func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
+		return
+	}
+
+	// A tenant caller may name only its own tenant; the system admin names
+	// any tenant. A caller with no tenant bound is refused.
+	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), "rest.IAM", tenantID)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
 		return
 	}
 
@@ -326,7 +333,7 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get tenant
-	tenant, err := mgr.GetTenant(ctx, tenantID)
+	tenant, err := mgr.GetTenant(tenantctx.WithSystem(ctx), tenantID) // the tenant catalog lives in the system namespace
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return

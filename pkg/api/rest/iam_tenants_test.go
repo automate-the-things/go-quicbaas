@@ -24,6 +24,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // TestListTenants tests the ListTenants handler.
@@ -230,13 +236,99 @@ func TestGetTenant(t *testing.T) {
 		rctx.URLParams.Add("tenant_id", "tenant-123")
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/tenant-123", nil)
-		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		// Bind the caller to the tenant it names, so the tenant guard passes.
+		req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), "tenant-123"), chi.RouteCtxKey, rctx))
 		w := httptest.NewRecorder()
 
 		handler.GetTenant(w, req)
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "tenant manager not available")
+	})
+}
+
+// catalogTenantManager records the tenant bound on the context its GetTenant
+// is called with.
+type catalogTenantManager struct {
+	iam.TenantManager
+	calls     int
+	seenBound string
+}
+
+func (m *catalogTenantManager) GetTenant(ctx context.Context, tenantID string) (*iam.Tenant, error) {
+	m.calls++
+	m.seenBound, _ = tenantctx.Lookup(ctx)
+	return &iam.Tenant{ID: tenantID, Name: tenantID}, nil
+}
+
+type catalogTenantService struct {
+	*testutil.MockQuicBaaS
+	tenants *catalogTenantManager
+}
+
+func (s *catalogTenantService) GetTenantManager(context.Context) (TenantManager, error) {
+	return s.tenants, nil
+}
+
+func TestGetTenant_CatalogReadInSystemNamespace(t *testing.T) {
+	newHandler := func(t *testing.T) (*IAMHandler, *catalogTenantManager) {
+		t.Helper()
+		log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+		require.NoError(t, err)
+		tenants := &catalogTenantManager{}
+		cfg := DefaultConfig()
+		cfg.Address = ":0"
+		server, err := NewServer(&catalogTenantService{
+			MockQuicBaaS: testutil.NewMockQuicBaaS(),
+			tenants:      tenants,
+		}, cfg, log)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = server.Close() })
+		return NewIAMHandler(IAMHandlerDependencies{Server: server}), tenants
+	}
+	get := func(h *IAMHandler, bind func(context.Context) context.Context, named string) *httptest.ResponseRecorder {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("tenant_id", named)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/"+named, nil)
+		ctx := req.Context()
+		if bind != nil {
+			ctx = bind(ctx)
+		}
+		req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+		h.GetTenant(w, req)
+		return w
+	}
+	acme := func(ctx context.Context) context.Context { return tenantctx.WithTenant(ctx, "acme") }
+
+	t.Run("tenant caller reads its own tenant from the system namespace", func(t *testing.T) {
+		h, tenants := newHandler(t)
+		w := get(h, acme, "acme")
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, 1, tenants.calls)
+		assert.Equal(t, tenantctx.SystemTenantID, tenants.seenBound)
+	})
+
+	t.Run("tenant caller naming another tenant is refused", func(t *testing.T) {
+		h, tenants := newHandler(t)
+		w := get(h, acme, "other")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Equal(t, 0, tenants.calls)
+	})
+
+	t.Run("unbound caller is refused", func(t *testing.T) {
+		h, tenants := newHandler(t)
+		w := get(h, nil, "acme")
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Equal(t, 0, tenants.calls)
+	})
+
+	t.Run("system caller names any tenant", func(t *testing.T) {
+		h, tenants := newHandler(t)
+		w := get(h, tenantctx.WithSystem, "acme")
+		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, 1, tenants.calls)
+		assert.Equal(t, tenantctx.SystemTenantID, tenants.seenBound)
 	})
 }
 
