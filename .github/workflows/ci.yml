@@ -1,4 +1,4 @@
-# ci-template: v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
 # v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
 # the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
 # (the template's event filter is already covered, more strictly, by
@@ -894,7 +894,14 @@ jobs:
     # CI_PREFLIGHT_RUNS_ON are withdrawn. Off github.com it was already the
     # ubuntu-latest label. The jobs after preflight still follow the
     # selection step, which balances them when CI_RUNNER_POOL is `balanced`.
-    runs-on: ubuntu-latest   # v1.64
+    # v1.65 (the v1.64 defect): when the repository variable CI_RUNNER_POOL
+    # is `balanced`, preflight takes the v1.63 expression exactly: the
+    # main-only label on a push to main when both main labels are set,
+    # otherwise CI_PREFLIGHT_RUNS_ON (read again) or bigdisk for a push to
+    # main and a same-repository pull request, which is also the #2427 event
+    # rule. merge_group and every other event take ubuntu-latest. Without
+    # `balanced`, ubuntu-latest on every event, as in v1.64.
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
