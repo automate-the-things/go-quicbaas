@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -116,6 +117,12 @@ func NewBackupManager(
 	}
 	config = config.WithDefaults()
 
+	if strings.ToLower(config.StorageBackend) == "local" && config.StorageConfig["path"] != "" {
+		if err := checkWorkDirSeparateFromStorage(config.WorkDir, config.StorageConfig["path"]); err != nil {
+			return nil, err
+		}
+	}
+
 	// Create work directory first (before storage backend) with secure permissions
 	if err := os.MkdirAll(config.WorkDir, 0o750); err != nil {
 		return nil, api.NewOperationFailedError("create work directory", err)
@@ -160,6 +167,40 @@ func NewBackupManager(
 	bm.logger.Info("Backup manager initialized")
 
 	return bm, nil
+}
+
+// checkWorkDirSeparateFromStorage refuses a work directory that is, holds or
+// is held by the local backup storage path. Close removes the work
+// directory, so an overlap would delete the durable backups.
+func checkWorkDirSeparateFromStorage(workDir, storagePath string) error {
+	refuse := func(cause error) error {
+		return &InvalidConfigError{
+			Field:   "work_dir",
+			Message: "the work directory is removed on close, so it must not hold or be held by the backup storage path",
+			Cause:   cause,
+		}
+	}
+	absWork, err := filepath.Abs(workDir)
+	if err != nil {
+		return refuse(err)
+	}
+	absPath, err := filepath.Abs(storagePath)
+	if err != nil {
+		return refuse(err)
+	}
+	if pathWithin(absWork, absPath) || pathWithin(absPath, absWork) {
+		return refuse(nil)
+	}
+	return nil
+}
+
+// pathWithin reports whether path is base or lies inside it.
+func pathWithin(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 // initBackupMetrics initializes backup metrics.
