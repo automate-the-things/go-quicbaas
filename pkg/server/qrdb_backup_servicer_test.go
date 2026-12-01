@@ -14,9 +14,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -466,6 +469,61 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	_, err = proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
 	assert.True(t, errors.As(err, new(*qrdbservice.BackupNotFoundError)), "restore after delete: got %v", err)
 	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
+}
+
+// With backup.work_dir set, a backup created through the proxy survives a
+// graceful stop: the work directory is scratch space the manager removes on
+// close, so it never holds the durable backups.
+func TestQRDBBackupServicerProxy_DurableAcrossRestartWithWorkDir(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.config.Backup.WorkDir = filepath.Join(t.TempDir(), "backup-work")
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/k1", []byte("v1")))
+
+	info, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, info.ID)
+
+	require.NoError(t, srv.stopBackupManager())
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	proxy := newQRDBBackupServicerProxy(srv)
+	assert.Contains(t, qrdbBackupIDs(t, proxy), info.ID)
+	vr, err := proxy.VerifyBackup(ctx, info.ID)
+	require.NoError(t, err)
+	assert.True(t, vr.Valid, "verify errors: %v", vr.Errors)
+}
+
+// A backup the node writes with AES-256-GCM and zstd restores through the
+// proxy.
+func TestQRDBBackupServicerProxy_EncryptedCompressedRoundTrip(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.config.Backup.DefaultEncryption = "aes-256-gcm"
+	srv.config.Backup.EncryptionKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
+	srv.config.Backup.DefaultCompression = "zstd"
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/enc", []byte("v1")))
+
+	proxy := newQRDBBackupServicerProxy(srv)
+	info, err := proxy.CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/enc", []byte("v2")))
+	_, err = proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
+	require.NoError(t, err)
+	got, err := kv.Get(ctx, "qrdb-backup-proxy/enc")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(got))
 }
 
 // TestUnifiedModuleServerOptions_ServesDurableBackupProxy pins that the node's

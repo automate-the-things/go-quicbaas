@@ -337,6 +337,51 @@ func TestCreateBackup_WithCompressionAndEncryption(t *testing.T) {
 	assert.Equal(t, 2, len(backup.Shards))
 }
 
+// A backup created with AES-256-GCM and compression restores and verifies:
+// create writes encrypt(compress(json)), which restore and verify read.
+func TestBackupManager_EncryptedCompressedRoundTrip(t *testing.T) {
+	for _, compression := range []CompressionType{CompressionGzip, CompressionZstd} {
+		t.Run(string(compression), func(t *testing.T) {
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			require.NoError(t, memStorage.Set([]byte("round-trip-key"), []byte("round-trip-value")))
+
+			log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+			require.NoError(t, err)
+
+			encKey := make([]byte, 32)
+			for i := range encKey {
+				encKey[i] = byte(i + 20)
+			}
+
+			manager, err := NewBackupManager(&Config{
+				StorageBackend:     "mock",
+				DefaultCompression: compression,
+				DefaultEncryption:  EncryptionAES256GCM,
+				EncryptionKey:      encKey,
+				WorkDir:            t.TempDir(),
+				Timeout:            5 * time.Minute,
+				StorageConfig:      map[string]string{"path": t.TempDir()},
+			}, memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			defer manager.Close()
+
+			ctx := context.Background()
+			backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+			require.NoError(t, err)
+
+			require.NoError(t, memStorage.Delete([]byte("round-trip-key")))
+			require.NoError(t, manager.RestoreBackup(ctx, backup.ID, &RestoreOptions{VerifyChecksum: true}))
+			value, err := memStorage.Get([]byte("round-trip-key"))
+			require.NoError(t, err)
+			assert.Equal(t, []byte("round-trip-value"), value)
+
+			result, err := manager.VerifyBackup(ctx, backup.ID)
+			require.NoError(t, err)
+			assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // createShardSnapshot - cover GetShardRaftState error path
 // ---------------------------------------------------------------------------

@@ -1272,6 +1272,56 @@ func TestNewBackupManager_WorkDirCreation(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The manager removes its work directory on close, so a local backup
+// destination that is, holds or is held by the work directory would lose
+// every durable backup on a graceful stop. NewBackupManager refuses it.
+func TestNewBackupManager_RefusesWorkDirOverlappingLocalStorage(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+
+	newConfig := func(workDir, path string) *Config {
+		return &Config{
+			StorageBackend:     "local",
+			DefaultCompression: CompressionNone,
+			DefaultEncryption:  EncryptionNone,
+			WorkDir:            workDir,
+			Timeout:            5 * time.Minute,
+			StorageConfig:      map[string]string{"path": path, "prefix": "backups"},
+		}
+	}
+
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		workDir string
+		path    string
+	}{
+		{"same directory", filepath.Join(root, "a"), filepath.Join(root, "a")},
+		{"storage path inside work dir", filepath.Join(root, "b"), filepath.Join(root, "b", "backups")},
+		{"work dir inside storage path", filepath.Join(root, "c", "work"), filepath.Join(root, "c")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			manager, err := NewBackupManager(newConfig(tc.workDir, tc.path), memStorage, nil, log)
+			require.Error(t, err)
+			assert.Nil(t, manager)
+			var cfgErr *InvalidConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Equal(t, "work_dir", cfgErr.Field)
+		})
+	}
+
+	t.Run("separate directories", func(t *testing.T) {
+		memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+		manager, err := NewBackupManager(
+			newConfig(filepath.Join(root, "d", "work"), filepath.Join(root, "d", "backups")),
+			memStorage, nil, log)
+		require.NoError(t, err)
+		require.NoError(t, manager.Close())
+	})
+}
+
 func TestBackupManager_CreateBackupNoShardsFails(t *testing.T) {
 	memStorage := &mockStorage{
 		MemoryStorage: memory.New(nil),
