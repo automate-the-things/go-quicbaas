@@ -117,14 +117,19 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
+	t.Logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
+
+	start = time.Now()
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, err
 	}
+	t.Logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
 	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
 	return tenant, nil
 }
@@ -136,9 +141,11 @@ func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	if err := deleteTenantAsSystemAdmin(ctx, baseURL, tenantID); err != nil {
 		t.Errorf("delete fixture tenant %q: %v", tenantID, err)
 	}
+	t.Logf("tenant %s: delete took %s", tenantID, time.Since(start))
 }
 
 // deleteTenantAsSystemAdmin logs in as the system admin and deletes
@@ -153,11 +160,11 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 
 // enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
 // client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer must be the system admin's: the
-// users route requires tenants:create, a cross-scope permission a tenant's own
-// admin never holds, and since go-quicbaas#2342 a system caller acts in the
-// tenant the URL names. The user holds no role: the caller grants whatever
-// the principal is for.
+// invite flow, binding the cert. adminBearer is the system admin's: the users
+// route requires users:create (the same permission as gRPC CreateUser), and
+// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
+// re-authorized there through the tenant lift. The user holds no role: the
+// caller grants whatever the principal is for.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = IssueTenantClientCert(ctx, tenantID)
 	if err != nil {
