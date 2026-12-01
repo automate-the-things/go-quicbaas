@@ -145,7 +145,7 @@ func TestUserCRUD(t *testing.T) {
 		err = admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
 		require.NoError(t, err)
 
-		assert.Equal(t, created.ID, updated.ID)
+		assert.Equal(t, userID, updated.ID)
 		assert.Equal(t, "Updated User Name", updated.Name)
 		assert.Equal(t, "platform", updated.Attributes["department"])
 	})

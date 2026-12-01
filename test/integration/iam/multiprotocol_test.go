@@ -1790,7 +1790,7 @@ func tenantDataClient(ctx context.Context, t *testing.T, protocol Protocol, clus
 	t.Helper()
 	switch protocol {
 	case ProtocolREST:
-		return NewRESTClient(cluster.asTenantAdmin(t, tenantID)), func() {}
+		return NewRESTClient(t, cluster.asTenantAdmin(t, tenantID)), func() {}
 	case ProtocolQUIC:
 		bearer, err := cluster.asTenantAdmin(t, tenantID).bearer(ctx)
 		require.NoError(t, err, "[%s] tenant admin bearer for %s", protocol, tenantID)
