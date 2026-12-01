@@ -34,8 +34,9 @@ import (
 // error keeps the answer Unimplemented, exactly as an unregistered backup
 // service answers, rather than a raw status coming out as Internal.
 //
-// CreateBackup is refused while no durable backup sink is configured, because
-// the node's backup service would keep the backup in memory only.
+// CreateBackup goes to the node's durable backup manager (pkg/backup) and is
+// refused while the node's backup service is not enabled, because the node's
+// qrdb backup service would keep the backup in memory only.
 type qrdbBackupServicerProxy struct {
 	resolve func() qrdbservice.BackupServicer
 	// durable resolves the node's durable backup manager per call. It

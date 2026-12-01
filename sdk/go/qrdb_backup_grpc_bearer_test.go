@@ -31,7 +31,7 @@ type backupBearerRecorder struct {
 }
 
 func (r *backupBearerRecorder) intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	if strings.HasSuffix(info.FullMethod, "/BackupList") {
+	if strings.HasSuffix(info.FullMethod, "/BackupList") || strings.HasSuffix(info.FullMethod, "/BackupCreate") {
 		md, _ := metadata.FromIncomingContext(ctx)
 		r.mu.Lock()
 		r.calls++
@@ -85,8 +85,7 @@ func newNetworkBackupClient(t *testing.T, addr string, options ...Option) *clien
 }
 
 // Over gRPC and Unix, QRDBBackup() carries the WithAuthToken bearer to
-// go-qrdb's backup RPCs, and refuses CreateBackup because the node would keep
-// the backup in memory only.
+// go-qrdb's backup RPCs, CreateBackup included: create reaches the node.
 func TestStorageQRDBBackup_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -123,16 +122,18 @@ func TestStorageQRDBBackup_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 			assert.Equal(t, []string{"Bearer t-2509"}, got)
 
 			_, err = bc.CreateBackup(ctx, &QRDBBackupRequest{Destination: "/b"})
-			require.Error(t, err)
-			assert.True(t, sdkerrors.IsUnimplemented(err), "got %v", err)
-			assert.Nil(t, svc.created)
+			require.NoError(t, err, "create must reach the server")
+			assert.NotNil(t, svc.created)
+			calls, got := rec.values()
+			assert.Equal(t, 2, calls)
+			assert.Equal(t, []string{"Bearer t-2509", "Bearer t-2509"}, got, "create carries the bearer")
 		})
 	}
 }
 
 // Without a token the gRPC backup client sends no authorization, and
-// CreateBackup is still refused as not durable.
-func TestStorageQRDBBackup_NetworkCreateRefusedWithoutToken(t *testing.T) {
+// CreateBackup reaches the server.
+func TestStorageQRDBBackup_NetworkCreateReachesServer(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	svc := &stubBackupService{}
@@ -150,9 +151,11 @@ func TestStorageQRDBBackup_NetworkCreateRefusedWithoutToken(t *testing.T) {
 	assert.Empty(t, got)
 
 	_, err = bc.CreateBackup(ctx, &QRDBBackupRequest{Destination: "/b"})
-	require.Error(t, err)
-	assert.True(t, sdkerrors.IsUnimplemented(err), "got %v", err)
-	assert.Nil(t, svc.created)
+	require.NoError(t, err, "create must reach the server")
+	assert.NotNil(t, svc.created)
+	calls, got = rec.values()
+	assert.Equal(t, 2, calls)
+	assert.Empty(t, got, "without a token create carries no authorization")
 }
 
 // Over REST, QUIC and MCP go-qrdb's backup client sends no credentials, so a
