@@ -1981,16 +1981,20 @@ func TestCreateBackup_EncryptorError(t *testing.T) {
 
 // TestCreateBackup_NilNodeInfo tests CreateBackup when Raft node info is nil.
 // nil GetNodeHostInfo now succeeds with zero shards (graceful degradation).
-func TestCreateBackup_NilNodeInfo(t *testing.T) {
+func TestCreateBackup_NilNodeInfoFails(t *testing.T) {
 	manager, _, _ := setupTestBackupManager(t)
 	manager.raft = &mockRaftNodeNilInfo{}
 
 	ctx := context.Background()
 	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-	assert.NoError(t, err, "nil node info should produce a zero-shard backup")
-	if err == nil {
-		assert.Equal(t, 0, backup.Metadata.NumShards)
-	}
+	require.Error(t, err, "nil node info must fail: a zero-shard backup restores nothing")
+	assert.Nil(t, backup)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, list.Backups, "no backup may be uploaded")
 }
 
 // TestRestoreBackup_DecryptError tests RestoreBackup when the backup

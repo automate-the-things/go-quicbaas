@@ -38,7 +38,7 @@ func TestIAMProviderLifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-lifecycle-t")
+		tenantID := SharedTenantKey(t, "fed-lifecycle-t")
 		providerID := UniqueKey("fed-lifecycle-p")
 
 		// Create tenant
@@ -75,8 +75,6 @@ func TestIAMProviderLifecycle(t *testing.T) {
 		deleteProvider := IAMProviderDeleteCommand(tenantID, providerID)
 		runner.RunAndAssert(deleteProvider)
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -88,7 +86,7 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-custom-t")
+		tenantID := SharedTenantKey(t, "fed-custom-t")
 		providerID := UniqueKey("fed-custom-p")
 
 		// Create tenant
@@ -127,7 +125,6 @@ func TestIAMProviderCreateCustom(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -139,7 +136,7 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-autoprov-t")
+		tenantID := SharedTenantKey(t, "fed-autoprov-t")
 		providerID := UniqueKey("fed-autoprov-p")
 
 		// Create tenant
@@ -179,7 +176,6 @@ func TestIAMProviderCreateWithAutoProvision(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -190,7 +186,7 @@ func TestIAMProviderGet(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-get-t")
+		tenantID := SharedTenantKey(t, "fed-get-t")
 		providerID := UniqueKey("fed-get-p")
 
 		// Create tenant
@@ -216,7 +212,6 @@ func TestIAMProviderGet(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -227,7 +222,7 @@ func TestIAMProviderGetJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-getjson-t")
+		tenantID := SharedTenantKey(t, "fed-getjson-t")
 		providerID := UniqueKey("fed-getjson-p")
 
 		// Create tenant
@@ -264,7 +259,6 @@ func TestIAMProviderGetJSON(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -275,7 +269,7 @@ func TestIAMProviderUpdate(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-update-t")
+		tenantID := SharedTenantKey(t, "fed-update-t")
 		providerID := UniqueKey("fed-update-p")
 
 		// Create tenant
@@ -306,7 +300,6 @@ func TestIAMProviderUpdate(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -317,7 +310,7 @@ func TestIAMProviderUpdateEnabled(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-enabled-t")
+		tenantID := SharedTenantKey(t, "fed-enabled-t")
 		providerID := UniqueKey("fed-enabled-p")
 
 		// Create tenant
@@ -369,7 +362,6 @@ func TestIAMProviderUpdateEnabled(t *testing.T) {
 
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -381,7 +373,7 @@ func TestIAMProviderDelete(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-del-t")
+		tenantID := SharedTenantKey(t, "fed-del-t")
 		providerID := UniqueKey("fed-del-p")
 
 		// Create tenant
@@ -422,8 +414,6 @@ func TestIAMProviderDelete(t *testing.T) {
 				"error should indicate provider not found, got: %s", stderr)
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -434,7 +424,7 @@ func TestIAMProviderList(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-list-t")
+		tenantID := SharedTenantKey(t, "fed-list-t")
 		providerID1 := UniqueKey("fed-list-p1")
 		providerID2 := UniqueKey("fed-list-p2")
 
@@ -468,7 +458,6 @@ func TestIAMProviderList(t *testing.T) {
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID1))
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID2))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -479,7 +468,7 @@ func TestIAMProviderListJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-listjson-t")
+		tenantID := SharedTenantKey(t, "fed-listjson-t")
 		providerID1 := UniqueKey("fed-listjson-p1")
 		providerID2 := UniqueKey("fed-listjson-p2")
 
@@ -524,7 +513,6 @@ func TestIAMProviderListJSON(t *testing.T) {
 		// Cleanup
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID1))
 		runner.Run(IAMProviderDeleteCommand(tenantID, providerID2))
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -536,7 +524,7 @@ func TestIAMProviderGetNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-noexist-t")
+		tenantID := SharedTenantKey(t, "fed-noexist-t")
 
 		// Create tenant
 		runner.ActAsTenantAdmin(tenantID)
@@ -565,8 +553,6 @@ func TestIAMProviderGetNonExistent(t *testing.T) {
 				"error should indicate provider not found, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -578,7 +564,7 @@ func TestIAMProviderDeleteNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-delnoexist-t")
+		tenantID := SharedTenantKey(t, "fed-delnoexist-t")
 
 		// Create tenant
 		runner.ActAsTenantAdmin(tenantID)
@@ -607,8 +593,6 @@ func TestIAMProviderDeleteNonExistent(t *testing.T) {
 				"error should indicate provider not found, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -624,7 +608,7 @@ func TestIAMIdentityListEmpty(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-idlist-t")
+		tenantID := SharedTenantKey(t, "fed-idlist-t")
 
 		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
@@ -641,8 +625,6 @@ func TestIAMIdentityListEmpty(t *testing.T) {
 			t.Logf("Identity list empty response: %s", stdout)
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -653,7 +635,7 @@ func TestIAMIdentityListJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-idjson-t")
+		tenantID := SharedTenantKey(t, "fed-idjson-t")
 
 		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
@@ -679,8 +661,6 @@ func TestIAMIdentityListJSON(t *testing.T) {
 			}
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }
 
@@ -692,7 +672,7 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("fed-unlinkne-t")
+		tenantID := SharedTenantKey(t, "fed-unlinkne-t")
 
 		// Create tenant and the user whose identities are listed
 		runner.ActAsTenantAdmin(tenantID)
@@ -719,7 +699,5 @@ func TestIAMIdentityUnlinkNonExistent(t *testing.T) {
 				"error should indicate identity/provider not found, got: stdout=%s stderr=%s", stdout, stderr)
 		}
 
-		// Cleanup tenant
-		runner.Run(IAMTenantDeleteCommand(tenantID))
 	})
 }

@@ -1044,20 +1044,24 @@ func TestOperationsAfterClose(t *testing.T) {
 // TestCreateBackup_GetNodeHostInfoNilWithErrors tests CreateBackup when GetNodeHostInfo returns nil.
 // Since GetNodeHostInfo nil is now treated as "no shards" (graceful degradation for the qrdb-node
 // path where a standalone raft node is not present), the backup succeeds with zero shards.
-func TestCreateBackup_GetNodeHostInfoNilWithErrors(t *testing.T) {
+func TestCreateBackup_GetNodeHostInfoNilWithErrorsFails(t *testing.T) {
 	manager, _, _ := setupTestBackupManagerWithErrors(t)
 	ctx := context.Background()
 
 	// Replace raft node with one that returns nil for GetNodeHostInfo.
-	// The backup manager now treats nil as an empty NodeHostInfo (zero shards)
-	// rather than an error, so CreateBackup should succeed with NumShards=0.
+	// The backup manager treats nil as an empty NodeHostInfo (zero shards),
+	// and a backup with no shards fails instead of being uploaded.
 	manager.raft = &mockRaftNodeNilInfo{}
 
 	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-	assert.NoError(t, err, "nil NodeHostInfo should produce a zero-shard backup, not an error")
-	if err == nil {
-		assert.Equal(t, 0, backup.Metadata.NumShards, "backup with nil raft info should have zero shards")
-	}
+	require.Error(t, err, "nil NodeHostInfo must fail: a zero-shard backup restores nothing")
+	assert.Nil(t, backup)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, list.Backups, "no backup may be uploaded")
 }
 
 // TestReadKeyValue_ShortRead tests readKeyValue with incomplete data.
