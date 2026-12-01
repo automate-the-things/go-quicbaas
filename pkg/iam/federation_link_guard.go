@@ -102,22 +102,67 @@ func NewLinkTargetGuard(cfg LinkTargetGuardConfig) LinkTargetGuard {
 
 // administrativePermissions returns the permissions this build treats as
 // administrative: those the built-in Admin, Security Officer and Owner roles
-// are granted by default and the built-in User role is not. It reads the live
-// permission registry on every call, so a permission registered late counts.
+// are granted by default and the built-in User role is not. A wildcard grant
+// counts as every registered permission it matches, and Owner's defaults are
+// every registered permission, so the set is every registered concrete
+// permission outside User's effective grants. It reads the live permission
+// registry on every call, so a permission registered late counts.
 func administrativePermissions() map[string]struct{} {
+	registered := qrdbsdk.AllPermissions()
 	ordinary := make(map[string]struct{})
-	for _, p := range qrdbsdk.PermissionsForRole(qrdbsdk.PermissionRoleUser) {
-		ordinary[string(p)] = struct{}{}
+	for _, grant := range qrdbsdk.PermissionsForRole(qrdbsdk.PermissionRoleUser) {
+		for _, p := range expandPermissionGrant(string(grant), registered) {
+			ordinary[p] = struct{}{}
+		}
 	}
 	admin := make(map[string]struct{})
-	for _, roleName := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleSO, qrdbsdk.RoleNameOwner} {
-		for _, p := range qrdbsdk.PermissionsForRole(roleName) {
-			if _, ok := ordinary[string(p)]; !ok {
-				admin[string(p)] = struct{}{}
+	add := func(p string) {
+		if _, ok := ordinary[p]; !ok {
+			admin[p] = struct{}{}
+		}
+	}
+	for _, roleName := range []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleSO} {
+		for _, grant := range qrdbsdk.PermissionsForRole(roleName) {
+			for _, p := range expandPermissionGrant(string(grant), registered) {
+				add(p)
 			}
 		}
 	}
+	// Owner's defaults: every registered concrete permission.
+	for _, p := range registered {
+		if !isWildcardPermission(p) {
+			add(string(p))
+		}
+	}
 	return admin
+}
+
+// expandPermissionGrant returns the concrete permissions grant stands for:
+// grant itself when it is concrete, and every registered concrete permission
+// whose resource and action it matches when it is a whole-segment wildcard.
+func expandPermissionGrant(grant string, registered []qrdbsdk.Permission) []string {
+	g := qrdbsdk.Permission(grant)
+	if !isWildcardPermission(g) {
+		return []string{grant}
+	}
+	resource, action := qrdbsdk.PermissionResource(g), qrdbsdk.PermissionAction(g)
+	var out []string
+	for _, candidate := range registered {
+		if isWildcardPermission(candidate) {
+			continue
+		}
+		if (resource == "*" || qrdbsdk.PermissionResource(candidate) == resource) &&
+			(action == "*" || qrdbsdk.PermissionAction(candidate) == action) {
+			out = append(out, string(candidate))
+		}
+	}
+	return out
+}
+
+// isWildcardPermission reports whether p has a whole-segment "*" resource or
+// action.
+func isWildcardPermission(p qrdbsdk.Permission) bool {
+	return qrdbsdk.PermissionResource(p) == "*" || qrdbsdk.PermissionAction(p) == "*"
 }
 
 // isAdministrativePermission reports whether p is administrative. A wildcard
