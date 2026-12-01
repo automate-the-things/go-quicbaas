@@ -20,6 +20,7 @@ import (
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/qrdbcluster"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/quic"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
@@ -46,6 +47,12 @@ type ClusterManagementService interface {
 	Operations() OperationsClient
 	Cache() CacheClient
 	Registry() RegistryClient
+	// QRDBCluster returns go-qrdb's cluster membership and rebalance
+	// clients. The caller's bearer rides each call over gRPC and Unix;
+	// with credentials set, REST, QUIC and MCP get Unimplemented. Rebalance
+	// is nil when the transport has no rebalance service (always on the
+	// embedded transport).
+	QRDBCluster() (*qrdbcluster.Clients, error)
 }
 
 // SecurityService provides security and encryption operations including
@@ -241,6 +248,11 @@ func (s *clusterManagementService) Health() HealthClient         { return s.c.He
 func (s *clusterManagementService) Operations() OperationsClient { return s.c.Operations() }
 func (s *clusterManagementService) Cache() CacheClient           { return s.c.Cache() }
 func (s *clusterManagementService) Registry() RegistryClient     { return s.c.Registry() }
+
+// QRDBCluster delegates to the client's QRDBCluster.
+func (s *clusterManagementService) QRDBCluster() (*qrdbcluster.Clients, error) {
+	return s.c.QRDBCluster()
+}
 
 // securityService delegates SecurityService methods to the underlying client.
 // The new Auth() returns an AuthService that composes the existing AuthClient
