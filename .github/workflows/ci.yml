@@ -1,4 +1,15 @@
-# ci-template: v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.66 (handbook 32e4d41, delta port; the CUSTOMIZE blocks and the #2427
+# event rule are kept): under CI_RUNNER_POOL=balanced, a push to main with
+# CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER both non-empty runs
+# preflight on ubuntu-latest. Preflight's runs-on tests only that both are
+# non-empty and never reads the label's value, which `Balanced runner pool
+# (ruling 1137)` validates only inside preflight. The later jobs still take
+# the main-only runners from that step. The template's other v1.66 delta,
+# a merge_group run placed like a same-repository pull request, is not
+# taken: the Dells' runner image refuses it (#2427), so merge_group stays
+# on ubuntu-latest in preflight and hosted in the selection step. The
+# template's runner-labels lint hunk is not taken (see v1.49 below).
 # v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
 # the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
 # (the template's event filter is already covered, more strictly, by
@@ -901,7 +912,17 @@ jobs:
     # main and a same-repository pull request, which is also the #2427 event
     # rule. merge_group and every other event take ubuntu-latest. Without
     # `balanced`, ubuntu-latest on every event, as in v1.64.
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && fromJSON(format('["self-hosted","linux","x64","{0}"]', vars.CI_MAIN_RUNNER_LABEL)) || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.65
+    # v1.66 (handbook 32e4d41; the template's #150 defect): under
+    # `balanced`, a push to main with CI_MAIN_RUNNER_LABEL and
+    # CI_MAIN_RUNNER_LABEL_DOCKER both non-empty takes ubuntu-latest, a known
+    # runner that no pull request job shares. v1.63-v1.65 spliced the raw
+    # label into fromJSON(format(...)) here, before the selection step's
+    # pattern check ran: an invalid value made preflight wait for a runner
+    # that does not exist, add labels, or fail fromJSON. This runs-on now
+    # tests only that both are non-empty. The selection step still validates
+    # both and the later jobs still take the main-only runners from it.
+    # merge_group stays on ubuntu-latest here (#2427, see the file header).
+    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
