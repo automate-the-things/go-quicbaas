@@ -17,7 +17,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -910,7 +909,7 @@ func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time
 		}
 
 		if _, err := m.ProcessDeletion(ctx, request.ID); err != nil {
-			if errors.Is(err, ErrGracePeriodActive) || m.deletionNoLongerPending(ctx, request.ID) {
+			if IsGracePeriodActive(err) || m.deletionNoLongerPending(ctx, request.ID) {
 				continue
 			}
 			report.Failed++

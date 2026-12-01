@@ -761,7 +761,7 @@ var (
 	ErrGracePeriodActive = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
 		Op:   "iam.gdpr.deletion",
-		Err:  &IAMMessageError{Message: "grace period still active"},
+		Err:  &GracePeriodActiveError{},
 	}
 
 	// Invite / passwordless activation errors.
