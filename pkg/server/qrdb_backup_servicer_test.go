@@ -143,6 +143,14 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 	restoreOpts := qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{1, 2}, ValidateFirst: true}
 	res, err := p.RestoreBackup(ctx, restoreOpts)
 	require.NoError(t, err)
+	assert.Equal(t, "bk-1", res.BackupID)
+	assert.Equal(t, []string{"bk-1"}, durable.restores)
+	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{1, 2}}}, durable.opts)
+
+	// Without a durable manager restore goes to the node's backup service.
+	p.durable = nil
+	res, err = p.RestoreBackup(ctx, restoreOpts)
+	require.NoError(t, err)
 	assert.Same(t, stub.result, res)
 	assert.Equal(t, restoreOpts, stub.restore)
 
@@ -392,6 +400,38 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 		ids = append(ids, item.ID)
 	}
 	assert.Contains(t, ids, info.ID)
+
+	// The returned ID restores through the same proxy after the restart.
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/k1", []byte("v2")))
+	res, err := newQRDBBackupServicerProxy(srv).RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
+	require.NoError(t, err)
+	assert.Equal(t, info.ID, res.BackupID)
+	got, err := kv.Get(ctx, "qrdb-backup-proxy/k1")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(got))
+}
+
+func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{result: &qrdbservice.RestoreResult{BackupID: "node"}}
+	durable := &stubDurableBackups{}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	_, err := p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1", DecryptionKey: []byte("key")})
+	assert.True(t, errors.As(err, new(*qrdbBackupEncryptionUnsupportedError)), "restore with key: got %v", err)
+	assert.Empty(t, durable.restores, "a refused restore must never reach the durable manager")
+
+	res, err := p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{0}})
+	require.NoError(t, err)
+	assert.Equal(t, "bk-1", res.BackupID)
+	assert.Equal(t, []string{"bk-1"}, durable.restores)
+	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{0}}}, durable.opts)
+	assert.Empty(t, stub.calls, "restore must not reach the node's in-memory backup service")
+
+	managerErr := errors.New("backup not found")
+	durable.err = managerErr
+	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "missing"})
+	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
 }
 
 func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {

@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
@@ -36,7 +37,9 @@ import (
 //
 // CreateBackup goes to the node's durable backup manager (pkg/backup) and is
 // refused while the node's backup service is not enabled, because the node's
-// qrdb backup service would keep the backup in memory only.
+// qrdb backup service would keep the backup in memory only. RestoreBackup
+// also goes to the durable manager when one is configured, so a backup ID
+// CreateBackup returned is restorable through the same client.
 type qrdbBackupServicerProxy struct {
 	resolve func() qrdbservice.BackupServicer
 	// durable resolves the node's durable backup manager per call. It
@@ -222,6 +225,20 @@ func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) e
 func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbservice.RestoreOptions) (*qrdbservice.RestoreResult, error) {
 	if len(opts.DecryptionKey) > 0 {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "restore"}
+	}
+	// With a durable manager, restore from the durable backup storage, so a
+	// backup ID CreateBackup returned is restorable through the same client.
+	if p.durable != nil {
+		if mgr := p.durable(); mgr != nil {
+			start := time.Now()
+			if err := mgr.RestoreBackup(ctx, opts.BackupID, &backup.RestoreOptions{
+				VerifyChecksum: true,
+				TargetShards:   opts.TargetShards,
+			}); err != nil {
+				return nil, err
+			}
+			return &qrdbservice.RestoreResult{BackupID: opts.BackupID, Duration: time.Since(start)}, nil
+		}
 	}
 	svc, err := p.servicer()
 	if err != nil {
