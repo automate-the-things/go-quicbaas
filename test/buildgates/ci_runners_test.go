@@ -1487,3 +1487,47 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 		}
 	}
 }
+
+// TestRunnerSelect_RuleVars: the selector reads its ci-template v1.62 to
+// v1.64 inputs from the event and the repository variables: the
+// repository's visibility and the 600 s wait limit (v1.62), the main-only
+// runner labels (v1.63) and the pool switch (v1.64). The behavioural cases
+// set these env names themselves, so only this test pins their sources.
+func TestRunnerSelect_RuleVars(t *testing.T) {
+	env, _ := selectorStep(t)
+	for k, want := range map[string]string{
+		"PRIVATE":    "${{ github.event.repository.private }}",
+		"WAIT_LIMIT": "600",
+		"ML":         "${{ vars.CI_MAIN_RUNNER_LABEL }}",
+		"MLD":        "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
+		"POOL":       "${{ vars.CI_RUNNER_POOL }}",
+	} {
+		if env[k] != want {
+			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
+		}
+	}
+}
+
+// TestRunnerSelect_OverflowWaitIsStrict: ci-template v1.62 overflows to
+// hosted only on a wait past WAIT_LIMIT; a wait at the limit is a tie and
+// stays self-hosted. The behavioural cases cannot hit the exact second, so
+// the comparison is pinned here.
+func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
+	_, run := selectorStep(t)
+	const want = `[ "${PRIVATE:-}" = false ] && { [ "$W1" -gt "$WAIT_LIMIT" ] || [ "$W2" -gt "$WAIT_LIMIT" ]; }`
+	if strings.Count(run, want) != 1 {
+		t.Errorf("step %q does not overflow exactly once on %s (ci-template v1.62: a wait at the limit stays self-hosted)", selectorStepName, want)
+	}
+	if strings.Contains(run, `-ge "$WAIT_LIMIT"`) {
+		t.Errorf("step %q compares a wait with -ge; a wait at WAIT_LIMIT must stay self-hosted (ci-template v1.62)", selectorStepName)
+	}
+}
+
+// TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
+// ci-template version its rules follow, v1.65.
+func TestCIHeaderNamesTemplateVersion(t *testing.T) {
+	first, _, _ := strings.Cut(string(readCI(t)), "\n")
+	if !strings.HasPrefix(first, "# ci-template: v1.65 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.65 ")
+	}
+}
