@@ -152,6 +152,14 @@ type DefaultFederationManager struct {
 	// fails closed (no gate => cannot verify the admin => deny). It is never
 	// consulted for non-system tenants, which federate independently.
 	bootstrapGate AdminPresenceChecker
+
+	// providerLinkMu orders link writes against provider deletion. A link
+	// write holds it shared from its final provider check through the
+	// write; DeleteProvider holds it exclusively. A write that passed its
+	// check therefore lands before the delete, which removes it, and a
+	// write that checks after the delete finds the provider gone or
+	// re-registered and is refused. The lock is in process only.
+	providerLinkMu sync.RWMutex
 }
 
 // FederationManagerOption configures the federation manager.
@@ -455,6 +463,12 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"tenant ID and provider ID are required", nil)
 	}
+
+	// No link write runs from here through the removal of the provider
+	// record: a write that passed its provider check finishes first and its
+	// link is removed below, and a later write finds the provider gone.
+	m.providerLinkMu.Lock()
+	defer m.providerLinkMu.Unlock()
 
 	provider, err := m.providerStorage.GetProvider(ctx, tenantID, providerID)
 	if err != nil {
@@ -814,12 +828,8 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// The provider must still be the one read above: a delete and re-create
 	// under the same ID while the claims were fetched refuses the link. This
 	// is the last step before the link is written.
-	if err := m.confirmProviderCurrent(ctx, tenantID, provider, "iam.federation.link"); err != nil {
+	if err := m.createLinkForCurrentProvider(ctx, tenantID, provider, "iam.federation.link", identity); err != nil {
 		return err
-	}
-	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
-		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
-			"failed to create identity link", err)
 	}
 
 	// Log audit event
@@ -1275,12 +1285,8 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				Updated:       now,
 			}
 
-			if err := m.confirmProviderCurrent(ctx, state.TenantID, provider, "iam.federation.process"); err != nil {
+			if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
 				return nil, err
-			}
-			if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
-				return nil, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
-					"failed to create identity link", err)
 			}
 
 			return m.generateTokenResult(ctx, user, identity, false, scopeResolution)
@@ -1317,12 +1323,8 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		Updated:       now,
 	}
 
-	if err := m.confirmProviderCurrent(ctx, state.TenantID, provider, "iam.federation.process"); err != nil {
+	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
 		return nil, err
-	}
-	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
-		return nil, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
-			"failed to create identity link", err)
 	}
 
 	return m.generateTokenResult(ctx, user, identity, true, scopeResolution)
@@ -1379,6 +1381,22 @@ func (m *DefaultFederationManager) confirmProviderCurrent(ctx context.Context, t
 			Op:   op,
 			Err:  &ProviderChangedError{ProviderID: provider.ID},
 		}
+	}
+	return nil
+}
+
+// createLinkForCurrentProvider makes the final provider check and writes the
+// link as one step against DeleteProvider: both run under providerLinkMu
+// held shared, so a delete and re-registration of the provider ID cannot
+// fall between them. A refused check returns its error unwrapped.
+func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Context, tenantID string, provider *ExternalProvider, op string, identity *FederatedIdentity) error {
+	m.providerLinkMu.RLock()
+	defer m.providerLinkMu.RUnlock()
+	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
+		return err
+	}
+	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
+		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
 	}
 	return nil
 }

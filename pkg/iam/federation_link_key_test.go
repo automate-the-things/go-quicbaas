@@ -19,6 +19,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -678,6 +679,156 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// pausingLinkStore pauses the first CreateLink before it writes, which is
+// after the flow's final successful provider read, until release is closed.
+type pausingLinkStore struct {
+	*MemoryFederationStorage
+	paused  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newPausingLinkStore() *pausingLinkStore {
+	return &pausingLinkStore{
+		MemoryFederationStorage: NewMemoryFederationStorage(),
+		paused:                  make(chan struct{}),
+		release:                 make(chan struct{}),
+	}
+}
+
+func (p *pausingLinkStore) CreateLink(ctx context.Context, link *FederatedIdentity) error {
+	first := false
+	p.once.Do(func() { first = true })
+	if first {
+		close(p.paused)
+		<-p.release
+	}
+	return p.MemoryFederationStorage.CreateLink(ctx, link)
+}
+
+// TestProviderReplacedDuringLinkWrite_LinkDoesNotBind: a link write that
+// passed its final provider check pauses; the provider is deleted and its ID
+// registered again; then the write resumes. The link of the old provider
+// must not resolve for the replacement.
+func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
+	ctx := context.Background()
+	type flowSetup struct {
+		manager    *DefaultFederationManager
+		inner      *MemoryProviderStorage
+		links      *pausingLinkStore
+		loaded     *ExternalProvider
+		externalID string
+		run        func() error
+	}
+	newSetup := func(t *testing.T, provider *ExternalProvider) flowSetup {
+		inner := NewMemoryProviderStorage()
+		links := newPausingLinkStore()
+		manager, _, _ := newKeyTestManager(t, inner, links)
+		provider.ApplyDefaults()
+		return flowSetup{manager: manager, inner: inner, links: links, loaded: persistTestProvider(t, inner, provider)}
+	}
+	callbackFlow := func(t *testing.T, id string, autoProvision, linkUser bool, sub, email string) flowSetup {
+		provider := createTestProvider("tenant1", "okta")
+		provider.ID = id
+		provider.AutoProvision = autoProvision
+		provider.AllowLinking = !autoProvision
+		s := newSetup(t, provider)
+		if linkUser {
+			_, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: email, Username: "linkable"})
+			require.NoError(t, err)
+		}
+		claims := map[string]interface{}{"sub": sub, "email": email, "email_verified": true}
+		state := &FederationCallbackState{Nonce: "n", ProviderID: id, TenantID: "tenant1"}
+		s.externalID = sub
+		s.run = func() error {
+			_, err := s.manager.processAuthentication(ctx, s.loaded, claims, state)
+			return err
+		}
+		return s
+	}
+	flows := []struct {
+		name  string
+		setup func(t *testing.T) flowSetup
+	}{
+		{"LinkAccount", func(t *testing.T) flowSetup {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+			}))
+			t.Cleanup(srv.Close)
+			provider := createTestProvider("tenant1", "okta")
+			provider.ID = "provider-link"
+			provider.UserInfoURL = srv.URL
+			s := newSetup(t, provider)
+			user, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
+				ID: "user-link", Email: "u@example.com", Username: "ulink",
+			})
+			require.NoError(t, err)
+			s.externalID = "ext-abc"
+			s.run = func() error { return s.manager.LinkAccount(ctx, user.ID, "tenant1", s.loaded.ID, "ext-token") }
+			return s
+		}},
+		{"email", func(t *testing.T) flowSetup {
+			return callbackFlow(t, "provider-email", false, true, "link-user", "linkable@example.com")
+		}},
+		{"JIT", func(t *testing.T) flowSetup {
+			return callbackFlow(t, "provider-jit", true, false, "jit-user", "jit@example.com")
+		}},
+	}
+
+	for _, flow := range flows {
+		t.Run(flow.name, func(t *testing.T) {
+			s := flow.setup(t)
+			writeDone := make(chan error, 1)
+			go func() { writeDone <- s.run() }()
+			<-s.links.paused
+
+			replaceDone := make(chan error, 1)
+			go func() {
+				delCtx := withRolesAssign(tenantctx.WithTenant(ctx, "tenant1"))
+				if err := s.manager.DeleteProvider(delCtx, "tenant1", s.loaded.ID); err != nil {
+					replaceDone <- err
+					return
+				}
+				next := *s.loaded
+				next.Created = s.loaded.Created.Add(time.Second)
+				replaceDone <- s.inner.CreateProvider(ctx, &next)
+			}()
+
+			// Resume the write once the replacement has finished or is
+			// waiting for the paused write: a waiting writer makes
+			// TryRLock fail.
+			replaced := false
+			for !replaced {
+				select {
+				case err := <-replaceDone:
+					require.NoError(t, err)
+					replaced = true
+					continue
+				default:
+				}
+				if !s.manager.providerLinkMu.TryRLock() {
+					break
+				}
+				s.manager.providerLinkMu.RUnlock()
+				runtime.Gosched()
+			}
+			close(s.links.release)
+			writeErr := <-writeDone
+			if !replaced {
+				require.NoError(t, <-replaceDone)
+			}
+
+			current, err := s.inner.GetProvider(ctx, "tenant1", s.loaded.ID)
+			require.NoError(t, err)
+			require.False(t, current.Created.Equal(s.loaded.Created), "the ID names the replacement provider")
+			_, err = s.links.GetLinkByExternal(ctx, s.loaded.ID, s.externalID)
+			assert.ErrorIs(t, err, ErrLinkNotFound,
+				"the link written for the old provider does not resolve for the replacement (write err: %v)", writeErr)
+		})
 	}
 }
 
