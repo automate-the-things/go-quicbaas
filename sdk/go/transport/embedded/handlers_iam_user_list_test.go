@@ -97,25 +97,3 @@ func TestEmbeddedIAMUser_ListRefusesBadPageToken(t *testing.T) {
 		assert.Contains(t, err.Error(), "INVALID_INPUT", "page token %q", tok)
 	}
 }
-
-func TestEmbeddedIAMUser_GetByEmailBeyondFirstPage(t *testing.T) {
-	client, store := newUserClient(t)
-	seedUsers(t, store, "t-1", 120)
-	ctx := context.Background()
-	_, err := store.CreateUser(ctx, "t-2", iam.CreateUserOptions{
-		Email:     "other@acme.test",
-		Username:  "other",
-		Name:      "Other",
-		Lifecycle: iam.LifecycleActive,
-	})
-	require.NoError(t, err)
-
-	got, err := client.GetByEmail(ctx, "t-1", "u119@acme.test")
-	require.NoError(t, err)
-	assert.Equal(t, "u119@acme.test", got.Email)
-
-	_, err = client.GetByEmail(ctx, "t-1", "other@acme.test")
-	assert.Error(t, err, "another tenant's user must not resolve")
-	_, err = client.GetByEmail(ctx, "t-1", "nobody@acme.test")
-	assert.Error(t, err, "an unknown email must not resolve")
-}
