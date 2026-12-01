@@ -14,6 +14,7 @@
 package buildgates
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,7 +29,7 @@ func repoMakeDryRunVars(t *testing.T, target string, vars ...string) string {
 	t.Helper()
 	args := append([]string{"-n", "--no-print-directory", "-C", repoRoot, target}, vars...)
 	cmd := exec.Command("make", args...)
-	cmd.Env = append(os.Environ(), "GOPROXY=off")
+	cmd.Env = cleanMakeEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n %s %v: %v\n%s", target, vars, err, out)
@@ -40,7 +41,7 @@ func repoMakeDryRunVars(t *testing.T, target string, vars ...string) string {
 // once: each binary gets budget/p CPUs for GOMAXPROCS and -parallel, so the
 // job as a whole stays within its cgroup quota.
 func TestCoverageShardSplitsTheCPUBudget(t *testing.T) {
-	out := repoMakeDryRunVars(t, "coverage-shard", "TEST_CPU_BUDGET=16")
+	out := repoMakeDryRunVars(t, "coverage-shard", "TEST_CPU_BUDGET=16", "TEST_P=2")
 	for _, want := range []string{"GOMAXPROCS=8", "-p 2", "-parallel 8"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("make -n coverage-shard TEST_CPU_BUDGET=16 lacks %q:\n%s", want, out)
@@ -49,8 +50,8 @@ func TestCoverageShardSplitsTheCPUBudget(t *testing.T) {
 }
 
 func TestCPUBudgetNeverDropsBelowOne(t *testing.T) {
-	out := repoMakeDryRunVars(t, "coverage-shard", "TEST_CPU_BUDGET=1")
-	for _, want := range []string{"GOMAXPROCS=1", "-parallel 1"} {
+	out := repoMakeDryRunVars(t, "coverage-shard", "TEST_CPU_BUDGET=1", "TEST_P=2")
+	for _, want := range []string{"GOMAXPROCS=1", "-p 1 -parallel 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("make -n coverage-shard TEST_CPU_BUDGET=1 lacks %q:\n%s", want, out)
 		}
@@ -70,7 +71,7 @@ func TestEveryCITestTargetCarriesTheSplit(t *testing.T) {
 	}
 	for target, prereqs := range targets {
 		t.Run(target, func(t *testing.T) {
-			args := []string{"TEST_CPU_BUDGET=16"}
+			args := []string{"TEST_CPU_BUDGET=16", "TEST_P=2"}
 			for _, p := range prereqs {
 				args = append(args, "-o", p)
 			}
@@ -98,6 +99,25 @@ func TestEveryCITestTargetCarriesTheSplit(t *testing.T) {
 // env plus GOPROXY=off, and returns the trimmed output.
 func makePrint(t *testing.T, env []string, variable string, vars ...string) string {
 	t.Helper()
+	args := append([]string{"-s", "--no-print-directory", "-C", repoRoot, "print-" + variable}, vars...)
+	cmd := exec.Command("make", args...)
+	cmd.Env = cleanMakeEnv(env...)
+	// Read stdout only: make may warn on stderr (for example when whoami
+	// finds no passwd entry), and that text is not part of the value.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("make -s print-%s %v (env %v): %v\nstdout:\n%s\nstderr:\n%s", variable, vars, env, err, out, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// cleanMakeEnv is the process environment without the names that steer the
+// CPU budget (GOMAXPROCS, TEST_CPU_BUDGET, TEST_P, TEST_CPU_MAX_FILE) or
+// that carry a calling make's command-line variables into a nested make
+// (MAKEFLAGS, MFLAGS, MAKELEVEL), plus GOPROXY=off and extra.
+func cleanMakeEnv(extra ...string) []string {
 	strip := []string{"GOMAXPROCS=", "TEST_CPU_BUDGET=", "TEST_P=", "TEST_CPU_MAX_FILE=", "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL="}
 	var cmdEnv []string
 	for _, kv := range os.Environ() {
@@ -113,15 +133,7 @@ func makePrint(t *testing.T, env []string, variable string, vars ...string) stri
 		}
 	}
 	cmdEnv = append(cmdEnv, "GOPROXY=off")
-	cmdEnv = append(cmdEnv, env...)
-	args := append([]string{"-s", "--no-print-directory", "-C", repoRoot, "print-" + variable}, vars...)
-	cmd := exec.Command("make", args...)
-	cmd.Env = cmdEnv
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("make -s print-%s %v (env %v): %v\n%s", variable, vars, env, err, out)
-	}
-	return strings.TrimSpace(string(out))
+	return append(cmdEnv, extra...)
 }
 
 // TestCPUBudgetDerivation pins how the Makefile derives the test CPU budget:
@@ -137,7 +149,14 @@ func TestCPUBudgetDerivation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("nproc printed %q: %v", nprocStr, err)
 	}
-	nprocBin := nproc / 2
+	nprocJobs := 2
+	if nproc < nprocJobs {
+		nprocJobs = nproc
+	}
+	if nprocJobs < 1 {
+		nprocJobs = 1
+	}
+	nprocBin := nproc / nprocJobs
 	if nprocBin < 1 {
 		nprocBin = 1
 	}
@@ -148,15 +167,18 @@ func TestCPUBudgetDerivation(t *testing.T) {
 		env        []string
 		testP      string
 		wantBudget string
+		wantJobs   string
 		wantBin    string
 	}{
-		{"16-CPU quota", "1600000 100000\n", nil, "", "16", "8"},
-		{"fractional quota rounds up", "150000 100000\n", nil, "", "2", "1"},
-		{"half a CPU", "50000 100000\n", nil, "", "1", "1"},
-		{"4 binaries", "1600000 100000\n", nil, "4", "16", "4"},
-		{"no quota uses GOMAXPROCS", "max 100000\n", []string{"GOMAXPROCS=6"}, "", "6", "3"},
-		{"no file uses GOMAXPROCS", "", []string{"GOMAXPROCS=5"}, "", "5", "2"},
-		{"no file and no GOMAXPROCS uses nproc", "", nil, "", nprocStr, strconv.Itoa(nprocBin)},
+		{"16-CPU quota", "1600000 100000\n", nil, "", "16", "2", "8"},
+		{"fractional quota rounds up", "150000 100000\n", nil, "", "2", "2", "1"},
+		{"half a CPU", "50000 100000\n", nil, "", "1", "1", "1"},
+		{"4 binaries", "1600000 100000\n", nil, "4", "16", "4", "4"},
+		{"1-CPU quota with TEST_P=4", "100000 100000\n", nil, "4", "1", "1", "1"},
+		{"3 CPUs with TEST_P=4", "300000 100000\n", nil, "4", "3", "3", "1"},
+		{"no quota uses GOMAXPROCS", "max 100000\n", []string{"GOMAXPROCS=6"}, "", "6", "2", "3"},
+		{"no file uses GOMAXPROCS", "", []string{"GOMAXPROCS=5"}, "", "5", "2", "2"},
+		{"no file and no GOMAXPROCS uses nproc", "", nil, "", nprocStr, strconv.Itoa(nprocJobs), strconv.Itoa(nprocBin)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,6 +194,9 @@ func TestCPUBudgetDerivation(t *testing.T) {
 			}
 			if got := makePrint(t, tc.env, "TEST_CPU_BUDGET", vars...); got != tc.wantBudget {
 				t.Errorf("TEST_CPU_BUDGET = %q, want %q", got, tc.wantBudget)
+			}
+			if got := makePrint(t, tc.env, "TEST_JOBS", vars...); got != tc.wantJobs {
+				t.Errorf("TEST_JOBS = %q, want %q", got, tc.wantJobs)
 			}
 			if got := makePrint(t, tc.env, "TEST_BIN_CPUS", vars...); got != tc.wantBin {
 				t.Errorf("TEST_BIN_CPUS = %q, want %q", got, tc.wantBin)

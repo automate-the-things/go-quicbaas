@@ -42,12 +42,13 @@ GOCMD ?= go
 GOBUILD := $(GOCMD) build
 GOTEST := $(GOCMD) test
 
-# Test CPU budget. go test -p runs TEST_P test binaries at once, and each one
-# otherwise takes the job's full GOMAXPROCS (and -parallel defaults to it), so
-# a job used about TEST_P times its CPU quota. The budget is the cgroup v2
+# Test CPU budget. go test -p runs that many test binaries at once, and each
+# one otherwise takes the job's full GOMAXPROCS (and -parallel defaults to it),
+# so a job used about -p times its CPU quota. The budget is the cgroup v2
 # quota (ceil(quota/period) from $(TEST_CPU_MAX_FILE), the cgroup v2 cpu.max),
-# else $GOMAXPROCS, else nproc, else 1; each binary gets budget/TEST_P CPUs,
-# never fewer than 1.
+# else $GOMAXPROCS, else nproc, else 1. go test runs min(TEST_P, budget)
+# binaries at once (TEST_JOBS), and each gets budget/TEST_JOBS CPUs, never
+# fewer than 1, so the job never runs more test binaries than it has CPUs.
 # Override with TEST_CPU_BUDGET=<n> and TEST_P=<n>; TEST_CPU_MAX_FILE names
 # another cpu.max (tests).
 TEST_CPU_MAX_FILE ?= /sys/fs/cgroup/cpu.max
@@ -59,9 +60,10 @@ TEST_CPU_BUDGET := $(shell q=max; p=100000; \
 	elif [ -n "$$GOMAXPROCS" ]; then echo "$$GOMAXPROCS"; \
 	else nproc 2>/dev/null || echo 1; fi)
 endif
-TEST_BIN_CPUS := $(shell n=$$(( $(TEST_CPU_BUDGET) / $(TEST_P) )); [ $$n -ge 1 ] || n=1; echo $$n)
+TEST_JOBS := $(shell b=$(TEST_CPU_BUDGET); p=$(TEST_P); [ $$p -le $$b ] 2>/dev/null || p=$$b; [ $$p -ge 1 ] 2>/dev/null || p=1; echo $$p)
+TEST_BIN_CPUS := $(shell n=$$(( $(TEST_CPU_BUDGET) / $(TEST_JOBS) )); [ $$n -ge 1 ] || n=1; echo $$n)
 TEST_CPU_ENV := GOMAXPROCS=$(TEST_BIN_CPUS)
-TEST_CPU_FLAGS := -p $(TEST_P) -parallel $(TEST_BIN_CPUS)
+TEST_CPU_FLAGS := -p $(TEST_JOBS) -parallel $(TEST_BIN_CPUS)
 GOGET := $(GOCMD) get
 GOMOD := $(GOCMD) mod
 GOFMT ?= gofmt
