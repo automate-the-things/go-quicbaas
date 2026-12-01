@@ -23,8 +23,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -214,18 +214,15 @@ func (s *Server) authorizeRoleCeiling(w http.ResponseWriter, r *http.Request, te
 }
 
 // authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
-// caller's grants in tenantID: it gathers every found role's permissions and
-// runs authorizeRoleCeiling once. A role that does not exist is skipped here;
-// the store's own validation refuses it with its existing error. Any other
-// lookup error is answered through handleServiceError.
+// caller's grants in tenantID: it gathers every named role's permissions and
+// runs authorizeRoleCeiling once. A role that does not exist is refused as not
+// found before any decision is asked, and nothing is written. Every lookup
+// error, not found included, is answered through handleServiceError.
 func (s *Server) authorizeRoleIDsCeiling(ctx context.Context, w http.ResponseWriter, r *http.Request, store *iam.IdentityStore, tenantID string, roleIDs []string) bool {
 	var permissions []string
 	for _, id := range roleIDs {
 		role, err := store.GetRole(ctx, tenantID, id)
 		if err != nil {
-			if iam.IsRoleNotFound(err) {
-				continue
-			}
 			s.handleServiceError(w, r, err)
 			return false
 		}
