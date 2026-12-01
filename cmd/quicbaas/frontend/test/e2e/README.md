@@ -6,7 +6,7 @@ These Playwright specs drive the web UI against a real `quicbaasd`. `playwright.
 
 One row per route name in `src/stores/router.svelte.ts` (`RouteName`). Alias paths that resolve to the same route name are listed in that route's "Hash paths" cell and have no row of their own. `test/e2eCoverageMatrix.test.ts` fails when a route name has no row, when a row names something that is not a route name, or when a row names a spec file that does not exist.
 
-`test/e2eNoRouteMocks.test.ts` fails when a file under `test/e2e/` intercepts the server (Playwright route or fulfill calls); its allowlist names the files that still do.
+`test/e2eNoRouteMocks.test.ts` fails when a file under `test/e2e/` intercepts the server (Playwright route or fulfill calls); no file is exempt.
 
 Flow words: render, list, create, edit, delete, detail, error (validation or failure state), gated (the capability-gated state), nav (links and navigation).
 
@@ -54,7 +54,7 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `accounts` | `#/accounts` | render, list (search), create, edit (set default, revoke), detail (usage), delete, error (validation) | none | `accounts_view.spec.ts` |
 | `attention` | `#/attention` | render, list (filter), edit (answer, close), error (validation), nav (to task) | none | `attention_view.spec.ts` |
 | `cluster` | `#/cluster` | render, detail (mode, node, shards) | error | `cluster_view.spec.ts`, `bug_regressions.spec.ts`, `light_theme_contrast.spec.ts` |
-| `nodes` | `#/nodes` | render, list (stubbed with page.route), nav | list against a real daemon | `nodes_view.spec.ts` |
+| `nodes` | `#/nodes` | render, list (rows, shard leaders and Total matched to the daemon's GET /api/v1/cluster/nodes), nav | list with several members (the shared e2e daemon is a single node; covered by NodesView.test.ts) | `nodes_view.spec.ts` |
 | `invite-activate` | `#/invite/:tenant/:token` | render, detail (invite metadata), create (passkey registration), error (invalid token) | none | `bootstrap_activate.spec.ts` |
 | `not-found` | any unmapped path | an unmapped hash does not render the activation view | render (the not-found view itself) | `bootstrap_activate.spec.ts` |
 <!-- coverage-matrix:end -->

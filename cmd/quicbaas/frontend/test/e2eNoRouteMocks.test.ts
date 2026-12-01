@@ -7,9 +7,8 @@
  * route, fulfill or routeFromHAR call). Observe traffic with
  * `page.on('request')` or `page.waitForRequest` instead.
  *
- * The allowlist names exactly the files that still mock. Later slices convert
- * them and empty the list; an entry that no longer mocks fails test (c), so
- * the list stays exact.
+ * There is no allowlist: test (c) fails if one is reintroduced, so a file
+ * that intercepts the server must be converted, not exempted.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
@@ -23,8 +22,8 @@ const E2E_DIR = resolve(__dirname, 'e2e');
 
 const MOCK_PATTERN = /\.route\s*\(|\.fulfill\s*\(|\.routeFromHAR\s*\(/;
 
-// Files that still mock the server. Later slices convert them and remove them from this list; it must end empty.
-const ALLOWLIST = ['nodes_view.spec.ts'];
+// Every file under test/e2e reaches the real daemon. Keep this list empty; test (c) fails if an entry is added.
+const ALLOWLIST: string[] = [];
 
 function e2eFiles(): string[] {
   const out: string[] = [];
@@ -66,11 +65,14 @@ describe('e2e specs reach the real daemon (no route mocks)', () => {
     },
   );
 
-  it.each(ALLOWLIST)('(c) allowlisted %s exists and still mocks', (f) => {
-    expect(existsSync(resolve(E2E_DIR, f)), `${f} is on the allowlist but does not exist`).toBe(true);
-    expect(
-      mockLines(f).length,
-      `${f} no longer mocks the server: remove it from the allowlist`,
-    ).toBeGreaterThan(0);
+  it('(c) the allowlist is empty', () => {
+    for (const f of ALLOWLIST) {
+      expect(existsSync(resolve(E2E_DIR, f)), `${f} is on the allowlist but does not exist`).toBe(true);
+      expect(
+        mockLines(f).length,
+        `${f} no longer mocks the server: remove it from the allowlist`,
+      ).toBeGreaterThan(0);
+    }
+    expect(ALLOWLIST, 'no file under test/e2e may mock the server').toEqual([]);
   });
 });
