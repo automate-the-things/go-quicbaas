@@ -133,6 +133,9 @@ func goListDeps(tags []string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
+// listDeps lists a pass's dependencies; tests replace it with a fixed list.
+var listDeps = goListDeps
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -152,7 +155,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	findings := 0
 	for _, p := range passes {
-		pkgs, err := goListDeps(p.tags)
+		pkgs, err := listDeps(p.tags)
 		if err != nil {
 			fmt.Fprintln(stderr, "check-cloud-free:", err)
 			return gate.ExitToolError
