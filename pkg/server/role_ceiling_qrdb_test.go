@@ -1,3 +1,5 @@
+//go:build rest && !integration
+
 package server
 
 import (
