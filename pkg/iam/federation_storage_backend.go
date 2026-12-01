@@ -346,8 +346,13 @@ func (s *BackendFederationStorage) resolveExternal(ctx context.Context, key, pro
 // legacy entry whose record carries the pair. A lookup that fails other than
 // not-found is returned, so a create or update cannot proceed on it.
 func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, providerID, externalID string) (bool, error) {
+	// Only a not-found answer from the index may fall through to the legacy
+	// key: any other failure leaves the pair undecided, and treating it as
+	// free would let the write overwrite an occupied index entry.
 	if _, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
 		return true, nil
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
 	}
 	_, err := s.resolveExternal(ctx, legacyLinkExternalIdxKey(providerID, externalID), providerID, externalID)
 	if err == nil {

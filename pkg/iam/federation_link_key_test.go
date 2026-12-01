@@ -1118,6 +1118,38 @@ func TestLinkKeyCover_BackendUpdateLink_Refusals(t *testing.T) {
 	requireErrorCode(t, err, dberrors.ErrInternal)
 }
 
+// TestLinkTaken_IndexGetErrorRefusesWrite: a read of the length-prefixed
+// external index that fails for any reason other than not-found must refuse
+// the link write. Falling through to the legacy key would answer "not taken"
+// for a pair whose link only has the new index entry, and the write would
+// overwrite that entry.
+func TestLinkTaken_IndexGetErrorRefusesWrite(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	held := testLink("acme", 1, "l-held", "p", "held")
+	require.NoError(t, store.CreateLink(ctx, held))
+	other := testLink("acme", 2, "l-other", "p", "other")
+	require.NoError(t, store.CreateLink(ctx, other))
+
+	fail.failOn("Get", linkExternalIdxKey("p", "held"))
+	err := store.CreateLink(ctx, testLink("acme", 3, "l-dup", "p", "held"))
+	assert.ErrorIs(t, err, errLinkCoverKV, "a failed index read refuses CreateLink")
+
+	moved := *other
+	moved.ExternalID = "held"
+	err = store.UpdateLink(ctx, &moved)
+	assert.ErrorIs(t, err, errLinkCoverKV, "a failed index read refuses UpdateLink")
+
+	fail.failOn("", "")
+	got, err := store.GetLinkByExternal(ctx, "p", "held")
+	require.NoError(t, err)
+	assert.Equal(t, held.ID, got.ID, "the existing index entry is intact")
+	_, err = store.GetLink(ctx, ensureTenantEncoded("acme", "l-dup"))
+	assert.Error(t, err, "the refused link was not written")
+	got, err = store.GetLinkByExternal(ctx, "p", "other")
+	require.NoError(t, err)
+	assert.Equal(t, other.ID, got.ID, "the refused update left the other link in place")
+}
+
 func TestLinkKeyCover_BackendDeleteUserLinks_StoreErrors(t *testing.T) {
 	fail, store, ctx := newLinkCoverBackend(t)
 
