@@ -16,7 +16,6 @@ package iam
 import (
 	"context"
 	"errors"
-	"sort"
 	"strconv"
 	"testing"
 	"time"
@@ -91,16 +90,45 @@ func adminLinkDirectory(t *testing.T, u *User) stubLinkDirectory {
 
 func anyAdministrativePermission(t *testing.T) string {
 	t.Helper()
+	const p = "orchestrator:broadcast"
+	requireWildcardOnlyAdminPermission(t, p)
+	return p
+}
+
+// requireWildcardOnlyAdminPermission fails the test unless p is a registered
+// permission the built-in User role is not granted: the tests use it as a
+// concrete permission Admin holds only through a wildcard grant.
+func requireWildcardOnlyAdminPermission(t *testing.T, p string) {
+	t.Helper()
+	if !qrdbsdk.IsPermissionRegistered(qrdbsdk.Permission(p)) {
+		t.Fatalf("%s is not a registered permission", p)
+	}
+	if qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, qrdbsdk.Permission(p)) {
+		t.Fatalf("the built-in User role is granted %s", p)
+	}
+}
+
+func TestAdministrativePermissions_CoversWildcardAndOwnerMembers(t *testing.T) {
+	const broadcast = "orchestrator:broadcast"
+	requireWildcardOnlyAdminPermission(t, broadcast)
 	admin := administrativePermissions()
-	perms := make([]string, 0, len(admin))
-	for p := range admin {
-		perms = append(perms, p)
+	if !isAdministrativePermission(admin, broadcast) {
+		t.Errorf("%s is not administrative, want administrative", broadcast)
 	}
-	if len(perms) == 0 {
-		t.Fatal("the permission registry defines no administrative permission")
+	mismatches := 0
+	for _, p := range qrdbsdk.AllPermissions() {
+		if qrdbsdk.PermissionResource(p) == "*" || qrdbsdk.PermissionAction(p) == "*" {
+			continue
+		}
+		userGranted := qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleUser, p)
+		if got := isAdministrativePermission(admin, string(p)); got == userGranted {
+			t.Errorf("%s: administrative = %v, User granted = %v", p, got, userGranted)
+			mismatches++
+			if mismatches >= 10 {
+				t.Fatal("stopping after 10 mismatches")
+			}
+		}
 	}
-	sort.Strings(perms)
-	return perms[0]
 }
 
 func testLinkGuard(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentialLister) LinkTargetGuard {
@@ -211,6 +239,7 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 	owner := plainLinkDirectory(user, &Role{ID: "owner-role", Name: "team", Permissions: []string{ordinaryPerm}})
 	adminNamed := plainLinkDirectory(user, &Role{ID: "role-admin-like", Name: "admin", Permissions: []string{ordinaryPerm}})
 	wildcard := plainLinkDirectory(user, &Role{ID: "role-wild", Name: "ops", Permissions: []string{"kv:*"}})
+	wildcardMember := plainLinkDirectory(user, &Role{ID: "role-broadcast", Name: "notify", Permissions: []string{"orchestrator:broadcast"}})
 	roleErr := plainLinkDirectory(user, &Role{ID: "role-x", Name: "x"})
 	roleErr.roleErr = errors.New("role store down")
 	dangling := plainLinkDirectory(user)
@@ -230,6 +259,7 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 		{"custom-named role with an administrative permission is refused", testLinkGuard(adminLinkDirectory(t, user), NewMemoryMFAStorage(), lister), user, false},
 		{"admin-named role without an administrative permission is eligible", testLinkGuard(adminNamed, NewMemoryMFAStorage(), lister), user, true},
 		{"wildcard permission is refused", testLinkGuard(wildcard, NewMemoryMFAStorage(), lister), user, false},
+		{"role with a concrete permission Admin holds through a wildcard is refused", testLinkGuard(wildcardMember, NewMemoryMFAStorage(), lister), user, false},
 		{"tenant owner is refused", testLinkGuard(owner, NewMemoryMFAStorage(), lister), user, false},
 		{"role read error is refused", testLinkGuard(roleErr, NewMemoryMFAStorage(), lister), user, false},
 		{"unreadable role is refused", testLinkGuard(dangling, NewMemoryMFAStorage(), lister), user, false},
