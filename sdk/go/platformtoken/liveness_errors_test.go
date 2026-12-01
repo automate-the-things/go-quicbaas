@@ -28,6 +28,11 @@ import (
 func TestIsStoreUnavailable(t *testing.T) {
 	live := func(cause error) error { return &LivenessCheckError{Cause: cause} }
 	coded := func(code qrdbsdk.ErrorCode) error { return &qrdbsdk.QRDBError{Code: code} }
+	// internal is the shape an adapter gives an error it does not
+	// recognise: an ErrInternal coded error wrapping the original cause.
+	internal := func(inner error) error {
+		return &qrdbsdk.QRDBError{Code: qrdbsdk.ErrInternal, Op: "iam.user.qrdb.get", Err: inner}
+	}
 
 	tests := []struct {
 		name string
@@ -46,6 +51,16 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"grpc deadline exceeded", live(status.Error(codes.DeadlineExceeded, "x")), true},
 		{"context deadline", live(context.DeadlineExceeded), true},
 		{"wrapped liveness error", fmt.Errorf("x: %w", live(coded(qrdbsdk.ErrUnavailable))), true},
+		{"internal-wrapped unavailable", live(internal(coded(qrdbsdk.ErrUnavailable))), true},
+		{"internal-wrapped leader not available", live(internal(coded(qrdbsdk.ErrLeaderNotAvailable))), true},
+		{"internal-wrapped cluster not ready", live(internal(coded(qrdbsdk.ErrClusterNotReady))), true},
+		{"internal-wrapped timeout", live(internal(coded(qrdbsdk.ErrTimeout))), true},
+		{"internal-wrapped deadline exceeded code", live(internal(coded(qrdbsdk.ErrDeadlineExceeded))), true},
+		{"internal-wrapped then fmt-wrapped", live(fmt.Errorf("liveness: %w", internal(coded(qrdbsdk.ErrLeaderNotAvailable)))), true},
+		{"internal-wrapped twice", live(internal(internal(coded(qrdbsdk.ErrLeaderNotAvailable)))), true},
+		{"internal-wrapped sdk not leader", live(internal(&qrdbsdk.NotLeaderError{})), true},
+		{"internal-wrapped grpc unavailable", live(internal(status.Error(codes.Unavailable, "x"))), true},
+		{"internal-wrapped context deadline", live(internal(context.DeadlineExceeded)), true},
 
 		{"nil", nil, false},
 		{"non-liveness unavailable", coded(qrdbsdk.ErrUnavailable), false},
@@ -57,6 +72,10 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"grpc permission denied", live(status.Error(codes.PermissionDenied, "x")), false},
 		{"context canceled", live(context.Canceled), false},
 		{"token inactive", &TokenInactiveError{Subject: "u1"}, false},
+		{"internal-wrapped nil", live(internal(nil)), false},
+		{"internal-wrapped plain", live(internal(errors.New("boom"))), false},
+		{"internal-wrapped not found code", live(internal(coded(qrdbsdk.ErrNotFound))), false},
+		{"internal code", live(coded(qrdbsdk.ErrInternal)), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

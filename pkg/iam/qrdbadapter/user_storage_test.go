@@ -24,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 const testTenant = "acme"
@@ -781,6 +782,29 @@ func TestMapQRDBUserError(t *testing.T) {
 	got := mapQRDBUserError("update", errInjected)
 	if !errors.Is(got, errInjected) {
 		t.Fatalf("got = %v, want the original error preserved", got)
+	}
+}
+
+// TestLivenessOutageThroughAdapter pins the production error shape: a store
+// outage the user adapter wraps as an internal error is still classified as
+// a retryable store outage by the token liveness check, while an unrecognised
+// failure stays a refusal.
+func TestLivenessOutageThroughAdapter(t *testing.T) {
+	for _, code := range []qrdbsdk.ErrorCode{
+		qrdbsdk.ErrUnavailable,
+		qrdbsdk.ErrLeaderNotAvailable,
+		qrdbsdk.ErrClusterNotReady,
+		qrdbsdk.ErrTimeout,
+		qrdbsdk.ErrDeadlineExceeded,
+	} {
+		err := mapQRDBUserError("get", &qrdbsdk.QRDBError{Code: code})
+		if !platformtoken.IsStoreUnavailable(&platformtoken.LivenessCheckError{Cause: err}) {
+			t.Errorf("code %v through the adapter: IsStoreUnavailable = false, want true (err %v)", code, err)
+		}
+	}
+	err := mapQRDBUserError("get", errInjected)
+	if platformtoken.IsStoreUnavailable(&platformtoken.LivenessCheckError{Cause: err}) {
+		t.Errorf("unrecognised failure through the adapter: IsStoreUnavailable = true, want false (err %v)", err)
 	}
 }
 

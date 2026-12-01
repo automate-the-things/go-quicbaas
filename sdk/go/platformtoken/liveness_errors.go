@@ -59,7 +59,8 @@ func (e *LivenessCheckError) Unwrap() error { return e.Cause }
 // because the store could not answer: a *LivenessCheckError whose Cause is an
 // unavailability. Those are a store outage (no leader, cluster not ready, a
 // timeout or an unreachable store) and a caller answers them with a retryable
-// 503 / Unavailable.
+// 503 / Unavailable. A coded outage is found under any number of wrapping
+// coded errors, an adapter's internal-error wrapper included.
 //
 // Every other liveness failure, including a store that answered "not found"
 // (for example a deleted tenant), is false: the caller refuses it as an
@@ -72,13 +73,20 @@ func IsStoreUnavailable(err error) bool {
 	}
 	cause := lce.Cause
 
-	var coded *qrdbsdk.QRDBError
-	if errors.As(cause, &coded) {
+	for e := cause; ; {
+		var coded *qrdbsdk.QRDBError
+		if !errors.As(e, &coded) {
+			break
+		}
 		switch coded.Code {
 		case qrdbsdk.ErrUnavailable, qrdbsdk.ErrLeaderNotAvailable, qrdbsdk.ErrClusterNotReady,
 			qrdbsdk.ErrTimeout, qrdbsdk.ErrDeadlineExceeded:
 			return true
 		}
+		if coded.Err == nil {
+			break
+		}
+		e = coded.Err
 	}
 	var notLeader *qrdbsdk.NotLeaderError
 	if errors.As(cause, &notLeader) {
