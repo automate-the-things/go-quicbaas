@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 )
 
 // qrdbBackupServicerProxy serves the qrdb.v1.QRDBService Backup* RPCs on
@@ -37,11 +38,17 @@ import (
 // the node's backup service would keep the backup in memory only.
 type qrdbBackupServicerProxy struct {
 	resolve func() qrdbservice.BackupServicer
-	// durableSink reports that the node's backup service writes to a
-	// durable backup sink. No quicbaas node configures one, so
-	// newQRDBBackupServicerProxy leaves it false and CreateBackup is
-	// refused.
-	durableSink bool
+	// durable resolves the node's durable backup manager per call. It
+	// returns nil when the node's backup service is not enabled, and
+	// CreateBackup is then refused.
+	durable func() qrdbDurableBackups
+}
+
+// qrdbDurableBackups is the part of the node's durable backup manager
+// (pkg/backup.BackupManager) the proxy uses.
+type qrdbDurableBackups interface {
+	CreateBackup(ctx context.Context, backupType backup.BackupType) (*backup.Backup, error)
+	RestoreBackup(ctx context.Context, backupID string, opts *backup.RestoreOptions) error
 }
 
 var _ qrdbservice.BackupServicer = (*qrdbBackupServicerProxy)(nil)
@@ -52,6 +59,13 @@ func newQRDBBackupServicerProxy(s *Server) *qrdbBackupServicerProxy {
 	p := &qrdbBackupServicerProxy{}
 	if s != nil {
 		p.resolve = s.GetQRDBBackupServicer
+		p.durable = func() qrdbDurableBackups {
+			mgr := s.GetBackupManager()
+			if mgr == nil {
+				return nil
+			}
+			return mgr
+		}
 	}
 	return p
 }
@@ -94,7 +108,7 @@ type qrdbBackupNotDurableError struct{}
 
 func (*qrdbBackupNotDurableError) Error() string {
 	return "backup create: this node's qrdb backup service keeps backups in memory only, " +
-		"so the backup would not survive a restart; use the QuicBaaS backup service for durable backups"
+		"so the backup would not survive a restart; the node's durable backup service is not enabled"
 }
 
 // ErrorClass classes the refusal as Unimplemented.
@@ -110,14 +124,69 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 	if (opts.Encryption != "" && opts.Encryption != qrdbservice.EncryptionNone) || len(opts.EncryptionKey) > 0 {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "create"}
 	}
-	svc, err := p.servicer()
+	if field := qrdbBackupUnhonouredOption(opts); field != "" {
+		return nil, &qrdbBackupOptionUnsupportedError{Option: field}
+	}
+	var mgr qrdbDurableBackups
+	if p.durable != nil {
+		mgr = p.durable()
+	}
+	if mgr == nil {
+		// Without a durable manager, report a node with no backup
+		// service as not configured, and otherwise refuse: the node's
+		// own backup service keeps backups in memory only.
+		if _, err := p.servicer(); err != nil {
+			return nil, err
+		}
+		return nil, &qrdbBackupNotDurableError{}
+	}
+	b, err := mgr.CreateBackup(ctx, backup.BackupTypeFull)
 	if err != nil {
 		return nil, err
 	}
-	if !p.durableSink {
-		return nil, &qrdbBackupNotDurableError{}
+	return &qrdbservice.BackupInfo{
+		ID:         b.ID,
+		Timestamp:  b.Timestamp,
+		Size:       b.Size,
+		ShardCount: len(b.Shards),
+		Checksum:   b.Checksum,
+		Status:     qrdbservice.BackupStatusComplete,
+	}, nil
+}
+
+// qrdbBackupUnhonouredOption names the first create option the node's
+// durable backup manager cannot honour, or "" when there is none. The
+// manager writes every backup of the whole store to its configured
+// storage with its configured compression.
+func qrdbBackupUnhonouredOption(opts qrdbservice.BackupOptions) string {
+	switch {
+	case opts.Destination != "":
+		return "destination"
+	case len(opts.ShardIDs) > 0:
+		return "shard IDs"
+	case len(opts.Metadata) > 0:
+		return "metadata"
+	case opts.Compression != "" && opts.Compression != qrdbservice.CompressionNone:
+		return "compression"
 	}
-	return svc.CreateBackup(ctx, opts)
+	return ""
+}
+
+// qrdbBackupOptionUnsupportedError refuses a create option the node's
+// durable backup manager cannot honour.
+type qrdbBackupOptionUnsupportedError struct {
+	Option string
+}
+
+// Error implements error.
+func (e *qrdbBackupOptionUnsupportedError) Error() string {
+	return "backup create: the " + e.Option + " option is not supported; " +
+		"the node writes backups of the whole store to its configured backup storage with its configured compression"
+}
+
+// ErrorClass maps the refusal to InvalidArgument.
+func (*qrdbBackupOptionUnsupportedError) ErrorClass() errclass.Class {
+	return errclass.InvalidArgument
 }
 
 // ListBackups delegates to the node's backup service.

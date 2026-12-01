@@ -28,9 +28,13 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
+	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
 // callAllBackupMethods calls each BackupServicer method once and returns the
@@ -117,14 +121,14 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 		verify:   &qrdbservice.VerifyResult{Valid: true, ChecksumMatch: true},
 		deleteEr: errors.New("delete refused"),
 	}
-	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durableSink: true}
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
-	createOpts := qrdbservice.BackupOptions{Destination: "dest", Metadata: map[string]string{"k": "v"}}
-	info, err := p.CreateBackup(ctx, createOpts)
+	info, err := p.CreateBackup(ctx, qrdbservice.BackupOptions{})
 	require.NoError(t, err)
-	assert.Same(t, stub.info, info)
-	assert.Equal(t, createOpts, stub.opts)
+	assert.Equal(t, "bk-durable", info.ID)
+	assert.Equal(t, []backup.BackupType{backup.BackupTypeFull}, durable.creates)
 
 	list, err := p.ListBackups(ctx)
 	require.NoError(t, err)
@@ -146,7 +150,7 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Same(t, stub.verify, vr)
 
-	assert.Equal(t, []string{"CreateBackup", "ListBackups", "GetBackup", "DeleteBackup", "RestoreBackup", "VerifyBackup"}, stub.calls)
+	assert.Equal(t, []string{"ListBackups", "GetBackup", "DeleteBackup", "RestoreBackup", "VerifyBackup"}, stub.calls)
 	assert.Equal(t, []string{"get-id", "delete-id", "verify-id"}, stub.ids)
 }
 
@@ -206,7 +210,8 @@ func TestQRDBBackupOverQuicBaaSGRPC_UnimplementedWithoutNode(t *testing.T) {
 
 func TestQRDBBackupServicerProxy_RefusesEncryption(t *testing.T) {
 	stub := &stubBackupServicer{info: &qrdbservice.BackupInfo{ID: "bk-1"}}
-	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durableSink: true}
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-1"}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
 	_, err := p.CreateBackup(ctx, qrdbservice.BackupOptions{Encryption: qrdbservice.EncryptionAES256})
@@ -219,12 +224,14 @@ func TestQRDBBackupServicerProxy_RefusesEncryption(t *testing.T) {
 	assert.True(t, errors.As(err, new(*qrdbBackupEncryptionUnsupportedError)), "restore with key: got %v", err)
 
 	assert.Empty(t, stub.calls, "a refused request must never reach the node")
+	assert.Empty(t, durable.creates, "a refused create must never reach the durable manager")
 
 	_, err = p.CreateBackup(ctx, qrdbservice.BackupOptions{})
 	require.NoError(t, err)
 	_, err = p.CreateBackup(ctx, qrdbservice.BackupOptions{Encryption: qrdbservice.EncryptionNone})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"CreateBackup", "CreateBackup"}, stub.calls)
+	assert.Len(t, durable.creates, 2)
+	assert.Empty(t, stub.calls, "create goes to the durable manager, not the node's backup service")
 }
 
 func TestQRDBBackupOverQuicBaaSGRPC_RefusesEncryption(t *testing.T) {
@@ -253,22 +260,138 @@ func TestQRDBBackupOverQuicBaaSGRPC_RefusesEncryption(t *testing.T) {
 	assert.Contains(t, status.Convert(err).Message(), "backup encryption is not supported")
 }
 
-func TestQRDBBackupServicerProxy_RefusesCreateWithoutDurableSink(t *testing.T) {
+func TestQRDBBackupServicerProxy_RefusesCreateWithoutDurableManager(t *testing.T) {
 	stub := &stubBackupServicer{
 		info: &qrdbservice.BackupInfo{ID: "bk-1"},
 		list: []qrdbservice.BackupInfo{{ID: "bk-1"}},
 	}
-	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }}
 	ctx := context.Background()
 
-	info, err := p.CreateBackup(ctx, qrdbservice.BackupOptions{Destination: "/var/backups/x"})
-	assert.Nil(t, info)
-	assert.True(t, errors.As(err, new(*qrdbBackupNotDurableError)), "create without a durable sink: got %v", err)
+	for name, durable := range map[string]func() qrdbDurableBackups{
+		"no resolver":           nil,
+		"resolver returns nil":  func() qrdbDurableBackups { return nil },
+		"server without backup": newQRDBBackupServicerProxy(withTempServer(t)).durable,
+	} {
+		p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable}
+		info, err := p.CreateBackup(ctx, qrdbservice.BackupOptions{})
+		assert.Nil(t, info, name)
+		assert.True(t, errors.As(err, new(*qrdbBackupNotDurableError)), "%s: got %v", name, err)
+	}
 	assert.Empty(t, stub.calls, "a refused create must never reach the node")
 
-	_, err = p.ListBackups(ctx)
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }}
+	_, err := p.ListBackups(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ListBackups"}, stub.calls)
+}
+
+// stubDurableBackups records calls the proxy makes to the durable backup
+// manager.
+type stubDurableBackups struct {
+	created  *backup.Backup
+	err      error
+	creates  []backup.BackupType
+	restores []string
+	opts     []*backup.RestoreOptions
+}
+
+func (s *stubDurableBackups) resolver() func() qrdbDurableBackups {
+	return func() qrdbDurableBackups { return s }
+}
+
+func (s *stubDurableBackups) CreateBackup(_ context.Context, backupType backup.BackupType) (*backup.Backup, error) {
+	s.creates = append(s.creates, backupType)
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.created, nil
+}
+
+func (s *stubDurableBackups) RestoreBackup(_ context.Context, backupID string, opts *backup.RestoreOptions) error {
+	s.restores = append(s.restores, backupID)
+	s.opts = append(s.opts, opts)
+	return s.err
+}
+
+func TestQRDBBackupServicerProxy_CreateUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{info: &qrdbservice.BackupInfo{ID: "node-bk"}}
+	ts := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	durable := &stubDurableBackups{created: &backup.Backup{
+		ID:        "bk-durable",
+		Timestamp: ts,
+		Size:      1234,
+		Checksum:  "sum",
+		Shards:    map[uint64]*backup.ShardSnapshot{0: {}, 1: {}},
+	}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+
+	info, err := p.CreateBackup(context.Background(), qrdbservice.BackupOptions{Compression: qrdbservice.CompressionNone})
+	require.NoError(t, err)
+	assert.Equal(t, &qrdbservice.BackupInfo{
+		ID:         "bk-durable",
+		Timestamp:  ts,
+		Size:       1234,
+		ShardCount: 2,
+		Checksum:   "sum",
+		Status:     qrdbservice.BackupStatusComplete,
+	}, info)
+	assert.Equal(t, []backup.BackupType{backup.BackupTypeFull}, durable.creates)
+	assert.Empty(t, stub.calls, "create must not reach the node's in-memory backup service")
+
+	managerErr := errors.New("storage full")
+	durable.err = managerErr
+	_, err = p.CreateBackup(context.Background(), qrdbservice.BackupOptions{})
+	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+}
+
+func TestQRDBBackupServicerProxy_CreateRefusesUnhonouredOptions(t *testing.T) {
+	for name, opts := range map[string]qrdbservice.BackupOptions{
+		"destination": {Destination: "/var/backups/x"},
+		"shard IDs":   {ShardIDs: []uint64{1}},
+		"metadata":    {Metadata: map[string]string{"k": "v"}},
+		"compression": {Compression: qrdbservice.CompressionType("gzip")},
+	} {
+		durable := &stubDurableBackups{created: &backup.Backup{ID: "bk"}}
+		p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+		info, err := p.CreateBackup(context.Background(), opts)
+		assert.Nil(t, info, name)
+		var optErr *qrdbBackupOptionUnsupportedError
+		require.True(t, errors.As(err, &optErr), "%s: got %v", name, err)
+		assert.Equal(t, errclass.InvalidArgument, optErr.ErrorClass(), name)
+		assert.Contains(t, err.Error(), name)
+		assert.Empty(t, durable.creates, "%s: a refused create must never reach the durable manager", name)
+	}
+}
+
+func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
+	srv := newBackupTestServer(t)
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/k1", []byte("v1")))
+
+	info, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, info.ID)
+	assert.Equal(t, qrdbservice.BackupStatusComplete, info.Status)
+	assert.Equal(t, 1, info.ShardCount)
+	assert.NotEmpty(t, info.Checksum)
+	assert.Positive(t, info.Size)
+
+	// A new manager over the same backup directory lists the backup.
+	require.NoError(t, srv.stopBackupManager())
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	list, err := srv.backupManager.ListBackups(ctx, 0)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(list.Backups))
+	for _, item := range list.Backups {
+		ids = append(ids, item.ID)
+	}
+	assert.Contains(t, ids, info.ID)
 }
 
 func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {
@@ -280,10 +403,14 @@ func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	_, err := client.BackupCreate(ctx, &qrdbv1.BackupCreateRequest{Destination: t.TempDir()})
+	_, err := client.BackupCreate(ctx, &qrdbv1.BackupCreateRequest{})
 	require.Error(t, err)
 	assert.Equal(t, codes.Unimplemented, status.Code(err), "non-durable create: %v", err)
 	assert.Contains(t, status.Convert(err).Message(), "would not survive a restart")
+
+	_, err = client.BackupCreate(ctx, &qrdbv1.BackupCreateRequest{Destination: t.TempDir()})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "create with a destination: %v", err)
 
 	resp, err := client.BackupList(ctx, &emptypb.Empty{})
 	require.NoError(t, err)
