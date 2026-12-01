@@ -449,7 +449,7 @@ func TestProvisionTenantConflictAfterLeaderLoss(t *testing.T) {
 // success: the server signs the request's admin CSR with a test CA and
 // answers with the certificate. The CA is published through
 // QUICBAAS_TEST_PIV_CA so the login helper can load its root pool.
-func provisionLoginServer(t *testing.T, provisions, logins []func(http.ResponseWriter)) (srv *httptest.Server, provisionCalls, loginCalls *atomic.Int32) {
+func provisionLoginServer(t *testing.T, provisionDelay time.Duration, provisions, logins []func(http.ResponseWriter)) (srv *httptest.Server, provisionCalls, loginCalls *atomic.Int32) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -544,6 +544,7 @@ func provisionLoginServer(t *testing.T, provisions, logins []func(http.ResponseW
 				rep(w)
 				return
 			}
+			time.Sleep(provisionDelay)
 			signCSR(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/iam/login/piv":
 			pick(logins, int(loginCalls.Add(1)))(w)
@@ -557,7 +558,7 @@ func provisionLoginServer(t *testing.T, provisions, logins []func(http.ResponseW
 
 func TestProvisionTenantRecoversFromLoginLeaderLoss(t *testing.T) {
 	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
-	srv, provisions, logins := provisionLoginServer(t,
+	srv, provisions, logins := provisionLoginServer(t, 0,
 		[]func(http.ResponseWriter){nil},
 		[]func(http.ResponseWriter){
 			reply(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
@@ -583,7 +584,7 @@ func TestProvisionTenantRecoversFromLoginLeaderLoss(t *testing.T) {
 
 func TestProvisionTenantLoginFailureNeverReprovisions(t *testing.T) {
 	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
-	srv, provisions, logins := provisionLoginServer(t,
+	srv, provisions, logins := provisionLoginServer(t, 0,
 		[]func(http.ResponseWriter){nil},
 		[]func(http.ResponseWriter){
 			reply(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
@@ -604,4 +605,63 @@ func TestProvisionTenantLoginFailureNeverReprovisions(t *testing.T) {
 	if got := logins.Load(); got != 2 {
 		t.Errorf("login requests = %d, want 2", got)
 	}
+}
+
+// slowLogin answers a PIV login with a bearer after d.
+func slowLogin(d time.Duration) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		time.Sleep(d)
+		reply(http.StatusOK, `{"access_token":"tok","expires_in":60}`)(w)
+	}
+}
+
+func TestProvisionTenantLoginGetsFreshRequestTimeout(t *testing.T) {
+	shrinkTenantSetupRetry(t, 5*time.Second, 10*time.Millisecond)
+	shrinkTenantSetupRequestTimeout(t, 400*time.Millisecond)
+
+	t.Run("slow provision then slow login", func(t *testing.T) {
+		// The provision uses most of one request timeout and the login
+		// most of another: together they exceed one timeout.
+		srv, provisions, logins := provisionLoginServer(t, 300*time.Millisecond,
+			[]func(http.ResponseWriter){nil},
+			[]func(http.ResponseWriter){slowLogin(300 * time.Millisecond)})
+		tenant, err := ProvisionTenant(context.Background(), srv.URL, "t1", "system-token")
+		if err != nil {
+			t.Fatalf("ProvisionTenant = %v, want success", err)
+		}
+		if tenant.AdminBearer != "tok" {
+			t.Errorf("AdminBearer = %q, want %q", tenant.AdminBearer, "tok")
+		}
+		if got := provisions.Load(); got != 1 {
+			t.Errorf("provision requests = %d, want 1", got)
+		}
+		if got := logins.Load(); got != 1 {
+			t.Errorf("login requests = %d, want 1", got)
+		}
+	})
+
+	t.Run("login timeout retried with the same credentials", func(t *testing.T) {
+		srv, provisions, logins := provisionLoginServer(t, 300*time.Millisecond,
+			[]func(http.ResponseWriter){nil},
+			[]func(http.ResponseWriter){
+				slowLogin(time.Second),
+				reply(http.StatusOK, `{"access_token":"tok","expires_in":60}`),
+			})
+		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
+		defer cancel()
+		tenant, err := ProvisionTenant(ctx, srv.URL, "t1", "system-token")
+		if err != nil {
+			t.Fatalf("ProvisionTenant = %v, want success after the login timeout", err)
+		}
+		if tenant.AdminBearer != "tok" || len(tenant.AdminCertPEM) == 0 || len(tenant.AdminKeyPEM) == 0 {
+			t.Errorf("tenant = bearer %q, cert %d bytes, key %d bytes; want the provisioned credentials",
+				tenant.AdminBearer, len(tenant.AdminCertPEM), len(tenant.AdminKeyPEM))
+		}
+		if got := provisions.Load(); got != 1 {
+			t.Errorf("provision requests = %d, want 1", got)
+		}
+		if got := logins.Load(); got != 2 {
+			t.Errorf("login requests = %d, want 2", got)
+		}
+	})
 }

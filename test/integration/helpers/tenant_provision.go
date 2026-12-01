@@ -77,19 +77,16 @@ type ProvisionedTenant struct {
 }
 
 // provisionTenantOnce makes one attempt to provision tenantID the way an
-// operator does and to log in as its admin; ProvisionTenant retries it.
-// The system admin (systemBearer) calls
-// POST /api/v1/tenants/{tenant_id}/provision in cert mode with a CSR whose
-// key stays here; the server creates the tenant and its admin and signs the
-// admin certificate. A PIV login with that certificate yields a bearer bound
-// to tenantID, which is what every tenant-scoped route requires: a
-// system-bound bearer may not act for another tenant.
-func provisionTenantOnce(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
+// operator does; ProvisionTenant retries it. The system admin (systemBearer)
+// calls POST /api/v1/tenants/{tenant_id}/provision in cert mode with a CSR
+// whose key stays here; the server creates the tenant and its admin and
+// signs the admin certificate, which is returned with the key.
+func provisionTenantOnce(ctx context.Context, baseURL, tenantID, systemBearer string) (certPEM, keyPEM []byte, err error) {
 	baseURL = strings.TrimRight(baseURL, "/")
 
 	csrPEM, keyPEM, err := newTenantAdminCSR()
 	if err != nil {
-		return nil, &TenantProvisionError{Step: "create admin CSR", TenantID: tenantID, Cause: err}
+		return nil, nil, &TenantProvisionError{Step: "create admin CSR", TenantID: tenantID, Cause: err}
 	}
 
 	reqBody := map[string]interface{}{
@@ -105,37 +102,37 @@ func provisionTenantOnce(ctx context.Context, baseURL, tenantID, systemBearer st
 		return postErr
 	})
 	if err != nil {
-		return nil, &TenantProvisionError{Step: "provision", TenantID: tenantID, Cause: err}
+		return nil, nil, &TenantProvisionError{Step: "provision", TenantID: tenantID, Cause: err}
 	}
 
 	var resp struct {
 		AdminCertPEM string `json:"admin_cert_pem"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, &TenantProvisionError{Step: "decode provision response", TenantID: tenantID, Cause: err}
+		return nil, nil, &TenantProvisionError{Step: "decode provision response", TenantID: tenantID, Cause: err}
 	}
 	if resp.AdminCertPEM == "" {
-		return nil, &TenantProvisionError{Step: "decode provision response", TenantID: tenantID,
+		return nil, nil, &TenantProvisionError{Step: "decode provision response", TenantID: tenantID,
 			Cause: &MissingAdminCertError{Body: string(body)}}
 	}
+	return []byte(resp.AdminCertPEM), keyPEM, nil
+}
 
-	certPEM := []byte(resp.AdminCertPEM)
+// loginTenantAdminOnce makes one admin PIV login attempt with the
+// certificate and key a provision returned. Inside the attempt,
+// retryUnavailable retries a 503.
+func loginTenantAdminOnce(ctx context.Context, baseURL, tenantID string, certPEM, keyPEM []byte) (string, error) {
+	baseURL = strings.TrimRight(baseURL, "/")
 	var bearer string
-	err = retryUnavailable(ctx, "admin PIV login "+tenantID, func() error {
+	err := retryUnavailable(ctx, "admin PIV login "+tenantID, func() error {
 		var loginErr error
 		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
 		return loginErr
 	})
 	if err != nil {
-		return nil, &TenantProvisionError{Step: "admin PIV login", TenantID: tenantID, Cause: err}
+		return "", &TenantProvisionError{Step: "admin PIV login", TenantID: tenantID, Cause: err}
 	}
-
-	return &ProvisionedTenant{
-		TenantID:     tenantID,
-		AdminCertPEM: certPEM,
-		AdminKeyPEM:  keyPEM,
-		AdminBearer:  bearer,
-	}, nil
+	return bearer, nil
 }
 
 // TenantDeleteError reports that DeleteTenant could not delete a tenant.

@@ -107,22 +107,26 @@ func retryTenantSetup(ctx context.Context, op, tenantID string, call func() erro
 // to tenantID, which is what every tenant-scoped route requires: a
 // system-bound bearer may not act for another tenant.
 //
-// Each attempt is provisionTenantOnce under its own
-// tenantSetupRequestTimeout. retryTenantSetup retries an attempt that failed
-// in the "provision" step with a leaderLossError; inside an attempt,
-// retryUnavailable already retries a 503. An error from any later step is
-// returned at once: the tenant may exist by then, and provisioning again
-// would only get a 409. A 409 is returned as is. The helper never deletes a
-// tenant to retry, because qrdb retires a deleted tenant ID for good and the
-// conflicting tenant may not be ours.
+// Setup runs in two phases, each retried by retryTenantSetup and each
+// attempt under its own tenantSetupRequestTimeout, so a slow provision does
+// not eat into the login's time. The provision phase retries an attempt that
+// failed in the "provision" step with a leaderLossError; inside an attempt,
+// retryUnavailable already retries a 503. Any other provision-phase error is
+// returned at once. Once a provision succeeds the tenant exists and is never
+// provisioned again: the login phase retries only the admin PIV login, with
+// the certificate and key that provision returned, while it fails with a
+// leaderLossError; any other login error is returned at once. A 409 is
+// returned as is. The helper never deletes a tenant to retry, because qrdb
+// retires a deleted tenant ID for good and the conflicting tenant may not be
+// ours.
 func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
-	var tenant *ProvisionedTenant
+	var certPEM, keyPEM []byte
 	var stepErr error
 	err := retryTenantSetup(ctx, "provision", tenantID, func() error {
 		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
 		defer cancel()
 		var err error
-		tenant, err = provisionTenantOnce(actx, baseURL, tenantID, systemBearer)
+		certPEM, keyPEM, err = provisionTenantOnce(actx, baseURL, tenantID, systemBearer)
 		var perr *TenantProvisionError
 		if err != nil && (!errors.As(err, &perr) || perr.Step != "provision") {
 			stepErr = err
@@ -136,7 +140,26 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	if err != nil {
 		return nil, err
 	}
-	return tenant, nil
+
+	// The tenant exists now: only the login is retried, each attempt under
+	// a fresh tenantSetupRequestTimeout, with the credentials kept.
+	var bearer string
+	err = retryTenantSetup(ctx, "admin PIV login", tenantID, func() error {
+		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
+		defer cancel()
+		var err error
+		bearer, err = loginTenantAdminOnce(actx, baseURL, tenantID, certPEM, keyPEM)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ProvisionedTenant{
+		TenantID:     tenantID,
+		AdminCertPEM: certPEM,
+		AdminKeyPEM:  keyPEM,
+		AdminBearer:  bearer,
+	}, nil
 }
 
 // tenantSetupNow is the clock retryTenantSetup reads; tests replace it.
@@ -156,15 +179,16 @@ var tenantSetupSleep = func(ctx context.Context, d time.Duration) error {
 }
 
 // tenantSetupRequestTimeout bounds one tenant setup attempt: a provision
-// attempt with its admin login, or one delete request. An attempt
+// attempt, an admin login attempt, or one delete request. An attempt
 // that times out is retried like a leader loss while the caller's ctx is
 // live; tests shrink it.
 var tenantSetupRequestTimeout = 30 * time.Second
 
 // tenantSetupBudget is the ctx timeout fixture callers give tenant setup:
-// one system-admin login, the retry window, and one last attempt that
-// starts at the window's end. It is larger than the window plus one request
+// one system-admin login, then for each of the provision and admin login
+// phases the retry window and one last attempt that starts at the window's
+// end. Each phase's share is larger than the window plus one request
 // timeout, so a timed-out attempt leaves the caller's ctx live for a retry.
 func tenantSetupBudget() time.Duration {
-	return tenantSetupRetryWindow + 2*tenantSetupRequestTimeout
+	return 2*tenantSetupRetryWindow + 3*tenantSetupRequestTimeout
 }
