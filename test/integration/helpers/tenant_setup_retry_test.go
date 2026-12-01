@@ -369,7 +369,8 @@ func TestTenantSetupRecoversFromRequestTimeout(t *testing.T) {
 }
 
 // provisionDeleteServer serves the provision route with provisions in turn
-// (the last repeats) and answers every delete of the tenant with 204.
+// (the last repeats), answers every delete of the tenant with 204 and counts
+// the deletes, so a test can check that provisioning never deletes a tenant.
 func provisionDeleteServer(t *testing.T, provisions ...func(http.ResponseWriter)) (srvURL string, posts, deletes *atomic.Int32) {
 	t.Helper()
 	const provisionPath, deletePath = "/api/v1/tenants/t1/provision", "/api/v1/tenants/t1"
@@ -390,23 +391,26 @@ func provisionDeleteServer(t *testing.T, provisions ...func(http.ResponseWriter)
 func TestProvisionTenantConflictAfterLeaderLoss(t *testing.T) {
 	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
 
-	t.Run("reprovisions after deleting the lost tenant", func(t *testing.T) {
+	t.Run("a conflict after leader loss is returned and deletes nothing", func(t *testing.T) {
 		url, posts, deletes := provisionDeleteServer(t,
 			reply(http.StatusInternalServerError, internalBody),
-			reply(http.StatusConflict, `{"error":"tenant already exists"}`),
-			reply(http.StatusOK, `{}`))
+			reply(http.StatusConflict, `{"error":"tenant already exists"}`))
 		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
 		defer cancel()
 		_, err := ProvisionTenant(ctx, url, "t1", "system-token")
-		var missing *MissingAdminCertError
-		if !errors.As(err, &missing) {
-			t.Fatalf("err = %v, want the decode step after the third provision", err)
+		var perr *TenantProvisionError
+		if !errors.As(err, &perr) || perr.Step != "provision" {
+			t.Fatalf("err = %v, want a TenantProvisionError in the provision step", err)
 		}
-		if got := posts.Load(); got != 3 {
-			t.Fatalf("provision requests = %d, want 3", got)
+		var bad *AuthBadStatusError
+		if !errors.As(err, &bad) || bad.Status != http.StatusConflict {
+			t.Fatalf("err = %v, want a 409 AuthBadStatusError", err)
 		}
-		if got := deletes.Load(); got != 1 {
-			t.Fatalf("delete requests = %d, want 1", got)
+		if got := posts.Load(); got != 2 {
+			t.Fatalf("provision requests = %d, want 2", got)
+		}
+		if got := deletes.Load(); got != 0 {
+			t.Fatalf("delete requests = %d, want 0", got)
 		}
 	})
 
