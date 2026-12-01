@@ -247,8 +247,9 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 	}
 }
 
-// ciGateIf is CI Gate's job-level `if:` (ci-template v1.53).
-const ciGateIf = "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// ciGateIf is CI Gate's job-level `if:` (ci-template v1.64; v1.53 plus
+// merge_group, which runs on always() as a pull request does).
+const ciGateIf = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
@@ -283,6 +284,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		{"pull_request_target", "run", true, true},
 		{"pull_request_target", "busy", false, true},
 		{"pull_request_target", "busy", true, true},
+		// v1.64: the merge queue waits on the gate, so it runs on always().
+		{"merge_group", "run", false, true},
+		{"merge_group", "run", true, true},
+		{"merge_group", "busy", true, true},
 		{"push", "run", false, true},
 		{"push", "run", true, false},
 		{"workflow_dispatch", "run", false, true},
@@ -405,6 +410,13 @@ func TestCIIgnoresLabelChanges(t *testing.T) {
 	if !strings.Contains(body, trigger) || !strings.Contains(body, types) {
 		t.Errorf("ci.yml's pull_request trigger is not the ci-template's:%s%s", trigger, types)
 	}
+	// v1.64: the merge queue's trigger, after the pull_request types.
+	const mergeGroup = "\n  merge_group:\n    types: [checks_requested]\n"
+	if i, j := strings.Index(body, types), strings.Index(body, mergeGroup); j < 0 || strings.Count(body, mergeGroup) != 1 {
+		t.Errorf("ci.yml's on: lacks the ci-template's merge_group trigger, once:%s", mergeGroup)
+	} else if i < 0 || j < i {
+		t.Errorf("ci.yml's merge_group trigger is not after the pull_request types")
+	}
 	if regexp.MustCompile(`(?m)^\s*types:.*\blabeled\b`).MatchString(body) {
 		t.Errorf("ci.yml's triggers carry `labeled`; a label change must not start CI")
 	}
@@ -421,13 +433,14 @@ var cancelsInProgress = regexp.MustCompile(`(?m)^\s*cancel-in-progress:\s*true\s
 
 // mainRunKey is the group-key term that gives each main commit of the other
 // workflows its own group, so a literal cancel-in-progress never cancels a
-// main run. ciMainRunKey is ci.yml's ci-template v1.53 form, main-{event}: a
-// newer main run of the same event cancels the older one, while a schedule
-// run keeps schedule-{repository} and a dispatch run keeps
-// main-workflow_dispatch.
+// main run. ci.yml's ci-template v1.61 group gives a push to main its own
+// group, main-push-{sha} (ciMainPushKey), so no push run cancels another; a
+// workflow_dispatch run on main keeps main-{event} (ciMainRunKey), and a
+// schedule run keeps schedule-{repository}.
 const (
-	mainRunKey   = "github.ref == 'refs/heads/main' && github.sha"
-	ciMainRunKey = "github.ref == 'refs/heads/main' && format('main-{0}', github.event_name)"
+	mainRunKey    = "github.ref == 'refs/heads/main' && github.sha"
+	ciMainPushKey = "github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha)"
+	ciMainRunKey  = "github.ref == 'refs/heads/main' && format('main-{0}', github.event_name)"
 )
 
 func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
@@ -437,10 +450,11 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 	const want = "concurrency:\n" +
 		"  group: ${{ github.workflow }}-${{ github.ref }}-${{ " + mainRunKey + " || 'latest' }}\n" +
 		"  cancel-in-progress: true\n"
-	// ci.yml carries the ci-template's canonical block (v1.53): one group per
-	// main event, one per schedule repository, one per other ref.
+	// ci.yml carries the ci-template's canonical block (v1.61): one group per
+	// push to main, one per other main event, one per schedule repository,
+	// one per other ref.
 	const ciWant = "concurrency:\n" +
-		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainRunKey + " || github.ref }}\n" +
+		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainPushKey + " || " + ciMainRunKey + " || github.ref }}\n" +
 		"  cancel-in-progress: true\n"
 	for _, path := range workflowFiles(t) {
 		body := readFile(t, path)
@@ -450,8 +464,9 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 			}
 			if _, rest, ok := strings.Cut(body, "\nconcurrency:\n"); ok {
 				group, _, _ := strings.Cut(rest, "\n")
-				if strings.Contains(group, "github.sha") {
-					t.Errorf("%s's main concurrency group must be per event, not per commit (ci-template v1.53): %s", path, group)
+				push, event := strings.Index(group, ciMainPushKey), strings.Index(group, ciMainRunKey)
+				if push < 0 || event < 0 || push >= event {
+					t.Errorf("%s's main concurrency group must give a push to main main-push-{sha} before main-{event} (ci-template v1.61): %s", path, group)
 				}
 			}
 			continue

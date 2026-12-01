@@ -141,7 +141,8 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var updated iam.User
-		err = admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
+		// The user update route is mapped to a system-only permission.
+		err = cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, "Updated User Name", updated.Name)

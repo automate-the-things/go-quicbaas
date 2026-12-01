@@ -59,10 +59,18 @@ func (s *selfRegService) GetOIDCProvider(_ context.Context) (*iam.OIDCProvider, 
 
 func setupSelfRegHandler(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig) *IAMHandler {
 	t.Helper()
+	return setupSelfRegHandlerWithUserStorage(t, cfg, func(s iam.UserStorage) iam.UserStorage { return s })
+}
+
+// setupSelfRegHandlerWithUserStorage is setupSelfRegHandler with the identity
+// store's user storage passed through wrap, so a test can inject a fault into
+// one user-storage call.
+func setupSelfRegHandlerWithUserStorage(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig, wrap func(iam.UserStorage) iam.UserStorage) *IAMHandler {
+	t.Helper()
 	memStorage := iam.NewMemoryStorage()
 	tenants := &testTenantManager{storage: memStorage}
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
-		UserStorage: memStorage,
+		UserStorage: wrap(memStorage),
 		RoleStorage: memStorage,
 		Tenants:     tenants,
 	})

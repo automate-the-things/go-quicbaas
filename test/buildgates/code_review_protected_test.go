@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -48,13 +49,24 @@ func guardProtected(body string) (list, words []string, err error) {
 		dst *[]string
 		of  string
 	}{{protectedListRe, &list, "PROTECTED"}, {protectedWordsRe, &words, "PROTECTED_WORDS"}} {
+		// code-review v5.14.0 holds each list twice, in the scope job and in
+		// the codex job; the copies must be equal, or one job guards less.
 		m := x.re.FindAllStringSubmatch(body, -1)
-		if len(m) != 1 {
-			return nil, nil, fmt.Errorf("code-review.yml holds %s %d times, want once", x.of, len(m))
+		if len(m) != 1 && len(m) != 2 {
+			return nil, nil, fmt.Errorf("code-review.yml holds %s %d times, want once or twice (the scope and codex jobs' copies)", x.of, len(m))
 		}
-		for _, q := range quotedRe.FindAllStringSubmatch(m[0][1], -1) {
-			*x.dst = append(*x.dst, strings.ToLower(q[1]))
+		var copies [][]string
+		for _, c := range m {
+			var items []string
+			for _, q := range quotedRe.FindAllStringSubmatch(c[1], -1) {
+				items = append(items, strings.ToLower(q[1]))
+			}
+			copies = append(copies, items)
 		}
+		if len(copies) == 2 && !slices.Equal(copies[0], copies[1]) {
+			return nil, nil, fmt.Errorf("code-review.yml's two %s copies differ: %q and %q", x.of, copies[0], copies[1])
+		}
+		*x.dst = copies[0]
 	}
 	return list, words, nil
 }
@@ -193,12 +205,24 @@ func TestCodeReviewProtectedWorkflows(t *testing.T) {
 				if strings.Count(line, c.drop) != 1 {
 					t.Fatalf("PROTECTED %q holds %q %d times, want once", line, c.drop, strings.Count(line, c.drop))
 				}
-				mutated := strings.Replace(review, line, strings.Replace(line, c.drop, "", 1), 1)
+				// Dropped from every copy (v5.14.0 holds two equal ones).
+				mutated := strings.ReplaceAll(review, line, strings.Replace(line, c.drop, "", 1))
 				p := strings.Join(protectedProblems(mutated, workflows), "\n")
 				if !strings.Contains(p, ".github/workflows/"+c.want) {
 					t.Errorf("problems %q do not name %s", p, c.want)
 				}
 			})
 		}
+		// v5.14.0: the scope job's and the codex job's copies must not differ.
+		t.Run("one copy differs", func(t *testing.T) {
+			if n := len(protectedListRe.FindAllString(review, -1)); n != 2 || strings.Count(review, line) != 2 {
+				t.Fatalf("code-review.yml holds PROTECTED %d times (the first copy verbatim %d times), want two equal copies", n, strings.Count(review, line))
+			}
+			mutated := strings.Replace(review, line, strings.Replace(line, `"ci", `, "", 1), 1)
+			p := strings.Join(protectedProblems(mutated, workflows), "\n")
+			if !strings.Contains(p, "two PROTECTED copies differ") {
+				t.Errorf("problems %q do not report the differing copies", p)
+			}
+		})
 	})
 }
