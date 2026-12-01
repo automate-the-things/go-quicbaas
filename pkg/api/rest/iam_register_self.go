@@ -740,7 +740,27 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		return true
 	}
 
+	// The account is read back in its final state before any success response,
+	// and the session is minted from what the store holds, not from what this
+	// handler believes it wrote. An account that cannot be read back is
+	// refused: discard removes it on a live context, so a client that went
+	// away cannot leave a half-registered administrator behind.
+	reread := func(discard func()) (*iam.User, bool) {
+		user, err := identityStore.GetUser(ctx, sess.tenantID, sess.userID)
+		if err != nil || user == nil {
+			discard()
+			h.server.logger.WithError(err).Error("iam.self_registration: re-read after role grant failed, registration refused")
+			RespondIAMError(w, r, http.StatusInternalServerError,
+				NewIAMAPIError(ErrInternalError, "registration could not read back the registered account"))
+			return nil, false
+		}
+		return user, true
+	}
+
 	if cfg.RequireAdminApproval || cfg.RequireEmailVerification {
+		if _, ok := reread(func() { h.discardRegistration(ctx, sess) }); !ok {
+			return
+		}
 		if !recordFinished() {
 			return
 		}
@@ -775,12 +795,23 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// it. The account was created pending so the ceremony would enrol it; the
 	// pending -> active move is the one qrdb's transition table allows.
 	active := iam.LifecycleActive
-	createdUser, err := identityStore.UpdateUser(ctx, sess.tenantID, sess.userID, iam.UpdateUserOptions{
+	if _, err := identityStore.UpdateUser(ctx, sess.tenantID, sess.userID, iam.UpdateUserOptions{
 		Lifecycle: &active,
-	})
-	if err != nil {
+	}); err != nil {
 		h.discardRegistration(ctx, sess)
 		h.server.handleServiceError(w, r, err)
+		return
+	}
+	// The account is active, which the sweep's discard keeps, so a failed
+	// re-read removes it directly: this finish holds the registration claim
+	// and the record is not yet cleared, so the account and tenant are this
+	// ceremony's own. removeRegistration runs on a live context.
+	createdUser, ok := reread(func() {
+		if err := removeRegistration(ctx, tenantMgr, identityStore, sess); err != nil {
+			h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
+		}
+	})
+	if !ok {
 		return
 	}
 	// The account is active now, so a failed record write is not a reason to
