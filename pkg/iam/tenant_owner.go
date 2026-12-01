@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -67,4 +68,37 @@ func (s *IdentityStore) HasActiveOwner(ctx context.Context, tenantID string) (bo
 			return false, nil
 		}
 	}
+}
+
+// CreateFirstOwnerInvite creates a pending user and its one-time invite for a
+// tenant that has no active owner yet. The system tenant may invite only a
+// tenant's first owner, so the ownership check runs both before and after the
+// write: a tenant that already has an active owner is refused with
+// ErrTenantHasActiveOwner and nothing is written, and an owner that activates
+// in between makes the call delete the new user, spend its token and refuse,
+// so no second owner invite is handed out.
+func (s *IdentityStore) CreateFirstOwnerInvite(ctx context.Context, tenantID string, opts CreateUserOptions,
+	invites InviteStore, ttl time.Duration) (*User, string, *InviteRecord, error) {
+	owned, err := s.HasActiveOwner(ctx, tenantID)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	if owned {
+		return nil, "", nil, ErrTenantHasActiveOwner
+	}
+
+	user, token, record, err := s.CreateInvitedUser(ctx, tenantID, opts, invites, ttl)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	owned, err = s.HasActiveOwner(ctx, tenantID)
+	if err == nil && !owned {
+		return user, token, record, nil
+	}
+	cause := err
+	if cause == nil {
+		cause = ErrTenantHasActiveOwner
+	}
+	return nil, "", nil, s.rollbackInvitedUser(ctx, tenantID, user.ID, invites, token, cause)
 }
