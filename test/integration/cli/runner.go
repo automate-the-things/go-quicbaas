@@ -58,6 +58,15 @@ const (
 	integrationAdminKeyPath  = "/etc/quicbaas/certs/admin.key"
 )
 
+// presentsAdminClientCert reports whether a runner for transport presents
+// the fixture's admin client certificate. gRPC and Unix both speak gRPC to
+// the node's listeners, whose authentication chain admits the system admin
+// by that certificate; the go-qrdb gRPC sub-client behind Security().Barrier()
+// and the other qrdb verb groups carries no platform bearer.
+func presentsAdminClientCert(transport Transport) bool {
+	return transport == TransportGRPC || transport == TransportUnix
+}
+
 const (
 	// TransportGRPC uses gRPC protocol.
 	TransportGRPC Transport = "grpc"
@@ -157,11 +166,11 @@ func NewTestRunner(t *testing.T, transport Transport, address string) *TestRunne
 	// test container mounts the cluster's CA at /etc/quicbaas/certs/ca.crt.
 	baseArgs = append(baseArgs, "--tls-ca", integrationCAPath)
 
-	// The system admin's gRPC calls authenticate by the fixture's admin
-	// client certificate. Its tenant SAN is what binds the call's tenant on
-	// the unified server; with no certificate a tenant-scoped verb is
-	// refused (go-quicbaas#1699).
-	if transport == TransportGRPC {
+	// The system admin's gRPC and Unix calls authenticate by the fixture's
+	// admin client certificate (the Unix runner speaks gRPC over the socket).
+	// Its tenant SAN is what binds the call's tenant on the unified server;
+	// with no certificate a tenant-scoped verb is refused (go-quicbaas#1699).
+	if presentsAdminClientCert(transport) {
 		baseArgs = append(baseArgs, "--tls-cert", integrationAdminCertPath, "--tls-key", integrationAdminKeyPath)
 	}
 
@@ -368,6 +377,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	} else if systemAdminEnv != nil {
 		execCmd.Env = systemAdminEnv
 	}
+	execCmd.Env = commandEnv(execCmd.Env, cmd.Env)
 
 	var outBuf, errBuf bytes.Buffer
 	execCmd.Stdout = &outBuf
@@ -426,6 +436,17 @@ func (r *TestRunner) RunAndAssert(cmd CommandDef) {
 // RunSuite executes a suite of commands with setup and cleanup.
 func (r *TestRunner) RunSuite(commands []CommandDef) {
 	r.t.Helper()
+
+	// The tenant admin's tenant is provisioned lazily by the first command
+	// and deleted by the cleanup of the t it was provisioned on. Provision it
+	// here, on the suite's t, so it lives until the suite ends: provisioned
+	// inside the first subtest it would be deleted when that subtest ends,
+	// and a deleted tenant id cannot be reused.
+	if r.tenantAdmin != nil {
+		if err := r.tenantAdmin.prepare(r.t); err != nil {
+			r.t.Fatalf("[%s] %v", r.transport, err)
+		}
+	}
 
 	for _, cmd := range commands {
 		// Run setup if present
@@ -524,6 +545,8 @@ func RunForAllTransports(t *testing.T, name string, fn func(t *testing.T, runner
 // Use this when certain transports don't support the test's functionality.
 func RunForTransports(t *testing.T, name string, excludeTransports []Transport, fn func(t *testing.T, runner *TestRunner)) {
 	configs := GetTransportConfigs()
+	// SharedTenantKey finds t here to share one tenant across the transports.
+	registerTransportParent(t)
 
 	for _, cfg := range configs {
 		if !cfg.Enabled {

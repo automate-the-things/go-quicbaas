@@ -91,6 +91,30 @@ func TestJWKSEndpoint(t *testing.T) {
 	assert.NotEmpty(t, key["kid"], "Key should have kid (key ID)")
 }
 
+// requireAuthorizeErrorRedirect asserts resp is an authorization error sent
+// back to the client (draft-ietf-oauth-v2-1 §4.1.2.1): a 302 to the
+// registered redirectURI carrying error=wantError, an error_description and
+// the issuer, and no authorization code. Errors about the client_id or
+// redirect_uri themselves are never redirected; the endpoint answers those
+// with a 400 instead.
+func requireAuthorizeErrorRedirect(t *testing.T, resp *http.Response, redirectURI, wantError string) {
+	t.Helper()
+	require.Equal(t, http.StatusFound, resp.StatusCode,
+		"an error after the client and redirect_uri are validated must redirect to the client")
+	location, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err, "Location header must be a URL")
+	registered, err := url.Parse(redirectURI)
+	require.NoError(t, err, "registered redirect URI must be a URL")
+	assert.Equal(t, registered.Scheme, location.Scheme, "error redirect must go to the registered redirect URI")
+	assert.Equal(t, registered.Host, location.Host, "error redirect must go to the registered redirect URI")
+	assert.Equal(t, registered.Path, location.Path, "error redirect must go to the registered redirect URI")
+	query := location.Query()
+	assert.Equal(t, wantError, query.Get("error"), "error redirect must carry the OAuth error code")
+	assert.NotEmpty(t, query.Get("error_description"), "error redirect must describe the error")
+	assert.NotEmpty(t, query.Get("iss"), "error redirect must identify the issuer (RFC 9207)")
+	assert.Empty(t, query.Get("code"), "error redirect must not carry an authorization code")
+}
+
 // TestAuthorizationEndpointValidation tests that the authorization endpoint validates parameters correctly.
 // Note: Full authorization code flow requires user interaction; this tests the endpoint validation.
 func TestAuthorizationEndpointValidation(t *testing.T) {
@@ -101,8 +125,8 @@ func TestAuthorizationEndpointValidation(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create a valid application for testing
 	appReq := map[string]interface{}{
@@ -169,9 +193,10 @@ func TestAuthorizationEndpointValidation(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		// Should reject invalid response_type
-		assert.True(t, resp.StatusCode >= 400 && resp.StatusCode < 500,
-			"Invalid response_type should return client error, got %d", resp.StatusCode)
+		// The client and its redirect URI are valid, so the refusal goes back
+		// to that redirect URI as error=unsupported_response_type
+		// (draft-ietf-oauth-v2-1 §4.1.2.1), not to the user agent.
+		requireAuthorizeErrorRedirect(t, resp, "https://localhost:9999/callback", "unsupported_response_type")
 	})
 
 	t.Run("ValidRequestReturnsLoginOrConsent", func(t *testing.T) {
@@ -214,8 +239,8 @@ func TestPKCEParameterValidation(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application with PKCE support
 	appReq := map[string]interface{}{
@@ -241,9 +266,10 @@ func TestPKCEParameterValidation(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 
-		// Should reject invalid code_challenge_method
-		assert.True(t, resp.StatusCode >= 400 && resp.StatusCode < 500,
-			"Invalid code_challenge_method should return client error, got %d", resp.StatusCode)
+		// The client and its redirect URI are valid, so the refusal goes back
+		// to that redirect URI as error=invalid_request
+		// (draft-ietf-oauth-v2-1 §4.1.2.1), not to the user agent.
+		requireAuthorizeErrorRedirect(t, resp, "https://localhost:9999/callback", "invalid_request")
 	})
 
 	t.Run("S256ChallengeAccepted", func(t *testing.T) {
@@ -286,8 +312,8 @@ func TestClientCredentialsFlow(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application with client credentials grant
 	appReq := map[string]interface{}{
@@ -367,8 +393,8 @@ func TestClientCredentialsInvalidCredentials(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create valid application first
 	appReq := map[string]interface{}{
@@ -453,8 +479,8 @@ func TestRefreshTokenFlow(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application with refresh_token grant
 	appReq := map[string]interface{}{
@@ -560,8 +586,8 @@ func TestTokenRevocation(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application with client credentials grant
 	appReq := map[string]interface{}{
@@ -862,8 +888,8 @@ func TestOIDCScopeValidation(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application
 	appReq := map[string]interface{}{
@@ -937,8 +963,8 @@ func TestOIDCStateParameterEchoed(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application
 	appReq := map[string]interface{}{
@@ -991,8 +1017,8 @@ func TestOIDCNonceAcceptedByAuthorizeEndpoint(t *testing.T) {
 	// tenant lift); the OAuth2 and OIDC requests stay unauthenticated.
 	admin := cluster.asSystemAdmin()
 
-	tenantID := setupTenantForTests(t, admin)
-	defer admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+	tenantID := sharedTenantForTests(t, admin, "oidc")
+	defer deleteTenantUnlessShared(admin, tenantID)
 
 	// Create application
 	appReq := map[string]interface{}{
