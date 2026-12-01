@@ -15,10 +15,12 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 )
 
 // qrdbBackupServicerProxy serves the qrdb.v1.QRDBService Backup* RPCs on
@@ -33,18 +35,80 @@ import (
 // error keeps the answer Unimplemented, exactly as an unregistered backup
 // service answers, rather than a raw status coming out as Internal.
 //
-// CreateBackup is refused while no durable backup sink is configured, because
-// the node's backup service would keep the backup in memory only.
+// CreateBackup goes to the node's durable backup manager (pkg/backup) and is
+// refused while the node's backup service is not enabled, because the node's
+// qrdb backup service would keep the backup in memory only. ListBackups,
+// GetBackup, DeleteBackup, VerifyBackup and RestoreBackup also go to the
+// durable manager when one is configured, so a client sees one backup set:
+// a backup ID CreateBackup returned is listable, readable, verifiable,
+// restorable and deletable through the same client. Without a durable
+// manager they go to the node's backup service.
 type qrdbBackupServicerProxy struct {
 	resolve func() qrdbservice.BackupServicer
-	// durableSink reports that the node's backup service writes to a
-	// durable backup sink. No quicbaas node configures one, so
-	// newQRDBBackupServicerProxy leaves it false and CreateBackup is
-	// refused.
-	durableSink bool
+	// durable resolves the node's durable backup manager per call. It
+	// returns nil when the node's backup service is not enabled, and
+	// CreateBackup is then refused.
+	durable func() qrdbDurableBackups
 }
 
-var _ qrdbservice.BackupServicer = (*qrdbBackupServicerProxy)(nil)
+// qrdbDurableBackups is the part of the node's durable backup manager
+// (pkg/backup.BackupManager) the proxy uses.
+type qrdbDurableBackups interface {
+	CreateBackup(ctx context.Context, backupType backup.BackupType) (*backup.Backup, error)
+	RestoreBackup(ctx context.Context, backupID string, opts *backup.RestoreOptions) error
+	ListBackups(ctx context.Context, limit int) (*backup.BackupList, error)
+	DeleteBackup(ctx context.Context, backupID string) error
+	VerifyBackup(ctx context.Context, backupID string) (*backup.VerificationResult, error)
+}
+
+var (
+	_ qrdbservice.BackupServicer = (*qrdbBackupServicerProxy)(nil)
+	_ qrdbDurableBackups         = (*backup.BackupManager)(nil)
+)
+
+// durableManager returns the node's durable backup manager, or nil when
+// none is configured.
+func (p *qrdbBackupServicerProxy) durableManager() qrdbDurableBackups {
+	if p.durable == nil {
+		return nil
+	}
+	return p.durable()
+}
+
+// qrdbBackupInfoFromDurable maps a durable backup to the qrdb backup info
+// the qrdb.v1 API answers with. A durable backup is always complete.
+func qrdbBackupInfoFromDurable(b *backup.Backup) qrdbservice.BackupInfo {
+	return qrdbservice.BackupInfo{
+		ID:         b.ID,
+		Timestamp:  b.Timestamp,
+		Size:       b.Size,
+		ShardCount: len(b.Shards),
+		Checksum:   b.Checksum,
+		Status:     qrdbservice.BackupStatusComplete,
+	}
+}
+
+// durableBackupByID returns the durable backup with the given ID. An empty
+// ID answers BackupEmptyIDError and an unknown ID BackupNotFoundError, as
+// the node's qrdb backup service answers. The manager has no exported
+// single-backup read, so the backup is found in the manager's list.
+func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (*backup.Backup, error) {
+	if id == "" {
+		return nil, &qrdbservice.BackupEmptyIDError{}
+	}
+	list, err := mgr.ListBackups(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		for _, b := range list.Backups {
+			if b != nil && b.ID == id {
+				return b, nil
+			}
+		}
+	}
+	return nil, &qrdbservice.BackupNotFoundError{ID: id}
+}
 
 // newQRDBBackupServicerProxy returns a proxy that resolves s's embedded node
 // backup service per call. A nil s yields a proxy that always fails closed.
@@ -52,6 +116,13 @@ func newQRDBBackupServicerProxy(s *Server) *qrdbBackupServicerProxy {
 	p := &qrdbBackupServicerProxy{}
 	if s != nil {
 		p.resolve = s.GetQRDBBackupServicer
+		p.durable = func() qrdbDurableBackups {
+			mgr := s.GetBackupManager()
+			if mgr == nil {
+				return nil
+			}
+			return mgr
+		}
 	}
 	return p
 }
@@ -94,7 +165,7 @@ type qrdbBackupNotDurableError struct{}
 
 func (*qrdbBackupNotDurableError) Error() string {
 	return "backup create: this node's qrdb backup service keeps backups in memory only, " +
-		"so the backup would not survive a restart; use the QuicBaaS backup service for durable backups"
+		"so the backup would not survive a restart; the node's durable backup service is not enabled"
 }
 
 // ErrorClass classes the refusal as Unimplemented.
@@ -110,18 +181,80 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 	if (opts.Encryption != "" && opts.Encryption != qrdbservice.EncryptionNone) || len(opts.EncryptionKey) > 0 {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "create"}
 	}
-	svc, err := p.servicer()
+	if field := qrdbBackupUnhonouredOption(opts); field != "" {
+		return nil, &qrdbBackupOptionUnsupportedError{Option: field}
+	}
+	mgr := p.durableManager()
+	if mgr == nil {
+		// Without a durable manager, report a node with no backup
+		// service as not configured, and otherwise refuse: the node's
+		// own backup service keeps backups in memory only.
+		if _, err := p.servicer(); err != nil {
+			return nil, err
+		}
+		return nil, &qrdbBackupNotDurableError{}
+	}
+	b, err := mgr.CreateBackup(ctx, backup.BackupTypeFull)
 	if err != nil {
 		return nil, err
 	}
-	if !p.durableSink {
-		return nil, &qrdbBackupNotDurableError{}
-	}
-	return svc.CreateBackup(ctx, opts)
+	info := qrdbBackupInfoFromDurable(b)
+	return &info, nil
 }
 
-// ListBackups delegates to the node's backup service.
+// qrdbBackupUnhonouredOption names the first create option the node's
+// durable backup manager cannot honour, or "" when there is none. The
+// manager writes every backup of the whole store to its configured
+// storage with its configured compression.
+func qrdbBackupUnhonouredOption(opts qrdbservice.BackupOptions) string {
+	switch {
+	case opts.Destination != "":
+		return "destination"
+	case len(opts.ShardIDs) > 0:
+		return "shard IDs"
+	case len(opts.Metadata) > 0:
+		return "metadata"
+	case opts.Compression != "" && opts.Compression != qrdbservice.CompressionNone:
+		return "compression"
+	}
+	return ""
+}
+
+// qrdbBackupOptionUnsupportedError refuses a create option the node's
+// durable backup manager cannot honour.
+type qrdbBackupOptionUnsupportedError struct {
+	Option string
+}
+
+// Error implements error.
+func (e *qrdbBackupOptionUnsupportedError) Error() string {
+	return "backup create: the " + e.Option + " option is not supported; " +
+		"the node writes backups of the whole store to its configured backup storage with its configured compression"
+}
+
+// ErrorClass maps the refusal to InvalidArgument.
+func (*qrdbBackupOptionUnsupportedError) ErrorClass() errclass.Class {
+	return errclass.InvalidArgument
+}
+
+// ListBackups lists the node's durable backups when a durable manager is
+// configured, and otherwise delegates to the node's backup service.
 func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservice.BackupInfo, error) {
+	if mgr := p.durableManager(); mgr != nil {
+		list, err := mgr.ListBackups(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		infos := []qrdbservice.BackupInfo{}
+		if list != nil {
+			for _, b := range list.Backups {
+				if b != nil {
+					infos = append(infos, qrdbBackupInfoFromDurable(b))
+				}
+			}
+		}
+		return infos, nil
+	}
 	svc, err := p.servicer()
 	if err != nil {
 		return nil, err
@@ -129,8 +262,18 @@ func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservic
 	return svc.ListBackups(ctx)
 }
 
-// GetBackup delegates to the node's backup service.
+// GetBackup reads a durable backup when a durable manager is configured,
+// and otherwise delegates to the node's backup service. The manager has no
+// exported single-backup read, so the proxy finds the backup in its list.
 func (p *qrdbBackupServicerProxy) GetBackup(ctx context.Context, id string) (*qrdbservice.BackupInfo, error) {
+	if mgr := p.durableManager(); mgr != nil {
+		b, err := durableBackupByID(ctx, mgr, id)
+		if err != nil {
+			return nil, err
+		}
+		info := qrdbBackupInfoFromDurable(b)
+		return &info, nil
+	}
 	svc, err := p.servicer()
 	if err != nil {
 		return nil, err
@@ -138,8 +281,16 @@ func (p *qrdbBackupServicerProxy) GetBackup(ctx context.Context, id string) (*qr
 	return svc.GetBackup(ctx, id)
 }
 
-// DeleteBackup delegates to the node's backup service.
+// DeleteBackup deletes a durable backup when a durable manager is
+// configured, and otherwise delegates to the node's backup service. An
+// unknown durable backup answers BackupNotFoundError.
 func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) error {
+	if mgr := p.durableManager(); mgr != nil {
+		if _, err := durableBackupByID(ctx, mgr, id); err != nil {
+			return err
+		}
+		return mgr.DeleteBackup(ctx, id)
+	}
 	svc, err := p.servicer()
 	if err != nil {
 		return err
@@ -147,11 +298,28 @@ func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) e
 	return svc.DeleteBackup(ctx, id)
 }
 
-// RestoreBackup delegates to the node's backup service. A request carrying a
-// decryption key is refused before the node is resolved.
+// RestoreBackup restores a durable backup when a durable manager is
+// configured, and otherwise delegates to the node's backup service. A
+// request carrying a decryption key is refused before the node is resolved;
+// an unknown durable backup answers BackupNotFoundError.
 func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbservice.RestoreOptions) (*qrdbservice.RestoreResult, error) {
 	if len(opts.DecryptionKey) > 0 {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "restore"}
+	}
+	// With a durable manager, restore from the durable backup storage, so a
+	// backup ID CreateBackup returned is restorable through the same client.
+	if mgr := p.durableManager(); mgr != nil {
+		if _, err := durableBackupByID(ctx, mgr, opts.BackupID); err != nil {
+			return nil, err
+		}
+		start := time.Now()
+		if err := mgr.RestoreBackup(ctx, opts.BackupID, &backup.RestoreOptions{
+			VerifyChecksum: true,
+			TargetShards:   opts.TargetShards,
+		}); err != nil {
+			return nil, err
+		}
+		return &qrdbservice.RestoreResult{BackupID: opts.BackupID, Duration: time.Since(start)}, nil
 	}
 	svc, err := p.servicer()
 	if err != nil {
@@ -160,8 +328,32 @@ func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbse
 	return svc.RestoreBackup(ctx, opts)
 }
 
-// VerifyBackup delegates to the node's backup service.
+// VerifyBackup verifies a durable backup when a durable manager is
+// configured, and otherwise delegates to the node's backup service. An
+// unknown durable backup answers BackupNotFoundError rather than an invalid
+// result.
 func (p *qrdbBackupServicerProxy) VerifyBackup(ctx context.Context, id string) (*qrdbservice.VerifyResult, error) {
+	if mgr := p.durableManager(); mgr != nil {
+		b, err := durableBackupByID(ctx, mgr, id)
+		if err != nil {
+			return nil, err
+		}
+		r, err := mgr.VerifyBackup(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		actual := ""
+		if r.ChecksumValid {
+			actual = b.Checksum
+		}
+		return &qrdbservice.VerifyResult{
+			Valid:            r.Valid,
+			ChecksumMatch:    r.ChecksumValid,
+			ExpectedChecksum: b.Checksum,
+			ActualChecksum:   actual,
+			Errors:           r.Errors,
+		}, nil
+	}
 	svc, err := p.servicer()
 	if err != nil {
 		return nil, err

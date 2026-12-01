@@ -574,12 +574,12 @@ func (c *client) qrdbClient() (*QRDBClient, error) {
 // service (on the embedded transport, when QRDBEmbeddedServicers.Backup is
 // nil), so a caller never receives a nil client.
 //
-// Durability limit: over a network transport CreateBackup is refused with
-// Unimplemented, because every quicbaas node (standalone or clustered) builds
-// go-qrdb's backup service without a backup sink, so a backup would live in
-// memory only and not survive a restart. Use the QuicBaaS backup client
-// (sdk/go/client/backup) for durable backups. On the embedded transport,
-// durability is that of the supplied QRDBEmbeddedServicers.Backup servicer.
+// Durability: over a network transport CreateBackup reaches the node, which
+// writes the backup (of its whole store, to its configured backup storage
+// with its configured compression) to its durable backup storage when the
+// node's backup service is enabled, and answers Unimplemented otherwise. On
+// the embedded transport, durability is that of the supplied
+// QRDBEmbeddedServicers.Backup servicer.
 //
 // Authentication: over gRPC and Unix the WithAuthToken bearer rides every
 // call as authorization metadata. go-qrdb's REST, QUIC and MCP backup clients
@@ -615,11 +615,8 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 		return nil, sdkerrors.NewUnimplemented("QRDBBackup",
 			"the QRDB transport does not provide the backup service")
 	}
-	if network {
-		if c.opts.authToken != "" {
-			b = &qrdbBearerBackupClient{inner: b, bearer: "Bearer " + c.opts.authToken}
-		}
-		return plaintextOnlyBackupClient{QRDBBackupClient: b, noDurableSink: true}, nil
+	if network && c.opts.authToken != "" {
+		b = &qrdbBearerBackupClient{inner: b, bearer: "Bearer " + c.opts.authToken}
 	}
 	return plaintextOnlyBackupClient{QRDBBackupClient: b}, nil
 }
@@ -627,18 +624,11 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 // plaintextOnlyBackupClient wraps go-qrdb's BackupClient and refuses the
 // encryption options the pinned go-qrdb backup service does not apply: it
 // stores backup data in plaintext whatever encryption is requested and
-// restores with any non-empty decryption key. With noDurableSink set (every
-// network transport) it also refuses CreateBackup outright, because a
-// quicbaas node's go-qrdb backup service keeps backups in memory only. The
-// other methods pass through.
+// restores with any non-empty decryption key. The other methods pass
+// through; over a network transport CreateBackup reaches the node.
 type plaintextOnlyBackupClient struct {
 	QRDBBackupClient
-	noDurableSink bool
 }
-
-const backupNotDurable = "a quicbaas node's go-qrdb backup service keeps backups in memory only " +
-	"(the pinned go-qrdb node takes no backup sink), so the backup would not survive a restart; " +
-	"use the QuicBaaS backup client (sdk/go/client/backup) for durable backups"
 
 const backupEncryptionUnsupported = "the pinned go-qrdb backup service does not encrypt backups, " +
 	"so encryption and decryption keys are refused"
@@ -646,9 +636,6 @@ const backupEncryptionUnsupported = "the pinned go-qrdb backup service does not 
 // CreateBackup refuses a request that asks for encryption before it reaches
 // the backup service. A nil request is passed through unchanged.
 func (p plaintextOnlyBackupClient) CreateBackup(ctx context.Context, req *QRDBBackupRequest) (*QRDBBackupInfo, error) {
-	if p.noDurableSink {
-		return nil, sdkerrors.NewUnimplemented("QRDBBackup.CreateBackup", backupNotDurable)
-	}
 	if req != nil && ((req.Encryption != "" && req.Encryption != qrdbtransport.EncryptionNone) || len(req.EncryptionKey) > 0) {
 		return nil, sdkerrors.NewUnimplemented("QRDBBackup.CreateBackup", backupEncryptionUnsupported)
 	}

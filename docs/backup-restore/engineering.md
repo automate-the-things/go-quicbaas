@@ -25,8 +25,10 @@ raft node the manager still snapshots each shard the node reports.
 remain. `Compact`, `Flush` and `Close` are no-ops: the node owns its
 storage.
 
-The qrdb.v1 `BackupCreate` proxy is separate and still refuses until
-go-qrdb gains a durable backup sink.
+The qrdb.v1 backup proxy (Create, Restore, List, Get, Delete and Verify)
+writes to and reads from the same durable backup manager. It is served on
+the node's own transports (gRPC, REST, QUIC, Unix and MCP) and on
+quicbaas's Unix socket and sealed-window servers.
 
 ## Supported Backends
 
