@@ -286,7 +286,8 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 	// With no raft node the store is the embedded node's keyspace: take
 	// one whole-store snapshot as shard wholeStoreShardID. With a raft
 	// node, snapshot each shard it reports; a nil or empty NodeHostInfo
-	// gives zero shards.
+	// reports zero shards, and a backup with no shards is refused with
+	// NoShardsError before anything is serialized or uploaded.
 	if m.raft == nil {
 		backup.Metadata.NumShards = 1
 		snapshot, err := m.createShardSnapshot(ctx, wholeStoreShardID)
@@ -302,6 +303,10 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 		}
 
 		backup.Metadata.NumShards = len(nodeInfo.ShardInfoList)
+		if backup.Metadata.NumShards == 0 {
+			m.metrics.backupErrors.Inc()
+			return nil, &NoShardsError{Op: "backup.CreateBackup"}
+		}
 
 		for _, shardInfo := range nodeInfo.ShardInfoList {
 			snapshot, err := m.createShardSnapshot(ctx, shardInfo.ShardID)
@@ -540,6 +545,13 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 	if err := decoder.Decode(&backup); err != nil {
 		m.metrics.restoreErrors.Inc()
 		return api.NewDecodeError("backup.RestoreBackup", "backup", err)
+	}
+
+	// A backup with no shards would restore nothing; refuse it rather than
+	// report success.
+	if len(backup.Shards) == 0 {
+		m.metrics.restoreErrors.Inc()
+		return &NoShardsError{Op: "backup.RestoreBackup", BackupID: backupID}
 	}
 
 	// Restore each shard

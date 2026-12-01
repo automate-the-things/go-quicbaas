@@ -16,6 +16,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -1270,7 +1272,7 @@ func TestNewBackupManager_WorkDirCreation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestBackupManager_CreateBackupNoShards(t *testing.T) {
+func TestBackupManager_CreateBackupNoShardsFails(t *testing.T) {
 	memStorage := &mockStorage{
 		MemoryStorage: memory.New(nil),
 	}
@@ -1305,15 +1307,61 @@ func TestBackupManager_CreateBackupNoShards(t *testing.T) {
 		metrics: initBackupMetrics(),
 	}
 
+	// A raft node that reports no shards must not produce a backup: an
+	// empty backup would upload and later restore nothing.
 	ctx := context.Background()
 	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Nil(t, backup)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+	assert.Equal(t, "backup.CreateBackup", noShards.Op)
 
-	assert.NotNil(t, backup)
-	assert.Empty(t, backup.Shards)
-	assert.Equal(t, 0, backup.Metadata.NumShards)
+	// Nothing was uploaded.
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, list.Backups)
 
 	manager.Close()
+}
+
+// TestBackupManager_RestoreRefusesZeroShardBackup stores a backup whose
+// Shards map is empty, in the same format CreateBackup writes, and asserts
+// that RestoreBackup fails instead of restoring nothing and reporting success.
+func TestBackupManager_RestoreRefusesZeroShardBackup(t *testing.T) {
+	manager, memStorage, _ := setupTestBackupManager(t)
+	defer manager.Close()
+	ctx := context.Background()
+
+	backup := &Backup{
+		ID:          "zero-shard-backup",
+		Type:        BackupTypeFull,
+		Timestamp:   time.Now(),
+		Compression: CompressionNone,
+		Encryption:  EncryptionNone,
+		Shards:      map[uint64]*ShardSnapshot{},
+		Metadata: &BackupMetadata{
+			Tags: make(map[string]string),
+		},
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, json.NewEncoder(&buf).Encode(backup))
+	backup.Checksum = ComputeChecksum(buf.Bytes())
+	backup.Size = int64(buf.Len())
+	require.NoError(t, manager.uploadBackup(ctx, backup, bytes.NewReader(buf.Bytes())))
+
+	err := manager.RestoreBackup(ctx, backup.ID, nil)
+	require.Error(t, err)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+	assert.Equal(t, "backup.RestoreBackup", noShards.Op)
+	assert.Equal(t, backup.ID, noShards.BackupID)
+
+	// The live store is untouched.
+	val, err := memStorage.Get([]byte("key1"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("value1"), val)
 }
 
 func TestWriteUint32(t *testing.T) {
@@ -1422,9 +1470,9 @@ func TestNoneEncryptor_ReturnReadCloser(t *testing.T) {
 }
 
 func TestBackupManager_CreateBackupErrorPaths(t *testing.T) {
-	t.Run("nil node host info produces zero-shard backup", func(t *testing.T) {
-		// nil GetNodeHostInfo no longer produces an error; the backup manager
-		// treats it as zero shards (graceful degradation for the qrdb-node path).
+	t.Run("nil node host info fails with no shards", func(t *testing.T) {
+		// nil GetNodeHostInfo reports zero shards, and a backup with no
+		// shards is refused instead of uploading an empty backup.
 		memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
 		mockRaft := &mockRaftNodeNilInfo{}
 
@@ -1456,10 +1504,14 @@ func TestBackupManager_CreateBackupErrorPaths(t *testing.T) {
 
 		ctx := context.Background()
 		backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-		assert.NoError(t, err, "nil NodeHostInfo should succeed with zero shards")
-		if err == nil {
-			assert.Equal(t, 0, backup.Metadata.NumShards)
-		}
+		require.Error(t, err, "nil NodeHostInfo must fail: a zero-shard backup restores nothing")
+		assert.Nil(t, backup)
+		var noShards *NoShardsError
+		require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+
+		list, err := manager.ListBackups(ctx, 100)
+		require.NoError(t, err)
+		assert.Empty(t, list.Backups, "no backup may be uploaded")
 	})
 }
 

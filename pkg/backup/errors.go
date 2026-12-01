@@ -164,3 +164,20 @@ type NonceTooShortError struct {
 func (e *NonceTooShortError) Error() string {
 	return fmt.Sprintf("data too short for nonce: expected at least %d bytes, got %d", e.Expected, e.Actual)
 }
+
+// NoShardsError indicates that a backup holds no shards. Creating such a
+// backup would upload an empty snapshot that restores nothing, and restoring
+// one would report success without writing any data, so both operations
+// refuse it.
+type NoShardsError struct {
+	Op       string // Operation that was attempted (e.g., "backup.CreateBackup")
+	BackupID string // Backup involved, when known
+}
+
+// Error implements the error interface.
+func (e *NoShardsError) Error() string {
+	if e.BackupID != "" {
+		return fmt.Sprintf("%s: backup %s contains no shards: nothing to back up or restore", e.Op, e.BackupID)
+	}
+	return e.Op + ": backup contains no shards: nothing to back up or restore"
+}
