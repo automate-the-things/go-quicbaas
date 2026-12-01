@@ -477,6 +477,15 @@ func provisionLoginServer(t *testing.T, provisions, logins []func(http.ResponseW
 		t.Fatalf("write CA file: %v", err)
 	}
 	t.Setenv("QUICBAAS_TEST_PIV_CA", caFile)
+	// The provision POST goes through the integration HTTP client, which
+	// loads its CA once; pin it here as tenantServer does so the result
+	// does not depend on whether an earlier test loaded it.
+	caPool := x509.NewCertPool()
+	caPool.AddCert(caCert)
+	integrationCAOnce.Do(func() {})
+	oldPool, oldErr := integrationCAPool, integrationCAErr
+	integrationCAPool, integrationCAErr = caPool, nil
+	t.Cleanup(func() { integrationCAPool, integrationCAErr = oldPool, oldErr })
 
 	signCSR := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
