@@ -52,7 +52,7 @@ func TestExecuteIAMGDPRDeletionRequest_ZeroGracePeriodTakesDefault(t *testing.T)
 				args["grace_period_days"] = tc.value
 			}
 
-			result, err := reg.executeIAMGDPRDeletionRequest(context.Background(), args)
+			result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), args)
 			require.NoError(t, err)
 			resultMap, ok := result.(map[string]interface{})
 			require.True(t, ok)
