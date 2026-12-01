@@ -29,13 +29,13 @@ import (
 // These handlers route the unified login ceremony through the QuicBaaS
 // LoginCeremony() facade — the single home for the mTLS anti-spoofing model.
 //
-// The embedded transport is the in-process trust boundary: the caller runs
-// inside the daemon's address space, there is no network peer, and TLS is not
-// involved. The handlers therefore mark the context embedded-trusted via
-// service.WithEmbeddedTrustedContext so an mtls FinishLogin may use the
-// caller-supplied LookupKey. A NETWORK transport must NEVER set this marker;
-// it must instead populate the verified peer certificate (see the per-transport
-// server handlers).
+// The embedded transport is in-process: the caller runs inside the daemon's
+// address space, there is no network peer, and TLS is not involved. The
+// handlers mark the context via service.WithEmbeddedTrustedContext, but that
+// marker grants no mtls exemption. With no TLS peer there is no verified
+// certificate, so an mtls FinishLogin is refused here
+// (service.MTLSPeerCertRequiredError); an embedded caller logs in with PIV or
+// fido2, whose signature or assertion is the proof.
 // =============================================================================
 
 // handleBeginLogin routes BeginLogin to the login facade.
@@ -52,7 +52,8 @@ func handleBeginLogin(ctx context.Context, svc service.QuicBaaS, req interface{}
 }
 
 // handleFinishLogin routes FinishLogin to the login facade. The context is
-// marked embedded-trusted because the embedded transport is in-process.
+// marked as an in-process call; an mtls request is still refused because the
+// embedded transport has no verified peer certificate. PIV and fido2 pass.
 func handleFinishLogin(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	r, ok := req.(*qrdbtransport.FinishLoginRequest)
 	if !ok {
