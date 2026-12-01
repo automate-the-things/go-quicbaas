@@ -292,7 +292,17 @@ func (s *inviteActivationService) ActivatePIV(ctx context.Context, tenantID, tok
 	if err != nil || activator == nil {
 		return nil, ErrInviteActivationPIVNotConfigured
 	}
+	return s.activatePIV(ctx, activator, tenantID, token, certPEM)
+}
 
+// pivInviteActivator is the part of *iam.PIVActivator that ActivatePIV uses.
+type pivInviteActivator interface {
+	ActivateUser(ctx context.Context, tenantID, token string, certPEM []byte) (uint64, error)
+}
+
+// activatePIV runs a PIV activation through activator and reports the
+// activated user's id.
+func (s *inviteActivationService) activatePIV(ctx context.Context, activator pivInviteActivator, tenantID, token string, certPEM []byte) (*InviteActivation, error) {
 	// PIVActivator resolves the invite before it parses the certificate and
 	// consumes it last, so the lookup, validation and redeem are its own. The
 	// user ID comes from the invite it resolved before consuming it: a
