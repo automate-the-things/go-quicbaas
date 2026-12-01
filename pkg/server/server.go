@@ -254,6 +254,15 @@ type Server struct {
 	config *config.Config
 	logger *logger.Logger
 
+	// abacAllowAttribution names the policy behind an ABAC allow on the
+	// PEP check path; the ABAC sync replaces it after every reload.
+	abacAllowAttribution atomic.Pointer[abacAllowAttribution]
+	// abacPolicyMu serializes an ABAC reload (the live policy set and its
+	// attribution, published together under the write lock) against a PEP
+	// decision and its attribution (read together under the read lock), so
+	// an allow names a policy from the set that decided it.
+	abacPolicyMu sync.RWMutex
+
 	// Functional options provided at construction time
 	opts serverOptions
 
