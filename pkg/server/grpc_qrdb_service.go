@@ -94,8 +94,9 @@ func (s *Server) buildQRDBRegisterOptions() []qrdbsdk.GRPCRegisterOption {
 		// instead of being captured as nil at registration time.
 		qrdbsdk.WithRegisterUserService(newQRDBUserServicerProxy(s)),
 		qrdbsdk.WithRegisterUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s)),
-		// The backup proxy resolves the node's own backup service per call, the one the node's TCP
-		// transports already serve, so the Unix socket and sealed-window servers carry the same backup surface.
+		// The backup proxy resolves the node's own backup service per call. The node's own
+		// transports carry the same proxy (unifiedModuleServerOptions), so the quicbaas Unix socket
+		// and sealed-window servers serve the same durable backup surface.
 		qrdbgrpc.WithRegisterBackupService(newQRDBBackupServicerProxy(s)),
 		// The time-series registry backs the qrdb.v1 time-series RPCs that
 		// the SDK's Search().QRDBTimeSeries() calls. go-qrdb's handler

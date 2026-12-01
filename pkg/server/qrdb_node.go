@@ -656,6 +656,7 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	// service, never GetQRDBTenantServicer, which returns the router.
 	s.tenantUnsealRouter = s.newNodeTenantRouter(s.rawQRDBTenantServicer)
 	serverOpts = append(serverOpts, qrdbserver.WithTenantService(s.tenantUnsealRouter))
+	serverOpts = append(serverOpts, s.nodeBackupServerOptions()...)
 	serverOpts = append(serverOpts, s.nodeBarrierServerOptions(sealEnabled)...)
 	// Compose go-qrdb's embedding service on REST, gRPC, QUIC, Unix and MCP.
 	serverOpts = append(serverOpts, s.qrdbEmbeddingServerOptions()...)
@@ -774,6 +775,20 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 		serverOpts = append(serverOpts, qrdbsdk.WithServerTLS(s.unifiedServerTLSConfig()))
 	}
 	return serverOpts, nil
+}
+
+// nodeBackupServerOptions hands the node's unified server the durable qrdb
+// backup proxy, so the node's own REST, gRPC, QUIC, Unix and MCP backup
+// surface (create, restore, list, get, delete and verify) reaches the node's
+// durable backup manager. Without it those transports answer that the backup
+// service is not configured. The proxy resolves the node's lifecycle-built
+// backup service (GetQRDBBackupServicer) per call, never this server option,
+// so it cannot resolve itself. go-qrdb's existing backup permissions gate
+// every route; no permission changes. It does not depend on seal state.
+func (s *Server) nodeBackupServerOptions() []qrdbsdk.ServerOption {
+	return []qrdbsdk.ServerOption{
+		qrdbserver.WithBackupService(newQRDBBackupServicerProxy(s)),
+	}
 }
 
 // nodeBarrierServerOptions chooses the qrdb.v1 barrier service the node's
