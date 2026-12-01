@@ -237,6 +237,33 @@ func TestTokenLiveness_GetUserError(t *testing.T) {
 	}
 }
 
+// TestTokenLiveness_DeletedTenantDeniesAsInactive pins that a token whose
+// tenant has been deleted is inactive, not a store failure: the tenant and its
+// accounts are gone, so the check answers (false, nil).
+func TestTokenLiveness_DeletedTenantDeniesAsInactive(t *testing.T) {
+	for name, lookupErr := range map[string]error{
+		"sentinel": ErrTenantNotFound,
+		"wrapped":  fmt.Errorf("get: %w", ErrTenantNotFound),
+		"typed":    NewTenantNotFoundError("tenant-a"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider, _, _, _, _ := createTestOIDCProvider(t)
+			provider.identityStore = NewIdentityStore(IdentityStoreOptions{
+				UserStorage: &lookupFailingUserStorage{UserStorage: NewMemoryStorage(), err: lookupErr},
+				RoleStorage: NewMemoryStorage(),
+			})
+
+			live, err := provider.TokenLiveness(context.Background(), "tenant-a", "", 40060, "", "jti-z")
+			if err != nil {
+				t.Fatalf("error = %v, want nil for a deleted tenant", err)
+			}
+			if live {
+				t.Fatalf("a deleted tenant's token must not be live")
+			}
+		})
+	}
+}
+
 // TestOIDCIntrospect_DisabledUser verifies Introspect reports active=false for
 // an otherwise-valid token whose subject is a suspended user.
 func TestOIDCIntrospect_DisabledUser(t *testing.T) {

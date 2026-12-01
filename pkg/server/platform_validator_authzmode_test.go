@@ -247,7 +247,8 @@ func TestPlatformBearerAuthenticator_LivenessUnavailableIs503(t *testing.T) {
 		issued:   now,
 	})
 
-	unavailable := newAuthenticator(platformBearerStubLiveness{err: errors.New("not leader")})
+	leader := &qrdbsdk.QRDBError{Code: qrdbsdk.ErrLeaderNotAvailable}
+	unavailable := newAuthenticator(platformBearerStubLiveness{err: leader})
 	identity, err := unavailable.authenticateAuthorization(context.Background(), "Bearer "+token)
 	require.Nil(t, identity)
 	require.Error(t, err)
@@ -260,6 +261,14 @@ func TestPlatformBearerAuthenticator_LivenessUnavailableIs503(t *testing.T) {
 	require.Nil(t, identity)
 	require.Error(t, err)
 	assert.False(t, errors.As(err, &storeErr), "inactive token error %v must not be a StoreUnavailableError", err)
+
+	// A liveness check that found the account or tenant gone is a refusal,
+	// not a store outage.
+	notFound := newAuthenticator(platformBearerStubLiveness{err: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrNotFound}})
+	identity, err = notFound.authenticateAuthorization(context.Background(), "Bearer "+token)
+	require.Nil(t, identity)
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &storeErr), "not-found liveness error %v must not be a StoreUnavailableError", err)
 }
 
 func TestPlatformBearerAuthenticator_DeclinesX5TBearerWhenPeerCertificatePresent(t *testing.T) {

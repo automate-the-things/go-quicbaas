@@ -26,7 +26,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
@@ -518,9 +521,30 @@ func TestValidatorGRPCStatus_Mapping(t *testing.T) {
 		status.Code(validatorGRPCStatus(&platformtoken.InvalidTokenError{Detail: "bad sig"})))
 	// A liveness check that could not reach the store is a retryable
 	// Unavailable, not an authentication failure.
-	liveness := &platformtoken.LivenessCheckError{Cause: errors.New("not leader")}
+	leader := &qrdbsdk.QRDBError{Code: qrdbsdk.ErrLeaderNotAvailable}
+	liveness := &platformtoken.LivenessCheckError{Cause: leader}
 	assert.Equal(t, codes.Unavailable,
 		status.Code(validatorGRPCStatus(liveness)))
 	assert.Equal(t, codes.Unavailable,
 		status.Code(validatorGRPCStatus(fmt.Errorf("x: %w", liveness))))
+
+	for name, cause := range map[string]error{
+		"leader not available": leader,
+		"not leader":           &qrdbsdk.NotLeaderError{},
+		"grpc unavailable":     status.Error(codes.Unavailable, "x"),
+		"deadline exceeded":    context.DeadlineExceeded,
+	} {
+		assert.Equal(t, codes.Unavailable,
+			status.Code(validatorGRPCStatus(&platformtoken.LivenessCheckError{Cause: cause})), name)
+	}
+	// Any other liveness failure, including a deleted tenant, is an
+	// authentication refusal, not a store outage.
+	for name, cause := range map[string]error{
+		"plain error":      errors.New("boom"),
+		"tenant not found": iam.ErrTenantNotFound,
+		"grpc not found":   status.Error(codes.NotFound, "x"),
+	} {
+		assert.Equal(t, codes.Unauthenticated,
+			status.Code(validatorGRPCStatus(&platformtoken.LivenessCheckError{Cause: cause})), name)
+	}
 }

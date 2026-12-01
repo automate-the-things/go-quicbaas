@@ -451,7 +451,7 @@ func TestServer_AuthenticateHTTP_LivenessUnavailable(t *testing.T) {
 	srv := newModuleSupportServer(t)
 	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
 		wantToken: "good-token", subject: "alice", tenant: "tenant-a",
-		err: &platformtoken.LivenessCheckError{Cause: errors.New("not leader")},
+		err: &platformtoken.LivenessCheckError{Cause: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrLeaderNotAvailable}},
 	}
 
 	req := httptest.NewRequest("GET", "/api/v1/kms/keys", nil)
@@ -482,6 +482,22 @@ func TestServer_AuthenticateHTTP_LivenessUnavailable(t *testing.T) {
 	}
 	if errors.As(err, &unavailable) {
 		t.Errorf("inactive token error = %v, must not be *authmw.StoreUnavailableError", err)
+	}
+	if identity != nil {
+		t.Errorf("identity = %+v, want nil", identity)
+	}
+
+	// A liveness check that found the tenant gone is a refusal, not an outage.
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "good-token", subject: "alice", tenant: "tenant-a",
+		err: &platformtoken.LivenessCheckError{Cause: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrNotFound}},
+	}
+	identity, err = srv.AuthenticateHTTP(req)
+	if err == nil {
+		t.Fatal("expected an error for a not-found liveness cause")
+	}
+	if errors.As(err, &unavailable) {
+		t.Errorf("not-found liveness error = %v, must not be *authmw.StoreUnavailableError", err)
 	}
 	if identity != nil {
 		t.Errorf("identity = %+v, want nil", identity)
