@@ -23,6 +23,7 @@ import (
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	iam "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/graceperiod"
 )
 
 // consentPurposeFromString converts a lowercase purpose string (e.g., "marketing")
@@ -280,13 +281,12 @@ func (h *iamHandler) handleRequestDeletion(ctx context.Context, client iampb.IAM
 			preserveCategories = v
 		}
 		// Translate ScheduledFor (absolute time) into grace_period_days
-		// (relative days) so the server can apply its grace-window logic.
+		// (whole days, rounded up so the window never ends early). A time
+		// not in the future leaves 0, which the server reads as its default.
 		if gracePeriodDays == 0 {
 			if scheduledStr, _ := getString(deletion, "scheduled_for"); scheduledStr != "" {
 				if t, perr := time.Parse(time.RFC3339Nano, scheduledStr); perr == nil {
-					if days := int(time.Until(t).Hours() / 24); days > 0 {
-						gracePeriodDays = days
-					}
+					gracePeriodDays = graceperiod.DaysUntil(t, time.Now())
 				}
 			}
 		}
@@ -302,7 +302,7 @@ func (h *iamHandler) handleRequestDeletion(ctx context.Context, client iampb.IAM
 		Reason:             reason,
 		DeleteCategories:   deleteCategories,
 		PreserveCategories: preserveCategories,
-		GracePeriodDays:    int32(gracePeriodDays),
+		GracePeriodDays:    graceperiod.Int32(gracePeriodDays),
 	}
 
 	resp, err := client.RequestDeletion(ctx, pbReq)

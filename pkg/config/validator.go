@@ -619,6 +619,7 @@ func (v *Validator) validateIAM(cfg *IAMConfig) {
 	if cfg.LoginRatePerMin < 0 {
 		v.addError("iam.login_rate_per_min", "must not be negative; zero takes the module default")
 	}
+	v.addSectionError(cfg.GDPR.Validate(), "iam.gdpr")
 }
 
 // addSectionError records err from a section's own Validate method. A

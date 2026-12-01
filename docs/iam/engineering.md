@@ -2593,7 +2593,7 @@ Users can request deletion of their personal data with a configurable grace peri
 #### Deletion Flow
 
 1. **Request Deletion**: User initiates deletion request
-2. **Grace Period**: Configurable waiting period (default: 30 days)
+2. **Grace Period**: Configurable waiting period of 1 to 90 days. A request that asks for 0 days or fewer gets the server default (`iam.gdpr.deletion_grace_period_days`, 30 when unset), and a request for more than 90 days is refused as invalid input. The request records the authenticated caller as `requested_by`, and a cancellation records it as `cancelled_by`
 3. **Cancellation Window**: User can cancel during grace period
 4. **Processing**: After grace period, deletion is executed
 5. **Completion**: Summary of deleted data provided
@@ -2682,7 +2682,7 @@ After processing, a summary is provided:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| Grace Period | 30 days | Time before deletion is executed |
+| Grace Period | 30 days (`iam.gdpr.deletion_grace_period_days`, at most 90) | Time before deletion is executed |
 | Export Download TTL | 7 days | How long export download links are valid |
 | Export Schema Version | 1.0 | Current export data schema version |
 
