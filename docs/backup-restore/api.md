@@ -1,6 +1,6 @@
 # Backup & Restore — API
 
-> **Status: NORMATIVE** · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Last verified: 2026-12-01
 > The capability on every transport, with permissions. Feature folder: `docs/backup-restore/`.
 
 
@@ -54,10 +54,14 @@ service returns an `Unimplemented` error, never a nil client.
 `CreateBackup` with an encryption type or key and `RestoreBackup` with a
 decryption key return `Unimplemented`, since the pinned go-qrdb does not
 encrypt backup data.
-Over a network transport `CreateBackup` returns `Unimplemented`, because a
-quicbaas node's go-qrdb backup service keeps backups in memory only; use
-`sdk/go/client/backup` for durable backups.
-QuicBaaS's own gRPC servers (the Unix socket and the sealed-window server) refuse a direct qrdb.v1 `BackupCreate` RPC with `Unimplemented` for the same reason.
+Over gRPC and Unix, `CreateBackup`, `RestoreBackup`, `ListBackups`,
+`GetBackup`, `DeleteBackup` and `VerifyBackup` reach the node's durable backup
+manager when the node's backup service is enabled (`backup.enabled`), and
+answer `Unimplemented` otherwise. Backups are written to the node's backup
+storage and survive a node restart. The node's own gRPC, REST, QUIC, Unix and
+MCP servers and quicbaas's Unix socket and sealed-window servers all serve the
+same qrdb.v1 backup proxy. The calls need `backup:create` or `backup:list`
+as the system tenant.
 Over gRPC and Unix the `WithAuthToken` bearer is sent on every call; over
 REST, QUIC and MCP a client with credentials gets `Unimplemented` from
 `QRDBBackup()`.
