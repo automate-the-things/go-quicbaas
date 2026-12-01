@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -142,6 +143,13 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 	// unaffected.
 	ac, err := validator.Validate(ctx, parts[1], "", "", "")
 	if err != nil {
+		// A liveness check that could not reach the store says nothing
+		// about the token: refuse the request as a retryable "store
+		// unavailable" (503 / Unavailable), not as a 401.
+		var lce *platformtoken.LivenessCheckError
+		if errors.As(err, &lce) {
+			return nil, &authmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if err := enforcePlatformBearerCertificateBinding(ctx, ac.Confirmation); err != nil {

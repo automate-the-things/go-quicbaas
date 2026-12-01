@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -514,4 +516,11 @@ func TestValidatorGRPCStatus_Mapping(t *testing.T) {
 		status.Code(validatorGRPCStatus(&platformtoken.ConfigError{Detail: "x"})))
 	assert.Equal(t, codes.Unauthenticated,
 		status.Code(validatorGRPCStatus(&platformtoken.InvalidTokenError{Detail: "bad sig"})))
+	// A liveness check that could not reach the store is a retryable
+	// Unavailable, not an authentication failure.
+	liveness := &platformtoken.LivenessCheckError{Cause: errors.New("not leader")}
+	assert.Equal(t, codes.Unavailable,
+		status.Code(validatorGRPCStatus(liveness)))
+	assert.Equal(t, codes.Unavailable,
+		status.Code(validatorGRPCStatus(fmt.Errorf("x: %w", liveness))))
 }
