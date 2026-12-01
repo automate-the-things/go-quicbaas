@@ -91,3 +91,38 @@ func TestRetryUnavailable(t *testing.T) {
 		}
 	})
 }
+
+// TestCreatedOnRetry pins that only a retry's 409 for a body naming its own id
+// is a candidate for the caller's own resource.
+func TestCreatedOnRetry(t *testing.T) {
+	withID := map[string]interface{}{"id": "t-1", "name": "n"}
+	tests := []struct {
+		name    string
+		attempt int
+		status  int
+		body    interface{}
+		wantID  string
+		wantOK  bool
+	}{
+		{"retry 409 map id", 1, http.StatusConflict, withID, "t-1", true},
+		{"retry 409 string map id", 1, http.StatusConflict, map[string]string{"id": "t-2"}, "t-2", true},
+		{"first attempt 409", 0, http.StatusConflict, withID, "", false},
+		{"retry 201", 1, http.StatusCreated, withID, "", false},
+		{"retry 500", 1, http.StatusInternalServerError, withID, "", false},
+		{"retry 503", 1, http.StatusServiceUnavailable, withID, "", false},
+		{"retry 409 nil body", 1, http.StatusConflict, nil, "", false},
+		{"retry 409 no id", 1, http.StatusConflict, map[string]interface{}{"name": "n"}, "", false},
+		{"retry 409 empty id", 1, http.StatusConflict, map[string]interface{}{"id": ""}, "", false},
+		{"retry 409 non-string id", 1, http.StatusConflict, map[string]interface{}{"id": 42}, "", false},
+		{"retry 409 struct body", 1, http.StatusConflict, struct{ ID string }{ID: "t-3"}, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, ok := CreatedOnRetry(tt.attempt, tt.status, tt.body)
+			if id != tt.wantID || ok != tt.wantOK {
+				t.Errorf("CreatedOnRetry(%d, %d, %v) = %q, %v; want %q, %v",
+					tt.attempt, tt.status, tt.body, id, ok, tt.wantID, tt.wantOK)
+			}
+		})
+	}
+}

@@ -458,6 +458,32 @@ func retryUnavailable(ctx context.Context, op func() error) error {
 	}
 }
 
+// CreatedOnRetry reports whether a create's 409 Conflict may be the caller's
+// own resource, and returns that resource's id. A create whose earlier attempt
+// failed on the client (a timeout, a dropped connection) may still have
+// succeeded on the server, so the retry's 409 can name the resource that
+// earlier attempt made. It returns the id and true only for a retry
+// (attempt > 0) answered 409 whose request body names a non-empty string
+// "id"; the caller must still confirm the resource by reading it back before
+// treating the create as done. A first attempt's 409 is a real conflict and
+// every other status is not a conflict: both return "", false.
+func CreatedOnRetry(attempt, status int, body interface{}) (string, bool) {
+	if attempt <= 0 || status != http.StatusConflict {
+		return "", false
+	}
+	var id string
+	switch b := body.(type) {
+	case map[string]interface{}:
+		id, _ = b["id"].(string)
+	case map[string]string:
+		id = b["id"]
+	}
+	if id == "" {
+		return "", false
+	}
+	return id, true
+}
+
 // getJSON GETs rawURL with bearer and returns the response body, or an
 // AuthBadStatusError for a non-2xx status.
 func getJSON(ctx context.Context, rawURL, bearer string) ([]byte, error) {
