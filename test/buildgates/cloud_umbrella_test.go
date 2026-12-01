@@ -14,6 +14,7 @@
 package buildgates
 
 import (
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -29,14 +30,24 @@ var cloudTags = []string{
 }
 
 // makeBuildTags returns the Makefile's BUILD_TAGS for the given variable
-// assignments, with GO_BUILD_TAGS cleared so the caller's environment does not
-// leak extra tags in.
+// assignments only. It clears the caller's cloud settings (every WITH_*
+// variable), GO_BUILD_TAGS and the make flags (MAKEFLAGS, MFLAGS, MAKELEVEL)
+// from make's environment, since the Makefile reads them with ?= and an
+// inherited value would leak extra tags in.
 func makeBuildTags(t *testing.T, args ...string) []string {
 	t.Helper()
 	cmdArgs := append([]string{"-s", "--no-print-directory", "print-BUILD_TAGS"}, args...)
 	cmdArgs = append(cmdArgs, "GO_BUILD_TAGS=")
 	cmd := exec.Command("make", cmdArgs...) // #nosec G204 -- fixed make binary, test-owned arguments
 	cmd.Dir = repoRoot
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		switch name {
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GO_BUILD_TAGS":
+			return true
+		}
+		return strings.HasPrefix(name, "WITH_")
+	})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make %s: %v\n%s", strings.Join(cmdArgs, " "), err, out)
@@ -74,5 +85,24 @@ func TestCloudUmbrellas(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCloudUmbrellas_IgnoresInheritedSettings pins that the helper does not
+// pass the caller's cloud variables or make flags on to make: with them set,
+// a run with no cloud variable still has no cloud tag.
+func TestCloudUmbrellas_IgnoresInheritedSettings(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	t.Setenv("WITH_AWS", "1")
+	t.Setenv("WITH_GCS", "1")
+	t.Setenv("WITH_AZURE_KV", "1")
+	t.Setenv("MAKEFLAGS", "-- WITH_GCP=1")
+	tags := makeBuildTags(t)
+	for _, tag := range cloudTags {
+		if slices.Contains(tags, tag) {
+			t.Errorf("tag %q leaked from the caller's environment (BUILD_TAGS: %v)", tag, tags)
+		}
 	}
 }
