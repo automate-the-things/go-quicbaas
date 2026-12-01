@@ -18,7 +18,6 @@ package helpers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -77,14 +76,15 @@ type ProvisionedTenant struct {
 	AdminBearer string
 }
 
-// ProvisionTenant provisions tenantID the way an operator does and logs in
-// as its admin. The system admin (systemBearer) calls
+// provisionTenantOnce makes one attempt to provision tenantID the way an
+// operator does and to log in as its admin; ProvisionTenant retries it.
+// The system admin (systemBearer) calls
 // POST /api/v1/tenants/{tenant_id}/provision in cert mode with a CSR whose
 // key stays here; the server creates the tenant and its admin and signs the
 // admin certificate. A PIV login with that certificate yields a bearer bound
 // to tenantID, which is what every tenant-scoped route requires: a
 // system-bound bearer may not act for another tenant.
-func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
+func provisionTenantOnce(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
 	baseURL = strings.TrimRight(baseURL, "/")
 
 	csrPEM, keyPEM, err := newTenantAdminCSR()
@@ -98,32 +98,11 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		"admin_csr_pem":    string(csrPEM),
 	}
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
-	post := func() ([]byte, error) {
-		// Each attempt has its own timeout, so a timed-out attempt leaves
-		// ctx live for the next one.
-		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
-		defer cancel()
-		return postJSON(actx, endpoint, systemBearer, reqBody)
-	}
 	var body []byte
-	lost := false
-	err = retryTenantSetup(ctx, "provision", tenantID, func() error {
-		var e error
-		body, e = post()
-		if lost && provisionConflict(e) {
-			// An earlier attempt lost its reply to leader loss, but the
-			// server may have provisioned the tenant: the admin certificate
-			// it issued never reached us. Remove that tenant and provision
-			// it again, so the caller gets an admin it holds the key for.
-			if derr := DeleteTenant(ctx, baseURL, tenantID, systemBearer); derr != nil {
-				return derr
-			}
-			body, e = post()
-		}
-		if leaderLossError(e) {
-			lost = true
-		}
-		return e
+	err = retryUnavailable(ctx, func() error {
+		var postErr error
+		body, postErr = postJSON(ctx, endpoint, systemBearer, reqBody)
+		return postErr
 	})
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "provision", TenantID: tenantID, Cause: err}
@@ -141,7 +120,12 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	}
 
 	certPEM := []byte(resp.AdminCertPEM)
-	bearer, err := LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+	var bearer string
+	err = retryUnavailable(ctx, func() error {
+		var loginErr error
+		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+		return loginErr
+	})
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "admin PIV login", TenantID: tenantID, Cause: err}
 	}
@@ -152,13 +136,6 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		AdminKeyPEM:  keyPEM,
 		AdminBearer:  bearer,
 	}, nil
-}
-
-// provisionConflict reports whether a provision failed because the tenant
-// already exists.
-func provisionConflict(err error) bool {
-	var bad *AuthBadStatusError
-	return errors.As(err, &bad) && bad.Status == http.StatusConflict
 }
 
 // TenantDeleteError reports that DeleteTenant could not delete a tenant.

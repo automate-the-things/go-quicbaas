@@ -99,6 +99,46 @@ func retryTenantSetup(ctx context.Context, op, tenantID string, call func() erro
 	return err
 }
 
+// ProvisionTenant provisions tenantID the way an operator does and logs in
+// as its admin. The system admin (systemBearer) calls
+// POST /api/v1/tenants/{tenant_id}/provision in cert mode with a CSR whose
+// key stays here; the server creates the tenant and its admin and signs the
+// admin certificate. A PIV login with that certificate yields a bearer bound
+// to tenantID, which is what every tenant-scoped route requires: a
+// system-bound bearer may not act for another tenant.
+//
+// Each attempt is provisionTenantOnce under its own
+// tenantSetupRequestTimeout. retryTenantSetup retries an attempt that failed
+// in the "provision" step with a leaderLossError; inside an attempt,
+// retryUnavailable already retries a 503. An error from any later step is
+// returned at once: the tenant may exist by then, and provisioning again
+// would only get a 409. A 409 is returned as is. The helper never deletes a
+// tenant to retry, because qrdb retires a deleted tenant ID for good and the
+// conflicting tenant may not be ours.
+func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
+	var tenant *ProvisionedTenant
+	var stepErr error
+	err := retryTenantSetup(ctx, "provision", tenantID, func() error {
+		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
+		defer cancel()
+		var err error
+		tenant, err = provisionTenantOnce(actx, baseURL, tenantID, systemBearer)
+		var perr *TenantProvisionError
+		if err != nil && (!errors.As(err, &perr) || perr.Step != "provision") {
+			stepErr = err
+			return nil
+		}
+		return err
+	})
+	if stepErr != nil {
+		return nil, stepErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tenant, nil
+}
+
 // tenantSetupNow is the clock retryTenantSetup reads; tests replace it.
 var tenantSetupNow = time.Now
 
@@ -115,7 +155,8 @@ var tenantSetupSleep = func(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// tenantSetupRequestTimeout bounds one tenant setup HTTP attempt. An attempt
+// tenantSetupRequestTimeout bounds one tenant setup attempt: a provision
+// attempt with its admin login, or one delete request. An attempt
 // that times out is retried like a leader loss while the caller's ctx is
 // live; tests shrink it.
 var tenantSetupRequestTimeout = 30 * time.Second
