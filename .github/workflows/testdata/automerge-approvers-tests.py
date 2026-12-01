@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """automerge-approvers-tests.py -- runs the approver-list check of automerge.yml
 (v13.2) as the workflow runs it and asserts which lists it accepts.
 
