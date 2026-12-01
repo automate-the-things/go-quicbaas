@@ -1295,7 +1295,8 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	}
 
 	// Cancel it, naming another canceller in the query: the record names
-	// the authenticated caller instead.
+	// the authenticated caller instead. The DELETE runs as the tenant's
+	// admin (asGDPRCaller sends only POST and PUT as the system admin).
 	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
 	require.NoError(t, err)
 
@@ -1311,10 +1312,25 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	assert.Equal(t, deletionID, cancelResult.ID)
 	assert.Equal(t, "cancelled", cancelResult.Status)
 	assert.NotNil(t, cancelResult.CancelledAt)
-	assert.Equal(t, result.RequestedBy, cancelResult.CancelledBy,
-		"Cancellation should record the authenticated caller")
+	_, err = strconv.ParseUint(cancelResult.CancelledBy, 10, 64)
+	assert.NoError(t, err, "Cancellation should record the caller's account ID")
+	assert.NotEqual(t, result.RequestedBy, cancelResult.CancelledBy,
+		"Cancellation should record the tenant's admin who sent the DELETE, not the system admin who submitted")
 	assert.NotEqual(t, userID, cancelResult.CancelledBy,
 		"Cancellation should not record the canceller named in the query")
+
+	// The stored request records the same canceller.
+	resp, err = cluster.rawGet(deletionURL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var storedResult DeletionResponse
+	err = json.NewDecoder(resp.Body).Decode(&storedResult)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", storedResult.Status)
+	assert.Equal(t, cancelResult.CancelledBy, storedResult.CancelledBy,
+		"The stored request should record the same canceller")
 
 	// The request is no longer pending, so it cannot be cancelled again.
 	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
