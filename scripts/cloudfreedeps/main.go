@@ -110,9 +110,9 @@ func providerOf(pkg string) string {
 func classify(pkgs []string, provider string) (bad []string, ownSeen bool) {
 	for _, pkg := range pkgs {
 		p := providerOf(pkg)
-		switch {
-		case p == "":
-		case p == provider:
+		switch p {
+		case "":
+		case provider:
 			ownSeen = true
 		default:
 			bad = append(bad, pkg)
