@@ -428,6 +428,13 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An update that names roles, an empty list included, replaces the
+	// user's roles, so it also needs roles:assign in the user's tenant, as a
+	// create that names roles does. users:update alone grants no role.
+	if req.Roles != nil && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
+
 	// Get identity store
 	identityStore, ok := h.server.service.(interface {
 		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
