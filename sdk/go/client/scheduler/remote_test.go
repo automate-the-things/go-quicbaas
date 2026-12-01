@@ -9,6 +9,7 @@ import (
 
 	pkgscheduler "github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
@@ -31,6 +32,9 @@ type remoteService struct {
 	mu        sync.Mutex
 	open      []*pkgscheduler.RemoteRun
 	completed []*service.CompleteRemoteRunRequest
+	// answers, when set, are the errors the first reports get, in order; a
+	// report is recorded whatever its answer.
+	answers []error
 }
 
 func (s *remoteService) ListRemoteRuns(_ context.Context, req *service.ListRemoteRunsRequest) (*service.ListRemoteRunsResponse, error) {
@@ -51,6 +55,13 @@ func (s *remoteService) CompleteRemoteRun(_ context.Context, req *service.Comple
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.completed = append(s.completed, req)
+	if len(s.answers) > 0 {
+		err := s.answers[0]
+		s.answers = s.answers[1:]
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &service.CompleteRemoteRunResponse{JobID: req.Run.JobID}, nil
 }
 
@@ -125,6 +136,84 @@ func TestWorker_RunsAnOpenRunOnceAndReportsItsResult(t *testing.T) {
 	}
 	if got.Message != "renewed" || string(got.Output) != "serial 42" || got.Error != "" {
 		t.Fatalf("reported %+v", got)
+	}
+}
+
+// TestWorkerRetriesReportAfterTransientFailure: a report the scheduler could
+// not take (503) is sent again with the same result, and the handler is not
+// run again.
+func TestWorkerRetriesReportAfterTransientFailure(t *testing.T) {
+	svc := &remoteService{
+		open:    []*pkgscheduler.RemoteRun{openRemoteRun(7, time.Now().Add(time.Minute))},
+		answers: []error{sdkerrors.NewUnavailable("scheduler.CompleteRemoteRun", "the scheduler is unavailable")},
+	}
+	calls := 0
+	w := remoteWorker(t, svc, func(context.Context, *RemoteRun) (*RemoteResult, error) {
+		calls++
+		return &RemoteResult{Message: "renewed", Output: []byte("serial 42")}, nil
+	})
+	w.reportBackoff = time.Millisecond
+	var reportErrs []error
+	w.OnReportError = func(_ *RemoteRun, err error) { reportErrs = append(reportErrs, err) }
+
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	w.Wait()
+
+	if calls != 1 {
+		t.Fatalf("the handler ran %d times for one run, want 1", calls)
+	}
+	results := svc.results()
+	if len(results) != 2 {
+		t.Fatalf("%d reports sent, want 2 (a failure, then success)", len(results))
+	}
+	for i, got := range results {
+		if got.Run.JobID != 7 || got.Message != "renewed" || string(got.Output) != "serial 42" || got.Error != "" {
+			t.Fatalf("report %d: %+v", i, got)
+		}
+		if got.Run != results[0].Run {
+			t.Fatalf("report %d is for run %+v, want %+v", i, got.Run, results[0].Run)
+		}
+	}
+	if len(svc.answers) != 0 {
+		t.Fatalf("the run was not concluded: %d answers left", len(svc.answers))
+	}
+	if len(reportErrs) != 0 {
+		t.Fatalf("OnReportError called with %v for a report that was taken", reportErrs)
+	}
+}
+
+// TestWorkerStopsReportingOnRefusal: a report the scheduler refuses (the run
+// is no longer open) is not sent again, and the refusal reaches OnReportError.
+func TestWorkerStopsReportingOnRefusal(t *testing.T) {
+	refusal := sdkerrors.NewPreconditionFailed("scheduler.CompleteRemoteRun", "the remote run is not open")
+	svc := &remoteService{
+		open:    []*pkgscheduler.RemoteRun{openRemoteRun(7, time.Now().Add(time.Minute))},
+		answers: []error{refusal, refusal, refusal},
+	}
+	calls := 0
+	w := remoteWorker(t, svc, func(context.Context, *RemoteRun) (*RemoteResult, error) {
+		calls++
+		return &RemoteResult{Message: "renewed"}, nil
+	})
+	w.reportBackoff = time.Millisecond
+	var reportErrs []error
+	w.OnReportError = func(_ *RemoteRun, err error) { reportErrs = append(reportErrs, err) }
+
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	w.Wait()
+
+	if calls != 1 {
+		t.Fatalf("the handler ran %d times for one run, want 1", calls)
+	}
+	if results := svc.results(); len(results) != 1 {
+		t.Fatalf("%d reports sent after a refusal, want 1", len(results))
+	}
+	if len(reportErrs) != 1 || !stderrors.Is(reportErrs[0], refusal) {
+		t.Fatalf("OnReportError got %v, want the refusal once", reportErrs)
 	}
 }
 

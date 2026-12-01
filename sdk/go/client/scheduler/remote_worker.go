@@ -24,9 +24,17 @@ type RemoteHandlerFunc func(ctx context.Context, run *RemoteRun) (*RemoteResult,
 // DefaultRemotePollInterval is how often a Worker lists its open runs.
 const DefaultRemotePollInterval = 5 * time.Second
 
+// The wait before a failed report is sent again starts at
+// defaultReportBackoff and doubles up to maxReportBackoff.
+const (
+	defaultReportBackoff = 250 * time.Millisecond
+	maxReportBackoff     = 5 * time.Second
+)
+
 // Worker runs the firings of a client's remote handlers: each poll lists the
 // handlers' open runs, runs every run it has not started, and reports each
-// result. Give each worker its own handler names (one per node, say): two
+// result. A report the scheduler could not take is kept and sent again, with
+// backoff, until the run's deadline; the handler is never run again for it. Give each worker its own handler names (one per node, say): two
 // workers polling one name may both run a firing, and only one result counts.
 type Worker struct {
 	client   RemoteRunClient
@@ -35,8 +43,13 @@ type Worker struct {
 	interval time.Duration
 
 	// OnReportError, when set, is told of a result the scheduler refused or
-	// could not be reached for.
+	// could not be reached for: it is called once per run, with the last
+	// error, after the worker has stopped retrying the report.
 	OnReportError func(run *RemoteRun, err error)
+
+	// reportBackoff is the first wait before a failed report is sent again;
+	// zero means defaultReportBackoff.
+	reportBackoff time.Duration
 
 	mu      sync.Mutex
 	started map[string]struct{}
@@ -118,8 +131,42 @@ func (w *Worker) execute(ctx context.Context, fn RemoteHandlerFunc, run *RemoteR
 	case result != nil:
 		report.Message, report.Output = result.Message, result.Output
 	}
-	if err := w.client.CompleteRemoteRun(ctx, report); err != nil && w.OnReportError != nil {
-		w.OnReportError(run, err)
+	w.report(ctx, run, report)
+}
+
+// report sends a run's result. While the scheduler cannot take it (any
+// failure but a client-class refusal, such as the run no longer being open),
+// it waits and sends the same report again, never running the handler again.
+// It gives up when ctx ends or when the next attempt would start after the
+// run's deadline, and then tells OnReportError, once, of the last error.
+func (w *Worker) report(ctx context.Context, run *RemoteRun, report *CompleteRemoteRunRequest) {
+	backoff := w.reportBackoff
+	if backoff <= 0 {
+		backoff = defaultReportBackoff
+	}
+	for {
+		err := w.client.CompleteRemoteRun(ctx, report)
+		if err == nil {
+			return
+		}
+		if errors.IsClientError(err) || ctx.Err() != nil ||
+			(!run.Deadline.IsZero() && time.Now().Add(backoff).After(run.Deadline)) {
+			if w.OnReportError != nil {
+				w.OnReportError(run, err)
+			}
+			return
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			if w.OnReportError != nil {
+				w.OnReportError(run, err)
+			}
+			return
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxReportBackoff)
 	}
 }
 
