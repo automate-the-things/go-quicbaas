@@ -97,7 +97,12 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		"admin_csr_pem":    string(csrPEM),
 	}
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
-	body, err := postJSON(ctx, endpoint, systemBearer, reqBody)
+	var body []byte
+	err = retryUnavailable(ctx, func() error {
+		var postErr error
+		body, postErr = postJSON(ctx, endpoint, systemBearer, reqBody)
+		return postErr
+	})
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "provision", TenantID: tenantID, Cause: err}
 	}
@@ -114,7 +119,12 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 	}
 
 	certPEM := []byte(resp.AdminCertPEM)
-	bearer, err := LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+	var bearer string
+	err = retryUnavailable(ctx, func() error {
+		var loginErr error
+		bearer, loginErr = LoginWithCert(ctx, baseURL, certPEM, keyPEM)
+		return loginErr
+	})
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "admin PIV login", TenantID: tenantID, Cause: err}
 	}

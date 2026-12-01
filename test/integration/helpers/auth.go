@@ -120,7 +120,14 @@ func AuthPIV(t *testing.T, baseURL string) string {
 // logs in with the fixture system-admin certificate and returns its bearer,
 // which is bound to the system tenant.
 func AuthSystemAdminContext(ctx context.Context, baseURL string) (string, error) {
-	bearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+	// A 503 is the server's retryable "store unavailable" answer; retry it
+	// until ctx, which carries the caller's setup timeout, is done.
+	var bearer string
+	err := retryUnavailable(ctx, func() error {
+		var loginErr error
+		bearer, _, loginErr = authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
+		return loginErr
+	})
 	return bearer, err
 }
 
