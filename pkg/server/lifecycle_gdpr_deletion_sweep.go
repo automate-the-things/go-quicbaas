@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // gdprDeletionSweepInterval is how often the server processes the GDPR
@@ -33,6 +34,18 @@ const gdprDeletionPassTimeout = 5 * time.Minute
 // grace window has ended. *iam.GDPRManager implements it.
 type expiredDeletionProcessor interface {
 	ProcessExpiredDeletions(ctx context.Context, now time.Time) (iam.ExpiredDeletionReport, error)
+}
+
+// gdprManagerOf returns the GDPR manager of the server's own IAM components,
+// or nil when there is none to sweep. It asserts the concrete type rather than
+// calling through the service interface, so a partial IAMComponents (one that
+// does not carry the server-built GDPR manager) is never asked for it.
+func gdprManagerOf(components service.IAMComponents) *iam.GDPRManager {
+	built, ok := components.(*iamComponents)
+	if !ok || built == nil {
+		return nil
+	}
+	return built.GetGDPRManager()
 }
 
 // startGDPRDeletionSweep processes the expired GDPR deletion requests once at

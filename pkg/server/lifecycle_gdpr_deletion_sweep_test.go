@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
 // countingDeletionProcessor records each pass; it fails every pass when err
@@ -64,6 +65,21 @@ func TestRunGDPRDeletionSweep_ProcessesOnEveryTickUntilCancelled(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestGDPRDeletionSweep_OnlyTheServerBuiltComponentsCarryAManager(t *testing.T) {
+	t.Parallel()
+	if gdprManagerOf(nil) != nil {
+		t.Fatal("no IAM components yielded a GDPR manager")
+	}
+	// A partial implementation whose GetGDPRManager would panic if called.
+	type partialIAMComponents struct{ service.IAMComponents }
+	if gdprManagerOf(&partialIAMComponents{}) != nil {
+		t.Fatal("a partial IAMComponents yielded a GDPR manager")
+	}
+	if gdprManagerOf(&iamComponents{}) != nil {
+		t.Fatal("components built without GDPR yielded a GDPR manager")
+	}
 }
 
 func TestStartGDPRDeletionSweep_RestartsAndStopsCleanly(t *testing.T) {
