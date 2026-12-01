@@ -279,7 +279,15 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 		if link.ProviderID != providerID {
 			continue
 		}
-		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
+		// The external index entries drive the scan above, so they go
+		// last: if a delete fails, a retry still finds this link through
+		// them and finishes it. The record goes before them, and the user
+		// index before the record, so every state a failure leaves behind
+		// is one a retry resumes from.
+		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
+			return removed, err
+		}
+		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
 			return removed, err
 		}
 		if err := s.deleteLegacyExternalIndex(ctx, link, entry.fullID); err != nil {
@@ -290,10 +298,7 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 				return removed, err
 			}
 		}
-		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
-			return removed, err
-		}
-		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
+		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
 			return removed, err
 		}
 		removed = append(removed, link)

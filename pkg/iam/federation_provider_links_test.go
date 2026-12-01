@@ -233,6 +233,52 @@ func TestDeleteProvider_RemovesProviderLinks_BackendStorage(t *testing.T) {
 	require.NoError(t, manager.RegisterProvider(ctx, linksTestProvider("acme", "p1")))
 }
 
+// TestDeleteProvider_LinkCleanupResumesAfterPartialFailure: when a delete in
+// the provider link cleanup fails, a retry with healthy storage finds every
+// partly removed link and finishes it. The provider counts as unlinked only
+// once nothing of the link is left.
+func TestDeleteProvider_LinkCleanupResumesAfterPartialFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failKey func(link *FederatedIdentity) string
+	}{
+		{"user index delete fails", func(l *FederatedIdentity) string { return linkUserIdxKey(l.UserID, l.ID) }},
+		{"link record delete fails", func(l *FederatedIdentity) string { return linkRecKey(l.ID) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kv := newRoutingTestKV()
+			kv.barrierTenant("acme")
+			fail := &linkCoverFailKV{KVStore: kv}
+			links := NewBackendFederationStorage(fail)
+			manager, providers, _ := newLinksTestManager(t, links)
+			ctx := withRolesAssign(tenantctx.WithTenant(context.Background(), "acme"))
+
+			require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("acme", "p1")))
+			link := testLink("acme", 30011, "l-resume", "p1", "ext-resume")
+			require.NoError(t, links.CreateLink(ctx, link))
+
+			fail.failOn("Delete", tc.failKey(link))
+			require.Error(t, manager.DeleteProvider(ctx, "acme", "p1"), "the failed delete is reported")
+			linked, err := manager.HasProviderLinks(ctx, "acme", "p1")
+			require.NoError(t, err)
+			assert.True(t, linked, "a partly removed link still counts until the cleanup finishes")
+
+			fail.failOn("", "")
+			require.NoError(t, manager.DeleteProvider(ctx, "acme", "p1"))
+
+			_, err = links.GetLink(ctx, link.ID)
+			assert.ErrorIs(t, err, ErrLinkNotFound, "the link record is gone after the retry")
+			_, err = kv.Get(ctx, linkUserIdxKey(link.UserID, link.ID))
+			assert.True(t, dberrors.IsNotFound(err), "the user index entry is gone after the retry")
+			_, err = kv.Get(ctx, linkExternalIdxKey("p1", "ext-resume"))
+			assert.True(t, dberrors.IsNotFound(err), "the external index entry is gone after the retry")
+			linked, err = manager.HasProviderLinks(ctx, "acme", "p1")
+			require.NoError(t, err)
+			assert.False(t, linked)
+		})
+	}
+}
+
 // TestBackendFederationStorage_HasLinksForProvider_CountsOnlyResolvingLinks
 // pins that an index entry without a record, and the link of a provider whose
 // ID extends the one asked about, do not count as links of it.
