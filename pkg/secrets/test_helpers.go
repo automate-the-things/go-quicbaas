@@ -96,6 +96,7 @@ func (m *testMockSecretsEncryptor) Encrypt(ctx context.Context, keyIdentifier st
 	}
 
 	// Encrypt
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
 	sealed := gcm.Seal(nil, nil, plaintext, aad)
 	nonce := sealed[:12]
 	sealed = sealed[12:]

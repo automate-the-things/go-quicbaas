@@ -334,6 +334,7 @@ func encryptAES128GCMAEAD(key []byte, plaintext, aad []byte) (nonce, ciphertext,
 	}
 
 	// Encrypt and authenticate: the output is nonce(12) || ciphertext || tag(16)
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
 	sealed := gcm.Seal(nil, nil, plaintext, aad)
 	nonce = sealed[:xkms.AESGCMNonceSize]
 	sealed = sealed[xkms.AESGCMNonceSize:]

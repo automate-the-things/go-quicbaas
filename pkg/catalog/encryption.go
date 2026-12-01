@@ -524,6 +524,7 @@ func (m *encryptionManager) encryptAES128GCM(plaintext, key []byte) ([]byte, []b
 		return nil, nil, NewEncryptionError("create GCM", err)
 	}
 
+	// #nosec G407 -- random nonce is generated inside Seal by NewGCMWithRandomNonce
 	sealed := gcm.Seal(nil, nil, plaintext, nil)
 
 	return sealed[xkms.AESGCMNonceSize:], sealed[:xkms.AESGCMNonceSize], nil
