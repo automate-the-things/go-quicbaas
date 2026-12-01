@@ -51,8 +51,8 @@ const (
 
 // WebAuthn credentials of a user.
 const (
-	WebAuthnCredentialList   Operation = "webauthn.list"
-	WebAuthnCredentialDelete Operation = "webauthn.delete"
+	WebAuthnCredentialList   Operation = "webauthn.list"   // #nosec G101 -- an operation name, not a credential.
+	WebAuthnCredentialDelete Operation = "webauthn.delete" // #nosec G101 -- an operation name, not a credential.
 )
 
 // Roles.
@@ -71,7 +71,7 @@ const (
 	AppRead         Operation = "apps.read"
 	AppList         Operation = "apps.list"
 	AppUpdate       Operation = "apps.update"
-	AppRotateSecret Operation = "apps.rotate_secret"
+	AppRotateSecret Operation = "apps.rotate_secret" // #nosec G101 -- an operation name, not a credential.
 	AppDelete       Operation = "apps.delete"
 )
 
