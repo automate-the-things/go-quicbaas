@@ -18,6 +18,7 @@ package helpers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -97,14 +98,31 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		"admin_csr_pem":    string(csrPEM),
 	}
 	endpoint := baseURL + "/api/v1/tenants/" + url.PathEscape(tenantID) + "/provision"
-	var body []byte
-	err = retryTenantSetup(ctx, "provision", tenantID, func() error {
+	post := func() ([]byte, error) {
 		// Each attempt has its own timeout, so a timed-out attempt leaves
 		// ctx live for the next one.
 		actx, cancel := context.WithTimeout(ctx, tenantSetupRequestTimeout)
 		defer cancel()
+		return postJSON(actx, endpoint, systemBearer, reqBody)
+	}
+	var body []byte
+	lost := false
+	err = retryTenantSetup(ctx, "provision", tenantID, func() error {
 		var e error
-		body, e = postJSON(actx, endpoint, systemBearer, reqBody)
+		body, e = post()
+		if lost && provisionConflict(e) {
+			// An earlier attempt lost its reply to leader loss, but the
+			// server may have provisioned the tenant: the admin certificate
+			// it issued never reached us. Remove that tenant and provision
+			// it again, so the caller gets an admin it holds the key for.
+			if derr := DeleteTenant(ctx, baseURL, tenantID, systemBearer); derr != nil {
+				return derr
+			}
+			body, e = post()
+		}
+		if leaderLossError(e) {
+			lost = true
+		}
 		return e
 	})
 	if err != nil {
@@ -134,6 +152,13 @@ func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string
 		AdminKeyPEM:  keyPEM,
 		AdminBearer:  bearer,
 	}, nil
+}
+
+// provisionConflict reports whether a provision failed because the tenant
+// already exists.
+func provisionConflict(err error) bool {
+	var bad *AuthBadStatusError
+	return errors.As(err, &bad) && bad.Status == http.StatusConflict
 }
 
 // TenantDeleteError reports that DeleteTenant could not delete a tenant.

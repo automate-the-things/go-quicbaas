@@ -367,3 +367,64 @@ func TestTenantSetupRecoversFromRequestTimeout(t *testing.T) {
 		}
 	})
 }
+
+// provisionDeleteServer serves the provision route with provisions in turn
+// (the last repeats) and answers every delete of the tenant with 204.
+func provisionDeleteServer(t *testing.T, provisions ...func(http.ResponseWriter)) (srvURL string, posts, deletes *atomic.Int32) {
+	t.Helper()
+	const provisionPath, deletePath = "/api/v1/tenants/t1/provision", "/api/v1/tenants/t1"
+	srv, calls := tenantServer(t, http.MethodPost, provisionPath, provisions...)
+	var dels atomic.Int32
+	inner := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && r.URL.Path == deletePath {
+			dels.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	})
+	return srv.URL, calls, &dels
+}
+
+func TestProvisionTenantConflictAfterLeaderLoss(t *testing.T) {
+	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
+
+	t.Run("reprovisions after deleting the lost tenant", func(t *testing.T) {
+		url, posts, deletes := provisionDeleteServer(t,
+			reply(http.StatusInternalServerError, internalBody),
+			reply(http.StatusConflict, `{"error":"tenant already exists"}`),
+			reply(http.StatusOK, `{}`))
+		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
+		defer cancel()
+		_, err := ProvisionTenant(ctx, url, "t1", "system-token")
+		var missing *MissingAdminCertError
+		if !errors.As(err, &missing) {
+			t.Fatalf("err = %v, want the decode step after the third provision", err)
+		}
+		if got := posts.Load(); got != 3 {
+			t.Fatalf("provision requests = %d, want 3", got)
+		}
+		if got := deletes.Load(); got != 1 {
+			t.Fatalf("delete requests = %d, want 1", got)
+		}
+	})
+
+	t.Run("a first-attempt conflict fails at once", func(t *testing.T) {
+		url, posts, deletes := provisionDeleteServer(t,
+			reply(http.StatusConflict, `{"error":"tenant already exists"}`))
+		ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
+		defer cancel()
+		_, err := ProvisionTenant(ctx, url, "t1", "system-token")
+		var bad *AuthBadStatusError
+		if !errors.As(err, &bad) || bad.Status != http.StatusConflict {
+			t.Fatalf("err = %v, want the 409", err)
+		}
+		if got := posts.Load(); got != 1 {
+			t.Fatalf("provision requests = %d, want 1", got)
+		}
+		if got := deletes.Load(); got != 0 {
+			t.Fatalf("delete requests = %d, want 0", got)
+		}
+	})
+}
