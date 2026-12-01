@@ -6,6 +6,8 @@ These Playwright specs drive the web UI against a real `quicbaasd`. `playwright.
 
 One row per route name in `src/stores/router.svelte.ts` (`RouteName`). Alias paths that resolve to the same route name are listed in that route's "Hash paths" cell and have no row of their own. `test/e2eCoverageMatrix.test.ts` fails when a route name has no row, when a row names something that is not a route name, or when a row names a spec file that does not exist.
 
+`test/e2eNoRouteMocks.test.ts` fails when a file under `test/e2e/` intercepts the server (Playwright route or fulfill calls); its allowlist names the files that still do.
+
 Flow words: render, list, create, edit, delete, detail, error (validation or failure state), gated (the capability-gated state), nav (links and navigation).
 
 <!-- coverage-matrix:start -->
@@ -42,10 +44,10 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `crypto` | `#/crypto` | render, create (hash, random, encrypt, decrypt), error (validation) | none | `crypto_view.spec.ts` |
 | `dek` | `#/dek` | render, list, create, detail, edit (rotate), delete, error (validation) | none | `dek_view.spec.ts` |
 | `dynamic-secrets` | `#/dynamic-secrets` | render, create (role or refusal), delete (role), error (validation) | list (leases), edit | `dynamic_secrets_view.spec.ts` |
-| `barrier` | `#/barrier`, `#/seal` | render, detail (status), edit (unseal, stubbed with page.route) | error | `barrier.spec.ts`, `security_surfaces.spec.ts`, `tenant_barrier.spec.ts` |
+| `barrier` | `#/barrier`, `#/seal` | render, detail (status matched to the daemon's barrier status), nav (#/seal alias) | edit (unseal; the shared e2e daemon is already unsealed), error | `barrier.spec.ts`, `security_surfaces.spec.ts`, `tenant_barrier.spec.ts` |
 | `tenant-barrier` | `#/tenant-barrier` | render, detail (status), create (init), nav | error | `tenant_barrier.spec.ts` |
-| `ceremony` | `#/ceremony` | render, list (officers), create (enroll, stubbed with page.route) | error | `ceremony.spec.ts`, `security_surfaces.spec.ts` |
-| `bootstrap` | `#/bootstrap` | render, create (submit, stubbed with page.route), nav | error | `bootstrap.spec.ts`, `security_surfaces.spec.ts`, `trust_view.spec.ts` |
+| `ceremony` | `#/ceremony` | render, list (officers, matched to the daemon's answer), create (enroll request sent to the daemon) | error | `ceremony.spec.ts`, `security_surfaces.spec.ts` |
+| `bootstrap` | `#/bootstrap` | render, create (submit request sent to the daemon), nav | error | `bootstrap.spec.ts`, `security_surfaces.spec.ts`, `trust_view.spec.ts` |
 | `ssh-keys` | `#/ssh-keys`, `#/sshkeys` | render, list, create (generate), delete, detail (known hosts) | create (import), error | `ssh_generate.spec.ts`, `ssh_keys.spec.ts` |
 | `inference` | `#/inference` | render, error (prompt validation); nothing is sent | create (run inference) | `inference_view.spec.ts`, `inference_no_provider.spec.ts` |
 | `projects` | `#/projects` | render, create (dialog and validation) | create (saved project), edit, delete | `projects.spec.ts`, `ref_picker_ssh_key.spec.ts`, `ref_picker_secret_create.spec.ts` |
