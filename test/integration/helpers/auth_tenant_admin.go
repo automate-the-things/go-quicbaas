@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -422,24 +423,29 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 	return respBody, nil
 }
 
-// retryUnavailable calls op and, while it fails with an *AuthBadStatusError
+// retryUnavailable calls call and, while it fails with an *AuthBadStatusError
 // carrying 503, waits and calls it again. A 503 is the server's retryable
 // "store unavailable" answer: a check that could not reach the store (for
 // example a shard briefly without a leader) refused the request without
 // saying anything about the caller. The wait starts at 250ms and doubles up to
 // 2s; retrying stops when ctx is done, and the last error is returned.
 //
+// Before each wait it logs one line naming op, the number of failed calls so
+// far, the backoff and the error, so a retried 503 is visible in the test log
+// like the outer leader-loss retry is.
+//
 // Any other error, or nil, returns at once. A 500, a timeout or a transport
 // error is never retried: provisioning a tenant is not idempotent.
-func retryUnavailable(ctx context.Context, op func() error) error {
+func retryUnavailable(ctx context.Context, op string, call func() error) error {
 	const maxBackoff = 2 * time.Second
 	backoff := 250 * time.Millisecond
-	for {
-		err := op()
+	for attempt := 1; ; attempt++ {
+		err := call()
 		var bad *AuthBadStatusError
 		if err == nil || !errors.As(err, &bad) || bad.Status != http.StatusServiceUnavailable {
 			return err
 		}
+		log.Printf("store unavailable (503), retrying: op=%s attempt=%d backoff=%s: %v", op, attempt, backoff, err)
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():

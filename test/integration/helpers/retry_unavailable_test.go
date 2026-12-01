@@ -16,10 +16,13 @@
 package helpers
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -62,7 +65,7 @@ func TestRetryUnavailable(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		err := retryUnavailable(ctx, "test op", func() error { return postStatus(ctx, srv.URL) })
 		if err != nil {
 			t.Fatalf("retryUnavailable = %v, want nil", err)
 		}
@@ -81,7 +84,7 @@ func TestRetryUnavailable(t *testing.T) {
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		err := retryUnavailable(ctx, "test op", func() error { return postStatus(ctx, srv.URL) })
 		var bad *AuthBadStatusError
 		if !errors.As(err, &bad) || bad.Status != http.StatusInternalServerError {
 			t.Fatalf("retryUnavailable = %v, want *AuthBadStatusError with status 500", err)
@@ -90,4 +93,42 @@ func TestRetryUnavailable(t *testing.T) {
 			t.Errorf("server saw %d requests, want 1", got)
 		}
 	})
+}
+
+func TestRetryUnavailableLogsEachRetry(t *testing.T) {
+	var buf bytes.Buffer
+	oldOut, oldFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	t.Cleanup(func() {
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+	})
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const op = "test op t1"
+	if err := retryUnavailable(ctx, op, func() error { return postStatus(ctx, srv.URL) }); err != nil {
+		t.Fatalf("retryUnavailable = %v, want nil", err)
+	}
+
+	var retries int
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if strings.Contains(line, "store unavailable (503), retrying") && strings.Contains(line, op) {
+			retries++
+		}
+	}
+	if retries != 2 {
+		t.Errorf("logged %d retry lines, want 2; log:\n%s", retries, buf.String())
+	}
 }
