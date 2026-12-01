@@ -17,10 +17,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -518,21 +516,17 @@ func (m *encryptionManager) encryptAES128GCM(plaintext, key []byte) ([]byte, []b
 		return nil, nil, NewEncryptionError("create cipher", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// The random-nonce construction is the FIPS 140-approved one: the module
+	// draws the nonce itself and prefixes it to the output. Splitting it off
+	// keeps the stored (ciphertext, nonce) format unchanged.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, nil, NewEncryptionError("create GCM", err)
 	}
 
-	// Generate random nonce
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, nil, NewEncryptionError("generate nonce", err)
-	}
+	sealed := gcm.Seal(nil, nil, plaintext, nil)
 
-	// Encrypt the data
-	ciphertext := gcm.Seal(nil, nonce, plaintext, nil)
-
-	return ciphertext, nonce, nil
+	return sealed[xkms.AESGCMNonceSize:], sealed[:xkms.AESGCMNonceSize], nil
 }
 
 // decryptWithAlgorithm decrypts data with the specified algorithm.
@@ -583,16 +577,21 @@ func (m *encryptionManager) decryptAES128GCM(ciphertext, key, nonce []byte) ([]b
 		return nil, NewDecryptionError("create cipher", err)
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, NewDecryptionError("create GCM", err)
 	}
 
-	if len(nonce) != gcm.NonceSize() {
-		return nil, NewInvalidNonceError(gcm.NonceSize(), len(nonce))
+	if len(nonce) != xkms.AESGCMNonceSize {
+		return nil, NewInvalidNonceError(xkms.AESGCMNonceSize, len(nonce))
 	}
 
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, nil)
+	// The random-nonce AEAD reads the nonce from the front of its input.
+	sealed := make([]byte, 0, len(nonce)+len(ciphertext))
+	sealed = append(sealed, nonce...)
+	sealed = append(sealed, ciphertext...)
+
+	plaintext, err := gcm.Open(nil, nil, sealed, nil)
 	if err != nil {
 		return nil, NewDecryptionError("decrypt", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"fmt"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -318,26 +319,24 @@ func encryptAEAD(key []byte, plaintext, aad []byte, algorithm string) (nonce, ci
 
 // encryptAES128GCMAEAD performs AES-128-GCM encryption using raw crypto primitives.
 // The xkms aesgcm package only supports AES-256, so AES-128 uses standard library.
+// It uses the random-nonce GCM construction, the FIPS 140-approved one (the
+// module refuses a caller-supplied nonce in FIPS 140-only mode); the returned
+// 12-byte nonce, ciphertext and 16-byte tag are the same format as before.
 func encryptAES128GCMAEAD(key []byte, plaintext, aad []byte) (nonce, ciphertext, tag []byte, err error) {
 	block, blockErr := aes.NewCipher(key)
 	if blockErr != nil {
 		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to create AES cipher", blockErr)
 	}
 
-	gcm, gcmErr := cipher.NewGCM(block)
+	gcm, gcmErr := cipher.NewGCMWithRandomNonce(block)
 	if gcmErr != nil {
 		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to create GCM", gcmErr)
 	}
 
-	// Generate random nonce
-	nonceSize := gcm.NonceSize()
-	nonce = make([]byte, nonceSize)
-	if _, randErr := rand.Read(nonce); randErr != nil {
-		return nil, nil, nil, api.NewCryptoOperationError("secrets.encryptor.encryptAEAD", "failed to generate nonce", randErr)
-	}
-
-	// Encrypt and authenticate
-	sealed := gcm.Seal(nil, nonce, plaintext, aad)
+	// Encrypt and authenticate: the output is nonce(12) || ciphertext || tag(16)
+	sealed := gcm.Seal(nil, nil, plaintext, aad)
+	nonce = sealed[:xkms.AESGCMNonceSize]
+	sealed = sealed[xkms.AESGCMNonceSize:]
 
 	// Split ciphertext and tag (tag is last 16 bytes)
 	tagSize := 16
@@ -400,24 +399,34 @@ func decryptAEAD(key []byte, nonce, ciphertext, tag, aad []byte, algorithm strin
 
 // decryptAES128GCMAEAD performs AES-128-GCM decryption using raw crypto primitives.
 // The xkms aesgcm package only supports AES-256, so AES-128 uses standard library.
+// It uses the random-nonce GCM construction, the FIPS 140-approved one, which
+// reads the nonce from the front of nonce || ciphertext || tag; the format is
+// unchanged, so ciphertext written before FIPS 140-only support still opens.
 func decryptAES128GCMAEAD(key []byte, nonce, ciphertext, tag, aad []byte) ([]byte, error) {
 	block, blockErr := aes.NewCipher(key)
 	if blockErr != nil {
 		return nil, api.NewCryptoOperationError("secrets.encryptor.decryptAEAD", "failed to create AES cipher", blockErr)
 	}
 
-	gcm, gcmErr := cipher.NewGCM(block)
+	gcm, gcmErr := cipher.NewGCMWithRandomNonce(block)
 	if gcmErr != nil {
 		return nil, api.NewCryptoOperationError("secrets.encryptor.decryptAEAD", "failed to create GCM", gcmErr)
 	}
 
-	// Reconstruct sealed data (ciphertext || tag)
-	sealed := make([]byte, len(ciphertext)+len(tag))
-	copy(sealed, ciphertext)
-	copy(sealed[len(ciphertext):], tag)
+	// A nonce of the wrong length would shift the nonce/ciphertext split.
+	if len(nonce) != xkms.AESGCMNonceSize {
+		return nil, api.NewAuthenticationFailedError("secrets.encryptor.decryptAEAD",
+			fmt.Errorf("invalid nonce length: got %d, want %d", len(nonce), xkms.AESGCMNonceSize))
+	}
+
+	// Reconstruct sealed data (nonce || ciphertext || tag)
+	sealed := make([]byte, 0, len(nonce)+len(ciphertext)+len(tag))
+	sealed = append(sealed, nonce...)
+	sealed = append(sealed, ciphertext...)
+	sealed = append(sealed, tag...)
 
 	// Decrypt and verify
-	plaintext, openErr := gcm.Open(nil, nonce, sealed, aad)
+	plaintext, openErr := gcm.Open(nil, nil, sealed, aad)
 	if openErr != nil {
 		return nil, api.NewAuthenticationFailedError("secrets.encryptor.decryptAEAD", openErr)
 	}

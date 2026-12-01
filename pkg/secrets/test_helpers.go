@@ -21,7 +21,6 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"strings"
 	"sync"
 	"time"
@@ -90,19 +89,16 @@ func (m *testMockSecretsEncryptor) Encrypt(ctx context.Context, keyIdentifier st
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Random-nonce GCM (FIPS 140-approved): output is nonce(12) || ciphertext || tag
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}
 	}
 
-	// Generate nonce
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, &dberrors.WrappedMessageError{Message: "failed to generate nonce", Cause: err}
-	}
-
 	// Encrypt
-	sealed := gcm.Seal(nil, nonce, plaintext, aad)
+	sealed := gcm.Seal(nil, nil, plaintext, aad)
+	nonce := sealed[:12]
+	sealed = sealed[12:]
 
 	// Split ciphertext and tag
 	tagSize := 16
@@ -149,18 +145,20 @@ func (m *testMockSecretsEncryptor) Decrypt(ctx context.Context, blob *interfaces
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Random-nonce GCM (FIPS 140-approved) reads the nonce from the front
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}
 	}
 
-	// Reconstruct sealed data
-	sealed := make([]byte, len(blob.Ciphertext)+len(blob.Tag))
-	copy(sealed, blob.Ciphertext)
-	copy(sealed[len(blob.Ciphertext):], blob.Tag)
+	// Reconstruct sealed data (nonce || ciphertext || tag)
+	sealed := make([]byte, 0, len(blob.Nonce)+len(blob.Ciphertext)+len(blob.Tag))
+	sealed = append(sealed, blob.Nonce...)
+	sealed = append(sealed, blob.Ciphertext...)
+	sealed = append(sealed, blob.Tag...)
 
 	// Decrypt
-	plaintext, err := gcm.Open(nil, blob.Nonce, sealed, blob.AAD)
+	plaintext, err := gcm.Open(nil, nil, sealed, blob.AAD)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "decryption failed", Cause: err}
 	}
