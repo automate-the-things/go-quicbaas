@@ -92,6 +92,20 @@ func SystemAdminGRPCCredentials(t *testing.T) credentials.PerRPCCredentials {
 	return creds
 }
 
+// SystemAdminBearer returns the integration system administrator's bearer
+// token, for clients such as the Go SDK that take a bearer string
+// (quicbaas.WithAuthToken) rather than per-RPC credentials. It reuses the
+// same cached login as SystemAdminGRPCCredentials and fails the test when no
+// token can be obtained.
+func SystemAdminBearer(t *testing.T) string {
+	t.Helper()
+	token, err := systemAdminBearers.bearer(t.Context(), GetRESTEndpoints()[0])
+	if err != nil {
+		t.Fatalf("system admin bearer: %v", err)
+	}
+	return token
+}
+
 // NewSystemAdminHTTPClient returns NewHTTPClient's client with every request
 // carrying the fixture system admin's bearer of the first REST endpoint's
 // cluster. The same restriction as SystemAdminGRPCCredentials applies.
