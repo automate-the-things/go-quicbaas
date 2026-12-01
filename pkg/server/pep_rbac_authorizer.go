@@ -36,6 +36,8 @@ import (
 // client.
 type qrdbPEPRBACAuthorizer struct {
 	server *Server
+	// afterDecision runs in AuthorizeAttributed between the decision and its attribution; only tests set it, and the constructor leaves it nil.
+	afterDecision func()
 }
 
 // newQRDBPEPRBACAuthorizer builds the RBAC fallback authorizer PEPService /
@@ -88,16 +90,12 @@ func (a *qrdbPEPRBACAuthorizer) AuthorizeAttributed(ctx context.Context, subject
 	if err := a.Authorize(ctx, subject, resource, action); err != nil {
 		return "", "", err
 	}
-	if hook := pepAfterDecisionHook; hook != nil {
+	if hook := a.afterDecision; hook != nil {
 		hook()
 	}
 	policy, rule := a.AllowedBy(ctx, subject, resource, action)
 	return policy, rule, nil
 }
-
-// pepAfterDecisionHook, when set by a test, runs in AuthorizeAttributed
-// between the decision and its attribution. It is nil outside tests.
-var pepAfterDecisionHook func()
 
 var _ iam.AttributedAuthorizer = (*qrdbPEPRBACAuthorizer)(nil)
 
