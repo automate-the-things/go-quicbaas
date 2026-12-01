@@ -126,12 +126,19 @@ WITH_L2_REDIS    ?= 0
 # KMS Backends (default: disabled, software backend always available)
 # See docs/security/kms.md for details on each backend.
 # ------------------------------------------------------------------------------
-# AWS KMS (and S3 for object storage)
-WITH_AWS         ?= 0
-# GCP Cloud KMS (and GCS for object storage)
-WITH_GCP         ?= 0
-# Azure Key Vault (and Azure Blob for object storage)
-WITH_AZURE       ?= 0
+# Cloud provider umbrellas: unset by default; 1 = every service on, 0 = every
+# service off, overriding the toggles. Left unset, the service toggles below
+# (WITH_AWS_KMS, WITH_GCP_STORAGE, ...) decide.
+# AWS: KMS, S3 and Glacier
+WITH_AWS         ?=
+# GCP: Cloud KMS and Cloud Storage
+WITH_GCP         ?=
+# Azure: Key Vault, Blob Storage and Archive
+WITH_AZURE       ?=
+# Per-service KMS toggles
+WITH_AWS_KMS     ?= 0
+WITH_GCP_KMS     ?= 0
+WITH_AZURE_KV    ?= 0
 # HashiCorp Vault
 WITH_VAULT       ?= 0
 # PKCS#11 (HSM/smart cards) - requires CGO
@@ -143,14 +150,47 @@ WITH_QUANTUM     ?= 0
 # Object Storage Backends (default: disabled for local builds, enabled for integration tests)
 # Used by backup/restore system. See docs/backup.md for details.
 # ------------------------------------------------------------------------------
+# The older names WITH_AWSS3, WITH_GCS and WITH_AZUREBLOB are accepted aliases.
 # AWS S3
-WITH_AWSS3       ?= 0
+WITH_AWS_S3        ?= $(if $(WITH_AWSS3),$(WITH_AWSS3),0)
+# AWS Glacier
+WITH_GLACIER       ?= 0
 # GCP Cloud Storage
-WITH_GCS         ?= 0
+WITH_GCP_STORAGE   ?= $(if $(WITH_GCS),$(WITH_GCS),0)
 # Azure Blob Storage
-WITH_AZUREBLOB   ?= 0
+WITH_AZURE_BLOB    ?= $(if $(WITH_AZUREBLOB),$(WITH_AZUREBLOB),0)
+# Azure Archive Storage
+WITH_AZURE_ARCHIVE ?= 0
 # MinIO (S3-compatible, commonly used for local testing)
-WITH_MINIO       ?= 0
+WITH_MINIO         ?= 0
+
+# Cloud umbrellas (ruling 683 (1) form): 1 turns on, 0 forces off, every
+# service of the provider, over the individual toggles.
+ifeq ($(WITH_AWS),1)
+  override WITH_AWS_KMS := 1
+  override WITH_AWS_S3 := 1
+  override WITH_GLACIER := 1
+else ifeq ($(WITH_AWS),0)
+  override WITH_AWS_KMS := 0
+  override WITH_AWS_S3 := 0
+  override WITH_GLACIER := 0
+endif
+ifeq ($(WITH_GCP),1)
+  override WITH_GCP_KMS := 1
+  override WITH_GCP_STORAGE := 1
+else ifeq ($(WITH_GCP),0)
+  override WITH_GCP_KMS := 0
+  override WITH_GCP_STORAGE := 0
+endif
+ifeq ($(WITH_AZURE),1)
+  override WITH_AZURE_KV := 1
+  override WITH_AZURE_BLOB := 1
+  override WITH_AZURE_ARCHIVE := 1
+else ifeq ($(WITH_AZURE),0)
+  override WITH_AZURE_KV := 0
+  override WITH_AZURE_BLOB := 0
+  override WITH_AZURE_ARCHIVE := 0
+endif
 
 # ==============================================================================
 # Dependency Validation
@@ -219,13 +259,13 @@ ifeq ($(WITH_L2_REDIS),1)
 endif
 
 # KMS/XKMS backend tags (passed to go-xkms)
-ifeq ($(WITH_AWS),1)
+ifeq ($(WITH_AWS_KMS),1)
   BUILD_TAGS += awskms
 endif
-ifeq ($(WITH_GCP),1)
+ifeq ($(WITH_GCP_KMS),1)
   BUILD_TAGS += gcpkms
 endif
-ifeq ($(WITH_AZURE),1)
+ifeq ($(WITH_AZURE_KV),1)
   BUILD_TAGS += azurekv
 endif
 ifeq ($(WITH_VAULT),1)
@@ -239,14 +279,20 @@ ifeq ($(WITH_QUANTUM),1)
 endif
 
 # Object storage backend tags (for backup/restore)
-ifeq ($(WITH_AWSS3),1)
+ifeq ($(WITH_AWS_S3),1)
   BUILD_TAGS += awss3
 endif
-ifeq ($(WITH_GCS),1)
+ifeq ($(WITH_GLACIER),1)
+  BUILD_TAGS += glacier
+endif
+ifeq ($(WITH_GCP_STORAGE),1)
   BUILD_TAGS += gcpstorage
 endif
-ifeq ($(WITH_AZUREBLOB),1)
+ifeq ($(WITH_AZURE_BLOB),1)
   BUILD_TAGS += azureblob
+endif
+ifeq ($(WITH_AZURE_ARCHIVE),1)
+  BUILD_TAGS += azurearchive
 endif
 ifeq ($(WITH_MINIO),1)
   BUILD_TAGS += minio
