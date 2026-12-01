@@ -79,23 +79,44 @@ func TestHandleBeginLogin_RoutesToFacade(t *testing.T) {
 	}
 }
 
-// TestHandleFinishLogin_MTLS_EmbeddedTrustsClientKey asserts the embedded
-// FinishLogin handler marks the context embedded-trusted so an mtls factor
-// uses the caller-supplied lookup key (in-process trust) WITHOUT a peer cert.
-func TestHandleFinishLogin_MTLS_EmbeddedTrustsClientKey(t *testing.T) {
+// TestHandleFinishLogin_MTLS_NoCert_Refused asserts the embedded FinishLogin
+// handler refuses an mtls factor that carries only a lookup key: the embedded
+// transport has no TLS peer, so there is no verified certificate.
+func TestHandleFinishLogin_MTLS_NoCert_Refused(t *testing.T) {
 	fake := &loginFakeClient{}
 	svc := &mockQuicBaaSForLogin{login: service.NewLoginService(fake)}
 
-	clientKey := []byte("in-process-key")
-	out, err := handleFinishLogin(context.Background(), svc, &qrdbtransport.FinishLoginRequest{
+	_, err := handleFinishLogin(context.Background(), svc, &qrdbtransport.FinishLoginRequest{
 		Type:      qrdbtransport.FactorTypeMTLS,
+		LookupKey: []byte("in-process-key"),
+	})
+	if err == nil {
+		t.Fatal("expected MTLSPeerCertRequiredError, got nil")
+	}
+	var want *service.MTLSPeerCertRequiredError
+	if !errors.As(err, &want) {
+		t.Fatalf("expected *service.MTLSPeerCertRequiredError, got %T: %v", err, err)
+	}
+	if fake.finishInvoked {
+		t.Fatal("login client must NOT be reached without a verified certificate")
+	}
+}
+
+// TestHandleFinishLogin_PIV_ReturnsSDKShape asserts the embedded FinishLogin
+// handler forwards a PIV request unchanged and returns the SDK transport
+// shape, exactly as REST / gRPC / QUIC / MCP do.
+func TestHandleFinishLogin_PIV_ReturnsSDKShape(t *testing.T) {
+	fake := &loginFakeClient{}
+	svc := &mockQuicBaaSForLogin{login: service.NewLoginService(fake)}
+
+	clientKey := []byte("piv-lookup-key")
+	out, err := handleFinishLogin(context.Background(), svc, &qrdbtransport.FinishLoginRequest{
+		Type:      qrdbtransport.FactorTypePIV,
 		LookupKey: clientKey,
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	// The embedded path returns the SDK transport shape, exactly as REST /
-	// gRPC / QUIC / MCP do, so a caller sees one type on every transport.
 	resp, ok := out.(*sdktransport.FinishLoginResponse)
 	if !ok {
 		t.Fatalf("unexpected response type %T", out)
@@ -107,7 +128,7 @@ func TestHandleFinishLogin_MTLS_EmbeddedTrustsClientKey(t *testing.T) {
 		t.Fatal("login client not reached")
 	}
 	if !bytes.Equal(fake.finishReq.LookupKey, clientKey) {
-		t.Fatalf("embedded path should forward client key; got %x want %x", fake.finishReq.LookupKey, clientKey)
+		t.Fatalf("PIV lookup key should be forwarded unchanged; got %x want %x", fake.finishReq.LookupKey, clientKey)
 	}
 }
 

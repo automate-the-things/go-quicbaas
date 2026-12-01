@@ -155,26 +155,29 @@ func TestLoginService_FinishLogin_MTLS_PeerCertWins(t *testing.T) {
 	}
 }
 
-// TestLoginService_FinishLogin_MTLS_Embedded_TrustsClientKey asserts that the
-// embedded-trusted path forwards the caller-supplied lookup key as-is (no peer
-// cert is available in-process).
-func TestLoginService_FinishLogin_MTLS_Embedded_TrustsClientKey(t *testing.T) {
-	fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "ok"}}
+// TestLoginService_FinishLogin_MTLS_Embedded_NoCert_Refused asserts that the
+// embedded marker grants no mtls exemption: an mtls request with a caller
+// lookup key and no verified peer certificate is refused, and the backing
+// login client is never reached.
+func TestLoginService_FinishLogin_MTLS_Embedded_NoCert_Refused(t *testing.T) {
+	fake := &fakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "should-not-issue"}}
 	svc := NewLoginService(fake)
 
-	clientKey := []byte("in-process-trusted-key")
 	ctx := WithEmbeddedTrustedContext(context.Background())
 
 	_, err := svc.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		Type:      qrdbtransport.FactorTypeMTLS,
-		LookupKey: clientKey,
+		LookupKey: []byte("in-process-claimed-key"),
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if err == nil {
+		t.Fatal("expected MTLSPeerCertRequiredError, got nil")
 	}
-	if !bytes.Equal(fake.gotFinishReq.LookupKey, clientKey) {
-		t.Fatalf("embedded path should forward client key as-is; got %x want %x",
-			fake.gotFinishReq.LookupKey, clientKey)
+	var want *MTLSPeerCertRequiredError
+	if !errors.As(err, &want) {
+		t.Fatalf("expected *MTLSPeerCertRequiredError, got %T: %v", err, err)
+	}
+	if fake.finishInvoked {
+		t.Fatal("backing login client must NOT be invoked without a verified certificate")
 	}
 }
 
