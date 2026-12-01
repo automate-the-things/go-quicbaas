@@ -468,6 +468,33 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
 }
 
+// TestUnifiedModuleServerOptions_ServesDurableBackupProxy pins that the node's
+// unified server receives exactly one backup option, and that the proxy it
+// carries sends a create to the node's durable backup manager.
+func TestUnifiedModuleServerOptions_ServesDurableBackupProxy(t *testing.T) {
+	srv := newBackupTestServer(t)
+	opts := srv.nodeBackupServerOptions()
+	require.Len(t, opts, 1)
+	require.NotNil(t, opts[0])
+
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	ctx := context.Background()
+	info, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, info.ID)
+
+	list, err := srv.backupManager.ListBackups(ctx, 0)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(list.Backups))
+	for _, item := range list.Backups {
+		ids = append(ids, item.ID)
+	}
+	assert.Contains(t, ids, info.ID, "the proxy's create must land in the durable manager")
+}
+
 // qrdbBackupIDs lists the backup IDs the proxy answers.
 func qrdbBackupIDs(t *testing.T, p *qrdbBackupServicerProxy) []string {
 	t.Helper()
