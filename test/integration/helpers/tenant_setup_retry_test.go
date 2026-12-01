@@ -17,10 +17,20 @@ package helpers
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -431,4 +441,158 @@ func TestProvisionTenantConflictAfterLeaderLoss(t *testing.T) {
 			t.Fatalf("delete requests = %d, want 0", got)
 		}
 	})
+}
+
+// provisionLoginServer serves the tenant provision and the admin PIV login
+// endpoints, replaying provisions and logins in order (the last reply
+// repeats) and counting each path's requests. A nil provision reply is a
+// success: the server signs the request's admin CSR with a test CA and
+// answers with the certificate. The CA is published through
+// QUICBAAS_TEST_PIV_CA so the login helper can load its root pool.
+func provisionLoginServer(t *testing.T, provisions, logins []func(http.ResponseWriter)) (srv *httptest.Server, provisionCalls, loginCalls *atomic.Int32) {
+	t.Helper()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test PIV CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	caFile := filepath.Join(t.TempDir(), "piv-ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600); err != nil {
+		t.Fatalf("write CA file: %v", err)
+	}
+	t.Setenv("QUICBAAS_TEST_PIV_CA", caFile)
+
+	signCSR := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CSRPEM string `json:"admin_csr_pem"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		block, _ := pem.Decode([]byte(req.CSRPEM))
+		if block == nil {
+			http.Error(w, "no CSR PEM", http.StatusBadRequest)
+			return
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			http.Error(w, "parse CSR: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(2),
+			Subject:      csr.Subject,
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, csr.PublicKey, caKey)
+		if err != nil {
+			http.Error(w, "sign CSR: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		out, err := json.Marshal(map[string]string{
+			"admin_cert_pem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})),
+		})
+		if err != nil {
+			http.Error(w, "encode reply: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	}
+
+	pick := func(replies []func(http.ResponseWriter), n int) func(http.ResponseWriter) {
+		if n > len(replies) {
+			n = len(replies)
+		}
+		return replies[n-1]
+	}
+
+	provisionCalls, loginCalls = new(atomic.Int32), new(atomic.Int32)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/tenants/") && strings.HasSuffix(r.URL.Path, "/provision"):
+			if rep := pick(provisions, int(provisionCalls.Add(1))); rep != nil {
+				rep(w)
+				return
+			}
+			signCSR(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/iam/login/piv":
+			pick(logins, int(loginCalls.Add(1)))(w)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, provisionCalls, loginCalls
+}
+
+func TestProvisionTenantRecoversFromLoginLeaderLoss(t *testing.T) {
+	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
+	srv, provisions, logins := provisionLoginServer(t,
+		[]func(http.ResponseWriter){nil},
+		[]func(http.ResponseWriter){
+			reply(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
+			reply(http.StatusOK, `{"access_token":"tok","expires_in":60}`),
+		})
+	tenant, err := ProvisionTenant(context.Background(), srv.URL, "t1", "system-token")
+	if err != nil {
+		t.Fatalf("ProvisionTenant = %v, want success after the login 503", err)
+	}
+	if tenant.AdminBearer != "tok" {
+		t.Errorf("AdminBearer = %q, want %q", tenant.AdminBearer, "tok")
+	}
+	if len(tenant.AdminCertPEM) == 0 || len(tenant.AdminKeyPEM) == 0 {
+		t.Errorf("admin credentials missing: cert %d bytes, key %d bytes", len(tenant.AdminCertPEM), len(tenant.AdminKeyPEM))
+	}
+	if got := provisions.Load(); got != 1 {
+		t.Errorf("provision requests = %d, want 1", got)
+	}
+	if got := logins.Load(); got != 2 {
+		t.Errorf("login requests = %d, want 2", got)
+	}
+}
+
+func TestProvisionTenantLoginFailureNeverReprovisions(t *testing.T) {
+	shrinkTenantSetupRetry(t, 2*time.Second, 10*time.Millisecond)
+	srv, provisions, logins := provisionLoginServer(t,
+		[]func(http.ResponseWriter){nil},
+		[]func(http.ResponseWriter){
+			reply(http.StatusServiceUnavailable, `{"error":"unavailable"}`),
+			reply(http.StatusUnauthorized, `{"error":"unauthorized"}`),
+		})
+	_, err := ProvisionTenant(context.Background(), srv.URL, "t1", "system-token")
+	var perr *TenantProvisionError
+	if !errors.As(err, &perr) || perr.Step != "admin PIV login" {
+		t.Fatalf("err = %v, want the admin PIV login step", err)
+	}
+	var bad *AuthBadStatusError
+	if !errors.As(err, &bad) || bad.Status != http.StatusUnauthorized {
+		t.Fatalf("err = %v, want the 401", err)
+	}
+	if got := provisions.Load(); got != 1 {
+		t.Errorf("provision requests = %d, want 1", got)
+	}
+	if got := logins.Load(); got != 2 {
+		t.Errorf("login requests = %d, want 2", got)
+	}
 }
