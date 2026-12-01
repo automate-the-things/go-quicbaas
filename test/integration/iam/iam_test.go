@@ -25,6 +25,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -460,6 +461,8 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 // postJSON performs a POST request with JSON body.
 // Includes retry logic for transient Raft errors.
 // A 204 No Content is success with nothing to decode; target is left untouched.
+// A retry answered 409 for a body naming its own id counts as created once a
+// GET of that id succeeds (the GET fills target); otherwise the 409 is returned.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
 	backoff := retryBackoff{delay: retryDelay}
 	var lastErr error
@@ -492,6 +495,19 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 		respBody, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		lastErr = &qberrors.MessageError{Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(respBody))}
+
+		// A retry's 409 may be the resource an earlier attempt created after
+		// the client gave up on it: confirm it by reading it back.
+		if id, ok := helpers.CreatedOnRetry(attempt, resp.StatusCode, body); ok {
+			dst := target
+			if dst == nil {
+				dst = &map[string]interface{}{}
+			}
+			if tc.getJSON(path+"/"+url.PathEscape(id), dst) == nil {
+				return nil
+			}
+			return lastErr
+		}
 
 		// Check if this is a retryable error
 		if !isRetryableError(resp.StatusCode, string(respBody)) {
