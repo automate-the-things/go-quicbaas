@@ -141,7 +141,7 @@ func TestTenantIsolation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
 	// The tenants are created and deleted as the system admin; the calls inside
-	// them go as the system admin acting in the URL's tenant (the tenant lift).
+	// each go as that tenant's own admin.
 	cluster := base.asSystemAdmin()
 
 	// Create two separate tenants
@@ -165,6 +165,11 @@ func TestTenantIsolation(t *testing.T) {
 		cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantB))
 	}()
 
+	// The system principal is refused a tenant's users, so each tenant's
+	// calls go as that tenant's own admin.
+	adminA := base.asTenantAdmin(t, tenantA)
+	adminB := base.asTenantAdmin(t, tenantB)
+
 	// Create a user in tenant A
 	userReq := map[string]interface{}{
 		"email":    generateUniqueEmail(),
@@ -175,14 +180,14 @@ func TestTenantIsolation(t *testing.T) {
 	var userA struct {
 		ID string `json:"id"`
 	}
-	err := cluster.inTenant(t, tenantA).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
+	err := adminA.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantA), userReq, &userA)
 	require.NoError(t, err, "Failed to create user in tenant A")
 
 	// Verify user is not visible in tenant B
 	var usersB struct {
 		Users []map[string]interface{} `json:"users"`
 	}
-	err = cluster.inTenant(t, tenantB).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
+	err = adminB.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantB), &usersB)
 	require.NoError(t, err, "Failed to list users in tenant B")
 
 	for _, user := range usersB.Users {
@@ -432,8 +437,8 @@ func TestTenantSettings(t *testing.T) {
 func TestTenantDeletionCascade(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The tenants are created and deleted as the system admin; the calls inside
-	// them go as the system admin acting in the URL's tenant (the tenant lift).
+	// The tenant is created and deleted as the system admin; the calls inside
+	// it go as the tenant's own admin.
 	cluster := base.asSystemAdmin()
 
 	tenantID := generateUniqueTenantID()
@@ -454,7 +459,8 @@ func TestTenantDeletionCascade(t *testing.T) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
+	admin := base.asTenantAdmin(t, tenantID)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user)
 	require.NoError(t, err, "Failed to create user in tenant")
 	require.NotEmpty(t, user.ID, "User ID should not be empty")
 

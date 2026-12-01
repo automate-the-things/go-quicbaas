@@ -72,6 +72,13 @@ func (r *TestRunner) RequireIAMAvailable() bool {
 // IAM Tenant Commands
 // =============================================================================
 
+// tenantCreateTimeout is the CLI call timeout for `iam tenant create`. One
+// tenant create through the CLI measured about 9-10s on every transport in
+// CI, while CreateTenant itself measured under 100ms in process
+// (pkg/server/tenant_create_timing_test.go), so the 10s every other IAM
+// command uses left no headroom. 30s covers the measured time three times.
+const tenantCreateTimeout = 30 * time.Second
+
 // IAMTenantCreateCommand returns a command to create an IAM tenant.
 // IAM operations are supported via gRPC, REST, Unix, and MCP transports.
 func IAMTenantCreateCommand(tenantID, name string) CommandDef {
@@ -80,7 +87,7 @@ func IAMTenantCreateCommand(tenantID, name string) CommandDef {
 		Args:           []string{"iam", "tenant", "create", tenantID, "--name", name, "--yes"},
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{tenantID},
-		Timeout:        10 * time.Second,
+		Timeout:        tenantCreateTimeout,
 		SkipTransports: iamTransportsToSkip,
 	}
 }
@@ -101,7 +108,7 @@ func IAMTenantCreateWithOptionsCommand(tenantID, name string, maxUsers int, mfaR
 		Args:           args,
 		ExpectSuccess:  true,
 		ExpectOutput:   []string{tenantID},
-		Timeout:        10 * time.Second,
+		Timeout:        tenantCreateTimeout,
 		SkipTransports: iamTransportsToSkip,
 	}
 }

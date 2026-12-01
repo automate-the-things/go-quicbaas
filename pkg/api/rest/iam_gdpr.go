@@ -38,7 +38,7 @@ func (h *IAMHandler) GrantConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -133,7 +133,7 @@ func (h *IAMHandler) ListUserConsents(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -183,7 +183,7 @@ func (h *IAMHandler) GetConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -239,7 +239,7 @@ func (h *IAMHandler) WithdrawConsent(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -319,7 +319,7 @@ func (h *IAMHandler) RequestDataExport(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -407,7 +407,7 @@ func (h *IAMHandler) GetExportStatus(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -472,7 +472,7 @@ func (h *IAMHandler) DownloadExport(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -574,7 +574,7 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -661,7 +661,7 @@ func (h *IAMHandler) GetDeletionStatus(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -729,7 +729,7 @@ func (h *IAMHandler) CancelDeletion(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

@@ -47,33 +47,39 @@ func setupTenantForTests(t *testing.T, cluster *testCluster) string {
 // from a baseline it reads first.
 func sharedTenantForTests(t *testing.T, cluster *testCluster, name string) string {
 	t.Helper()
-	return sharedTenantFor(t, cluster.httpEndpoint, name, func(t *testing.T) string {
-		return setupTenantForTests(t, cluster)
-	}).id
+	return provisionSharedTenant(t, cluster.httpEndpoint, name, generateUniqueTenantID).id
 }
 
 // TestUserCRUD tests complete user lifecycle.
 func TestUserCRUD(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin creates and deletes the tenant.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
 
+	// The system principal is refused the tenant's users, so every call
+	// inside the tenant, the user create included, acts as the tenant's admin.
+	admin := base.asTenantAdmin(t, tenantID)
+
 	email := generateUniqueEmail()
 
-	// The tenant is shared, so other tests' users are in it too. Every step
-	// after Create works on the user Create made, by its id, never by its
-	// place in a list.
-	var created iam.User
-	requireCreated := func(t *testing.T) {
+	// The shared tenant also holds its bootstrap administrator, which may
+	// list before the test's user, so every later step acts on the ID the
+	// create returned and finds that user in a listing by ID.
+	var createdID uint64
+	findCreated := func(t *testing.T, users []iam.User) iam.User {
 		t.Helper()
-		require.NotZero(t, created.ID, "Create did not return a user")
+		require.NotZero(t, createdID, "the Create step must record the user's ID")
+		for _, u := range users {
+			if u.ID == createdID {
+				return u
+			}
+		}
+		require.Failf(t, "created user not listed", "user %d not in the tenant's users", createdID)
+		return iam.User{}
 	}
 
 	// Create user
@@ -89,7 +95,7 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var user iam.User
-		err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user)
+		err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user)
 		require.NoError(t, err, "Failed to create user")
 
 		assert.Equal(t, email, user.Email)
@@ -98,23 +104,34 @@ func TestUserCRUD(t *testing.T) {
 		assert.NotEmpty(t, user.ID)
 		assert.NotZero(t, user.Created)
 		assert.Equal(t, "engineering", user.Attributes["department"])
-		created = user
+		createdID = user.ID
 	})
 
 	// Get user
 	t.Run("Get", func(t *testing.T) {
-		requireCreated(t)
-		var user iam.User
-		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID), &user)
+		var resp struct {
+			Users  []iam.User `json:"users"`
+			Cursor string     `json:"cursor"`
+		}
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
 		require.NoError(t, err)
-		assert.Equal(t, created.ID, user.ID)
+		require.NotEmpty(t, resp.Users)
+
+		user := findCreated(t, resp.Users)
 		assert.Equal(t, email, user.Email)
 		assert.Equal(t, tenantID, user.TenantID)
 	})
 
 	// Update user
 	t.Run("Update", func(t *testing.T) {
-		requireCreated(t)
+		var resp struct {
+			Users []iam.User `json:"users"`
+		}
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Users)
+
+		userID := findCreated(t, resp.Users).ID
 		updateReq := map[string]interface{}{
 			"name": "Updated User Name",
 			"attributes": map[string]interface{}{
@@ -124,7 +141,8 @@ func TestUserCRUD(t *testing.T) {
 		}
 
 		var updated iam.User
-		err := cluster.inTenant(t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID), updateReq, &updated)
+		// A user update is tenant data: the tenant's own admin makes it.
+		err = admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, created.ID, updated.ID)
@@ -134,12 +152,19 @@ func TestUserCRUD(t *testing.T) {
 
 	// Delete user
 	t.Run("Delete", func(t *testing.T) {
-		requireCreated(t)
-		err := cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID))
+		var resp struct {
+			Users []iam.User `json:"users"`
+		}
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), &resp)
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Users)
+
+		userID := findCreated(t, resp.Users).ID
+		err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, created.ID))
+		err = admin.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, userID))
 		assert.NoError(t, err, "Deleted user should not be found")
 	})
 }
