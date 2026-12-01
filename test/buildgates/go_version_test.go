@@ -80,8 +80,7 @@ func goVersionProblems(name, body, want string) []string {
 					continue
 				}
 				image := strings.TrimPrefix(f, "docker.io/library/")
-				if v, ok := strings.CutPrefix(image, "golang:"); ok && v != "" && v[0] >= '0' && v[0] <= '9' &&
-					v != want && !strings.HasPrefix(v, want+"-") && !strings.HasPrefix(v, want+"@") {
+				if v, ok := strings.CutPrefix(image, "golang:"); ok && floatingGolangTag(v, want) {
 					report("FROM %s, want golang:%s", f, want)
 				}
 				break
@@ -89,6 +88,15 @@ func goVersionProblems(name, body, want string) []string {
 		}
 	}
 	return problems
+}
+
+// floatingGolangTag reports whether tag, the text after "golang:" in an image
+// reference, names a Go version other than want: it starts with a digit and is
+// neither want nor want followed by a variant ("-") or a digest ("@"). A tag
+// that is an expression (starting with "$") is not reported.
+func floatingGolangTag(tag, want string) bool {
+	return tag != "" && tag[0] >= '0' && tag[0] <= '9' &&
+		tag != want && !strings.HasPrefix(tag, want+"-") && !strings.HasPrefix(tag, want+"@")
 }
 
 // Every tracked go.mod and Dockerfile pins the toolchain's Go version, so a
@@ -153,14 +161,24 @@ func isGoVersionFile(file string) bool {
 
 // workflowGoVersionProblems reports each literal Go version a workflow pins,
 // as a GO_VERSION: env value or a setup-go go-version: input, that is not
-// want. An expression such as ${{ env.GO_VERSION }} and comment lines do not
-// count.
+// want, and each golang:<tag> image reference whose tag names another Go
+// version (the floatingGolangTag rule the Dockerfile check uses). An
+// expression such as ${{ env.GO_VERSION }} and comment lines do not count.
 func workflowGoVersionProblems(name, body, want string) []string {
 	var problems []string
 	for i, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		for _, f := range strings.Fields(line) {
+			j := strings.Index(f, "golang:")
+			if j < 0 {
+				continue
+			}
+			if tag := f[j+len("golang:"):]; floatingGolangTag(tag, want) {
+				problems = append(problems, fmt.Sprintf("%s:%d: golang:%s, want golang:%s", name, i+1, tag, want))
+			}
 		}
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
@@ -220,6 +238,12 @@ func TestWorkflowGoVersionProblems_Mutations(t *testing.T) {
 		{"pinned env", "env:\n  GO_VERSION: '1.27.4'\n", false},
 		{"env reference", "          go-version: ${{ env.GO_VERSION }}\n", false},
 		{"comment", "# GO_VERSION: '1.20'\n", false},
+		{"floating golang image", "            golang:1.27-bookworm \\\n", true},
+		{"old golang image", "  run: docker run golang:1.26.7 go version\n", true},
+		{"docker.io floating image", "  image: docker.io/library/golang:1.27\n", true},
+		{"pinned golang image", "            golang:1.27.4-bookworm \\\n", false},
+		{"expression golang image", "            golang:${{ env.GO_VERSION }}-bookworm \\\n", false},
+		{"commented golang image", "# FROM golang:1.27-alpine\n", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
