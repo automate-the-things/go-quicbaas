@@ -254,6 +254,29 @@ func TestAuthorize_ErrorAfterValidationRedirects(t *testing.T) {
 			errCode:     "unsupported_response_type",
 		},
 		{
+			name:        "unknown response_type",
+			query:       "response_type=invalid_type&state=xyz",
+			redirectURI: "https://app.example/callback",
+			errCode:     "unsupported_response_type",
+			wantState:   "xyz",
+		},
+		{
+			name: "unsupported code_challenge_method",
+			query: "response_type=code&state=xyz" +
+				"&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=invalid",
+			redirectURI: "https://app.example/callback",
+			errCode:     "invalid_request",
+			wantState:   "xyz",
+		},
+		{
+			name: "plain code_challenge_method",
+			query: "response_type=code&state=xyz" +
+				"&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=plain",
+			redirectURI: "https://app.example/callback",
+			errCode:     "invalid_request",
+			wantState:   "xyz",
+		},
+		{
 			name:        "registered query is kept",
 			query:       "response_type=token&state=abc",
 			redirectURI: "https://app.example/cb?app=web",
