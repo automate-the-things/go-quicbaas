@@ -16,6 +16,7 @@ package buildgates
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,6 +104,79 @@ func TestCloudUmbrellas_IgnoresInheritedSettings(t *testing.T) {
 	for _, tag := range cloudTags {
 		if slices.Contains(tags, tag) {
 			t.Errorf("tag %q leaked from the caller's environment (BUILD_TAGS: %v)", tag, tags)
+		}
+	}
+}
+
+// TestCheckCloudFree_PinsMinIOOff checks that every tag pass of the
+// check-cloud-free recipe pins WITH_MINIO=0, so a caller's WITH_MINIO=1 (on the
+// command line, in MAKEFLAGS or in the environment) cannot add the minio tag,
+// whose AWS SDK dependency would fail the non-AWS passes.
+func TestCheckCloudFree_PinsMinIOOff(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	b, err := os.ReadFile(filepath.Join(repoRoot, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	inRecipe := false
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if !inRecipe {
+			inRecipe = strings.HasPrefix(line, "check-cloud-free:")
+			continue
+		}
+		if !strings.HasPrefix(line, "\t") {
+			break
+		}
+		_, rest, ok := strings.Cut(line, "print-BUILD_TAGS")
+		if !ok {
+			continue
+		}
+		rest, _, _ = strings.Cut(rest, `)"`)
+		var assigns []string
+		for _, f := range strings.Fields(rest) {
+			if strings.HasPrefix(f, "WITH_") || strings.HasPrefix(f, "GO_BUILD_TAGS=") {
+				assigns = append(assigns, f)
+			}
+		}
+		calls = append(calls, assigns)
+	}
+	if len(calls) != 4 {
+		t.Fatalf("check-cloud-free has %d print-BUILD_TAGS calls, want 4", len(calls))
+	}
+
+	t.Setenv("WITH_MINIO", "1")
+	t.Setenv("MAKEFLAGS", "-- WITH_MINIO=1")
+	for i, assigns := range calls {
+		if !slices.Contains(assigns, "WITH_MINIO=0") {
+			t.Errorf("check-cloud-free pass %d (%v) does not pin WITH_MINIO=0", i+1, assigns)
+			continue
+		}
+		if tags := makeBuildTags(t, assigns...); slices.Contains(tags, "minio") {
+			t.Errorf("check-cloud-free pass %d (%v) lists the minio tag: %v", i+1, assigns, tags)
+		}
+
+		// The caller's WITH_MINIO=1 stays in the environment here: the call's
+		// own WITH_MINIO=0 must win over it.
+		cmdArgs := append([]string{"-s", "--no-print-directory", "print-BUILD_TAGS"}, assigns...)
+		cmd := exec.Command("make", cmdArgs...) // #nosec G204 -- fixed make binary, arguments from the repository Makefile
+		cmd.Dir = repoRoot
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			name, _, _ := strings.Cut(kv, "=")
+			switch name {
+			case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GO_BUILD_TAGS":
+				return true
+			}
+			return false
+		})
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make %s: %v\n%s", strings.Join(cmdArgs, " "), err, out)
+		}
+		if tags := strings.Fields(string(out)); slices.Contains(tags, "minio") {
+			t.Errorf("check-cloud-free pass %d (%v) with WITH_MINIO=1 in the environment lists the minio tag: %v", i+1, assigns, tags)
 		}
 	}
 }

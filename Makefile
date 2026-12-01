@@ -1596,13 +1596,15 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 .PHONY: check-cloud-free
 # Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
 # listed), then each umbrella alone at 1 (only its own provider may be listed,
-# and at least one of its packages must be). Run by lint-pre.
+# and at least one of its packages must be). Run by lint-pre. MinIO is pinned
+# off in every pass: it is not a cloud umbrella, and its AWS SDK dependency
+# would otherwise fail the non-AWS passes.
 check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
 	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
-	@none="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
-	aws="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
-	gcp="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 GO_BUILD_TAGS=)" && \
-	azure="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 GO_BUILD_TAGS=)" && \
+	@none="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
 	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure"
 
 .PHONY: check-build-tags
