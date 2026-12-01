@@ -425,7 +425,7 @@ func TestAgentHelp(t *testing.T) {
 func TestAgentRegister(t *testing.T) {
 	RunForAllTransports(t, "RegisterFleetNode", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-agent")
-		tenant := UniqueKey("register-tenant")
+		tenant := SharedTenantKey(t, "register-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "node01:9090"
 
@@ -447,7 +447,7 @@ func TestAgentRegister(t *testing.T) {
 
 	RunForAllTransports(t, "RegisterAgentJSON", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-json")
-		tenant := UniqueKey("register-json-tenant")
+		tenant := SharedTenantKey(t, "register-json-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "node02:9090"
 
@@ -472,7 +472,7 @@ func TestAgentRegister(t *testing.T) {
 
 	RunForAllTransports(t, "RegisterAgentWithBackend", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-backend")
-		tenant := UniqueKey("register-backend-tenant")
+		tenant := SharedTenantKey(t, "register-backend-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "node03:9090"
 
@@ -493,7 +493,7 @@ func TestAgentRegister(t *testing.T) {
 
 	RunForAllTransports(t, "RegisterAgentWithWorkDir", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-workdir")
-		tenant := UniqueKey("register-workdir-tenant")
+		tenant := SharedTenantKey(t, "register-workdir-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "node04:9090"
 
@@ -516,7 +516,7 @@ func TestAgentRegister(t *testing.T) {
 // TestAgentList tests agent list command across all transports.
 func TestAgentList(t *testing.T) {
 	RunForAllTransports(t, "ListFleetNodes", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("list-tenant")
+		tenant := SharedTenantKey(t, "list-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register 2 agents
@@ -550,7 +550,7 @@ func TestAgentList(t *testing.T) {
 // TestAgentListJSON tests agent list JSON output across all transports.
 func TestAgentListJSON(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsJSON", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("list-json-tenant")
+		tenant := SharedTenantKey(t, "list-json-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register an agent
@@ -568,15 +568,18 @@ func TestAgentListJSON(t *testing.T) {
 		require.NoError(t, err)
 
 		// Verify JSON structure
+		// The fleet list JSON carries the agents under "nodes"; older output used "agents".
+		type listedAgent struct {
+			ID       string `json:"id"`
+			Name     string `json:"name"`
+			Host     string `json:"host"`
+			NodeType string `json:"node_type"`
+			Status   string `json:"status"`
+		}
 		var listResp struct {
-			Agents []struct {
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-				Host     string `json:"host"`
-				NodeType string `json:"node_type"`
-				Status   string `json:"status"`
-			} `json:"agents"`
-			Count int `json:"count"`
+			Nodes  []listedAgent `json:"nodes"`
+			Agents []listedAgent `json:"agents"`
+			Count  int           `json:"count"`
 		}
 		err = json.Unmarshal([]byte(stdout), &listResp)
 		require.NoError(t, err, "Output should be valid JSON")
@@ -584,7 +587,7 @@ func TestAgentListJSON(t *testing.T) {
 
 		// Verify our agent is in the list
 		found := false
-		for _, agent := range listResp.Agents {
+		for _, agent := range append(listResp.Nodes, listResp.Agents...) {
 			if agent.Name == name {
 				found = true
 				assert.Equal(t, "node01:9090", agent.Host)
@@ -603,7 +606,7 @@ func TestAgentListJSON(t *testing.T) {
 // TestAgentListFilterByHost tests agent list filtered by host across all transports.
 func TestAgentListFilterByHost(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsByHost", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("filter-host-tenant")
+		tenant := SharedTenantKey(t, "filter-host-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host1 := "filter-host-node01:9090"
 		host2 := "filter-host-node02:9090"
@@ -644,7 +647,7 @@ func TestAgentListFilterByHost(t *testing.T) {
 // TestAgentListFilterByType tests agent list filtered by type across all transports.
 func TestAgentListFilterByType(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsByType", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("filter-type-tenant")
+		tenant := SharedTenantKey(t, "filter-type-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register agents of different types
@@ -683,7 +686,7 @@ func TestAgentListFilterByType(t *testing.T) {
 // TestAgentListFilterByStatus tests agent list filtered by status across all transports.
 func TestAgentListFilterByStatus(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsByStatus", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("filter-status-tenant")
+		tenant := SharedTenantKey(t, "filter-status-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register an agent (should have "registered" status)
@@ -709,7 +712,7 @@ func TestAgentListFilterByStatus(t *testing.T) {
 // TestAgentListFilterByBackend tests agent list filtered by backend across all transports.
 func TestAgentListFilterByBackend(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsByBackend", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("filter-backend-tenant")
+		tenant := SharedTenantKey(t, "filter-backend-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register agents with different backends
@@ -743,7 +746,7 @@ func TestAgentListFilterByBackend(t *testing.T) {
 func TestAgentRegisterWithModel(t *testing.T) {
 	RunForAllTransports(t, "RegisterAgentWithModel", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-model")
-		tenant := UniqueKey("register-model-tenant")
+		tenant := SharedTenantKey(t, "register-model-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "model-node01:9090"
 		model := "claude-3-opus"
@@ -775,7 +778,7 @@ func TestAgentRegisterWithModel(t *testing.T) {
 
 	RunForAllTransports(t, "RegisterAgentWithAllOptions", func(t *testing.T, runner *TestRunner) {
 		name := UniqueKey("register-allopts")
-		tenant := UniqueKey("register-allopts-tenant")
+		tenant := SharedTenantKey(t, "register-allopts-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		host := "allopts-node01:9090"
 
@@ -798,7 +801,7 @@ func TestAgentRegisterWithModel(t *testing.T) {
 // TestAgentListYAML tests agent list YAML output across all transports.
 func TestAgentListYAML(t *testing.T) {
 	RunForAllTransports(t, "ListAgentsYAML", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("list-yaml-tenant")
+		tenant := SharedTenantKey(t, "list-yaml-tenant")
 		runner.ActAsTenantAdmin(tenant)
 
 		// Register an agent for listing
@@ -824,7 +827,7 @@ func TestAgentListYAML(t *testing.T) {
 // TestAgentStatus tests agent status command across all transports.
 func TestAgentStatus(t *testing.T) {
 	RunForAllTransports(t, "FleetNodeStatus", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("status-tenant")
+		tenant := SharedTenantKey(t, "status-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		name := UniqueKey("status-agent")
 		host := "node01:9090"
@@ -865,7 +868,7 @@ func TestAgentStatus(t *testing.T) {
 // TestAgentHeartbeat tests agent heartbeat command across all transports.
 func TestAgentHeartbeat(t *testing.T) {
 	RunForAllTransports(t, "FleetNodeHeartbeat", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("heartbeat-tenant")
+		tenant := SharedTenantKey(t, "heartbeat-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		name := UniqueKey("heartbeat-agent")
 
@@ -904,7 +907,7 @@ func TestAgentHeartbeat(t *testing.T) {
 // TestAgentRemove tests agent remove command across all transports.
 func TestAgentRemove(t *testing.T) {
 	RunForAllTransports(t, "RemoveFleetNode", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("remove-tenant")
+		tenant := SharedTenantKey(t, "remove-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		name := UniqueKey("remove-agent")
 
@@ -933,7 +936,7 @@ func TestAgentRemove(t *testing.T) {
 	})
 
 	RunForAllTransports(t, "RemoveAgentJSON", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("remove-json-tenant")
+		tenant := SharedTenantKey(t, "remove-json-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		name := UniqueKey("remove-json-agent")
 
@@ -969,7 +972,7 @@ func TestAgentRemove(t *testing.T) {
 // This is the most important test - proves the full flow works across all transports.
 func TestAgentLifecycle(t *testing.T) {
 	RunForAllTransports(t, "AgentLifecycle", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("lifecycle-tenant")
+		tenant := SharedTenantKey(t, "lifecycle-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		name := UniqueKey("lifecycle-agent")
 		host := "lifecycle-node01:9090"
@@ -1031,17 +1034,20 @@ func TestAgentLifecycle(t *testing.T) {
 		stdout, _, err = runner.Run(listCmd2)
 		require.NoError(t, err)
 
+		// The fleet list JSON carries the agents under "nodes"; older output used "agents".
+		type listedAgent struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
 		var listResp struct {
-			Agents []struct {
-				ID   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"agents"`
-			Count int `json:"count"`
+			Nodes  []listedAgent `json:"nodes"`
+			Agents []listedAgent `json:"agents"`
+			Count  int           `json:"count"`
 		}
 		err = json.Unmarshal([]byte(stdout), &listResp)
 		require.NoError(t, err)
 
-		for _, agent := range listResp.Agents {
+		for _, agent := range append(listResp.Nodes, listResp.Agents...) {
 			assert.NotEqual(t, agentID, agent.ID, "Removed agent should not appear in list")
 		}
 		t.Logf("[%s] Step 8 - Verify removed: OK (count=%d)", runner.transport, listResp.Count)
@@ -1055,7 +1061,7 @@ func TestAgentOutputFormats(t *testing.T) {
 	for _, format := range formats {
 		t.Run(fmt.Sprintf("List_%s", format), func(t *testing.T) {
 			RunForAllTransports(t, fmt.Sprintf("List_%s", format), func(t *testing.T, runner *TestRunner) {
-				tenant := UniqueKey("format-tenant")
+				tenant := SharedTenantKey(t, "format-tenant")
 				runner.ActAsTenantAdmin(tenant)
 
 				// Register an agent for listing
@@ -1110,7 +1116,7 @@ func TestAgentErrors(t *testing.T) {
 	})
 
 	RunForAllTransports(t, "StatusNonexistent", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("error-tenant")
+		tenant := SharedTenantKey(t, "error-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		cmd := FleetStatusNonexistentCommand(tenant)
 		if runner.IsSkipped(cmd) {
@@ -1120,7 +1126,7 @@ func TestAgentErrors(t *testing.T) {
 	})
 
 	RunForAllTransports(t, "RemoveNonexistent", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("error-tenant")
+		tenant := SharedTenantKey(t, "error-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		cmd := FleetRemoveNonexistentCommand(tenant)
 		if runner.IsSkipped(cmd) {
@@ -1130,7 +1136,7 @@ func TestAgentErrors(t *testing.T) {
 	})
 
 	RunForAllTransports(t, "HeartbeatNonexistent", func(t *testing.T, runner *TestRunner) {
-		tenant := UniqueKey("error-tenant")
+		tenant := SharedTenantKey(t, "error-tenant")
 		runner.ActAsTenantAdmin(tenant)
 		cmd := FleetHeartbeatNonexistentCommand(tenant)
 		if runner.IsSkipped(cmd) {
