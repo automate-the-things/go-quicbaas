@@ -121,7 +121,7 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 		verify:   &qrdbservice.VerifyResult{Valid: true, ChecksumMatch: true},
 		deleteEr: errors.New("delete refused"),
 	}
-	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}}
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}, list: []*backup.Backup{{ID: "bk-1"}}}
 	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
@@ -130,6 +130,16 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 	assert.Equal(t, "bk-durable", info.ID)
 	assert.Equal(t, []backup.BackupType{backup.BackupTypeFull}, durable.creates)
 
+	restoreOpts := qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{1, 2}, ValidateFirst: true}
+	res, err := p.RestoreBackup(ctx, restoreOpts)
+	require.NoError(t, err)
+	assert.Equal(t, "bk-1", res.BackupID)
+	assert.Equal(t, []string{"bk-1"}, durable.restores)
+	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{1, 2}}}, durable.opts)
+
+	// Without a durable manager every call but create goes to the node's
+	// backup service.
+	p.durable = nil
 	list, err := p.ListBackups(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, stub.list, list)
@@ -140,15 +150,6 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 
 	assert.Same(t, stub.deleteEr, p.DeleteBackup(ctx, "delete-id"))
 
-	restoreOpts := qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{1, 2}, ValidateFirst: true}
-	res, err := p.RestoreBackup(ctx, restoreOpts)
-	require.NoError(t, err)
-	assert.Equal(t, "bk-1", res.BackupID)
-	assert.Equal(t, []string{"bk-1"}, durable.restores)
-	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{1, 2}}}, durable.opts)
-
-	// Without a durable manager restore goes to the node's backup service.
-	p.durable = nil
 	res, err = p.RestoreBackup(ctx, restoreOpts)
 	require.NoError(t, err)
 	assert.Same(t, stub.result, res)
@@ -297,10 +298,21 @@ func TestQRDBBackupServicerProxy_RefusesCreateWithoutDurableManager(t *testing.T
 // manager.
 type stubDurableBackups struct {
 	created  *backup.Backup
-	err      error
+	err      error // CreateBackup's error
 	creates  []backup.BackupType
 	restores []string
 	opts     []*backup.RestoreOptions
+
+	list       []*backup.Backup
+	verify     *backup.VerificationResult
+	listErr    error
+	deleteErr  error
+	verifyErr  error
+	restoreErr error
+
+	deletes  []string
+	verifies []string
+	lists    int
 }
 
 func (s *stubDurableBackups) resolver() func() qrdbDurableBackups {
@@ -318,7 +330,28 @@ func (s *stubDurableBackups) CreateBackup(_ context.Context, backupType backup.B
 func (s *stubDurableBackups) RestoreBackup(_ context.Context, backupID string, opts *backup.RestoreOptions) error {
 	s.restores = append(s.restores, backupID)
 	s.opts = append(s.opts, opts)
-	return s.err
+	return s.restoreErr
+}
+
+func (s *stubDurableBackups) ListBackups(_ context.Context, _ int) (*backup.BackupList, error) {
+	s.lists++
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	return &backup.BackupList{Backups: s.list, TotalCount: len(s.list)}, nil
+}
+
+func (s *stubDurableBackups) DeleteBackup(_ context.Context, backupID string) error {
+	s.deletes = append(s.deletes, backupID)
+	return s.deleteErr
+}
+
+func (s *stubDurableBackups) VerifyBackup(_ context.Context, backupID string) (*backup.VerificationResult, error) {
+	s.verifies = append(s.verifies, backupID)
+	if s.verifyErr != nil {
+		return nil, s.verifyErr
+	}
+	return s.verify, nil
 }
 
 func TestQRDBBackupServicerProxy_CreateUsesDurableManager(t *testing.T) {
@@ -401,6 +434,19 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	}
 	assert.Contains(t, ids, info.ID)
 
+	// The same proxy lists, reads and verifies it after the restart.
+	proxy := newQRDBBackupServicerProxy(srv)
+	assert.Contains(t, qrdbBackupIDs(t, proxy), info.ID)
+	gotInfo, err := proxy.GetBackup(ctx, info.ID)
+	require.NoError(t, err)
+	assert.Equal(t, info.ID, gotInfo.ID)
+	assert.Equal(t, info.Checksum, gotInfo.Checksum)
+	assert.Equal(t, info.ShardCount, gotInfo.ShardCount)
+	vr, err := proxy.VerifyBackup(ctx, info.ID)
+	require.NoError(t, err)
+	assert.True(t, vr.Valid, "verify errors: %v", vr.Errors)
+	assert.True(t, vr.ChecksumMatch)
+
 	// The returned ID restores through the same proxy after the restart.
 	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/k1", []byte("v2")))
 	res, err := newQRDBBackupServicerProxy(srv).RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
@@ -409,11 +455,34 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	got, err := kv.Get(ctx, "qrdb-backup-proxy/k1")
 	require.NoError(t, err)
 	assert.Equal(t, "v1", string(got))
+
+	// Delete removes it from the durable set: list, get and restore no
+	// longer find it.
+	require.NoError(t, proxy.DeleteBackup(ctx, info.ID))
+	assert.NotContains(t, qrdbBackupIDs(t, proxy), info.ID)
+	_, err = proxy.GetBackup(ctx, info.ID)
+	assert.True(t, errors.As(err, new(*qrdbservice.BackupNotFoundError)), "get after delete: got %v", err)
+	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
+	_, err = proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
+	assert.True(t, errors.As(err, new(*qrdbservice.BackupNotFoundError)), "restore after delete: got %v", err)
+	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
+}
+
+// qrdbBackupIDs lists the backup IDs the proxy answers.
+func qrdbBackupIDs(t *testing.T, p *qrdbBackupServicerProxy) []string {
+	t.Helper()
+	infos, err := p.ListBackups(context.Background())
+	require.NoError(t, err)
+	ids := make([]string, 0, len(infos))
+	for _, info := range infos {
+		ids = append(ids, info.ID)
+	}
+	return ids
 }
 
 func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	stub := &stubBackupServicer{result: &qrdbservice.RestoreResult{BackupID: "node"}}
-	durable := &stubDurableBackups{}
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1"}}}
 	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
@@ -428,10 +497,163 @@ func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{0}}}, durable.opts)
 	assert.Empty(t, stub.calls, "restore must not reach the node's in-memory backup service")
 
-	managerErr := errors.New("backup not found")
-	durable.err = managerErr
+	// An unknown ID answers NotFound and never reaches the manager's restore.
 	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "missing"})
+	var notFound *qrdbservice.BackupNotFoundError
+	require.True(t, errors.As(err, &notFound), "restore of an unknown ID: got %v", err)
+	assert.Equal(t, "missing", notFound.ID)
+	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
+	assert.Equal(t, []string{"bk-1"}, durable.restores)
+
+	managerErr := errors.New("restore failed")
+	durable.restoreErr = managerErr
+	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1"})
 	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+}
+
+func TestQRDBBackupServicerProxy_ListUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{list: []qrdbservice.BackupInfo{{ID: "node"}}}
+	ts := time.Unix(1700000000, 0).UTC()
+	durable := &stubDurableBackups{list: []*backup.Backup{
+		{ID: "bk-1", Timestamp: ts, Size: 42, Checksum: "c1", Shards: map[uint64]*backup.ShardSnapshot{0: {}, 1: {}}},
+		{ID: "bk-2", Checksum: "c2"},
+	}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	list, err := p.ListBackups(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []qrdbservice.BackupInfo{
+		{ID: "bk-1", Timestamp: ts, Size: 42, ShardCount: 2, Checksum: "c1", Status: qrdbservice.BackupStatusComplete},
+		{ID: "bk-2", Checksum: "c2", Status: qrdbservice.BackupStatusComplete},
+	}, list)
+
+	durable.list = nil
+	list, err = p.ListBackups(ctx)
+	require.NoError(t, err)
+	assert.NotNil(t, list, "an empty durable set lists as an empty slice")
+	assert.Empty(t, list)
+
+	managerErr := errors.New("list failed")
+	durable.listErr = managerErr
+	_, err = p.ListBackups(ctx)
+	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+	assert.Empty(t, stub.calls, "list must not reach the node's in-memory backup service")
+
+	p.durable = nil
+	list, err = p.ListBackups(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, stub.list, list)
+	assert.Equal(t, []string{"ListBackups"}, stub.calls)
+}
+
+func TestQRDBBackupServicerProxy_GetUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{info: &qrdbservice.BackupInfo{ID: "node"}}
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1", Size: 7, Checksum: "c1"}}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	got, err := p.GetBackup(ctx, "bk-1")
+	require.NoError(t, err)
+	assert.Equal(t, &qrdbservice.BackupInfo{ID: "bk-1", Size: 7, Checksum: "c1", Status: qrdbservice.BackupStatusComplete}, got)
+
+	_, err = p.GetBackup(ctx, "missing")
+	var notFound *qrdbservice.BackupNotFoundError
+	require.True(t, errors.As(err, &notFound), "get of an unknown ID: got %v", err)
+	assert.Equal(t, "missing", notFound.ID)
+
+	lists := durable.lists
+	_, err = p.GetBackup(ctx, "")
+	assert.True(t, errors.As(err, new(*qrdbservice.BackupEmptyIDError)), "get of an empty ID: got %v", err)
+	assert.Equal(t, lists, durable.lists, "an empty ID must never reach the manager")
+
+	managerErr := errors.New("list failed")
+	durable.listErr = managerErr
+	_, err = p.GetBackup(ctx, "bk-1")
+	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+	assert.Empty(t, stub.calls, "get must not reach the node's in-memory backup service")
+
+	p.durable = nil
+	got, err = p.GetBackup(ctx, "node-id")
+	require.NoError(t, err)
+	assert.Same(t, stub.info, got)
+	assert.Equal(t, []string{"GetBackup"}, stub.calls)
+	assert.Equal(t, []string{"node-id"}, stub.ids)
+}
+
+func TestQRDBBackupServicerProxy_DeleteUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{}
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1"}}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	require.NoError(t, p.DeleteBackup(ctx, "bk-1"))
+	assert.Equal(t, []string{"bk-1"}, durable.deletes)
+
+	err := p.DeleteBackup(ctx, "missing")
+	var notFound *qrdbservice.BackupNotFoundError
+	require.True(t, errors.As(err, &notFound), "delete of an unknown ID: got %v", err)
+	assert.Equal(t, "missing", notFound.ID)
+
+	lists := durable.lists
+	err = p.DeleteBackup(ctx, "")
+	assert.True(t, errors.As(err, new(*qrdbservice.BackupEmptyIDError)), "delete of an empty ID: got %v", err)
+	assert.Equal(t, lists, durable.lists, "an empty ID must never reach the manager")
+	assert.Equal(t, []string{"bk-1"}, durable.deletes, "a refused delete must never reach the manager's delete")
+
+	managerErr := errors.New("delete failed")
+	durable.deleteErr = managerErr
+	assert.Same(t, managerErr, p.DeleteBackup(ctx, "bk-1"), "manager errors are returned unchanged")
+	assert.Empty(t, stub.calls, "delete must not reach the node's in-memory backup service")
+
+	p.durable = nil
+	require.NoError(t, p.DeleteBackup(ctx, "node-id"))
+	assert.Equal(t, []string{"DeleteBackup"}, stub.calls)
+	assert.Equal(t, []string{"node-id"}, stub.ids)
+}
+
+func TestQRDBBackupServicerProxy_VerifyUsesDurableManager(t *testing.T) {
+	stub := &stubBackupServicer{verify: &qrdbservice.VerifyResult{Valid: true}}
+	durable := &stubDurableBackups{
+		list:   []*backup.Backup{{ID: "bk-1", Checksum: "c1"}},
+		verify: &backup.VerificationResult{Valid: true, ChecksumValid: true, Errors: []string{}},
+	}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	vr, err := p.VerifyBackup(ctx, "bk-1")
+	require.NoError(t, err)
+	assert.Equal(t, &qrdbservice.VerifyResult{Valid: true, ChecksumMatch: true, ExpectedChecksum: "c1", ActualChecksum: "c1", Errors: []string{}}, vr)
+	assert.Equal(t, []string{"bk-1"}, durable.verifies)
+
+	durable.verify = &backup.VerificationResult{Valid: false, ChecksumValid: false, Errors: []string{"main backup checksum mismatch"}}
+	vr, err = p.VerifyBackup(ctx, "bk-1")
+	require.NoError(t, err)
+	assert.Equal(t, &qrdbservice.VerifyResult{ExpectedChecksum: "c1", Errors: []string{"main backup checksum mismatch"}}, vr)
+
+	_, err = p.VerifyBackup(ctx, "missing")
+	var notFound *qrdbservice.BackupNotFoundError
+	require.True(t, errors.As(err, &notFound), "verify of an unknown ID: got %v", err)
+	assert.Equal(t, "missing", notFound.ID)
+
+	lists := durable.lists
+	_, err = p.VerifyBackup(ctx, "")
+	assert.True(t, errors.As(err, new(*qrdbservice.BackupEmptyIDError)), "verify of an empty ID: got %v", err)
+	assert.Equal(t, lists, durable.lists, "an empty ID must never reach the manager")
+	assert.Equal(t, []string{"bk-1", "bk-1"}, durable.verifies, "a refused verify must never reach the manager's verify")
+
+	managerErr := errors.New("verify failed")
+	durable.verifyErr = managerErr
+	_, err = p.VerifyBackup(ctx, "bk-1")
+	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+	assert.Empty(t, stub.calls, "verify must not reach the node's in-memory backup service")
+
+	p.durable = nil
+	vr, err = p.VerifyBackup(ctx, "node-id")
+	require.NoError(t, err)
+	assert.Same(t, stub.verify, vr)
+	assert.Equal(t, []string{"VerifyBackup"}, stub.calls)
+	assert.Equal(t, []string{"node-id"}, stub.ids)
 }
 
 func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {
