@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -83,6 +84,19 @@ func createTestGDPRManager(t *testing.T) (*GDPRManager, *MockGDPRAuditLogger) {
 	return manager, auditLogger
 }
 
+// endGracePeriod moves a pending deletion request's grace period into the
+// past, so ProcessDeletion accepts it. RequestDeletion always sets a grace
+// period, so a test that processes a deletion ends the window this way.
+func endGracePeriod(t *testing.T, manager *GDPRManager, request *DataDeletionRequest) {
+	t.Helper()
+
+	stored, err := manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), request.ID)
+	require.NoError(t, err)
+	ended := time.Now().Add(-time.Minute)
+	stored.GracePeriodEndsAt = &ended
+	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(context.Background(), stored))
+}
+
 func createTestUser(t *testing.T, userStorage UserStorage, tenantID string, userID uint64) *User {
 	t.Helper()
 
@@ -138,6 +152,54 @@ func TestNewGDPRManager_Success(t *testing.T) {
 	assert.NotNil(t, manager)
 	assert.Equal(t, DefaultGracePeriodDays*24*time.Hour, manager.defaultGracePeriod)
 	assert.Equal(t, DefaultExportDownloadTTL, manager.exportDownloadTTL)
+}
+
+func TestNewGDPRManager_DefaultDeletionGracePeriodOption(t *testing.T) {
+	newDeps := func() GDPRManagerDependencies {
+		return GDPRManagerDependencies{
+			ConsentStorage:    NewMemoryConsentStorage(),
+			DataExportStorage: NewMemoryDataExportStorage(),
+			DeletionStorage:   NewMemoryDeletionStorage(),
+			UserStorage:       NewMemoryStorage(),
+		}
+	}
+
+	accepted := []struct {
+		name string
+		days int
+		want time.Duration
+	}{
+		{"zero keeps the built-in default", 0, DefaultGracePeriodDays * 24 * time.Hour},
+		{"one day", 1, 24 * time.Hour},
+		{"configured value", 14, 14 * 24 * time.Hour},
+		{"maximum", MaxGracePeriodDays, MaxGracePeriodDays * 24 * time.Hour},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := NewGDPRManager(newDeps(), WithDefaultDeletionGracePeriodDays(tc.days))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, manager.defaultGracePeriod)
+		})
+	}
+
+	refused := []struct {
+		name string
+		days int
+	}{
+		{"negative", -1},
+		{"above the maximum", MaxGracePeriodDays + 1},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			manager, err := NewGDPRManager(newDeps(), WithDefaultDeletionGracePeriodDays(tc.days))
+			require.Error(t, err)
+			assert.Nil(t, manager)
+			assert.Equal(t, dberrors.ErrValidation, dberrors.Code(err))
+			var rangeErr *GracePeriodOutOfRangeError
+			require.ErrorAs(t, err, &rangeErr)
+			assert.Equal(t, tc.days, rangeErr.Days)
+		})
+	}
 }
 
 func TestNewGDPRManager_MissingStorage(t *testing.T) {
@@ -553,10 +615,10 @@ func TestGDPRManager_RequestDeletion_GracePeriod(t *testing.T) {
 	tests := []struct {
 		name      string
 		days      int
-		wantDelay time.Duration // zero means no grace period
+		wantDelay time.Duration // expected grace period from now
 	}{
 		{"default when negative", -1, DefaultGracePeriodDays * 24 * time.Hour},
-		{"immediate when zero", 0, 0},
+		{"default when zero", 0, DefaultGracePeriodDays * 24 * time.Hour},
 	}
 
 	for _, tt := range tests {
@@ -567,12 +629,83 @@ func TestGDPRManager_RequestDeletion_GracePeriod(t *testing.T) {
 			request, err := manager.RequestDeletion(ctx, "tenant1", 11, 11, "", nil, nil, tt.days)
 			require.NoError(t, err)
 
-			if tt.wantDelay == 0 {
-				assert.Nil(t, request.GracePeriodEndsAt, "Immediate deletion should have no grace period")
-				return
-			}
 			require.NotNil(t, request.GracePeriodEndsAt)
 			assert.WithinDuration(t, time.Now().Add(tt.wantDelay), *request.GracePeriodEndsAt, 5*time.Second)
+		})
+	}
+}
+
+func TestGDPRManager_RequestDeletion_ZeroTakesDefaultGracePeriod(t *testing.T) {
+	manager, _ := createTestGDPRManager(t)
+	ctx := context.Background()
+
+	// 0 asks for no particular grace period, so the default applies: the
+	// request stays pending and nothing is erased at request time.
+	request, err := manager.RequestDeletion(ctx, "tenant1", 20002, 2, "", nil, nil, 0)
+	require.NoError(t, err)
+	assert.Equal(t, DeletionStatusPending, request.Status)
+	require.NotNil(t, request.GracePeriodEndsAt)
+	expectedEnd := time.Now().Add(DefaultGracePeriodDays * 24 * time.Hour)
+	assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+
+	summary, err := manager.ProcessDeletion(ctx, request.ID)
+	require.ErrorIs(t, err, ErrGracePeriodActive)
+	assert.Nil(t, summary)
+}
+
+func TestGDPRManager_RequestDeletion_ConfiguredDefaultGracePeriod(t *testing.T) {
+	manager, err := NewGDPRManager(GDPRManagerDependencies{
+		ConsentStorage:    NewMemoryConsentStorage(),
+		DataExportStorage: NewMemoryDataExportStorage(),
+		DeletionStorage:   NewMemoryDeletionStorage(),
+		UserStorage:       NewMemoryStorage(),
+	}, WithDefaultDeletionGracePeriodDays(14))
+	require.NoError(t, err)
+
+	for _, days := range []int{0, -1} {
+		t.Run(strconv.Itoa(days), func(t *testing.T) {
+			userID := uint64(20010 + days + 1)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", userID, userID, "", nil, nil, days)
+			require.NoError(t, err)
+			require.NotNil(t, request.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(14 * 24 * time.Hour)
+			assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+		})
+	}
+}
+
+func TestGDPRManager_RequestDeletion_GracePeriodBounds(t *testing.T) {
+	accepted := []int{1, 7, MaxGracePeriodDays}
+	for _, days := range accepted {
+		t.Run(strconv.Itoa(days)+" is accepted", func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "", nil, nil, days)
+			require.NoError(t, err)
+			require.NotNil(t, request.GracePeriodEndsAt)
+			expectedEnd := time.Now().Add(time.Duration(days) * 24 * time.Hour)
+			assert.WithinDuration(t, expectedEnd, *request.GracePeriodEndsAt, 5*time.Second)
+		})
+	}
+
+	refused := []int{MaxGracePeriodDays + 1, 106752, math.MaxInt32, math.MaxInt64}
+	for _, days := range refused {
+		t.Run(strconv.Itoa(days)+" is refused", func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "", nil, nil, days)
+			require.Error(t, err)
+			assert.Nil(t, request)
+			assert.Equal(t, dberrors.ErrValidation, dberrors.Code(err))
+			var rangeErr *GracePeriodOutOfRangeError
+			require.ErrorAs(t, err, &rangeErr)
+			assert.Equal(t, days, rangeErr.Days)
+			assert.Equal(t, MaxGracePeriodDays, rangeErr.Max)
+
+			// Nothing was stored: a later valid request is not refused as pending.
+			pending, err := manager.deps.DeletionStorage.ListDeletionRequests(context.Background(), ListDeletionRequestsOptions{
+				UserID: 11, TenantID: "tenant1", Status: DeletionStatusPending,
+			})
+			require.NoError(t, err)
+			assert.Empty(t, pending)
 		})
 	}
 }
@@ -711,13 +844,14 @@ func TestGDPRManager_ProcessDeletion_Success(t *testing.T) {
 	_, err := manager.GrantConsent(ctx, tenantID, userID, ConsentPurposeMarketing, "1.0", nil, "", "")
 	require.NoError(t, err)
 
-	// Create deletion request with immediate deletion (0 days grace period)
-	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 0)
+	// Create deletion request, then let its grace period end
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 1)
 	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
 
 	auditLogger.Clear()
 
-	// Process deletion - should succeed immediately since grace period is 0
+	// Process deletion - succeeds now that the grace period has ended
 	summary, err := manager.ProcessDeletion(ctx, request.ID)
 	require.NoError(t, err)
 	require.NotNil(t, summary)
@@ -756,8 +890,9 @@ func TestGDPRManager_ProcessDeletion_PartialDeletion(t *testing.T) {
 
 	// Request deletion of sessions only, preserve profile
 	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "",
-		[]string{"sessions"}, []string{"profile"}, 0)
+		[]string{"sessions"}, []string{"profile"}, 1)
 	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
 
 	// Process deletion
 	summary, err := manager.ProcessDeletion(ctx, request.ID)
@@ -770,6 +905,31 @@ func TestGDPRManager_ProcessDeletion_PartialDeletion(t *testing.T) {
 	user, err := manager.deps.UserStorage.GetUser(ctx, tenantID, userID)
 	require.NoError(t, err)
 	assert.NotNil(t, user)
+}
+
+func TestGDPRManager_ProcessDeletion_DeleteAll(t *testing.T) {
+	manager, _ := createTestGDPRManager(t)
+	ctx := context.Background()
+
+	tenantID := "tenant1"
+	userID := uint64(11)
+
+	// Create test data
+	createTestUser(t, manager.deps.UserStorage, tenantID, userID)
+	createTestSession(t, manager.deps.SessionStorage, tenantID, userID)
+
+	// Request complete deletion (empty delete list means delete all)
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "", nil, nil, 1)
+	require.NoError(t, err)
+	endGracePeriod(t, manager, request)
+
+	// Process deletion
+	summary, err := manager.ProcessDeletion(ctx, request.ID)
+	require.NoError(t, err)
+
+	assert.True(t, summary.ProfileDeleted)
+	assert.Equal(t, 1, summary.SessionsDeleted)
+	assert.Equal(t, 0, summary.CredentialsDeleted) // no WebAuthn reaper wired in this fixture
 }
 
 func TestGDPRManager_GetDeletionStatus(t *testing.T) {
