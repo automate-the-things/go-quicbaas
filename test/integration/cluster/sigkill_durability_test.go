@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 const (
@@ -103,6 +105,7 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 
 	urls := containerRESTURLs(t, containers)
 	require.True(t, waitReady(t, urls[0], clusterSettleTimeout), "node 1 ready before the writes")
+	before := append([]string(nil), urls...)
 
 	// A voter left out of the variable would survive the kill and could supply
 	// the entries the others lost, so the cluster must name no other member.
@@ -127,6 +130,8 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
 	urls = containerRESTURLs(t, containers)
+	// Later tests read the node URLs from the environment, so move it to the new ports.
+	require.NoError(t, helpers.RebindNodeURLs(before, urls), "point the suite at the restarted nodes")
 
 	for n, url := range urls {
 		require.True(t, waitReady(t, url, sigkillRecoveryTimeout), "node %d ready after SIGKILL", n+1)
