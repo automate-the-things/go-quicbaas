@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -929,6 +930,74 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 	}
 
 	return summary, nil
+}
+
+// ExpiredDeletionReport counts the outcome of one ProcessExpiredDeletions
+// pass. Processed is the number of requests erased and marked completed;
+// Failed is the number of expired requests the pass could not finish. A
+// request still pending after a failure is retried by the next pass; one the
+// erasure marked failed is not re-run.
+type ExpiredDeletionReport struct {
+	Processed int
+	Failed    int
+}
+
+// ProcessExpiredDeletions processes every pending deletion request, across
+// all tenants, whose grace window has ended at now. A request that is
+// cancelled or still inside its window when it is reached is skipped. Any
+// other failure is counted, audited as data_deletion.failed when an audit
+// logger is configured, and the pass continues with the next request. A
+// listing error is returned before any request is processed; a cancelled
+// context ends the pass with the counts so far.
+func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time) (ExpiredDeletionReport, error) {
+	var report ExpiredDeletionReport
+
+	// ProcessDeletion takes m.mu for each request, so the listing runs
+	// without it.
+	requests, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		Status: DeletionStatusPending,
+	})
+	if err != nil {
+		return report, api.NewOperationFailedError("list pending deletion requests", err)
+	}
+
+	for _, request := range requests {
+		if request.Status != DeletionStatusPending || request.GracePeriodEndsAt == nil || now.Before(*request.GracePeriodEndsAt) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return report, err
+		}
+
+		if _, err := m.ProcessDeletion(ctx, request.ID); err != nil {
+			if errors.Is(err, ErrGracePeriodActive) || m.deletionNoLongerPending(ctx, request.ID) {
+				continue
+			}
+			report.Failed++
+			if m.deps.AuditLogger != nil {
+				_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.failed", map[string]interface{}{
+					"deletion_id":     request.ID,
+					"subject_user_id": strconv.FormatUint(request.UserID, 10),
+				})
+			}
+			continue
+		}
+		report.Processed++
+	}
+
+	return report, nil
+}
+
+// deletionNoLongerPending reports whether another caller cancelled or
+// completed the request after the pass listed it, so that ProcessDeletion
+// refused it as not pending: ProcessExpiredDeletions skips such a request
+// rather than counting it as a failure.
+func (m *GDPRManager) deletionNoLongerPending(ctx context.Context, deletionID string) bool {
+	current, err := m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
+	if err != nil {
+		return false
+	}
+	return current.Status == DeletionStatusCancelled || current.Status == DeletionStatusCompleted
 }
 
 // GetDeletionStatus retrieves the status of a deletion request.

@@ -2551,7 +2551,7 @@ Users can request deletion of their personal data with a configurable grace peri
 1. **Request Deletion**: User initiates deletion request
 2. **Grace Period**: Configurable waiting period of 1 to 90 days. A request that asks for 0 days or fewer gets the server default (`iam.gdpr.deletion_grace_period_days`, 30 when unset), and a request for more than 90 days is refused as invalid input. The request records the authenticated caller as `requested_by`, and a cancellation records it as `cancelled_by`
 3. **Cancellation Window**: User can cancel during grace period
-4. **Processing**: After grace period, deletion is executed
+4. **Processing**: After the grace period, the server processes the request on its next hourly pass; a request the pass could not move out of pending is retried on the next pass, and a request whose erasure failed is marked failed and is not re-run
 5. **Completion**: Summary of deleted data provided
 
 #### Deletion Categories
@@ -2656,6 +2656,7 @@ All GDPR operations are logged to the audit system:
 | `data_deletion.requested` | Deletion request created |
 | `data_deletion.cancelled` | Deletion request cancelled |
 | `data_deletion.completed` | Deletion executed |
+| `data_deletion.failed` | Processing an expired deletion request failed |
 
 ### Protocol Support
 
