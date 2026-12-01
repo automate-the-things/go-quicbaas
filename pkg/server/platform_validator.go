@@ -143,11 +143,11 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 	// unaffected.
 	ac, err := validator.Validate(ctx, parts[1], "", "", "")
 	if err != nil {
-		// A liveness check that could not reach the store says nothing
-		// about the token: refuse the request as a retryable "store
-		// unavailable" (503 / Unavailable), not as a 401.
-		var lce *platformtoken.LivenessCheckError
-		if errors.As(err, &lce) {
+		// Only a liveness check the store could not answer is a retryable
+		// "store unavailable" (503 / Unavailable): it says nothing about the
+		// token. Any other liveness failure, including a deleted tenant,
+		// stays an authentication refusal.
+		if platformtoken.IsStoreUnavailable(err) {
 			return nil, &authmw.StoreUnavailableError{Err: err}
 		}
 		return nil, err

@@ -13,7 +13,16 @@
 
 package platformtoken
 
-import "fmt"
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
 
 // TokenInactiveError indicates an online liveness check reported the token as
 // inactive: it has been revoked, or its subject (user/service account) has been
@@ -45,3 +54,45 @@ func (e *LivenessCheckError) Error() string {
 }
 
 func (e *LivenessCheckError) Unwrap() error { return e.Cause }
+
+// IsStoreUnavailable reports whether err is a liveness check that failed
+// because the store could not answer: a *LivenessCheckError whose Cause is an
+// unavailability. Those are a store outage (no leader, cluster not ready, a
+// timeout or an unreachable store) and a caller answers them with a retryable
+// 503 / Unavailable.
+//
+// Every other liveness failure, including a store that answered "not found"
+// (for example a deleted tenant), is false: the caller refuses it as an
+// authentication failure. The match is positive, by type, so an error this
+// does not recognise is never mistaken for an outage.
+func IsStoreUnavailable(err error) bool {
+	var lce *LivenessCheckError
+	if !errors.As(err, &lce) || lce.Cause == nil {
+		return false
+	}
+	cause := lce.Cause
+
+	var coded *qrdbsdk.QRDBError
+	if errors.As(cause, &coded) {
+		switch coded.Code {
+		case qrdbsdk.ErrUnavailable, qrdbsdk.ErrLeaderNotAvailable, qrdbsdk.ErrClusterNotReady,
+			qrdbsdk.ErrTimeout, qrdbsdk.ErrDeadlineExceeded:
+			return true
+		}
+	}
+	var notLeader *qrdbsdk.NotLeaderError
+	if errors.As(cause, &notLeader) {
+		return true
+	}
+	var transportNotLeader *transport.NotLeaderError
+	if errors.As(cause, &transportNotLeader) {
+		return true
+	}
+	if st, ok := status.FromError(cause); ok {
+		switch st.Code() {
+		case codes.Unavailable, codes.DeadlineExceeded:
+			return true
+		}
+	}
+	return errors.Is(cause, context.DeadlineExceeded)
+}

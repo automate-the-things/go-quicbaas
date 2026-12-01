@@ -32,7 +32,6 @@ package rest
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -266,11 +265,11 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		// reason. The browser only sees "401"; without this line a session
 		// that dies on one endpoint cannot be traced to that endpoint.
 		s.logBearerRefusal(r, err)
-		// A liveness check that could not reach the store says nothing
-		// about the token: refuse the request as a retryable "store
-		// unavailable" (503), not as a 401.
-		var lce *platformtoken.LivenessCheckError
-		if errors.As(err, &lce) {
+		// Only a liveness check the store could not answer is a retryable
+		// "store unavailable" (503): it says nothing about the token. Any
+		// other liveness failure, including a deleted tenant, stays an
+		// authentication refusal.
+		if platformtoken.IsStoreUnavailable(err) {
 			return nil, &authmw.StoreUnavailableError{Err: err}
 		}
 		return nil, err
