@@ -776,66 +776,6 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 	return request, nil
 }
 
-// processDeletionAsync processes a deletion request in the background, with
-// a context of its own so the work outlives the caller. RequestDeletion does
-// not call it: every request starts with a grace period, and ProcessDeletion
-// refuses a request whose grace period is still active.
-func (m *GDPRManager) processDeletionAsync(deletionID string) {
-	// Recover from any panic to prevent crashing the server
-	defer func() {
-		if r := recover(); r != nil {
-			// Mark deletion as failed
-			m.markDeletionFailed(deletionID, fmt.Sprintf("panic during deletion processing: %v", r))
-		}
-	}()
-
-	// Use a background context with a reasonable timeout since the original request context may be cancelled
-	// The timeout is needed because the underlying storage (Raft) requires a deadline on the context
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-
-	// Small delay to ensure the request is fully committed and lock is released
-	delayTimer := time.NewTimer(50 * time.Millisecond)
-	select {
-	case <-delayTimer.C:
-	case <-ctx.Done():
-		delayTimer.Stop()
-		return
-	}
-
-	// ProcessDeletion records a failure to delete the data itself. A failed
-	// status write is the one error it cannot record, and it leaves the
-	// request pending or processing, where nothing picks it up again.
-	if _, err := m.ProcessDeletion(ctx, deletionID); err != nil {
-		m.markDeletionFailed(deletionID, err.Error())
-	}
-}
-
-// markDeletionFailed marks a deletion as failed with an error message.
-// It is used by async processing after a panic or an unrecorded error. A
-// request that already reached a final status, cancelled included, keeps it.
-func (m *GDPRManager) markDeletionFailed(deletionID, errMsg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	request, err := m.deps.DeletionStorage.GetDeletionRequest(ctx, deletionID)
-	if err != nil {
-		return
-	}
-	if request.Status != DeletionStatusPending && request.Status != DeletionStatusProcessing {
-		return
-	}
-
-	now := time.Now()
-	request.Status = DeletionStatusFailed
-	request.ErrorMessage = errMsg
-	request.CompletedAt = &now
-	_ = m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request)
-}
-
 // CancelDeletion cancels a pending deletion request during grace period.
 func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledBy string) error {
 	m.mu.Lock()

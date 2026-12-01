@@ -1928,9 +1928,9 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 
 // RequestDeletion creates a new data deletion request.
 //
-// grace_period_days passes through to the GDPR manager, which applies the
-// default to a zero or negative value and refuses one above
-// iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
+// A negative grace_period_days is refused (InvalidArgument); an omitted or
+// zero value takes iam.DefaultGracePeriodDays, and the GDPR manager refuses
+// one above iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
 // user id, but the request is always recorded as made by the authenticated
 // caller's own account.
 func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDeletionRequest) (*iampb.DataDeletionRequest, error) {
