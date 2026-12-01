@@ -32,6 +32,8 @@ import (
 	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
@@ -50,12 +52,15 @@ const MCPProtocolVersionHeader = "MCP-Protocol-Version"
 // tool-name derivation and argument/response transforms as the retired
 // hand-rolled JSON-RPC client. Only the wire engine changed.
 type Transport struct {
-	cfg      *transport.Config
-	client   *http.Client
-	baseURL  string
-	endpoint string
-	headers  map[string]string
-	closed   atomic.Bool
+	cfg    *transport.Config
+	client *http.Client
+	// baseTransport is the *http.Transport under client's SO PIN guard;
+	// Close closes its idle connections.
+	baseTransport *http.Transport
+	baseURL       string
+	endpoint      string
+	headers       map[string]string
+	closed        atomic.Bool
 
 	lastHealth atomic.Int64
 	requestID  atomic.Uint64
@@ -117,19 +122,49 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 		return nil, t.optionErr
 	}
 
+	// Build base URL and endpoint only if not explicitly set via options.
+	// It comes before the HTTP client, whose SO PIN guard names the
+	// endpoint's host as the only one a bound PIN may reach.
+	if t.baseURL == "" && t.endpoint == "" {
+		t.buildBaseURL()
+	}
+
 	// Build HTTP client if not provided via options
+	var base http.RoundTripper
+	var c *http.Client
 	if t.client == nil {
 		client, err := t.buildHTTPClient()
 		if err != nil {
 			return nil, err
 		}
-		t.client = client
+		c = client
+		base = client.Transport
+	} else {
+		// A supplied client gets the same guard on a shallow copy, keeping
+		// its Timeout, Jar and CheckRedirect and never mutating the
+		// caller's client.
+		copied := *t.client
+		c = &copied
+		base = c.Transport
 	}
-
-	// Build base URL and endpoint only if not explicitly set via options
-	if t.baseURL == "" && t.endpoint == "" {
-		t.buildBaseURL()
+	if base == nil {
+		base = http.DefaultTransport
+	} else if httpTransport, ok := base.(*http.Transport); ok {
+		t.baseTransport = httpTransport
 	}
+	// Guard an SO PIN bound by qrdbtransport.WithSOPIN the way go-qrdb's
+	// own MCP transport does: a PIN-bound request is refused before it is
+	// sent on any hop, redirects included, that is not https or names a
+	// host other than the endpoint's. Requests without a bound PIN pass
+	// through unchanged. A barrier or ceremony tool call whose so_pin comes
+	// from the request rather than from WithSOPIN is bound for that call by
+	// callBarrier, so it meets the same guard on every hop. A call that
+	// carries only a user PIN is marked by callBarrier and refused by the
+	// inner pinHopRoundTripper on the same hops, without the PIN ever going
+	// into the SO PIN header.
+	host := qrdbtransport.ConfiguredHost(t.endpoint)
+	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	t.client = c
 
 	// Mark as healthy initially
 	t.lastHealth.Store(time.Now().UnixNano())
@@ -387,7 +422,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		}
 	}
 
-	// Likewise for the FIDO2 ceremony surface (xkms.fido2.* tools).
+	// Likewise for the FIDO2 ceremony surface (xkms_fido2_* tools).
 	if isFIDO2 {
 		if _, ok := fido2ToolName(method); !ok {
 			return nil, errors.NewUnimplemented("mcp.fido2."+method,
@@ -453,6 +488,9 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		arguments, err = th.transformRequest(method, reqBody)
 		if err != nil {
 			return nil, err
+		}
+		if method == "Query" || method == "TSQuery" {
+			toolName = timeseriesQueryTool(arguments)
 		}
 	} else if isEmbedding {
 		// Use embedding handler to transform SDK request to MCP arguments
@@ -629,7 +667,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Transform response for TimeSeries service
 	if isTimeseries {
 		th := newTimeseriesHandler(t)
-		return th.transformResponse(method, result)
+		return th.transformResponse(method, reqBody, result)
 	}
 
 	// Transform response for Auth service
@@ -694,6 +732,12 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// accepts.
 	if isMCPKVService(service) {
 		return transformKVResponse(method, result)
+	}
+
+	// Decode the restore job status into the service response the backup
+	// client accepts.
+	if isMCPBackupService(service) {
+		return transformBackupResponse(method, result)
 	}
 
 	return result, nil
@@ -1100,7 +1144,7 @@ func ToolName(service, method string) string {
 	}
 
 	// FIDO2 ceremony tools are likewise the xkms compatibility set
-	// (xkms.fido2.*).
+	// (xkms_fido2_*).
 	if isMCPFIDO2Service(service) {
 		if toolName, ok := fido2ToolName(method); ok {
 			return toolName
@@ -1331,26 +1375,30 @@ func mapEmbeddingMethodToTool(method string) string {
 // methods (HybridSearch, SearchByMetadata, GetStats, etc.) keep the
 // quicbaas_vector_ prefix.
 func mapVectorMethodToTool(method string) string {
+	// Every quicbaas.Vector method goes to quicbaas's quicbaas_vector_<verb>
+	// tools, which take string vector ids. The composed server leaves the
+	// qrdb_vector_<verb> names to go-qrdb's native tools (uint64 ids, a
+	// different result shape), so the SDK never calls them.
 	vectorToolMap := map[string]string{
-		"CreateNamespace":  "qrdb_vector_create_namespace",
-		"DeleteNamespace":  "qrdb_vector_delete_namespace",
-		"ListNamespaces":   "qrdb_vector_list_namespaces",
-		"GetNamespaceInfo": "qrdb_vector_get_namespace_info",
-		"Upsert":           "qrdb_vector_upsert",
-		"Get":              "qrdb_vector_get",
-		"Delete":           "qrdb_vector_delete",
-		"BatchUpsert":      "qrdb_vector_batch_upsert",
-		"BatchDelete":      "qrdb_vector_batch_delete",
-		"SearchSimilar":    "qrdb_vector_search_similar",
-		"SearchByID":       "qrdb_vector_search_by_id",
-		"RebuildIndex":     "qrdb_vector_rebuild_index",
-		"List":             "qrdb_vector_list",
-		"UpdateMetadata":   "qrdb_vector_update_metadata",
+		"CreateNamespace":  "quicbaas_vector_create_namespace",
+		"DeleteNamespace":  "quicbaas_vector_delete_namespace",
+		"ListNamespaces":   "quicbaas_vector_list_namespaces",
+		"GetNamespaceInfo": "quicbaas_vector_get_namespace_info",
+		"Upsert":           "quicbaas_vector_upsert",
+		"Get":              "quicbaas_vector_get",
+		"Delete":           "quicbaas_vector_delete",
+		"BatchUpsert":      "quicbaas_vector_batch_upsert",
+		"BatchDelete":      "quicbaas_vector_batch_delete",
+		"SearchSimilar":    "quicbaas_vector_search_similar",
+		"SearchByID":       "quicbaas_vector_search_by_id",
+		"RebuildIndex":     "quicbaas_vector_rebuild_index",
+		"List":             "quicbaas_vector_list",
+		"UpdateMetadata":   "quicbaas_vector_update_metadata",
 	}
 	if toolName, ok := vectorToolMap[method]; ok {
 		return toolName
 	}
-	// Quicbaas-specific vector methods fall through to the legacy prefix.
+	// Other quicbaas vector methods use the same prefix.
 	return "quicbaas_vector_" + camelToSnake(method)
 }
 
@@ -1589,8 +1637,11 @@ func (t *Transport) Close() error {
 		}
 	}
 
-	// Close idle connections
-	if t.client != nil && t.client.Transport != nil {
+	// Close idle connections. The client's transport is the SO PIN guard,
+	// so close the *http.Transport under it directly.
+	if t.baseTransport != nil {
+		t.baseTransport.CloseIdleConnections()
+	} else if t.client != nil && t.client.Transport != nil {
 		if httpTransport, ok := t.client.Transport.(*http.Transport); ok {
 			httpTransport.CloseIdleConnections()
 		}
