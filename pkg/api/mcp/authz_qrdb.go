@@ -764,11 +764,12 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	//   delegated-admin assignments   -> roles:read / list / assign / unassign;
 	//   permission checks             -> permissions:resolve;
 	//   federation, gdpr and policies -> exactly their REST route's grant.
-	"quicbaas_iam_user_create":      {"users", "create"},
-	"quicbaas_iam_user_get":         {"users", "read"},
-	"quicbaas_iam_user_list":        {"users", "list"},
-	"quicbaas_iam_user_update":      {"users", "update"},
-	"quicbaas_iam_user_delete":      {"users", "delete"},
+	"quicbaas_iam_user_create": {"users", "create"},
+	"quicbaas_iam_user_get":    {"users", "read"},
+	"quicbaas_iam_user_list":   {"users", "list"},
+	"quicbaas_iam_user_update": {"users", "update"},
+	// Takes its REST route's grant, so no transport is wider.
+	"quicbaas_iam_user_delete":      {"tenants", "delete"},
 	"quicbaas_iam_user_assign_role": {"roles", "assign"},
 	"quicbaas_iam_user_revoke_role": {"roles", "unassign"},
 
@@ -802,11 +803,12 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// Provisioning creates the tenant and its first admin in one call.
 	"quicbaas_iam_tenant_provision": {"tenants", "create"},
 
-	"quicbaas_iam_app_register":      {"tenants", "create"},
-	"quicbaas_iam_app_get":           {"tenants", "read"},
-	"quicbaas_iam_app_list":          {"tenants", "list"},
-	"quicbaas_iam_app_update":        {"tenants", "update"},
-	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
+	"quicbaas_iam_app_register": {"tenants", "create"},
+	"quicbaas_iam_app_get":      {"tenants", "read"},
+	"quicbaas_iam_app_list":     {"tenants", "list"},
+	"quicbaas_iam_app_update":   {"tenants", "update"},
+	// Takes its REST route's grant, so no transport is wider.
+	"quicbaas_iam_app_rotate_secret": {"tenants", "create"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 
 	// Federation provider and account-link, gdpr and policy tools. By owner

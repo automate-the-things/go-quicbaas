@@ -101,7 +101,7 @@ type IAMServiceClient interface {
 	// GetUser is the tenant-scoped user lookup. It takes users:read, the grant QRDBService's user reads take.
 	GetUser(ctx context.Context, in *GetUserRequest, opts ...grpc.CallOption) (*User, error)
 	UpdateUser(ctx context.Context, in *UpdateUserRequest, opts ...grpc.CallOption) (*User, error)
-	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
+	// DeleteUser takes tenants:delete, the grant of REST's user-delete route.
 	DeleteUser(ctx context.Context, in *DeleteUserRequest, opts ...grpc.CallOption) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(ctx context.Context, in *ListUsersRequest, opts ...grpc.CallOption) (*ListUsersResponse, error)
@@ -847,7 +847,7 @@ type IAMServiceServer interface {
 	// GetUser is the tenant-scoped user lookup. It takes users:read, the grant QRDBService's user reads take.
 	GetUser(context.Context, *GetUserRequest) (*User, error)
 	UpdateUser(context.Context, *UpdateUserRequest) (*User, error)
-	// DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
+	// DeleteUser takes tenants:delete, the grant of REST's user-delete route.
 	DeleteUser(context.Context, *DeleteUserRequest) (*DeleteUserResponse, error)
 	// ListUsers takes users:list, the grant QRDBService's ListUsers takes.
 	ListUsers(context.Context, *ListUsersRequest) (*ListUsersResponse, error)

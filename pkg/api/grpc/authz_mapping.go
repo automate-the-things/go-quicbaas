@@ -336,8 +336,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirror QRDBService DeleteUser (users:delete).
-	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"tenants", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
@@ -1239,10 +1239,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/GetUserByCertThumbprint": {"users", "get_by_cert_thumbprint"},
 	"/qrdb.v1.QRDBService/AddCertBinding":          {"users", "add_cert_binding"},
 	"/qrdb.v1.QRDBService/UpdateUser":              {"users", "update"},
-	"/qrdb.v1.QRDBService/DeleteUser":              {"users", "delete"},
-	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
-	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
-	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete).
+	"/qrdb.v1.QRDBService/DeleteUser":  {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/ListUsers":   {"users", "list"},
+	"/qrdb.v1.QRDBService/EnableUser":  {"users", "enable"},
+	"/qrdb.v1.QRDBService/DisableUser": {"users", "disable"},
 
 	// ---- qrdb.v1.QRDBService: backup ----
 	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's

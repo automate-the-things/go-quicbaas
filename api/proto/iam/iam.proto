@@ -40,9 +40,9 @@ service IAMService {
       option (qrdb.v1.permission) = "users:read";
   }
   rpc UpdateUser(UpdateUserRequest) returns (User);
-  // DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
+  // DeleteUser takes tenants:delete, the grant of REST's user-delete route.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse) {
-      option (qrdb.v1.permission) = "users:delete";
+      option (qrdb.v1.permission) = "tenants:delete";
   }
   // ListUsers takes users:list, the grant QRDBService's ListUsers takes.
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {

@@ -45,8 +45,9 @@ var iamRESTParityTenantScopedTools = []string{
 }
 
 // TestIAMRESTParityMCPPermissions pins the IAM federation, gdpr and policy
-// tools to exactly the grant of their REST route
-// (pkg/api/rest/routes_permissions_generated.go), by owner ruling. The gRPC
+// tools, and the user delete and app secret rotation tools, to exactly the
+// grant of their REST route (pkg/api/rest/routes_permissions_generated.go),
+// by owner ruling. The gRPC
 // twins are pinned in pkg/api/grpc/authz_iam_rest_parity_test.go.
 func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	want := map[string]qrdbToolResource{
@@ -72,6 +73,8 @@ func TestIAMRESTParityMCPPermissions(t *testing.T) {
 		"quicbaas_iam_policy_delete":         {"tenants", "delete"},
 		"quicbaas_iam_policy_test":           {"tenants", "create"},
 		"quicbaas_iam_policy_validate":       {"tenants", "create"},
+		"quicbaas_iam_user_delete":           {"tenants", "delete"},
+		"quicbaas_iam_app_rotate_secret":     {"tenants", "create"},
 	}
 
 	for tool, expected := range want {
