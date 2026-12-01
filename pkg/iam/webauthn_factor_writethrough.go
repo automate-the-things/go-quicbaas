@@ -162,15 +162,6 @@ func (e *WebAuthnFactorEnrollError) Unwrap() error {
 	return e.Cause
 }
 
-// WebAuthnCredentialSnapshotError reports that a registration could not
-// establish whether the credential already existed, because the pre-write
-// lookup failed for a reason other than a genuine not-found.
-//
-// It is deliberately NOT a WebAuthnFactorEnrollError: that type states an
-// enrollment was attempted and its Compensated=false means a pre-existing
-// credential was knowingly left in place. On this path no enrollment was
-// attempted and existence is precisely what is unknown — reporting it as an
-// enrollment failure would tell the caller two things that are both false.
 // WebAuthnCredentialOwnedElsewhereError is returned by Save when the fido2
 // factor for the credential is already enrolled and the registrant's own
 // factors do not hold it: another account owns the credential ID, or the
@@ -202,6 +193,15 @@ func (e *WebAuthnCredentialOwnedElsewhereError) Error() string {
 
 func (e *WebAuthnCredentialOwnedElsewhereError) Unwrap() error { return e.Cause }
 
+// WebAuthnCredentialSnapshotError reports that a registration could not
+// establish whether the credential already existed, because the pre-write
+// lookup failed for a reason other than a genuine not-found.
+//
+// It is deliberately NOT a WebAuthnFactorEnrollError: that type states an
+// enrollment was attempted and its Compensated=false means a pre-existing
+// credential was knowingly left in place. On this path no enrollment was
+// attempted and existence is precisely what is unknown — reporting it as an
+// enrollment failure would tell the caller two things that are both false.
 type WebAuthnCredentialSnapshotError struct {
 	// CredentialID is the base64url credential id whose prior existence
 	// could not be established.
@@ -584,8 +584,8 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 }
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
-// hold the credential, whose stored form is its base64url lookup key. A listing that fails reports false with the
-// cause, so the caller fails closed.
+// hold the credential, whose stored form is its base64url lookup key. A
+// listing that fails reports false with the cause, so the caller fails closed.
 func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, lookupKey string) (bool, error) {
 	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
 	if err != nil {
