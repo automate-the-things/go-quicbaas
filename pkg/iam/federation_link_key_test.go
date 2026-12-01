@@ -19,6 +19,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -971,4 +972,302 @@ func TestDeleteProvider_MissingProviderBeforeLinkCheck(t *testing.T) {
 			assert.Empty(t, providerEvents(audit, "delete"))
 		})
 	}
+}
+
+var errLinkCoverKV = errors.New("store unavailable")
+
+// linkCoverFailKV fails every call of one operation on keys under one prefix.
+type linkCoverFailKV struct {
+	interfaces.KVStore
+	op     string
+	prefix string
+}
+
+func (k *linkCoverFailKV) fails(op, key string) bool {
+	return k.op == op && strings.HasPrefix(key, k.prefix)
+}
+
+func (k *linkCoverFailKV) failOn(op, prefix string) { k.op, k.prefix = op, prefix }
+
+func (k *linkCoverFailKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if k.fails("Get", key) {
+		return nil, errLinkCoverKV
+	}
+	return k.KVStore.Get(ctx, key)
+}
+
+func (k *linkCoverFailKV) Put(ctx context.Context, key string, value []byte) error {
+	if k.fails("Put", key) {
+		return errLinkCoverKV
+	}
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func (k *linkCoverFailKV) Delete(ctx context.Context, key string) error {
+	if k.fails("Delete", key) {
+		return errLinkCoverKV
+	}
+	return k.KVStore.Delete(ctx, key)
+}
+
+func (k *linkCoverFailKV) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if k.fails("Scan", prefix) {
+		return errLinkCoverKV
+	}
+	return k.KVStore.Scan(ctx, prefix, fn)
+}
+
+func newLinkCoverBackend(t *testing.T) (*linkCoverFailKV, *BackendFederationStorage, context.Context) {
+	t.Helper()
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	fail := &linkCoverFailKV{KVStore: kv}
+	return fail, NewBackendFederationStorage(fail), tenantctx.WithTenant(context.Background(), "acme")
+}
+
+func unencodableLink(link *FederatedIdentity) *FederatedIdentity {
+	link.Claims = map[string]interface{}{"c": make(chan int)}
+	return link
+}
+
+func TestLinkKeyCover_BackendCreateLink_Refusals(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 1, "l-c1", "p", "x")))
+
+	err := store.CreateLink(ctx, testLink("acme", 2, "l-c1", "p", "y"))
+	assert.ErrorIs(t, err, ErrLinkAlreadyExists, "a link ID is written once")
+
+	fail.failOn("Get", legacyLinkExternalIdxKey("p", "c2"))
+	err = store.CreateLink(ctx, testLink("acme", 2, "l-c2", "p", "c2"))
+	assert.ErrorIs(t, err, errLinkCoverKV, "a failed legacy index read refuses the link")
+
+	fail.failOn("Put", linkRecKey(ensureTenantEncoded("acme", "l-c3")))
+	err = store.CreateLink(ctx, testLink("acme", 2, "l-c3", "p", "c3"))
+	assert.ErrorIs(t, err, errLinkCoverKV)
+
+	fail.failOn("Put", linkExternalIdxKey("p", "c4"))
+	err = store.CreateLink(ctx, testLink("acme", 2, "l-c4", "p", "c4"))
+	assert.ErrorIs(t, err, errLinkCoverKV)
+
+	fail.failOn("", "")
+	err = store.CreateLink(ctx, unencodableLink(testLink("acme", 2, "l-c5", "p", "c5")))
+	requireErrorCode(t, err, dberrors.ErrInternal)
+}
+
+func TestLinkKeyCover_BackendGetLinkByExternal_StoreErrors(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+
+	// An index entry whose record is gone resolves no link.
+	require.NoError(t, fail.Put(ctx, linkExternalIdxKey("p", "gone"), []byte(ensureTenantEncoded("acme", "l-gone"))))
+	_, err := store.GetLinkByExternal(ctx, "p", "gone")
+	assert.ErrorIs(t, err, ErrLinkNotFound)
+
+	// A record that cannot be decoded is an internal error.
+	badID := ensureTenantEncoded("acme", "l-bad")
+	require.NoError(t, fail.Put(ctx, linkExternalIdxKey("p", "bad"), []byte(badID)))
+	require.NoError(t, fail.Put(ctx, linkRecKey(badID), []byte("{")))
+	_, err = store.GetLinkByExternal(ctx, "p", "bad")
+	requireErrorCode(t, err, dberrors.ErrInternal)
+
+	// A failed index read is returned, not taken as no link.
+	fail.failOn("Get", linkExternalIdxKey("p", "idx"))
+	_, err = store.GetLinkByExternal(ctx, "p", "idx")
+	assert.ErrorIs(t, err, errLinkCoverKV)
+
+	// A failed record read is returned too.
+	fail.failOn("", "")
+	link := testLink("acme", 3, "l-rec", "p", "rec")
+	require.NoError(t, store.CreateLink(ctx, link))
+	fail.failOn("Get", linkRecKey(link.ID))
+	_, err = store.GetLinkByExternal(ctx, "p", "rec")
+	assert.ErrorIs(t, err, errLinkCoverKV)
+}
+
+func TestLinkKeyCover_BackendUpdateLink_Refusals(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+
+	require.Error(t, store.UpdateLink(ctx, &FederatedIdentity{}), "an invalid link is refused")
+	assert.ErrorIs(t, store.UpdateLink(ctx, testLink("acme", 1, "l-none", "p", "none")), ErrLinkNotFound)
+
+	a := testLink("acme", 1, "l-a", "p", "a")
+	require.NoError(t, store.CreateLink(ctx, a))
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 2, "l-b", "p", "b")))
+
+	moved := *a
+	moved.ExternalID = "b"
+	err := store.UpdateLink(ctx, &moved)
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	var exists *LinkExternalExistsError
+	require.ErrorAs(t, err, &exists, "the pair of another link is taken")
+
+	moved.ExternalID = "a2"
+	fail.failOn("Get", legacyLinkExternalIdxKey("p", "a2"))
+	assert.ErrorIs(t, store.UpdateLink(ctx, &moved), errLinkCoverKV)
+
+	fail.failOn("Put", linkExternalIdxKey("p", "a2"))
+	assert.ErrorIs(t, store.UpdateLink(ctx, &moved), errLinkCoverKV)
+
+	rehomed := *a
+	rehomed.UserID = 9
+	fail.failOn("Put", linkUserIdxPrefix(9))
+	assert.ErrorIs(t, store.UpdateLink(ctx, &rehomed), errLinkCoverKV)
+
+	fail.failOn("", "")
+	bad := *a
+	err = store.UpdateLink(ctx, unencodableLink(&bad))
+	requireErrorCode(t, err, dberrors.ErrInternal)
+}
+
+func TestLinkKeyCover_BackendDeleteUserLinks_StoreErrors(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+
+	fail.failOn("Scan", linkUserIdxPrefix(1))
+	assert.ErrorIs(t, store.DeleteUserLinks(ctx, 1), errLinkCoverKV)
+
+	fail.failOn("", "")
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 1, "l-d1", "p", "d1")))
+	// A failed legacy index read does not stop the delete.
+	fail.failOn("Get", legacyLinkExternalIdxKey("p", "d1"))
+	require.NoError(t, store.DeleteUserLinks(ctx, 1))
+	fail.failOn("", "")
+	_, err := store.GetLinkByExternal(ctx, "p", "d1")
+	assert.ErrorIs(t, err, ErrLinkNotFound)
+
+	link := testLink("acme", 1, "l-d2", "p", "d2")
+	require.NoError(t, store.CreateLink(ctx, link))
+	fail.failOn("Delete", linkRecKey(link.ID))
+	assert.ErrorIs(t, store.DeleteUserLinks(ctx, 1), errLinkCoverKV)
+}
+
+func TestLinkKeyCover_ProviderErrors_Messages(t *testing.T) {
+	changed := &ProviderChangedError{ProviderID: "p1", Cause: errLinkCoverKV}
+	assert.Equal(t, "provider p1 changed while the request was in progress", changed.Error())
+	assert.NotContains(t, changed.Error(), errLinkCoverKV.Error(), "the cause is not in the message")
+	assert.ErrorIs(t, changed, errLinkCoverKV)
+	assert.NoError(t, (&ProviderChangedError{ProviderID: "p1"}).Unwrap())
+
+	invalid := &ProviderIDInvalidError{ProviderID: "a/b", Reason: "must not contain '/'"}
+	assert.Equal(t, "invalid provider ID a/b: must not contain '/'", invalid.Error())
+}
+
+// linkCoverProviders fails provider reads or updates on demand.
+type linkCoverProviders struct {
+	ProviderStorage
+	getErr    error
+	updateErr error
+}
+
+func (p *linkCoverProviders) GetProvider(ctx context.Context, tenantID, providerID string) (*ExternalProvider, error) {
+	if p.getErr != nil {
+		return nil, p.getErr
+	}
+	return p.ProviderStorage.GetProvider(ctx, tenantID, providerID)
+}
+
+func (p *linkCoverProviders) UpdateProvider(ctx context.Context, provider *ExternalProvider) error {
+	if p.updateErr != nil {
+		return p.updateErr
+	}
+	return p.ProviderStorage.UpdateProvider(ctx, provider)
+}
+
+// linkCoverLinks fails link writes on demand.
+type linkCoverLinks struct {
+	FederationStorage
+	createErr error
+}
+
+func (l *linkCoverLinks) CreateLink(ctx context.Context, link *FederatedIdentity) error {
+	if l.createErr != nil {
+		return l.createErr
+	}
+	return l.FederationStorage.CreateLink(ctx, link)
+}
+
+func TestLinkKeyCover_UpdateProvider_Refusals(t *testing.T) {
+	ctx := context.Background()
+	providers := &linkCoverProviders{ProviderStorage: NewMemoryProviderStorage()}
+	manager, _, _ := newKeyTestManager(t, providers, NewMemoryFederationStorage())
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-update"
+	provider.ApplyDefaults()
+	stored := persistTestProvider(t, providers, provider)
+
+	invalid := *stored
+	invalid.TenantID = ""
+	require.Error(t, manager.UpdateProvider(ctx, &invalid))
+
+	providers.getErr = errLinkCoverKV
+	next := *stored
+	err := manager.UpdateProvider(ctx, &next)
+	assert.ErrorIs(t, err, errLinkCoverKV, "a failed provider read refuses the update")
+	providers.getErr = nil
+
+	providers.updateErr = errLinkCoverKV
+	next = *stored
+	err = manager.UpdateProvider(ctx, &next)
+	assert.ErrorIs(t, err, errLinkCoverKV)
+	providers.updateErr = nil
+
+	current, err := providers.GetProvider(ctx, "tenant1", stored.ID)
+	require.NoError(t, err)
+	assert.True(t, current.Created.Equal(stored.Created), "the refused updates leave the provider as it was")
+}
+
+func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
+	ctx := context.Background()
+	var body atomic.Value
+	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(srv.Close)
+
+	providers := &linkCoverProviders{ProviderStorage: NewMemoryProviderStorage()}
+	links := &linkCoverLinks{FederationStorage: NewMemoryFederationStorage()}
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-cover"
+	provider.UserInfoURL = srv.URL
+	provider.ApplyDefaults()
+	persistTestProvider(t, providers, provider)
+
+	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-a", Email: "a@example.com", Username: "user-a"})
+	require.NoError(t, err)
+	bob, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-b", Email: "b@example.com", Username: "user-b"})
+	require.NoError(t, err)
+
+	providers.getErr = errLinkCoverKV
+	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
+	assert.ErrorIs(t, err, errLinkCoverKV, "a failed provider read refuses the link")
+	providers.getErr = nil
+
+	body.Store(`{"email":"a@example.com"}`)
+	require.Error(t, manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok"), "a userinfo answer without a subject links nothing")
+	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+
+	links.createErr = errLinkCoverKV
+	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
+	assert.ErrorIs(t, err, errLinkCoverKV)
+	links.createErr = nil
+
+	require.NoError(t, manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok"))
+
+	require.Error(t, manager.LinkAccount(ctx, bob.ID, "tenant1", provider.ID, "tok"), "the subject is linked to another user")
+	bobLinks, err := links.GetLinksByUser(ctx, bob.ID)
+	require.NoError(t, err)
+	assert.Empty(t, bobLinks)
+
+	body.Store(`{"sub":"ext-2","email":"a@example.com"}`)
+	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
+	assert.ErrorIs(t, err, ErrFederatedIdentityAlreadyLinked, "a user has one link per provider")
+
+	got, err := links.GetLinkByExternal(ctx, provider.ID, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, alice.ID, got.UserID)
+	_, err = links.GetLinkByExternal(ctx, provider.ID, "ext-2")
+	assert.ErrorIs(t, err, ErrLinkNotFound)
 }
