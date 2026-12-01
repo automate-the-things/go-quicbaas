@@ -210,6 +210,11 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller must hold every permission the named roles grant (#2866).
+	if len(req.Roles) > 0 && !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, req.Roles) {
+		return
+	}
+
 	// A pending account is activated through an invite, so the invite store is
 	// resolved before anything is written: failing here leaves nothing behind.
 	// An unwired store is passed on as nil: CreateInvitedUser judges the
@@ -417,6 +422,11 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller must hold every permission the new roles grant (#2866).
+	if req.Roles != nil && !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, *req.Roles) {
+		return
+	}
+
 	// Update user
 	opts := iam.UpdateUserOptions{
 		Email:      req.Email,
@@ -555,6 +565,11 @@ func (h *IAMHandler) AssignRole(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "identity store not initialized"))
+		return
+	}
+
+	// The caller must hold every permission the role grants (#2866).
+	if !h.server.authorizeRoleIDsCeiling(ctx, w, r, store, tenantID, []string{req.RoleID}) {
 		return
 	}
 
