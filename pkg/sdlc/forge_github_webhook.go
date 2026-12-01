@@ -48,7 +48,8 @@ const githubSignaturePrefix = "sha256="
 // VerifyWebhook authenticates a delivery, fail-closed and in constant time,
 // exactly as the Gitea adapter does once GitHub's "sha256=" prefix is removed.
 // A signature without the prefix is refused: it is either the legacy SHA-1
-// header or something nobody signed.
+// header or something nobody signed. A secret below MinWebhookSecretBytes is
+// refused, in FIPS mode and out of it.
 func (g *GitHubBackend) VerifyWebhook(payload []byte, signature string, secret []byte) error {
 	if len(secret) == 0 {
 		return &WebhookUnverifiedError{Type: ForgeGitHub, Reason: "no signing secret is configured"}

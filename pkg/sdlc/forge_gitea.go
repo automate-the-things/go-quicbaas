@@ -2099,7 +2099,7 @@ const MinWebhookSecretBytes = 14
 // shortWebhookSecretReason explains a refusal of a secret below
 // MinWebhookSecretBytes, both when a webhook is configured and when a delivery
 // is verified.
-const shortWebhookSecretReason = "the signing secret is shorter than the 112-bit HMAC key floor"
+const shortWebhookSecretReason = "the signing secret is shorter than 14 bytes, the 112-bit HMAC key floor"
 
 // VerifyWebhook authenticates a delivery, fail-closed and in constant time.
 //
@@ -2109,8 +2109,9 @@ const shortWebhookSecretReason = "the signing secret is shorter than the 112-bit
 // Every refusal path returns the SAME error shape and quotes nothing from the
 // payload: at this point the payload is attacker-controlled, and echoing it
 // into a log is an injection surface. An empty secret or signature, or a
-// secret below MinWebhookSecretBytes, is a refusal, never a bypass or a panic — a misconfigured deployment must not silently accept
-// unsigned deliveries.
+// secret below MinWebhookSecretBytes, in FIPS mode and out of it, is a
+// refusal, never a bypass or a panic — a misconfigured deployment must not
+// silently accept unsigned deliveries.
 func (g *GiteaBackend) VerifyWebhook(payload []byte, signature string, secret []byte) error {
 	if len(secret) == 0 {
 		return &WebhookUnverifiedError{Type: ForgeGitea, Reason: "no signing secret is configured"}
