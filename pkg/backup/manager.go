@@ -117,7 +117,7 @@ func NewBackupManager(
 	}
 	config = config.WithDefaults()
 
-	if strings.ToLower(config.StorageBackend) == "local" && config.StorageConfig["path"] != "" {
+	if strings.EqualFold(config.StorageBackend, "local") && config.StorageConfig["path"] != "" {
 		if err := checkWorkDirSeparateFromStorage(config.WorkDir, config.StorageConfig["path"]); err != nil {
 			return nil, err
 		}
