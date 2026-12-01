@@ -53,9 +53,59 @@ type qrdbBackupServicerProxy struct {
 type qrdbDurableBackups interface {
 	CreateBackup(ctx context.Context, backupType backup.BackupType) (*backup.Backup, error)
 	RestoreBackup(ctx context.Context, backupID string, opts *backup.RestoreOptions) error
+	ListBackups(ctx context.Context, limit int) (*backup.BackupList, error)
+	DeleteBackup(ctx context.Context, backupID string) error
+	VerifyBackup(ctx context.Context, backupID string) (*backup.VerificationResult, error)
 }
 
-var _ qrdbservice.BackupServicer = (*qrdbBackupServicerProxy)(nil)
+var (
+	_ qrdbservice.BackupServicer = (*qrdbBackupServicerProxy)(nil)
+	_ qrdbDurableBackups         = (*backup.BackupManager)(nil)
+)
+
+// durableManager returns the node's durable backup manager, or nil when
+// none is configured.
+func (p *qrdbBackupServicerProxy) durableManager() qrdbDurableBackups {
+	if p.durable == nil {
+		return nil
+	}
+	return p.durable()
+}
+
+// qrdbBackupInfoFromDurable maps a durable backup to the qrdb backup info
+// the qrdb.v1 API answers with. A durable backup is always complete.
+func qrdbBackupInfoFromDurable(b *backup.Backup) qrdbservice.BackupInfo {
+	return qrdbservice.BackupInfo{
+		ID:         b.ID,
+		Timestamp:  b.Timestamp,
+		Size:       b.Size,
+		ShardCount: len(b.Shards),
+		Checksum:   b.Checksum,
+		Status:     qrdbservice.BackupStatusComplete,
+	}
+}
+
+// durableBackupByID returns the durable backup with the given ID. An empty
+// ID answers BackupEmptyIDError and an unknown ID BackupNotFoundError, as
+// the node's qrdb backup service answers. The manager has no exported
+// single-backup read, so the backup is found in the manager's list.
+func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (*backup.Backup, error) {
+	if id == "" {
+		return nil, &qrdbservice.BackupEmptyIDError{}
+	}
+	list, err := mgr.ListBackups(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	if list != nil {
+		for _, b := range list.Backups {
+			if b != nil && b.ID == id {
+				return b, nil
+			}
+		}
+	}
+	return nil, &qrdbservice.BackupNotFoundError{ID: id}
+}
 
 // newQRDBBackupServicerProxy returns a proxy that resolves s's embedded node
 // backup service per call. A nil s yields a proxy that always fails closed.
@@ -131,10 +181,7 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 	if field := qrdbBackupUnhonouredOption(opts); field != "" {
 		return nil, &qrdbBackupOptionUnsupportedError{Option: field}
 	}
-	var mgr qrdbDurableBackups
-	if p.durable != nil {
-		mgr = p.durable()
-	}
+	mgr := p.durableManager()
 	if mgr == nil {
 		// Without a durable manager, report a node with no backup
 		// service as not configured, and otherwise refuse: the node's
@@ -148,14 +195,8 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 	if err != nil {
 		return nil, err
 	}
-	return &qrdbservice.BackupInfo{
-		ID:         b.ID,
-		Timestamp:  b.Timestamp,
-		Size:       b.Size,
-		ShardCount: len(b.Shards),
-		Checksum:   b.Checksum,
-		Status:     qrdbservice.BackupStatusComplete,
-	}, nil
+	info := qrdbBackupInfoFromDurable(b)
+	return &info, nil
 }
 
 // qrdbBackupUnhonouredOption names the first create option the node's
