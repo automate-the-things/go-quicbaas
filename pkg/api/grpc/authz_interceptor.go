@@ -241,7 +241,9 @@ func UnaryAuthorizationInterceptor(authorizer GRPCValidatorAuthorizer, opts ...A
 		if err := authorizeGRPCRequestFields(ctx, info.FullMethod, req, authorizer, cfg.sealedBypass); err != nil {
 			return nil, err
 		}
-		return handler(authedCtx, req)
+		// A handler whose further grant depends on stored state decides it
+		// with the same token and authorizer (requireCallerGrant).
+		return handler(contextWithGrantChecker(authedCtx, authorizer), req)
 	}
 }
 
