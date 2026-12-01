@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -109,6 +110,22 @@ func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (
 		}
 	}
 	return nil, &qrdbservice.BackupNotFoundError{ID: id}
+}
+
+// durableShardsRestored counts the shards of b a durable restore restored. It
+// mirrors the manager's TargetShards filter: every shard of the backup when
+// targets is empty, otherwise only the backup's shards listed in targets.
+func durableShardsRestored(b *backup.Backup, targets []uint64) int {
+	if len(targets) == 0 {
+		return len(b.Shards)
+	}
+	n := 0
+	for id := range b.Shards {
+		if slices.Contains(targets, id) {
+			n++
+		}
+	}
+	return n
 }
 
 // newQRDBBackupServicerProxy returns a proxy that resolves s's embedded node
@@ -310,7 +327,8 @@ func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbse
 	// With a durable manager, restore from the durable backup storage, so a
 	// backup ID CreateBackup returned is restorable through the same client.
 	if mgr := p.durableManager(); mgr != nil {
-		if _, err := durableBackupByID(ctx, mgr, opts.BackupID); err != nil {
+		b, err := durableBackupByID(ctx, mgr, opts.BackupID)
+		if err != nil {
 			return nil, err
 		}
 		start := time.Now()
@@ -320,7 +338,11 @@ func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbse
 		}); err != nil {
 			return nil, err
 		}
-		return &qrdbservice.RestoreResult{BackupID: opts.BackupID, Duration: time.Since(start)}, nil
+		return &qrdbservice.RestoreResult{
+			BackupID:       opts.BackupID,
+			ShardsRestored: durableShardsRestored(b, opts.TargetShards),
+			Duration:       time.Since(start),
+		}, nil
 	}
 	svc, err := p.servicer()
 	if err != nil {

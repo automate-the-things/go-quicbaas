@@ -455,6 +455,7 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	res, err := newQRDBBackupServicerProxy(srv).RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID})
 	require.NoError(t, err)
 	assert.Equal(t, info.ID, res.BackupID)
+	assert.Equal(t, info.ShardCount, res.ShardsRestored, "a whole-backup restore reports every shard")
 	got, err := kv.Get(ctx, "qrdb-backup-proxy/k1")
 	require.NoError(t, err)
 	assert.Equal(t, "v1", string(got))
@@ -567,7 +568,7 @@ func qrdbBackupIDs(t *testing.T, p *qrdbBackupServicerProxy) []string {
 
 func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	stub := &stubBackupServicer{result: &qrdbservice.RestoreResult{BackupID: "node"}}
-	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1"}}}
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{0: {}, 1: {}}}}}
 	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
@@ -578,6 +579,7 @@ func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	res, err := p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{0}})
 	require.NoError(t, err)
 	assert.Equal(t, "bk-1", res.BackupID)
+	assert.Equal(t, 1, res.ShardsRestored, "a targeted restore reports only the targeted shards")
 	assert.Equal(t, []string{"bk-1"}, durable.restores)
 	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{0}}}, durable.opts)
 	assert.Empty(t, stub.calls, "restore must not reach the node's in-memory backup service")
@@ -589,6 +591,13 @@ func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	assert.Equal(t, "missing", notFound.ID)
 	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
 	assert.Equal(t, []string{"bk-1"}, durable.restores)
+
+	// A restore with no target shards restores, and reports, every shard.
+	res, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, res.ShardsRestored, "a whole-backup restore reports every shard")
+	assert.Equal(t, []string{"bk-1", "bk-1"}, durable.restores)
+	assert.Equal(t, []*backup.RestoreOptions{{VerifyChecksum: true, TargetShards: []uint64{0}}, {VerifyChecksum: true}}, durable.opts)
 
 	managerErr := errors.New("restore failed")
 	durable.restoreErr = managerErr
