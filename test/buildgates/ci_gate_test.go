@@ -241,8 +241,9 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 	}
 }
 
-// ciGateIf is CI Gate's job-level `if:` (ci-template v1.53).
-const ciGateIf = "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// ciGateIf is CI Gate's job-level `if:` (ci-template v1.64; v1.53 plus
+// merge_group, which runs on always() as a pull request does).
+const ciGateIf = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
@@ -277,6 +278,10 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		{"pull_request_target", "run", true, true},
 		{"pull_request_target", "busy", false, true},
 		{"pull_request_target", "busy", true, true},
+		// v1.64: the merge queue waits on the gate, so it runs on always().
+		{"merge_group", "run", false, true},
+		{"merge_group", "run", true, true},
+		{"merge_group", "busy", true, true},
 		{"push", "run", false, true},
 		{"push", "run", true, false},
 		{"workflow_dispatch", "run", false, true},
@@ -398,6 +403,13 @@ func TestCIIgnoresLabelChanges(t *testing.T) {
 	const types = "\n    types: [opened, synchronize, reopened, ready_for_review]\n"
 	if !strings.Contains(body, trigger) || !strings.Contains(body, types) {
 		t.Errorf("ci.yml's pull_request trigger is not the ci-template's:%s%s", trigger, types)
+	}
+	// v1.64: the merge queue's trigger, after the pull_request types.
+	const mergeGroup = "\n  merge_group:\n    types: [checks_requested]\n"
+	if i, j := strings.Index(body, types), strings.Index(body, mergeGroup); j < 0 || strings.Count(body, mergeGroup) != 1 {
+		t.Errorf("ci.yml's on: lacks the ci-template's merge_group trigger, once:%s", mergeGroup)
+	} else if i < 0 || j < i {
+		t.Errorf("ci.yml's merge_group trigger is not after the pull_request types")
 	}
 	if regexp.MustCompile(`(?m)^\s*types:.*\blabeled\b`).MatchString(body) {
 		t.Errorf("ci.yml's triggers carry `labeled`; a label change must not start CI")
