@@ -52,6 +52,20 @@ func TestRegistryHandler_UnattestedIs403ByDefault(t *testing.T) {
 	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
 }
 
+func TestRegistryHandler_MinimalConfigRequiresAttestation(t *testing.T) {
+	_, err := NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: VerifiedPeerIdentity})
+	var authErr *AttestationHandlerRequiredError
+	require.ErrorAs(t, err, &authErr, "a handler without an attestation config must require attestation and so an Auth")
+
+	h, err := NewRegistryHandler(RegistryHandlerConfig{
+		Backend:  newFakeOCIBackend(),
+		Identity: VerifiedPeerIdentity,
+		Auth:     newGateAuth(t, &gateAttestor{}),
+	})
+	require.NoError(t, err)
+	requireOCIError(t, serve(h, peerRequest(t, http.MethodGet, "/v2/", pusherID)), http.StatusForbidden, "DENIED")
+}
+
 func TestRegistryHandler_ChallengeThenAttestedSession(t *testing.T) {
 	auth := newGateAuth(t, &gateAttestor{})
 	h := registryHandler(t, auth)
