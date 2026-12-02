@@ -194,8 +194,6 @@ describe('KMSKeyPanel', () => {
     await waitFor(() => screen.getByText('encrypt, decrypt'));
     await fireEvent.click(screen.getByRole('button', { name: 'Edit policy' }));
     await fireEvent.input(screen.getByLabelText('Allowed principals'), { target: { value: ' svc-a , svc-b,, ' } });
-    await fireEvent.input(screen.getByLabelText('Max usage'), { target: { value: '100' } });
-    await fireEvent.click(screen.getByLabelText('Require MFA'));
     await fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
     await waitFor(() => expect(admin.setKeyPolicy).toHaveBeenCalledTimes(1));
     expect(admin.setKeyPolicy).toHaveBeenCalledWith('app-key', {
@@ -205,20 +203,22 @@ describe('KMSKeyPanel', () => {
       denied_principals: ['svc-x'],
       expires_at: null,
       rotation_required: true,
-      max_usage_count: 100,
-      require_mfa: true,
+      max_usage_count: null,
+      require_mfa: false,
     });
   });
 
-  it('rejects a non-numeric max usage without a call', async () => {
+  it('offers no max usage or MFA field and sends the loaded values back unchanged', async () => {
+    admin.getKeyPolicy.mockResolvedValue({ policy: policy({ max_usage_count: 3, require_mfa: true }), timestamp: T2025 });
     renderPanel();
     await openTab('Policy');
     await waitFor(() => screen.getByText('encrypt, decrypt'));
     await fireEvent.click(screen.getByRole('button', { name: 'Edit policy' }));
-    await fireEvent.input(screen.getByLabelText('Max usage'), { target: { value: 'lots' } });
+    expect(screen.queryByLabelText('Max usage')).toBeNull();
+    expect(screen.queryByLabelText('Require MFA')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Save policy' }));
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/Max usage/));
-    expect(admin.setKeyPolicy).not.toHaveBeenCalled();
+    await waitFor(() => expect(admin.setKeyPolicy).toHaveBeenCalledTimes(1));
+    expect(admin.setKeyPolicy.mock.calls[0][1]).toMatchObject({ max_usage_count: 3, require_mfa: true });
   });
 
   // 4

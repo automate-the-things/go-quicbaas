@@ -210,8 +210,6 @@
   let pAllowed = $state('');
   let pDenied = $state('');
   let pExpires = $state('');
-  let pMaxUsage = $state('');
-  let pMfa = $state(false);
   let pRotationRequired = $state(false);
 
   async function loadPolicy(name: string, gen: number): Promise<void> {
@@ -239,8 +237,6 @@
     pAllowed = policy.allowed_principals.join(', ');
     pDenied = policy.denied_principals.join(', ');
     pExpires = policy.expires_at ?? '';
-    pMaxUsage = policy.max_usage_count === null ? '' : String(policy.max_usage_count);
-    pMfa = policy.require_mfa;
     pRotationRequired = policy.rotation_required;
     policyError = '';
     policyEditing = true;
@@ -248,11 +244,6 @@
 
   async function savePolicy(): Promise<void> {
     if (!policy) return;
-    const maxText = pMaxUsage.trim();
-    if (maxText !== '' && !/^\d+$/.test(maxText)) {
-      policyError = 'Max usage must be a whole number, or empty for unlimited.';
-      return;
-    }
     const expText = pExpires.trim();
     if (expText !== '' && Number.isNaN(Date.parse(expText))) {
       policyError = 'Expires at must be an RFC 3339 time, or empty for never.';
@@ -265,8 +256,10 @@
       denied_principals: splitList(pDenied),
       expires_at: expText === '' ? null : expText,
       rotation_required: pRotationRequired,
-      max_usage_count: maxText === '' ? null : Number(maxText),
-      require_mfa: pMfa,
+      // Not editable here: the crypto authorization path enforces neither
+      // limit, so the loaded values go back unchanged.
+      max_usage_count: policy.max_usage_count,
+      require_mfa: policy.require_mfa,
     };
 
     const gen = generation;
@@ -638,14 +631,6 @@
               <label class="form-control">
                 <span class="label-text text-xs mb-1">Expires at</span>
                 <input class="input input-bordered input-sm" bind:value={pExpires} placeholder="RFC 3339; empty for never" />
-              </label>
-              <label class="form-control">
-                <span class="label-text text-xs mb-1">Max usage</span>
-                <input class="input input-bordered input-sm" bind:value={pMaxUsage} placeholder="empty for unlimited" />
-              </label>
-              <label class="label cursor-pointer justify-start gap-2">
-                <input type="checkbox" class="checkbox checkbox-sm" bind:checked={pMfa} />
-                <span class="label-text text-sm">Require MFA</span>
               </label>
               <label class="label cursor-pointer justify-start gap-2">
                 <input type="checkbox" class="checkbox checkbox-sm" bind:checked={pRotationRequired} />
