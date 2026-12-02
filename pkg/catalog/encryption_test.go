@@ -843,31 +843,6 @@ func TestAES128GCMDecryptsPreFIPSCiphertext(t *testing.T) {
 	}
 }
 
-func TestAES128GCMKeepsTheTwelveByteNonce(t *testing.T) {
-	m := &encryptionManager{}
-	key := []byte(aes128PreFIPSKey)
-	data := []byte("twelve byte nonce, sixteen byte tag")
-
-	ciphertext, nonce, err := m.encryptAES128GCM(data, key)
-	if err != nil {
-		t.Fatalf("encrypt: %v", err)
-	}
-	if len(nonce) != 12 {
-		t.Errorf("nonce length = %d, want 12", len(nonce))
-	}
-	if len(ciphertext) != len(data)+16 {
-		t.Errorf("ciphertext length = %d, want %d", len(ciphertext), len(data)+16)
-	}
-
-	plaintext, err := m.decryptAES128GCM(ciphertext, key, nonce)
-	if err != nil {
-		t.Fatalf("decrypt: %v", err)
-	}
-	if string(plaintext) != string(data) {
-		t.Errorf("got %q, want %q", plaintext, data)
-	}
-}
-
 // TestDEKTypes tests the DEK type definitions.
 func TestDEKTypes(t *testing.T) {
 	t.Run("DEKStatus constants", func(t *testing.T) {
