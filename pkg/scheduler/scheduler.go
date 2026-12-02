@@ -21,15 +21,19 @@ import (
 	"fmt"
 	"math"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
+
+// DueJobFilter reports whether this node may run a due job. A nil filter
+// accepts every due job.
+type DueJobFilter func(job *Job) bool
 
 // JobStorage defines the interface for job persistence.
 type JobStorage interface {
@@ -38,7 +42,12 @@ type JobStorage interface {
 	UpdateJob(ctx context.Context, job *Job) error
 	DeleteJob(ctx context.Context, id uint64, tenantID string) error
 	ListJobs(ctx context.Context, query *JobQuery) ([]*Job, string, error)
-	GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*Job, error)
+
+	// GetJobsDueForExecution returns up to limit jobs due before before that
+	// eligible accepts. The limit counts only accepted jobs, so jobs this
+	// node cannot run never crowd out ones it can.
+	GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, eligible DueJobFilter) ([]*Job, error)
+
 	SaveExecution(ctx context.Context, exec *JobExecution) error
 	GetExecutions(ctx context.Context, jobID uint64, tenantID string, limit int) ([]*JobExecution, error)
 
@@ -49,14 +58,6 @@ type JobStorage interface {
 	// reissued ID overwrites the job that holds it. It is the store's open
 	// step, so a store also completes its one-time migrations here.
 	InitializeJobIDCounter(ctx context.Context) error
-}
-
-// ReconcileErrorReporter is a JobStorage whose due scan reconciles an index in
-// passing and reports a failed pass here instead of failing the scan.
-// TakeReconcileError returns the error of the last failed pass and clears it,
-// so the engine logs and counts each failed pass once.
-type ReconcileErrorReporter interface {
-	TakeReconcileError() error
 }
 
 // FiringClaimer arbitrates which node executes a given firing.
@@ -479,6 +480,11 @@ func (s *SchedulerEngine) ScheduleJob(ctx context.Context, job *Job) error {
 	// one would overwrite the system job that owns it.
 	if job.ID >= SystemJobIDFloor {
 		return InvalidJobError{Field: "id", Message: "IDs at or above SystemJobIDFloor are reserved for system jobs"}
+	}
+	// A platform handler acts across every tenant; only a system-owned job
+	// may name one.
+	if err := checkPlatformHandler(job); err != nil {
+		return err
 	}
 
 	// Set defaults
@@ -937,6 +943,10 @@ func (s *SchedulerEngine) UpdateJob(ctx context.Context, jobID uint64, tenantID 
 	if updates.Handler != "" {
 		// Handler existence is validated at execution time, not update time
 		job.Handler = updates.Handler
+		// A tenant-owned job is never turned into a platform handler's job.
+		if err := checkPlatformHandler(job); err != nil {
+			return nil, err
+		}
 	}
 	if updates.Payload != nil {
 		job.Payload = json.RawMessage(updates.Payload)
@@ -1141,32 +1151,11 @@ func (s *SchedulerEngine) processDueJobs(ctx context.Context) {
 	storageCtx, cancel := context.WithTimeout(ctx, s.config.DefaultTimeout)
 	defer cancel()
 
-	// The scan counts only jobs this node can dispatch, so jobs pinned to
-	// another node, or cluster-wide jobs on a follower, cannot fill the
-	// page and starve the ones this node can run.
-	filter, leaderErr := s.sweepDueFilterReporting(storageCtx)
-	storageCtx = WithDueJobFilter(storageCtx, filter)
-
-	jobs, err := s.storage.GetJobsDueForExecution(storageCtx, now, s.config.MaxConcurrentJobs)
-	// The filter refused the cluster-wide jobs a failed lookup left
-	// undecided, so they never reach shouldExecute: report it here, once
-	// per sweep, even when the scan itself also failed.
-	if lerr := leaderErr(); lerr != nil {
-		s.logWarn(sweepLogPrefix+" "+leaderCheckFailedReason+", cluster-wide jobs not dispatched: component=scheduler error=%q", lerr.Error())
-	}
+	jobs, err := s.storage.GetJobsDueForExecution(storageCtx, now, s.config.MaxConcurrentJobs, s.dueJobFilter())
 	if err != nil {
 		s.logError(sweepLogPrefix+" failed: component=scheduler error=%q", err.Error())
 		s.storageErrors.Add(1)
 		return
-	}
-
-	// A failed index reconcile does not fail the scan; it is logged and
-	// counted here, and the sweep goes on dispatching what it found.
-	if reporter, ok := s.storage.(ReconcileErrorReporter); ok {
-		if rerr := reporter.TakeReconcileError(); rerr != nil {
-			s.logError(sweepLogPrefix+" tenant job index reconcile failed: component=scheduler error=%q", rerr.Error())
-			s.storageErrors.Add(1)
-		}
 	}
 
 	// A sweep that finds nothing carries no information: the tick runs
@@ -1290,97 +1279,56 @@ func (s *SchedulerEngine) claimFiring(ctx context.Context, job *Job) bool {
 //     is disabled and affine jobs always fire — preserving
 //     pre-clustering behavior for single-node deployments.
 func (s *SchedulerEngine) shouldExecute(job *Job) bool {
-	ok, reason := s.canDispatch(job)
-	if ok {
-		return true
-	}
-	if strings.HasPrefix(reason, leaderCheckFailedReason) {
-		s.logWarn("Skipping job %d (%s): %s", job.ID, job.Name, reason)
-	} else {
-		s.logDebug("Skipping job %d (%s): %s", job.ID, job.Name, reason)
-	}
-	return false
-}
-
-// leaderCheckFailedReason prefixes the canDispatch reason for a failed
-// leadership check, which shouldExecute logs as a warning. The due sweep
-// also logs it, once per sweep, for the jobs its filter refused.
-const leaderCheckFailedReason = "leader check failed"
-
-// canDispatch reports whether this node can dispatch job and, when it
-// cannot, why. It does not log: the due scan calls it for every candidate.
-func (s *SchedulerEngine) canDispatch(job *Job) (bool, string) {
-	return s.canDispatchWith(job, s.isLeader)
-}
-
-// isLeader asks the leader checker whether this node leads. It is called only
-// when s.leader is non-nil.
-func (s *SchedulerEngine) isLeader() (bool, error) {
-	return s.leader.IsLeader()
-}
-
-// canDispatchWith is canDispatch with the leadership lookup supplied, so the
-// due scan can share one lookup across every candidate of a sweep.
-func (s *SchedulerEngine) canDispatchWith(job *Job, isLeader func() (bool, error)) (bool, string) {
 	if job.NodeAffinity != "" && s.nodeID != "" {
 		if job.NodeAffinity != s.nodeID {
-			return false, fmt.Sprintf("NodeAffinity=%q, this node=%q", job.NodeAffinity, s.nodeID)
+			s.logDebug("Skipping job %d (%s): NodeAffinity=%q, this node=%q",
+				job.ID, job.Name, job.NodeAffinity, s.nodeID)
+			return false
 		}
 		// Affinity matches: always execute regardless of leadership.
-		return true, ""
+		return true
 	}
 	// Cluster-wide job: gate on leadership.
 	if s.leader == nil {
-		return true, ""
+		return true
 	}
-	leads, err := isLeader()
+	isLeader, err := s.leader.IsLeader()
 	if err != nil {
-		return false, fmt.Sprintf("%s: %v", leaderCheckFailedReason, err)
+		s.logWarn("Skipping job %d (%s): leader check failed: %v",
+			job.ID, job.Name, err)
+		return false
 	}
-	if !leads {
-		return false, "not leader"
+	if !isLeader {
+		s.logDebug("Skipping job %d (%s): not leader", job.ID, job.Name)
+		return false
 	}
-	return true, ""
+	return true
 }
 
-// sweepDueFilter returns the due scan's filter for one sweep, as
-// sweepDueFilterReporting does, without the lookup error.
-func (s *SchedulerEngine) sweepDueFilter(ctx context.Context) DueJobFilter {
-	filter, _ := s.sweepDueFilterReporting(ctx)
-	return filter
+// placementAllows is shouldExecute's decision, without logging, for a
+// leadership state sampled by the caller: a job with affinity runs only on
+// its node, any other job only on the leader.
+func (s *SchedulerEngine) placementAllows(job *Job, isLeader bool) bool {
+	if job.NodeAffinity != "" && s.nodeID != "" {
+		return job.NodeAffinity == s.nodeID
+	}
+	return isLeader
 }
 
-// sweepDueFilterReporting returns the due scan's filter for one sweep and a
-// func that gives the sweep's failed leadership lookup. Leadership does not
-// depend on the job, so the sweep asks the leader checker at most once, on
-// its first cluster-wide candidate, and reuses the answer (a failed lookup
-// included) for every other candidate: the scan never waits on one lookup per
-// rejected job. Once the sweep's context is done the filter admits nothing.
-// The filter refuses every cluster-wide job when the lookup fails, so those
-// jobs never reach shouldExecute: the sweep reports the error, which the
-// second func returns (nil when the sweep never asked or the lookup
-// succeeded). Read it only after the scan that calls the filter has returned.
-func (s *SchedulerEngine) sweepDueFilterReporting(ctx context.Context) (DueJobFilter, func() error) {
-	var (
-		asked    bool
-		leads    bool
-		leadsErr error
-	)
-	once := func() (bool, error) {
-		if !asked {
-			asked = true
-			leads, leadsErr = s.isLeader()
+// dueJobFilter returns the filter a due-job sweep hands its storage so the
+// batch limit counts only jobs this node may run. Leadership is sampled once
+// per sweep; shouldExecute re-checks it before each job fires.
+func (s *SchedulerEngine) dueJobFilter() DueJobFilter {
+	isLeader := true
+	if s.leader != nil {
+		leader, err := s.leader.IsLeader()
+		if err != nil {
+			s.logWarn("Due-job sweep treats this node as a follower: leader check failed: %v", err)
+			leader = false
 		}
-		return leads, leadsErr
+		isLeader = leader
 	}
-	filter := func(j *Job) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		ok, _ := s.canDispatchWith(j, once)
-		return ok
-	}
-	return filter, func() error { return leadsErr }
+	return func(job *Job) bool { return s.placementAllows(job, isLeader) }
 }
 
 // triggerRequest is one queued manual trigger: the job, the scope it was
@@ -1507,6 +1455,15 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 
 	job = current
 
+	// A tenant-owned job of a platform handler is refused here too, whatever
+	// wrote it: the handler acts across every tenant, so it never runs for
+	// one. The job fails without being retried.
+	if err := checkPlatformHandler(job); err != nil {
+		lock.Unlock()
+		s.handleJobFailure(storageCtx, job, err)
+		return
+	}
+
 	// Update job status to running
 	job.Status = JobStatusRunning
 	job.UpdatedAt = time.Now()
@@ -1531,8 +1488,16 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		timeout = s.config.DefaultTimeout
 	}
 
+	// A tenant-owned job runs with its tenant bound, so a handler that reads
+	// the tenant from its context acts for that tenant and no other. A
+	// system-owned job's context is left as it is.
+	runCtx := ctx
+	if tenantID := JobTenantID(job); tenantID != "" {
+		runCtx = tenantctx.WithTenant(ctx, tenantID)
+	}
+
 	// Execute with timeout
-	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	execCtx, cancel := context.WithTimeout(runCtx, timeout)
 	defer cancel()
 
 	// Channel for result
