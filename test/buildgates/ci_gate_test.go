@@ -38,11 +38,11 @@ var (
 // `CI / CI Gate (pull_request)`.
 const gateJobName = "ci-gate"
 
-// fullTierExpr is the ci-template's (v1.30) full tier: every event but a pull
-// request, a workflow_dispatch only on main, and a pull request labelled
-// ci:full. ci.yml's env.CI_FULL_TIER carries it and ci-gate's FULL_TIER reads
+// fullTierExpr is the ci-template's (v1.67) full tier: every event but a
+// workflow_dispatch off main and ci/deps-bump, and a pull request only when
+// labelled ci:full. ci.yml's env.CI_FULL_TIER carries it and ci-gate's FULL_TIER reads
 // that env value.
-const fullTierExpr = `(github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')) || contains(github.event.pull_request.labels.*.name, 'ci:full')`
+const fullTierExpr = `(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))`
 
 // fullTierIf is the job-level condition a full-tier job starts with (the
 // ci-template's integration job): the full tier, never a draft, and only on
@@ -62,7 +62,7 @@ var (
 // Only publish-images is outside the gate, by the ci-template's design
 // (v1.30): a registry fault must not turn main red, and every consumer falls
 // back to a local build. Integration gates: CI Gate needs every shard of its
-// matrix and checks it as `code`.
+// matrix and checks it as `full` (ci-template v1.67).
 var nonGatingJobs = map[string]bool{
 	"publish-images": true,
 }

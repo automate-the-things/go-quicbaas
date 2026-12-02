@@ -11,7 +11,11 @@
 # otherwise; `Fail closed on any non-success` runs only when that step
 # skipped. Ships with automerge v13.6, which reads that step's name and also
 # restarts a held run whose hold cleared while it was queued or running.
-# The integration job keeps its CUSTOMIZE `code` class.
+# The v1.67 tier split is taken in full (owner decision): the integration
+# job is the full tier, as the template's: it runs on merge_group, a push to
+# main and a dispatch on main, and on a pull request only when it is
+# labelled ci:full; CI Gate checks it as `full`. An ordinary pull request no
+# longer runs integration; the merge queue's run does, before main.
 # v1.67 (handbook 9272cac, delta port; the CUSTOMIZE blocks and the #2427
 # event rule are kept): (1) held runs: preflight's first step, `Hold a pull
 # request run (v1.67)`, holds a pull_request run whose PR is a draft,
@@ -23,10 +27,8 @@
 # preflight no longer skips on a draft (v1.26) so that a draft is held.
 # automerge v13.4's `Restart a held CI run` re-runs a held run when a hold
 # label comes off. merge_group, push and workflow_dispatch are never held.
-# (2) the tier split: CI_FULL_TIER here already leaves a pull request on the
-# fast tier unless it is labelled ci:full (v1.23/v1.30 form), so the env
-# line is unchanged; the integration job keeps its CUSTOMIZE `code` class
-# (every non-docs pull request runs its shards, see the job). (3) automerge
+# (2) the tier split: CI_FULL_TIER takes the template's v1.67 expression
+# and the integration job the full tier (see v1.70 above). (3) automerge
 # v13.4 verbatim in the same PR. (4) CI Gate: when the repository variable
 # CI_MERGE_QUEUE is `true`, a pull request's gate takes !cancelled(); the
 # merge_group run keeps always(). (5) the queue runner label, as shipped in
@@ -204,10 +206,12 @@
 #     itself (owner ruling 2026-10-11, test/buildgates): the nightly full
 #     tier is a workflow_dispatch on main and nightly.yml. Soak loops the
 #     integration suite and is not part of this workflow.
-#   - The integration job runs on every non-docs pull request as package
-#     shards (test/integration/shard_packages.sh), each on its own compose
-#     stack within its own limit, and gates: CI Gate needs every shard and
-#     checks it as `code`.
+#   - The integration job runs as package shards
+#     (test/integration/shard_packages.sh), each on its own compose stack
+#     within its own limit, on the full tier (v1.67, the template's
+#     expression: merge_group, a push to main, a dispatch on main, and a pull
+#     request labelled ci:full), and gates: CI Gate needs every shard and
+#     checks it as `full`.
 #   - The integration image keeps its per-run name (IT_IMAGE) with no lease,
 #     no content hash and no Alpine index sum (v1.23, v1.25, v1.29): every
 #     job runs on a single-use runner (a hosted VM),
@@ -885,7 +889,11 @@ env:
   # a full-tier job repeats this expression. Keep them equal.
   # v1.30 (fix 5): a workflow_dispatch off main is not the full tier (the
   # schedule guard refuses it and CI Gate fails).
-  CI_FULL_TIER: ${{ (github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')) || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+  # v1.67 (taken with the tier split, owner decision): the template's
+  # expression, which the integration job repeats. A pull request is the fast
+  # tier unless labelled ci:full; merge_group, a push to main and a dispatch
+  # on main (or ci/deps-bump, which the guard refuses here) are the full tier.
+  CI_FULL_TIER: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
   # v1.30 (fix 3): a PR runs the lint-gates job only when a changed file
   # matches this extended regex. The default matches every file.
   LINT_GATES_PATTERN: '.'
@@ -2507,11 +2515,14 @@ jobs:
   integration:
     name: Integration [integration image] (${{ matrix.shard }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    # CUSTOMIZE (go-quicbaas): the suite runs on every non-docs pull request
-    # as package shards (test/integration/shard_packages.sh), each on its own
-    # compose stack within its own limit, and gates: CI Gate needs every
-    # shard and checks the job as `code`. v1.26: never on a draft; v1.30:
-    # only on the guard's `run`.
+    # CUSTOMIZE (go-quicbaas): the suite runs as package shards
+    # (test/integration/shard_packages.sh), each on its own compose stack
+    # within its own limit, and gates: CI Gate needs every shard and checks
+    # the job as `full`. v1.26: never on a draft; v1.30: only on the guard's
+    # `run`. v1.67 (Tenant Agent order 2026-12-01 18:17Z, taken here by owner
+    # decision): CI_FULL_TIER's expression, the template's: a pull request
+    # runs it only when labelled ci:full; the merge_group run always does (on
+    # a hosted runner here, #2427). A docs-only pull request still skips it.
     strategy:
       fail-fast: false
       matrix:
@@ -2524,7 +2535,7 @@ jobs:
     # limits in test/integration/run_packages.sh.
     timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
-    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       # the GPU runner's and the big-disk hosts' 8g sidecar cap (#2200); no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
@@ -2672,7 +2683,7 @@ jobs:
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below. publish-images is outside the gate (see its comment).
     # Integration runs as package shards (test/integration/shard_packages.sh)
-    # and gates: CI Gate needs every shard and checks the job as `code`; over
+    # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
     needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates, integration]
     steps:
@@ -2770,5 +2781,5 @@ jobs:
           check coverage    "${{ needs.coverage.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
-          check integration "${{ needs.integration.result }}" code
+          check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
           exit $BAD
