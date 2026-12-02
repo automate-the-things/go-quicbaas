@@ -289,6 +289,64 @@ func (h *STOMPHandler) HandleConnection(ctx context.Context, conn *websocket.Con
 
 	go h.deliverMessages(deliveryCtx, conn, clientState, deliveryChan)
 
+	// fail sends an ERROR frame for err and returns the error that ends
+	// the connection (nil for DISCONNECT).
+	fail := func(err error) error {
+		if errors.Is(err, ErrSTOMPDisconnect) {
+			return nil
+		}
+		// Send ERROR frame for protocol errors
+		var protoErr *ErrSTOMPProtocolError
+		var missingErr *STOMPMissingHeaderError
+		var escapeErr *STOMPInvalidEscapeError
+		var txErr *STOMPInvalidTransactionError
+
+		var errMsg string
+		switch {
+		case errors.As(err, &protoErr):
+			errMsg = protoErr.Message
+		case errors.As(err, &missingErr):
+			errMsg = "missing required header: " + missingErr.Header
+		case errors.As(err, &escapeErr):
+			errMsg = "undefined escape sequence: " + escapeErr.Sequence
+		case errors.As(err, &txErr):
+			errMsg = "transaction error: " + txErr.Reason
+		default:
+			errMsg = err.Error()
+		}
+
+		errorFrame := h.buildErrorFrame(errMsg, "", nil)
+		writeErr := conn.Write(ctx, websocket.MessageText, errorFrame)
+		if writeErr == nil {
+			h.messagesSent.Add(1)
+		}
+		return err
+	}
+
+	// handle parses and handles one complete STOMP frame; stop reports
+	// that the connection ends, with err.
+	handle := func(data []byte) (stop bool, err error) {
+		response, err := h.handleFrame(ctx, data, session, clientState)
+
+		// Send response if any (even if there's an error, for DISCONNECT with receipt)
+		if response != nil {
+			if writeErr := conn.Write(ctx, websocket.MessageText, response); writeErr != nil {
+				return true, writeErr
+			}
+			h.messagesSent.Add(1)
+		}
+
+		// Handle errors after sending response
+		if err != nil {
+			return true, fail(err)
+		}
+		return false, nil
+	}
+
+	// pending holds the stream's bytes not yet handled: a frame may be
+	// split across WebSocket messages, and one message may carry several
+	// frames.
+	var pending []byte
 	for {
 		select {
 		case <-ctx.Done():
@@ -308,50 +366,98 @@ func (h *STOMPHandler) HandleConnection(ctx context.Context, conn *websocket.Con
 		h.messagesReceived.Add(1)
 		session.UpdateActivity()
 
-		// Parse and handle STOMP frame
-		response, err := h.handleFrame(ctx, data, session, clientState)
-
-		// Send response if any (even if there's an error, for DISCONNECT with receipt)
-		if response != nil {
-			if writeErr := conn.Write(ctx, websocket.MessageText, response); writeErr != nil {
-				return writeErr
+		pending = append(pending, data...)
+		for {
+			frame, n, ok, err := nextSTOMPFrame(pending)
+			if err != nil {
+				return fail(err)
 			}
-			h.messagesSent.Add(1)
+			pending = pending[n:]
+			if !ok {
+				break
+			}
+			if stop, err := handle(frame); stop {
+				return err
+			}
 		}
-
-		// Handle errors after sending response
-		if err != nil {
-			if errors.Is(err, ErrSTOMPDisconnect) {
-				return nil
-			}
-			// Send ERROR frame for protocol errors
-			var protoErr *ErrSTOMPProtocolError
-			var missingErr *STOMPMissingHeaderError
-			var escapeErr *STOMPInvalidEscapeError
-			var txErr *STOMPInvalidTransactionError
-
-			var errMsg string
-			switch {
-			case errors.As(err, &protoErr):
-				errMsg = protoErr.Message
-			case errors.As(err, &missingErr):
-				errMsg = "missing required header: " + missingErr.Header
-			case errors.As(err, &escapeErr):
-				errMsg = "undefined escape sequence: " + escapeErr.Sequence
-			case errors.As(err, &txErr):
-				errMsg = "transaction error: " + txErr.Reason
-			default:
-				errMsg = err.Error()
-			}
-
-			errorFrame := h.buildErrorFrame(errMsg, "", nil)
-			writeErr := conn.Write(ctx, websocket.MessageText, errorFrame)
-			if writeErr == nil {
-				h.messagesSent.Add(1)
-			}
-			return err
+		if len(pending) > stompMaxFrameSize {
+			return fail(&ErrSTOMPProtocolError{Message: "frame too large"})
 		}
+		// Keep only the remainder, not the read buffer behind it.
+		pending = append([]byte(nil), pending...)
 	}
+}
+
+// stompMaxFrameSize is the most bytes buffered for one incomplete frame
+// (the message size limit).
+const stompMaxFrameSize = 1 << 20
+
+// nextSTOMPFrame returns the first complete frame in buf and the bytes it
+// consumed, skipping heart-beat EOLs before it; ok is false while the
+// frame is incomplete, and n then counts only the skipped EOLs. The
+// returned frame includes its terminating NUL.
+func nextSTOMPFrame(buf []byte) (frame []byte, n int, ok bool, err error) {
+	for n < len(buf) && (buf[n] == '\n' || buf[n] == '\r') {
+		n++
+	}
+	rest := buf[n:]
+	if len(rest) == 0 {
+		return nil, n, false, nil
+	}
+
+	headerEnd, bodyStart := -1, -1
+	if i := bytes.Index(rest, []byte("\n\n")); i >= 0 {
+		headerEnd, bodyStart = i, i+2
+	}
+	if i := bytes.Index(rest, []byte("\n\r\n")); i >= 0 && (headerEnd < 0 || i < headerEnd) {
+		headerEnd, bodyStart = i, i+3
+	}
+	// Headers never contain a NUL: a NUL before the end of the headers
+	// ends a malformed frame, which parseFrame then reports.
+	if i := bytes.IndexByte(rest, 0); i >= 0 && (headerEnd < 0 || i < headerEnd) {
+		return rest[:i+1], n + i + 1, true, nil
+	}
+	if headerEnd < 0 {
+		return nil, n, false, nil
+	}
+
+	contentLength := -1
+	for i, line := range bytes.Split(rest[:headerEnd], []byte("\n")) {
+		if i == 0 {
+			continue // the command
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		value, found := bytes.CutPrefix(line, []byte(HeaderContentLength+":"))
+		if !found {
+			continue
+		}
+		cl, convErr := strconv.Atoi(string(value))
+		if convErr != nil || cl < 0 {
+			return nil, n, false, &ErrSTOMPProtocolError{Message: "invalid content-length"}
+		}
+		if cl > stompMaxFrameSize {
+			return nil, n, false, &ErrSTOMPProtocolError{Message: "frame too large"}
+		}
+		contentLength = cl
+		break
+	}
+
+	if contentLength >= 0 {
+		end := bodyStart + contentLength
+		if len(rest) <= end {
+			return nil, n, false, nil
+		}
+		if rest[end] != 0 {
+			return nil, n, false, &ErrSTOMPProtocolError{Message: "frame body not terminated by NUL"}
+		}
+		return rest[:end+1], n + end + 1, true, nil
+	}
+	i := bytes.IndexByte(rest[bodyStart:], 0)
+	if i < 0 {
+		return nil, n, false, nil
+	}
+	end := bodyStart + i
+	return rest[:end+1], n + end + 1, true, nil
 }
 
 // deliverMessages handles outbound message delivery to the client.
