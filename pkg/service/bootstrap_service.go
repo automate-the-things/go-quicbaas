@@ -277,15 +277,21 @@ func (s *BootstrapService) applyDANE(cfg *xkbootstrap.Config, req *BootstrapRequ
 	}
 }
 
-// applyNoise attaches a Noise sub-config when Noise material (either suite's
-// server key) is present. An unknown NoiseSuite name is refused.
+// applyNoise checks the request's NoiseSuite and attaches a Noise sub-config
+// when Noise material (either suite's server key) is present. An unknown
+// NoiseSuite name, or a pinned suite without its own server key, is refused
+// whether or not any key is present, so a bad suite never falls through to
+// another method.
 func (s *BootstrapService) applyNoise(cfg *xkbootstrap.Config, req *BootstrapRequest) error {
-	if req.NoiseStaticKey == "" && req.NoiseP256StaticKey == "" {
-		return nil
-	}
 	suite, err := noiseSuiteByte(req.NoiseSuite)
 	if err != nil {
 		return err
+	}
+	if err := noiseSuiteKeyCheck(suite, req); err != nil {
+		return err
+	}
+	if req.NoiseStaticKey == "" && req.NoiseP256StaticKey == "" {
+		return nil
 	}
 	cfg.Noise = &xkbootstrap.NoiseConfig{
 		ServerAddr:          req.NoiseAddr,
@@ -309,6 +315,23 @@ func noiseSuiteByte(name string) (byte, error) {
 	default:
 		return 0, fmt.Errorf("%w: %q (want %q or %q)", errBootstrapUnknownNoiseSuite, name, BootstrapNoiseSuiteNK, BootstrapNoiseSuiteP256)
 	}
+}
+
+// noiseSuiteKeyCheck refuses a pinned suite whose own server key is missing:
+// a pinned suite needs its own server key. The empty suite (0) selects by
+// policy and needs none here.
+func noiseSuiteKeyCheck(suite byte, req *BootstrapRequest) error {
+	switch suite {
+	case xkbootstrap.SuiteP256AESGCM:
+		if req.NoiseP256StaticKey == "" {
+			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyMissing}
+		}
+	case xkbootstrap.SuiteNoiseNK:
+		if req.NoiseStaticKey == "" {
+			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyMissing}
+		}
+	}
+	return nil
 }
 
 // applySPKI attaches an SPKI sub-config when an SPKI pin is present.
