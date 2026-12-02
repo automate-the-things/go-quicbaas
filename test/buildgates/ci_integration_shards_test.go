@@ -104,7 +104,7 @@ func TestIntegrationShardsGetTheirOwnRunID(t *testing.T) {
 		t.Errorf("unsharded run id = %q; want %q", got, want)
 	}
 	seen := map[string]string{}
-	for _, shard := range []string{"cli", "iam", "core", "rest"} {
+	for _, shard := range []string{"cli1", "cli2", "iam", "core", "secrets", "rest1", "rest2"} {
 		id := runID(shard)
 		if want := "42-1-integration-" + shard; id != want {
 			t.Errorf("shard %s run id = %q; want %q", shard, id, want)
