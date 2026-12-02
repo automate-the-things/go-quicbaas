@@ -536,9 +536,6 @@ func (s *Server) setupRouter() {
 	if s.sealedProbe != nil {
 		r.Use(qrdbsdk.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
-	if s.sealedAdmission != nil {
-		r.Use(s.sealedWindowAdmissionMiddleware)
-	}
 
 	// CORS middleware (if origins configured)
 	if len(s.config.CORSOrigins) > 0 {
@@ -548,6 +545,13 @@ func (s *Server) setupRouter() {
 	// Timeout middleware
 	if s.config.RequestTimeout > 0 {
 		r.Use(TimeoutMiddleware(s.config.RequestTimeout))
+	}
+
+	// Sealed-window admission sits inside the timeout wrapper: the handler
+	// goroutine, which outlives a timed-out request, holds the admission
+	// until it returns, so an unseal never runs beside it.
+	if s.sealedAdmission != nil {
+		r.Use(s.sealedWindowAdmissionMiddleware)
 	}
 
 	// Rate limiting middleware: on unless the operator opted out. The

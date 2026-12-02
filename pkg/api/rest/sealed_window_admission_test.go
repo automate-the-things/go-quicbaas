@@ -132,6 +132,26 @@ func TestRESTSealedWindowAdmission_UnsealWaitsForRequestsInFlight(t *testing.T) 
 	<-done
 }
 
+// afterRecorder writes the response only after the after channel closes. The
+// timeout 503 is written on the request goroutine; waiting for the handler to
+// have started orders the handler goroutine's routing before the outer
+// middlewares read the route context, so the race detector checks only the
+// admission.
+type afterRecorder struct {
+	*httptest.ResponseRecorder
+	after <-chan struct{}
+}
+
+func (r *afterRecorder) WriteHeader(code int) {
+	<-r.after
+	r.ResponseRecorder.WriteHeader(code)
+}
+
+func (r *afterRecorder) Write(b []byte) (int, error) {
+	<-r.after
+	return r.ResponseRecorder.Write(b)
+}
+
 // TestRESTSealedWindowAdmission_TimedOutHandlerKeepsAdmission checks that a
 // request the timeout middleware gave up on keeps its admission until its
 // handler returns, so an unseal cannot run beside it.
@@ -152,9 +172,9 @@ func TestRESTSealedWindowAdmission_TimedOutHandlerKeepsAdmission(t *testing.T) {
 
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		rec := httptest.NewRecorder()
+		rec := &afterRecorder{ResponseRecorder: httptest.NewRecorder(), after: entered}
 		s.router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/barrier/unseal", strings.NewReader("{}")))
-		done <- rec
+		done <- rec.ResponseRecorder
 	}()
 	select {
 	case <-entered:
