@@ -468,6 +468,9 @@ var (
 	// ErrMeasurementFailed indicates the measured-launch PCR extension failed.
 	ErrMeasurementFailed = pkgorch.ErrMeasurementFailed
 
+	// ErrMeasurementRegisterNotReset indicates a measured launch found its register not at reset.
+	ErrMeasurementRegisterNotReset = pkgorch.ErrMeasurementRegisterNotReset
+
 	// ErrQuoteNotBound indicates the PCR values read back from the TPM could
 	// not be bound to the signed quote body.
 	ErrQuoteNotBound = pkgorch.ErrQuoteNotBound

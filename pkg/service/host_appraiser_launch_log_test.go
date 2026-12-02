@@ -212,16 +212,15 @@ func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
 		t.Fatalf("appraisal = %+v: a boot baseline must admit a launch the log replays from reset", appraisal)
 	}
 
-	t.Run("ReanchoredLogStillNeedsTheBaseline", func(t *testing.T) {
+	t.Run("NonZeroAnchorIsRefused", func(t *testing.T) {
 		reanchored := append([]orchestration.MeasurementLogEntry(nil), log...)
 		reanchored[0].Base = bytes.Repeat([]byte{0x11}, sha256.Size)
 		reanchored = chainedLog(t, reanchored)
-		replayed, err := orchestration.ReplayMeasurementLog(reanchored, 16, "sha256")
-		if err != nil {
-			t.Fatalf("ReplayMeasurementLog: %v", err)
+		if _, err := orchestration.ReplayMeasurementLog(reanchored, 16, "sha256"); err == nil {
+			t.Fatal("ReplayMeasurementLog accepted a non-zero anchor")
 		}
-		if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: replayed}, reanchored); appraisal.Verified {
-			t.Fatalf("appraisal = %+v: a re-anchored launch register must still meet the baseline", appraisal)
+		if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: launched}, reanchored); appraisal.Verified {
+			t.Fatalf("appraisal = %+v: a launch log with a non-zero anchor must not verify", appraisal)
 		}
 	})
 

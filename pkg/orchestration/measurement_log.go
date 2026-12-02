@@ -87,11 +87,12 @@ type MeasurementLogEntry struct {
 	Sequence uint64 `json:"sequence"`
 
 	// Kind is MeasurementLogLaunch for a measured launch, or
-	// MeasurementLogAnchor for the value a register held when the log first
-	// used it. An anchor carries Base and no launch fields.
+	// MeasurementLogAnchor for the register's reset value at the log's first
+	// use of it. An anchor carries Base and no launch fields.
 	Kind string `json:"kind"`
 
-	// Base is the register's value at the anchor, before any logged extend.
+	// Base is the register's value at the anchor, before any logged extend:
+	// always the reset value (zero).
 	Base []byte `json:"base,omitempty"`
 
 	// Image is the reference the caller asked for.
@@ -135,10 +136,9 @@ const (
 	// MeasurementLogLaunch is a measured container launch.
 	MeasurementLogLaunch = "launch"
 
-	// MeasurementLogAnchor records the value a register held when the log
-	// first extended it: a node agent that restarts finds the application
-	// PCR already extended by launches its new log never saw. Replay starts
-	// from the anchor; the reference values still judge the quoted value.
+	// MeasurementLogAnchor records the register's reset value (zero) at the
+	// log's first use of it. A node agent restarted on the same boot
+	// continues from its stored log; replay refuses a non-zero anchor.
 	MeasurementLogAnchor = "anchor"
 )
 
@@ -189,8 +189,11 @@ func chainDigest(prev []byte, e *MeasurementLogEntry) []byte {
 // record runs extend and, only if it succeeds, appends entry to the log.
 // Both happen under the log's lock, so the log's order is the order of the
 // extends and a failed extend leaves no entry. The first time the log uses
-// entry's register, readBase supplies the register's current value, which
-// is appended as an anchor ahead of the launch.
+// entry's register, readBase supplies the register's current value: it
+// must be the reset value (all zero), which is appended as an anchor ahead
+// of the launch. A register that is not at reset, with no log that replays
+// to it, refuses the launch with ErrMeasurementRegisterNotReset before any
+// extend.
 func (l *MeasurementLog) record(entry MeasurementLogEntry, readBase func() ([]byte, error), extend func() error) (MeasurementLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -200,6 +203,9 @@ func (l *MeasurementLog) record(entry MeasurementLogEntry, readBase func() ([]by
 		base, err := readBase()
 		if err != nil {
 			return MeasurementLogEntry{}, err
+		}
+		if !isZeroDigest(base) {
+			return MeasurementLogEntry{}, ErrMeasurementRegisterNotReset
 		}
 		anchor = &MeasurementLogEntry{
 			Kind: MeasurementLogAnchor,
@@ -348,9 +354,9 @@ func checkLaunchEntry(e *MeasurementLogEntry) error {
 
 // ReplayMeasurementLog verifies entries and returns the value the PCR at
 // pcr in bank holds after every entry for that register is applied in
-// order. The register starts at zero, or at the Base of its anchor, which
-// must precede every launch on it and carries no launch fields; each launch
-// extends it as HostTPM.ExtendPCR does: PCR = H(PCR || H(measurement)).
+// order. The register starts at zero; an anchor, which must precede every
+// launch on it, carries the zero value and no launch fields (a non-zero
+// anchor is refused); each launch extends it as HostTPM.ExtendPCR does: PCR = H(PCR || H(measurement)).
 //
 // Each launch entry's measurement and policy digest are checked against its
 // fields before it is applied: the measurement must be the one its image,
@@ -380,6 +386,9 @@ func ReplayMeasurementLog(entries []MeasurementLogEntry, pcr int, bank string) (
 			if len(e.Base) != len(value) {
 				return nil, &MeasurementLogError{Sequence: e.Sequence, Reason: "anchor base is not a " + bank + " digest"}
 			}
+			if !isZeroDigest(e.Base) {
+				return nil, &MeasurementLogError{Sequence: e.Sequence, Reason: "anchor base is not the register's reset value"}
+			}
 			if e.Image != "" || e.ImageDigest != "" || e.ConfigDigest != "" || e.PolicyDigest != "" ||
 				e.TrustLabel != "" || e.AllowUnsigned != "" || len(e.Measurement) != 0 {
 				return nil, &MeasurementLogError{Sequence: e.Sequence, Reason: "anchor carries launch fields"}
@@ -402,4 +411,18 @@ func ReplayMeasurementLog(entries []MeasurementLogEntry, pcr int, bank string) (
 		started = true
 	}
 	return value, nil
+}
+
+// isZeroDigest reports whether b is a non-empty register value of all zero
+// bytes: the reset value of a PCR.
+func isZeroDigest(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
