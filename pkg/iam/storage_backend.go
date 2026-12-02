@@ -184,6 +184,19 @@ func appTenantContext(ctx context.Context, tenantID string) context.Context {
 	return tenantctx.WithTenant(ctx, tenantID)
 }
 
+// tenantCatalogContext scopes ctx to the system namespace, where the tenant
+// catalog lives.
+//
+// The IAM KVStore routes by the tenant bound to the context, so a tenant
+// record must not be addressed under whichever tenant the caller happens to
+// carry: a barrier tenant created from an unbound context (self-registration)
+// would be written in the shared store and then looked for in the tenant's
+// own store when its admin reads it. Every tenant record read and write goes
+// through the system namespace instead, so both sides meet.
+func tenantCatalogContext(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(ctx)
+}
+
 // appTenantKey returns the key for app lookup by tenant.
 func appTenantKey(tenantID, clientID string) string {
 	return KeyPrefixTenant + tenantID + KeyPrefixApp + clientID
@@ -346,6 +359,7 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 // CreateTenant stores a new tenant.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
 	key := tenantKey(tenant.ID)
+	ctx = tenantCatalogContext(ctx)
 
 	// Check if tenant already exists
 	_, err := s.get(ctx, key)
@@ -363,7 +377,7 @@ func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error
 
 // GetTenant retrieves a tenant by ID.
 func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	data, err := s.get(ctx, tenantKey(id))
+	data, err := s.get(tenantCatalogContext(ctx), tenantKey(id))
 	if err != nil {
 		return nil, err
 	}
@@ -379,6 +393,7 @@ func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, err
 // UpdateTenant updates an existing tenant.
 func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	key := tenantKey(tenant.ID)
+	ctx = tenantCatalogContext(ctx)
 
 	// Verify tenant exists
 	_, err := s.get(ctx, key)
@@ -403,7 +418,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	key := tenantKey(id)
 
 	// Verify tenant exists
-	_, err := s.get(ctx, key)
+	cctx := tenantCatalogContext(ctx)
+	_, err := s.get(cctx, key)
 	if err != nil {
 		return err
 	}
@@ -465,8 +481,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 6. Delete tenant quota (ignore not found)
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
-	// 8. Finally delete the tenant record
-	return s.delete(ctx, key)
+	// 7. Finally delete the tenant record
+	return s.delete(cctx, key)
 }
 
 // ListTenants retrieves tenants with pagination.
@@ -542,7 +558,7 @@ func (s *BackendStorage) CountTenants(ctx context.Context, opts ListOptions) (in
 
 // TenantExists checks if a tenant exists.
 func (s *BackendStorage) TenantExists(ctx context.Context, id string) (bool, error) {
-	_, err := s.get(ctx, tenantKey(id))
+	_, err := s.get(tenantCatalogContext(ctx), tenantKey(id))
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return false, nil
