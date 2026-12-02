@@ -244,6 +244,62 @@ func TestQRDBRAG_DeleteUnknownDocumentIsNotFound(t *testing.T) {
 	assert.Equal(t, "nope", nf.ID)
 }
 
+// A metadata read that fails is not a missing document: the delete
+// reports a delete error, not "not found", and neither the delete nor a
+// re-ingest touches the stored chunks while the metadata is unreadable.
+func TestQRDBRAG_MetadataReadFailureIsNotAbsence(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	ctx := context.Background()
+	qrdbRAGTestIngest(t, svc, qrdbRAGTwoParagraphs)
+	keysBefore := qrdbRAGTestKeys(kv, "")
+	idsBefore := qrdbRAGTestVectorIDs(vec)
+
+	kv.mu.Lock()
+	kv.failGet = map[string]error{qrdbRAGDocMetaKey("docs", "doc-1"): errors.New("fake kv: get refused")}
+	kv.mu.Unlock()
+
+	_, err := svc.DeleteDocument(ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.Error(t, err)
+	var delErr *qrdbservice.RAGDeleteError
+	assert.True(t, errors.As(err, &delErr), "got %T: %v", err, err)
+	var nf *qrdbservice.RAGDocumentNotFoundError
+	assert.False(t, errors.As(err, &nf), "a read failure is not absence: %v", err)
+	assert.ElementsMatch(t, keysBefore, qrdbRAGTestKeys(kv, ""), "the delete removed nothing")
+	assert.ElementsMatch(t, idsBefore, qrdbRAGTestVectorIDs(vec), "the delete removed no vector")
+
+	_, err = svc.IngestDocument(ctx, &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        "One paragraph only.",
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.Error(t, err, "an ingest over unreadable metadata stops")
+	assert.ElementsMatch(t, keysBefore, qrdbRAGTestKeys(kv, ""), "the ingest wrote nothing")
+	assert.ElementsMatch(t, idsBefore, qrdbRAGTestVectorIDs(vec), "the ingest wrote no vector")
+
+	kv.mu.Lock()
+	kv.failGet = nil
+	kv.mu.Unlock()
+	del, err := svc.DeleteDocument(ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, del.ChunksRemoved)
+	assert.Empty(t, qrdbRAGTestKeys(kv, ""))
+	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+}
+
+// go-qrdb's KV reports a missing key as *KeyNotFoundError: that is absence.
+func TestQRDBRAG_KeyNotFoundIsAbsence(t *testing.T) {
+	svc, _, kv := qrdbRAGTestStores()
+	key := qrdbRAGDocMetaKey("docs", "nope")
+	kv.mu.Lock()
+	kv.failGet = map[string]error{key: &qrdbservice.KeyNotFoundError{Key: key}}
+	kv.mu.Unlock()
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "nope", Namespace: "docs"})
+	var nf *qrdbservice.RAGDocumentNotFoundError
+	require.True(t, errors.As(err, &nf), "got %T: %v", err, err)
+	assert.Equal(t, "nope", nf.ID)
+}
+
 // TestQRDBRAG_ShrinkingReingestDropsStaleChunks pins that re-ingesting a
 // document as fewer chunks removes the old ordinals, so a query no longer
 // returns replaced text and a later delete leaves nothing behind.
@@ -364,6 +420,8 @@ type fakeRAGKV struct {
 	m  map[string][]byte
 	// failDelete makes Delete fail for these keys.
 	failDelete map[string]bool
+	// failGet makes Get return this error for these keys.
+	failGet map[string]error
 }
 
 var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
@@ -371,6 +429,9 @@ var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
 func (f *fakeRAGKV) Get(_ context.Context, key string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err, ok := f.failGet[key]; ok {
+		return nil, err
+	}
 	v, ok := f.m[key]
 	if !ok {
 		return nil, nil
