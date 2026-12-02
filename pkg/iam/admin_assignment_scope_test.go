@@ -146,6 +146,35 @@ func TestAssignmentForCaller_CreateAndRetargetTenantIDs(t *testing.T) {
 	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
 }
 
+// An empty tenant ID ahead of a foreign one must not end the check: the
+// payload ["", "other-tenant"] is refused on create and on retarget, and
+// nothing is stored or changed.
+func TestAssignmentForCaller_EmptyThenForeignTenantIDRefused(t *testing.T) {
+	m := newTenantScopeTestManager(t)
+	ctx := tenantCtx("tenant-1")
+	ids := []string{"", "other-tenant"}
+
+	_, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50002, AdminRole: AdminRoleUserAdmin, TenantIDs: ids, GrantedBy: "t1",
+	})
+	requireForbidden(t, err)
+	stored, err := m.ListAssignments(context.Background(), ListAdminAssignmentsOptions{UserID: 50002})
+	require.NoError(t, err)
+	assert.Empty(t, stored, "a refused create must store nothing")
+
+	created, err := m.CreateAssignmentForCaller(ctx, CreateAdminAssignmentOptions{
+		UserID: 50003, AdminRole: AdminRoleUserAdmin, TenantIDs: []string{"tenant-1"}, GrantedBy: "t1",
+	})
+	require.NoError(t, err)
+
+	_, err = m.UpdateAssignmentForCaller(ctx, created.ID, UpdateAdminAssignmentOptions{TenantIDs: ids})
+	requireForbidden(t, err)
+
+	after, err := m.GetAssignment(context.Background(), created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"tenant-1"}, after.TenantIDs)
+}
+
 // (e) A tenant caller's list is narrowed to its tenant, and naming another
 // tenant is refused.
 func TestAssignmentForCaller_ListNarrowsToCallerTenant(t *testing.T) {
