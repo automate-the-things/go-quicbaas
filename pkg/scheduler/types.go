@@ -141,6 +141,15 @@ type Job struct {
 	// existed.
 	RunTimeout time.Duration `json:"run_timeout,omitempty"`
 
+	// RunHandler and RunPayload are the handler and payload the current run
+	// executes, fixed at the Running transition. An update to Handler or
+	// Payload during the run applies to the next run: a remote run is offered
+	// to the workers of the handler it started with, with the payload it
+	// started with, and a local run is never offered to a remote worker. They
+	// are empty on a record written before they existed.
+	RunHandler string          `json:"run_handler,omitempty"`
+	RunPayload json.RawMessage `json:"run_payload,omitempty"`
+
 	// ConcludedRunAt is the RunStartedAt of the last run whose conclusion a
 	// clustered engine wrote through its guarded transition (RunConcluder).
 	// It makes a run concludable once: a second writer of the same run finds

@@ -217,53 +217,142 @@ func (s *SchedulerEngine) remoteHandler(w *remoteWaiter) JobHandler {
 	}
 }
 
+// awaitRemoteRetry keeps a remote run open after the write of a worker's
+// outcome failed on a standalone engine, which has no other path to conclude
+// it: the stored job is still Running, so the worker's retry of the same
+// result is delivered here, under the run's identity and deadline, and
+// recorded from the run as it started (base). It returns once an outcome is
+// durable, or at the deadline (the run times out) or when the engine stops
+// (the run is interrupted), with no retry delivered.
+func (s *SchedulerEngine) awaitRemoteRetry(ctx context.Context, base Job, startedAt time.Time, prev *remoteWaiter, timeout time.Duration) {
+	key := runKey{TenantID: prev.ref.TenantID, JobID: prev.ref.JobID}
+	for {
+		w := &remoteWaiter{ref: prev.ref, deadline: prev.deadline, outcome: make(chan remoteOutcome, 1)}
+		s.remoteRuns.Store(key, w)
+		timer := time.NewTimer(time.Until(w.deadline))
+		var (
+			o   remoteOutcome
+			got bool
+		)
+		select {
+		case o = <-w.outcome:
+			got = true
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+		if !got {
+			// A result delivered as the wait ended is still the outcome.
+			w.close()
+			if w.delivered() {
+				o, got = <-w.outcome, true
+			}
+		}
+		s.remoteRuns.CompareAndDelete(key, w)
+
+		job := base
+		exec := &JobExecution{JobID: job.ID, TenantID: JobTenantID(&job), Status: JobStatusRunning, StartedAt: startedAt}
+		res := &ownRunResult{}
+		// A standalone engine has no guard: its write is the outcome.
+		own, _ := ctx.Value(ownRunKey{}).(ownRun)
+		res.won = own.run == nil
+		own.result = res
+		runCtx := withOwnRun(ctx, own)
+		switch {
+		case !got && ctx.Err() != nil:
+			s.handleInterruptedRun(runCtx, &job, exec)
+			return
+		case !got:
+			s.handleJobTimeout(runCtx, &job, exec, timeout)
+			return
+		case o.err != nil:
+			s.handleJobError(runCtx, &job, exec, o.err)
+		default:
+			s.handleJobSuccess(runCtx, &job, exec, o.result)
+		}
+		w.answer(remoteAnswer(w.ref, res, false))
+		if res.err == nil {
+			return
+		}
+		prev = w
+	}
+}
+
 // ListRemoteRuns returns the open runs of the named remote handlers in a
 // tenant. An empty tenant lists system-owned runs.
 func (s *SchedulerEngine) ListRemoteRuns(ctx context.Context, tenantID string, handlers []string) ([]*RemoteRun, error) {
-	var runs []*RemoteRun
+	wanted := make(map[string]bool, len(handlers))
 	for _, handler := range handlers {
 		if !IsRemoteHandler(handler) {
 			return nil, ErrNotRemoteHandler
 		}
-		// The tenant's own namespace: storage scans a tenant's jobs only
-		// when the query names its owner, and the system namespace otherwise.
-		query := &JobQuery{Status: JobStatusRunning, Handler: handler, Limit: remoteRunPageSize}
-		if tenantID != "" {
-			query.OwnerType, query.OwnerID = OwnerTypeTenant, tenantID
+		wanted[handler] = true
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	// The tenant's own namespace: storage scans a tenant's jobs only when the
+	// query names its owner, and the system namespace otherwise. The query
+	// does not filter on the job's Handler: a run is offered by the handler
+	// it started with (runHandlerOf), which an update to Handler during the
+	// run does not change.
+	query := &JobQuery{Status: JobStatusRunning, Limit: remoteRunPageSize}
+	if tenantID != "" {
+		query.OwnerType, query.OwnerID = OwnerTypeTenant, tenantID
+	}
+	var runs []*RemoteRun
+	// Page through every running job: expired runs ahead of live ones in
+	// storage order must not hide the live ones.
+	for {
+		jobs, cursor, err := s.ListJobsWithCursor(ctx, query)
+		if err != nil {
+			return nil, err
 		}
-		// Page through every running job: expired runs ahead of live ones
-		// in storage order must not hide the live ones.
-		for {
-			jobs, cursor, err := s.ListJobsWithCursor(ctx, query)
-			if err != nil {
-				return nil, err
+		for _, job := range jobs {
+			handler := runHandlerOf(job)
+			if job.Status != JobStatusRunning || !wanted[handler] || JobTenantID(job) != tenantID {
+				continue
 			}
-			for _, job := range jobs {
-				if job.Handler != handler || JobTenantID(job) != tenantID {
-					continue
-				}
-				deadline := s.runDeadline(job)
-				if time.Now().After(deadline) {
-					continue // expired: no completion of it would be accepted
-				}
-				runs = append(runs, &RemoteRun{
-					RemoteRunRef: runRefOf(job),
-					Name:         job.Name,
-					Handler:      job.Handler,
-					Payload:      job.Payload,
-					Deadline:     deadline,
-				})
+			deadline := s.runDeadline(job)
+			if time.Now().After(deadline) {
+				continue // expired: no completion of it would be accepted
 			}
-			if cursor == "" {
-				break
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			query.Cursor = cursor
+			runs = append(runs, &RemoteRun{
+				RemoteRunRef: runRefOf(job),
+				Name:         job.Name,
+				Handler:      handler,
+				Payload:      runPayloadOf(job),
+				Deadline:     deadline,
+			})
 		}
+		if cursor == "" {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query.Cursor = cursor
 	}
 	return runs, nil
+}
+
+// runHandlerOf is the handler the job's current run executes: the one fixed
+// at its Running transition, or the job's Handler on a record written before
+// RunHandler existed.
+func runHandlerOf(job *Job) string {
+	if job.RunHandler != "" {
+		return job.RunHandler
+	}
+	return job.Handler
+}
+
+// runPayloadOf is the payload the job's current run executes, fixed with
+// its handler at the Running transition.
+func runPayloadOf(job *Job) json.RawMessage {
+	if job.RunHandler != "" {
+		return job.RunPayload
+	}
+	return job.Payload
 }
 
 // CompleteRemoteRun reports the result of one remote run: result on success,
@@ -320,7 +409,7 @@ func (s *SchedulerEngine) completeRemoteRunElsewhere(ctx context.Context, ref Re
 		s.storageErrors.Add(1)
 		return ErrStorageError{Op: "CompleteRemoteRun", Cause: err}
 	}
-	if job.Status != JobStatusRunning || !IsRemoteHandler(job.Handler) || !ref.names(job) {
+	if job.Status != JobStatusRunning || !IsRemoteHandler(runHandlerOf(job)) || !ref.names(job) {
 		lock.Unlock()
 		return RemoteRunNotOpenError{Ref: ref, Reason: "the job is not running that run"}
 	}

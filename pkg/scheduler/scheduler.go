@@ -1573,6 +1573,10 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		if next.RunTimeout == 0 {
 			next.RunTimeout = s.config.DefaultTimeout
 		}
+		// The run executes the handler resolved above, whatever the record
+		// names now, and the payload it starts with.
+		next.RunHandler = job.Handler
+		next.RunPayload = current.Payload
 		return &next, nil
 	})
 	if errors.Is(err, errNoJobWrite) {
@@ -1628,6 +1632,9 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		}
 	}
 	lock.Unlock()
+	// The run as it started, before an outcome is applied to job: a remote
+	// result recorded again after a failed write starts from it.
+	runBase := *job
 
 	// Create execution record
 	exec := &JobExecution{
@@ -1688,6 +1695,12 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		// delivered it is always answered.
 		if waiter != nil && waiter.delivered() {
 			waiter.answer(remoteAnswer(waiter.ref, remoteRes, interrupted))
+			// A standalone engine has no other path to conclude the run: an
+			// outcome whose write failed keeps the run open here for the
+			// worker's retry until its deadline.
+			if !interrupted && remoteRes.err != nil && s.concluder == nil {
+				s.awaitRemoteRetry(ctx, runBase, exec.StartedAt, waiter, timeout)
+			}
 		}
 	}
 	recordResultUnlessTimedOut := func(res struct {
@@ -1911,7 +1924,13 @@ func (s *SchedulerEngine) persistJobOutcome(ctx context.Context, job *Job, apply
 
 	if err := s.storage.UpdateJob(ctx, write); err != nil {
 		s.storageErrors.Add(1)
-		runResultOf(ctx).noteWriteError(ErrStorageError{Op: "UpdateJob", Cause: err})
+		if res := runResultOf(ctx); res != nil {
+			// A remote worker waits on this run: it is told the result was
+			// not recorded and reports it again, so no history is written
+			// for an outcome the job does not carry.
+			res.noteWriteError(ErrStorageError{Op: "UpdateJob", Cause: err})
+			return false
+		}
 	}
 	return true
 }

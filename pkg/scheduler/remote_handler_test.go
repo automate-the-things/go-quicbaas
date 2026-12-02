@@ -123,16 +123,65 @@ func TestRemoteHandler_AStandaloneEngineReportsAFailedOutcomeWrite(t *testing.T)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, &JobResult{Success: true, Message: "renewed"}, nil)
+	result := &JobResult{Success: true, Message: "renewed"}
+	err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil)
 	var storageErr ErrStorageError
 	if !errors.As(err, &storageErr) {
 		t.Fatalf("a completion whose outcome failed to write: err = %v, want an ErrStorageError", err)
 	}
+	if got := storedJob(t, storage, job.ID).Status; got != JobStatusRunning {
+		t.Fatalf("job after the failed write is %s, want it still Running", got)
+	}
+	if got := len(history(t, storage, job.ID)); got != 0 {
+		t.Fatalf("history after the failed write has %d records, want none", got)
+	}
 
+	// The write failure clears and the worker resubmits the same result:
+	// the run is still open for it, and it is recorded once.
 	storage.errMu.Lock()
 	storage.updateJobErr = nil
 	storage.errMu.Unlock()
+	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); err != nil {
+		t.Fatalf("the resubmitted completion: %v, want it recorded", err)
+	}
 	waitDone(t, done)
+
+	stored := storedJob(t, storage, job.ID)
+	if stored.Status != JobStatusPending || stored.RunCount != 1 {
+		t.Fatalf("job after the retry is %s with run count %d, want Pending with 1", stored.Status, stored.RunCount)
+	}
+	executions := history(t, storage, job.ID)
+	if len(executions) != 1 || executions[0].Status != JobStatusCompleted || executions[0].Output != "renewed" {
+		t.Fatalf("history after the retry = %+v, want one completed record of the result", executions)
+	}
+	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
+		t.Fatalf("a third completion of the recorded run: %v, want ErrRemoteRunNotOpen", err)
+	}
+}
+
+func TestRemoteHandler_AStandaloneRunWhoseWriteFailedTimesOutWithoutARetry(t *testing.T) {
+	storage := newMockJobStorage()
+	engine := New(DefaultConfig(), storage)
+	job := seedRunningJob(t, storage, remoteJob(300*time.Millisecond))
+
+	done := fire(engine, job)
+	run := openRun(t, engine, job.ID)
+	storage.errMu.Lock()
+	storage.updateJobErr = errors.New("disk full")
+	storage.errMu.Unlock()
+	if err := engine.CompleteRemoteRun(context.Background(), run.RemoteRunRef, &JobResult{Success: true}, nil); err == nil {
+		t.Fatal("a completion whose outcome failed to write was reported as recorded")
+	}
+	storage.errMu.Lock()
+	storage.updateJobErr = nil
+	storage.errMu.Unlock()
+
+	// No retry comes: the execution still ends at the run's deadline, and
+	// the run does not stay Running.
+	waitDone(t, done)
+	if got := storedJob(t, storage, job.ID).Status; got == JobStatusRunning {
+		t.Fatalf("job after the deadline is %s, want the run concluded", got)
+	}
 }
 
 // TestRemoteHandler_AStandaloneEngineKeepsAFailedHistoryWritePending: a
@@ -344,6 +393,83 @@ func TestRemoteRunDeadlineSurvivesTimeoutUpdate(t *testing.T) {
 			waitDone(t, done)
 		})
 	}
+}
+
+// An update to Handler or Payload during a run applies to the next run: the
+// open run is offered only to the workers of the handler it started with,
+// with the payload it started with, so no second worker executes it.
+func TestRemoteRunKeepsItsHandlerAndPayloadThroughAnUpdate(t *testing.T) {
+	const other = "remote:other"
+	storage := newMockJobStorage()
+	engine := New(DefaultConfig(), storage)
+	engine.running.Store(true)
+	job := seedRunningJob(t, storage, remoteJob(time.Minute))
+
+	done := fire(engine, job)
+	run := openRun(t, engine, job.ID) // the first worker pulls the run
+
+	if _, err := engine.UpdateJob(context.Background(), job.ID, "tenant-a", &JobUpdateParams{
+		Handler: other,
+		Payload: []byte(`{"node":"node-b"}`),
+	}); err != nil {
+		t.Fatalf("UpdateJob: %v", err)
+	}
+	if updated := storedJob(t, storage, job.ID); updated.Handler != other {
+		t.Fatalf("STORED handler %q, want the update's %q", updated.Handler, other)
+	}
+
+	runs, err := engine.ListRemoteRuns(context.Background(), "tenant-a", []string{other})
+	if err != nil {
+		t.Fatalf("ListRemoteRuns: %v", err)
+	}
+	for _, r := range runs {
+		if r.JobID == job.ID {
+			t.Fatalf("the open run was offered to the updated handler's workers: %+v", r)
+		}
+	}
+	again := openRun(t, engine, job.ID)
+	if again.Handler != remoteRenew || string(again.Payload) != `{"node":"node-a"}` || !again.RemoteRunRef.same(run.RemoteRunRef) {
+		t.Fatalf("the run after the update = %+v, want the started run with its handler and payload", again)
+	}
+
+	if err := engine.CompleteRemoteRun(context.Background(), run.RemoteRunRef, &JobResult{Success: true}, nil); err != nil {
+		t.Fatalf("CompleteRemoteRun: %v", err)
+	}
+	waitDone(t, done)
+}
+
+// A local run whose job is changed to a remote handler is not offered to a
+// remote worker: it is already executing locally.
+func TestALocalRunIsNotOfferedToRemoteWorkersAfterAnUpdate(t *testing.T) {
+	storage := newMockJobStorage()
+	engine := New(DefaultConfig(), storage)
+	engine.running.Store(true)
+	started, release := make(chan struct{}), make(chan struct{})
+	if err := engine.RegisterHandler("local-renew", func(ctx context.Context, _ *Job) (*JobResult, error) {
+		close(started)
+		<-release
+		return &JobResult{Success: true}, nil
+	}); err != nil {
+		t.Fatalf("RegisterHandler: %v", err)
+	}
+	local := remoteJob(time.Minute)
+	local.Handler = "local-renew"
+	job := seedRunningJob(t, storage, local)
+
+	done := fire(engine, job)
+	<-started
+	if _, err := engine.UpdateJob(context.Background(), job.ID, "tenant-a", &JobUpdateParams{Handler: remoteRenew}); err != nil {
+		t.Fatalf("UpdateJob: %v", err)
+	}
+	runs, err := engine.ListRemoteRuns(context.Background(), "tenant-a", []string{remoteRenew})
+	if err != nil {
+		t.Fatalf("ListRemoteRuns: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("the local run was offered to remote workers: %+v", runs[0])
+	}
+	close(release)
+	waitDone(t, done)
 }
 
 // TestRemoteHandler_AStandaloneEngineRefusesARunItIsNotWaitingOn: with no
