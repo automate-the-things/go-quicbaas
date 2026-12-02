@@ -308,6 +308,10 @@ type amqpChannelState struct {
 	// pending is the Basic.Publish whose content header and body frames
 	// are still arriving; nil when none is.
 	pending *amqpPendingPublish
+	// txPublishes are the complete publications held on a transacted
+	// channel until Tx.Commit; Tx.Rollback and channel close discard
+	// them. Guarded by state.mu.
+	txPublishes []amqpPendingPublish
 }
 
 // amqpPendingPublish accumulates one publication's content: Basic.Publish
@@ -2114,6 +2118,11 @@ func (h *AMQPHandler) handleContentHeader(frame *AMQPFrame, state *amqpClientSta
 	p.bodySize = bodySize
 	if bodySize == 0 {
 		ch.pending = nil
+		if ch.transacted {
+			ch.txPublishes = append(ch.txPublishes, *p)
+			state.mu.Unlock()
+			return nil, nil
+		}
 	}
 	state.mu.Unlock()
 
@@ -2142,6 +2151,11 @@ func (h *AMQPHandler) handleContentBody(frame *AMQPFrame, state *amqpClientState
 	complete := uint64(len(p.body)) == p.bodySize
 	if complete {
 		ch.pending = nil
+		if ch.transacted {
+			ch.txPublishes = append(ch.txPublishes, *p)
+			state.mu.Unlock()
+			return nil, nil
+		}
 	}
 	state.mu.Unlock()
 
@@ -2490,16 +2504,30 @@ func (h *AMQPHandler) handleTxSelect(ctx context.Context, frame *AMQPFrame, args
 
 // handleTxCommit handles Tx.Commit.
 func (h *AMQPHandler) handleTxCommit(ctx context.Context, frame *AMQPFrame, args []byte, session *ws.Session, state *amqpClientState) ([]byte, error) {
-	state.mu.RLock()
+	state.mu.Lock()
 	ch := state.channels[frame.Channel]
 	transacted := ch != nil && ch.transacted
-	state.mu.RUnlock()
+	var pending []amqpPendingPublish
+	if transacted {
+		pending = ch.txPublishes
+		ch.txPublishes = nil
+	}
+	state.mu.Unlock()
 
 	if !transacted {
 		return h.buildChannelClose(frame.Channel, PreconditionFailed, "channel is not transacted", ClassTx, MethodTxCommit), nil
 	}
 
-	// In a full implementation, commit pending operations
+	// Publish the held publications in the order they were made.
+	var firstErr error
+	for _, p := range pending {
+		if err := h.publishRouted(p.exchange, p.routingKey, p.body); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
 
 	// Send Tx.Commit-Ok (no fields)
 	return h.buildMethodFrame(frame.Channel, ClassTx, MethodTxCommitOk, nil), nil
@@ -2507,16 +2535,17 @@ func (h *AMQPHandler) handleTxCommit(ctx context.Context, frame *AMQPFrame, args
 
 // handleTxRollback handles Tx.Rollback.
 func (h *AMQPHandler) handleTxRollback(ctx context.Context, frame *AMQPFrame, args []byte, session *ws.Session, state *amqpClientState) ([]byte, error) {
-	state.mu.RLock()
+	state.mu.Lock()
 	ch := state.channels[frame.Channel]
 	transacted := ch != nil && ch.transacted
-	state.mu.RUnlock()
+	if transacted {
+		ch.txPublishes = nil
+	}
+	state.mu.Unlock()
 
 	if !transacted {
 		return h.buildChannelClose(frame.Channel, PreconditionFailed, "channel is not transacted", ClassTx, MethodTxRollback), nil
 	}
-
-	// In a full implementation, rollback pending operations
 
 	// Send Tx.Rollback-Ok (no fields)
 	return h.buildMethodFrame(frame.Channel, ClassTx, MethodTxRollbackOk, nil), nil
