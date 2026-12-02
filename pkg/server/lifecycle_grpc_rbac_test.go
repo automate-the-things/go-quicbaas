@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -37,7 +36,7 @@ import (
 
 func TestQRDBGRPCRBACAuthorizer_NoNodeFailsClosed(t *testing.T) {
 	err := (&qrdbGRPCRBACAuthorizer{server: &Server{}}).Authorize(
-		context.Background(), &qrdbtransport.Identity{Subject: "alice", TenantID: "t1"}, "kv", "put")
+		context.Background(), &qrdbsdk.Identity{Subject: "alice", TenantID: "t1"}, "kv", "put")
 
 	var unavailable *QRDBNodeClientUnavailableError
 	require.ErrorAs(t, err, &unavailable)
@@ -52,10 +51,10 @@ func TestQRDBGRPCRBACAuthorizer_DelegatesToQRDB(t *testing.T) {
 	rbac := &qrdbGRPCRBACAuthorizer{server: s}
 	ctx := qrdbsdk.ContextWithTenant(context.Background(), tenant)
 
-	require.NoError(t, rbac.Authorize(ctx, &qrdbtransport.Identity{Subject: "alice", TenantID: tenant}, "kv/orders", "read"),
+	require.NoError(t, rbac.Authorize(ctx, &qrdbsdk.Identity{Subject: "alice", TenantID: tenant}, "kv/orders", "read"),
 		"a granted identity is allowed")
 
-	err = rbac.Authorize(ctx, &qrdbtransport.Identity{Subject: "bob", TenantID: tenant}, "kv/orders", "read")
+	err = rbac.Authorize(ctx, &qrdbsdk.Identity{Subject: "bob", TenantID: tenant}, "kv/orders", "read")
 	require.Error(t, err, "an ungranted identity is denied")
 	var rbacDenied *qrdbsdk.PermissionDeniedError
 	var abacDenied *qrdbsdk.ABACPolicyDeniedError

@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -61,6 +60,7 @@ func TestAuthorizedContextToQRDBIdentity(t *testing.T) {
 		Subject:  "alice",
 		TenantID: "t1",
 		Roles:    []string{"r1"},
+		Scopes:   []string{"kv:put"},
 	})
 	if got == nil {
 		t.Fatal("identity is nil")
@@ -68,12 +68,15 @@ func TestAuthorizedContextToQRDBIdentity(t *testing.T) {
 	if got.Subject != "alice" || got.TenantID != "t1" || !reflect.DeepEqual(got.Roles, []string{"r1"}) {
 		t.Fatalf("identity = %+v", got)
 	}
+	if !reflect.DeepEqual(got.ScopePermissions, []string{"kv:put"}) {
+		t.Fatalf("ScopePermissions = %v, want the token's verified scp [kv:put]", got.ScopePermissions)
+	}
 
 	empty := authorizedContextToQRDBIdentity(nil)
 	if empty == nil {
 		t.Fatal("nil AuthorizedContext projected to a nil identity")
 	}
-	if empty.Subject != "" || empty.TenantID != "" || len(empty.Roles) != 0 {
+	if empty.Subject != "" || empty.TenantID != "" || len(empty.Roles) != 0 || len(empty.ScopePermissions) != 0 {
 		t.Fatalf("nil AuthorizedContext projected to %+v, want empty", empty)
 	}
 }
@@ -88,14 +91,14 @@ type recordingRBACAuthorizer struct {
 }
 
 type rbacCall struct {
-	identity    *qrdbtransport.Identity
+	identity    *qrdbsdk.Identity
 	resource    string
 	action      string
 	qrdbTenant  string
 	tenantBound bool
 }
 
-func (r *recordingRBACAuthorizer) Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error {
+func (r *recordingRBACAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	tenant, ok := qrdbsdk.TenantFromContext(ctx)
 	r.calls = append(r.calls, rbacCall{identity: identity, resource: resource, action: action, qrdbTenant: tenant, tenantBound: ok})
 	if r.denyPerm != "" && r.denyPerm != resource+":"+action {
@@ -176,6 +179,9 @@ func TestGRPCRBAC_AsksTheMappedPermission(t *testing.T) {
 	}
 	if call.identity.Subject != "alice" || call.identity.TenantID != "t1" || !reflect.DeepEqual(call.identity.Roles, []string{"r1"}) {
 		t.Fatalf("identity = %+v", call.identity)
+	}
+	if !reflect.DeepEqual(call.identity.ScopePermissions, []string{"kv:put"}) {
+		t.Fatalf("ScopePermissions = %v, want [kv:put]", call.identity.ScopePermissions)
 	}
 	if !call.tenantBound || call.qrdbTenant != "t1" {
 		t.Fatalf("go-qrdb tenant on context = %q (bound %v), want t1", call.qrdbTenant, call.tenantBound)
