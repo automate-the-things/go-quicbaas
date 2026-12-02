@@ -291,6 +291,39 @@ describe('BackupView', () => {
     });
   });
 
+  it('disables every Restore while a create runs', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    });
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled());
+  });
+
+  it('does not restore from an open dialog while a create runs', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const dialog = await openRestore();
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    const confirm = within(dialog).getByRole('button', { name: 'Restore backup' });
+    expect(confirm).toBeDisabled();
+    await fireEvent.click(confirm);
+    expect(mockRestore).not.toHaveBeenCalled();
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() =>
+      expect(within(restoreDialog()).getByRole('button', { name: 'Restore backup' })).toBeEnabled(),
+    );
+    await fireEvent.click(within(restoreDialog()).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    expect(mockRestore).toHaveBeenCalledWith('backup-1');
+  });
+
   it('disables Restore for a backup with no shard data', async () => {
     render(BackupView);
     await waitFor(() => expect(screen.getByText('backup-2')).toBeInTheDocument());
