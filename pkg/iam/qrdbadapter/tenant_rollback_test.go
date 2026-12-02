@@ -26,6 +26,8 @@ type refusingPromptSeeder struct{ err error }
 
 func (s refusingPromptSeeder) SeedTenant(context.Context, string) error { return s.err }
 
+func (s refusingPromptSeeder) UnseedTenant(context.Context, string) error { return nil }
+
 func (f *failingRoleStorage) GetRole(context.Context, string, string) (*iam.Role, error) {
 	return nil, f.err
 }

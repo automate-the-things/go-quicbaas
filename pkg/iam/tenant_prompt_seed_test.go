@@ -54,6 +54,11 @@ func (s orderedPromptSeeder) SeedTenant(_ context.Context, tenantID string) erro
 	return s.err
 }
 
+func (s orderedPromptSeeder) UnseedTenant(_ context.Context, tenantID string) error {
+	s.order.steps = append(s.order.steps, "unprompts:"+tenantID)
+	return nil
+}
+
 // TestCreateTenant_SeedsPromptsAfterRoles proves the prompt set is copied
 // into a new tenant, and only once its roles exist.
 func TestCreateTenant_SeedsPromptsAfterRoles(t *testing.T) {
@@ -156,6 +161,8 @@ func (s cancellingPromptSeeder) SeedTenant(_ context.Context, _ string) error {
 	return s.err
 }
 
+func (s cancellingPromptSeeder) UnseedTenant(_ context.Context, _ string) error { return nil }
+
 // TestCreateTenant_PromptSeedFailureAfterCancelRollsBack proves a prompt-seed
 // failure on a request that timed out mid-seed still removes the roles and
 // the catalog record, so a retried create never finds a half-made tenant.
@@ -210,6 +217,8 @@ func (s pausingPromptSeeder) SeedTenant(_ context.Context, _ string) error {
 	s.entered <- struct{}{}
 	return <-s.release
 }
+
+func (s pausingPromptSeeder) UnseedTenant(_ context.Context, _ string) error { return nil }
 
 // tenantJSON returns the tenant as the REST GET serves it.
 func tenantJSON(t *testing.T, tenant *Tenant) map[string]interface{} {
@@ -332,7 +341,7 @@ func TestCreateTenant_CompletionMarkerFailureRollsBack(t *testing.T) {
 	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
 		t.Error("tenant still readable after its completion could not be recorded")
 	}
-	want := []string{"roles:burnin", "prompts:burnin", "unroles:burnin"}
+	want := []string{"roles:burnin", "prompts:burnin", "unprompts:burnin", "unroles:burnin"}
 	if !slices.Equal(order.steps, want) {
 		t.Errorf("steps = %v, want %v", order.steps, want)
 	}

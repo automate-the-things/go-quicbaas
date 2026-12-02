@@ -135,6 +135,35 @@ func TestSeeder_AFailedSeedDeletesItsOwnWrites(t *testing.T) {
 	}
 }
 
+func TestSeeder_UnseedTenantDeletesTheCopies(t *testing.T) {
+	f := newStoreFixture(t)
+	ctx := context.Background()
+	seeder := newTestSeeder(t, f.store)
+	if _, err := f.store.Save(ctx, charterRef(systemTenant(), ""), edit("system STOP:", 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := seeder.SeedTenant(ctx, testTenant); err != nil {
+		t.Fatalf("SeedTenant: %v", err)
+	}
+	if err := seeder.UnseedTenant(ctx, testTenant); err != nil {
+		t.Fatalf("UnseedTenant: %v", err)
+	}
+	for _, ref := range []Ref{charterRef(testTenant, ""), noteRef(testTenant)} {
+		if _, err := f.store.Get(ctx, ref); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s survived the unseed: %v", ref, err)
+		}
+	}
+	if err := seeder.UnseedTenant(ctx, testTenant); err != nil {
+		t.Fatalf("second UnseedTenant: %v", err)
+	}
+	if err := seeder.UnseedTenant(ctx, systemTenant()); err != nil {
+		t.Fatalf("UnseedTenant(system): %v", err)
+	}
+	if _, err := f.store.Get(ctx, charterRef(systemTenant(), "")); err != nil {
+		t.Fatalf("unseeding the system tenant removed its set: %v", err)
+	}
+}
+
 func TestSeeder_SeedTenantSkipsTheSystemTenant(t *testing.T) {
 	f := newStoreFixture(t)
 	ctx := context.Background()

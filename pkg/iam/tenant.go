@@ -96,9 +96,16 @@ type TenantRoleSeeder interface {
 // Implementations must be idempotent, must leave the system tenant alone (the
 // boot reconcile owns its set), and on failure must delete every record they
 // wrote before returning, because CreateTenant rolls back only its own steps.
+// UnseedTenant undoes a seed that succeeded when a later step of the creation
+// fails.
 type TenantPromptSeeder interface {
 	// SeedTenant copies the system prompt set into tenantID.
 	SeedTenant(ctx context.Context, tenantID string) error
+	// UnseedTenant deletes the prompt copies SeedTenant writes into
+	// tenantID. CreateTenant calls it to undo a seed that succeeded when a
+	// later step fails, because the tenant's deletion does not remove prompt
+	// records. Absent records are not an error.
+	UnseedTenant(ctx context.Context, tenantID string) error
 }
 
 // Tenant ID validation constraints.
@@ -374,11 +381,15 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	ready.Provisioning = false
 	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
 		cleanupCtx := context.WithoutCancel(ctx)
+		var unprompt error
+		if m.promptSeeder != nil {
+			unprompt = m.promptSeeder.UnseedTenant(cleanupCtx, tenantID)
+		}
 		var unseed error
 		if m.roleSeeder != nil {
 			unseed = m.roleSeeder.DeleteBuiltInRoles(cleanupCtx, tenantID)
 		}
-		return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrStorage, "iam.CreateTenant", "failed to record tenant creation complete")
+		return nil, dberrors.Wrapf(errors.Join(err, unprompt, unseed, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrStorage, "iam.CreateTenant", "failed to record tenant creation complete")
 	}
 	tenant = &ready
 
