@@ -436,14 +436,14 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 			}
 			next, err := encode()
 			if err != nil {
-				cancel(fmt.Errorf("%w: renewal failed: %v", errQRDBRAGLeaseLost, err))
+				cancel(fmt.Errorf("%w: renewal failed: %w", errQRDBRAGLeaseLost, err))
 				return
 			}
 			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), ttl/3)
 			swapped, err := kv.CompareAndSwap(rctx, key, held, next)
 			rcancel()
 			if err != nil {
-				cancel(fmt.Errorf("%w: renewal failed: %v", errQRDBRAGLeaseLost, err))
+				cancel(fmt.Errorf("%w: renewal failed: %w", errQRDBRAGLeaseLost, err))
 				return
 			}
 			if !swapped {
@@ -459,8 +459,12 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 		<-done
 		cancel(nil)
 		// A failed release leaves the lease to expire; the mutation's own
-		// outcome is already decided.
-		_, _ = kv.CompareAndDelete(context.WithoutCancel(ctx), key, held)
+		// outcome is already decided. The release is bounded by a third of
+		// the TTL, as each renewal is: its callers hold the node's document
+		// lock until it returns.
+		rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), ttl/3)
+		defer rcancel()
+		_, _ = kv.CompareAndDelete(rctx, key, held)
 	}
 	return opCtx, release, nil
 }
