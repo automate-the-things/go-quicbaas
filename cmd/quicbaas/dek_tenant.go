@@ -45,9 +45,13 @@ var dekTenantRetireVersion uint64
 
 // Flags of the encrypt, decrypt and rewrap verbs.
 var (
-	dekTenantPlaintext  string
-	dekTenantCiphertext string
-	dekTenantAAD        string
+	dekTenantPlaintext string
+	// dekTenantPlaintextStdin reads the data to seal from stdin.
+	dekTenantPlaintextStdin bool
+	// dekTenantPlaintextFile reads the data to seal from a file.
+	dekTenantPlaintextFile string
+	dekTenantCiphertext    string
+	dekTenantAAD           string
 )
 
 func createSDKTenantDEKClient() (quicbaas.QRDBDEKClient, error) {
@@ -187,23 +191,56 @@ func newDEKTenantEncryptCommand() *cobra.Command {
 		Long: `Seal data under the current version of the caller's tenant DEK keyring.
 
 The ciphertext is printed base64-encoded. --aad, when given, is bound into the
-ciphertext and must be presented unchanged to decrypt and rewrap.`,
-		Example: `  quicbaas dek tenant encrypt --plaintext "card 4111" --aad order-42
-  quicbaas dek tenant encrypt --plaintext secret --output json`,
+ciphertext and must be presented unchanged to decrypt and rewrap.
+
+The data to seal comes from exactly one of --plaintext-stdin, --plaintext-file
+or --plaintext. Prefer the first two: a --plaintext value is visible in shell
+history and the process list.`,
+		Example: `  printf 'card 4111' | quicbaas dek tenant encrypt --plaintext-stdin --aad order-42
+  quicbaas dek tenant encrypt --plaintext-file ./card.txt --output json
+  quicbaas dek tenant encrypt --plaintext "card 4111" --aad order-42`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !cmd.Flags().Changed("plaintext") {
-				return formatError(&DEKFlagInvalidError{Verb: "tenant encrypt", Flag: "plaintext", Reason: "is required"})
+			plaintext, err := tenantDEKPlaintext(cmd)
+			if err != nil {
+				return formatError(err)
 			}
-			req := &qrdbtransport.TenantDEKEncryptRequest{Plaintext: []byte(dekTenantPlaintext), AAD: tenantDEKAAD()}
+			req := &qrdbtransport.TenantDEKEncryptRequest{Plaintext: plaintext, AAD: tenantDEKAAD()}
 			return runDEKTenantCall(cmd, "encrypt", func(ctx context.Context, c quicbaas.QRDBDEKClient) (*qrdbtransport.TenantDEKEncryptResponse, error) {
 				return c.TenantDEKEncrypt(ctx, req)
 			}, formatTenantDEKEncrypt)
 		},
 	}
-	cmd.Flags().StringVar(&dekTenantPlaintext, "plaintext", "", "Data to seal (required)")
+	cmd.Flags().StringVar(&dekTenantPlaintext, "plaintext", "", "Data to seal; visible in shell history, prefer --plaintext-stdin or --plaintext-file")
+	cmd.Flags().BoolVar(&dekTenantPlaintextStdin, "plaintext-stdin", false, "Read the data to seal from stdin")
+	cmd.Flags().StringVar(&dekTenantPlaintextFile, "plaintext-file", "", "Read the data to seal from a file")
+	cmd.MarkFlagsMutuallyExclusive("plaintext", "plaintext-stdin", "plaintext-file")
 	cmd.Flags().StringVar(&dekTenantAAD, "aad", "", "Associated data bound into the ciphertext")
 	return cmd
+}
+
+// tenantDEKPlaintext returns the data to seal from whichever of
+// --plaintext-stdin, --plaintext-file or --plaintext was given. Cobra has
+// already refused more than one; none is refused as required.
+func tenantDEKPlaintext(cmd *cobra.Command) ([]byte, error) {
+	switch {
+	case dekTenantPlaintextStdin:
+		value, err := readSecretValueStdin(cmd)
+		if err != nil {
+			return nil, &DEKFlagInvalidError{Verb: "tenant encrypt", Flag: "plaintext-stdin", Reason: "cannot be read: " + err.Error()}
+		}
+		return value, nil
+	case cmd.Flags().Changed("plaintext-file"):
+		value, err := readSecretValueFile(dekTenantPlaintextFile)
+		if err != nil {
+			return nil, &DEKFlagInvalidError{Verb: "tenant encrypt", Flag: "plaintext-file", Reason: "cannot be read: " + err.Error()}
+		}
+		return value, nil
+	case cmd.Flags().Changed("plaintext"):
+		return []byte(dekTenantPlaintext), nil
+	default:
+		return nil, &DEKFlagInvalidError{Verb: "tenant encrypt", Flag: "plaintext", Reason: "is required"}
+	}
 }
 
 func newDEKTenantDecryptCommand() *cobra.Command {

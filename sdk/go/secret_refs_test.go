@@ -122,6 +122,26 @@ func TestSecretResolverRegistry_KMSEnsure(t *testing.T) {
 	}
 }
 
+// TestSecretResolverRegistry_KMSEnsureWipesTheReturnedBytes checks that the
+// bytes EnsureSecret hands back are zeroed once the value is resolved, as a
+// stored secret's are.
+func TestSecretResolverRegistry_KMSEnsureWipesTheReturnedBytes(t *testing.T) {
+	stub := &secretRefStubClient{ensured: []byte("ZW5zdXJlZA==")}
+	reg := NewSecretResolverRegistry(stub)
+	v, err := reg.Resolve(context.Background(), "kms://app/token?ensure=true&len=32&enc=base64")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if got := v.String(); got != "ZW5zdXJlZA==" {
+		t.Fatalf("value = %q, want %q", got, "ZW5zdXJlZA==")
+	}
+	for i, b := range stub.ensured {
+		if b != 0 {
+			t.Fatalf("ensured byte %d = %#x after resolve, want it wiped", i, b)
+		}
+	}
+}
+
 func TestSecretResolverRegistry_MissingSecretErrors(t *testing.T) {
 	stub := &secretRefStubClient{stored: map[string][]byte{}}
 	reg := NewSecretResolverRegistry(stub)
