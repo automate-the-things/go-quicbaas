@@ -97,6 +97,19 @@ func TestArchiveStorage_WriteOnly(t *testing.T) {
 	assert.NoError(t, s.Close())
 }
 
+func TestIsArchiveOnly(t *testing.T) {
+	assert.True(t, IsArchiveOnly(NewArchiveStorage("glacier", &recordingArchiver{})), "archive store")
+	assert.False(t, IsArchiveOnly(NewMemoryStorage()), "memory store")
+	assert.False(t, IsArchiveOnly(nil), "nil store")
+
+	for _, typ := range []string{"glacier", "azurearchive", "Glacier", "AZUREARCHIVE"} {
+		assert.True(t, IsArchiveOnlyType(typ), typ)
+	}
+	for _, typ := range []string{"s3", "azure", "memory", "local", ""} {
+		assert.False(t, IsArchiveOnlyType(typ), typ)
+	}
+}
+
 func TestCreateStorageBackendByType_ArchiveBackends(t *testing.T) {
 	tests := []struct {
 		name     string
