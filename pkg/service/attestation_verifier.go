@@ -907,7 +907,7 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
 
-	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, launchPCRsFromReset(host), result)
+	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
 		return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
 	}
@@ -1016,7 +1016,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, host *orchestration.HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -1056,7 +1056,28 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	}
 	// A launch register the measurement log replays from reset is judged by
 	// the launch-log check, not by a fixed cumulative digest. A reference
-	// that names only such registers keeps the full comparison.
+	// that names only such registers keeps the full comparison. A reference
+	// that names such a register lists the launches it approves: each logged
+	// launch's from-reset value must be one of them before the register's
+	// cumulative value is excluded.
+	for idx := range exclude {
+		listed, named := reference[idx]
+		if !named || host == nil {
+			continue
+		}
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != orchestration.MeasurementLogLaunch {
+				continue
+			}
+			value := launchFromReset(bankHash, e.Measurement)
+			if !admits(listed, value) {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
+						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"},
+					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
+			}
+		}
+	}
 	if len(exclude) > 0 {
 		boot := make(map[int][][]byte, len(reference))
 		for idx, value := range reference {
@@ -1076,6 +1097,19 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
+}
+
+// launchFromReset is the value one launch of measurement leaves in a register
+// at its reset value, by the extend rule ReplayMeasurementLog applies:
+// H(zero || H(measurement)) in the bank's hash.
+func launchFromReset(bankHash crypto.Hash, measurement []byte) []byte {
+	h := bankHash.New()
+	h.Write(measurement)
+	digest := h.Sum(nil)
+	h = bankHash.New()
+	h.Write(make([]byte, bankHash.Size()))
+	h.Write(digest)
+	return h.Sum(nil)
 }
 
 // launchPCRsFromReset returns the launch registers the evidence's measurement

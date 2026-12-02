@@ -13,3 +13,6 @@
 - Measured container launch (#1685): after a manifest-signer rotation, a
   higher-version cluster manifest from the newly endorsed signer replaces the
   stored one; the stored version still orders writes against rollback.
+- Measured container launch (#1685): when the signed reference values name a
+  launch register, every launch logged on it must be one they list; a launch
+  they do not list fails the baseline check.

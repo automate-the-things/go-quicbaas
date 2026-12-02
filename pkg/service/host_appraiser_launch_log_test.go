@@ -247,4 +247,38 @@ func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
 			t.Fatalf("appraisal = %+v: a boot register off the baseline must not verify", appraisal)
 		}
 	})
+
+	appraiseUnder := func(t *testing.T, referenceValues string) *orchestration.HostAppraisal {
+		t.Helper()
+		ev := w.hostEvidence(t, map[uint32][]byte{7: zero, 16: launched}, referenceValues)
+		ev.PCRBank = "sha256"
+		ev.LaunchPCRs = []uint32{16}
+		ev.LaunchLog = log
+		appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+		if err != nil {
+			t.Fatalf("AppraiseHost: %v", err)
+		}
+		return appraisal
+	}
+
+	t.Run("UnlistedLaunchIsRefused", func(t *testing.T) {
+		// Reference values that name the launch register list the launches
+		// they approve; a launch they do not list is refused, however
+		// consistent its log.
+		w.putReferenceValues(t, "boot-launch", map[uint32][]byte{7: zero, 16: bytes.Repeat([]byte{0x33}, sha256.Size)})
+		appraisal := appraiseUnder(t, "boot-launch")
+		if appraisal.Verified {
+			t.Fatalf("appraisal = %+v: a launch the reference values do not list must not verify", appraisal)
+		}
+		if failureOf(appraisal, AppraisalCheckBaseline) == nil {
+			t.Fatalf("failures %+v do not name the baseline check", appraisal.Failures)
+		}
+	})
+
+	t.Run("ListedLaunchIsAdmitted", func(t *testing.T) {
+		w.putReferenceValues(t, "boot-listed-launch", map[uint32][]byte{7: zero, 16: launched})
+		if appraisal := appraiseUnder(t, "boot-listed-launch"); !appraisal.Verified {
+			t.Fatalf("appraisal = %+v: a launch the reference values list must verify", appraisal)
+		}
+	})
 }
