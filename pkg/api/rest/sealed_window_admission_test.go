@@ -19,6 +19,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -129,4 +130,63 @@ func TestRESTSealedWindowAdmission_UnsealWaitsForRequestsInFlight(t *testing.T) 
 	}
 	releaseOther()
 	<-done
+}
+
+// TestRESTSealedWindowAdmission_TimedOutHandlerKeepsAdmission checks that a
+// request the timeout middleware gave up on keeps its admission until its
+// handler returns, so an unseal cannot run beside it.
+func TestRESTSealedWindowAdmission_TimedOutHandlerKeepsAdmission(t *testing.T) {
+	s := newSealedGateRESTServer(t, &restSealedProbe{sealed: true})
+	s.config.RequestTimeout = 50 * time.Millisecond
+	finish := make(chan struct{})
+	entered := make(chan struct{})
+	s.SetBarrierService(&fakeBarrierService{unsealFn: func(context.Context, []byte) error {
+		close(entered)
+		<-finish // keeps running after the request timed out
+		return nil
+	}})
+	var admission qrdbsealedwindow.Admission
+	listener := &admissionListener{admission: &admission}
+	listener.sealed.Store(true)
+	s.SetSealedWindowAdmission(listener)
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/barrier/unseal", strings.NewReader("{}")))
+		done <- rec
+	}()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		close(finish)
+		t.Fatal("the unseal handler never ran")
+	}
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(2 * time.Second):
+		close(finish)
+		t.Fatal("the request did not time out")
+	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	admitted := make(chan struct{})
+	go func() {
+		release := admission.Admit(false)
+		release()
+		close(admitted)
+	}()
+	select {
+	case <-admitted:
+		close(finish)
+		t.Fatal("admission was released while the timed-out unseal handler still ran")
+	case <-waitBriefly():
+	}
+	close(finish)
+	select {
+	case <-admitted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("admission was not released when the unseal handler returned")
+	}
 }
