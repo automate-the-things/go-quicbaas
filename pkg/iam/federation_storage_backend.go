@@ -279,9 +279,19 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 		return err
 	}
 	if err := s.kv.Put(ctx, extKey, []byte(link.ID)); err != nil {
+		// Best effort: a record without its index would block nothing but
+		// would still be a link of the user; remove it.
+		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
 		return err
 	}
-	return s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID))
+	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
+		// Best effort: remove what this write already stored, so the
+		// external subject is not left bound to a half-written link.
+		_ = s.kv.Delete(ctx, extKey)
+		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
+		return err
+	}
+	return nil
 }
 
 // GetLink decodes the tenant from the link id and reads the record.

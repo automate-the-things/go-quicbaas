@@ -1398,6 +1398,11 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
 		// The user was provisioned for this link only; a refused link removes
 		// it, so a retry through the current provider can provision it again.
+		// A link the failed write left behind goes first; while it cannot be
+		// removed the user stays, so no link points at a removed user.
+		if rbErr := m.linkStorage.DeleteLink(ctx, identity.ID); rbErr != nil && !dberrors.IsNotFound(rbErr) {
+			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to remove the link written for a refused login", rbErr))
+		}
 		if rbErr := m.identityStore.DeleteUser(ctx, state.TenantID, user.ID); rbErr != nil {
 			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to remove the user provisioned for a refused link", rbErr))
 		}
