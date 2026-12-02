@@ -31,9 +31,10 @@ type RegistryHandlerConfig struct {
 	Backend OCIDistBackend
 	// Identity returns the caller's workload identity.
 	Identity IdentityFunc
-	// Auth verifies attestation evidence and holds sessions. It may be
-	// nil only when Attestation is set explicitly with RequireAttestation
-	// false; with a nil Auth the challenge route is not mounted.
+	// Auth verifies attestation evidence, holds sessions and evaluates
+	// the registry policy. It is always required: the policy authorizes
+	// every request, with or without attestation. The challenge route is
+	// mounted only when attestation is required.
 	Auth *ociregistry.RegistryAuthHandler
 	// Attestation says whether the gates require attestation. Nil selects
 	// ociregistry.DefaultAttestationConfig() (attestation required);
@@ -66,7 +67,7 @@ func NewRegistryHandler(cfg RegistryHandlerConfig) (http.Handler, error) {
 		logger = slog.Default()
 	}
 	root := mux.NewRouter()
-	if cfg.Auth != nil {
+	if att.RequireAttestation {
 		if err := RegisterAttestationChallengeRoute(root, cfg.Identity, cfg.Auth); err != nil {
 			return nil, err
 		}
