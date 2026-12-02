@@ -125,27 +125,27 @@ const (
 // provider when it has linked accounts or its link store cannot say it has
 // none. It fails closed: a link lookup that errors refuses the delete, and so
 // does a context whose caller grant decider is missing or denies.
-func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) error {
+func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) (granted bool, err error) {
 	permission := providerDeleteGrantResource + ":" + providerDeleteGrantAction
 	linked, err := m.HasProviderLinks(ctx, provider.TenantID, provider.ID)
 	if err != nil {
-		return &dberrors.QBError{
+		return false, &dberrors.QBError{
 			Code: dberrors.ErrForbidden,
 			Op:   "iam.federation.delete",
 			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Undecided: true, Cause: err},
 		}
 	}
 	if !linked {
-		return nil
+		return false, nil
 	}
 	if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
-		return &dberrors.QBError{
+		return false, &dberrors.QBError{
 			Code: dberrors.ErrForbidden,
 			Op:   "iam.federation.delete",
 			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Cause: err},
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // ensureNoRemainingLinks refuses registering provider under an ID that

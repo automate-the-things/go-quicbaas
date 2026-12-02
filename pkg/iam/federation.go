@@ -159,9 +159,11 @@ type DefaultFederationManager struct {
 	// write; DeleteProvider holds it exclusively. A write that passed its
 	// check therefore lands before the delete, which removes it, and a
 	// write that checks after the delete finds the provider gone or
-	// re-registered and is refused. The lock orders writes on this manager
-	// only; across managers sharing storage, each link carries the Created
-	// time of the provider it was made for and resolves only under it.
+	// re-registered and is refused. The lock orders writers on this server
+	// only: a writer on another server sharing storage can commit after the
+	// delete's link check. Such a link carries the Created time of the
+	// provider it was made for, so it resolves only under it, and the delete
+	// removes links only under the caller's roles:assign.
 	providerLinkMu sync.RWMutex
 
 	// linkGuard decides whether an existing local account may receive a
@@ -474,8 +476,9 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// No link write runs from here through the removal of the provider
-	// record: a write that passed its provider check finishes first and its
-	// link is removed below, and a later write finds the provider gone.
+	// record on this server: a write that passed its provider check finishes
+	// first and its link takes the grant below, and a later write finds the
+	// provider marked or gone.
 	m.providerLinkMu.Lock()
 	defer m.providerLinkMu.Unlock()
 
@@ -496,10 +499,8 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 			"failed to mark provider for deletion", err)
 	}
 
-	// Removing linked accounts takes roles:assign from the caller, decided
-	// here so every transport that reaches this delete carries it.
-	if err := m.requireProviderDeleteGrant(ctx, provider); err != nil {
-		// A refused delete opens the provider to links again.
+	// A refused delete opens the provider to links again.
+	refuse := func(err error) error {
 		if clearErr := m.setDeletePending(ctx, provider, false); clearErr != nil {
 			err = errors.Join(err, NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 				"failed to clear the deletion marker", clearErr))
@@ -509,13 +510,33 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return err
 	}
 
+	// Removing linked accounts takes roles:assign from the caller, decided
+	// here so every transport that reaches this delete carries it.
+	granted, err := m.requireProviderDeleteGrant(ctx, provider)
+	if err != nil {
+		return refuse(err)
+	}
+	if !granted {
+		// A link writer on another server may have passed its provider
+		// check before the marker landed and committed since: links that
+		// appeared take the grant now.
+		if granted, err = m.requireProviderDeleteGrant(ctx, provider); err != nil {
+			return refuse(err)
+		}
+	}
+
 	// The provider's account links go with it, before the provider record,
 	// so that no later provider under this ID finds them. A delete whose
-	// links cannot be removed is refused.
-	if err := m.removeProviderLinks(ctx, provider); err != nil {
-		m.logProviderEvent(ctx, provider, "delete", false,
-			map[string]interface{}{"error": err.Error()})
-		return err
+	// links cannot be removed is refused. Only a caller holding roles:assign
+	// removes links: an ungranted delete removes none, and a link committed
+	// after its check is stamped with the deleted incarnation, so it never
+	// resolves, and keeps the ID from being registered again.
+	if granted {
+		if err := m.removeProviderLinks(ctx, provider); err != nil {
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
 	}
 
 	if err := m.providerStorage.DeleteProvider(ctx, tenantID, providerID); err != nil {
