@@ -63,6 +63,12 @@ func (allowPolicy) Evaluate(context.Context, string, map[string]any) (*ociregist
 	return &ociregistry.PolicyDecision{Allow: true}, nil
 }
 
+type denyPolicy struct{}
+
+func (denyPolicy) Evaluate(context.Context, string, map[string]any) (*ociregistry.PolicyDecision, error) {
+	return &ociregistry.PolicyDecision{Allow: false, Reason: "denied by test policy"}, nil
+}
+
 // memSessions is an in-memory session store.
 type memSessions struct {
 	mu sync.Mutex
@@ -95,7 +101,12 @@ func (s *memSessions) Delete(_ context.Context, entityType, key string) error {
 
 func newGateAuth(t *testing.T, attestor *gateAttestor) *ociregistry.RegistryAuthHandler {
 	t.Helper()
-	h, err := ociregistry.NewRegistryAuthHandler(attestor, allowPolicy{}, &memSessions{})
+	return newGateAuthWithPolicy(t, attestor, allowPolicy{})
+}
+
+func newGateAuthWithPolicy(t *testing.T, attestor *gateAttestor, policy ociregistry.PolicyEngine) *ociregistry.RegistryAuthHandler {
+	t.Helper()
+	h, err := ociregistry.NewRegistryAuthHandler(attestor, policy, &memSessions{})
 	require.NoError(t, err)
 	return h
 }
@@ -118,12 +129,22 @@ func gateRouter(t *testing.T, auth *ociregistry.RegistryAuthHandler, cfg ociregi
 // certificate with uri as its URI SAN.
 func peerRequest(t *testing.T, method, target, uri string) *http.Request {
 	t.Helper()
+	if uri == "" {
+		return peerRequestURIs(t, method, target)
+	}
+	return peerRequestURIs(t, method, target, uri)
+}
+
+// peerRequestURIs builds a request whose verified leaf carries every uri as
+// a URI SAN, in order.
+func peerRequestURIs(t *testing.T, method, target string, uris ...string) *http.Request {
+	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
 	leaf := &x509.Certificate{}
-	if uri != "" {
+	for _, uri := range uris {
 		u, err := url.Parse(uri)
 		require.NoError(t, err)
-		leaf.URIs = []*url.URL{u}
+		leaf.URIs = append(leaf.URIs, u)
 	}
 	req.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}}
 	return req
@@ -342,10 +363,21 @@ func TestAttestedGates_AttestorFailureIs403(t *testing.T) {
 }
 
 func TestAttestedGates_AttestationOffNeedsIdentityOnly(t *testing.T) {
-	router := gateRouter(t, nil, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+	router := gateRouter(t, newGateAuth(t, &gateAttestor{}), ociregistry.RegistryAttestationConfig{RequireAttestation: false})
 
 	rec := serve(router, peerRequest(t, http.MethodGet, "/v2/", pusherID))
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	rec = serve(router, httptest.NewRequest(http.MethodGet, "/v2/", nil))
+	requireOCIError(t, rec, http.StatusUnauthorized, "UNAUTHORIZED")
+}
+
+func TestAttestedGates_AttestationOffPolicyDenyIs403(t *testing.T) {
+	router := gateRouter(t, newGateAuthWithPolicy(t, &gateAttestor{}, denyPolicy{}),
+		ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+
+	rec := serve(router, peerRequest(t, http.MethodGet, "/v2/", pusherID))
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
 
 	rec = serve(router, httptest.NewRequest(http.MethodGet, "/v2/", nil))
 	requireOCIError(t, rec, http.StatusUnauthorized, "UNAUTHORIZED")
@@ -360,6 +392,9 @@ func TestAttestedGates_RefusesMissingArguments(t *testing.T) {
 
 	_, err = NewAttestedGates(VerifiedPeerIdentity, nil, ociregistry.DefaultAttestationConfig())
 	var noHandler *AttestationHandlerRequiredError
+	require.ErrorAs(t, err, &noHandler)
+
+	_, err = NewAttestedGates(VerifiedPeerIdentity, nil, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
 	require.ErrorAs(t, err, &noHandler)
 
 	root := mux.NewRouter()

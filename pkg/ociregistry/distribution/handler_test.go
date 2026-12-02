@@ -98,6 +98,7 @@ func TestRegistryHandler_AttestationOffNeedsIdentityOnly(t *testing.T) {
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
 		Identity:    VerifiedPeerIdentity,
+		Auth:        newGateAuth(t, &gateAttestor{}),
 		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
 	require.NoError(t, err)

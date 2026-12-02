@@ -20,7 +20,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -61,16 +63,68 @@ func wireRegistry(t *testing.T) http.Handler {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reg.Close() })
 
+	auth, err := ociregistry.NewRegistryAuthHandler(wireAttestor{}, wirePolicy{}, &wireSessions{})
+	require.NoError(t, err)
+
 	h, err := distribution.NewRegistryHandler(distribution.RegistryHandlerConfig{
 		Logger:  logger,
 		Backend: reg,
 		Identity: func(*http.Request) (string, bool) {
 			return "spiffe://example.test/workload/wire", true
 		},
+		Auth:        auth,
 		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
 	require.NoError(t, err)
 	return h
+}
+
+// wireAttestor is a no-op attestor: attestation is off on the wire registry.
+type wireAttestor struct{}
+
+func (wireAttestor) VerifyQuote(context.Context, []byte, []byte, []byte, []byte) (map[int][]byte, error) {
+	return map[int][]byte{}, nil
+}
+
+func (wireAttestor) GenerateNonce(context.Context) ([]byte, error) {
+	return []byte("wire-nonce"), nil
+}
+
+// wirePolicy allows every request.
+type wirePolicy struct{}
+
+func (wirePolicy) Evaluate(context.Context, string, map[string]any) (*ociregistry.PolicyDecision, error) {
+	return &ociregistry.PolicyDecision{Allow: true}, nil
+}
+
+// wireSessions is an in-memory session store.
+type wireSessions struct {
+	mu sync.Mutex
+	m  map[string][]byte
+}
+
+func (s *wireSessions) Put(_ context.Context, entityType, key string, value []byte, _ time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil {
+		s.m = make(map[string][]byte)
+	}
+	s.m[entityType+"/"+key] = append([]byte(nil), value...)
+	return nil
+}
+
+func (s *wireSessions) Get(_ context.Context, entityType, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.m[entityType+"/"+key]
+	return v, ok, nil
+}
+
+func (s *wireSessions) Delete(_ context.Context, entityType, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, entityType+"/"+key)
+	return nil
 }
 
 // TestSDKImagesWire pushes and pulls an image and a referrer through the
