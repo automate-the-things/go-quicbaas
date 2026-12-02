@@ -588,6 +588,9 @@ type fakeRAGKV struct {
 	// casBlock, when set, makes CompareAndSwap of a lease key wait for it
 	// to close or for the caller's context to end.
 	casBlock chan struct{}
+	// cadBlock, when set, makes CompareAndDelete of a lease key wait for it
+	// to close or for the caller's context to end.
+	cadBlock chan struct{}
 }
 
 var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
@@ -683,7 +686,17 @@ func (f *fakeRAGKV) CompareAndSwap(ctx context.Context, key string, expected, ne
 	return true, nil
 }
 
-func (f *fakeRAGKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+func (f *fakeRAGKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	f.mu.Lock()
+	block := f.cadBlock
+	f.mu.Unlock()
+	if block != nil && strings.HasPrefix(key, "raglease:") {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if cur, ok := f.m[key]; !ok || !bytes.Equal(cur, expected) {
@@ -856,6 +869,50 @@ func TestQRDBRAG_HungRenewalCancelsTheMutation(t *testing.T) {
 	}
 	meta, _ := kv.get(qrdbRAGDocMetaKey("docs", "doc-1"))
 	assert.NotNil(t, meta, "the delete wrote nothing once its lease was lost")
+}
+
+// A lease release whose delete never finishes does not hold the document:
+// the delete returns, the node's document lock is free, and the next
+// mutation takes the unreleased lease over once it has expired.
+func TestQRDBRAG_HungReleaseDoesNotHoldTheDocument(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	svc := qrdbRAGShortLeaseNode(vec, kv)
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	kv.mu.Lock()
+	kv.cadBlock = block
+	kv.mu.Unlock()
+
+	delc := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+		delc <- err
+	}()
+	select {
+	case <-delc:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delete did not return within 2s of a release that never finishes")
+	}
+
+	ingc := make(chan error, 1)
+	go func() {
+		_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+			DocumentID:  "doc-1",
+			Text:        "New pears paragraph.",
+			Namespace:   "docs",
+			ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+		})
+		ingc <- err
+	}()
+	select {
+	case err := <-ingc:
+		require.NoError(t, err, "the next mutation takes the unreleased lease over once expired")
+	case <-time.After(2 * time.Second):
+		t.Fatal("the ingest did not return within 2s after the delete")
+	}
 }
 
 // A node whose renewals failed past its lease's TTL writes nothing once
