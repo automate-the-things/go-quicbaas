@@ -170,6 +170,100 @@ func TestVolumeRuntimeReleasesOnFailedStart(t *testing.T) {
 	}
 }
 
+// idAndErrRuntime starts the container and then fails, returning both the
+// container's id and the error, as a runtime whose post-launch check fails
+// does.
+type idAndErrRuntime struct {
+	*launchRecorder
+	err error
+}
+
+func (r *idAndErrRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
+	id, err := r.launchRecorder.Run(ctx, spec)
+	if err != nil {
+		return "", err
+	}
+	return id, r.err
+}
+
+func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
+	p, err := r.launchRecorder.RunInteractive(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return p, r.err
+}
+
+func newIDAndErrVolumeRuntime(t *testing.T, inner *idAndErrRuntime) (*VolumeRuntime, *fakeVolumeProvider) {
+	t.Helper()
+	prov := newFakeVolumeProvider()
+	att, err := NewVolumeAttacher(prov, "node-1", t.TempDir())
+	if err != nil {
+		t.Fatalf("NewVolumeAttacher: %v", err)
+	}
+	vr, err := NewVolumeRuntime(inner, att)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime: %v", err)
+	}
+	t.Cleanup(func() { _ = vr.Close() })
+	return vr, prov
+}
+
+func TestVolumeRuntimeRunRemovesAPartlyStartedContainer(t *testing.T) {
+	launches := map[string]func(*VolumeRuntime) error{
+		"Run": func(vr *VolumeRuntime) error {
+			_, err := vr.Run(context.Background(), volumeSpec())
+			return err
+		},
+		"RunInteractive": func(vr *VolumeRuntime) error {
+			_, err := vr.RunInteractive(context.Background(), volumeSpec())
+			return err
+		},
+	}
+	for name, launch := range launches {
+		t.Run(name+"/removed then released", func(t *testing.T) {
+			cause := errors.New("verify image")
+			inner := &idAndErrRuntime{launchRecorder: &launchRecorder{}, err: cause}
+			vr, prov := newIDAndErrVolumeRuntime(t, inner)
+			err := launch(vr)
+			if !errors.Is(err, cause) {
+				t.Fatalf("launch = %v, want it to wrap %v", err, cause)
+			}
+			if want := []string{"ctr-svc"}; !reflect.DeepEqual(inner.removed, want) {
+				t.Fatalf("removed %v, want %v", inner.removed, want)
+			}
+			if got := countCalls(prov.calls, "detach "); got != 2 {
+				t.Errorf("detaches = %d, want 2 (calls %v)", got, prov.calls)
+			}
+		})
+		t.Run(name+"/kept when removal fails", func(t *testing.T) {
+			cause := errors.New("verify image")
+			removeErr := errors.New("remove refused")
+			inner := &idAndErrRuntime{launchRecorder: &launchRecorder{removeErr: removeErr}, err: cause}
+			vr, prov := newIDAndErrVolumeRuntime(t, inner)
+			err := launch(vr)
+			if !errors.Is(err, cause) || !errors.Is(err, removeErr) {
+				t.Fatalf("launch = %v, want it to join %v and %v", err, cause, removeErr)
+			}
+			if got := countCalls(prov.calls, "detach "); got != 0 {
+				t.Fatalf("detaches = %d, want 0 while the container may run (calls %v)", got, prov.calls)
+			}
+			if got := len(vr.Attached("ctr-svc")); got != 2 {
+				t.Fatalf("tracked volumes = %d, want 2", got)
+			}
+			inner.mu.Lock()
+			inner.removeErr = nil
+			inner.mu.Unlock()
+			if err := vr.Remove(context.Background(), "ctr-svc"); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if got := countCalls(prov.calls, "detach "); got != 2 {
+				t.Errorf("detaches = %d, want 2 after the later Remove (calls %v)", got, prov.calls)
+			}
+		})
+	}
+}
+
 func TestVolumeRuntimeReleasesOnStopAndRemove(t *testing.T) {
 	vr, inner, prov, _ := newTestVolumeRuntime(t)
 	ctx := context.Background()
