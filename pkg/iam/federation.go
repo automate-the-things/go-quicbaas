@@ -491,9 +491,7 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	// The marker goes on the stored provider before the link check, so a
 	// link writer on any server whose provider check runs from here on
 	// refuses the provider.
-	marked := *provider
-	marked.DeletePending = true
-	if err := m.providerStorage.UpdateProvider(ctx, &marked); err != nil {
+	if err := m.setDeletePending(ctx, provider, true); err != nil {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to mark provider for deletion", err)
 	}
@@ -502,9 +500,7 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	// here so every transport that reaches this delete carries it.
 	if err := m.requireProviderDeleteGrant(ctx, provider); err != nil {
 		// A refused delete opens the provider to links again.
-		unmarked := marked
-		unmarked.DeletePending = false
-		if clearErr := m.providerStorage.UpdateProvider(ctx, &unmarked); clearErr != nil {
+		if clearErr := m.setDeletePending(ctx, provider, false); clearErr != nil {
 			err = errors.Join(err, NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 				"failed to clear the deletion marker", clearErr))
 		}

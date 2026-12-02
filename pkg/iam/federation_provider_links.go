@@ -31,6 +31,24 @@ type ProviderLinkRemover interface {
 	DeleteLinksForProvider(ctx context.Context, tenantID, providerID string) ([]*FederatedIdentity, error)
 }
 
+// ProviderDeleteMarker is implemented by a provider store that can set or
+// clear a stored provider's deletion marker without validating the record,
+// so a provider stored before a later validation rule can still be deleted.
+type ProviderDeleteMarker interface {
+	SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error
+}
+
+// setDeletePending sets or clears provider's deletion marker in the store,
+// through ProviderDeleteMarker when the store implements it.
+func (m *DefaultFederationManager) setDeletePending(ctx context.Context, provider *ExternalProvider, pending bool) error {
+	if marker, ok := m.providerStorage.(ProviderDeleteMarker); ok {
+		return marker.SetProviderDeletePending(ctx, provider.TenantID, provider.ID, pending)
+	}
+	updated := *provider
+	updated.DeletePending = pending
+	return m.providerStorage.UpdateProvider(ctx, &updated)
+}
+
 // ProviderLinksRemainError reports that a provider ID cannot be registered
 // because account links naming it still exist, or because whether any exist
 // could not be confirmed (Undecided). A new provider under that ID would take

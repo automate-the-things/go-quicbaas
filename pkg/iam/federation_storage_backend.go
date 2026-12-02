@@ -185,6 +185,24 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
 }
 
+// SetProviderDeletePending sets or clears the stored provider's deletion
+// marker. It writes back only the record, without validating it and
+// without touching the name index.
+func (s *BackendProviderStorage) SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error {
+	ctx = withTenant(ctx, tenantID)
+	stored, err := s.GetProvider(ctx, tenantID, providerID)
+	if err != nil {
+		return err
+	}
+	stored.DeletePending = pending
+	stored.Updated = time.Now()
+	data, err := json.Marshal(stored)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+	}
+	return s.kv.Put(ctx, providerRecKey(providerID), data)
+}
+
 // DeleteProvider routes by tenantID and removes the record plus name index.
 func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	ctx = withTenant(ctx, tenantID)
