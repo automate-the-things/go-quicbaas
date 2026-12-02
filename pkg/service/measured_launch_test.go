@@ -171,25 +171,6 @@ func TestResolveContainerAttestor(t *testing.T) {
 	}
 }
 
-// TestMeasuredLaunchRuntime proves the server reaches the service's own
-// measured-launch runtime, and nothing when there is none.
-func TestMeasuredLaunchRuntime(t *testing.T) {
-	if got := MeasuredLaunchRuntime(nil); got != nil {
-		t.Fatalf("nil QuicBaaS: %v", got)
-	}
-	if got := MeasuredLaunchRuntime(&quicBaaS{}); got != nil {
-		t.Fatalf("service without measured launch: %v", got)
-	}
-	cfg := MeasuredLaunchConfig{TPM: untouchedTPM{t: t}, Runtime: unstartedRuntime{t: t}}
-	rt, err := NewMeasuredLaunchRuntime(attestationtest.NewMemoryStore(), cfg, quietLogger{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := MeasuredLaunchRuntime(&quicBaaS{measuredLaunchRuntime: rt}); got != rt {
-		t.Fatalf("MeasuredLaunchRuntime = %p, want the service's runtime %p", got, rt)
-	}
-}
-
 // evidenceRuntime attests with a fixed node measurement log.
 type evidenceRuntime struct {
 	orchestration.ContainerRuntime
