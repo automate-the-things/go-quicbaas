@@ -387,10 +387,54 @@ func (p *publisher) verifyRange(workDir, rangeSpec string) error {
 // so a message of several lines stays one record.
 const verifyTrailersFormat = "--format=%H%x1f%B%x1e"
 
-// coAuthoredTrailer matches a Co-Authored-By trailer that credits an AI
-// tool. It is case-insensitive and tested on every message line.
-var coAuthoredTrailer = regexp.MustCompile(
-	`(?i)^[[:space:]]*co-authored-by:.*(claude|anthropic|openai|codex|chatgpt|gpt-|copilot|gemini|opencode|cursor)`)
+// coAuthoredTrailer matches a Co-Authored-By trailer, case-insensitively,
+// and captures its value; isToolCoAuthor decides whether it credits an AI
+// tool.
+var coAuthoredTrailer = regexp.MustCompile(`(?i)^[[:space:]]*co-authored-by:[[:space:]]*(.*)$`)
+
+// toolCoAuthorNames are the name words that credit an AI tool.
+var toolCoAuthorNames = map[string]bool{
+	"claude": true, "anthropic": true, "openai": true, "codex": true, "chatgpt": true,
+	"copilot": true, "gemini": true, "opencode": true, "cursor": true,
+}
+
+// toolCoAuthorDomains are the address domains that credit an AI tool, with
+// their subdomains.
+var toolCoAuthorDomains = []string{"anthropic.com", "openai.com"}
+
+// isToolCoAuthor reports whether a message line is a Co-Authored-By trailer
+// that credits an AI tool: a word of the name (split on whitespace only, so
+// "Jean-Claude" is one word) is a tool's name, or the address is at a tool
+// vendor's domain. A human whose name merely contains a tool word passes.
+func isToolCoAuthor(line string) bool {
+	m := coAuthoredTrailer.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	name, address := m[1], ""
+	if i := strings.LastIndex(m[1], "<"); i >= 0 {
+		name = m[1][:i]
+		address = m[1][i+1:]
+		if j := strings.Index(address, ">"); j >= 0 {
+			address = address[:j]
+		}
+	}
+	for _, word := range strings.Fields(name) {
+		word = strings.ToLower(strings.Trim(word, `()[],.;:"'`))
+		if toolCoAuthorNames[word] || strings.HasPrefix(word, "gpt-") || strings.HasPrefix(word, "claude-") {
+			return true
+		}
+	}
+	if at := strings.LastIndex(address, "@"); at >= 0 {
+		domain := strings.ToLower(strings.TrimSpace(address[at+1:]))
+		for _, vendor := range toolCoAuthorDomains {
+			if domain == vendor || strings.HasSuffix(domain, "."+vendor) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // generatedFooter matches a "Generated with/by" footer that credits an AI
 // tool. The line itself is the footer: it may open with one marker, such as
@@ -422,7 +466,7 @@ func (p *publisher) verifyTrailersRange(workDir, rangeSpec string) error {
 		}
 		sha = strings.TrimSpace(sha)
 		for i, line := range strings.Split(body, "\n") {
-			if coAuthoredTrailer.MatchString(line) || (i > 0 && generatedFooter.MatchString(line)) {
+			if isToolCoAuthor(line) || (i > 0 && generatedFooter.MatchString(line)) {
 				return &AttributionTrailerError{TaskID: p.taskID, Commit: sha, Line: strings.TrimSpace(line)}
 			}
 		}
