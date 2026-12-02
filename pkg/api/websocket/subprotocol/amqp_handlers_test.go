@@ -43,7 +43,7 @@ func newTestAMQPState() *amqpClientState {
 				unackedMessages: make(map[uint64]*amqpUnackedMessage),
 			},
 		},
-		consumers: make(map[string]amqpConsumer),
+		consumers: make(map[amqpConsumerKey]amqpConsumer),
 	}
 }
 
@@ -719,7 +719,7 @@ func TestAMQPHandler_HandleBasicConsume(t *testing.T) {
 		}
 
 		state.mu.RLock()
-		consumer, exists := state.consumers["my-consumer"]
+		consumer, exists := state.consumers[amqpConsumerKey{1, "my-consumer"}]
 		state.mu.RUnlock()
 
 		if !exists {
@@ -793,7 +793,7 @@ func TestAMQPHandler_HandleBasicCancel(t *testing.T) {
 
 	t.Run("cancel existing consumer", func(t *testing.T) {
 		state := newTestAMQPState()
-		state.consumers["my-consumer"] = amqpConsumer{
+		state.consumers[amqpConsumerKey{1, "my-consumer"}] = amqpConsumer{
 			queueName:   "test-queue",
 			consumerTag: "my-consumer",
 			channel:     1,
@@ -813,7 +813,7 @@ func TestAMQPHandler_HandleBasicCancel(t *testing.T) {
 		}
 
 		state.mu.RLock()
-		_, exists := state.consumers["my-consumer"]
+		_, exists := state.consumers[amqpConsumerKey{1, "my-consumer"}]
 		state.mu.RUnlock()
 
 		if exists {
@@ -823,7 +823,7 @@ func TestAMQPHandler_HandleBasicCancel(t *testing.T) {
 
 	t.Run("cancel with no-wait", func(t *testing.T) {
 		state := newTestAMQPState()
-		state.consumers["tag"] = amqpConsumer{queueName: "q", consumerTag: "tag", channel: 1}
+		state.consumers[amqpConsumerKey{1, "tag"}] = amqpConsumer{queueName: "q", consumerTag: "tag", channel: 1}
 		frame := &AMQPFrame{Type: FrameMethod, Channel: 1}
 
 		args := &bytes.Buffer{}
