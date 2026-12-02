@@ -226,8 +226,8 @@ func withWatchdog(t *testing.T, fn func()) {
 
 // TestAWSKMSStrategy_RetryBehaviour drives the composed AWS KMS sealing
 // strategy against a fault-injecting KMS endpoint, covering the SDK's
-// default retry behaviour: transient recovery, the unmodeled 429 with
-// x-amz-retry-after, retry exhaustion, terminal errors reaching the
+// default retry behaviour: transient recovery, the unmodeled 429 whose
+// retry waits out x-amz-retry-after, retry exhaustion, terminal errors reaching the
 // strategy, and a cancelled caller context.
 func TestAWSKMSStrategy_RetryBehaviour(t *testing.T) {
 	kmsInternal500 := kmsFaultResponse{status: http.StatusInternalServerError, body: `{"__type":"KMSInternalException","message":"internal"}`}

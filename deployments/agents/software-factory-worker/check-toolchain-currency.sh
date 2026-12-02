@@ -13,11 +13,14 @@
 #    Contact licensing@automatethethings.com for commercial licensing options.
 #
 # check-toolchain-currency.sh TOOLCHAIN_MK: fail when a worker-image pin is behind its upstream's latest release.
+# check-toolchain-currency.sh --latest KIND:ARGUMENT: print the latest release one source reads, or fail.
 
 set -euo pipefail
 
-if [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
-	echo "usage: $0 TOOLCHAIN_MK" >&2
+if [ "$#" -eq 2 ] && [ "$1" = "--latest" ]; then
+	latest_only="$2"
+elif [ "$#" -ne 1 ] || [ ! -r "$1" ]; then
+	echo "usage: $0 TOOLCHAIN_MK | $0 --latest KIND:ARGUMENT" >&2
 	exit 2
 fi
 
@@ -75,7 +78,7 @@ latest_go() {
 }
 
 latest_goproxy() {
-	fetch "https://proxy.golang.org/$1/@latest" | json_string Version
+	fetch "${TOOLCHAIN_GOPROXY:-https://proxy.golang.org}/$1/@latest" | json_string Version
 }
 
 # The newest non-prerelease release, from where releases/latest redirects.
@@ -88,16 +91,20 @@ latest_github() {
 	esac
 }
 
-# The newest STABLE release: index.json lists pre-releases (v27.0.0-alpha.*)
-# first, and a pre-release is never a pin.
+# The newest release in the dist index; prereleases (v27.0.0-alpha...) are
+# skipped, and an index with no release in it reads as none. NODE_DIST_INDEX
+# overrides where the index is read from (the tests point it at a fixture);
+# TOOLCHAIN_GOPROXY overrides the module proxy latest_goproxy reads, and
+# TOOLCHAIN_NPM_REGISTRY the registry latest_npm reads (the tests point them at a fixture).
 latest_node() {
-	fetch 'https://nodejs.org/dist/index.json' | first_match '"version" *: *"v[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*: *"([^"]*)"/\1/'
+	fetch "${NODE_DIST_INDEX:-https://nodejs.org/dist/index.json}" |
+		first_match '"version" *: *"v[0-9]+\.[0-9]+\.[0-9]+"' | sed -E 's/.*: *"([^"]*)"/\1/'
 }
 
 # From the dist-tags document, which holds nothing but tags: the /latest
 # manifest nests other "version" keys before its own (npm's has a 5.1.1).
 latest_npm() {
-	fetch "https://registry.npmjs.org/-/package/$1/dist-tags" | json_string latest
+	fetch "${TOOLCHAIN_NPM_REGISTRY:-https://registry.npmjs.org}/-/package/$1/dist-tags" | json_string latest
 }
 
 # The newest release on one major line: argument PACKAGE@MAJOR.
@@ -119,11 +126,27 @@ normalize() {
 	printf '%s\n' "${version#v}"
 }
 
+if [ -n "${latest_only:-}" ]; then
+	kind="${latest_only%%:*}"
+	if ! declare -F "latest_$kind" >/dev/null; then
+		echo "no source kind $kind in $0" >&2
+		exit 2
+	fi
+	if ! latest="$("latest_$kind" "${latest_only#*:}")" || [ -z "$latest" ]; then
+		echo "UNREADABLE no latest release from $latest_only" >&2
+		exit 1
+	fi
+	printf '%s\n' "$latest"
+	exit 0
+fi
+
 behind=0
 checked=0
 
 # check NAME PIN SOURCE: reports the pin and counts it behind when upstream's
-# latest release sorts after it, or when upstream cannot be read.
+# latest release sorts after it, or when upstream cannot be read. A NAME_VERSION
+# pin with a NAME_HELD_RELEASE is not behind while that release is upstream's
+# latest; the hold is obsolete once the pin sorts at or after the held release.
 check() {
 	local name="$1" pin="$2" kind="${3%%:*}" argument="${3#*:}" latest
 	checked=$((checked + 1))
@@ -135,6 +158,26 @@ check() {
 	local have want
 	have="$(normalize "$pin")"
 	want="$(normalize "$latest")"
+	local hold="" held=""
+	case "$name" in
+		*_VERSION)
+			hold="${name%_VERSION}_HELD_RELEASE"
+			held="${pins[$hold]:-}"
+			;;
+	esac
+	if [ -n "$held" ]; then
+		local stop
+		stop="$(normalize "$held")"
+		if [ "$(printf '%s\n%s\n' "$have" "$stop" | sort -V | sed -n '$p')" = "$have" ]; then
+			echo "OBSOLETE   $hold: pinned $pin, held $held"
+			behind=$((behind + 1))
+			return
+		fi
+		if [ "$want" = "$stop" ]; then
+			echo "held       $name $pin (latest $latest is held: $hold)"
+			return
+		fi
+	fi
 	if [ "$have" != "$want" ] && [ "$(printf '%s\n%s\n' "$have" "$want" | sort -V | sed -n '$p')" = "$want" ]; then
 		echo "BEHIND     $name: pinned $pin, latest $latest"
 		behind=$((behind + 1))

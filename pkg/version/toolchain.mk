@@ -3,10 +3,18 @@
 # The Go toolchain the projects this factory builds pin in their go.mod.
 GO_VERSION := 1.27.4
 
-# golangci-lint pin.
-GOLANGCI_VERSION := v2.15.0
+# golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
+# error-channel receives the tree has not been swept for; bump with that sweep.
+GOLANGCI_VERSION := v2.14.0
+GOLANGCI_HELD_RELEASE := v2.15.0
 # gosec pin; an unpinned gosec changes findings without a commit.
-GOSEC_VERSION := v2.30.0
+# Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
+# golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
+# chunks it type-checks apart, so pkg/orchestration (236 files) fails with
+# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it;
+# the currency check accepts the pin only while v2.30.0 is gosec's latest release.
+GOSEC_VERSION := v2.29.0
+GOSEC_HELD_RELEASE := v2.30.0
 # Pins the tool; govulncheck fetches its database at run time.
 GOVULNCHECK_VERSION := v1.10.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.
@@ -30,9 +38,9 @@ OPENCODE_VERSION := v1.19.6
 OPENCODE_SHA256_X86_64 := 47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
 OPENCODE_SHA256_AARCH64 := 5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac
 # gh, the GitHub CLI the worker image carries.
-GH_VERSION := v2.105.0
-GH_SHA256_X86_64 := 79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
-GH_SHA256_AARCH64 := b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
+GH_VERSION := v2.106.0
+GH_SHA256_X86_64 := a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+GH_SHA256_AARCH64 := 5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
@@ -49,9 +57,9 @@ NODE_SHA256_X86_64 := 5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f814
 NODE_SHA256_AARCH64 := 89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
 NPM_VERSION := 12.2.3
 # Optional floors for packages npm bundles; empty when absent.
-UV_VERSION := 0.13.9
-UV_SHA256_X86_64 := a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5
-UV_SHA256_AARCH64 := 0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d
+UV_VERSION := 0.13.10
+UV_SHA256_X86_64 := bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+UV_SHA256_AARCH64 := 14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
 
 # The language servers Serena drives, baked into the image.
 PYRIGHT_VERSION := 1.1.414
@@ -64,9 +72,9 @@ RUBY_LSP_VERSION := 0.26.11
 # Release binaries with each architecture's SHA-256; clangd has no aarch64 Linux build, so aarch64 uses Debian's clangd.
 CLANGD_VERSION := 23.1.0
 CLANGD_SHA256_X86_64 := e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd
-RUST_ANALYZER_VERSION := 2026-11-23
-RUST_ANALYZER_SHA256_X86_64 := 99748126069cc1360e2729e45ae7b563a2b885def41c0d600de8e5977a7adf13
-RUST_ANALYZER_SHA256_AARCH64 := cf7e9c2cd34540da92473d47f0866c9515425da01116e7aaca988c9b19408285
+RUST_ANALYZER_VERSION := 2026-11-30
+RUST_ANALYZER_SHA256_X86_64 := 15adb90cfe2abc96b96806de31f644e3230cc47e632c3da9af1912d0f53f1ba7
+RUST_ANALYZER_SHA256_AARCH64 := 963b8bbe50952e433ac93d9158050605b6453953aa8ad729d1b6d2930f644fc7
 MARKSMAN_VERSION := 2026-02-08
 MARKSMAN_SHA256_X86_64 := be5098e8213219269c47fc0d916a66fa31ce0602ec967475c722260aabf26087
 MARKSMAN_SHA256_AARCH64 := db8e124527f7f8048e3e6c91821b9c52ef173d92c01e47d221bf1337afd962fb
