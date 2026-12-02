@@ -15,6 +15,7 @@ package poll
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -63,6 +64,29 @@ func TestWait_FalseAfterBoundAndChecksAtDeadline(t *testing.T) {
 	}
 	if calls.Load() < 2 {
 		t.Fatalf("cond evaluated %d times, want at least 2 (first and at deadline)", calls.Load())
+	}
+}
+
+// The first evaluation returns false only after the deadline has passed,
+// as when the goroutine is descheduled after cond starts. The work it waits
+// for is done by then, so Wait must evaluate again, not report a timeout.
+func TestWait_EvaluatesAgainWhenTheDeadlinePassesDuringAnEvaluation(t *testing.T) {
+	const bound = 20 * time.Millisecond
+	var calls atomic.Int32
+	ok := Wait(bound, func() bool {
+		if calls.Add(1) > 1 {
+			return true
+		}
+		// Wait set its deadline before this call, so it is at most
+		// first+bound; spinning to first+bound passes it without a sleep.
+		first := time.Now()
+		for time.Since(first) < bound {
+			runtime.Gosched()
+		}
+		return false
+	})
+	if !ok || calls.Load() != 2 {
+		t.Fatalf("Wait = %v after %d calls, want true after 2: an evaluation that began before the deadline is not the deadline evaluation", ok, calls.Load())
 	}
 }
 
