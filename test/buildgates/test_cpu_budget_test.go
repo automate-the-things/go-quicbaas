@@ -66,6 +66,7 @@ func TestEveryCITestTargetCarriesTheSplit(t *testing.T) {
 		"test-minimal":                 tagChecks,
 		"test-standard":                tagChecks,
 		"test-lean":                    tagChecks,
+		"test-awskms":                  {"check-build-tags"},
 		"test-tooling":                 nil,
 		"test-software-factory-worker": nil,
 	}
