@@ -125,3 +125,22 @@ func TestTrustedCA_RejectsWrongRequestType(t *testing.T) {
 		t.Error("IsRevoked accepted an empty serial")
 	}
 }
+
+// An empty or null CA response body is an error, never a not-revoked answer.
+func TestTrustedCA_IsRevokedRejectsAnEmptyReply(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "null": "null"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			tr := newSecurityTestTransport(t, server, "")
+			resp, err := tr.Request(context.Background(), securityServiceTrustedCA, "IsRevoked",
+				&xkmstransport.IsRevokedRequest{SerialNumber: "0a"})
+			if err == nil {
+				t.Fatalf("an %s reply read as %+v", name, resp)
+			}
+		})
+	}
+}

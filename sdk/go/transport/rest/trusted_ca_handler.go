@@ -164,13 +164,19 @@ func trustedCADo[T any](ctx context.Context, h *securityRESTHandler, op, httpMet
 	if err != nil {
 		return nil, err
 	}
-	var out T
-	if len(resp.Body) > 0 {
-		if err := json.Unmarshal(resp.Body, &out); err != nil {
-			return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
-		}
+	// An empty or null body carries no CA decision: it is never turned into
+	// an empty (for IsRevoked, a not-revoked) response.
+	var out *T
+	if len(resp.Body) == 0 {
+		return nil, errors.NewInternal(op, "the CA returned an empty response")
 	}
-	return &out, nil
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
+	}
+	if out == nil {
+		return nil, errors.NewInternal(op, "the CA returned a null response")
+	}
+	return out, nil
 }
 
 func setIfNotEmpty(q url.Values, key, value string) {

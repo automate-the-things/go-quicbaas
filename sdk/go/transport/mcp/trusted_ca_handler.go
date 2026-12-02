@@ -132,10 +132,12 @@ func trustedCATransformResponse(method string, result interface{}) (interface{},
 	if !ok {
 		return nil, errors.NewUnimplemented(op, "method not exposed by the CA MCP tool set")
 	}
-	out := mk()
+	// A missing or null tool result carries no CA decision: it is never
+	// turned into an empty (for IsRevoked, a not-revoked) response.
 	if result == nil {
-		return out, nil
+		return nil, errors.NewInternal(op, "the CA tool returned no result")
 	}
+	out := mk()
 	data, err := json.Marshal(result)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to re-encode tool result")

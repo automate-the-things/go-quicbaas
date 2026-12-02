@@ -141,6 +141,26 @@ func TestTrustedCAIsRevoked_OverMCP(t *testing.T) {
 	assert.True(t, out.Revoked)
 }
 
+// An empty or null CA tool result is an error, never a not-revoked answer.
+func TestTrustedCAIsRevoked_OverMCPRejectsAnEmptyReply(t *testing.T) {
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "xkms_ca_is-revoked",
+		result:   nil,
+	})
+	defer cleanup()
+
+	resp, err := tr.Request(context.Background(), trustedCAServiceName, "IsRevoked",
+		&xkmstransport.IsRevokedRequest{SerialNumber: "0a"})
+	require.Error(t, err, "an empty reply must not read as not revoked")
+	assert.Nil(t, resp)
+
+	for _, method := range []string{"IsRevoked", "RevokeCertificate", "GetCABundle"} {
+		out, err := trustedCATransformResponse(method, nil)
+		require.Error(t, err, "%s accepted a null result", method)
+		assert.Nil(t, out)
+	}
+}
+
 // TestTrustedCATransformRequest_RejectsBadInput keeps the typed contract.
 func TestTrustedCATransformRequest_RejectsBadInput(t *testing.T) {
 	_, err := trustedCATransformRequest("SignCSR", nil)
