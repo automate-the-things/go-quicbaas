@@ -1035,18 +1035,9 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 	}
 
 	// Use the shorter of: parent context deadline, or per-read timeout
-	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
-		remaining := time.Until(deadline)
-		if readTimeout < remaining {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, readTimeout)
-			defer cancel()
-		}
-	} else {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, readTimeout)
-		defer cancel()
-	}
+	var cancel context.CancelFunc
+	ctx, cancel = withReadTimeout(ctx, readTimeout)
+	defer cancel()
 
 	// Read via qrdb SDK
 	client, err := k.svc.qrdbForShard(shardID)
@@ -1783,6 +1774,7 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 
 	// Validate every entry and build every key before any read.
 	keys := make([][]byte, len(req.Requests))
+	timeouts := make([]time.Duration, len(req.Requests))
 	for i, getReq := range req.Requests {
 		if getReq == nil {
 			if b.svc.metrics != nil {
@@ -1802,11 +1794,20 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 			return nil, batchKeyError("service.BatchGet", getReq.EntityType, err)
 		}
 		keys[i] = key
+		timeouts[i], err = readTimeoutDuration(getReq.TimeoutMs)
+		if err != nil {
+			if b.svc.metrics != nil {
+				b.svc.metrics.requestsTotal.With("BatchGet", "invalid").Inc()
+			}
+			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.BatchGet", Err: err}
+		}
 	}
 
 	// Each key is read with go-qrdb's KV Get, which go-qrdb authorizes as
-	// kv:get, so every storage engine serves it. A refusal or any other read
-	// failure fails the whole call; only an absent key is Found:false.
+	// kv:get, so every storage engine serves it. Each read is bounded by its
+	// item's timeout (default five seconds) or the parent deadline, whichever
+	// is sooner. A refusal or any other read failure fails the whole call;
+	// only an absent key is Found:false.
 	timestamp := time.Now().UnixNano()
 	responses := make([]*GetResponse, len(req.Requests))
 	for i, getReq := range req.Requests {
@@ -1817,7 +1818,9 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 		client, err := b.svc.qrdbForShard(shardID)
 		if err == nil {
 			var data []byte
-			data, err = client.KV().Get(ctx, string(keys[i]))
+			readCtx, cancel := withReadTimeout(ctx, timeouts[i])
+			data, err = client.KV().Get(readCtx, string(keys[i]))
+			cancel()
 			var notFound *qrdbtransport.KeyNotFoundError
 			if stderrors.As(err, &notFound) || (err == nil && data == nil) {
 				responses[i] = &GetResponse{ID: getReq.ID, Timestamp: timestamp}
@@ -1845,8 +1848,7 @@ func (b *batchService) BatchGet(ctx context.Context, req *BatchGetRequest) (*Bat
 	return resp, nil
 }
 
-// batchGetResponse maps one OpGet result. qrdb returns no key-value pair for
-// an absent key, which is the only case reported as Found:false.
+// BatchDelete deletes each requested key.
 func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error) {
 	start := time.Now()
 	if b.svc.metrics != nil {
@@ -5444,6 +5446,16 @@ func readTimeoutDuration(timeoutMs uint64) (time.Duration, error) {
 		}
 	}
 	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// withReadTimeout bounds ctx by readTimeout unless the parent deadline is
+// sooner, in which case ctx is returned unchanged. The caller always calls the
+// returned cancel.
+func withReadTimeout(ctx context.Context, readTimeout time.Duration) (context.Context, context.CancelFunc) {
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= readTimeout {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, readTimeout)
 }
 
 func (k *kvService) validateDeleteRequest(req *DeleteRequest) error {
