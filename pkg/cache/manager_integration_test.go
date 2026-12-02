@@ -32,8 +32,12 @@ import (
 // Integration tests for cache manager: TTL expiration, background cleanup
 // and concurrency. Expiry is driven by backdating an entry (expireNow), never
 // by sleeping past a short TTL, so a slow runner cannot change a verdict.
+// That Set derives the expiry from the configured L1TTL is checked by
+// expireNow before it backdates, and by TestCacheManager_SetExpiresAtConfiguredTTL
+// in manager_test.go.
 
-// expireNow backdates key's L1 entry past its TTL. The replacement goes
+// expireNow first checks that key's L1 entry expires the configured L1TTL
+// after it was cached, then backdates it past its TTL. The replacement goes
 // through LRUCache.Add, under the cache's lock, so the cleanup goroutine
 // never sees a torn entry.
 func expireNow(t *testing.T, cm *CacheManager, key string) {
@@ -41,6 +45,13 @@ func expireNow(t *testing.T, cm *CacheManager, key string) {
 	entry, ok := cm.l1Cache.Peek(key)
 	require.True(t, ok, "%s is not in L1", key)
 	require.False(t, entry.ExpiresAt.IsZero(), "%s has no TTL to expire", key)
+	ttl := cm.GetConfig().L1TTL
+	require.Positive(t, ttl, "%s: the manager has no L1 TTL", key)
+	require.False(t, entry.ExpiresAt.Before(entry.CachedAt.Add(ttl)),
+		"%s expires at %v, before the configured TTL %v after it was cached at %v",
+		key, entry.ExpiresAt, ttl, entry.CachedAt)
+	require.False(t, entry.ExpiresAt.After(time.Now().Add(ttl)),
+		"%s expires at %v, outliving the configured TTL %v", key, entry.ExpiresAt, ttl)
 	cm.l1Cache.Add(key, &Entry{
 		Value:     entry.Value,
 		CachedAt:  entry.CachedAt,
