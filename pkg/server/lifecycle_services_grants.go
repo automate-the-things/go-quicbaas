@@ -75,5 +75,7 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 		Roles:       &iam.WorkloadRoleBinder{Store: store},
 		Domain:      domain,
 		TrustDomain: trustDomain,
+		// Renewed by RenewNames on every recovery tick.
+		NameTTL: grants.DefaultNameTTL,
 	})
 }

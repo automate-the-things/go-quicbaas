@@ -432,6 +432,69 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 	return out, errors.Join(errs...)
 }
 
+// RenewNames renews the registry name of every running service, of any
+// tenant: a live lease is renewed in place and writes nothing, and an
+// expired one is registered again and its new reference stored. The node
+// runs it at start and on a timer, as Recover. It answers the services
+// whose reference changed; a service another verb claimed meanwhile is
+// skipped and the new registration dropped.
+func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
+	all, err := p.store.listAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g := p.grants[GrantName]
+	if g == nil {
+		return nil, nil
+	}
+	var out []*Service
+	var errs []error
+	for _, svc := range all {
+		prior := svc.Grants[GrantName]
+		if svc.State != StateRunning || prior == "" {
+			continue
+		}
+		// The manifest the service was granted with: a rollout's active
+		// slot carries its own.
+		m := &svc.Manifest
+		if svc.Slot != "" {
+			if rel, ok := svc.Slots[svc.Slot]; ok {
+				m = &rel.Manifest
+			}
+		}
+		ref, err := g.Grant(ctx, m, prior)
+		if err != nil {
+			errs = append(errs, p.fail("renew", svc, ErrGrant, err))
+			continue
+		}
+		if ref == prior {
+			continue
+		}
+		cur, err := p.store.load(ctx, "renew", svc.Tenant, svc.Name)
+		if err != nil || cur.svc.State != StateRunning || cur.svc.Grants[GrantName] != prior {
+			// Another verb owns the record now: best effort.
+			_ = g.Revoke(ctx, m, ref)
+			continue
+		}
+		next := *cur.svc
+		next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
+		for k, r := range cur.svc.Grants {
+			next.Grants[k] = r
+		}
+		next.Grants[GrantName] = ref
+		next.UpdatedAt = p.now()
+		if _, err := p.store.swap(ctx, "renew", cur, &next); err != nil {
+			_ = g.Revoke(ctx, m, ref)
+			if !errors.Is(err, ErrConflict) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		out = append(out, &next)
+	}
+	return out, errors.Join(errs...)
+}
+
 func (p *Plane) relaunch(ctx context.Context, verb Verb, tenant, name string, restart bool) (*Service, error) {
 	cur, err := p.claim(ctx, verb, tenant, name)
 	if err != nil {

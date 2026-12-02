@@ -105,7 +105,9 @@ func (s *Server) runServicePlaneRecovery(ctx context.Context, resolve service.Se
 }
 
 // recoverServicePlane runs one recovery. A failure is logged; the next tick
-// retries it. It then lets the leader take over the rollouts in flight.
+// retries it. It also renews the registry name of every running service,
+// re-registering one whose lease expired, and then lets the leader take
+// over the rollouts in flight.
 func (s *Server) recoverServicePlane(ctx context.Context, resolve service.ServicePlaneResolver) {
 	plane, err := resolve(ctx)
 	if err != nil {
@@ -120,6 +122,13 @@ func (s *Server) recoverServicePlane(ctx context.Context, resolve service.Servic
 	}
 	for _, svc := range recovered {
 		s.logger.Infof("service plane: recovered %s/%s halted: %s", svc.Tenant, svc.Name, svc.Reason)
+	}
+	renewed, err := plane.RenewNames(ctx)
+	if err != nil {
+		s.logger.WithError(err).Warn("service plane: names not all renewed")
+	}
+	for _, svc := range renewed {
+		s.logger.Infof("service plane: re-registered the name of %s/%s", svc.Tenant, svc.Name)
 	}
 	s.resumeServicePlaneRollouts(ctx, plane)
 }
