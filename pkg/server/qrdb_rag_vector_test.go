@@ -582,6 +582,12 @@ type fakeRAGKV struct {
 	getHook func(key string)
 	// getCtxHook is getHook with the caller's context.
 	getCtxHook func(ctx context.Context, key string)
+	// casErr, when it returns an error for a key, makes CompareAndSwap
+	// fail with it and change nothing.
+	casErr func(key string) error
+	// casBlock, when set, makes CompareAndSwap of a lease key wait for it
+	// to close or for the caller's context to end.
+	casBlock chan struct{}
 }
 
 var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
@@ -652,7 +658,22 @@ func (f *fakeRAGKV) PutIfAbsent(_ context.Context, key string, value []byte) (bo
 	return true, nil
 }
 
-func (f *fakeRAGKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+func (f *fakeRAGKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	f.mu.Lock()
+	casErr, block := f.casErr, f.casBlock
+	f.mu.Unlock()
+	if casErr != nil {
+		if err := casErr(key); err != nil {
+			return false, err
+		}
+	}
+	if block != nil && strings.HasPrefix(key, "raglease:") {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if cur, ok := f.m[key]; !ok || !bytes.Equal(cur, expected) {
@@ -748,4 +769,168 @@ func TestQRDBRAG_LostLeaseCancelsTheMutation(t *testing.T) {
 	assert.ErrorIs(t, got, errQRDBRAGLeaseLost, "the mutation's context was cancelled when the renewal was refused")
 	b, _ := kv.get(qrdbRAGLeaseKey("docs", "doc-1"))
 	assert.Contains(t, string(b), "other-node", "the release leaves the new holder's lease alone")
+}
+
+// qrdbRAGShortLeaseNode is qrdbRAGTestNode with a 30ms lease TTL.
+func qrdbRAGShortLeaseNode(vec *fakeRAGVectors, kv *fakeRAGKV) qrdbservice.RAGServicer {
+	leases := qrdbRAGTestLeases(kv)
+	leases.ttl = 30 * time.Millisecond
+	return newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+}
+
+// qrdbRAGTestHoldOnMeta pauses the first Get of doc-1's meta key until its
+// context ends (5s cap) and records the context's cause.
+func qrdbRAGTestHoldOnMeta(kv *fakeRAGKV, cause *atomic.Value) {
+	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
+	var fired atomic.Bool
+	kv.mu.Lock()
+	kv.getCtxHook = func(ctx context.Context, key string) {
+		if key != metaKey || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			if c := context.Cause(ctx); c != nil {
+				cause.Store(c)
+			}
+		case <-time.After(5 * time.Second):
+		}
+	}
+	kv.mu.Unlock()
+}
+
+// A lease renewal that fails cancels the mutation before its lease can
+// expire, and the mutation writes nothing after that.
+func TestQRDBRAG_RenewalErrorCancelsTheMutation(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	svc := qrdbRAGShortLeaseNode(vec, kv)
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+
+	leaseKey := qrdbRAGLeaseKey("docs", "doc-1")
+	kv.mu.Lock()
+	kv.casErr = func(key string) error {
+		if key == leaseKey {
+			return errors.New("store unavailable")
+		}
+		return nil
+	}
+	kv.mu.Unlock()
+	var cause atomic.Value
+	qrdbRAGTestHoldOnMeta(kv, &cause)
+
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.ErrorIs(t, err, errQRDBRAGLeaseLost)
+	got, _ := cause.Load().(error)
+	assert.ErrorIs(t, got, errQRDBRAGLeaseLost, "a failed renewal cancels the mutation's context")
+	meta, _ := kv.get(qrdbRAGDocMetaKey("docs", "doc-1"))
+	assert.NotNil(t, meta, "the delete wrote nothing once its lease was lost")
+}
+
+// A lease renewal that never returns cancels the mutation too: each renewal
+// is bounded, and the mutation stops at its lease's last confirmed expiry.
+func TestQRDBRAG_HungRenewalCancelsTheMutation(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	svc := qrdbRAGShortLeaseNode(vec, kv)
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	kv.mu.Lock()
+	kv.casBlock = block
+	kv.mu.Unlock()
+	var cause atomic.Value
+	qrdbRAGTestHoldOnMeta(kv, &cause)
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+		errc <- err
+	}()
+	select {
+	case err := <-errc:
+		require.ErrorIs(t, err, errQRDBRAGLeaseLost)
+	case <-time.After(2 * time.Second):
+		t.Fatal("the delete did not stop within 2s of a renewal that never returns")
+	}
+	meta, _ := kv.get(qrdbRAGDocMetaKey("docs", "doc-1"))
+	assert.NotNil(t, meta, "the delete wrote nothing once its lease was lost")
+}
+
+// A node whose renewals failed past its lease's TTL writes nothing once
+// another node has taken the expired lease over: the document is exactly what
+// the new holder wrote.
+func TestQRDBRAG_ExpiredLeaseTakeoverDoesNotInterleave(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	nodeA := qrdbRAGShortLeaseNode(vec, kv)
+	nodeB := qrdbRAGShortLeaseNode(vec, kv)
+	qrdbRAGTestIngest(t, nodeA, "Old apples paragraph.")
+
+	var failRenewals atomic.Bool
+	failRenewals.Store(true)
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
+	var fired atomic.Bool
+	kv.mu.Lock()
+	kv.casErr = func(key string) error {
+		if failRenewals.Load() && strings.HasPrefix(key, "raglease:") {
+			return errors.New("store unavailable")
+		}
+		return nil
+	}
+	kv.getCtxHook = func(ctx context.Context, key string) {
+		if key != metaKey || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		close(paused)
+		select {
+		case <-resume:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	kv.mu.Unlock()
+
+	errA := make(chan error, 1)
+	go func() {
+		_, err := nodeA.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+		errA <- err
+	}()
+	select {
+	case <-paused:
+	case <-time.After(6 * time.Second):
+		t.Fatal("node A's delete never reached the meta read")
+	}
+	time.Sleep(50 * time.Millisecond) // past node A's lease TTL
+	failRenewals.Store(false)
+
+	qrdbRAGTestIngest(t, nodeB, "New pears paragraph.")
+	snapshot := func() map[string]string {
+		out := map[string]string{}
+		for _, k := range qrdbRAGTestKeys(kv, "rag:") {
+			v, _ := kv.get(k)
+			out[k] = string(v)
+		}
+		return out
+	}
+	wantKeys := snapshot()
+	wantVectors := qrdbRAGTestVectorIDs(vec)
+	require.Contains(t, wantKeys, metaKey)
+	require.NotEmpty(t, wantVectors)
+
+	close(resume)
+	select {
+	case err := <-errA:
+		require.ErrorIs(t, err, errQRDBRAGLeaseLost)
+	case <-time.After(5 * time.Second):
+		t.Fatal("node A's delete did not return")
+	}
+	assert.Equal(t, wantKeys, snapshot(), "doc-1's keys are the ones node B's ingest wrote")
+	assert.ElementsMatch(t, wantVectors, qrdbRAGTestVectorIDs(vec), "doc-1's vectors are the ones node B's ingest wrote")
 }
