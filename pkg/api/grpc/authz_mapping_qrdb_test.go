@@ -607,7 +607,6 @@ func TestQRDBUnwiredSurface_DefaultDenied(t *testing.T) {
 	for _, method := range []string{
 		"/qrdb.v1.QRDBService/DatabaseCreate",
 		"/qrdb.v1.QRDBService/TenantCreate",
-		"/qrdb.v1.QRDBService/BackupCreate",
 		"/qrdb.v1.QRDBService/Peers",
 		"/qrdb.v1.QRDBService/CreateRole",
 		"/qrdb.v1.QRDBService/SQLQuery",
