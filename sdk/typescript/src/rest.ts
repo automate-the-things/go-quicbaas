@@ -2014,7 +2014,17 @@ class RestTimeSeriesClient implements TimeSeriesClient {
   }): Promise<TSQueryResponse> {
     const raw = await this.fetchJSON<{ points?: TSPoint[]; count?: number }>(
       '/api/v1/timeseries/query',
-      { method: 'POST', body: JSON.stringify(req) },
+      // The server's TSQueryRequest names the range start_time and end_time.
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          metric: req.metric,
+          start_time: req.start,
+          end_time: req.end,
+          tags: req.tags,
+          limit: req.limit,
+        }),
+      },
     );
     return { points: raw.points ?? [], count: raw.count ?? 0 };
   }
