@@ -80,7 +80,9 @@ func (e *AttestationHandlerRequiredError) Error() string {
 // that identity (HeaderRegistrySession) or fresh attestation evidence
 // over a server-issued nonce (ociregistry.HeaderAttestationEvidence),
 // otherwise 403 DENIED. Evidence that authenticates sets
-// HeaderRegistrySession on the response.
+// HeaderRegistrySession on the response. Every request on a session is
+// authorized by the registry policy for its own method and path; a session
+// proves attestation, not access to every resource.
 func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig) (OCIDistGates, error) {
 	if identity == nil {
 		return OCIDistGates{}, &IdentityRequiredError{}
@@ -119,8 +121,9 @@ func (g *attestedGate) wrap(next http.Handler) http.Handler {
 }
 
 // attest admits the request on a session bound to id or on fresh
-// evidence for id. On refusal it returns the reason; the reason never
-// echoes the evidence.
+// evidence for id. A request on a session is authorized by the registry
+// policy for its own method and path, and a denial refuses it. On refusal
+// it returns the reason; the reason never echoes the evidence.
 func (g *attestedGate) attest(w http.ResponseWriter, r *http.Request, id string) (string, bool) {
 	ctx := r.Context()
 	reason := "attestation required"
@@ -132,6 +135,9 @@ func (g *attestedGate) attest(w http.ResponseWriter, r *http.Request, id string)
 		case session.ClientID != id:
 			reason = "session is bound to another identity"
 		default:
+			if err := g.auth.Authorize(ctx, session, r); err != nil {
+				return err.Error(), false
+			}
 			return "", true
 		}
 	}

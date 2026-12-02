@@ -313,15 +313,7 @@ func (h *RegistryAuthHandler) Authenticate(ctx context.Context, req *http.Reques
 	}
 
 	// Evaluate access policy
-	policyInput := map[string]any{
-		"pcrs":      verifiedPCRs,
-		"aik":       base64.StdEncoding.EncodeToString(evidence.AIK),
-		"client_id": evidence.ClientID,
-		"client_ip": req.RemoteAddr,
-		"requested": req.URL.Path,
-		"method":    req.Method,
-		"timestamp": time.Now().UTC().Format(time.RFC3339),
-	}
+	policyInput := registryPolicyInput(evidence.ClientID, evidence.AIK, verifiedPCRs, req)
 
 	decision, err := h.policyEngine.Evaluate(ctx, h.policyName, policyInput)
 	if err != nil {
@@ -353,6 +345,38 @@ func (h *RegistryAuthHandler) Authenticate(ctx context.Context, req *http.Reques
 	}
 
 	return session, nil
+}
+
+// Authorize evaluates the access policy for req, the request now being made
+// on session, with the session's attested client, AIK and PCRs. A session
+// proves attestation, not access to every resource: each request on it is
+// authorized for its own method and path.
+func (h *RegistryAuthHandler) Authorize(ctx context.Context, session *RegistrySession, req *http.Request) error {
+	if session == nil || req == nil {
+		return AttestationRequiredError{}
+	}
+	decision, err := h.policyEngine.Evaluate(ctx, h.policyName, registryPolicyInput(session.ClientID, session.AIK, session.PCRs, req))
+	if err != nil {
+		return PolicyEvaluationFailedError{Policy: h.policyName, Cause: err}
+	}
+	if !decision.Allow {
+		return AccessDeniedError{Subject: session.ClientID, Resource: req.URL.Path, Reason: decision.Reason}
+	}
+	return nil
+}
+
+// registryPolicyInput is the access policy's input for req made by the
+// attested client clientID with the given AIK and verified PCRs.
+func registryPolicyInput(clientID string, aik []byte, pcrs map[int][]byte, req *http.Request) map[string]any {
+	return map[string]any{
+		"pcrs":      pcrs,
+		"aik":       base64.StdEncoding.EncodeToString(aik),
+		"client_id": clientID,
+		"client_ip": req.RemoteAddr,
+		"requested": req.URL.Path,
+		"method":    req.Method,
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
+	}
 }
 
 // extractAttestationEvidence extracts attestation evidence from an HTTP request header.
