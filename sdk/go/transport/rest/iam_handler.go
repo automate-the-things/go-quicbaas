@@ -1934,7 +1934,7 @@ func mapServerPolicyToSDK(resp interface{}) interface{} {
 			result["conditions"] = conditions
 		}
 		if effect, ok := spec["effect"]; ok {
-			result["effect"] = effect
+			result["effect"] = sdkEffect(effect)
 		}
 		if enabled, ok := spec["enabled"]; ok {
 			result["enabled"] = enabled
@@ -1961,6 +1961,12 @@ func transformServerRulesToSDK(rulesRaw interface{}) interface{} {
 		ruleMap, ok := ruleRaw.(map[string]interface{})
 		if !ok {
 			continue
+		}
+		// The server names the effect ("allow"/"deny"); the SDK's Rule
+		// decodes it as its integer Effect, so a string here would fail the
+		// whole rules decode and drop every rule.
+		if effect, ok := ruleMap["effect"]; ok {
+			ruleMap["effect"] = sdkEffect(effect)
 		}
 		// Convert actions from []string to []ActionMatcher
 		if actions, ok := ruleMap["actions"].([]interface{}); ok {
@@ -2007,6 +2013,20 @@ func transformServerRulesToSDK(rulesRaw interface{}) interface{} {
 		}
 	}
 	return rulesArr
+}
+
+// sdkEffect converts a server policy or rule effect ("allow" or "deny", in
+// any case) to the SDK's integer Effect. A value that is not a string is
+// returned unchanged: it is already the SDK's form.
+func sdkEffect(effect interface{}) interface{} {
+	s, ok := effect.(string)
+	if !ok {
+		return effect
+	}
+	if strings.EqualFold(s, "allow") {
+		return int(iam.EffectAllow)
+	}
+	return int(iam.EffectDeny)
 }
 func mapServerPolicyListToSDK(resp interface{}) interface{} {
 	respMap, ok := resp.(map[string]interface{})
