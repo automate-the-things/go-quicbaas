@@ -615,6 +615,40 @@ func TestVolumeAttacherToleratesAttachedResizeRefusal(t *testing.T) {
 	}
 }
 
+// An encrypted local volume grows only detached, and XFS grows only mounted,
+// so a larger XFS claim on it cannot be finished: attach refuses it before
+// growing the device. An ext4 claim still grows detached.
+func TestVolumeAttacherRefusesEncryptedXFSGrow(t *testing.T) {
+	ctx := context.Background()
+	p := newFakeVolumeProvider()
+	p.sizes["data"] = 100
+	a := newTestAttacher(t, attachedResizeRefuser{p})
+	a.SetEncrypted(true)
+	vols, held, err := a.attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "xfs", Target: "/d"}}, nil)
+	if !errors.Is(err, ErrVolumeUnsupported) {
+		t.Fatalf("attach = %v, want ErrVolumeUnsupported", err)
+	}
+	if got := countCalls(p.calls, "resize data"); got != 0 {
+		t.Fatalf("resizes = %d, want 0: the device was grown (calls %v)", got, p.calls)
+	}
+	if len(vols) != 0 || len(held) != 0 || countCalls(p.calls, "attach data") != 0 {
+		t.Fatalf("vols = %+v, held = %+v, calls = %v; want nothing attached", vols, held, p.calls)
+	}
+
+	// attachedResizeRefuser refuses the detached grow too, so the ext4
+	// control runs on the plain fake, whose detached Resize succeeds.
+	p = newFakeVolumeProvider()
+	p.sizes["data"] = 100
+	a = newTestAttacher(t, p)
+	a.SetEncrypted(true)
+	if _, err := a.Attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 200, FSType: "ext4", Target: "/d"}}); err != nil {
+		t.Fatalf("encrypted ext4 grow: %v", err)
+	}
+	if got := countCalls(p.calls, "resize data"); got == 0 {
+		t.Fatalf("calls = %v, want the ext4 volume grown", p.calls)
+	}
+}
+
 // release reports what it could not release, in order: a volume still mounted
 // as it was, one that only failed to detach without its HostPath.
 func TestVolumeAttacherReleaseReportsHeldVolumes(t *testing.T) {
