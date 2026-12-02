@@ -3,14 +3,22 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // The role ceiling decided by the production go-qrdb authorizer over roles
@@ -123,5 +131,101 @@ func TestRoleCeiling_QRDB_CoveringWildcardSucceeds(t *testing.T) {
 	assert.ElementsMatch(t, []string{"kv:get", "kv:put"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-writer"))
 
 	require.NoError(t, f.updateRole(caller, ceilingQRDBTenant, "ceil-target", "kv:get", "kv:put", "kv:delete"))
+	assert.ElementsMatch(t, []string{"kv:get", "kv:put", "kv:delete"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-target"))
+}
+
+// The REST cases below drive the real role handlers, mounted through
+// BindRoute as production mounts them, with the production authorizer and
+// the node-backed role store. A refusal is proven by its response and by the
+// store being unchanged after it.
+
+// ceilingRESTService serves the fixture's node-backed identity store to the
+// REST role handlers.
+type ceilingRESTService struct {
+	*testutil.MockQuicBaaS
+	store *iam.IdentityStore
+}
+
+func (s ceilingRESTService) GetIdentityStore(context.Context) (*iam.IdentityStore, error) {
+	return s.store, nil
+}
+
+func ceilingRESTLogger(t *testing.T) *logger.Logger {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	return log
+}
+
+// restRouter mounts the production role create and update routes on a REST
+// server wired to the fixture's authorizer and store.
+func (f *ceilingQRDBFixture) restRouter(t *testing.T) http.Handler {
+	t.Helper()
+	svc := ceilingRESTService{MockQuicBaaS: testutil.NewMockQuicBaaS(), store: f.store}
+	restSrv, err := restapi.NewServer(svc, restapi.DefaultConfig(), ceilingRESTLogger(t))
+	require.NoError(t, err)
+	restSrv.SetBarrierScopeAuthorizer(f.authz)
+
+	want := map[string]bool{
+		http.MethodPost + " /api/v1/tenants/{tenant_id}/roles/":         false,
+		http.MethodPut + " /api/v1/tenants/{tenant_id}/roles/{role_id}": false,
+	}
+	router := chi.NewRouter()
+	for _, spec := range restapi.Routes() {
+		key := spec.Method + " " + spec.Pattern
+		if _, ok := want[key]; !ok {
+			continue
+		}
+		want[key] = true
+		router.Method(spec.Method, spec.Pattern, restSrv.BindRoute(spec))
+	}
+	for key, found := range want {
+		require.Truef(t, found, "route %s is registered", key)
+	}
+	return router
+}
+
+// restDo sends one request as caller, with the identity and tenant the
+// authentication middleware puts on a request.
+func (f *ceilingQRDBFixture) restDo(t *testing.T, h http.Handler, caller *qrdbsdk.Identity, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	ctx := req.Context()
+	if caller.TenantID == qrdbsdk.SystemTenantID {
+		ctx = tenantctx.WithSystem(ctx)
+	} else {
+		ctx = tenantctx.WithTenant(ctx, caller.TenantID)
+	}
+	req = req.WithContext(qrdbsdk.WithIdentity(ctx, caller))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func assertCeilingRefused(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), "does not hold in the requested tenant")
+}
+
+// Through REST: a caller holding kv:* creates a role granting specific kv
+// verbs and raises an existing role to them. The writes reach the store, so
+// the refusals below are not refused for some other reason.
+func TestRoleCeiling_QRDB_REST_CoveringWildcardSucceeds(t *testing.T) {
+	f := newCeilingQRDBFixture(t)
+	f.seedRole(t, ceilingQRDBTenant, "ceil-kv-all", "kv:*")
+	f.seedRole(t, ceilingQRDBTenant, "ceil-target", "kv:get")
+	caller := tenantCaller("kv-admin", "ceil-kv-all")
+	h := f.restRouter(t)
+
+	w := f.restDo(t, h, caller, http.MethodPost, "/api/v1/tenants/"+ceilingQRDBTenant+"/roles/",
+		`{"id":"ceil-writer","name":"ceil-writer","permissions":["kv:get","kv:put"]}`)
+	require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+	assert.ElementsMatch(t, []string{"kv:get", "kv:put"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-writer"))
+
+	w = f.restDo(t, h, caller, http.MethodPut, "/api/v1/tenants/"+ceilingQRDBTenant+"/roles/ceil-target",
+		`{"permissions":["kv:get","kv:put","kv:delete"]}`)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	assert.ElementsMatch(t, []string{"kv:get", "kv:put", "kv:delete"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-target"))
 }
