@@ -60,6 +60,46 @@ func TestWrapVolumeRuntimeWrapsWithDefaults(t *testing.T) {
 	}
 }
 
+func TestWrapVolumeRuntimeEncryptedSetting(t *testing.T) {
+	var name string
+	stubVolumeProvider(t, &name)
+	old := hostname
+	hostname = func() (string, error) { return "node-7", nil }
+	t.Cleanup(func() { hostname = old })
+
+	cases := []struct {
+		name     string
+		settings map[string]string
+		want     bool
+		wantErr  bool
+	}{
+		{"encrypted", map[string]string{"encrypted": "true"}, true, false},
+		{"unset", nil, false, false},
+		{"not a bool", map[string]string{"encrypted": "maybe"}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := WrapVolumeRuntime(VolumeConfig{Provider: "local", Settings: tc.settings}, t.TempDir(), &nopRuntime{})
+			if tc.wantErr {
+				if !errors.Is(err, orchestration.ErrVolumeInvalidArgument) {
+					t.Fatalf("WrapVolumeRuntime = %v, want ErrVolumeInvalidArgument", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("WrapVolumeRuntime: %v", err)
+			}
+			vr, ok := got.(*orchestration.VolumeRuntime)
+			if !ok {
+				t.Fatalf("runtime = %T, want *orchestration.VolumeRuntime", got)
+			}
+			if e := vr.Attacher().Encrypted(); e != tc.want {
+				t.Errorf("Encrypted() = %v, want %v", e, tc.want)
+			}
+		})
+	}
+}
+
 // TestWrapVolumeRuntimeRefusesDRBD: the node agent does not promote or demote
 // drbd volumes on launch, so it refuses the provider before building one.
 func TestWrapVolumeRuntimeAcceptsDRBD(t *testing.T) {

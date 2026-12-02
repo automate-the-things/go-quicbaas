@@ -231,6 +231,7 @@ type VolumeAttacher struct {
 	provider   VolumeProvider
 	node       VolumeNodeID
 	stagingDir string
+	encrypted  bool
 }
 
 // NewVolumeAttacher returns an attacher for the node, mounting filesystem
@@ -256,6 +257,14 @@ func (a *VolumeAttacher) Node() VolumeNodeID { return a.node }
 
 // StagingDir returns the directory filesystem volumes are mounted under.
 func (a *VolumeAttacher) StagingDir() string { return a.stagingDir }
+
+// SetEncrypted records that the provider encrypts its volumes; attach then
+// refuses what the provider cannot serve encrypted. Call it before the
+// attacher is used.
+func (a *VolumeAttacher) SetEncrypted(on bool) { a.encrypted = on }
+
+// Encrypted reports whether the provider encrypts its volumes.
+func (a *VolumeAttacher) Encrypted() bool { return a.encrypted }
 
 // Ensure returns the ID of the claim's volume, provisioning it when it does not
 // exist and growing it when it is smaller than the claim.
