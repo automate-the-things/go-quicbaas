@@ -25,6 +25,7 @@ import { getSDKClient } from '../src/stores/sdkClient.ts';
 import { showToast } from '../src/stores/toast.svelte.ts';
 import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
+import { resetBackupOps } from '../src/stores/backupOps.svelte.ts';
 
 const mockList = vi.fn();
 const mockCreate = vi.fn();
@@ -45,6 +46,7 @@ function rows(n: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetBackupOps();
   mockList.mockResolvedValue({ backups: BACKUPS, total_count: 2 });
   mockCreate.mockResolvedValue({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'pending' });
   mockDelete.mockResolvedValue({ success: true });
@@ -303,6 +305,45 @@ describe('BackupView', () => {
     });
     resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled());
+  });
+
+  it('keeps Create and Restore off after navigating away during a restore', async () => {
+    let resolve!: (v: unknown) => void;
+    mockRestore.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Restore' })[0]);
+    await fireEvent.click(within(restoreDialog()).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
+    resolve({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
+  });
+
+  it('keeps Restore off after navigating away during a create', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+    });
   });
 
   it('does not restore from an open dialog while a create runs', async () => {
