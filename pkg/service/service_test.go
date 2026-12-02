@@ -10,6 +10,7 @@ package service
 
 import (
 	"context"
+
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	stderrors "errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"math/big"
 	"sort"
 	"sync/atomic"
@@ -1362,7 +1364,7 @@ func TestQueryService_Query_Success(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1410,7 +1412,7 @@ func TestQueryService_Query_RaftError(t *testing.T) {
 		ShardID:    1,
 	}
 
-	err = svc.Query(context.Background(), req, stream)
+	err = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	require.Error(t, err)
 
 	var dErr *dberrors.QBError
@@ -1443,7 +1445,7 @@ func TestQueryService_Query_WithIndexFilter(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1479,7 +1481,7 @@ func TestQueryService_Query_DefaultShardID(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Verify query completes successfully (shardID 0 defaults to 1 internally)
@@ -1513,7 +1515,7 @@ func TestQueryService_Query_WithMetrics(t *testing.T) {
 	}
 
 	go func() {
-		_ = svc.Query(context.Background(), req, stream)
+		_ = svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	}()
 
 	// Wait for completion
@@ -1544,7 +1546,7 @@ func TestQueryService_Query_NilResult(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1579,7 +1581,7 @@ func TestQueryService_Query_InvalidIDParsing(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -1617,7 +1619,7 @@ func TestQueryService_Query_EmptyValueIncluded(t *testing.T) {
 	}
 
 	go func() {
-		err := svc.Query(context.Background(), req, stream)
+		err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 		assert.NoError(t, err)
 	}()
 
@@ -2401,7 +2403,7 @@ func TestQueryService_Query_EmptyEntityType(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.queryService.Query(context.Background(), req, stream)
+	err := svc.queryService.Query(tenantctx.WithSystem(context.Background()), req, stream)
 
 	assert.Error(t, err)
 	qbErr, ok := err.(*dberrors.QBError)
@@ -2421,7 +2423,7 @@ func TestServiceImpl_Query_Delegation(t *testing.T) {
 	}
 
 	stream := make(chan *QueryResponse, 1)
-	err := svc.Query(context.Background(), req, stream)
+	err := svc.Query(tenantctx.WithSystem(context.Background()), req, stream)
 	assert.Error(t, err)
 }
 

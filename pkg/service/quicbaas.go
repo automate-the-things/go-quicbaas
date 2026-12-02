@@ -2368,8 +2368,17 @@ func (q *queryService) Query(ctx context.Context, req *QueryRequest, stream chan
 		shardID = 1
 	}
 
-	// Scan via qrdb SDK for prefix scan
-	prefix := req.EntityType + ":"
+	// Scan the caller's tenant keyspace: writes store a non-system tenant's
+	// records under __t:<tenant>:<entity>:<id> (keyspaceResolver.BuildKey),
+	// so the scan prefix comes from the same resolver.
+	prefixBytes, err := q.svc.keyspaceResolver.BuildPrefix(ctx, req.EntityType)
+	if err != nil {
+		if q.svc.metrics != nil {
+			q.svc.metrics.requestsTotal.With("Query", "invalid").Inc()
+		}
+		return err
+	}
+	prefix := string(prefixBytes)
 	client, err := q.svc.qrdbForShard(shardID)
 	if err != nil {
 		if q.svc.metrics != nil {
