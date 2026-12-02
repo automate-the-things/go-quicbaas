@@ -103,12 +103,17 @@ func qrdbRAGChunkVectorID(namespace, docID string, i int) uint64 {
 }
 
 // qrdbRAGStoredChunkCount reads a document's ChunkCount from its metadata.
-// found is false when the metadata cannot be read or is empty; err reports
-// metadata that is present but cannot be decoded.
+// found is false only when the metadata is absent (go-qrdb's KeyNotFoundError
+// or an empty value); a read or decode failure is returned as err, so a caller
+// never takes an unreadable document for a missing one.
 func qrdbRAGStoredChunkCount(ctx context.Context, kv qrdbrag.KVStore, namespace, docID string) (count int, found bool, err error) {
 	b, getErr := kv.Get(ctx, qrdbRAGDocMetaKey(namespace, docID))
-	if getErr != nil || len(b) == 0 {
+	var nf *qrdbservice.KeyNotFoundError
+	if errors.As(getErr, &nf) || (getErr == nil && len(b) == 0) {
 		return 0, false, nil
+	}
+	if getErr != nil {
+		return 0, false, fmt.Errorf("read document metadata: %w", getErr)
 	}
 	var meta struct {
 		ChunkCount int `json:"ChunkCount"`
@@ -259,11 +264,11 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
 	}
 	count, found, err := qrdbRAGStoredChunkCount(ctx, s.kv, req.Namespace, req.DocumentID)
-	if !found {
-		return nil, &qrdbservice.RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
-	}
 	if err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	if !found {
+		return nil, &qrdbservice.RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
 	}
 	if err := qrdbRAGRemoveChunks(ctx, s.kv, s.vectors, req.Namespace, req.DocumentID, 0, count); err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
@@ -306,10 +311,11 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 			MinSize:   req.ChunkConfig.MinSize,
 		}
 	}
-	// Missing or unreadable metadata is a new document: nothing to replace.
+	// Missing metadata is a new document: nothing to replace. Unreadable
+	// metadata stops the ingest before anything is written.
 	oldCount, _, metaErr := qrdbRAGStoredChunkCount(ctx, a.kv, req.Namespace, req.DocumentID)
 	if metaErr != nil {
-		oldCount = 0
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, metaErr)
 	}
 	resp, err := a.in.Ingest(ctx, ragReq)
 	if err != nil {
