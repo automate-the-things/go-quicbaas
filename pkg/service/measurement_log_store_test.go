@@ -205,6 +205,77 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	}
 }
 
+// TestRuntimeContainerAttestor_AttestsALaunchWithConfiguration checks that the
+// service path attests a measured container launched with a command and
+// environment, though the request carries only the image and trust metadata.
+func TestRuntimeContainerAttestor_AttestsALaunchWithConfiguration(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	store := attestationtest.NewMemoryStore()
+	akRoot, err := attestationtest.NewAuthority("AK CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := attestationtest.IssueAttestationKey(akRoot, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := MeasuredLaunchConfig{
+		TPM:      &extendingTPM{ak: ak},
+		Runtime:  startingRuntime{},
+		Unsigned: orchestration.UnsignedImageGrants{"acme/dev": "TICKET-7"},
+		Node:     "node-a",
+	}
+	spec := &orchestration.ContainerSpec{
+		Image:           "registry.example.com/team/app@" + imageTestDigest,
+		TrustLevel:      orchestration.TrustLevelMeasured,
+		TrustLabel:      "dev",
+		ReferenceValues: "golden",
+		Env:             map[string]string{"MODE": "prod"},
+		Command:         []string{"/app", "serve"},
+	}
+	policy, err := orchestration.LaunchPolicyOf(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy.AllowUnsigned = "TICKET-7"
+	granted, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := &extendingTPM{}
+	if err := scratch.ExtendPCR(orchestration.MeasurementPCRDefault, "sha256", granted); err != nil {
+		t.Fatal(err)
+	}
+	trustHost(t, ctx, store, akRoot, [][]byte{scratch.value(orchestration.MeasurementPCRDefault)})
+
+	rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := rt.Run(ctx, spec)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	resp, err := NewRuntimeContainerAttestor(rt).AttestContainer(ctx, &AttestContainerRequest{
+		ContainerID:     id,
+		Image:           spec.Image,
+		TrustLevel:      "measured",
+		TrustLabel:      "dev",
+		ReferenceValues: "golden",
+	})
+	if err != nil {
+		t.Fatalf("AttestContainer: %v", err)
+	}
+	want, err := orchestration.ContainerConfigDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Measured || resp.ConfigDigest != want {
+		t.Fatalf("Measured = %v, ConfigDigest = %q; want true and the launched configuration's %q", resp.Measured, resp.ConfigDigest, want)
+	}
+}
+
 func TestNewMeasurementLogStore_Config(t *testing.T) {
 	if _, err := NewMeasurementLogStore(nil, "n"); err != ErrMeasurementLogStoreConfig {
 		t.Fatalf("nil store: %v", err)
