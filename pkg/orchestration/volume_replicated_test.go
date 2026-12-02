@@ -217,6 +217,94 @@ func TestReplicatedVolumeGrowRunsAfterPromote(t *testing.T) {
 	}
 }
 
+// errMappingStale stands in for go-blockstore drbd's ErrMappingStale, which
+// lives behind the drbd build tag.
+var errMappingStale = errors.New("drbd: plaintext mapping is older than the device")
+
+// encryptedDRBDProvider models the pinned encrypted drbd provider: it refuses
+// a detached Resize, Promote opens the plaintext mapping at the device's size
+// then, and a Resize on the Primary that outgrows the mapping is refused.
+type encryptedDRBDProvider struct {
+	*detachedResizeRefuser
+	mapping map[string]int64 // open mappings' sizes, by volume
+}
+
+func newEncryptedDRBDProvider() *encryptedDRBDProvider {
+	return &encryptedDRBDProvider{detachedResizeRefuser: newDetachedResizeRefuser(), mapping: map[string]int64{}}
+}
+
+func (p *encryptedDRBDProvider) Promote(_ context.Context, id string) error {
+	if err := p.record("promote", id); err != nil {
+		return err
+	}
+	p.mapping[id] = p.sizes[id]
+	return nil
+}
+
+func (p *encryptedDRBDProvider) Demote(_ context.Context, id string) error {
+	if err := p.record("demote", id); err != nil {
+		return err
+	}
+	delete(p.mapping, id)
+	return nil
+}
+
+func (p *encryptedDRBDProvider) ReplicationState(context.Context, string) (bscommon.ReplState, error) {
+	return bscommon.ReplState{}, nil
+}
+
+func (p *encryptedDRBDProvider) Resize(ctx context.Context, id string, n int64) error {
+	if m, open := p.mapping[id]; open && n > m {
+		_ = p.record("resize-stale", id)
+		return errMappingStale
+	}
+	return p.detachedResizeRefuser.Resize(ctx, id, n)
+}
+
+// An encrypted drbd volume grows only attached, and its plaintext mapping
+// keeps the size it had at Promote: a larger claim grows it on the
+// Secondary, before Promote, so the mapping opens at the new size.
+func TestEncryptedReplicatedVolumeGrowsBeforePromote(t *testing.T) {
+	ctx := context.Background()
+	p := newEncryptedDRBDProvider()
+	p.sizes["data"] = 50
+	a := newTestAttacher(t, p)
+	a.SetEncrypted(true)
+	vols, err := a.Attach(ctx, []VolumeClaim{dataClaim})
+	if err != nil {
+		t.Fatalf("Attach = %v, want the larger claim served (calls %v)", err, p.calls)
+	}
+	if p.sizes["data"] != dataClaim.SizeBytes || p.mapping["data"] != dataClaim.SizeBytes {
+		t.Fatalf("size = %d, mapping = %d, want both %d", p.sizes["data"], p.mapping["data"], dataClaim.SizeBytes)
+	}
+	assertOrder(t, p.calls, "resize-refused data", "attach data", "resize data", "promote data", "mount data")
+	if callIndex(p.calls, "resize-stale data") >= 0 || countCalls(p.calls, "resize data") != 2 {
+		t.Fatalf("calls = %v, want the grow and the filesystem finish, none past the open mapping", p.calls)
+	}
+	if err := a.Release(ctx, vols); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+
+	// Unencrypted, the grow still runs on the Primary.
+	p = newEncryptedDRBDProvider()
+	p.sizes["data"] = 50
+	p.mapping = map[string]int64{} // no mapping guard without encryption
+	plain := &plainDRBDProvider{p}
+	a = newTestAttacher(t, plain)
+	if _, err := a.Attach(ctx, []VolumeClaim{dataClaim}); err != nil {
+		t.Fatalf("unencrypted Attach: %v", err)
+	}
+	assertOrder(t, p.calls, "attach data", "promote data", "resize data", "mount data")
+}
+
+// plainDRBDProvider is the drbd model without encryption: no mapping, so no
+// size guard on a Primary's Resize.
+type plainDRBDProvider struct{ *encryptedDRBDProvider }
+
+func (p *plainDRBDProvider) Promote(_ context.Context, id string) error {
+	return p.record("promote", id)
+}
+
 func TestVolumeAttacherAttachNeverPromotesANonReplicatedVolume(t *testing.T) {
 	ctx := context.Background()
 	p := newFakeVolumeProvider()

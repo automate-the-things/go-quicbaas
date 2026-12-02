@@ -463,7 +463,8 @@ func (a *VolumeAttacher) attachOne(ctx context.Context, claim VolumeClaim, journ
 	v := AttachedVolume{Claim: claim, VolumeID: id, DevicePath: info.DevicePath}
 	// A replicated volume attaches as a Secondary, whose device cannot be
 	// opened at all, and a grow and Mount need the primary: the order is
-	// Attach, Promote, grow, Mount, for raw and read-only claims too.
+	// Attach, Promote, grow, Mount, for raw and read-only claims too (an
+	// encrypted one grows before Promote, below).
 	rp, replicated := a.provider.(ReplicatedVolumeProvider)
 	if replicated {
 		v.Promoted = true
@@ -477,6 +478,18 @@ func (a *VolumeAttacher) attachOne(ctx context.Context, claim VolumeClaim, journ
 			return v, fmt.Errorf("volume %q: journal: %w", claim.Name, err)
 		}
 	}
+	// An encrypted replicated provider opens its plaintext mapping at Promote,
+	// at the device's size then, and never reloads it: a grow on the Primary
+	// outgrows the mapping and is refused (go-blockstore's ErrMappingStale).
+	// Its deferred grow runs on the Secondary, before Promote, where the
+	// provider grows the device and leaves the filesystem to Mount; the
+	// equal-size Resize after Mount finishes it through the fresh mapping.
+	growSecondary := grow && replicated && a.encrypted
+	if growSecondary {
+		if err := a.provider.Resize(ctx, id, claim.SizeBytes); err != nil {
+			return v, fmt.Errorf("volume %q: grow to %d bytes before promote: %w", claim.Name, claim.SizeBytes, err)
+		}
+	}
 	if replicated {
 		if err := rp.Promote(ctx, id); err != nil {
 			return v, fmt.Errorf("volume %q: promote on node %q: %w", claim.Name, a.node, err)
@@ -484,7 +497,7 @@ func (a *VolumeAttacher) attachOne(ctx context.Context, claim VolumeClaim, journ
 	}
 	// The grow ensure deferred because the provider refused it detached runs
 	// now, before Mount; a failure returns v so the rollback detaches it.
-	if grow {
+	if grow && !growSecondary {
 		if err := a.provider.Resize(ctx, id, claim.SizeBytes); err != nil {
 			return v, fmt.Errorf("volume %q: grow to %d bytes after attach: %w", claim.Name, claim.SizeBytes, err)
 		}
