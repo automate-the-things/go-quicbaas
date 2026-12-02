@@ -595,7 +595,7 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 
 func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	sess, ok := h.lookupUpload(vars["uuid"])
+	sess, ok := h.lookupUpload(vars["name"], vars["uuid"])
 	if !ok {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
@@ -624,7 +624,7 @@ func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 
 func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	sess, ok := h.lookupUpload(vars["uuid"])
+	sess, ok := h.lookupUpload(vars["name"], vars["uuid"])
 	if !ok {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
@@ -696,7 +696,7 @@ func (h *OCIDistHandlers) commitBlob(ctx context.Context, name, digest string, c
 // upload), releasing its bytes.
 func (h *OCIDistHandlers) deleteUpload(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	sess, ok := h.lookupUpload(vars["uuid"])
+	sess, ok := h.lookupUpload(vars["name"], vars["uuid"])
 	if !ok {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
@@ -705,15 +705,21 @@ func (h *OCIDistHandlers) deleteUpload(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// lookupUpload returns the in-progress upload bound to uuid, or
-// ok=false if none exists.
-func (h *OCIDistHandlers) lookupUpload(uuid string) (*uploadSession, bool) {
+// lookupUpload returns the in-progress upload bound to uuid in
+// repository name, or ok=false if none exists or it was started in
+// another repository.
+func (h *OCIDistHandlers) lookupUpload(name, uuid string) (*uploadSession, bool) {
 	v, ok := h.uploads.Load(uuid)
 	if !ok {
 		return nil, false
 	}
 	sess, ok := v.(*uploadSession)
-	return sess, ok
+	if !ok || sess.name != name {
+		// An upload is reachable only through the repository it was
+		// started in: the gates authorized the request for name.
+		return nil, false
+	}
+	return sess, true
 }
 
 // appendChunk adds chunk to the session under the per-blob and in-flight

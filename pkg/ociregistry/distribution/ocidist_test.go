@@ -556,6 +556,42 @@ func TestOCIDist_BlobInOtherRepoIs404(t *testing.T) {
 	}
 }
 
+// TestOCIDist_UploadOtherRepoIs404 checks that an upload started in one
+// repository cannot be appended to, committed or cancelled through
+// another repository's path.
+func TestOCIDist_UploadOtherRepoIs404(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+	id := startUploadFor(t, router, "a/x")
+
+	full := []byte("hello world")
+	d := sha256Of(full)
+	for _, req := range []struct {
+		method, target string
+		body           []byte
+	}{
+		{http.MethodPatch, "/v2/b/y/blobs/uploads/" + id, []byte("intruder")},
+		{http.MethodPut, "/v2/b/y/blobs/uploads/" + id + "?digest=" + d, full},
+		{http.MethodDelete, "/v2/b/y/blobs/uploads/" + id, nil},
+	} {
+		rec := do(router, req.method, req.target, req.body, nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, req.method)
+		assert.Contains(t, rec.Body.String(), "BLOB_UPLOAD_UNKNOWN", req.method)
+	}
+
+	rec := do(router, http.MethodPatch, "/v2/a/x/blobs/uploads/"+id, []byte("hello "), nil)
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Equal(t, "0-5", rec.Header().Get("Range"))
+	rec = do(router, http.MethodPut, "/v2/a/x/blobs/uploads/"+id+"?digest="+d, []byte("world"), nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	got, err := backend.GetBlob(context.Background(), "a/x", d)
+	require.NoError(t, err)
+	assert.Equal(t, full, got)
+	_, err = backend.GetBlob(context.Background(), "b/y", d)
+	assert.Error(t, err)
+}
+
 func TestOCIDist_BlobCommitChunkedTailTooLarge(t *testing.T) {
 	backend := newFakeOCIBackend()
 	router := newTestRouter(t, backend, openGates(), OCIDistLimits{MaxChunkBytes: 4})
@@ -711,7 +747,7 @@ func TestOCIDist_ChunkReadReservesInFlight(t *testing.T) {
 
 	rec := do(router, http.MethodPatch, "/v2/apps/web/blobs/uploads/"+b, bytes.Repeat([]byte("b"), 5), nil)
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
-	sessB, ok := h.lookupUpload(b)
+	sessB, ok := h.lookupUpload("apps/web", b)
 	require.True(t, ok)
 	sessB.mu.Lock()
 	assert.Empty(t, sessB.buffer)
@@ -875,7 +911,7 @@ func TestOCIDist_AppendAfterReleaseIsRefused(t *testing.T) {
 	require.Equal(t, int64(4), h.inFlight.Load())
 
 	// The PATCH handler's lookup happened here...
-	sess, ok := h.lookupUpload(id)
+	sess, ok := h.lookupUpload("apps/web", id)
 	require.True(t, ok)
 
 	// ...and the concurrent cancel released the session before its append.
