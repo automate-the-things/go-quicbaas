@@ -406,3 +406,30 @@ func TestProcessExpiredDeletions_ReclaimsAbandonedProcessing(t *testing.T) {
 		require.Error(t, err, "the abandoned erasure must be finished")
 	})
 }
+
+func TestProcessExpiredDeletions_SealedTenantDoesNotBlockOthers(t *testing.T) {
+	ctx := context.Background()
+
+	kv := newRoutingTestKV()
+	kv.barrierTenant("globex")
+	kv.barrierTenant("acme")
+	manager, err := NewGDPRManager(GDPRManagerDependencies{
+		ConsentStorage:    NewMemoryConsentStorage(),
+		DataExportStorage: NewMemoryDataExportStorage(),
+		DeletionStorage:   NewBackendDeletionStorage(kv, staticTenantLister{ids: []string{"globex", "acme"}}),
+		UserStorage:       NewMemoryStorage(),
+		SessionStorage:    NewMemorySessionStorage(),
+		AuditLogger:       &MockGDPRAuditLogger{},
+	})
+	require.NoError(t, err)
+
+	req := requestExpiredDeletion(t, manager, "acme", 801)
+	kv.sealTenant("globex")
+
+	report, err := manager.ProcessExpiredDeletions(ctx, time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Processed)
+	assert.Equal(t, DeletionStatusCompleted, deletionStatus(t, manager, req.ID))
+	_, err = manager.deps.UserStorage.GetUser(ctx, "acme", 801)
+	require.Error(t, err, "the healthy tenant's expired request must be erased")
+}
