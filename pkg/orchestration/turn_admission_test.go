@@ -376,3 +376,127 @@ func TestPromptSession_ATurnReleasedBeforeAnotherNodeAcquiresIsCountedOnThatNode
 		t.Errorf("shared pending entries = %d, want 0: node b's retry stores node a's entry", len(marked))
 	}
 }
+
+// retryRaceLedger never stores a pending marker, and holds its first Record
+// in flight until released, then fails it; later Records reach the KV ledger.
+type retryRaceLedger struct {
+	*kvConsumptionLedger
+	calls   atomic.Int32
+	held    chan struct{}
+	release chan struct{}
+}
+
+func (l *retryRaceLedger) MarkPending(context.Context, ConsumptionEntry) error {
+	return stderrors.New("pending marker store unreachable")
+}
+
+func (l *retryRaceLedger) Record(ctx context.Context, entry ConsumptionEntry) error {
+	if l.calls.Add(1) == 1 {
+		l.held <- struct{}{}
+		<-l.release
+		return stderrors.New("quota plane unavailable")
+	}
+	return l.kvConsumptionLedger.Record(ctx, entry)
+}
+
+// A write whose marker failed, and whose ledger write fails only after a
+// concurrent retry on this node has stored and removed the entry, must not
+// keep its admission: no retry would ever take it, and every session on the
+// account would be refused until the record is abandoned.
+func TestRecordLedgerEntry_AConcurrentRetryThatStoresTheEntryLeavesNoKeptAdmission(t *testing.T) {
+	svc, inner, _ := newConsumptionRecorder(t)
+	kv := inner.(*kvConsumptionLedger)
+	ledger := &retryRaceLedger{kvConsumptionLedger: kv, held: make(chan struct{}, 1), release: make(chan struct{})}
+	svc.SetConsumptionLedger(ledger)
+	t.Cleanup(svc.pendingLedger.stopDrainer)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+
+	newEntry := func(entryID, sessionID string) ConsumptionEntry {
+		entry := goneSessionEntry(time.Now().UTC())
+		entry.EntryID = entryID
+		entry.TenantID = "tenant-a"
+		entry.SessionID = sessionID
+		entry.AccountID = "acct-1"
+		return entry
+	}
+	newHold := func(sessionID string) *turnAdmissionHold {
+		raw, err := kv.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", sessionID, "node-a/turn-1", time.Now().UTC())
+		if err != nil {
+			t.Fatalf("AcquireTurnAdmission(%s): %v", sessionID, err)
+		}
+		return newTurnAdmissionHold(ctx, kv, nil, "tenant-a", "acct-1", sessionID, raw)
+	}
+	stale := func() int {
+		n, err := kv.StaleTurnAdmissions(ctx, "tenant-a", "acct-1", time.Now().UTC())
+		if err != nil {
+			t.Fatalf("StaleTurnAdmissions: %v", err)
+		}
+		return n
+	}
+	write := func(entry ConsumptionEntry, hold *turnAdmissionHold) chan bool {
+		done := make(chan bool, 1)
+		go func() { done <- svc.recordLedgerEntryHeld(ctx, entry, hold) }()
+		select {
+		case <-ledger.held:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the original write never reached the ledger")
+		}
+		return done
+	}
+	finish := func(done chan bool) {
+		close(ledger.release)
+		select {
+		case ok := <-done:
+			if ok {
+				t.Fatal("the original write reported success, want its failure")
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the original write never returned")
+		}
+	}
+
+	// The concurrent retry stores the entry while the original write, its
+	// marker failed, is in flight; then the original write fails.
+	done := write(newEntry("e-race", "sess-race"), newHold("sess-race"))
+	failed, err := svc.retryPendingEntries(ctx, svc.pendingLedger.all())
+	if failed != 0 || err != nil {
+		t.Fatalf("concurrent retry = %d failed, %v; want it stored", failed, err)
+	}
+	if got := svc.pendingLedger.size(); got != 0 {
+		t.Fatalf("pending entries after the retry = %d, want 0", got)
+	}
+	finish(done)
+	if svc.pendingLedger.isUnmarked("e-race") {
+		t.Errorf("an unmarked hold was kept for an entry the ledger already holds")
+	}
+	if got := stale(); got != 0 {
+		t.Errorf("stale admissions = %d, want 0: the ledger holds the entry", got)
+	}
+	assertNoTurnAdmissions(t, ctx, kv)
+	if err := svc.refuseUnrecordedAdmissions(ctx, "tenant-a", "sess-other", "acct-1"); err != nil {
+		t.Errorf("another session on the account = %v, want it not refused", err)
+	}
+
+	// The other order: the original write fails first and keeps its
+	// admission; a later retry stores the entry and releases it.
+	ledger.calls.Store(0)
+	ledger.held = make(chan struct{}, 1)
+	ledger.release = make(chan struct{})
+	finish(write(newEntry("e-race-2", "sess-race-2"), newHold("sess-race-2")))
+	if !svc.pendingLedger.isUnmarked("e-race-2") {
+		t.Errorf("no unmarked hold kept for an entry in neither the ledger nor the shared list")
+	}
+	if got := stale(); got != 1 {
+		t.Errorf("stale admissions = %d, want 1 while the entry is unrecorded", got)
+	}
+	if failed, err := svc.retryPendingEntries(ctx, svc.pendingLedger.all()); failed != 0 {
+		t.Fatalf("retry = %d failed, %v; want it stored", failed, err)
+	}
+	if svc.pendingLedger.isUnmarked("e-race-2") {
+		t.Errorf("the unmarked hold outlived the retry that stored the entry")
+	}
+	if got := stale(); got != 0 {
+		t.Errorf("stale admissions = %d, want 0 after the retry", got)
+	}
+	assertNoTurnAdmissions(t, ctx, kv)
+}
