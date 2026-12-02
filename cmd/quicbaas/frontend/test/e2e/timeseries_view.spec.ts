@@ -13,10 +13,13 @@
  *      server's refusal in the dialog). The refusal counts only when the
  *      daemon answered POST /api/v1/timeseries/write non-2xx and the dialog
  *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
- *   5. "Query <metric>" shows either the results table with a 42.5 value or
- *      "No data points found for the given criteria."; with results, an
- *      unmatched search shows "No points match the search.".
- *   6. Delete asks for confirmation, shows the deleted toast and removes the row.
+ *   5. The query card, with Start/End five minutes either side of the write,
+ *      is re-run (bounded, 15 s) until the results show the 42.5 point with
+ *      its e2e tag; "No data points found" fails. An unmatched search shows
+ *      "No points match the search.".
+ *   6. A query for a metric that was never written shows "No data points
+ *      found for the given criteria.".
+ *   7. Delete asks for confirmation, shows the deleted toast and removes the row.
  *
  * Verified selectors (src/views/data/TimeSeriesView.svelte):
  *   - PageHeader title "Time-Series" (203); header button "Write Point" (205-213).
@@ -72,6 +75,28 @@ const SERIES_URL = `${serverBase()}/api/v1/timeseries/series`;
 let gated: boolean | null = null;
 // true once the server refused the write; the dependent tests return early.
 let refused = false;
+// Epoch milliseconds of the write in test 4; test 5 queries a window around it.
+let writtenAt = 0;
+const UNWRITTEN_METRIC = `e2e-ts-unwritten-${TS}`;
+
+// localMinute formats a time as the `YYYY-MM-DDTHH:mm` value a
+// datetime-local input takes, in the browser's (the runner's) local zone.
+function localMinute(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// queryWindow fills the query card's metric, Start and End (a window of
+// five minutes either side of `aroundMs`) and clicks Query.
+async function queryWindow(page: Page, metric: string, aroundMs: number): Promise<void> {
+  const card = queryCard(page);
+  await card.getByPlaceholder('cpu.usage').fill(metric);
+  const range = card.locator('input[type="datetime-local"]');
+  await range.nth(0).fill(localMinute(aroundMs - 5 * 60_000));
+  await range.nth(1).fill(localMinute(aroundMs + 5 * 60_000));
+  await card.getByRole('button', { name: 'Query', exact: true }).click();
+}
 
 async function probeMetrics(): Promise<boolean> {
   if (gated !== null) return gated;
@@ -186,6 +211,7 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await dialog.getByPlaceholder('42.5').fill('42.5');
     await dialog.getByPlaceholder('e.g. {"host":"web-01"}').fill(TAGS);
     const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/write'));
+    writtenAt = Date.now();
     await dialog.getByRole('button', { name: 'Write', exact: true }).click();
     const resp = await answer;
 
@@ -206,19 +232,25 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await expect(metricRow(page)).toBeVisible();
   });
 
-  test('5. Querying the metric shows its points (or no data) and the search no-match text', async ({ page }) => {
+  test('5. Querying the metric over a window around the write shows the 42.5 point with its tag and the search no-match text', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     if (refused) return;
+    expect(writtenAt, 'test 4 recorded the write time').toBeGreaterThan(0);
     await gotoTimeSeries(page);
-    await page.getByRole('button', { name: `Query ${METRIC}`, exact: true }).click();
 
     const heading = page.locator('h2', { hasText: `Results for "${METRIC}"` });
     const noData = queryCard(page).locator('.alert.alert-error', { hasText: 'No data points found for the given criteria.' });
-    await expect(heading.or(noData).first()).toBeVisible();
-    if (await noData.isVisible()) {
-      test.info().annotations.push({ type: 'query', description: 'The query answered "No data points found for the given criteria."' });
-      return;
-    }
+    const point = page.locator('tr')
+      .filter({ has: page.getByRole('cell', { name: '42.5', exact: true }) })
+      .filter({ hasText: `"e2e":"${TS}"` });
+    // The point may take a moment to become readable: re-run the query until
+    // it shows, bounded. "No data" never satisfies the check.
+    await expect(async () => {
+      await queryWindow(page, METRIC, writtenAt);
+      await expect(heading).toBeVisible({ timeout: 3_000 });
+      await expect(point.first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    await expect(noData).toHaveCount(0);
     await expect(heading).toContainText('points');
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
     test.info().annotations.push({ type: 'query', description: `The query answered: ${await heading.innerText()}` });
@@ -231,7 +263,16 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
   });
 
-  test('6. Delete asks for confirmation, shows the deleted toast and removes the row', async ({ page }) => {
+  test('6. Querying a metric that was never written shows "No data points found for the given criteria."', async ({ page }) => {
+    if (await probeMetrics()) { await assertGatedState(page); return; }
+    await gotoTimeSeries(page);
+    await queryWindow(page, UNWRITTEN_METRIC, Date.now());
+    await expect(queryCard(page).locator('.alert.alert-error'))
+      .toHaveText('No data points found for the given criteria.');
+    await expect(page.locator('h2', { hasText: `Results for "${UNWRITTEN_METRIC}"` })).toHaveCount(0);
+  });
+
+  test('7. Delete asks for confirmation, shows the deleted toast and removes the row', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     if (refused) return;
     await gotoTimeSeries(page);
