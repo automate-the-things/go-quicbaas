@@ -126,8 +126,18 @@ func (c *client) QRDBCluster() (*QRDBClusterClient, error) {
 // sub-client. The qrdb sub-client is lazily initialized on first call. Over
 // gRPC and Unix, a WithAuthToken bearer rides each call of the built
 // manager, store, reconfigurer and advertiser as authorization metadata.
-// Over REST, QUIC and MCP a token is refused with InvalidInput.
+// Over REST, QUIC and MCP a token is refused with InvalidInput. On the
+// embedded transport it returns Unimplemented unless QRDBEmbeddedServicers
+// carries the Lease, Watch and MVCC servicers the membership manager, store
+// and advertiser use.
 func (c *client) QRDBMembership() (QRDBMembershipClient, error) {
+	if c.opts != nil && c.opts.embeddedQRDB != nil {
+		s := c.opts.embeddedQRDB
+		if s.Lease == nil || s.Watch == nil || s.MVCC == nil {
+			return nil, sdkerrors.NewUnimplemented("QRDBMembership",
+				"the embedded QRDB transport needs the Lease, Watch and MVCC servicers (QRDBEmbeddedServicers) for membership")
+		}
+	}
 	qrdbClient, err := c.qrdbClusterSubClient("QRDBMembership")
 	if err != nil {
 		return nil, err
@@ -181,13 +191,13 @@ func errQRDBBearerUncarried(op string) error {
 // QUIC and MCP a token is refused with InvalidInput. It returns a
 // *errors.QRDBRebalanceUnsupportedError, never a nil client, when the
 // active qrdb transport does not implement the rebalance service, and on the
-// in-process WithEmbeddedQRDB path, which installs no rebalance servicer.
+// in-process WithEmbeddedQRDB path when QRDBEmbeddedServicers.Rebalance is nil.
 func (c *client) QRDBRebalance() (QRDBRebalanceClient, error) {
 	qrdbClient, err := c.qrdbClient()
 	if err != nil {
 		return nil, err
 	}
-	if c.opts != nil && c.opts.embeddedQRDB != nil {
+	if c.opts != nil && c.opts.embeddedQRDB != nil && c.opts.embeddedQRDB.Rebalance == nil {
 		return nil, sdkerrors.NewQRDBRebalanceUnsupported("QRDBRebalance")
 	}
 	if c.qrdbNeedsBearer() && !qrdbSubClientSpeaksGRPC(c.opts.transportType) {

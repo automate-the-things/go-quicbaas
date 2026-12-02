@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -129,7 +130,10 @@ func TestQRDBCluster_ReachesEmbeddedAdminServicer(t *testing.T) {
 }
 
 func TestQRDBMembership_IsTheQRDBClient(t *testing.T) {
-	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}})
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
+		KV: stubKVService{}, Admin: stubAdminService{},
+		Lease: stubLeaseService{}, Watch: stubWatchService{}, MVCC: stubMVCCService{},
+	})
 
 	mc, err := c.QRDBMembership()
 	if err != nil {
@@ -147,6 +151,36 @@ func TestQRDBMembership_IsTheQRDBClient(t *testing.T) {
 	}
 	if mc.NewMembershipStore() == nil {
 		t.Error("NewMembershipStore returned nil")
+	}
+}
+
+// The membership stubs only need to be non-nil: the accessor checks that the
+// embedded transport carries them; their methods are not called.
+type stubLeaseService struct{ QRDBLeaseServicer }
+type stubWatchService struct{ QRDBWatchServicer }
+type stubMVCCService struct{ QRDBMVCCServicer }
+
+func TestQRDBMembership_EmbeddedWithoutLeaseWatchMVCCIsUnimplemented(t *testing.T) {
+	full := QRDBEmbeddedServicers{
+		KV: stubKVService{}, Admin: stubAdminService{},
+		Lease: stubLeaseService{}, Watch: stubWatchService{}, MVCC: stubMVCCService{},
+	}
+	missing := map[string]func(*QRDBEmbeddedServicers){
+		"Lease": func(s *QRDBEmbeddedServicers) { s.Lease = nil },
+		"Watch": func(s *QRDBEmbeddedServicers) { s.Watch = nil },
+		"MVCC":  func(s *QRDBEmbeddedServicers) { s.MVCC = nil },
+	}
+	for name, drop := range missing {
+		s := full
+		drop(&s)
+		c := buildEmbeddedQRDBClient(t, s)
+		mc, err := c.QRDBMembership()
+		if mc != nil {
+			t.Errorf("without %s: QRDBMembership returned client %v, want nil", name, mc)
+		}
+		if !sdkerrors.IsUnimplemented(err) {
+			t.Errorf("without %s: QRDBMembership err = %v, want CodeUnimplemented", name, err)
+		}
 	}
 }
 
@@ -187,7 +221,7 @@ func TestQRDBRebalance_NilFromTransportIsATypedError(t *testing.T) {
 // TestQRDBRebalance_EmbeddedIsATypedRefusal: on the in-process path the qrdb
 // embedded transport has no rebalance servicer, so QRDBRebalance refuses with
 // the typed error instead of a client whose calls all fail.
-func TestQRDBRebalance_EmbeddedIsATypedRefusal(t *testing.T) {
+func TestQRDBRebalance_EmbeddedWithoutServicerIsATypedRefusal(t *testing.T) {
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}})
 
 	rc, err := c.QRDBRebalance()
@@ -200,6 +234,38 @@ func TestQRDBRebalance_EmbeddedIsATypedRefusal(t *testing.T) {
 	}
 	if !sdkerrors.IsUnimplemented(err) {
 		t.Errorf("QRDBRebalance err = %v, want CodeUnimplemented", err)
+	}
+}
+
+// stubRebalanceService answers GetShardStats; the other methods are not
+// called (the embedded interface value is nil).
+type stubRebalanceService struct {
+	QRDBRebalanceServicer
+	asked []uint64
+}
+
+func (s *stubRebalanceService) GetShardStats(_ context.Context, shardID uint64) (*qrdbservice.ShardStats, error) {
+	s.asked = append(s.asked, shardID)
+	return &qrdbservice.ShardStats{ShardID: shardID, KeyCount: 42}, nil
+}
+
+func TestQRDBRebalance_EmbeddedReachesRebalanceServicer(t *testing.T) {
+	reb := &stubRebalanceService{}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Rebalance: reb})
+
+	rc, err := c.QRDBRebalance()
+	if err != nil {
+		t.Fatalf("QRDBRebalance: %v", err)
+	}
+	stats, err := rc.GetShardStats(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("GetShardStats: %v", err)
+	}
+	if stats.ShardID != 7 || stats.KeyCount != 42 {
+		t.Errorf("GetShardStats = %+v, want shard 7 with 42 keys", stats)
+	}
+	if len(reb.asked) != 1 || reb.asked[0] != 7 {
+		t.Errorf("servicer GetShardStats calls = %v, want [7]", reb.asked)
 	}
 }
 
