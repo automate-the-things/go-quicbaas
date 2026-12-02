@@ -2095,6 +2095,36 @@ func TestRunnerRun_ATimedOutStageRecordsARunSummary(t *testing.T) {
 	}
 }
 
+// TestRunner_APanickingStageRecordsAFailedRunSummary: a stage that panics
+// leaves the run's error unset, yet the job fails; the public summary says
+// failed too, never completed, and the panic still reaches the job envelope.
+func TestRunner_APanickingStageRecordsAFailedRunSummary(t *testing.T) {
+	rig := newRunnerRig(t)
+	rig.rebindVerification(t, "true")
+	rig.workerWrote()
+	// onPrompt runs outside the fake's lock, so the teardown that follows the
+	// panic can still reach the fake.
+	rig.agents.onPrompt = func(*orchestration.PromptSessionRequest) { panic("stage panic") }
+
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_ = rig.runner.Run(context.Background(), rig.job(t))
+	}()
+	if recovered != "stage panic" {
+		t.Fatalf("recovered = %v, want the stage's panic re-raised", recovered)
+	}
+	summary := submittedRunSummary(t, rig, "run_summary@a1")
+	if summary.Outcome != RunOutcomeFailed {
+		t.Fatalf("summary = %+v, want a failed run", summary)
+	}
+	for _, artifact := range rig.tasks.submitted(testTask) {
+		if artifact.Name == "run_summary@a1" && strings.Contains(string(artifact.Content), "stage panic") {
+			t.Fatalf("the summary carries the panic value: %s", artifact.Content)
+		}
+	}
+}
+
 // TestRunner_ATimedOutStageConcludesWithItsSummary drives a whole run whose
 // worker turn times out under a live job context: the run records its summary,
 // and the summary carries none of the error's text.
