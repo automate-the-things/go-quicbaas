@@ -163,6 +163,16 @@ func appraiseLaunchLog(ev *orchestration.HostEvidence) *orchestration.HostApprai
 		Check:   AppraisalCheckLaunchLog,
 		Outcome: string(AppraisalForged),
 	}
+	// The replay reads only the quoted bank, so a launch register extended in
+	// another bank would pass unseen. Entries on other registers are other
+	// containers' launches and are left alone.
+	for _, entry := range ev.LaunchLog {
+		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+			continue
+		}
+		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
+		return failure
+	}
 	for _, index := range ev.LaunchPCRs {
 		quoted, ok := ev.PCRs[index]
 		if !ok {
