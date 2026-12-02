@@ -1694,12 +1694,17 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 		// Every delivered result is recorded here, so the completion that
 		// delivered it is always answered.
 		if waiter != nil && waiter.delivered() {
-			waiter.answer(remoteAnswer(waiter.ref, remoteRes, interrupted))
 			// A standalone engine has no other path to conclude the run: an
 			// outcome whose write failed keeps the run open here for the
-			// worker's retry until its deadline.
+			// worker's retry until its deadline. The run is reopened before
+			// the failed report is answered, so a worker that retries the
+			// moment it is told finds the run open.
 			if !interrupted && remoteRes.err != nil && s.concluder == nil {
-				s.awaitRemoteRetry(ctx, runBase, exec.StartedAt, waiter, timeout)
+				next := s.reopenRemoteRun(waiter)
+				waiter.answer(remoteAnswer(waiter.ref, remoteRes, interrupted))
+				s.awaitRemoteRetry(ctx, runBase, exec.StartedAt, next, timeout)
+			} else {
+				waiter.answer(remoteAnswer(waiter.ref, remoteRes, interrupted))
 			}
 		}
 	}

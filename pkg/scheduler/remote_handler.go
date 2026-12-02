@@ -223,12 +223,11 @@ func (s *SchedulerEngine) remoteHandler(w *remoteWaiter) JobHandler {
 // result is delivered here, under the run's identity and deadline, and
 // recorded from the run as it started (base). It returns once an outcome is
 // durable, or at the deadline (the run times out) or when the engine stops
-// (the run is interrupted), with no retry delivered.
-func (s *SchedulerEngine) awaitRemoteRetry(ctx context.Context, base Job, startedAt time.Time, prev *remoteWaiter, timeout time.Duration) {
-	key := runKey{TenantID: prev.ref.TenantID, JobID: prev.ref.JobID}
+// (the run is interrupted), with no retry delivered. w is the run's waiter,
+// already installed (reopenRemoteRun) before the failed report was answered.
+func (s *SchedulerEngine) awaitRemoteRetry(ctx context.Context, base Job, startedAt time.Time, w *remoteWaiter, timeout time.Duration) {
+	key := runKey{TenantID: w.ref.TenantID, JobID: w.ref.JobID}
 	for {
-		w := &remoteWaiter{ref: prev.ref, deadline: prev.deadline, outcome: make(chan remoteOutcome, 1)}
-		s.remoteRuns.Store(key, w)
 		timer := time.NewTimer(time.Until(w.deadline))
 		var (
 			o   remoteOutcome
@@ -270,12 +269,24 @@ func (s *SchedulerEngine) awaitRemoteRetry(ctx context.Context, base Job, starte
 		default:
 			s.handleJobSuccess(runCtx, &job, exec, o.result)
 		}
-		w.answer(remoteAnswer(w.ref, res, false))
 		if res.err == nil {
+			w.answer(remoteAnswer(w.ref, res, false))
 			return
 		}
-		prev = w
+		// The run is reopened before the failed report is answered, so a
+		// worker that retries the moment it is told finds the run open.
+		next := s.reopenRemoteRun(w)
+		w.answer(remoteAnswer(w.ref, res, false))
+		w = next
 	}
+}
+
+// reopenRemoteRun installs a fresh waiter for the run prev waited on, with
+// the same reference and deadline, for a report that is to be taken again.
+func (s *SchedulerEngine) reopenRemoteRun(prev *remoteWaiter) *remoteWaiter {
+	w := &remoteWaiter{ref: prev.ref, deadline: prev.deadline, outcome: make(chan remoteOutcome, 1)}
+	s.remoteRuns.Store(runKey{TenantID: prev.ref.TenantID, JobID: prev.ref.JobID}, w)
+	return w
 }
 
 // ListRemoteRuns returns the open runs of the named remote handlers in a
