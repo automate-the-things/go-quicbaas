@@ -229,3 +229,64 @@ func TestRoleCeiling_QRDB_REST_CoveringWildcardSucceeds(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 	assert.ElementsMatch(t, []string{"kv:get", "kv:put", "kv:delete"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-target"))
 }
+
+// assertRoleAbsent proves a refused create wrote nothing.
+func (f *ceilingQRDBFixture) assertRoleAbsent(t *testing.T, tenantID, id string) {
+	t.Helper()
+	_, err := f.store.GetRole(context.Background(), tenantID, id)
+	require.Error(t, err, "role %q must not exist after a refused create", id)
+	assert.Truef(t, iam.IsRoleNotFound(err), "role %q: want not found, got %v", id, err)
+}
+
+// Through REST, a tenant caller cannot write a role granting a permission it
+// does not hold, and specific grants do not let it delegate a wildcard. Each
+// refusal leaves the store unchanged.
+func TestRoleCeiling_QRDB_REST_RefusesAboveCallerGrants(t *testing.T) {
+	rolesPath := "/api/v1/tenants/" + ceilingQRDBTenant + "/roles/"
+
+	t.Run("missing permission", func(t *testing.T) {
+		f := newCeilingQRDBFixture(t)
+		f.seedRole(t, ceilingQRDBTenant, "ceil-kv-get", "kv:get")
+		f.seedRole(t, ceilingQRDBTenant, "ceil-target", "kv:get")
+		caller := tenantCaller("kv-reader", "ceil-kv-get")
+		h := f.restRouter(t)
+
+		w := f.restDo(t, h, caller, http.MethodPost, rolesPath,
+			`{"id":"ceil-up","name":"ceil-up","permissions":["kv:get","kv:put"]}`)
+		assertCeilingRefused(t, w)
+		f.assertRoleAbsent(t, ceilingQRDBTenant, "ceil-up")
+
+		w = f.restDo(t, h, caller, http.MethodPut, rolesPath+"ceil-target", `{"permissions":["kv:get","kv:put"]}`)
+		assertCeilingRefused(t, w)
+		assert.ElementsMatch(t, []string{"kv:get"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-target"))
+	})
+
+	t.Run("specific grants do not delegate a wildcard", func(t *testing.T) {
+		f := newCeilingQRDBFixture(t)
+		f.seedRole(t, ceilingQRDBTenant, "ceil-kv-verbs", "kv:get", "kv:put", "kv:delete", "kv:list")
+		f.seedRole(t, ceilingQRDBTenant, "ceil-target", "kv:get")
+		caller := tenantCaller("kv-verbs", "ceil-kv-verbs")
+		h := f.restRouter(t)
+
+		w := f.restDo(t, h, caller, http.MethodPost, rolesPath,
+			`{"id":"ceil-wild","name":"ceil-wild","permissions":["kv:*"]}`)
+		assertCeilingRefused(t, w)
+		f.assertRoleAbsent(t, ceilingQRDBTenant, "ceil-wild")
+
+		w = f.restDo(t, h, caller, http.MethodPut, rolesPath+"ceil-target", `{"permissions":["kv:*"]}`)
+		assertCeilingRefused(t, w)
+		assert.ElementsMatch(t, []string{"kv:get"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-target"))
+	})
+
+	t.Run("a grant the caller holds is written", func(t *testing.T) {
+		f := newCeilingQRDBFixture(t)
+		f.seedRole(t, ceilingQRDBTenant, "ceil-kv-get", "kv:get")
+		caller := tenantCaller("kv-reader", "ceil-kv-get")
+		h := f.restRouter(t)
+
+		w := f.restDo(t, h, caller, http.MethodPost, rolesPath,
+			`{"id":"ceil-same","name":"ceil-same","permissions":["kv:get"]}`)
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+		assert.ElementsMatch(t, []string{"kv:get"}, f.rolePerms(t, ceilingQRDBTenant, "ceil-same"))
+	})
+}
