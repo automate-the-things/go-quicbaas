@@ -197,8 +197,8 @@ func TestReadsTenantData_SystemCallerIsRefusedOnProductionRoutes(t *testing.T) {
 // TestSystemReach_ProductionRoutes drives the production route table as the
 // system tenant. Before the tenant has an owner, its one user create is a
 // pending invite bound to the tenant's administrator role; once an owner
-// exists, user, role and session routes are refused 403, while suspend,
-// quotas and delete still pass the tenant check.
+// exists, user, role and session routes are refused 403, while the tenant's
+// lifecycle routes (rename, quotas, delete) succeed.
 func TestSystemReach_ProductionRoutes(t *testing.T) {
 	server, mockService, memStorage, _, cleanup := setupIAMTestServer(t)
 	t.Cleanup(cleanup)
@@ -286,18 +286,24 @@ func TestSystemReach_ProductionRoutes(t *testing.T) {
 				assert.Equal(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
 			})
 		}
-		for _, tc := range []struct {
-			name, method, pattern, path, body string
-		}{
-			{"suspend", http.MethodPut, prefix, "", `{"status":"suspended"}`},
-			{"quotas", http.MethodPatch, prefix + "/quotas", "/quotas", `{}`},
-			{"delete", http.MethodDelete, prefix, "", ""},
-		} {
-			t.Run(tc.name+" passes the tenant check", func(t *testing.T) {
-				rec := serve(t, tc.method, tc.pattern, tc.path, tc.body)
-				assert.NotEqual(t, http.StatusForbidden, rec.Code, "body: %s", rec.Body.String())
-				assert.NotEqual(t, http.StatusNotFound, rec.Code, "body: %s", rec.Body.String())
-			})
-		}
+		// The lifecycle routes run in order: rename and quotas act on the
+		// tenant, and delete removes it last.
+		t.Run("rename succeeds", func(t *testing.T) {
+			rec := serve(t, http.MethodPut, prefix, "", `{"name":"Acme Renamed"}`)
+			require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+			tenant, err := memStorage.GetTenant(tenantctx.WithSystem(context.Background()), liftTenant)
+			require.NoError(t, err)
+			assert.Equal(t, "Acme Renamed", tenant.Name)
+		})
+		t.Run("quotas succeed", func(t *testing.T) {
+			rec := serve(t, http.MethodPatch, prefix+"/quotas", "/quotas", `{}`)
+			require.Equal(t, http.StatusNoContent, rec.Code, "body: %s", rec.Body.String())
+		})
+		t.Run("delete succeeds", func(t *testing.T) {
+			rec := serve(t, http.MethodDelete, prefix, "", "")
+			require.Equal(t, http.StatusNoContent, rec.Code, "body: %s", rec.Body.String())
+			_, err := memStorage.GetTenant(tenantctx.WithSystem(context.Background()), liftTenant)
+			assert.Error(t, err, "the deleted tenant is gone")
+		})
 	})
 }
