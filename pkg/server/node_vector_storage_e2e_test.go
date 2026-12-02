@@ -413,6 +413,64 @@ func TestNodeVectorStorage_ScanNamespace_FreshListingSeesOtherClientWrite(t *tes
 	assert.Equal(t, []uint64{1, 2, 4, 5, 9}, scanIDs(t, vs, ns, 0, 10))
 }
 
+// getHookVectorClient runs hook once, at the first GetVector call, before
+// delegating to the wrapped client.
+type getHookVectorClient struct {
+	qrdbtransport.VectorClient
+	hook func()
+}
+
+func (c *getHookVectorClient) GetVector(ctx context.Context, req *qrdbtransport.GetVectorRequest) (*qrdbtransport.GetVectorResponse, error) {
+	if c.hook != nil {
+		hook := c.hook
+		c.hook = nil
+		hook()
+	}
+	return c.VectorClient.GetVector(ctx, req)
+}
+
+// TestListAllVectors_DirectUpdateAtVersionOneDuringScan: a direct-client
+// upsert on the embedded go-qrdb node re-writes a listed vector at version 1
+// while the scan re-reads its vectors; the scan returns the new embedding.
+func TestListAllVectors_DirectUpdateAtVersionOneDuringScan(t *testing.T) {
+	client := newEmbeddedVectorClient(t)
+	vs := newNodeVectorStorage(client)
+	ctx := context.Background()
+
+	const ns, total = "same-version", 1500
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{
+		Name:           ns,
+		Dimension:      2,
+		DistanceMetric: "cosine",
+		IndexType:      "flat",
+	}))
+	for start := uint64(1); start <= total; start += 500 {
+		batch := make([]*interfaces.VectorValue, 0, 500)
+		for id := start; id < start+500 && id <= total; id++ {
+			batch = append(batch, &interfaces.VectorValue{
+				ID:        id,
+				Embedding: []float32{float32(id), 1},
+			})
+		}
+		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
+	}
+
+	vc := &getHookVectorClient{VectorClient: client.Vector(), hook: func() {
+		_, err := client.Vector().UpsertVector(ctx, &qrdbtransport.UpsertVectorRequest{Namespace: ns, ID: 5, Vector: []float32{5, 2}})
+		require.NoError(t, err)
+	}}
+	all, err := listAllVectors(ctx, vc, &qrdbtransport.ListVectorsRequest{Namespace: ns, IncludeVectors: true, IncludeMetadata: true}, &vectorScanSnapshots{})
+	require.NoError(t, err)
+	require.Len(t, all, total)
+	require.Equal(t, uint64(5), all[4].ID)
+	require.Len(t, all[4].Vector, 2)
+	assert.Equal(t, float32(2), all[4].Vector[1], "the scan returns the updated embedding")
+
+	got, err := client.Vector().GetVector(ctx, &qrdbtransport.GetVectorRequest{Namespace: ns, ID: 5})
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), got.Version, "the pinned qrdb keeps version 1 on update")
+}
+
 // oneClientProvider hands the vector service the embedded node's client.
 type oneClientProvider struct{ c *qrdbsdk.Client }
 
