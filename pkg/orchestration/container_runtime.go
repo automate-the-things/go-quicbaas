@@ -284,7 +284,8 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, err
+		// The container was started: name it so the caller can remove it.
+		return nil, &ContainerLaunchedError{ContainerID: containerName, Cause: err}
 	}
 
 	return &InteractiveProcess{

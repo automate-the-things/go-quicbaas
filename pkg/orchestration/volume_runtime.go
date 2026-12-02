@@ -445,6 +445,9 @@ func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, e
 	}
 	id, err := r.ContainerRuntime.Run(ctx, resolved)
 	if err != nil {
+		if id == "" {
+			id = launchedContainerID(err)
+		}
 		return "", r.removeAndReleaseAfter(ctx, err, id, spec.Name, vols)
 	}
 	r.track(vols, id, spec.Name)
@@ -463,8 +466,10 @@ func (r *VolumeRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec)
 	}
 	p, err := r.ContainerRuntime.RunInteractive(ctx, resolved)
 	if err != nil {
-		id := ""
-		if p != nil {
+		// The runtime returns no process when a post-launch check refuses
+		// a started container; the error then names the container.
+		id := launchedContainerID(err)
+		if p != nil && p.ContainerID != "" {
 			id = p.ContainerID
 		}
 		return nil, r.removeAndReleaseAfter(ctx, err, id, spec.Name, vols)

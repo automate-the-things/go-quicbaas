@@ -191,7 +191,12 @@ func (r *idAndErrRuntime) RunInteractive(ctx context.Context, spec *ContainerSpe
 	if err != nil {
 		return nil, err
 	}
-	return p, r.err
+	if r.err != nil {
+		// As ExecContainerRuntime does when a post-launch check fails: no
+		// process, and the started container named only by the error.
+		return nil, &ContainerLaunchedError{ContainerID: p.ContainerID, Cause: r.err}
+	}
+	return p, nil
 }
 
 func newIDAndErrVolumeRuntime(t *testing.T, inner *idAndErrRuntime) (*VolumeRuntime, *fakeVolumeProvider) {
