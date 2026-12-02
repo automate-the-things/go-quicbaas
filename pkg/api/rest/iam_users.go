@@ -244,7 +244,13 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	// all live in the service layer, shared with every other transport. The
 	// token is minted by go-qrdb and returned exactly once, here.
 	inviteExpiry := time.Duration(req.InviteExpiryHours) * time.Hour
-	user, inviteToken, invite, err := store.CreateInvitedUser(ctx, tenantID, opts, inviteStore, inviteExpiry)
+	// A system-issued create is a first-owner invite: it rechecks ownership
+	// after the write and refuses, spending the token, if an owner activated.
+	createInvited := store.CreateInvitedUser
+	if systemIssued {
+		createInvited = store.CreateFirstOwnerInvite
+	}
+	user, inviteToken, invite, err := createInvited(ctx, tenantID, opts, inviteStore, inviteExpiry)
 	if err != nil {
 		var rollbackErr *iam.UserRollbackError
 		if errors.As(err, &rollbackErr) {

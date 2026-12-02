@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -151,10 +152,36 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err != nil {
 		return nil, &TenantProvisionInviteError{TenantID: res.TenantID, AdminUserID: resp.AdminUserID, Cause: err}
 	}
+	if err := p.refuseIfOwnerActivated(ctx, res.TenantID, token); err != nil {
+		return nil, err
+	}
 	resp.InviteToken = token
 	expiresAt := record.ExpiresAt
 	resp.InviteExpiresAt = &expiresAt
 	return resp, nil
+}
+
+// refuseIfOwnerActivated rechecks the tenant's ownership after the invite was
+// minted. The ownership check before provisioning cannot be atomic with the
+// write, so an owner that activated in between refuses the call and the token
+// is spent before anything is returned: the system tenant may only invite a
+// tenant's first owner. The pending admin and the tenant stay, since a pending
+// user is not an owner.
+func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID, token string) error {
+	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
+	if err == nil && !owned {
+		return nil
+	}
+	cause := err
+	if cause == nil {
+		cause = iam.ErrTenantHasActiveOwner
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), provisionRollbackTimeout)
+	defer cancel()
+	if _, redeemErr := p.invites.Redeem(cleanupCtx, tenantID, token); redeemErr != nil {
+		return errors.Join(cause, redeemErr)
+	}
+	return cause
 }
 
 // enrollAdminCert enrolls the certificate qrdb issued for the tenant admin as

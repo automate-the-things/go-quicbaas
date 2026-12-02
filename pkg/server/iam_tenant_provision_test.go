@@ -684,6 +684,52 @@ func TestTenantProvisioner_InviteModeCreatesAPendingAdminAndARedeemableInvite(t 
 	assert.Contains(t, admin.Roles, resp.AdminRoleID)
 }
 
+// activatingOwnerInviteStore mints the invite and then activates a second
+// user holding the invited admin's roles, as if an owner activated between
+// the ownership check and the write.
+type activatingOwnerInviteStore struct {
+	iam.InviteStore
+	identity *iam.IdentityStore
+	last     string
+}
+
+func (a *activatingOwnerInviteStore) Create(ctx context.Context, tenantID string, userID uint64, ttl time.Duration) (string, *iam.InviteRecord, error) {
+	token, rec, err := a.InviteStore.Create(ctx, tenantID, userID, ttl)
+	a.last = token
+	if err != nil {
+		return token, rec, err
+	}
+	invited, err := a.identity.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return "", nil, err
+	}
+	if _, err := a.identity.CreateUser(ctx, tenantID, iam.CreateUserOptions{
+		Email: "racer@example.com", Username: "racer", Roles: invited.Roles, Lifecycle: iam.LifecycleActive,
+	}); err != nil {
+		return "", nil, err
+	}
+	return token, rec, nil
+}
+
+func TestTenantProvisioner_InviteModeRefusesWhenAnOwnerActivates(t *testing.T) {
+	f := newProvisionFixture(t)
+	ctx := context.Background()
+	invites := &activatingOwnerInviteStore{InviteStore: f.c.inviteStore, identity: f.c.identityStore}
+	f.p.invites = invites
+
+	resp, err := f.p.Provision(ctx, inviteRequest())
+	require.ErrorIs(t, err, iam.ErrTenantHasActiveOwner)
+	assert.Nil(t, resp, "a refused provision hands back no invite")
+
+	require.NotEmpty(t, invites.last)
+	record, lookupErr := f.c.inviteStore.Lookup(ctx, provisionTenantID, invites.last)
+	if lookupErr == nil {
+		assert.True(t, record.Used, "the minted token was spent")
+	}
+	_, redeemErr := f.c.inviteStore.Redeem(ctx, provisionTenantID, invites.last)
+	assert.Error(t, redeemErr, "a spent token cannot be redeemed")
+}
+
 // The invite lifetime is clamped as CreateInvitedUser clamps it: an omitted
 // expiry must not reach the store as zero, and an excessive one is capped.
 func TestTenantProvisioner_InviteModeClampsTheInviteExpiry(t *testing.T) {
