@@ -61,6 +61,16 @@ type ProjectDeleteSettler interface {
 
 var _ ProjectDeleteSettler = (*projectStore)(nil)
 
+// ProjectVersionedDeleter deletes a project only while its stored record
+// still carries the UpdatedAt the caller read (readAt). A record re-stamped
+// or updated since (by SettleDelete, say) is refused with *ProjectStoreError
+// and nothing is removed.
+type ProjectVersionedDeleter interface {
+	DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error
+}
+
+var _ ProjectVersionedDeleter = (*projectStore)(nil)
+
 // =============================================================================
 // Key-segment errors
 // =============================================================================
@@ -787,12 +797,20 @@ func (s *projectStore) putRecord(ctx context.Context, recordKey string, data []b
 
 // Delete removes a project and releases its name reservation.
 func (s *projectStore) Delete(ctx context.Context, tenantID, projectID string) error {
-	err := s.remove(ctx, tenantID, projectID)
+	err := s.remove(ctx, tenantID, projectID, nil)
 	s.audit(ctx, AuditActionDelete, tenantID, projectID, err)
 	return err
 }
 
-func (s *projectStore) remove(ctx context.Context, tenantID, projectID string) error {
+// DeleteIfUnchanged deletes the project only while its record still carries
+// the UpdatedAt the caller read (readAt); see ProjectVersionedDeleter.
+func (s *projectStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	err := s.remove(ctx, tenantID, projectID, &readAt)
+	s.audit(ctx, AuditActionDelete, tenantID, projectID, err)
+	return err
+}
+
+func (s *projectStore) remove(ctx context.Context, tenantID, projectID string, readAt *time.Time) error {
 	ctx = projectTenantContext(ctx, tenantID)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -818,6 +836,13 @@ func (s *projectStore) remove(ctx context.Context, tenantID, projectID string) e
 	current, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
 	if err != nil {
 		return err
+	}
+	// A delete whose fence was taken over while it stalled must not remove a
+	// record another delete settled in place since: the bytes read here may
+	// postdate that settlement, the version the caller read before its fence
+	// does not.
+	if readAt != nil && !current.UpdatedAt.Equal(*readAt) {
+		return &ProjectStoreError{Message: "project changed after the delete read it; retry the delete"}
 	}
 
 	// GUARDED on the bytes read, so a delete whose outcome is unknown can be

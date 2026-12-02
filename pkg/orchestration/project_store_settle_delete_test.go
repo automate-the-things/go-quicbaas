@@ -156,3 +156,54 @@ func TestProjectStore_DeleteRefusesARecordChangedAfterItsRead(t *testing.T) {
 		t.Fatalf("name reservation = %q, want it still held by %q", owner, project.ID)
 	}
 }
+
+// A delete guarded on the version it read before a settlement re-stamped the
+// record is refused and removes nothing; a delete on the current version
+// applies.
+func TestProjectStore_DeleteIfUnchangedRefusesARestampedRecord(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	store, project := newSettleProjectStore(t, inner)
+
+	read, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	gone, err := store.SettleDelete(ctx, settleTenant, project.ID)
+	if err != nil || gone {
+		t.Fatalf("SettleDelete = %v, %v; want false, nil", gone, err)
+	}
+
+	err = store.DeleteIfUnchanged(ctx, settleTenant, project.ID, read.UpdatedAt)
+	var storeErr *ProjectStoreError
+	if !errors.As(err, &storeErr) {
+		t.Fatalf("DeleteIfUnchanged on the pre-settle version = %v, want a ProjectStoreError", err)
+	}
+	if rawProjectRecord(t, inner, project.ID) == nil {
+		t.Fatal("the re-stamped record was deleted")
+	}
+	nameKey, err := projectNameIndexKey(settleTenant, project.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := inner.Get(ctx, nameKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(owner) != project.ID {
+		t.Fatalf("name reservation = %q, want it still held by %q", owner, project.ID)
+	}
+
+	fresh, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get after the settle: %v", err)
+	}
+	if err := store.DeleteIfUnchanged(ctx, settleTenant, project.ID, fresh.UpdatedAt); err != nil {
+		t.Fatalf("DeleteIfUnchanged on the current version = %v, want nil", err)
+	}
+	_, err = store.Get(ctx, settleTenant, project.ID)
+	var notFound *ProjectStoreNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("Get after the delete = %v, want a ProjectStoreNotFoundError", err)
+	}
+}
