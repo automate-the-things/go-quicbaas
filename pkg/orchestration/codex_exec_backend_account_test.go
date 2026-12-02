@@ -18,6 +18,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -227,5 +228,113 @@ func TestCodexExecBackend_Spawn_StatedCodexHomeConflictsWithFileAccount(t *testi
 	}
 	if req.Env[codexAccountHomeEnv] != stated {
 		t.Fatalf("the refused spawn's %s was rewritten to %q", codexAccountHomeEnv, req.Env[codexAccountHomeEnv])
+	}
+}
+
+// seedCodexEnvAccount registers a codex account under the system tenant whose
+// credential is the access token token under the env key envKey.
+func seedCodexEnvAccount(t *testing.T, store AccountStore, secretStore *AccountSecretStore, id, envKey, token string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Create(ctx, &Account{ID: id, TenantID: "system", Provider: AccountProviderCodex}); err != nil {
+		t.Fatalf("Create(%s) error = %v", id, err)
+	}
+	if err := secretStore.Put(ctx, "system", id, &AccountCredential{
+		AccessTokenEnvKey: envKey, AccessToken: token,
+	}); err != nil {
+		t.Fatalf("Put(%s) error = %v", id, err)
+	}
+}
+
+func codexEnvHas(env []string, entry string) bool {
+	for _, e := range env {
+		if e == entry {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCodexExecBackend_RotateAccount_SwapsTheStoredEnvironment(t *testing.T) {
+	backend, store, secretStore := newTestCodexExecBackendWithAccountPool(t)
+	seedCodexEnvAccount(t, store, secretStore, "acct-a", "OPENAI_API_KEY", "sk-a")
+	seedCodexEnvAccount(t, store, secretStore, "acct-b", "OPENAI_API_KEY", "sk-b")
+
+	ctx := codexTestSpawnContext(t)
+	dir := t.TempDir()
+	sess, err := backend.Spawn(ctx, &SpawnRequest{WorkDir: dir, AccountID: "acct-a", Env: map[string]string{"KEEP": "1"}})
+	if err != nil {
+		t.Fatalf("Spawn() error = %v", err)
+	}
+	defer backend.Close(context.Background(), sess.ID)
+
+	res, err := backend.RotateAccount(ctx, &RotateAccountRequest{
+		SessionID: sess.ID,
+		Spawn:     &SpawnRequest{WorkDir: dir, AccountAuto: true, AccountExclude: []string{"acct-a"}},
+	})
+	if err != nil {
+		t.Fatalf("RotateAccount() error = %v", err)
+	}
+	if res.AccountID != "acct-b" {
+		t.Fatalf("RotateAccount() AccountID = %q, want acct-b", res.AccountID)
+	}
+	env := codexSessionEnv(t, backend, sess.ID)
+	for _, want := range []string{"OPENAI_API_KEY=sk-b", accountEnvID + "=acct-b", "KEEP=1"} {
+		if !codexEnvHas(env, want) {
+			t.Fatalf("session env after rotation lacks %q", want)
+		}
+	}
+	if codexEnvHas(env, "OPENAI_API_KEY=sk-a") {
+		t.Fatalf("session env after rotation still carries the outgoing account's credential")
+	}
+}
+
+func TestCodexExecBackend_RotateAccount_RetractsTheOutgoingCredential(t *testing.T) {
+	backend, store, secretStore := newTestCodexExecBackendWithAccountPool(t)
+	seedCodexEnvAccount(t, store, secretStore, "acct-a", "CODEX_API_KEY_A", "sk-a")
+	seedCodexEnvAccount(t, store, secretStore, "acct-b", "OPENAI_API_KEY", "sk-b")
+
+	ctx := codexTestSpawnContext(t)
+	dir := t.TempDir()
+	sess, err := backend.Spawn(ctx, &SpawnRequest{WorkDir: dir, AccountID: "acct-a"})
+	if err != nil {
+		t.Fatalf("Spawn() error = %v", err)
+	}
+	defer backend.Close(context.Background(), sess.ID)
+
+	if _, err := backend.RotateAccount(ctx, &RotateAccountRequest{
+		SessionID: sess.ID,
+		Spawn:     &SpawnRequest{WorkDir: dir, AccountAuto: true, AccountExclude: []string{"acct-a"}},
+	}); err != nil {
+		t.Fatalf("RotateAccount() error = %v", err)
+	}
+	for _, e := range codexSessionEnv(t, backend, sess.ID) {
+		if strings.HasPrefix(e, "CODEX_API_KEY_A=") {
+			t.Fatalf("session env after rotation still carries %q", e)
+		}
+	}
+}
+
+func TestCodexExecBackend_RotateAccount_RefusesBadInput(t *testing.T) {
+	backend, _, _ := newTestCodexExecBackendWithAccountPool(t)
+	ctx := codexTestSpawnContext(t)
+	spawn := &SpawnRequest{WorkDir: t.TempDir(), AccountAuto: true}
+
+	for name, req := range map[string]*RotateAccountRequest{
+		"nil request":      nil,
+		"empty session id": {Spawn: spawn},
+		"nil spawn":        {SessionID: "codex-x"},
+	} {
+		_, err := backend.RotateAccount(ctx, req)
+		var invalid *InputValidationError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("%s: RotateAccount() error = %v (%T), want *InputValidationError", name, err, err)
+		}
+	}
+
+	_, err := backend.RotateAccount(ctx, &RotateAccountRequest{SessionID: "codex-unknown", Spawn: spawn})
+	var notFound *SessionNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("RotateAccount(unknown) error = %v (%T), want *SessionNotFoundError", err, err)
 	}
 }

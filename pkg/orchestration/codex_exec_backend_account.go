@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // codex finds auth.json through CODEX_HOME, else $HOME/.codex (the same rule
@@ -83,6 +84,83 @@ func (b *CodexExecBackend) resolveAccount(ctx context.Context, req *SpawnRequest
 	account.EnvKeys = append(account.EnvKeys, codexAccountHomeEnv)
 	sort.Strings(account.EnvKeys)
 	return account, nil
+}
+
+var _ SessionAccountRotator = (*CodexExecBackend)(nil)
+
+// RotateAccount moves a session onto a replacement account in place. Every
+// codex exec turn is a fresh process, so the next turn simply runs with the
+// replacement account's environment; no resume is needed.
+//
+// The session value is never mutated: a new value is stored with
+// CompareAndSwap, so a prompt that already loaded the old value keeps a
+// consistent environment for its turn, and a session closed or rotated
+// concurrently is reported as not found rather than overwritten.
+func (b *CodexExecBackend) RotateAccount(ctx context.Context, req *RotateAccountRequest) (*RotateAccountResult, error) {
+	if req == nil {
+		return nil, &InputValidationError{Field: "request", Message: "cannot be nil"}
+	}
+	if req.SessionID == "" {
+		return nil, &InputValidationError{Field: "session_id", Message: "cannot be empty"}
+	}
+	if req.Spawn == nil {
+		return nil, &InputValidationError{Field: "spawn", Message: "cannot be nil"}
+	}
+
+	old, ok := b.loadSession(req.SessionID)
+	if !ok {
+		return nil, &SessionNotFoundError{SessionID: req.SessionID}
+	}
+
+	// Seed the resolve with the session's current environment minus the
+	// outgoing account's contribution, so a credential the replacement does
+	// not overwrite cannot survive the rotation.
+	seed := make(map[string]string, len(old.env))
+	for _, entry := range old.env {
+		k, v, _ := strings.Cut(entry, "=")
+		seed[k] = v
+	}
+	for _, key := range old.accountEnvKeys {
+		delete(seed, key)
+	}
+
+	spawn := *req.Spawn
+	spawn.Env = seed
+
+	account, err := b.resolveAccount(ctx, &spawn)
+	if err != nil {
+		return nil, err
+	}
+	if account == nil {
+		return nil, &SessionNotRotatableError{
+			SessionID: req.SessionID,
+			Reason:    "the rotation request asked for no account selection",
+		}
+	}
+
+	next := *old
+	next.env = make([]string, 0, len(spawn.Env))
+	for k, v := range spawn.Env {
+		next.env = append(next.env, k+"="+v)
+	}
+	next.accountEnvKeys = append([]string{}, account.EnvKeys...)
+	next.accountCleanup = account.cleanup
+
+	if !b.sessions.CompareAndSwap(req.SessionID, old, &next) {
+		b.releaseResolvedAccount(ctx, account)
+		return nil, &SessionNotFoundError{SessionID: req.SessionID}
+	}
+	if old.accountCleanup != nil {
+		old.accountCleanup()
+	}
+
+	return &RotateAccountResult{
+		AccountID:         account.AccountID,
+		Strategy:          account.Strategy,
+		AccountGeneration: account.Generation,
+		CredentialLeaseID: account.LeaseID,
+		ReservationID:     account.ReservationID,
+	}, nil
 }
 
 // releaseResolvedAccount gives back everything a resolution took for a spawn

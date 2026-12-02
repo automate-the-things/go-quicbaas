@@ -75,6 +75,10 @@ type codexExecSession struct {
 	// accountCleanup removes the session's materialized account credential
 	// directory. Nil when the session drew no file-based account.
 	accountCleanup func()
+
+	// accountEnvKeys are the env keys the session's account contributed, so
+	// a rotation can retract them before the replacement account is resolved.
+	accountEnvKeys []string
 }
 
 // NewCodexExecBackend constructs a backend ready to run `codex exec`.
@@ -159,6 +163,7 @@ func (b *CodexExecBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 	}
 	if account != nil {
 		sess.accountCleanup = account.cleanup
+		sess.accountEnvKeys = append([]string{}, account.EnvKeys...)
 	}
 	b.sessions.Store(id, sess)
 
