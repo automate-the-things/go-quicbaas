@@ -5,11 +5,14 @@
  * daemon. Two parked tasks are seeded through REST; nothing is mocked.
  *
  * Tests (run serially; state builds across tests):
- *  1. Probe + render — GET /api/v1/orchestrator/attention answers 2xx and the
- *     page shows the "Needs you" title, the refresh button, both filters and
- *     the count. A 503 (inbox not wired) asserts the header and the count and
- *     records a `gated` annotation; every later test returns after the same
- *     assertion.
+ *  The probe runs in beforeAll, before anything is seeded: it reads
+ *  GET /api/v1/orchestrator/attention and then the task list
+ *  (GET /api/v1/orchestrator/tasks). If either answers 503 nothing is seeded.
+ *  1. Probe + render — both probe reads answer 2xx and the page shows the
+ *     "Needs you" title, the refresh button, both filters and the count. A
+ *     503 from either (inbox not wired, or orchestrator not running) asserts
+ *     the header and the count and records a `gated` annotation; every later
+ *     test returns after the same assertion.
  *  2. Cards — each seeded subject has a card with the "Needs info" badge and an
  *     age line; the empty state does not show.
  *  3. Kind filter — the parked-task kind keeps both cards.
@@ -77,7 +80,8 @@ const ATTENTION_URL = `${serverBase()}/api/v1/orchestrator/attention?tenant_id=$
 
 let taskA = '';
 let taskB = '';
-// null = not probed yet; true = the attention endpoint answered 503.
+// null = not probed yet; true = the attention inbox or the orchestrator's
+// task API answered 503.
 let gated: boolean | null = null;
 
 function taskURL(id: string): string {
@@ -119,11 +123,22 @@ async function probeAttention(): Promise<boolean> {
   const resp = await authFetch(ATTENTION_URL);
   if (resp.status === 503) {
     gated = true;
-  } else if (resp.ok) {
-    gated = false;
-  } else {
+    return gated;
+  }
+  if (!resp.ok) {
     const body = await resp.text().catch(() => '');
     throw new Error(`GET orchestrator/attention answered ${resp.status}: ${body}`);
+  }
+  // The parked tasks are seeded through the orchestrator's task API, which
+  // answers 503 on its own when the orchestrator service is not running.
+  const tasks = await authFetch(`${TASKS_URL}?tenant_id=${SYSTEM_TENANT_ID}`);
+  if (tasks.status === 503) {
+    gated = true;
+  } else if (tasks.ok) {
+    gated = false;
+  } else {
+    const body = await tasks.text().catch(() => '');
+    throw new Error(`GET orchestrator/tasks answered ${tasks.status}: ${body}`);
   }
   return gated;
 }
@@ -147,6 +162,7 @@ function card(page: Page, subject: string): Locator {
 test.describe.serial('Orchestrator > Needs you — parked tasks answered and closed', () => {
 
   test.beforeAll(async () => {
+    if (await probeAttention()) return;
     taskA = await seedParkedTask(SUBJECT_A);
     taskB = await seedParkedTask(SUBJECT_B);
   });
@@ -161,7 +177,7 @@ test.describe.serial('Orchestrator > Needs you — parked tasks answered and clo
       await assertGatedState(page);
       test.info().annotations.push({
         type: 'gated',
-        description: 'GET /api/v1/orchestrator/attention answered 503: the attention inbox is not wired; the view shows its header and count only.',
+        description: 'GET /api/v1/orchestrator/attention or GET /api/v1/orchestrator/tasks answered 503: the attention inbox or the orchestrator is unavailable; nothing was seeded and the view shows its header and count only.',
       });
       return;
     }
