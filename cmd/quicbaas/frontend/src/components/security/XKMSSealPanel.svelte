@@ -18,15 +18,20 @@
 
   Actions:
     - Check whether a backend can seal
-    - Seal UTF-8 text under a key, and show the sealed envelope as JSON
+    - Seal UTF-8 text with a backend, and show the sealed envelope as JSON
     - Unseal a pasted envelope and show the plaintext as UTF-8 text, or as
       base64 when it is not UTF-8
 
   Data, aad and plaintext are text in the page and base64 on the wire. Both
   forms' backend fields start from the page's backend filter. Nothing is
   called on mount. A response that lands after a sign-out or another login
-  is dropped, and a new session clears the passwords, the envelope and the
-  plaintext. No toast or log carries data, a password or plaintext.
+  is dropped, and a new session clears the data, the envelope and the
+  plaintext. No toast or log carries data or plaintext.
+
+  The forms take no key ID or password: the daemon's seal and unseal
+  handlers do not pass them to the sealing service, so a field here would
+  promise a binding the envelope does not have. The request carries an
+  empty key_id until the handlers honour one.
 -->
 <script lang="ts">
   import { untrack } from 'svelte';
@@ -85,14 +90,11 @@
   // ---------------------------------------------------------------------------
 
   let sealBackend = $state('');
-  let sealKeyId = $state('');
   let sealData = $state('');
   let sealAad = $state('');
-  let sealPassword = $state('');
   let sealError = $state<string | null>(null);
   let sealing = $state(false);
   let envelopeText = $state<string | null>(null);
-  let sealedKeyId = $state('');
   let sealedBackend = $state('');
 
   let capability = $state<XKMSSealCapabilityResponse | null>(null);
@@ -100,10 +102,8 @@
   let checking = $state(false);
 
   let unsealBackend = $state('');
-  let unsealKeyId = $state('');
   let unsealEnvelope = $state('');
   let unsealAad = $state('');
-  let unsealPassword = $state('');
   let unsealError = $state<string | null>(null);
   let unsealing = $state(false);
   let plaintext = $state<{ text: string; utf8: boolean } | null>(null);
@@ -124,10 +124,10 @@
     untrack(() => {
       if (key === lastSession) return;
       lastSession = key;
-      sealData = ''; sealAad = ''; sealPassword = ''; sealError = null;
-      envelopeText = null; sealedKeyId = ''; sealedBackend = '';
+      sealData = ''; sealAad = ''; sealError = null;
+      envelopeText = null; sealedBackend = '';
       capability = null; capError = null;
-      unsealEnvelope = ''; unsealAad = ''; unsealPassword = ''; unsealError = null;
+      unsealEnvelope = ''; unsealAad = ''; unsealError = null;
       plaintext = null;
     });
   });
@@ -163,13 +163,11 @@
 
   async function seal(): Promise<void> {
     const b = sealBackend.trim();
-    const keyId = sealKeyId.trim();
     if (b === '') { sealError = 'Backend is required.'; return; }
-    if (keyId === '') { sealError = 'Key ID is required.'; return; }
     if (sealData === '') { sealError = 'Data is required.'; return; }
-    const req: XKMSSealRequest = { backend: b, key_id: keyId, data: utf8ToBase64(sealData) };
+    // The handler ignores key_id; the SDK type requires the field.
+    const req: XKMSSealRequest = { backend: b, key_id: '', data: utf8ToBase64(sealData) };
     if (sealAad !== '') req.aad = utf8ToBase64(sealAad);
-    if (sealPassword !== '') req.password = sealPassword;
     const forSession = authStore.sessionKey;
     sealError = null;
     envelopeText = null;
@@ -180,7 +178,6 @@
       const res = await xkms.seal(req);
       if (forSession !== authStore.sessionKey) return;
       envelopeText = JSON.stringify(res, null, 2);
-      sealedKeyId = res.key_id || keyId;
       sealedBackend = res.backend || b;
     } catch (e) {
       if (forSession !== authStore.sessionKey) return;
@@ -195,7 +192,6 @@
     if (envelopeText === null) return;
     unsealEnvelope = envelopeText;
     unsealBackend = sealedBackend;
-    unsealKeyId = sealedKeyId;
     unsealError = null;
     plaintext = null;
   }
@@ -205,7 +201,7 @@
   // ---------------------------------------------------------------------------
 
   /** Builds the unseal request from the envelope's known fields only. */
-  function buildUnseal(b: string, keyId: string): XKMSUnsealRequest | null {
+  function buildUnseal(b: string): XKMSUnsealRequest | null {
     let env: unknown;
     try {
       env = JSON.parse(unsealEnvelope);
@@ -222,7 +218,7 @@
       unsealError = 'The sealed envelope needs a ciphertext.';
       return null;
     }
-    const req: XKMSUnsealRequest = { backend: b, key_id: keyId, ciphertext: o.ciphertext };
+    const req: XKMSUnsealRequest = { backend: b, key_id: '', ciphertext: o.ciphertext };
     for (const f of ENVELOPE_BYTE_FIELDS) {
       const v = o[f];
       if (typeof v === 'string' && v !== '') req[f] = v;
@@ -235,16 +231,13 @@
       req.metadata = metadata;
     }
     if (unsealAad !== '') req.aad = utf8ToBase64(unsealAad);
-    if (unsealPassword !== '') req.password = unsealPassword;
     return req;
   }
 
   async function unseal(): Promise<void> {
     const b = unsealBackend.trim();
-    const keyId = unsealKeyId.trim();
     if (b === '') { unsealError = 'Backend is required.'; return; }
-    if (keyId === '') { unsealError = 'Key ID is required.'; return; }
-    const req = buildUnseal(b, keyId);
+    const req = buildUnseal(b);
     if (req === null) return;
     const forSession = authStore.sessionKey;
     unsealError = null;
@@ -297,20 +290,12 @@
             </div>
           {/if}
           <div class="form-control">
-            <label class="label label-text" for="xkms-seal-key">Seal key ID</label>
-            <input id="xkms-seal-key" class="input input-bordered input-sm" type="text" bind:value={sealKeyId} />
-          </div>
-          <div class="form-control">
             <label class="label label-text" for="xkms-seal-data">Data</label>
             <textarea id="xkms-seal-data" class="textarea textarea-bordered text-xs h-20" bind:value={sealData}></textarea>
           </div>
           <div class="form-control">
             <label class="label label-text" for="xkms-seal-aad">Seal AAD</label>
             <input id="xkms-seal-aad" class="input input-bordered input-sm" type="text" bind:value={sealAad} placeholder="optional" />
-          </div>
-          <div class="form-control">
-            <label class="label label-text" for="xkms-seal-password">Seal password</label>
-            <input id="xkms-seal-password" class="input input-bordered input-sm" type="password" autocomplete="off" bind:value={sealPassword} placeholder="optional" />
           </div>
           <div class="flex justify-end">
             <button class="btn btn-primary btn-sm" disabled={sealing} onclick={() => void seal()}>Seal</button>
@@ -339,10 +324,6 @@
             <input id="xkms-unseal-backend" class="input input-bordered input-sm" type="text" bind:value={unsealBackend} />
           </div>
           <div class="form-control">
-            <label class="label label-text" for="xkms-unseal-key">Unseal key ID</label>
-            <input id="xkms-unseal-key" class="input input-bordered input-sm" type="text" bind:value={unsealKeyId} />
-          </div>
-          <div class="form-control">
             <label class="label label-text" for="xkms-unseal-envelope">Sealed envelope (JSON)</label>
             <textarea id="xkms-unseal-envelope" class="textarea textarea-bordered font-mono text-xs h-40" bind:value={unsealEnvelope}
               placeholder={'{"ciphertext": "..."}'}></textarea>
@@ -350,10 +331,6 @@
           <div class="form-control">
             <label class="label label-text" for="xkms-unseal-aad">Unseal AAD</label>
             <input id="xkms-unseal-aad" class="input input-bordered input-sm" type="text" bind:value={unsealAad} placeholder="optional" />
-          </div>
-          <div class="form-control">
-            <label class="label label-text" for="xkms-unseal-password">Unseal password</label>
-            <input id="xkms-unseal-password" class="input input-bordered input-sm" type="password" autocomplete="off" bind:value={unsealPassword} placeholder="optional" />
           </div>
           <div class="flex justify-end">
             <button class="btn btn-primary btn-sm" disabled={unsealing} onclick={() => void unseal()}>Unseal</button>

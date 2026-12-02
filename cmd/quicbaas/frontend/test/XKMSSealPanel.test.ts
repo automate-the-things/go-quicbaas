@@ -74,7 +74,6 @@ async function rendered(backend = 'pkcs8'): Promise<void> {
 
 async function sealFilled(): Promise<void> {
   await rendered();
-  await input('Seal key ID', 'vault-key');
   await input('Data', DATA_TEXT);
 }
 
@@ -99,37 +98,34 @@ describe('XKMSSealPanel', () => {
     expect(cap).toHaveTextContent('sealing ready');
   });
 
-  it('seals the UTF-8 data as base64 with the backend and key id, and shows the envelope', async () => {
+  it('seals the UTF-8 data as base64 with the backend and an empty key id, and shows the envelope', async () => {
     await sealFilled();
+    expect(screen.queryByLabelText('Seal key ID')).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     await waitFor(() => expect(xkms.seal).toHaveBeenCalledWith({
-      backend: 'pkcs8', key_id: 'vault-key', data: DATA_B64,
+      backend: 'pkcs8', key_id: '', data: DATA_B64,
     }));
     const env = await screen.findByTestId('sealed-envelope');
     expect(JSON.parse((env as HTMLTextAreaElement).value)).toEqual(ENVELOPE);
   });
 
-  it('sends aad as base64 and the password only when they are set', async () => {
+  it('sends aad as base64 and offers no password field', async () => {
     await sealFilled();
+    expect(screen.queryByLabelText('Seal password')).toBeNull();
     await input('Seal AAD', 'ctx');
-    await input('Seal password', 's3cret');
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     await waitFor(() => expect(xkms.seal).toHaveBeenCalledWith({
-      backend: 'pkcs8', key_id: 'vault-key', data: DATA_B64, aad: AAD_B64, password: 's3cret',
+      backend: 'pkcs8', key_id: '', data: DATA_B64, aad: AAD_B64,
     }));
-    expect((screen.getByLabelText('Seal password') as HTMLInputElement).type).toBe('password');
     await screen.findByTestId('sealed-envelope');
-    expect(toastText()).not.toContain('s3cret');
+    expect(toastText()).not.toContain(DATA_TEXT);
   });
 
-  it('refuses an empty backend, key id or data without a call', async () => {
+  it('refuses an empty backend or data without a call', async () => {
     await rendered('');
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Backend is required');
     await input('Seal backend', 'pkcs8');
-    await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
-    expect(screen.getByRole('alert')).toHaveTextContent('Key ID is required');
-    await input('Seal key ID', 'vault-key');
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Data is required');
     expect(xkms.seal).not.toHaveBeenCalled();
@@ -140,11 +136,12 @@ describe('XKMSSealPanel', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     await screen.findByTestId('sealed-envelope');
     await fireEvent.click(screen.getByRole('button', { name: 'Use for unseal' }));
-    expect((screen.getByLabelText('Unseal key ID') as HTMLInputElement).value).toBe('vault-key');
+    expect(screen.queryByLabelText('Unseal key ID')).toBeNull();
+    expect(screen.queryByLabelText('Unseal password')).toBeNull();
     await input('Unseal AAD', 'ctx');
     await fireEvent.click(screen.getByRole('button', { name: 'Unseal' }));
     await waitFor(() => expect(xkms.unseal).toHaveBeenCalledWith({
-      backend: 'pkcs8', key_id: 'vault-key',
+      backend: 'pkcs8', key_id: '',
       ciphertext: 'Y2lwaGVy', nonce: 'bm9uY2U=', tag: 'dGFn',
       key_version: 3, metadata: { purpose: 'test' }, aad: AAD_B64,
     }));
@@ -155,7 +152,6 @@ describe('XKMSSealPanel', () => {
   it('shows plaintext that is not UTF-8 as base64', async () => {
     xkms.unseal.mockResolvedValue({ plaintext: '/w==' });
     await rendered();
-    await input('Unseal key ID', 'vault-key');
     await input('Sealed envelope (JSON)', JSON.stringify({ ciphertext: 'Y2lwaGVy' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Unseal' }));
     const out = await screen.findByTestId('unsealed-plaintext');
@@ -165,7 +161,6 @@ describe('XKMSSealPanel', () => {
 
   it('refuses envelope text that is not JSON or has no ciphertext without a call', async () => {
     await rendered();
-    await input('Unseal key ID', 'vault-key');
     await input('Sealed envelope (JSON)', 'not json');
     await fireEvent.click(screen.getByRole('button', { name: 'Unseal' }));
     expect(screen.getByRole('alert')).toHaveTextContent('JSON');
@@ -177,15 +172,13 @@ describe('XKMSSealPanel', () => {
 
   it('clears the password and plaintext when the session changes', async () => {
     await rendered();
-    await input('Unseal key ID', 'vault-key');
-    await input('Unseal password', 'pw-1');
     await input('Sealed envelope (JSON)', JSON.stringify({ ciphertext: 'Y2lwaGVy' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Unseal' }));
     await screen.findByTestId('unsealed-plaintext');
     setUnauthenticated();
     flushSync();
     await waitFor(() => expect(screen.queryByTestId('unsealed-plaintext')).not.toBeInTheDocument());
-    expect((screen.getByLabelText('Unseal password') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByLabelText('Unseal password')).toBeNull();
   });
 
   it('shows a 403 from canSeal, seal and unseal inline', async () => {
@@ -197,7 +190,6 @@ describe('XKMSSealPanel', () => {
     expect(await screen.findByText('capability denied')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'Seal' }));
     expect(await screen.findByText('seal denied')).toBeInTheDocument();
-    await input('Unseal key ID', 'vault-key');
     await input('Sealed envelope (JSON)', JSON.stringify({ ciphertext: 'Y2lwaGVy' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Unseal' }));
     expect(await screen.findByText('unseal denied')).toBeInTheDocument();
