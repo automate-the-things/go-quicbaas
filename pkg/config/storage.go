@@ -59,6 +59,8 @@ func CreateStorageBackend(cfg *StorageBackendConfig) (common.Storage, error) {
 }
 
 // CreateStorageBackendByType creates a storage backend from type and config map.
+// The archive-only backends (glacier, azurearchive) build as a write-only
+// *ArchiveStorage when their build switch is on, and fail naming it when off.
 func CreateStorageBackendByType(backendType string, config map[string]string) (common.Storage, error) {
 	backendType = strings.ToLower(backendType)
 
@@ -67,8 +69,13 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (c
 		return NewMemoryStorage(), nil
 	}
 
+	// Archive-only backends build as write-only archive stores.
+	if _, ok := archiveSwitches[backendType]; ok {
+		return createArchiveStorage(backendType, config)
+	}
+
 	// Validate backend type
-	supportedBackends := []string{"local", "s3", "minio", "gcs", "azure", "memory"}
+	supportedBackends := []string{"local", "s3", "minio", "gcs", "azure", "memory", "glacier", "azurearchive"}
 	isSupported := false
 	for _, supported := range supportedBackends {
 		if backendType == supported {
