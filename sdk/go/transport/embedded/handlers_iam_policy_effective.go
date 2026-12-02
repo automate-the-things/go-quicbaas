@@ -15,12 +15,14 @@ package embedded
 
 // The embedded IAM Policy GetEffectivePermissions verb (go-quicbaas#1568).
 // It calls the policy engine's GetEffectivePermissions, the evaluation the
-// REST route serves. The client's ResourceType is the one resource pattern
-// and its ActionPattern the one action; an empty ActionPattern lets the
-// engine check its default actions.
+// REST route serves, with the request normalized the same way as on REST
+// (iam.EffectiveResourcePattern, iam.EffectiveActions): an omitted
+// ResourceType is "*", a plain type "<type>://*", and an omitted or "*"
+// ActionPattern lets the engine check its default actions.
 
 import (
 	"context"
+	"sort"
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -54,9 +56,7 @@ func handleIAMPolicyGetEffectivePermissions(ctx context.Context, svc service.Qui
 	if sdkReq.Subject.ID == "" {
 		return nil, errors.NewInvalidInput(op, "subject ID is required")
 	}
-	if sdkReq.ResourceType == "" {
-		return nil, errors.NewInvalidInput(op, "resource type is required")
-	}
+	pattern := iamsdk.EffectiveResourcePattern(sdkReq.ResourceType)
 
 	engineReq := &iam.EffectivePermissionsRequest{
 		Subject: &iam.Subject{
@@ -66,11 +66,9 @@ func handleIAMPolicyGetEffectivePermissions(ctx context.Context, svc service.Qui
 			Groups:     sdkReq.Subject.Groups,
 			Attributes: sdkReq.Subject.Attributes,
 		},
-		ResourcePatterns:   []string{sdkReq.ResourceType},
+		ResourcePatterns:   []string{pattern},
+		Actions:            iamsdk.EffectiveActions(sdkReq.ActionPattern),
 		IncludeDenyDetails: sdkReq.IncludeDenied,
-	}
-	if sdkReq.ActionPattern != "" {
-		engineReq.Actions = []string{sdkReq.ActionPattern}
 	}
 	result, err := pe.GetEffectivePermissions(ctx, tenantID, engineReq)
 	if err != nil {
@@ -81,22 +79,33 @@ func handleIAMPolicyGetEffectivePermissions(ctx context.Context, svc service.Qui
 		Permissions:      make([]iamsdk.EffectivePermission, 0),
 		EvaluationTimeNs: result.EvaluationTimeNs,
 	}
-	set := result.Permissions[sdkReq.ResourceType]
+	set := result.Permissions[pattern]
 	if set == nil {
 		return resp, nil
 	}
+	evaluated := map[string]struct{}{}
+	for _, srcs := range set.Sources {
+		for _, s := range srcs {
+			evaluated[s] = struct{}{}
+		}
+	}
+	for name := range evaluated {
+		resp.EvaluatedPolicies = append(resp.EvaluatedPolicies, name)
+	}
+	sort.Strings(resp.EvaluatedPolicies)
 	for _, action := range set.Allowed {
 		resp.Permissions = append(resp.Permissions, iamsdk.EffectivePermission{
 			Action:          action,
-			ResourcePattern: sdkReq.ResourceType,
+			ResourcePattern: pattern,
 			Effect:          iamsdk.EffectAllow,
+			SourcePolicies:  set.Sources[action],
 		})
 	}
 	if sdkReq.IncludeDenied {
 		for _, action := range set.Denied {
 			resp.Permissions = append(resp.Permissions, iamsdk.EffectivePermission{
 				Action:          action,
-				ResourcePattern: sdkReq.ResourceType,
+				ResourcePattern: pattern,
 				Effect:          iamsdk.EffectDeny,
 				SourcePolicies:  set.Sources[action],
 			})

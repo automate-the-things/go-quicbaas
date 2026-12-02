@@ -102,6 +102,32 @@ func TestIAMPolicyEffective_REST_DefaultsToEveryResource(t *testing.T) {
 	}
 }
 
+// TestIAMPolicyEffective_REST_WildcardActionIsDefaultSet checks a "*"
+// ActionPattern leaves the server body's actions unset (the default action
+// set), the same normalization the embedded transport applies.
+func TestIAMPolicyEffective_REST_WildcardActionIsDefaultSet(t *testing.T) {
+	rec := newIAMRecorder(t)
+	rec.respBody = `{"permissions": {}}`
+	tr := newTestTransport(t, rec.server)
+
+	_, err := iam.NewPolicyClient(tr).GetEffectivePermissions(context.Background(), "t-1",
+		&iam.EffectivePermissionsRequest{Subject: iam.Subject{ID: "u-1"}, ResourceType: "doc://1", ActionPattern: "*"})
+	if err != nil {
+		t.Fatalf("GetEffectivePermissions: %v", err)
+	}
+	var body map[string]interface{}
+	if err := json.Unmarshal(rec.gotBody, &body); err != nil {
+		t.Fatalf("decode body %q: %v", rec.gotBody, err)
+	}
+	patterns, _ := body["resource_patterns"].([]interface{})
+	if len(patterns) != 1 || patterns[0] != iam.EffectiveResourcePattern("doc://1") {
+		t.Errorf("resource_patterns = %v, want [doc://1]", body["resource_patterns"])
+	}
+	if _, ok := body["actions"]; ok {
+		t.Errorf("actions = %v, want unset", body["actions"])
+	}
+}
+
 func TestIAMPolicyEffective_REST_DecodesServerResult(t *testing.T) {
 	rec := newIAMRecorder(t)
 	rec.respBody = effectiveServerResult

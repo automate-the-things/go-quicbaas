@@ -461,29 +461,15 @@ func mapEffectivePermissionsRequest(tenantID string, sdkReq map[string]interface
 
 	body := map[string]interface{}{
 		"subject":           subject,
-		"resource_patterns": []string{effectiveResourcePattern(getString(sdkReq, "resource_type"))},
+		"resource_patterns": []string{iam.EffectiveResourcePattern(getString(sdkReq, "resource_type"))},
 	}
-	if action := getString(sdkReq, "action_pattern"); action != "" && action != "*" {
-		body["actions"] = []string{action}
+	if actions := iam.EffectiveActions(getString(sdkReq, "action_pattern")); actions != nil {
+		body["actions"] = actions
 	}
 	if include, ok := sdkReq["include_denied"].(bool); ok && include {
 		body["include_deny_details"] = true
 	}
 	return body
-}
-
-// effectiveResourcePattern turns the SDK's optional resource-type filter
-// into a resource pattern: every resource when unset, every resource of the
-// type when it names a type, and the value itself when it is a pattern.
-func effectiveResourcePattern(resourceType string) string {
-	switch {
-	case resourceType == "":
-		return "*"
-	case strings.Contains(resourceType, "://"), strings.Contains(resourceType, "*"):
-		return resourceType
-	default:
-		return resourceType + "://*"
-	}
 }
 
 // mapEffectivePermissionsResult maps the server's EffectivePermissionsResult
