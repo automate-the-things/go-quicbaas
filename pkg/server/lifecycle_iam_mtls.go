@@ -94,12 +94,13 @@ func (s *Server) wireIAMMTLSAuthenticators() error {
 	selfSignedAuth := iam.NewSelfSignedClientAuth(appStorage)
 	s.logger.Debug("iam.mtls: self_signed_tls_client_auth authenticator wired")
 
-	// 2. PKI authenticator — wired when security.tls_ca_file is set. It
-	// trusts the same anchor set the TLS handshake verifies against.
+	// 2. PKI authenticator — wired when a client trust set exists. It trusts
+	// the same set the TLS handshake verifies against: the platform CA plus
+	// the operator's security.tls_ca_file anchors.
 	var pkiAuth iam.MTLSClientAuthenticator
-	if pool := s.clientTrustAnchors.certPool(); pool != nil {
+	if pool := s.applicationClientTrustPool(); pool != nil {
 		pkiAuth = iam.NewPKIClientAuth(pool, appStorage)
-		s.logger.Info("iam.mtls: tls_client_auth authenticator wired to security.tls_ca_file")
+		s.logger.Info("iam.mtls: tls_client_auth authenticator wired to the client trust set")
 	}
 
 	h.SetMTLSAuthenticators(pkiAuth, selfSignedAuth)

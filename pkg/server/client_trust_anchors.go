@@ -102,6 +102,30 @@ func (s *Server) appendClientTrustAnchors(tlsConfig *tls.Config) {
 	s.clientTrustAnchors.appendTo(tlsConfig.ClientCAs)
 }
 
+// applicationClientTrustPool returns the full client trust set the TLS
+// handshake verifies against: the platform CA bundle plus the operator's
+// security.tls_ca_file anchors, composed once into a fresh pool. The
+// application-layer authenticators (RFC 8705 tls_client_auth, PIV invite
+// activation) take this same set, so a client certificate the handshake
+// accepts is one they accept too. Nil when neither source has a certificate.
+func (s *Server) applicationClientTrustPool() *x509.CertPool {
+	pool := x509.NewCertPool()
+	trusted := false
+	if s.xkmsCA != nil {
+		if bundle, err := s.xkmsCA.CABundle(); err == nil && len(bundle) > 0 {
+			trusted = pool.AppendCertsFromPEM(bundle)
+		}
+	}
+	if s.clientTrustAnchors != nil && len(s.clientTrustAnchors.certs) > 0 {
+		s.clientTrustAnchors.appendTo(pool)
+		trusted = true
+	}
+	if !trusted {
+		return nil
+	}
+	return pool
+}
+
 // loadCertificates reads every CERTIFICATE block of the PEM bundle at path.
 // A bundle with no certificate is a CertPoolEmptyError.
 func loadCertificates(path string) ([]*x509.Certificate, error) {

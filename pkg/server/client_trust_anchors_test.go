@@ -25,6 +25,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -251,6 +252,63 @@ func TestTLSClientAuth_TrustsTLSCAFile(t *testing.T) {
 	_, err = auth.AuthenticateClient(ctx, refused.Leaf, app.ClientID)
 	var verifyErr *iam.MTLSCertVerificationError
 	require.ErrorAs(t, err, &verifyErr, "a client cert from an unlisted CA must be refused")
+}
+
+// TestApplicationClientTrustPool_ComposesPlatformAndOperator proves the
+// application authenticators share the handshake's full client trust set:
+// a platform-issued client passes tls_client_auth even when the operator's
+// tls_ca_file names another CA, an operator-issued client passes too, and a
+// client from neither CA is refused.
+func TestApplicationClientTrustPool_ComposesPlatformAndOperator(t *testing.T) {
+	operator := newTestAnchorCA(t, "operator CA")
+	platform := newTestAnchorCA(t, "platform CA")
+	unlisted := newTestAnchorCA(t, "unlisted CA")
+	s := newTrustAnchorTestServer(t, operator.writePEM(t))
+	require.NoError(t, s.loadOperatorClientTrustAnchors())
+	fake := newFakeTrustedCA(t)
+	fake.bundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: platform.cert.Raw})
+	s.xkmsCA = fake
+
+	pool := s.applicationClientTrustPool()
+	require.NotNil(t, pool)
+
+	ctx := context.Background()
+	storage := iam.NewMemoryStorage()
+	auth := iam.NewPKIClientAuth(pool, storage)
+	for i, ca := range []*testAnchorCA{platform, operator} {
+		leaf := ca.issueClient(t, "fleet-agent").Leaf
+		app := &iam.Application{
+			ClientID:                fmt.Sprintf("app_%d", i),
+			TenantID:                "tenant1",
+			GrantTypes:              []string{iam.GrantTypeClientCredentials},
+			TokenEndpointAuthMethod: iam.AuthMethodTLSClientAuth,
+			MTLSSubjectDN:           leaf.Subject.String(),
+		}
+		require.NoError(t, storage.CreateApp(ctx, app))
+		got, err := auth.AuthenticateClient(ctx, leaf, app.ClientID)
+		require.NoError(t, err, "client from %s must be accepted", ca.cert.Subject.CommonName)
+		require.Equal(t, app.ClientID, got.ClientID)
+	}
+
+	refused := unlisted.issueClient(t, "fleet-agent").Leaf
+	_, err := auth.AuthenticateClient(ctx, refused, "app_0")
+	var verifyErr *iam.MTLSCertVerificationError
+	require.ErrorAs(t, err, &verifyErr)
+}
+
+// TestApplicationClientTrustPool_NilWithoutAnchors: no platform bundle and no
+// operator file leaves the authenticators unwired.
+func TestApplicationClientTrustPool_NilWithoutAnchors(t *testing.T) {
+	s := newTrustAnchorTestServer(t, "")
+	require.NoError(t, s.loadOperatorClientTrustAnchors())
+	s.xkmsCA = nil
+	require.Nil(t, s.applicationClientTrustPool())
+
+	platform := newTestAnchorCA(t, "platform CA")
+	fake := newFakeTrustedCA(t)
+	fake.bundlePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: platform.cert.Raw})
+	s.xkmsCA = fake
+	require.NotNil(t, s.applicationClientTrustPool(), "the platform CA alone is a trust set")
 }
 
 // With an external CA, the server TLS config, pre-issued or issued, trusts the

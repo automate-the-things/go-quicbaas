@@ -154,7 +154,8 @@ Client certificates must:
 
 `security.tls_ca_file` is the only client trust-anchor set. The handshake's
 `ClientCAs` hold it, next to the platform CA, whether the server cert is the
-operator's own or self-issued. The same certificates anchor the RFC 8705
+operator's own or self-issued. That same composed set, the platform CA and
+the `tls_ca_file` certificates together, anchors the RFC 8705
 `tls_client_auth` authenticator, PIV smartcard login and PIV invite
 activation, so a client the handshake accepts is one they accept too.
 
