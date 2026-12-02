@@ -400,7 +400,7 @@ func (r *VolumeRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, e
 	}
 	id, err := r.ContainerRuntime.Run(ctx, resolved)
 	if err != nil {
-		return "", r.releaseAfter(ctx, err, vols)
+		return "", r.removeAndReleaseAfter(ctx, err, id, spec.Name, vols)
 	}
 	r.track(vols, id, spec.Name)
 	return id, nil
@@ -418,7 +418,11 @@ func (r *VolumeRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec)
 	}
 	p, err := r.ContainerRuntime.RunInteractive(ctx, resolved)
 	if err != nil {
-		return nil, r.releaseAfter(ctx, err, vols)
+		id := ""
+		if p != nil {
+			id = p.ContainerID
+		}
+		return nil, r.removeAndReleaseAfter(ctx, err, id, spec.Name, vols)
 	}
 	r.track(vols, p.ContainerID, spec.Name)
 	return p, nil
@@ -650,6 +654,27 @@ func (r *VolumeRuntime) persistLocked() error {
 		return fmt.Errorf("volume runtime: write state %s: %w", r.statePath, werr)
 	}
 	return nil
+}
+
+// removeAndReleaseAfter handles a launch the inner runtime failed. A runtime
+// can fail after it started the container (a post-launch image check, for
+// one) and still return the container's id; that container may yet open its
+// volumes, so it is removed on an independent cleanup context before the
+// volumes are released. If the removal fails the volumes stay attached and
+// tracked under the container's id and name, so a later Remove or
+// ReleaseContainer releases them, and the error joins both failures. With no
+// id the volumes are released at once.
+func (r *VolumeRuntime) removeAndReleaseAfter(ctx context.Context, cause error, id, name string, vols []AttachedVolume) error {
+	if id != "" {
+		cctx, cancel := cleanupContext(ctx)
+		rerr := r.ContainerRuntime.Remove(cctx, id)
+		cancel()
+		if rerr != nil {
+			r.track(vols, id, name)
+			return errors.Join(cause, fmt.Errorf("remove partly started container %s: %w", id, rerr))
+		}
+	}
+	return r.releaseAfter(ctx, cause, vols)
 }
 
 // releaseAfter rolls a failed start back on a context of its own, since the
