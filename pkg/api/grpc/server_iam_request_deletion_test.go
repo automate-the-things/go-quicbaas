@@ -32,7 +32,9 @@ func (s *gracePeriodRecordingIAMService) RequestDeletion(_ context.Context, tena
 // TestGRPC_RequestDeletionNeverSelectsImmediateErasure pins that the gRPC
 // deletion request always keeps a grace period. A grace period of zero makes
 // the GDPR manager erase the user's data at once, which is ProcessDeletion's
-// work, and proto3 sends zero whenever the caller omits the field.
+// work, and proto3 sends zero whenever the caller omits the field. The
+// caller is authenticated as the account the request names, since a deletion
+// request is recorded under the caller's own account.
 func TestGRPC_RequestDeletionNeverSelectsImmediateErasure(t *testing.T) {
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)
@@ -48,7 +50,8 @@ func TestGRPC_RequestDeletionNeverSelectsImmediateErasure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := &gracePeriodRecordingIAMService{}
 			srv := NewIAMServer(svc, log)
-			_, err := srv.RequestDeletion(callerContext("acme"), &iampb.RequestDeletionRequest{
+			srv.SetCallerAccounts(userIDCallerAccounts{})
+			_, err := srv.RequestDeletion(deletionCallerContext("acme", 42), &iampb.RequestDeletionRequest{
 				TenantId:        "acme",
 				UserId:          "42",
 				RequestedBy:     "42",
@@ -63,7 +66,8 @@ func TestGRPC_RequestDeletionNeverSelectsImmediateErasure(t *testing.T) {
 	t.Run("negative", func(t *testing.T) {
 		svc := &gracePeriodRecordingIAMService{}
 		srv := NewIAMServer(svc, log)
-		_, err := srv.RequestDeletion(callerContext("acme"), &iampb.RequestDeletionRequest{
+		srv.SetCallerAccounts(userIDCallerAccounts{})
+		_, err := srv.RequestDeletion(deletionCallerContext("acme", 42), &iampb.RequestDeletionRequest{
 			TenantId:        "acme",
 			UserId:          "42",
 			RequestedBy:     "42",

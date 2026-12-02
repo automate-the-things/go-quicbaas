@@ -158,6 +158,43 @@ func TestURLTenant_SystemCallerActsInTheNamedTenant(t *testing.T) {
 	assert.Equal(t, "acme", bound, "urlTenant did not bind the URL's tenant into the request")
 }
 
+// TestURLTenantData_SystemCallerIsRefusedATenantsUsers proves the system
+// principal, which manages the tenant a URL names, is refused a read of that
+// tenant's users, while a write on the same routes (enrolling a user) still
+// acts in the named tenant.
+func TestURLTenantData_SystemCallerIsRefusedATenantsUsers(t *testing.T) {
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	defer cleanup()
+	authz := &scopeAuthorizerStub{}
+	server.SetBarrierScopeAuthorizer(authz)
+	require.NoError(t, memStorage.CreateTenant(context.Background(), &iam.Tenant{ID: "acme", Name: "Acme"}))
+
+	request := func(method string) *http.Request {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("tenant_id", "acme")
+		req := httptest.NewRequest(method, "/api/v1/tenants/acme/users", nil)
+		req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
+		return systemAdminLiftRequest(t, req, "tenants", "read")
+	}
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		w := httptest.NewRecorder()
+		handler.ListUsers(w, request(method))
+		assert.Equal(t, http.StatusForbidden, w.Code, "%s: body: %s", method, w.Body.String())
+	}
+	assert.Empty(t, authz.made(), "a refused data read renders no decision in the named tenant")
+
+	w := httptest.NewRecorder()
+	req := request(http.MethodPost)
+	ctx, tenantID, ok := server.urlTenantData(w, req, "rest.IAM", "tenant_id")
+	require.True(t, ok, "body: %s", w.Body.String())
+	assert.Equal(t, "acme", tenantID)
+	resolved, err := tenantctx.FromContext(ctx, "rest.IAM")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", resolved, "a system write on a user route acts in the URL's tenant")
+	assert.Len(t, authz.made(), 1, "the write is authorized in the named tenant")
+}
+
 func TestURLTenant_RefusesAnUnboundRequest(t *testing.T) {
 	_, _, _, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
@@ -358,6 +395,12 @@ func TestIAMHandlers_TenantCatalogReadsUseTheSystemNamespace(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.serve(w, req)
 
+				if c.system && h.name == "ListUsers" {
+					// The system principal manages tenants, it does not
+					// read their users (TestURLTenantData_SystemCallerIsRefusedATenantsUsers).
+					assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+					return
+				}
 				assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 			})
 		}
