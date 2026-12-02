@@ -138,10 +138,13 @@ func NewClusterManifests(store AttestationStore, opts ...AttestationOption) (*Cl
 }
 
 // Put verifies signed and stores it as the tenant's current manifest. The
-// manifest's version must be higher than the stored one's. The write is
-// conditional on the record Put read, so a concurrent writer's manifest is
-// never overwritten by a lower version; a lost write is re-read and the
-// version check re-run.
+// manifest's version must be higher than the stored one's. The stored
+// version only orders writes: the stored record's signature is checked when
+// a manifest is read, so after a manifest-signer rotation a newer manifest
+// from the newly endorsed signer still replaces it. The write is conditional
+// on the record Put read, so a concurrent writer's manifest is never
+// overwritten by a lower version; a lost write is re-read and the version
+// check re-run.
 func (c *ClusterManifests) Put(ctx context.Context, signed *provenance.Signed) (*ClusterManifest, error) {
 	m, err := c.verify(ctx, signed)
 	if err != nil {
@@ -156,15 +159,15 @@ func (c *ClusterManifests) Put(ctx context.Context, signed *provenance.Signed) (
 		return nil, err
 	}
 	for attempt := 0; attempt < clusterManifestPutAttempts; attempt++ {
-		raw, current, err := c.stored(ctx, key)
-		if err != nil && !stderrors.Is(err, ErrNoClusterManifest) {
+		raw, version, found, err := c.storedVersion(ctx, key)
+		if err != nil {
 			return nil, err
 		}
-		if current != nil && m.Version <= current.Version {
-			return nil, fmt.Errorf("%w: version %d, stored %d", ErrClusterManifestRollback, m.Version, current.Version)
+		if found && m.Version <= version {
+			return nil, fmt.Errorf("%w: version %d, stored %d", ErrClusterManifestRollback, m.Version, version)
 		}
 		var written bool
-		if raw == nil {
+		if !found {
 			written, err = c.store.PutIfAbsent(ctx, key, record)
 		} else {
 			written, err = c.store.CompareAndSwap(ctx, key, raw, record)
@@ -188,6 +191,25 @@ func (c *ClusterManifests) Current(ctx context.Context) (*ClusterManifest, error
 	}
 	_, m, err := c.stored(ctx, key)
 	return m, err
+}
+
+// storedVersion reads the tenant's stored record and the version its payload
+// carries, without checking its signature: Put uses it only to order writes.
+// An undecodable record is an error.
+func (c *ClusterManifests) storedVersion(ctx context.Context, key string) (raw []byte, version uint64, found bool, err error) {
+	raw, found, err = c.store.Get(ctx, key)
+	if err != nil || !found {
+		return nil, 0, false, err
+	}
+	var signed provenance.Signed
+	if err := json.Unmarshal(raw, &signed); err != nil {
+		return nil, 0, false, fmt.Errorf("cluster manifest: decode stored record: %w", err)
+	}
+	var m ClusterManifest
+	if err := json.Unmarshal(signed.Envelope.Payload, &m); err != nil {
+		return nil, 0, false, fmt.Errorf("cluster manifest: decode stored payload: %w", err)
+	}
+	return raw, m.Version, true, nil
 }
 
 // stored reads key's raw record and returns it with the verified manifest

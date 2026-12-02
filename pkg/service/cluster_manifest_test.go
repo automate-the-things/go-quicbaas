@@ -168,6 +168,53 @@ func TestClusterManifests(t *testing.T) {
 	})
 }
 
+// After the manifest-signer endorsement rotates, the stored manifest no
+// longer verifies, but it still orders writes: a higher version from the newly
+// endorsed signer replaces it, and an equal one is a rollback.
+func TestClusterManifests_SignerRotation(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	store := attestationtest.NewMemoryStore()
+	svc := NewAttestationService(nil, nil, WithAttestationStore(store))
+	manifestCA, err := attestationtest.NewAuthority("Cluster Manifest CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedCA, err := attestationtest.NewAuthority("Rotated Cluster Manifest CA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "manifests", Kind: EndorsementManifestSigner, CertificatePEM: manifestCA.CertificatePEM()}); err != nil {
+		t.Fatalf("PutEndorsement: %v", err)
+	}
+	manifests, err := NewClusterManifests(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	app := Release{Service: "app", Image: "registry.example.com/team/app", Digest: imageTestDigest}
+	next := Release{Service: "app", Image: "registry.example.com/team/app", Digest: other}
+
+	if _, err := manifests.Put(ctx, signManifest(t, manifestCA, 1, app)); err != nil {
+		t.Fatalf("Put version 1: %v", err)
+	}
+	if err := svc.DeleteEndorsement(ctx, &DeleteEndorsementRequest{Name: "manifests"}); err != nil {
+		t.Fatalf("DeleteEndorsement: %v", err)
+	}
+	if _, err := svc.PutEndorsement(ctx, &PutEndorsementRequest{Name: "manifests-2", Kind: EndorsementManifestSigner, CertificatePEM: rotatedCA.CertificatePEM()}); err != nil {
+		t.Fatalf("PutEndorsement: %v", err)
+	}
+
+	if _, err := manifests.Put(ctx, signManifest(t, rotatedCA, 2, next)); err != nil {
+		t.Fatalf("Put version 2 from the rotated signer: %v", err)
+	}
+	if err := manifests.CheckRelease(ctx, &orchestration.ContainerSpec{Image: "registry.example.com/team/app@" + other}); err != nil {
+		t.Fatalf("CheckRelease: %v", err)
+	}
+	if _, err := manifests.Put(ctx, signManifest(t, rotatedCA, 2, next)); !stderrors.Is(err, ErrClusterManifestRollback) {
+		t.Fatalf("an equal version must be refused: %v", err)
+	}
+}
+
 // TestClusterManifests_ManifestSignerIsACA refuses a bare key as a
 // manifest-signer endorsement.
 func TestClusterManifests_ManifestSignerIsACA(t *testing.T) {
