@@ -207,6 +207,11 @@ func NewVolumeRuntime(inner ContainerRuntime, attacher *VolumeAttacher, opts ...
 		_ = r.Close()
 		return nil, fmt.Errorf("volume runtime: recovered volumes: %w", err)
 	}
+	journaled := make(map[string]bool, len(names))
+	for _, n := range names {
+		journaled[n] = true
+	}
+	r.dropUnjournaledMarkers(journaled)
 	return r, nil
 }
 
@@ -295,6 +300,46 @@ func (r *VolumeRuntime) readOwnerMarker(name string) (string, bool, error) {
 		return "", false, fmt.Errorf("volume %q: read owner marker: %w", name, err)
 	}
 	return string(data), true, nil
+}
+
+// dropUnjournaledMarkers removes this runtime's owner markers for volumes its
+// state file does not name. A marker is written when a launch reserves its
+// claims, before any claim is journaled, and a journaled claim is attached
+// only after its entry, so a marker of this owner with no entry names a
+// volume that was never attached: a crash between the reservation and the
+// journal left it. Each marker is removed under its volume's flock, after
+// re-reading it, so a marker another runtime holds or has since taken is left
+// alone. It is best effort: an error leaves the marker in place.
+func (r *VolumeRuntime) dropUnjournaledMarkers(recovered map[string]bool) {
+	if r.lockDir == "" {
+		return
+	}
+	self, err := r.ownerIdentity()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(r.lockDir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		file := e.Name()
+		name, ok := strings.CutSuffix(file, ".owner")
+		if !ok || name == "" || strings.Contains(file, ".owner.") || recovered[name] {
+			continue
+		}
+		if owner, found, err := r.readOwnerMarker(name); err != nil || !found || owner != self {
+			continue
+		}
+		f, err := lockVolumeState(filepath.Join(r.lockDir, name+".lock"))
+		if err != nil {
+			continue // another runtime holds the volume
+		}
+		if owner, found, err := r.readOwnerMarker(name); err == nil && found && owner == self {
+			_ = os.Remove(r.ownerMarkerPath(name))
+		}
+		_ = f.Close()
+	}
 }
 
 // writeOwnerMarker durably records identity as the named volume's owner.
