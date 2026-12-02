@@ -6349,6 +6349,79 @@ func TestIAMProviderUpdate_Success(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestIAMProviderUpdate_AllowedEmailDomains(t *testing.T) {
+	saved := allowedEmailDomains
+	t.Cleanup(func() { allowedEmailDomains = saved })
+
+	for _, tc := range []struct {
+		name   string
+		value  string
+		setNil bool
+	}{
+		{"sets the list", "example.com", false},
+		{"clears the list", "", false},
+		{"sends a nil list as an empty list", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cleanup := setupIAMMock(t)
+			defer cleanup()
+			cleanupLog := testInitLogger(t)
+			defer cleanupLog()
+
+			cmd := newIAMProviderUpdateCommand()
+			require.NoError(t, cmd.Flags().Set("allowed-email-domains", tc.value))
+			if tc.setNil {
+				allowedEmailDomains = nil
+			}
+			providerID = "provider_001"
+			globalTenantID = "tenant_test"
+			iamOutputFormat = "table"
+
+			err := runIAMProviderUpdateCommand(cmd, []string{})
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestIAMProviderUpdate_EveryFlag(t *testing.T) {
+	savedName, savedClientID, savedSecret, savedIssuer := providerName, providerClientID, providerSecret, providerIssuerURL
+	savedScopes, savedEnabled, savedAuto, savedLinking := providerScopes, providerEnabled, autoProvision, allowLinking
+	savedDomains, savedRoles, savedTenant := allowedEmailDomains, defaultRoles, globalTenantID
+	t.Cleanup(func() {
+		providerName, providerClientID, providerSecret, providerIssuerURL = savedName, savedClientID, savedSecret, savedIssuer
+		providerScopes, providerEnabled, autoProvision, allowLinking = savedScopes, savedEnabled, savedAuto, savedLinking
+		allowedEmailDomains, defaultRoles, globalTenantID = savedDomains, savedRoles, savedTenant
+	})
+	_, cleanup := setupIAMMock(t)
+	defer cleanup()
+	cleanupLog := testInitLogger(t)
+	defer cleanupLog()
+
+	cmd := newIAMProviderUpdateCommand()
+	for flag, value := range map[string]string{
+		"name":                  "Updated Provider",
+		"client-id":             "client-1",
+		"client-secret":         "secret-1",
+		"issuer-url":            "https://idp.example.com",
+		"scopes":                "openid,email",
+		"enabled":               "true",
+		"auto-provision":        "true",
+		"allow-linking":         "true",
+		"allowed-email-domains": "example.com",
+		"default-roles":         "user",
+	} {
+		require.NoError(t, cmd.Flags().Set(flag, value), flag)
+	}
+	providerID = "provider_001"
+	iamOutputFormat = "table"
+
+	globalTenantID = ""
+	assert.Error(t, runIAMProviderUpdateCommand(cmd, []string{}), "a missing tenant is refused")
+
+	globalTenantID = "tenant_test"
+	assert.NoError(t, runIAMProviderUpdateCommand(cmd, []string{}))
+}
+
 func TestIAMProviderDelete_Success(t *testing.T) {
 	_, cleanup := setupIAMMock(t)
 	defer cleanup()

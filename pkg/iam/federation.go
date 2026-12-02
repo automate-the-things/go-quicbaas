@@ -163,6 +163,10 @@ type DefaultFederationManager struct {
 	// only; across managers sharing storage, each link carries the Created
 	// time of the provider it was made for and resolves only under it.
 	providerLinkMu sync.RWMutex
+
+	// linkGuard decides whether an existing local account may receive a
+	// federated link. When nil, every link to an existing account is refused.
+	linkGuard LinkTargetGuard
 }
 
 // FederationManagerOption configures the federation manager.
@@ -772,7 +776,14 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	}
 
 	if !provider.AllowLinking {
-		return ErrAccountLinkingDisabled
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalDisabled, ErrAccountLinkingDisabled)
+	}
+
+	// Linking requires an explicit allowed email domain list.
+	if len(provider.AllowedEmailDomains) == 0 {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalDomain, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.link",
+			"account linking requires the provider to list its allowed email domains",
+			&EmailDomainNotAllowedError{}))
 	}
 
 	// Create OAuth2 token from the external token string
@@ -783,23 +794,50 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// sourced from the provider userinfo endpoint.
 	claims, err := m.extractClaims(ctx, provider, oauthToken, nil)
 	if err != nil {
-		return err
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalClaims, err)
 	}
 
 	externalID := m.extractClaim(claims, provider.ClaimMappings.Subject, DefaultSubjectClaim)
 	if externalID == "" {
-		return NewIAMError(ErrOIDCClaimMappingFailed, "iam.federation.link",
-			"external ID not found in claims", nil)
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, "", linkRefusalMissingSubject,
+			NewIAMError(ErrOIDCClaimMappingFailed, "iam.federation.link",
+				"external ID not found in claims", nil))
+	}
+
+	// The link needs a verified email in an allowed domain and an eligible
+	// account.
+	email := m.extractClaim(claims, provider.ClaimMappings.Email, DefaultEmailClaim)
+	if email == "" {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalMissingEmail,
+			NewIAMError(ErrMissingEmailClaim, "iam.federation.link",
+				"email claim missing from IdP token", &MissingEmailClaimError{}))
+	}
+	if !claimEmailVerified(claims) {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalUnverified,
+			NewIAMError(ErrEmailNotVerified, "iam.federation.link",
+				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
+	}
+	// An explicit link joins the provider identity only to the account with
+	// the same email address.
+	if !sameLinkEmail(email, user.Email) {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalEmailMismatch,
+			NewIAMError(ErrLinkTargetIneligible, "iam.federation.link",
+				"the provider's verified email does not match the account's email", &LinkTargetIneligibleError{}))
+	}
+	if err := m.checkLinkAllowed(ctx, provider, tenantID, email, externalID, user, "iam.federation.link"); err != nil {
+		return err
 	}
 
 	// Check if external ID is already linked
 	existingByExternal, err := m.linkByExternal(ctx, provider, externalID)
 	if err == nil && existingByExternal != nil {
 		if existingByExternal.UserID == userID {
-			return ErrFederatedIdentityAlreadyLinked
+			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
+				ErrFederatedIdentityAlreadyLinked)
 		}
-		return NewIAMError(ErrFederatedIdentityAlreadyLinked, "iam.federation.link",
-			"external identity already linked to another user", nil)
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
+			NewIAMError(ErrFederatedIdentityAlreadyLinked, "iam.federation.link",
+				"external identity already linked to another user", nil))
 	}
 
 	// Check if user already has a link to this provider
@@ -808,7 +846,8 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		for _, link := range existingLinks {
 			// A link of a deleted incarnation of the provider no longer counts.
 			if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
-				return ErrFederatedIdentityAlreadyLinked
+				return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
+					ErrFederatedIdentityAlreadyLinked)
 			}
 		}
 	}
@@ -821,7 +860,7 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 		TenantID:      tenantID,
 		ProviderID:    providerID,
 		ExternalID:    externalID,
-		ExternalEmail: m.extractClaim(claims, provider.ClaimMappings.Email, DefaultEmailClaim),
+		ExternalEmail: email,
 		ExternalName:  m.extractClaim(claims, provider.ClaimMappings.Name, DefaultNameClaim),
 		Claims:        claims,
 		LastLogin:     now,
@@ -833,11 +872,10 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// under the same ID while the claims were fetched refuses the link. This
 	// is the last step before the link is written.
 	if err := m.createLinkForCurrentProvider(ctx, tenantID, provider, "iam.federation.link", identity); err != nil {
-		return err
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLinkWrite, err)
 	}
 
-	// Log audit event
-	m.logLinkEvent(ctx, tenantID, user, provider, "link", true, nil)
+	m.auditLinkSuccess(ctx, tenantID, user, provider, identity)
 
 	return nil
 }
@@ -1190,18 +1228,27 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	//      the allowlist.
 	emailBased := provider.AllowLinking || provider.AutoProvision
 	if emailBased {
+		// On a linking provider these refusals are link refusals too, and
+		// are audited as such. No account is resolved yet, so the event
+		// names none.
+		refuse := func(reason string, err error) (*FederationResult, error) {
+			if provider.AllowLinking {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, reason, err)
+			}
+			return nil, err
+		}
 		if email == "" {
-			return nil, NewIAMError(ErrMissingEmailClaim, "iam.federation.process",
-				"email claim missing from IdP token", &MissingEmailClaimError{})
+			return refuse(linkRefusalMissingEmail, NewIAMError(ErrMissingEmailClaim, "iam.federation.process",
+				"email claim missing from IdP token", &MissingEmailClaimError{}))
 		}
 		if !claimEmailVerified(claims) {
-			return nil, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
-				"IdP email is not verified", &EmailNotVerifiedError{Email: email})
+			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
+				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
 		}
 		if !emailDomainAllowed(provider.AllowedEmailDomains, email) {
-			return nil, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
+			return refuse(linkRefusalDomain, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
 				"IdP email domain is not in the provider allowlist",
-				&EmailDomainNotAllowedError{Domain: emailDomain(email)})
+				&EmailDomainNotAllowedError{Domain: emailDomain(email)}))
 		}
 	}
 
@@ -1265,13 +1312,25 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	if provider.AllowLinking && email != "" {
 		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, email)
 		if err == nil && user != nil && user.TenantID == state.TenantID {
+			// Linking by email needs an explicit domain list and an eligible
+			// account, and the role sync below must not make the account
+			// administrative. A refusal ends the login; it never falls
+			// through to provisioning.
+			if err := m.checkLinkAllowed(ctx, provider, state.TenantID, email, externalID, user, "iam.federation.process"); err != nil {
+				return nil, err
+			}
 			if err := m.confirmProviderCurrent(ctx, state.TenantID, provider, "iam.federation.process"); err != nil {
 				return nil, err
 			}
 
-			// Re-sync roles from the current IdP groups.
-			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
+			if err := m.checkLinkRoleSync(ctx, provider, state.TenantID, externalID, user, resolution, "iam.federation.process"); err != nil {
 				return nil, err
+			}
+
+			// Re-sync roles from the current IdP groups. The check above
+			// refused any sync that grants an administrative permission.
+			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
 			}
 
 			// Link to existing user
@@ -1290,8 +1349,9 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			}
 
 			if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
-				return nil, err
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalLinkWrite, err)
 			}
+			m.auditLinkSuccess(ctx, state.TenantID, user, provider, identity)
 
 			return m.generateTokenResult(ctx, user, identity, false, scopeResolution)
 		}

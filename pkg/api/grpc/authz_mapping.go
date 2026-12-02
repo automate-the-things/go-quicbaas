@@ -233,7 +233,11 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 	// A provider that provisions users on first login, links a federated
 	// login to an existing account, or grants default roles to the users it
 	// provisions hands out role membership, so setting any of those also
-	// takes roles:assign. The REST provider routes never set them.
+	// takes roles:assign. Turning federated account linking on is also
+	// administrative: a create or update that sets allow_linking needs
+	// federation_linking:manage as well. The update applies allow_linking
+	// only when it is true, so false asks for nothing more. The REST
+	// provider routes never set them.
 	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.CreateProviderRequest)
 		if !ok {
@@ -252,14 +256,23 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 
 // providerSettingsPermissions is the further grant a federation provider
 // create or update takes for its provisioning, account-linking and
-// default-role settings: roles:assign when any of them is set, none
-// otherwise.
+// default-role settings: federation_linking:manage first when allow_linking
+// is set, then roles:assign when any of the three is set, none otherwise.
 func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
-	if autoProvision || allowLinking || len(defaultRoles) > 0 {
-		return []methodPermission{{"roles", "assign"}}
+	var perms []methodPermission
+	if allowLinking {
+		perms = append(perms, federationLinkingPermission)
 	}
-	return nil
+	if autoProvision || allowLinking || len(defaultRoles) > 0 {
+		perms = append(perms, methodPermission{"roles", "assign"})
+	}
+	return perms
 }
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
 // permission it requires. Every value is a registered qrdb permission (the join

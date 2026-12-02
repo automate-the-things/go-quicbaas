@@ -250,6 +250,7 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 		WithFederationAuditLogger(auditLogger),
 		WithClientCacheTTL(1*time.Hour),
 		WithStateExpiry(5*time.Minute),
+		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
 	)
 	if err != nil {
 		t.Fatalf("failed to create federation manager: %v", err)
@@ -261,19 +262,20 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 // createTestProvider creates a valid test provider.
 func createTestProvider(tenantID, name string) *ExternalProvider {
 	return &ExternalProvider{
-		TenantID:      tenantID,
-		Name:          name,
-		Type:          ProviderTypeOIDC,
-		Enabled:       true,
-		ClientID:      "test-client-id",
-		ClientSecret:  "test-client-secret",
-		IssuerURL:     "https://auth.example.com",
-		AuthURL:       "https://auth.example.com/authorize",
-		TokenURL:      "https://auth.example.com/token",
-		UserInfoURL:   "https://auth.example.com/userinfo",
-		Scopes:        []string{"openid", "email", "profile"},
-		AutoProvision: true,
-		AllowLinking:  true,
+		TenantID:            tenantID,
+		Name:                name,
+		Type:                ProviderTypeOIDC,
+		Enabled:             true,
+		ClientID:            "test-client-id",
+		ClientSecret:        "test-client-secret",
+		IssuerURL:           "https://auth.example.com",
+		AuthURL:             "https://auth.example.com/authorize",
+		TokenURL:            "https://auth.example.com/token",
+		UserInfoURL:         "https://auth.example.com/userinfo",
+		Scopes:              []string{"openid", "email", "profile"},
+		AutoProvision:       true,
+		AllowLinking:        true,
+		AllowedEmailDomains: []string{"example.com"},
 	}
 }
 
@@ -2744,6 +2746,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	provider.ApplyDefaults()
 	provider.ID = "provider-link"
 	provider.AllowLinking = true
+	provider.AllowedEmailDomains = []string{"example.com"}
 	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{

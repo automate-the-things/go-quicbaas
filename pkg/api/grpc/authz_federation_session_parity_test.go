@@ -23,6 +23,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -107,6 +109,58 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 				"refusal must come from the grant check, not from the method being unmapped")
 			assert.Equal(t, grant, authorizer.lastPerm)
 			assert.False(t, called, "handler must not run when authorization denies")
+		})
+	}
+}
+
+// federationSessionRequest is a request for method that asks for nothing
+// beyond the method grant. The provider create and update field rules refuse a
+// request they cannot read, so those two get an empty request of their type.
+func federationSessionRequest(method string) interface{} {
+	switch method {
+	case "/quicbaas.iam.v1.FederationService/CreateProvider":
+		return &iampb.CreateProviderRequest{}
+	case "/quicbaas.iam.v1.FederationService/UpdateProvider":
+		return &iampb.UpdateProviderRequest{}
+	}
+	return nil
+}
+
+// TestFederationProviderGRPCLinkingNeedsPermission: a provider create or
+// update that sets allow_linking also needs federation_linking:manage, so a
+// caller holding only the method grant is refused before the handler runs,
+// and a caller holding both reaches it.
+func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
+	assert.Equal(t, string(permission.FederationLinkingManage),
+		federationLinkingPermission.resource+":"+federationLinkingPermission.action)
+	cases := map[string]interface{}{
+		"/quicbaas.iam.v1.FederationService/CreateProvider": &iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true},
+		"/quicbaas.iam.v1.FederationService/UpdateProvider": &iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true},
+	}
+	for method, req := range cases {
+		info := &grpc.UnaryServerInfo{FullMethod: method}
+		t.Run(method+"/method_grant_only", func(t *testing.T) {
+			authorizer := &fakeValidatorAuthorizer{
+				token:       "good",
+				grantedPerm: "tenants:create",
+				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), req, info, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, string(permission.FederationLinkingManage), authorizer.lastPerm)
+			assert.False(t, called)
+		})
+		t.Run(method+"/without_linking", func(t *testing.T) {
+			perms, err := grpcRequestPermissions[method](federationSessionRequest(method))
+			require.NoError(t, err)
+			assert.Empty(t, perms)
+		})
+		t.Run(method+"/unreadable_request", func(t *testing.T) {
+			_, err := grpcRequestPermissions[method](nil)
+			require.Error(t, err)
 		})
 	}
 }
