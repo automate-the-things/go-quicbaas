@@ -327,6 +327,56 @@ func TestQRDBRAG_ShrinkingReingestDropsStaleChunks(t *testing.T) {
 	assert.Empty(t, qrdbRAGTestKeys(kv, ""))
 }
 
+// qrdbRAGTestFailedShrink ingests three chunks of doc-1, then re-ingests one
+// chunk while the stale-chunk cleanup's vector delete fails.
+func qrdbRAGTestFailedShrink(t *testing.T, svc qrdbservice.RAGServicer, vec *fakeRAGVectors) {
+	t.Helper()
+	ing := qrdbRAGTestIngest(t, svc, "Old apples paragraph.\n\nOld rivers paragraph.\n\nOld mountains paragraph.")
+	require.Equal(t, 3, ing.ChunkCount)
+	vec.mu.Lock()
+	vec.failDeleteOnce = errors.New("fake vectors: delete refused")
+	vec.mu.Unlock()
+	_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+		DocumentID:  "doc-1",
+		Text:        "New orchards paragraph.",
+		Namespace:   "docs",
+		ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+	})
+	require.Error(t, err, "the stale-chunk cleanup failed")
+}
+
+// A shrinking re-ingest whose cleanup failed is finished by its retry: the
+// old ordinals past the new count are removed even though the new count is
+// already published.
+func TestQRDBRAG_FailedShrinkCleanupIsRetried(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	ctx := context.Background()
+	qrdbRAGTestFailedShrink(t, svc, vec)
+
+	ing := qrdbRAGTestIngest(t, svc, "New orchards paragraph.")
+	require.Equal(t, 1, ing.ChunkCount)
+	assert.Equal(t, []uint64{qrdbRAGChunkVectorID("docs", "doc-1", 0)}, qrdbRAGTestVectorIDs(vec))
+	keys := qrdbRAGTestKeys(kv, "")
+	assert.NotContains(t, keys, qrdbRAGChunkKey("docs", "doc-1", 1))
+	assert.NotContains(t, keys, qrdbRAGChunkKey("docs", "doc-1", 2))
+
+	_, err := svc.DeleteDocument(ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Empty(t, qrdbRAGTestKeys(kv, ""))
+	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+}
+
+// A delete after a failed shrinking cleanup removes the stale ordinals too.
+func TestQRDBRAG_DeleteAfterFailedShrinkRemovesStaleChunks(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	qrdbRAGTestFailedShrink(t, svc, vec)
+
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Empty(t, qrdbRAGTestKeys(kv, ""))
+	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+}
+
 // TestQRDBRAG_WrapperIsBound pins that the node's RAG service still
 // implements RAGRegistryBinder, which go-qrdb's server requires to bind it.
 func TestQRDBRAG_WrapperIsBound(t *testing.T) {
@@ -379,6 +429,8 @@ type fakeRAGVectors struct {
 	vecs       map[uint64]fakeRAGVector
 	lastK      int
 	lastFilter map[string]interface{}
+	// failDeleteOnce is returned by the next DeleteVectors, once.
+	failDeleteOnce error
 }
 
 var _ qrdbrag.VectorStore = (*fakeRAGVectors)(nil)
@@ -389,6 +441,10 @@ func (f *fakeRAGVectors) EnsureNamespace(context.Context, string, int, string) e
 func (f *fakeRAGVectors) DeleteVectors(_ context.Context, _ string, ids []uint64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.failDeleteOnce; err != nil {
+		f.failDeleteOnce = nil
+		return err
+	}
 	for _, id := range ids {
 		delete(f.vecs, id)
 	}
