@@ -977,6 +977,32 @@ func TestAMQPHandler_ConsumeOkPrecedesDeliveriesOnTheWire(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_AutoDeleteQueueDeletedWhenConsumerDisconnects: an
+// auto-delete queue goes when the connection of its last consumer ends.
+func TestAMQPHandler_AutoDeleteQueueDeletedWhenConsumerDisconnects(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s1, s1Done := startAMQPTestConn(t, handler, "s1")
+	if err := s1.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(1, "ad", false, false, true)); err != nil {
+		t.Fatalf("Write Queue.Declare failed: %v", err)
+	}
+	if class, method := readFirstAMQPMethod(t, ctx, handler, s1); class != ClassQueue || method != MethodQueueDeclareOk {
+		t.Fatalf("Queue.Declare reply is %d.%d, not Declare-Ok", class, method)
+	}
+	if err := s1.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(1, "ad", "c", true)); err != nil {
+		t.Fatalf("Write Basic.Consume failed: %v", err)
+	}
+	if class, method := readFirstAMQPMethod(t, ctx, handler, s1); class != ClassBasic || method != MethodBasicConsumeOk {
+		t.Fatalf("Basic.Consume reply is %d.%d, not Consume-Ok", class, method)
+	}
+	closeAndAwaitHandler(t, s1, s1Done)
+	if handler.lookupQueue("ad") != nil {
+		t.Error("auto-delete queue ad is still in the registry after its consumer's connection closed")
+	}
+}
+
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	handlerDone := make(chan error, 1)
