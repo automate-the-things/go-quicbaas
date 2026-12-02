@@ -1,13 +1,17 @@
 package githubitest
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha1" // #nosec G505 -- git's object ids are SHA-1.
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -197,6 +201,111 @@ func TestCommitFile_PutsBase64ContentOnTheBranch(t *testing.T) {
 			t.Errorf("body[%s] = %v, want %v", k, rec.Body[k], v)
 		}
 	}
+}
+
+// signedObjectSHA is git's object id for a commit object.
+func signedObjectSHA(signed []byte) string {
+	sum := sha1.Sum([]byte("commit " + strconv.Itoa(len(signed)) + "\x00" + string(signed))) // #nosec G401 -- git's object id.
+	return hex.EncodeToString(sum[:])
+}
+
+func TestCommitFileSigned_BuildsTheSignedCommitThroughTheGitDataAPI(t *testing.T) {
+	var payload []byte
+	sign := func(p []byte) ([]byte, []byte, error) {
+		payload = append([]byte(nil), p...)
+		end := bytes.Index(p, []byte("\n\n"))
+		signed := append(append(append([]byte(nil), p[:end+1]...), "gpgsig X\n"...), p[end+1:]...)
+		return signed, []byte("X"), nil
+	}
+	who := Identity{Name: "N", Email: "e@x"}
+	routes := func(fake *fakeGitHub, commitSHA func() string) {
+		fake.answer("GET /repos/acme/scratch/git/ref/heads/feat/x", http.StatusOK, `{"object":{"sha":"p1"}}`)
+		fake.answer("GET /repos/acme/scratch/git/commits/p1", http.StatusOK, `{"tree":{"sha":"t1"}}`)
+		fake.answer("POST /repos/acme/scratch/git/trees", http.StatusCreated, `{"sha":"t2"}`)
+		fake.routes["POST /repos/acme/scratch/git/commits"] = func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusCreated)
+			writeBody(t, w, `{"sha":"`+commitSHA()+`"}`)
+		}
+		fake.answer("PATCH /repos/acme/scratch/git/refs/heads/feat/x", http.StatusOK, `{}`)
+	}
+
+	t.Run("published", func(t *testing.T) {
+		fake, s := newFakeGitHub(t)
+		var want string
+		routes(fake, func() string {
+			signed, _, _ := sign(payload)
+			want = signedObjectSHA(signed)
+			return want
+		})
+		sha, err := s.CommitFileSigned(context.Background(), "feat/x", "dir/a.txt", "hello\n", "add a", who, sign)
+		if err != nil {
+			t.Fatalf("CommitFileSigned: %v", err)
+		}
+		if sha != want {
+			t.Fatalf("sha = %q, want %q", sha, want)
+		}
+		if !strings.HasPrefix(string(payload), "tree t2\nparent p1\nauthor N <e@x> ") || !strings.HasSuffix(string(payload), "\n\nadd a\n") {
+			t.Fatalf("payload:\n%s", payload)
+		}
+		var trees, commits, patch *recorded
+		for i := range fake.seen {
+			rec := &fake.seen[i]
+			if rec.Auth != "Bearer "+testToken {
+				t.Errorf("%s %s auth = %q, want the author token", rec.Method, rec.Path, rec.Auth)
+			}
+			switch rec.Method + " " + rec.Path {
+			case "POST /repos/acme/scratch/git/trees":
+				trees = rec
+			case "POST /repos/acme/scratch/git/commits":
+				commits = rec
+			case "PATCH /repos/acme/scratch/git/refs/heads/feat/x":
+				patch = rec
+			}
+		}
+		if trees == nil || commits == nil || patch == nil {
+			t.Fatalf("requests = %+v", fake.seen)
+		}
+		entries, _ := trees.Body["tree"].([]any)
+		if trees.Body["base_tree"] != "t1" || len(entries) != 1 {
+			t.Fatalf("trees body = %v", trees.Body)
+		}
+		entry, _ := entries[0].(map[string]any)
+		for k, v := range map[string]any{"path": "dir/a.txt", "mode": "100644", "type": "blob", "content": "hello\n"} {
+			if entry[k] != v {
+				t.Errorf("tree entry %s = %v, want %v", k, entry[k], v)
+			}
+		}
+		parents, _ := commits.Body["parents"].([]any)
+		if commits.Body["signature"] != "X" || commits.Body["tree"] != "t2" || len(parents) != 1 || parents[0] != "p1" ||
+			commits.Body["message"] != "add a\n" {
+			t.Fatalf("commits body = %v", commits.Body)
+		}
+		author, _ := commits.Body["author"].(map[string]any)
+		committer, _ := commits.Body["committer"].(map[string]any)
+		for _, person := range []map[string]any{author, committer} {
+			if person["name"] != "N" || person["email"] != "e@x" || person["date"] == nil || person["date"] != author["date"] {
+				t.Errorf("person = %v", person)
+			}
+		}
+		if patch.Body["sha"] != want || patch.Body["force"] != false {
+			t.Fatalf("patch body = %v", patch.Body)
+		}
+	})
+
+	t.Run("mismatch", func(t *testing.T) {
+		fake, s := newFakeGitHub(t)
+		routes(fake, func() string { return "0000000000000000000000000000000000000000" })
+		_, err := s.CommitFileSigned(context.Background(), "feat/x", "dir/a.txt", "hello\n", "add a", who, sign)
+		var mismatch *SignedCommitMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("err = %v, want *SignedCommitMismatchError", err)
+		}
+		for _, rec := range fake.seen {
+			if rec.Method == http.MethodPatch {
+				t.Fatal("the branch was moved to a commit that is not the signed one")
+			}
+		}
+	})
 }
 
 func TestCommitFile_A4xxIsTypedAndCarriesNoToken(t *testing.T) {
