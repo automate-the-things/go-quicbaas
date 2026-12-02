@@ -192,7 +192,9 @@ func (m *ragSearchMockService) Vector() service.VectorService { return m.vectorS
 
 // TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch proves min_score "0"
 // disables the similarity filter, as quicbaas_rag_query did before #1611:
-// only an omitted min_score takes the default.
+// only an omitted min_score takes the 0.7 default. The search returns one
+// cosine hit of similarity 0.5, which an explicit "0" keeps and an omitted
+// min_score drops.
 func TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch(t *testing.T) {
 	var searched *service.SearchSimilarRequest
 	svc := &ragSearchMockService{
@@ -202,23 +204,41 @@ func TestHandleRAGQuery_ExplicitZeroMinScoreReachesSearch(t *testing.T) {
 			},
 		}},
 		vectorSvc: &mocks.MockVectorService{
+			GetNamespaceInfoFunc: func(context.Context, *service.GetNamespaceInfoRequest) (*service.GetNamespaceInfoResponse, error) {
+				return &service.GetNamespaceInfoResponse{DistanceMetric: "COSINE"}, nil
+			},
 			SearchSimilarFunc: func(_ context.Context, r *service.SearchSimilarRequest) (*service.SearchSimilarResponse, error) {
 				searched = r
-				return &service.SearchSimilarResponse{}, nil
+				// Cosine distance 0.5 is similarity 0.5: below the 0.7 default.
+				return &service.SearchSimilarResponse{Results: []*service.VectorSearchResult{{
+					ID: 1, Distance: 0.5, Score: 0.5,
+					Metadata: map[string]interface{}{"content": "chunk one", "file_path": "one.go"},
+				}}}, nil
 			},
 		},
 	}
 	log, _ := logger.New(logger.LogConfig{Level: "error", Output: "stdout"})
 	registry := NewToolRegistry(svc, log)
 
-	_, err := registry.ExecuteTool(context.Background(), "quicbaas_rag_query", map[string]interface{}{
-		"query":     "test query",
-		"namespace": "test",
-		"min_score": "0",
-	})
-	require.NoError(t, err)
-	require.NotNil(t, searched)
-	assert.Equal(t, float32(0), searched.MinScore)
+	query := func(args map[string]interface{}) map[string]interface{} {
+		t.Helper()
+		out, err := registry.ExecuteTool(context.Background(), "quicbaas_rag_query", args)
+		require.NoError(t, err)
+		require.NotNil(t, searched)
+		resp, ok := out.(map[string]interface{})
+		require.True(t, ok, "response is %T", out)
+		return resp
+	}
+
+	explicitZero := query(map[string]interface{}{"query": "test query", "namespace": "test", "min_score": "0"})
+	assert.Equal(t, 1, explicitZero["result_count"], "an explicit min_score 0 keeps the 0.5 hit")
+	citations, ok := explicitZero["citations"].([]map[string]interface{})
+	require.True(t, ok)
+	require.Len(t, citations, 1)
+	assert.InDelta(t, 0.5, citations[0]["score"], 1e-6)
+
+	omitted := query(map[string]interface{}{"query": "test query", "namespace": "test"})
+	assert.Equal(t, 0, omitted["result_count"], "an omitted min_score takes the 0.7 default and drops the 0.5 hit")
 }
 
 func TestExecuteRAGTool_UnknownRAGTool(t *testing.T) {
