@@ -92,6 +92,8 @@ func TestRun(t *testing.T) {
 		awsKMS   = "github.com/aws/aws-sdk-go-v2/service/kms"
 		gcpMeta  = "cloud.google.com/go/compute/metadata"
 		listFail = "go list exploded"
+
+		glacierPkg = "github.com/jeremyhahn/go-objstore/pkg/glacier"
 	)
 	cases := []struct {
 		name       string
@@ -155,6 +157,33 @@ func TestRun(t *testing.T) {
 			args:       []string{"-pass", "x:oracle:"},
 			wantCode:   gate.ExitToolError,
 			wantStderr: `provider "oracle"`,
+		},
+		{
+			name:       "required package listed",
+			args:       []string{"-pass", "aws:aws:awskms glacier", "-require", "aws:" + glacierPkg},
+			deps:       map[string][]string{"awskms glacier": {"fmt", awsKMS, glacierPkg}},
+			wantCode:   gate.ExitClean,
+			wantStdout: "no cloud SDK without its tag",
+		},
+		{
+			name:       "required package missing",
+			args:       []string{"-pass", "aws:aws:awskms glacier", "-require", "aws:" + glacierPkg},
+			deps:       map[string][]string{"awskms glacier": {"fmt", awsKMS}},
+			wantCode:   gate.ExitFindings,
+			wantStdout: "pass aws: required package " + glacierPkg,
+		},
+		{
+			name:       "require names no pass",
+			args:       []string{"-pass", "none::", "-require", "aws:" + glacierPkg},
+			deps:       map[string][]string{"": {"fmt"}},
+			wantCode:   gate.ExitToolError,
+			wantStderr: `no pass named "aws"`,
+		},
+		{
+			name:     "malformed require",
+			args:     []string{"-pass", "none::", "-require", "aws"},
+			deps:     map[string][]string{"": {"fmt"}},
+			wantCode: gate.ExitToolError,
 		},
 	}
 	for _, tc := range cases {

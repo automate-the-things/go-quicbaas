@@ -18,7 +18,9 @@
 // Each -pass name:provider:tags runs `go list -deps -tags <tags> ./...`. Every
 // package of a provider other than the pass's provider is a finding. A pass that
 // names a provider must also list at least one of that provider's packages;
-// otherwise its umbrella set no tag, which is a finding too.
+// otherwise its umbrella set no tag, which is a finding too. Each -require
+// name:importpath makes pass name fail unless importpath is among its listed
+// packages, so a provider package other than the required one cannot satisfy it.
 //
 // EXIT: 0 every pass is clean · 1 a finding · 2 the gate could not run.
 package main
@@ -30,6 +32,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/scripts/internal/gate"
@@ -54,6 +57,27 @@ type pass struct {
 
 // passList collects the repeatable -pass flag.
 type passList []pass
+
+// requireList is the repeatable -require name:importpath flag: pass name must
+// list importpath among its dependencies.
+type requireList []struct{ pass, pkg string }
+
+func (r *requireList) String() string {
+	parts := make([]string, 0, len(*r))
+	for _, q := range *r {
+		parts = append(parts, q.pass+":"+q.pkg)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (r *requireList) Set(v string) error {
+	f := strings.SplitN(v, ":", 2)
+	if len(f) != 2 || f[0] == "" || f[1] == "" {
+		return fmt.Errorf("-require %q: want name:importpath", v)
+	}
+	*r = append(*r, struct{ pass, pkg string }{f[0], f[1]})
+	return nil
+}
 
 func (p *passList) String() string { return fmt.Sprint(len(*p)) }
 
@@ -145,12 +169,27 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var passes passList
 	fs.Var(&passes, "pass", "name:provider:tags (repeatable); provider is empty, aws, gcp or azure; tags are space-separated")
+	var requires requireList
+	fs.Var(&requires, "require", "name:importpath (repeatable); pass name must list importpath")
 	if err := fs.Parse(args); err != nil {
 		return gate.ExitToolError
 	}
 	if len(passes) == 0 {
 		fmt.Fprintln(stderr, "check-cloud-free: no -pass given")
 		return gate.ExitToolError
+	}
+	for _, q := range requires {
+		known := false
+		for _, p := range passes {
+			if p.name == q.pass {
+				known = true
+				break
+			}
+		}
+		if !known {
+			fmt.Fprintf(stderr, "check-cloud-free: -require: no pass named %q\n", q.pass)
+			return gate.ExitToolError
+		}
 	}
 
 	findings := 0
@@ -168,6 +207,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if p.provider != "" && !ownSeen {
 			fmt.Fprintf(stdout, "pass %s: no %s package listed; the umbrella set no %s tag\n", p.name, p.provider, p.provider)
 			findings++
+		}
+		for _, q := range requires {
+			if q.pass == p.name && !slices.Contains(pkgs, q.pkg) {
+				fmt.Fprintf(stdout, "pass %s: required package %s not listed\n", p.name, q.pkg)
+				findings++
+			}
 		}
 	}
 	if findings != 0 {
