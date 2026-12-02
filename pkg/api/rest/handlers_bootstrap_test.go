@@ -222,6 +222,32 @@ func TestBootstrapServicerErrorMapsToStatus(t *testing.T) {
 	}
 }
 
+// TestBootstrapAutoRefusesNoiseSuiteWithoutKey checks, through the real
+// service, that auto answers 400 for an unknown noise_suite or a pinned suite
+// without its key even when no Noise key is supplied, instead of falling
+// through to Direct.
+func TestBootstrapAutoRefusesNoiseSuiteWithoutKey(t *testing.T) {
+	server, _, cleanup := setupMockServer(t)
+	defer cleanup()
+	server.SetBootstrapService(service.NewBootstrapService(nil))
+
+	for name, body := range map[string]string{
+		"unknown suite": `{"server_url":"https://127.0.0.1:1","noise_suite":"noise_ik"}`,
+		"p256 pinned":   `{"server_url":"https://127.0.0.1:1","noise_suite":"p256_aesgcm"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/bootstrap/auto", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			server.GetRouter().ServeHTTP(w, req)
+
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d (body=%s)", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 // TestBootstrapRejectsInvalidJSON pins that a malformed body is a 400 before
 // the servicer is ever consulted.
 func TestBootstrapRejectsInvalidJSON(t *testing.T) {
