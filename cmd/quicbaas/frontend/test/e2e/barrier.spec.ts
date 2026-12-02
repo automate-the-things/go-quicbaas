@@ -20,6 +20,7 @@
 
 import { test, expect, type Page, type Request } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { INSTALL_TO_RGB, computedRgb } from './fixtures/css_color.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -113,6 +114,7 @@ test.describe('Security > Barrier', () => {
    * same on every view. The measured view is recorded as an annotation.
    */
   test('7. CTA buttons (btn-primary) do not paint with a red/coral fill', async ({ page }) => {
+    await page.addInitScript(INSTALL_TO_RGB);
     const legacy = watchLegacyURLs(page);
     await gotoBarrier(page, '#/barrier');
 
@@ -126,11 +128,12 @@ test.describe('Security > Barrier', () => {
     test.info().annotations.push({ type: 'cta-view', description: ctaView });
     await expect(cta).toBeVisible({ timeout: 5_000 });
 
-    // Browsers resolve oklch() to rgb(...) for getComputedStyle. Parse
-    // the rgb triple and assert the hue lives outside the brand red
-    // band by checking that R is not dominant by a large margin
-    // (which is what made the old brand red read as destructive).
-    const bg = await cta.evaluate((el) => getComputedStyle(el).backgroundColor);
+    // Chromium reports the oklch-authored theme color as oklch()/color()
+    // in getComputedStyle; computedRgb paints it on a canvas and reads sRGB
+    // back, so the parse below always sees rgb(r, g, b). Assert the hue lives
+    // outside the brand red band by checking that R is not dominant by a
+    // large margin (which is what made the old brand red read as destructive).
+    const bg = await computedRgb(cta, 'backgroundColor');
     const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(bg);
     expect(m, `unexpected backgroundColor format: ${bg}`).not.toBeNull();
     const r = parseInt(m![1] ?? '0', 10);
