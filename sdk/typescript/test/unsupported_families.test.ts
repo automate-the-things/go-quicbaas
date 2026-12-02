@@ -14,6 +14,7 @@ import { describe, it, expect } from 'vitest';
 import { GrpcWebClient, GrpcWebNotImplementedError } from '../src/grpc_web';
 import { UnixClient } from '../src/unix';
 import { WailsClient } from '../src/wails';
+import { RestClient } from '../src/rest';
 import { TransportNotSupportedError } from '../src/errors';
 import { unsupportedClient } from '../src/unsupported';
 import type { Client } from '../src/interfaces';
@@ -57,7 +58,9 @@ describe.each(transports)('$name transport — projects, sdlc and accounts (and 
 });
 
 // The families the desktop app has no Wails binding for. Each pair names a
-// real verb of the family's interface; the type keeps the pair honest.
+// real verb of the family's interface. The type keeps the pair honest under
+// `tsc -p tsconfig.test.json`; the REST-client check below keeps it honest
+// under `vitest run`, which does not typecheck.
 type Verb<F extends keyof Client> = Extract<keyof Client[F], string>;
 const wailsUnbound = <F extends keyof Client>(family: F, method: Verb<F>): [string, string] => [family, method];
 
@@ -65,7 +68,7 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('data', 'kvList'),
   wailsUnbound('vectors', 'listNamespaces'),
   wailsUnbound('timeseries', 'listMetrics'),
-  wailsUnbound('objects', 'list'),
+  wailsUnbound('objects', 'listObjects'),
   wailsUnbound('rag', 'query'),
   wailsUnbound('embeddings', 'listProviders'),
   wailsUnbound('messaging', 'listChannels'),
@@ -77,7 +80,7 @@ const wailsUnboundFamilies: Array<[string, string]> = [
   wailsUnbound('ca', 'caInfo'),
   wailsUnbound('trust', 'crossSignedRootPool'),
   wailsUnbound('crypto', 'hash'),
-  wailsUnbound('dek', 'list'),
+  wailsUnbound('dek', 'listDEKs'),
   wailsUnbound('dynamicSecrets', 'listRoles'),
   wailsUnbound('barrier', 'status'),
   wailsUnbound('tenantBarrier', 'tenantBarrierStatus'),
@@ -87,6 +90,13 @@ const wailsUnboundFamilies: Array<[string, string]> = [
 ];
 
 describe('wails transport — families without a binding', () => {
+  it('lists only verbs the family actually has', () => {
+    const rest = new RestClient('http://node.example') as unknown as Record<string, Record<string, unknown>>;
+    for (const [family, method] of wailsUnboundFamilies) {
+      expect.soft(typeof rest[family][method], `${family}.${method}`).toBe('function');
+    }
+  });
+
   it.each(wailsUnboundFamilies)('%s.%s rejects with TransportNotSupportedError', async (family, method) => {
     const c = new WailsClient() as unknown as Record<string, Record<string, () => Promise<unknown>>>;
     const err = await c[family][method]().catch((e: unknown) => e);
