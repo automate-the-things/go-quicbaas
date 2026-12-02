@@ -210,7 +210,7 @@ func TestMQTTHandler_HandleSubscribe(t *testing.T) {
 	deliveryChan := make(chan mqttDelivery, 10)
 	defer close(deliveryChan)
 
-	handler.hub.RegisterClient(state.clientID, func(topic string, payload []byte, qos byte, retain bool) {})
+	handler.hub.RegisterClient(mqttHubClientID(state.clientID), func(topic string, payload []byte, qos byte, retain bool) {})
 
 	pk := &packets.Packet{
 		FixedHeader: packets.FixedHeader{
@@ -264,9 +264,9 @@ func TestMQTTHandler_HandleUnsubscribe(t *testing.T) {
 	deliveryChan := make(chan mqttDelivery, 10)
 	defer close(deliveryChan)
 
-	handler.hub.RegisterClient(state.clientID, func(topic string, payload []byte, qos byte, retain bool) {})
-	handler.hub.Subscribe(state.clientID, "test/topic1", 0)
-	handler.hub.Subscribe(state.clientID, "test/topic2", 1)
+	handler.hub.RegisterClient(mqttHubClientID(state.clientID), func(topic string, payload []byte, qos byte, retain bool) {})
+	handler.hub.Subscribe(mqttHubClientID(state.clientID), "test/topic1", 0)
+	handler.hub.Subscribe(mqttHubClientID(state.clientID), "test/topic2", 1)
 
 	pk := &packets.Packet{
 		FixedHeader: packets.FixedHeader{
@@ -316,7 +316,7 @@ func TestMQTTHandler_HandleUnsubscribe_NonExistent(t *testing.T) {
 	deliveryChan := make(chan mqttDelivery, 10)
 	defer close(deliveryChan)
 
-	handler.hub.RegisterClient(state.clientID, func(topic string, payload []byte, qos byte, retain bool) {})
+	handler.hub.RegisterClient(mqttHubClientID(state.clientID), func(topic string, payload []byte, qos byte, retain bool) {})
 
 	pk := &packets.Packet{
 		FixedHeader: packets.FixedHeader{

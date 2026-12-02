@@ -70,6 +70,12 @@ func NewMQTTHandler(hub PubSubHub) *MQTTHandler {
 	}
 }
 
+// mqttHubClientID returns the pub/sub hub client ID for an MQTT client
+// identifier. Hub client IDs are namespaced by protocol ("mqtt:", "amqp:"),
+// so a client-supplied MQTT identifier never collides with another
+// protocol's internal hub client, such as the AMQP queue broker.
+func mqttHubClientID(clientID string) string { return "mqtt:" + clientID }
+
 // Name returns the subprotocol name.
 func (h *MQTTHandler) Name() string {
 	return "mqtt"
@@ -96,7 +102,7 @@ func (h *MQTTHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 		if clientState.clientID != "" {
 			// Best effort: the connection is already going away and there
 			// is nobody left to report a hub failure to.
-			_ = h.hub.UnregisterClient(clientState.clientID)
+			_ = h.hub.UnregisterClient(mqttHubClientID(clientState.clientID))
 		}
 	}()
 
@@ -349,7 +355,7 @@ func (h *MQTTHandler) handleConnect(ctx context.Context, payload []byte, pk *pac
 	state.cleanSession = pk.Connect.Clean
 
 	// Register with hub
-	if err := h.hub.RegisterClient(state.clientID, func(topic string, payload []byte, qos byte, retain bool) {
+	if err := h.hub.RegisterClient(mqttHubClientID(state.clientID), func(topic string, payload []byte, qos byte, retain bool) {
 		select {
 		case deliveryChan <- mqttDelivery{
 			topic:   topic,
@@ -466,7 +472,7 @@ func (h *MQTTHandler) handleSubscribe(ctx context.Context, payload []byte, pk *p
 	// Process subscriptions
 	reasonCodes := make([]byte, len(pk.Filters))
 	for i, filter := range pk.Filters {
-		if err := h.hub.Subscribe(state.clientID, filter.Filter, filter.Qos); err != nil {
+		if err := h.hub.Subscribe(mqttHubClientID(state.clientID), filter.Filter, filter.Qos); err != nil {
 			reasonCodes[i] = 0x80 // Unspecified error
 		} else {
 			reasonCodes[i] = filter.Qos // Granted QoS
@@ -519,7 +525,7 @@ func (h *MQTTHandler) handleUnsubscribe(ctx context.Context, payload []byte, pk 
 		}
 		state.mu.Unlock()
 
-		if err := h.hub.Unsubscribe(state.clientID, filter.Filter); err != nil {
+		if err := h.hub.Unsubscribe(mqttHubClientID(state.clientID), filter.Filter); err != nil {
 			reasonCodes[i] = 0x80 // Unspecified error
 		} else if exists {
 			reasonCodes[i] = 0x00 // Success
