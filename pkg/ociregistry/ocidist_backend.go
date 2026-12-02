@@ -31,10 +31,12 @@ import (
 // touch the OCI-image-as-a-whole concepts (Image, Layer) the
 // platform-curated API uses.
 
-// PutBlob persists a content-addressable blob. The digest is supplied
-// by the caller and trusted (the /v2/ router does the integrity
-// check before invoking this).
-func (r *Registry) PutBlob(ctx context.Context, digest string, content []byte) error {
+// PutBlob persists a content-addressable blob and links it to repository
+// name, the only repositories it is then visible in being those it was
+// pushed (or its manifest was put) to. The digest is supplied by the
+// caller and trusted (the /v2/ router does the integrity check before
+// invoking this). The content itself is stored once per digest.
+func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []byte) error {
 	if err := r.checkState(); err != nil {
 		return err
 	}
@@ -44,27 +46,43 @@ func (r *Registry) PutBlob(ctx context.Context, digest string, content []byte) e
 	if r.config.Encryption.EncryptByDefault {
 		return DistributionEncryptionUnsupportedError{Op: "PutBlob"}
 	}
-	return r.storage.StoreBlob(ctx, digest, content)
+	if err := r.storage.StoreBlob(ctx, digest, content); err != nil {
+		return err
+	}
+	return r.storage.LinkBlob(ctx, name, digest)
 }
 
-// GetBlob returns the bytes at the supplied digest.
-func (r *Registry) GetBlob(ctx context.Context, digest string) ([]byte, error) {
+// GetBlob returns the bytes at the supplied digest in repository name. A
+// blob not linked to name is not found there, whatever other repository
+// holds it.
+func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, error) {
 	if err := r.checkState(); err != nil {
 		return nil, err
 	}
 	if r.storage == nil {
 		return nil, StorageNotConfiguredError{Op: "GetBlob"}
 	}
+	linked, err := r.storage.BlobLinked(ctx, name, digest)
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return nil, BlobNotFoundError{Digest: digest}
+	}
 	return r.storage.GetBlob(ctx, digest)
 }
 
-// BlobExists reports whether the blob is present.
-func (r *Registry) BlobExists(ctx context.Context, digest string) (bool, error) {
+// BlobExists reports whether the blob is present in repository name.
+func (r *Registry) BlobExists(ctx context.Context, name, digest string) (bool, error) {
 	if err := r.checkState(); err != nil {
 		return false, err
 	}
 	if r.storage == nil {
 		return false, StorageNotConfiguredError{Op: "BlobExists"}
+	}
+	linked, err := r.storage.BlobLinked(ctx, name, digest)
+	if err != nil || !linked {
+		return false, err
 	}
 	return r.storage.BlobExists(ctx, digest)
 }
@@ -107,6 +125,9 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	// The pushed bytes are what clients digest and sign, so they are kept
 	// as a blob and served as-is rather than re-encoded.
 	if err := r.storage.StoreBlob(ctx, digest, content); err != nil {
+		return "", err
+	}
+	if err := r.storage.LinkBlob(ctx, name, digest); err != nil {
 		return "", err
 	}
 	manifest.ContentDigest = digest

@@ -71,9 +71,9 @@ func TestOCIDistBackend964_RefusesWithoutStorage(t *testing.T) {
 	digest := "sha256:" + repeat64("b")
 
 	calls := map[string]func() error{
-		"PutBlob":    func() error { return reg.PutBlob(ctx, digest, []byte("x")) },
-		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, digest); return err },
-		"BlobExists": func() error { _, err := reg.BlobExists(ctx, digest); return err },
+		"PutBlob":    func() error { return reg.PutBlob(ctx, "alpine", digest, []byte("x")) },
+		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, "alpine", digest); return err },
+		"BlobExists": func() error { _, err := reg.BlobExists(ctx, "alpine", digest); return err },
 		"PutManifest": func() error {
 			_, err := reg.PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
 			return err
@@ -105,9 +105,9 @@ func TestOCIDistBackend964_RefusesWhenClosed(t *testing.T) {
 	digest := "sha256:" + repeat64("b")
 
 	calls := map[string]func() error{
-		"PutBlob":    func() error { return reg.PutBlob(ctx, digest, []byte("x")) },
-		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, digest); return err },
-		"BlobExists": func() error { _, err := reg.BlobExists(ctx, digest); return err },
+		"PutBlob":    func() error { return reg.PutBlob(ctx, "alpine", digest, []byte("x")) },
+		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, "alpine", digest); return err },
+		"BlobExists": func() error { _, err := reg.BlobExists(ctx, "alpine", digest); return err },
 		"PutManifest": func() error {
 			_, err := reg.PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
 			return err

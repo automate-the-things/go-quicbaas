@@ -26,6 +26,10 @@ const (
 	entityTypeBlob     = "registry_blob"
 	entityTypeManifest = "registry_manifest"
 	entityTypeTag      = "registry_tag"
+	// entityTypeBlobRepo links a blob digest to a repository it was
+	// pushed (or its manifest was put) to; blob content itself stays
+	// deduplicated under entityTypeBlob.
+	entityTypeBlobRepo = "registry_blob_repo"
 
 	// Default TTL for blobs (0 = no expiration).
 	defaultBlobTTL = 0
@@ -226,6 +230,45 @@ func (s *QuicBaaSStorage) GetBlob(ctx context.Context, digest string) ([]byte, e
 	}
 
 	return content, nil
+}
+
+// LinkBlob records that the blob at digest is visible in repository name.
+func (s *QuicBaaSStorage) LinkBlob(ctx context.Context, name, digest string) error {
+	if ctx == nil {
+		return NilContextError{Operation: "LinkBlob"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+
+	key := s.blobRepoKey(name, digest)
+	if err := s.client.Put(ctx, entityTypeBlobRepo, key, []byte{1}, defaultBlobTTL); err != nil {
+		return ErrStorageError{Operation: "link_blob", Key: digest, Cause: err}
+	}
+	return nil
+}
+
+// BlobLinked reports whether the blob at digest is visible in repository
+// name.
+func (s *QuicBaaSStorage) BlobLinked(ctx context.Context, name, digest string) (bool, error) {
+	if ctx == nil {
+		return false, NilContextError{Operation: "BlobLinked"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return false, err
+	}
+	if s.closed.Load() {
+		return false, RegistryClosedError{}
+	}
+
+	_, found, err := s.client.Get(ctx, entityTypeBlobRepo, s.blobRepoKey(name, digest))
+	if err != nil {
+		return false, ErrStorageError{Operation: "blob_linked", Key: digest, Cause: err}
+	}
+	return found, nil
 }
 
 // DeleteBlob removes a blob by its digest.
@@ -461,6 +504,15 @@ func (s *QuicBaaSStorage) Close() error {
 // blobKey generates the storage key for a blob.
 func (s *QuicBaaSStorage) blobKey(digest string) string {
 	return s.namespace + "/blobs/" + normalizeDigest(digest)
+}
+
+// blobRepoKey is the key of the link that makes the blob at digest
+// visible in repository name. The separator is "/_blobs/" rather than
+// "@" because object-store catalog paths admit only letters, digits,
+// '-', '_', '.' and '/'; an OCI repository path component cannot start
+// with '_', so the key stays unambiguous.
+func (s *QuicBaaSStorage) blobRepoKey(name, digest string) string {
+	return s.namespace + "/repos/" + name + "/_blobs/" + normalizeDigest(digest)
 }
 
 // manifestKey generates the storage key for a manifest.
