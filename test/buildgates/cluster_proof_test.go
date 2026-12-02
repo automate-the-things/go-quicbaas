@@ -128,6 +128,8 @@ func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
 
 	pos := 0
 	for _, step := range []string{
+		"$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs",
+		"up -d quicbaas-node1 quicbaas-node2 quicbaas-node3",
 		"-tags 'integration deployment_proof'",
 		"-run '^TestDeploymentProof_OneBuildFormsAndServes$$'",
 		"stop quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID",
@@ -143,6 +145,56 @@ func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
 	for _, env := range []string{"QUICBAAS_EXPECTED_VERSION", "QUICBAAS_DEPLOYMENT_PROOF_STATE", "QUICBAAS_CLUSTER_IMAGE"} {
 		if !strings.Contains(recipe, env) {
 			t.Errorf("%s recipe does not set %s", target, env)
+		}
+	}
+	if strings.Contains(recipe, "http://localhost:") {
+		t.Errorf("%s recipe exports a plain http:// node URL; the REST listeners are TLS-only", target)
+	}
+	for _, s := range []string{
+		"https://localhost:$${NODE1_HTTP##*:}",
+		"https://localhost:$${NODE2_HTTP##*:}",
+		"https://localhost:$${NODE3_HTTP##*:}",
+		"QUICBAAS_INTEGRATION_CA_FILE=\"$$ABS_CLUSTER_DIR/cluster-certs/ca.crt\"",
+	} {
+		if !strings.Contains(recipe, s) {
+			t.Errorf("%s recipe lacks %q", target, s)
+		}
+	}
+}
+
+// TestClusterComposeNodesServeFixtureCertificates checks that every cluster
+// node serves REST with its fixture certificate, so the host test trusts it
+// through the fixture CA.
+func TestClusterComposeNodesServeFixtureCertificates(t *testing.T) {
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.cluster.yml")), &doc); err != nil {
+		t.Fatalf("decode docker-compose.cluster.yml: %v", err)
+	}
+	services, ok := doc["services"].(map[string]any)
+	if !ok {
+		t.Fatal("docker-compose.cluster.yml has no services map")
+	}
+	for _, name := range clusterNodeServices {
+		svc, ok := services[name].(map[string]any)
+		if !ok {
+			t.Fatalf("service %s is missing", name)
+		}
+		node := strings.TrimPrefix(name, "quicbaas-")
+		env := map[string]bool{}
+		list, _ := svc["environment"].([]any)
+		for _, e := range list {
+			if s, ok := e.(string); ok {
+				env[s] = true
+			}
+		}
+		for _, want := range []string{
+			"QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/" + node + ".crt",
+			"QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/" + node + ".key",
+			"QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt",
+		} {
+			if !env[want] {
+				t.Errorf("%s environment lacks %s", name, want)
+			}
 		}
 	}
 }
