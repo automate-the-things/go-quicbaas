@@ -67,7 +67,7 @@ func wireRegistry(t *testing.T) http.Handler {
 		Identity: func(*http.Request) (string, bool) {
 			return "spiffe://example.test/workload/wire", true
 		},
-		Attestation: ociregistry.RegistryAttestationConfig{RequireAttestation: false},
+		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
 	require.NoError(t, err)
 	return h

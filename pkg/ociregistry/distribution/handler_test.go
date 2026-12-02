@@ -30,11 +30,12 @@ import (
 // the default attestation config and a fake backend.
 func registryHandler(t *testing.T, auth *ociregistry.RegistryAuthHandler) http.Handler {
 	t.Helper()
+	att := ociregistry.DefaultAttestationConfig()
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
 		Identity:    VerifiedPeerIdentity,
 		Auth:        auth,
-		Attestation: ociregistry.DefaultAttestationConfig(),
+		Attestation: &att,
 	})
 	require.NoError(t, err)
 	return h
@@ -97,7 +98,7 @@ func TestRegistryHandler_AttestationOffNeedsIdentityOnly(t *testing.T) {
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
 		Identity:    VerifiedPeerIdentity,
-		Attestation: ociregistry.RegistryAttestationConfig{RequireAttestation: false},
+		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
 	require.NoError(t, err)
 
@@ -119,15 +120,15 @@ func TestRegistryHandler_RefusesMissingConfig(t *testing.T) {
 	auth := newGateAuth(t, &gateAttestor{})
 	cfg := ociregistry.DefaultAttestationConfig()
 
-	_, err := NewRegistryHandler(RegistryHandlerConfig{Identity: VerifiedPeerIdentity, Auth: auth, Attestation: cfg})
+	_, err := NewRegistryHandler(RegistryHandlerConfig{Identity: VerifiedPeerIdentity, Auth: auth, Attestation: &cfg})
 	var noBackend *OCIDistBackendRequiredError
 	require.ErrorAs(t, err, &noBackend)
 
-	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Auth: auth, Attestation: cfg})
+	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Auth: auth, Attestation: &cfg})
 	var noIdentity *IdentityRequiredError
 	require.ErrorAs(t, err, &noIdentity)
 
-	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: VerifiedPeerIdentity, Attestation: cfg})
+	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: VerifiedPeerIdentity, Attestation: &cfg})
 	var noHandler *AttestationHandlerRequiredError
 	require.ErrorAs(t, err, &noHandler)
 }

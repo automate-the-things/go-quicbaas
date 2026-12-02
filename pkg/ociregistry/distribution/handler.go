@@ -32,11 +32,14 @@ type RegistryHandlerConfig struct {
 	// Identity returns the caller's workload identity.
 	Identity IdentityFunc
 	// Auth verifies attestation evidence and holds sessions. It may be
-	// nil only when Attestation.RequireAttestation is false; with a nil
-	// Auth the challenge route is not mounted.
+	// nil only when Attestation is set explicitly with RequireAttestation
+	// false; with a nil Auth the challenge route is not mounted.
 	Auth *ociregistry.RegistryAuthHandler
-	// Attestation says whether the gates require attestation.
-	Attestation ociregistry.RegistryAttestationConfig
+	// Attestation says whether the gates require attestation. Nil selects
+	// ociregistry.DefaultAttestationConfig() (attestation required);
+	// disabling attestation takes an explicit config with
+	// RequireAttestation false.
+	Attestation *ociregistry.RegistryAttestationConfig
 	// Limits bounds uploads and listings.
 	Limits OCIDistLimits
 }
@@ -50,7 +53,11 @@ func NewRegistryHandler(cfg RegistryHandlerConfig) (http.Handler, error) {
 	if cfg.Backend == nil {
 		return nil, &OCIDistBackendRequiredError{}
 	}
-	gates, err := NewAttestedGates(cfg.Identity, cfg.Auth, cfg.Attestation)
+	att := ociregistry.DefaultAttestationConfig()
+	if cfg.Attestation != nil {
+		att = *cfg.Attestation
+	}
+	gates, err := NewAttestedGates(cfg.Identity, cfg.Auth, att)
 	if err != nil {
 		return nil, err
 	}
