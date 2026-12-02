@@ -588,6 +588,40 @@ func TestBackupManager_DeleteBackup(t *testing.T) {
 	assert.False(t, exists, "backup metadata should not exist after deletion")
 }
 
+// TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup checks that a
+// failed metadata delete fails the backup delete before the data is touched, so
+// the backup stays listed and readable, and a later delete succeeds.
+func TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup(t *testing.T) {
+	manager, _, mockBackend := setupTestBackupManagerWithErrors(t)
+	ctx := context.Background()
+
+	b, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+
+	mockBackend.SetPutError(nil, 0)
+	mockBackend.SetDeleteError(errors.New("permission denied"))
+
+	err = manager.DeleteBackup(ctx, b.ID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete backup metadata")
+
+	mockBackend.SetDeleteError(nil)
+
+	_, err = manager.GetBackup(ctx, b.ID)
+	require.NoError(t, err, "backup must stay listed after a failed metadata delete")
+
+	rc, err := mockBackend.GetWithContext(ctx, manager.dataKey(b.ID))
+	require.NoError(t, err, "backup data must survive a failed metadata delete")
+	require.NoError(t, rc.Close())
+
+	require.NoError(t, manager.DeleteBackup(ctx, b.ID))
+
+	_, err = manager.GetBackup(ctx, b.ID)
+	require.Error(t, err)
+	var notFound *BackupNotFoundError
+	assert.ErrorAs(t, err, &notFound)
+}
+
 func TestBackupManager_ChecksumValidation(t *testing.T) {
 	manager, _, mockBackend := setupTestBackupManager(t)
 

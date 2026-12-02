@@ -1316,15 +1316,19 @@ func (m *BackupManager) downloadBackup(ctx context.Context, backupID string) (io
 	return reader, nil
 }
 
-// deleteBackup removes a backup from the storage backend.
+// deleteBackup removes a backup from the storage backend. The metadata is
+// deleted first: a failed metadata delete stops before the data is touched
+// and is returned, so a listed backup always has its data. A metadata key
+// that is already gone does not stop the data delete, so a re-delete stays
+// idempotent.
 func (m *BackupManager) deleteBackup(ctx context.Context, backupID string) error {
 	if backupID == "" {
 		return api.NewRequiredFieldError("backup ID")
 	}
 
 	// Delete metadata first, then data
-	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil {
-		m.logger.WithError(err).Warn("Failed to delete backup metadata")
+	if err := m.backend.DeleteWithContext(ctx, m.metadataKey(backupID)); err != nil && !dberrors.IsNotFound(err) {
+		return api.NewOperationFailedError("delete backup metadata", err)
 	}
 
 	if err := m.backend.DeleteWithContext(ctx, m.dataKey(backupID)); err != nil {
