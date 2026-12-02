@@ -184,3 +184,50 @@ func TestAppraiseHost_ForgedLaunchLogIsRecordedAsFailed(t *testing.T) {
 		}
 	})
 }
+
+// TestAppraiseHost_BootBaselineAdmitsALoggedLaunch checks that a baseline of
+// boot registers only admits a measured launch whose register the launch log
+// replays from the reset value: the launch register is judged by the log, not
+// by a fixed cumulative digest, while the boot registers are still judged by
+// the baseline.
+func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	log, launched := realLaunchLog(t)
+	zero := make([]byte, sha256.Size)
+	w.putReferenceValues(t, "boot", map[uint32][]byte{7: zero})
+	appraise := func(t *testing.T, pcrs map[uint32][]byte, launchLog []orchestration.MeasurementLogEntry) *orchestration.HostAppraisal {
+		t.Helper()
+		ev := w.hostEvidence(t, pcrs, "boot")
+		ev.PCRBank = "sha256"
+		ev.LaunchPCRs = []uint32{16}
+		ev.LaunchLog = launchLog
+		appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+		if err != nil {
+			t.Fatalf("AppraiseHost: %v", err)
+		}
+		return appraisal
+	}
+
+	if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: launched}, log); !appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a boot baseline must admit a launch the log replays from reset", appraisal)
+	}
+
+	t.Run("ReanchoredLogStillNeedsTheBaseline", func(t *testing.T) {
+		reanchored := append([]orchestration.MeasurementLogEntry(nil), log...)
+		reanchored[0].Base = bytes.Repeat([]byte{0x11}, sha256.Size)
+		reanchored = chainedLog(t, reanchored)
+		replayed, err := orchestration.ReplayMeasurementLog(reanchored, 16, "sha256")
+		if err != nil {
+			t.Fatalf("ReplayMeasurementLog: %v", err)
+		}
+		if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: replayed}, reanchored); appraisal.Verified {
+			t.Fatalf("appraisal = %+v: a re-anchored launch register must still meet the baseline", appraisal)
+		}
+	})
+
+	t.Run("BootPCRStillJudged", func(t *testing.T) {
+		if appraisal := appraise(t, map[uint32][]byte{7: bytes.Repeat([]byte{0x22}, sha256.Size), 16: launched}, log); appraisal.Verified {
+			t.Fatalf("appraisal = %+v: a boot register off the baseline must not verify", appraisal)
+		}
+	})
+}
