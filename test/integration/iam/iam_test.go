@@ -463,8 +463,8 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 // Includes retry logic for transient Raft errors.
 // A 204 No Content is success with nothing to decode; target is left untouched.
 // A tenant create whose previous attempt got no response and whose retry
-// answers 409 counts as created only when confirmTenantCreated verifies it
-// (which fills target); otherwise the failure is returned.
+// answers 409 counts as created only when confirmTenantCreated confirms the
+// tenant's creation finished (and fills target); otherwise the failure is returned.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
 	backoff := retryBackoff{delay: retryDelay}
 	var lastErr error
@@ -506,7 +506,7 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 
 		// A tenant create retried after an attempt that got no response may
 		// have been completed by the server unseen: its 409 counts as created
-		// only once the tenant is confirmed fully seeded.
+		// only once the tenant's creation is confirmed finished.
 		if path == "/api/v1/tenants" {
 			if id, ok := helpers.CreatedOnRetry(attempt, resp.StatusCode, afterNoResponse, body); ok {
 				if err := tc.confirmTenantCreated(id, body, target); err != nil {
@@ -529,17 +529,32 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 }
 
 // confirmTenantCreated verifies that tenant id, met on a retried create, is
-// the one the request asked for and is fully set up. The catalog record is
-// written before provisioning and seeding, so a readable record alone does not
-// show the create completed; the seeded built-in roles do, because
-// CreateTenant seeds them after every other step but the prompt seed, and
-// removes them and the record on any later failure even when the request was
-// cancelled. On success the tenant read back is decoded into target (when
-// non-nil).
+// the one the request asked for and that its creation finished. CreateTenant
+// writes the record flagged provisioning and clears the flag as its last
+// write, after every fallible step; a flagged record is a creation still
+// running (or one whose rollback failed), so the helper re-reads it until the
+// flag clears, and a record that disappears (the creation rolled back) or stays
+// flagged past the retry budget is a failure. On success the tenant read back
+// is decoded into target (when non-nil).
 func (tc *testCluster) confirmTenantCreated(id string, body, target interface{}) error {
 	var got map[string]interface{}
-	if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id), &got); err != nil {
-		return err
+	backoff := retryBackoff{delay: retryDelay}
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			backoff.wait()
+		}
+		got = nil
+		// A 404 is not retried by getJSON, so a create that was rolled back
+		// returns here as a failure.
+		if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id), &got); err != nil {
+			return err
+		}
+		if p, _ := got["provisioning"].(bool); !p {
+			break
+		}
+		if attempt == maxRetries {
+			return &qberrors.MessageError{Message: fmt.Sprintf("tenant %s still being created after %d reads", id, maxRetries+1)}
+		}
 	}
 	if !helpers.RequestFieldsMatch(body, got) {
 		return &qberrors.MessageError{Message: fmt.Sprintf("existing tenant %s does not match the request", id)}
