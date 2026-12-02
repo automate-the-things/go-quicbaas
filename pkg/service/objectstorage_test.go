@@ -2036,6 +2036,123 @@ func TestArchiveObject_Success(t *testing.T) {
 	assert.True(t, resp.Success)
 }
 
+// svcRecordingArchiver is a fake common.Archiver that records each key it
+// archives.
+type svcRecordingArchiver struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (a *svcRecordingArchiver) Put(key string, data io.Reader) error {
+	if _, err := io.ReadAll(data); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.keys = append(a.keys, key)
+	return nil
+}
+
+func (a *svcRecordingArchiver) recorded() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.keys...)
+}
+
+func TestObjectStorage_ArchiveOnlyBackend(t *testing.T) {
+	setup := func(t *testing.T) (ObjectStorageService, *objstoreMockCatalogManager, *svcRecordingArchiver, context.Context) {
+		t.Helper()
+		svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+		fake := &svcRecordingArchiver{}
+		backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", fake), &catalog.BackendConfig{
+			Type:    "glacier",
+			Enabled: true,
+			Tier:    catalog.TierCold,
+		})
+		return svc, catalogMgr, fake, tenantctx.WithTenant(context.Background(), "tenant1")
+	}
+	putLocal := func(t *testing.T, svc ObjectStorageService, ctx context.Context, key string) {
+		t.Helper()
+		_, err := svc.PutObject(ctx, &PutObjectRequest{
+			Key:         key,
+			Value:       []byte("archive data"),
+			ContentType: "text/plain",
+			TenantID:    "tenant1",
+		})
+		require.NoError(t, err)
+	}
+
+	t.Run("put refused", func(t *testing.T) {
+		svc, catalogMgr, fake, ctx := setup(t)
+
+		resp, err := svc.PutObject(ctx, &PutObjectRequest{
+			Key:           "test:archput",
+			Value:         []byte("archive data"),
+			ContentType:   "text/plain",
+			TenantID:      "tenant1",
+			TargetBackend: "arch",
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Empty(t, fake.recorded())
+		_, err = catalogMgr.Get(ctx, "test:archput")
+		assert.Error(t, err, "nothing is catalogued")
+	})
+
+	t.Run("replicate refused", func(t *testing.T) {
+		svc, catalogMgr, fake, ctx := setup(t)
+		putLocal(t, svc, ctx, "test:archrepl")
+
+		resp, err := svc.ReplicateObject(ctx, &ReplicateObjectRequest{
+			Key:         "test:archrepl",
+			Targets:     []string{"arch"},
+			TenantID:    "tenant1",
+			Synchronous: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.Contains(t, resp.Results, "arch")
+		assert.False(t, resp.Results["arch"].Success)
+		assert.Contains(t, resp.Results["arch"].Error, "archive-only")
+		assert.Empty(t, fake.recorded())
+		entry, err := catalogMgr.Get(ctx, "test:archrepl")
+		require.NoError(t, err)
+		assert.False(t, entry.HasLocation("arch"))
+	})
+
+	t.Run("migrate refused", func(t *testing.T) {
+		svc, catalogMgr, fake, ctx := setup(t)
+		putLocal(t, svc, ctx, "test:archmig")
+
+		resp, err := svc.MigrateObject(ctx, &MigrateObjectRequest{
+			Key:           "test:archmig",
+			TargetBackend: "arch",
+			TenantID:      "tenant1",
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Empty(t, fake.recorded())
+		entry, err := catalogMgr.Get(ctx, "test:archmig")
+		require.NoError(t, err)
+		assert.Equal(t, "local", entry.PrimaryStore.Store)
+	})
+
+	t.Run("archive allowed", func(t *testing.T) {
+		svc, _, fake, ctx := setup(t)
+		putLocal(t, svc, ctx, "test:archok")
+
+		resp, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+			Key:         "test:archok",
+			TargetStore: "arch",
+			TenantID:    "tenant1",
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		assert.True(t, resp.Success)
+		assert.Len(t, fake.recorded(), 1)
+	})
+}
+
 func TestArchiveObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())
