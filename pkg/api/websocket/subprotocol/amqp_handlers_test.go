@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -2436,6 +2437,10 @@ func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
 		t.Fatalf("exclusive Queue.Declare: got %d frames, want Declare-Ok", len(frames))
 	}
 	a.publish(sa, "x", []byte("m1"))
+	frames = a.call(sa, ClassQueue, MethodQueueBind, buildQueueBindArgs("x", "ex", "k", false))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueBindOk {
+		t.Fatalf("owner Queue.Bind: got %d frames, want Bind-Ok", len(frames))
+	}
 
 	expectLocked := func(name string, frames []*AMQPFrame) {
 		t.Helper()
@@ -2475,9 +2480,18 @@ func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
 		{"Basic.Get", ClassBasic, MethodBasicGet, getArgs.Bytes()},
 		{"Queue.Purge", ClassQueue, MethodQueuePurge, queueArgs("x", 0, false)},
 		{"Queue.Delete", ClassQueue, MethodQueueDelete, queueArgs("x", 0, false)},
+		{"Queue.Bind", ClassQueue, MethodQueueBind, buildQueueBindArgs("x", "ex", "k2", false)},
+		{"Queue.Unbind", ClassQueue, MethodQueueUnbind, buildQueueBindArgs("x", "ex", "k", false)},
 	} {
 		sb, _ := b.newState()
 		expectLocked(op.name, b.call(sb, op.class, op.method, op.args))
+	}
+
+	a.h.routesMu.RLock()
+	routes := slices.Clone(a.h.routes["ex"])
+	a.h.routesMu.RUnlock()
+	if want := []amqpRoute{{queue: "x", bindingKey: "k"}}; !slices.Equal(routes, want) {
+		t.Errorf("another connection changed the exclusive queue's bindings: %v", routes)
 	}
 
 	if a.h.lookupQueue("x") == nil {
