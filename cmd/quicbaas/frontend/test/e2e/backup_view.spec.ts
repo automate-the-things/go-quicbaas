@@ -5,13 +5,16 @@
  *
  * Flows (run serially; state builds across tests):
  *  1. The view renders: heading, the Backups table and an enabled Create.
- *  2. Create takes a full backup of the live keyspace: exactly one new backup
- *     id appears through REST, and its row shows status "completed".
+ *  2. Create takes a full backup of the live keyspace: first a unique key
+ *     (seedKey) is written through REST with the value "before"; then exactly
+ *     one new backup id appears through REST, and its row shows "completed".
  *  3. Verify on that row shows "Valid" or the issues the server found.
  *  4. Restore on that row opens an in-page confirm dialog naming the backup;
- *     Cancel closes it without a request, and "Restore backup" sends exactly
+ *     Cancel closes it without a request. The seeded key is then overwritten
+ *     with "after" (a GET reads "after"), and "Restore backup" sends exactly
  *     one POST .../restore. A 200 shows the success toast and Restore turns
- *     back on; any other answer fails the test.
+ *     back on, and a GET of the seeded key reads "before" again: the restore
+ *     brought the backed-up data back. Any other answer fails the test.
  *  5. Delete on that row, after the confirm dialog, removes the row.
  *  6. The sidebar Backup entry is not marked soon.
  *
@@ -45,6 +48,11 @@
  *  POST   /api/v1/backups/{id}/verify      verify
  *  POST   /api/v1/backups/{id}/restore     restore (writes the live keyspace), 200
  *  DELETE /api/v1/backups/{id}             delete
+ *
+ * REST routes (pkg/api/rest/handlers_kv.go), for the seeded key:
+ *  PUT    /api/v1/kv/default/{key}         body {"value": ...}, 2xx
+ *  GET    /api/v1/kv/default/{key}         answers {"value": ...}
+ *  DELETE /api/v1/kv/default/{key}         cleanup in afterAll; 404 tolerated
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -65,6 +73,30 @@ let gated: string | null = null;
 let createdId: string | null = null;
 
 const BACKUPS = (): string => `${serverBase()}/api/v1/backups`;
+
+/** seedKey is the KV key test 2 writes before the backup and test 4 restores. */
+const seedKey = `backup-e2e-${Date.now()}`;
+const SEED_URL = (): string => `${serverBase()}/api/v1/kv/default/${encodeURIComponent(seedKey)}`;
+
+/** putSeed writes value under seedKey through REST and asserts a 2xx. */
+async function putSeed(value: string): Promise<void> {
+  const resp = await authFetch(SEED_URL(), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  const body = resp.ok ? '' : await resp.text();
+  expect(resp.status, `PUT /api/v1/kv/default/${seedKey}: ${body}`).toBeGreaterThanOrEqual(200);
+  expect(resp.status, `PUT /api/v1/kv/default/${seedKey}: ${body}`).toBeLessThan(300);
+}
+
+/** getSeed reads the value stored under seedKey through REST. */
+async function getSeed(): Promise<unknown> {
+  const resp = await authFetch(SEED_URL());
+  const body = resp.ok ? '' : await resp.text();
+  expect(resp.status, `GET /api/v1/kv/default/${seedKey}: ${body}`).toBe(200);
+  return ((await resp.json()) as { value: unknown }).value;
+}
 
 /** listIds returns every backup id the daemon stores, through REST. */
 async function listIds(): Promise<string[]> {
@@ -107,6 +139,12 @@ test.describe('Cluster > Backup', () => {
   });
 
   test.afterAll(async () => {
+    if (!gated) {
+      const kv = await authFetch(SEED_URL(), { method: 'DELETE' });
+      if (!kv.ok && kv.status !== 404) {
+        console.warn(`cleanup DELETE kv ${seedKey}: ${kv.status} ${await kv.text()}`);
+      }
+    }
     if (!createdId) return;
     const resp = await authFetch(`${BACKUPS()}/${encodeURIComponent(createdId)}`, { method: 'DELETE' });
     if (!resp.ok && resp.status !== 404) {
@@ -129,6 +167,9 @@ test.describe('Cluster > Backup', () => {
   test('creates a backup of the live keyspace', async ({ page }) => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
+
+    await putSeed('before');
+    expect(await getSeed(), `GET ${seedKey} before the backup`).toBe('before');
 
     const before = await listIds();
     await expect(createButton(page)).toBeEnabled();
@@ -195,6 +236,11 @@ test.describe('Cluster > Backup', () => {
     await expect(dialog).toHaveCount(0);
     expect(restorePosts, 'restore POSTs after Cancel').toBe(0);
 
+    // Change the seeded key after the backup, so the restore has to bring
+    // the backed-up value back.
+    await putSeed('after');
+    expect(await getSeed(), `GET ${seedKey} before the restore`).toBe('after');
+
     await restoreButton.click();
     await expect(dialog).toBeVisible();
     const posted = page.waitForResponse(
@@ -210,6 +256,7 @@ test.describe('Cluster > Backup', () => {
     await expect(page.locator('div[role="alert"].alert-success', { hasText: id })).toBeVisible();
     expect(((await post.json()) as { status: string }).status).toBe('completed');
     await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
+    expect(await getSeed(), `GET ${seedKey} after the restore`).toBe('before');
     test.info().annotations.push({ type: 'restore', description: 'completed' });
     expect(restorePosts, 'restore POSTs in total').toBe(1);
   });
