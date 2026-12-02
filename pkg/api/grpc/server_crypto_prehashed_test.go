@@ -131,6 +131,36 @@ func TestCryptoServer_Sign_RejectsUnknownMGF1Hash(t *testing.T) {
 	}
 }
 
+func TestCryptoServer_Sign_RejectsUnknownHashAlgorithm(t *testing.T) {
+	var captured *service.SignRequest
+	srv := newPreHashedCaptureServer(&captured)
+
+	_, err := srv.Sign(context.Background(), &pb.SignRequest{
+		KeyId:         "k1",
+		Message:       []byte{0xde, 0xad, 0xbe, 0xef},
+		HashAlgorithm: pb.HashAlgorithm(999),
+		Padding:       pb.SignaturePadding_SIGNATURE_PADDING_PSS,
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), "hash_algorithm")
+	assert.Nil(t, captured)
+}
+
+func TestCryptoServer_Sign_UnspecifiedHashAlgorithmDefaultsToSHA256(t *testing.T) {
+	var captured *service.SignRequest
+	srv := newPreHashedCaptureServer(&captured)
+
+	_, err := srv.Sign(context.Background(), &pb.SignRequest{
+		KeyId:         "k1",
+		Message:       []byte{0xde, 0xad, 0xbe, 0xef},
+		HashAlgorithm: pb.HashAlgorithm_HASH_ALG_UNSPECIFIED,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, captured)
+	assert.Equal(t, service.HashAlgSHA256, captured.HashAlgorithm)
+}
+
 // TestCryptoServer_Sign_NotPreHashedByDefault verifies the default remains
 // hash-then-sign when pre_hashed is absent from the request.
 func TestCryptoServer_Sign_NotPreHashedByDefault(t *testing.T) {

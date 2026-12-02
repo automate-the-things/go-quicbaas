@@ -343,6 +343,14 @@ func validateSignPaddingFields(req *service.SignRequest) error {
 	default:
 		return api.NewInvalidInputError("unsupported MGF1 hash: " + string(req.MGF1Hash))
 	}
+	switch req.HashAlgorithm {
+	case "",
+		service.HashAlgSHA256, service.HashAlgSHA384, service.HashAlgSHA512,
+		service.HashAlgSHA3_256, service.HashAlgSHA3_384, service.HashAlgSHA3_512,
+		service.HashAlgBLAKE2b256, service.HashAlgBLAKE2b512:
+	default:
+		return api.NewInvalidInputError("unsupported hash algorithm: " + string(req.HashAlgorithm))
+	}
 	return nil
 }
 
