@@ -11,8 +11,7 @@
  *  4. Restore on that row opens an in-page confirm dialog naming the backup;
  *     Cancel closes it without a request, and "Restore backup" sends exactly
  *     one POST .../restore. A 200 shows the success toast and Restore turns
- *     back on; a refusal shows the error toast and is annotated
- *     `restore-refused` (the server refusing is a valid outcome to show).
+ *     back on; any other answer fails the test.
  *  5. Delete on that row, after the confirm dialog, removes the row.
  *  6. The sidebar Backup entry is not marked soon.
  *
@@ -23,20 +22,21 @@
  * alert with Retry and a disabled Create, and tests 2-5 return after the same
  * assertion. Any other probe failure fails the suite.
  *
- * Refused create: if the daemon lists backups but refuses to create one, test 2
- * asserts the error toast, annotates `refused`, and tests 3-5 return early.
+ * Any other failure fails the suite: on a daemon with backup configured, create
+ * must answer 201 and restore 200. Tests 3-5 need the backup test 2 made; in
+ * serial mode Playwright skips them once test 2 fails.
  *
  * Selectors (cmd/quicbaas/frontend/src/views/cluster/BackupView.svelte):
- *  - Heading:     PageHeader title="Backup" (h1)                     (line 202)
- *  - Create:      role="button" name "Create"                        (lines 213-219)
- *  - List error:  div role="alert" with a Retry button               (lines 224-227)
- *  - Table:       DataTable ariaLabel="Backups"                      (line 246)
- *  - Row Verify:  role="button" name "Verify"                        (line 263)
- *  - Row Restore: role="button" name "Restore"                       (lines 264-269)
- *  - Restore:     div role="dialog" name "Restore backup confirmation" (line 293),
- *                 its "Cancel" (line 300) and "Restore backup" (line 301) buttons
- *  - Row Delete:  role="button" name "Delete", window.confirm first  (lines 135, 274)
- *  - Verify:      "Valid" badge, or the issues text                  (lines 278, 281)
+ *  - Heading:     PageHeader title="Backup" (h1)                     (line 206)
+ *  - Create:      role="button" name "Create"                        (lines 217-223)
+ *  - List error:  div role="alert" with a Retry button               (lines 228-231)
+ *  - Table:       DataTable ariaLabel="Backups"                      (line 250)
+ *  - Row Verify:  role="button" name "Verify"                        (line 267)
+ *  - Row Restore: role="button" name "Restore"                       (lines 268-273)
+ *  - Restore:     div role="dialog" name "Restore backup confirmation" (line 297),
+ *                 its "Cancel" (line 304) and "Restore backup" (line 305) buttons
+ *  - Row Delete:  role="button" name "Delete", window.confirm first  (lines 136, 278)
+ *  - Verify:      "Valid" badge, or the issues text                  (lines 282, 285)
  *  - Toasts:      ToastContainer div role="alert" .alert-error / .alert-success
  *
  * REST routes (pkg/api/rest/handlers_backup.go):
@@ -63,8 +63,6 @@ async function navigateTo(page: Page, hash: string): Promise<void> {
 let gated: string | null = null;
 /** createdId is the backup test 2 made, or null. */
 let createdId: string | null = null;
-/** refused holds the create error when the daemon refused to create. */
-let refused: string | null = null;
 
 const BACKUPS = (): string => `${serverBase()}/api/v1/backups`;
 
@@ -141,12 +139,8 @@ test.describe('Cluster > Backup', () => {
     await createButton(page).click();
     const post = await posted;
 
-    if (!post.ok()) {
-      refused = `${post.status()} ${await post.text()}`;
-      test.info().annotations.push({ type: 'refused', description: refused });
-      await expect(page.locator('div[role="alert"].alert-error').first()).toBeVisible();
-      return;
-    }
+    const body = post.ok() ? '' : await post.text();
+    expect(post.status(), `POST /api/v1/backups: ${body}`).toBe(201);
 
     // The view lists again after a create; wait until Create is back on.
     await expect(createButton(page)).toBeEnabled({ timeout: 15_000 });
@@ -164,9 +158,10 @@ test.describe('Cluster > Backup', () => {
   test('verifies the new backup', async ({ page }) => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
-    if (refused || !createdId) return;
+    expect(createdId, 'the create test made a backup').not.toBeNull();
+    const id = createdId!;
 
-    const row = backupRow(page, createdId);
+    const row = backupRow(page, id);
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Verify' }).click();
 
@@ -180,9 +175,10 @@ test.describe('Cluster > Backup', () => {
   test('restores the new backup after the confirm dialog', async ({ page }) => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
-    if (refused || !createdId) return;
+    expect(createdId, 'the create test made a backup').not.toBeNull();
+    const id = createdId!;
 
-    const row = backupRow(page, createdId);
+    const row = backupRow(page, id);
     await expect(row).toBeVisible();
     const restoreButton = row.getByRole('button', { name: 'Restore', exact: true });
     const dialog = page.getByRole('dialog', { name: 'Restore backup confirmation' });
@@ -194,7 +190,7 @@ test.describe('Cluster > Backup', () => {
 
     await restoreButton.click();
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText(createdId);
+    await expect(dialog).toContainText(id);
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(restorePosts, 'restore POSTs after Cancel').toBe(0);
@@ -202,41 +198,35 @@ test.describe('Cluster > Backup', () => {
     await restoreButton.click();
     await expect(dialog).toBeVisible();
     const posted = page.waitForResponse(
-      (r) => r.url().includes(`/api/v1/backups/${encodeURIComponent(createdId!)}/restore`)
+      (r) => r.url().includes(`/api/v1/backups/${encodeURIComponent(id)}/restore`)
         && r.request().method() === 'POST',
       { timeout: 60_000 },
     );
     await dialog.getByRole('button', { name: 'Restore backup', exact: true }).click();
     const post = await posted;
 
-    if (post.ok()) {
-      await expect(page.locator('div[role="alert"].alert-success', { hasText: createdId })).toBeVisible();
-      expect(((await post.json()) as { status: string }).status).toBe('completed');
-      await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
-      test.info().annotations.push({ type: 'restore', description: 'completed' });
-    } else {
-      await expect(page.locator('div[role="alert"].alert-error').first()).toBeVisible();
-      test.info().annotations.push({
-        type: 'restore-refused',
-        description: `${post.status()} ${await post.text()}`,
-      });
-      await expect(row).toBeVisible();
-    }
+    const body = post.ok() ? '' : await post.text();
+    expect(post.status(), `POST .../restore: ${body}`).toBe(200);
+    await expect(page.locator('div[role="alert"].alert-success', { hasText: id })).toBeVisible();
+    expect(((await post.json()) as { status: string }).status).toBe('completed');
+    await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
+    test.info().annotations.push({ type: 'restore', description: 'completed' });
     expect(restorePosts, 'restore POSTs in total').toBe(1);
   });
 
   test('deletes the new backup', async ({ page }) => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
-    if (refused || !createdId) return;
+    expect(createdId, 'the create test made a backup').not.toBeNull();
+    const id = createdId!;
 
-    const row = backupRow(page, createdId);
+    const row = backupRow(page, id);
     await expect(row).toBeVisible();
     page.once('dialog', (d) => { void d.accept(); });
     await row.getByRole('button', { name: 'Delete' }).click();
     await expect(row).toHaveCount(0, { timeout: 10_000 });
     const ids = await listIds();
-    expect(ids).not.toContain(createdId);
+    expect(ids).not.toContain(id);
     createdId = null;
   });
 
