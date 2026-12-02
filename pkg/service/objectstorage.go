@@ -1371,6 +1371,21 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewNotConfiguredError("objectstorage.ArchiveObject", "archive store")
 	}
 
+	// An archive-only backend can never be read back, so the primary copy
+	// must stay readable: refuse before anything is written.
+	if req.DeleteFromPrimary {
+		archiveBackend, err := s.backendMgr.GetBackend(archiveStore)
+		if err != nil {
+			return nil, err
+		}
+		if config.IsArchiveOnly(archiveBackend) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("archive_object", "archive_only").Inc()
+			}
+			return nil, api.NewUnsupportedOperationError("objectstorage.ArchiveObject", "delete the primary copy after archiving to an archive-only backend", archiveStore)
+		}
+	}
+
 	// Replicate to archive store; this is the one path that may write to an
 	// archive-only backend.
 	replicateReq := &ReplicateObjectRequest{
