@@ -203,6 +203,28 @@ func TestCacheManager_L1Operations(t *testing.T) {
 
 // TestCacheManager_TTLExpiration moved to manager_integration_test.go
 
+// TestCacheManager_SetExpiresAtConfiguredTTL checks that an entry Set with a
+// positive L1TTL expires exactly L1TTL after it was stored: its ExpiresAt lies
+// between the instants just before and just after Set, each plus the TTL.
+func TestCacheManager_SetExpiresAtConfiguredTTL(t *testing.T) {
+	const ttl = 37 * time.Minute
+
+	cm, err := NewManager(Config{L1Size: 10, L1TTL: ttl}, testLogger(t))
+	require.NoError(t, err)
+	defer cm.Close()
+
+	before := time.Now()
+	require.NoError(t, cm.Set(context.Background(), "ttl-key", []byte("v")))
+	after := time.Now()
+
+	entry, ok := cm.l1Cache.Peek("ttl-key")
+	require.True(t, ok, "ttl-key is not in L1")
+	assert.False(t, entry.ExpiresAt.Before(before.Add(ttl)),
+		"ExpiresAt %v is earlier than Set start plus the TTL %v", entry.ExpiresAt, before.Add(ttl))
+	assert.False(t, entry.ExpiresAt.After(after.Add(ttl)),
+		"ExpiresAt %v is later than Set end plus the TTL %v", entry.ExpiresAt, after.Add(ttl))
+}
+
 // Cache hierarchy tests removed - only L1 cache is supported
 
 func TestCacheManager_Stats(t *testing.T) {
