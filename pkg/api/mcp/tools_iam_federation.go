@@ -19,6 +19,8 @@ import (
 	"context"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -556,10 +558,30 @@ func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, a
 		return nil, err
 	}
 
-	if err := fedMgr.DeleteProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args)); err != nil {
+	tenantID := getString(args, "tenant_id")
+	if err := fedMgr.DeleteProvider(iam.WithCallerGrantDecider(ctx, r.callerGrantDecider(tenantID)), tenantID, getProviderIDFromArgs(args)); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{"status": "deleted"})
+}
+
+// callerGrantDecider decides a further grant an IAM operation asks of the
+// MCP caller, in tenantID, with the wired authorizer. It fails closed: no
+// authorizer, no authenticated caller or a denial refuses the grant.
+func (r *ToolRegistry) callerGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		if r.callerGrantAuthz == nil {
+			return api.NewServiceUnavailableError("authorizer")
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return api.NewInsufficientPermissionsError("mcp.iam.federation.delete")
+		}
+		if err := r.callerGrantAuthz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			return api.NewInsufficientPermissionsError("mcp.iam.federation.delete")
+		}
+		return nil
+	}
 }
 
 func (r *ToolRegistry) executeIAMFederationListProviders(ctx context.Context, args map[string]interface{}) (interface{}, error) {
