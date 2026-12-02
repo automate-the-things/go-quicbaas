@@ -890,6 +890,42 @@ func TestAMQPHandler_UnackedDeliveriesRequeuedOnChannelClose(t *testing.T) {
 	expectRequeuedU2U3(t, ctx, handler, s2)
 }
 
+// TestAMQPHandler_ExclusiveQueueDeletedWithOwner checks that an exclusive
+// queue leaves the tenant registry when its connection closes, so another
+// connection can declare the name again.
+func TestAMQPHandler_ExclusiveQueueDeletedWithOwner(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	declare := func(conn *websocket.Conn) {
+		t.Helper()
+		if err := conn.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(1, "x", false, true, false)); err != nil {
+			t.Fatalf("Write Queue.Declare failed: %v", err)
+		}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("Read Queue.Declare reply failed: %v", err)
+		}
+		frames := splitAMQPTestFrames(t, handler, data)
+		if len(frames) == 0 || len(frames[0].Payload) < 4 ||
+			binary.BigEndian.Uint16(frames[0].Payload[0:2]) != ClassQueue ||
+			binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+			t.Fatalf("exclusive Queue.Declare reply is not Declare-Ok (%d frames)", len(frames))
+		}
+	}
+
+	s1, s1Done := startAMQPTestConn(t, handler, "s1")
+	declare(s1)
+	closeAndAwaitHandler(t, s1, s1Done)
+	if handler.lookupQueue("x") != nil {
+		t.Error("exclusive queue x is still in the registry after its connection closed")
+	}
+
+	s2, _ := startAMQPTestConn(t, handler, "s2")
+	declare(s2)
+}
+
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	handlerDone := make(chan error, 1)

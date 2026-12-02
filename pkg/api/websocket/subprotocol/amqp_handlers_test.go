@@ -2214,6 +2214,91 @@ func TestAMQPHandler_QueueDeliversStoredMessagesOnConsume(t *testing.T) {
 	}
 }
 
+// TestAMQPHandler_ExclusiveQueueLockedToOwner declares an exclusive queue
+// on one connection and checks that every queue operation from another
+// connection in the tenant is refused with RESOURCE_LOCKED, while the
+// owner keeps full use of it.
+func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
+	a := newAMQPQueueTest(t)
+	b := &amqpQueueTest{t: t, h: a.h, session: newGrantedSession("other", "amqp", nil)}
+	sa, _ := a.newState()
+
+	queueArgs := func(name string, flags byte, table bool) []byte {
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, name)
+		args.WriteByte(flags)
+		if table {
+			writeTable(args, nil)
+		}
+		return args.Bytes()
+	}
+	frames := a.call(sa, ClassQueue, MethodQueueDeclare, queueArgs("x", 0x04, true))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+		t.Fatalf("exclusive Queue.Declare: got %d frames, want Declare-Ok", len(frames))
+	}
+	a.publish(sa, "x", []byte("m1"))
+
+	expectLocked := func(name string, frames []*AMQPFrame) {
+		t.Helper()
+		if len(frames) != 1 {
+			t.Errorf("%s: got %d frames, want one Channel.Close", name, len(frames))
+			return
+		}
+		p := frames[0].Payload
+		if len(p) < 6 ||
+			binary.BigEndian.Uint16(p[0:2]) != ClassChannel ||
+			binary.BigEndian.Uint16(p[2:4]) != MethodChannelClose ||
+			binary.BigEndian.Uint16(p[4:6]) != ResourceLocked {
+			t.Errorf("%s: reply is not Channel.Close RESOURCE_LOCKED (payload % x)", name, p)
+		}
+	}
+
+	consumeArgs := &bytes.Buffer{}
+	_ = binary.Write(consumeArgs, binary.BigEndian, uint16(0))
+	writeShortString(consumeArgs, "x")
+	writeShortString(consumeArgs, "thief")
+	consumeArgs.WriteByte(0x02) // no-ack
+	writeTable(consumeArgs, nil)
+
+	getArgs := &bytes.Buffer{}
+	_ = binary.Write(getArgs, binary.BigEndian, uint16(0))
+	writeShortString(getArgs, "x")
+	getArgs.WriteByte(0x01) // no-ack
+
+	for _, op := range []struct {
+		name          string
+		class, method uint16
+		args          []byte
+	}{
+		{"Queue.Declare", ClassQueue, MethodQueueDeclare, queueArgs("x", 0, true)},
+		{"passive Queue.Declare", ClassQueue, MethodQueueDeclare, queueArgs("x", 0x01, true)},
+		{"Basic.Consume", ClassBasic, MethodBasicConsume, consumeArgs.Bytes()},
+		{"Basic.Get", ClassBasic, MethodBasicGet, getArgs.Bytes()},
+		{"Queue.Purge", ClassQueue, MethodQueuePurge, queueArgs("x", 0, false)},
+		{"Queue.Delete", ClassQueue, MethodQueueDelete, queueArgs("x", 0, false)},
+	} {
+		sb, _ := b.newState()
+		expectLocked(op.name, b.call(sb, op.class, op.method, op.args))
+	}
+
+	if a.h.lookupQueue("x") == nil {
+		t.Fatal("exclusive queue x was deleted by another connection")
+	}
+	if body, ok := a.get(sa, "x"); !ok || string(body) != "m1" {
+		t.Fatalf("owner Basic.Get = %q, %v; want %q", body, ok, "m1")
+	}
+	a.declare(sa, "x")
+	a.consume(sa, "x", "c")
+	frames = a.call(sa, ClassQueue, MethodQueueDelete, queueArgs("x", 0, false))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeleteOk {
+		t.Fatalf("owner Queue.Delete: got %d frames, want Delete-Ok", len(frames))
+	}
+	if a.h.lookupQueue("x") != nil {
+		t.Fatal("owner Queue.Delete left queue x in the registry")
+	}
+}
+
 func TestWriteTable_Int32Value(t *testing.T) {
 	buf := &bytes.Buffer{}
 	table := map[string]interface{}{
