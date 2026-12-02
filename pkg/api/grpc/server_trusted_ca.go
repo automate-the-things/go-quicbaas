@@ -39,7 +39,13 @@ var _ pb.TrustedCAServiceServer = (*trustedCAServer)(nil)
 // RegisterTrustedCAServiceServer registers the TrustedCAService handlers with
 // a gRPC server, the gRPC (and Unix) side of Security().TrustedCA().
 func RegisterTrustedCAServiceServer(server *grpc.Server, srv *Server) {
-	pb.RegisterTrustedCAServiceServer(server, &trustedCAServer{service: srv.service})
+	pb.RegisterTrustedCAServiceServer(server, NewTrustedCAServer(srv))
+}
+
+// NewTrustedCAServer returns the TrustedCAService handlers over srv's service
+// facade, for a registrar that binds them itself (the quicbaas module).
+func NewTrustedCAServer(srv *Server) pb.TrustedCAServiceServer {
+	return &trustedCAServer{service: srv.service}
 }
 
 // trustedCAService returns the wired go-xkms CA or the gRPC error to answer.
