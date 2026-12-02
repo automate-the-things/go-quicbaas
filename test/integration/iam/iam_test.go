@@ -531,8 +531,11 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 // confirmTenantCreated verifies that tenant id, met on a retried create, is
 // the one the request asked for and is fully set up. The catalog record is
 // written before provisioning and seeding, so a readable record alone does not
-// show the create completed; the seeded built-in roles do. On success the
-// tenant read back is decoded into target (when non-nil).
+// show the create completed; the seeded built-in roles do, because
+// CreateTenant seeds them after every other step but the prompt seed, and
+// removes them and the record on any later failure even when the request was
+// cancelled. On success the tenant read back is decoded into target (when
+// non-nil).
 func (tc *testCluster) confirmTenantCreated(id string, body, target interface{}) error {
 	var got map[string]interface{}
 	if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id), &got); err != nil {
