@@ -37,7 +37,9 @@ def check(cond, msg):
 
 
 def gate_if(text):
-    m = re.search(r"\n  ci-gate:\n(?:    .*\n|\s*\n)*?    if: \$\{\{ (.*) \}\}\n", text)
+    # A blank line is [ \t]*\n, not \s*\n: \s also matches \n, and the
+    # overlap backtracks exponentially on a run of newlines.
+    m = re.search(r"\n  ci-gate:\n(?:    .*\n|[ \t]*\n)*?    if: \$\{\{ (.*) \}\}\n", text)
     return m.group(1) if m else None
 
 
