@@ -29,8 +29,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 func TestQRDBGRPCRBACAuthorizer_NoNodeFailsClosed(t *testing.T) {
@@ -88,4 +90,53 @@ func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
 	require.Error(t, err)
 	assert.False(t, reached, "the handler is not reached")
 	assert.Contains(t, []codes.Code{codes.Unauthenticated, codes.Unavailable}, status.Code(err))
+}
+
+// scopedTokenValidator stands in for the platform-token Validator: it
+// approves a roleless client-credentials app token ("tok-app") for kv:put and
+// returns the scopes it was given as the token's verified scp.
+type scopedTokenValidator struct{ scopes []string }
+
+var _ grpcapi.GRPCValidatorAuthorizer = (*scopedTokenValidator)(nil)
+
+func (v *scopedTokenValidator) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	if token != "tok-app" || requiredPerm != "kv:put" {
+		return nil, errors.New("scopedTokenValidator: token refused")
+	}
+	return &platformtoken.AuthorizedContext{Subject: "app-1", TenantID: "acme", Scopes: v.scopes}, nil
+}
+
+// TestGRPCGate_RolelessScopedAppTokenWithRealAuthorizer: a roleless app token
+// carries its permissions only in scp. The gRPC gate must hand those verified
+// scopes to go-qrdb's real authorizer, which decides on them.
+func TestGRPCGate_RolelessScopedAppTokenWithRealAuthorizer(t *testing.T) {
+	s, _ := newABACTestServer(t, false)
+	require.NotNil(t, s.capturedNodeAuthorizer())
+
+	call := func(scopes []string) (bool, error) {
+		unary := grpcapi.UnaryAuthorizationInterceptor(&scopedTokenValidator{scopes: scopes},
+			grpcapi.WithRBACAuthorizer(&qrdbGRPCRBACAuthorizer{server: s}))
+		ctx := metadata.NewIncomingContext(context.Background(),
+			metadata.New(map[string]string{"authorization": "Bearer tok-app"}))
+		reached := false
+		_, err := unary(ctx, nil, &ggrpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
+			func(context.Context, interface{}) (interface{}, error) {
+				reached = true
+				return "ok", nil
+			})
+		return reached, err
+	}
+
+	t.Run("scoped app token is allowed", func(t *testing.T) {
+		reached, err := call([]string{"kv:put"})
+		require.NoError(t, err)
+		assert.True(t, reached, "the handler is reached")
+	})
+
+	t.Run("scope the token lacks is refused by go-qrdb", func(t *testing.T) {
+		reached, err := call([]string{"kv:get"})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, reached, "the handler is not reached")
+	})
 }

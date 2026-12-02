@@ -85,15 +85,16 @@ func newABACTestServer(t *testing.T, liveReload bool) (*Server, *qrdbnode.Node) 
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 		{Name: "default", Engine: "mvcc", Backend: "memory"},
 	}
+	s := &Server{}
 	var opts []qrdbnode.NodeOption
 	if liveReload {
 		opts = append(opts, qrdbnode.WithABACLiveReload())
 	}
+	opts = append(opts, s.nodeAuthorizerCapture())
 	node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, node.Close()) })
 
-	s := &Server{}
 	s.setQRDBNode(node)
 	return s, node
 }
