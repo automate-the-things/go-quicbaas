@@ -322,6 +322,32 @@ func applyTenantFromContext(ctx context.Context, arguments map[string]interface{
 	return arguments
 }
 
+// preserveEnvArgument puts the request's env map back into args with its keys
+// exactly as the caller gave them. The generic argument conversion rewrites
+// every nested map key to snake_case, which would turn an environment
+// variable FOO into foo; env keys are data, not field names. A request
+// without an env field, or with an empty one, leaves args unchanged.
+func preserveEnvArgument(reqBody interface{}, args map[string]interface{}) {
+	if reqBody == nil || args == nil {
+		return
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return
+	}
+	var carrier struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &carrier); err != nil || len(carrier.Env) == 0 {
+		return
+	}
+	env := make(map[string]interface{}, len(carrier.Env))
+	for k, v := range carrier.Env {
+		env[k] = v
+	}
+	args["env"] = env
+}
+
 func (t *Transport) doRequest(ctx context.Context, service, method string, reqBody interface{}) (interface{}, error) {
 	if t.closed.Load() {
 		return nil, errors.NewConnection("mcp.doRequest", "transport is closed")
@@ -589,6 +615,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 		// that could never succeed -- a filtered listing came back as a
 		// required-field error instead of a session list.
 		arguments = applyTenantFromContext(ctx, t.convertToArguments(reqBody))
+		preserveEnvArgument(reqBody, arguments)
 	} else if isMCPKVService(service) {
 		arguments = t.kvArguments(method, reqBody)
 	} else {
