@@ -247,6 +247,24 @@ func TestVerifiedPeerIdentity_FirstURISAN(t *testing.T) {
 	id, ok = VerifiedPeerIdentity(peerRequest(t, http.MethodGet, "/v2/", ""))
 	require.False(t, ok)
 	require.Empty(t, id)
+
+	for _, notSPIFFE := range []string{
+		"https://example.test/x",
+		"spiffe://example.test",
+		"spiffe://example.test/",
+		"spiffe://example.test/w?x=1",
+		"spiffe://user@example.test/w",
+		"spiffe://example.test:8443/w",
+	} {
+		id, ok = VerifiedPeerIdentity(peerRequestURIs(t, http.MethodGet, "/v2/", notSPIFFE))
+		require.False(t, ok, notSPIFFE)
+		require.Empty(t, id, notSPIFFE)
+	}
+
+	id, ok = VerifiedPeerIdentity(peerRequestURIs(t, http.MethodGet, "/v2/",
+		"https://example.test/x", "spiffe://example.test/workload/a"))
+	require.True(t, ok)
+	require.Equal(t, "spiffe://example.test/workload/a", id)
 }
 
 func TestAttestedGates_UnattestedIs403ByDefault(t *testing.T) {
