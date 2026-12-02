@@ -22,6 +22,9 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node1.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node1.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node1.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node1.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -77,6 +80,9 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node2.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node2.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node2.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node2.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -133,6 +139,9 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node3.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node3.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node3.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node3.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -194,6 +203,9 @@ services:
       - QUICBAAS_RAFT_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_RAFT_TLS_CERT_FILE=/etc/quicbaas/certs/node4.crt
       - QUICBAAS_RAFT_TLS_KEY_FILE=/etc/quicbaas/certs/node4.key
+      - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node4.crt
+      - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node4.key
+      - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data

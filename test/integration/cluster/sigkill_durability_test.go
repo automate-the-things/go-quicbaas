@@ -29,6 +29,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 const (
@@ -50,8 +51,12 @@ const (
 // created while the node is still down.
 func dialClusterNode(t *testing.T, endpoint string) pb.QuicBaaSClient {
 	t.Helper()
+	// The crash target passes the stack's CA; without it the test fails
+	// rather than skipping, since only the crash target names containers.
+	cfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "the crash test needs the stack's CA; set %s", helpers.IntegrationCAFileEnv)
 	conn, err := grpc.NewClient(endpoint,
-		grpc.WithTransportCredentials(credentials.NewTLS(requireTLSConfig(t))),
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
 		withTenantOperator(t),
 	)
 	require.NoError(t, err, "dial %s", endpoint)
