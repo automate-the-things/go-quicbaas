@@ -131,8 +131,8 @@ var exprLiteral = regexp.MustCompile(`["']([A-Za-z0-9_.-]+)["']`)
 
 // runsOnLabels returns the labels a runs-on node names: the scalar's value
 // (for an expression, every quoted word in it, any of which the expression
-// can pick), each scalar in a sequence, or the labels value (scalar or
-// sequence) of a mapping.
+// can pick), each scalar in a sequence (an expression entry read as a
+// scalar runs-on is), or the labels value (scalar or sequence) of a mapping.
 func runsOnLabels(n *yaml.Node) []string {
 	if n == nil {
 		return nil
@@ -151,7 +151,7 @@ func runsOnLabels(n *yaml.Node) []string {
 		var out []string
 		for _, c := range n.Content {
 			if c.Kind == yaml.ScalarNode {
-				out = append(out, c.Value)
+				out = append(out, runsOnLabels(c)...)
 			}
 		}
 		return out
