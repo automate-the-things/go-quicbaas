@@ -251,10 +251,13 @@ func publicWorkspaceFault(fault error) string {
 	}
 	// Command starts with configuration flags (-c, -C and their values,
 	// which may hold spaces), so the subcommand is the first known one.
+	// It and its arguments name the repository an operator must fix;
+	// the flags before it are dropped.
 	command := "git"
-	for _, field := range strings.Fields(cmdErr.Command) {
+	fields := strings.Fields(cmdErr.Command)
+	for i, field := range fields {
 		if checkoutSubcommands[field] {
-			command = "git " + field
+			command = "git " + strings.Join(fields[i:], " ")
 			break
 		}
 	}
