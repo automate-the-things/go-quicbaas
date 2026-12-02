@@ -112,11 +112,10 @@ var unixOnlyServices = map[string]string{
 	// KeyManagement, DEKManagement and Crypto are mounted: the pinned
 	// go-xkms serves no DEK surface and no quicbaas.kms.v1 name.
 	// AttestationService is mounted: the pinned go-xkms serves no Verifier
-	// RPCs. CertificateService, TrustService and PIVService are mounted for
-	// Unix-socket peers only (pkg/apimodule
-	// TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly).
-	// The node serves the go-xkms CA verbs on xkms.v1.KeystoreService (#1330).
-	"quicbaas.trustedca.v1.TrustedCAService": "xkms canonical surface",
+	// RPCs. CertificateService, TrustService, PIVService and TrustedCAService
+	// are mounted for Unix-socket peers only (pkg/apimodule
+	// TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly); TCP peers reach
+	// the go-xkms CA verbs on xkms.v1.KeystoreService (#1330).
 }
 
 // serviceNames returns the sorted names of the services registered on gs.
