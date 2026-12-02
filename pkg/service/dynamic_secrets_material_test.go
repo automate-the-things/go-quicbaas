@@ -156,9 +156,14 @@ type materialFixture struct {
 
 func newMaterialFixture(t *testing.T) *materialFixture {
 	t.Helper()
+	return newMaterialFixtureOver(t, newDSStore())
+}
+
+// newMaterialFixtureOver builds the fixture over the given durable store.
+func newMaterialFixtureOver(t *testing.T, kv interfaces.KVStore) *materialFixture {
+	t.Helper()
 	log := &materialLog{}
 	logger := &materialLogger{log: log}
-	kv := newDSStore()
 	leaseMgr, err := lease.NewManager(&lease.ManagerConfig{Store: kv, Logger: logger})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = leaseMgr.Close() })

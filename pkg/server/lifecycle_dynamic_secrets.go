@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -100,9 +101,15 @@ func (s *Server) startDynamicSecrets() error {
 	if err := leaseManager.StartExpirationLoop(context.Background()); err != nil {
 		return err
 	}
+	// That loop runs with no tenant, so through the tenant-routed store it
+	// sees only the system store. Leases inside tenant barriers are reaped
+	// by a pass per tenant, under that tenant's context.
+	reaperCtx, stopReaper := context.WithCancel(context.Background())
+	go s.runTenantLeaseReaper(reaperCtx, leaseManager, lease.DefaultExpirationCheckInterval)
 
 	s.mu.Lock()
 	s.leaseManager = leaseManager
+	s.stopTenantLeaseReaper = stopReaper
 	s.generatorRegistry = generators
 	s.mu.Unlock()
 
@@ -165,12 +172,34 @@ func (s *Server) stopDynamicSecrets() error {
 	s.mu.Lock()
 	leaseManager := s.leaseManager
 	s.leaseManager = nil
+	stopReaper := s.stopTenantLeaseReaper
+	s.stopTenantLeaseReaper = nil
 	s.mu.Unlock()
 
+	if stopReaper != nil {
+		stopReaper()
+	}
 	if leaseManager == nil {
 		return nil
 	}
 	return leaseManager.Close()
+}
+
+// runTenantLeaseReaper runs service.ReapTenantLeases over every tenant the
+// IAM tenant manager knows, each interval, until ctx is cancelled.
+func (s *Server) runTenantLeaseReaper(ctx context.Context, leaseManager lease.LeaseManager, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if _, err := service.ReapTenantLeases(ctx, leaseManager, s.agentMigrationTenants(ctx)); err != nil {
+			s.logger.Warnf("dynamic secrets: tenant lease reap: %v", err)
+		}
+	}
 }
 
 // LeaseManager returns the lease manager dynamic secrets and the agent account
