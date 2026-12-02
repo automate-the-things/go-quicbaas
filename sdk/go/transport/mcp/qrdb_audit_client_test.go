@@ -59,6 +59,69 @@ func TestQRDBAuditClient_QueryAudit_SendsGoQRDBArgsAndDecodesPage(t *testing.T) 
 	}, page)
 }
 
+// TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds: From and To
+// reach go-qrdb with their fractional seconds, so a sub-second range is
+// neither widened nor narrowed.
+func TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds(t *testing.T) {
+	cases := []struct {
+		name             string
+		from, to         time.Time
+		wantFrom, wantTo string
+	}{
+		{
+			name:     "fractional",
+			from:     time.Date(2026, 1, 2, 11, 59, 59, 100_000_000, time.UTC),
+			to:       time.Date(2026, 1, 2, 13, 0, 0, 900_000_000, time.FixedZone("UTC+1", 3600)),
+			wantFrom: "2026-01-02T11:59:59.1Z",
+			wantTo:   "2026-01-02T12:00:00.9Z",
+		},
+		{
+			name:     "whole second unchanged",
+			from:     time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
+			wantFrom: "2026-01-02T12:00:00Z",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]any
+			srv := mcpserver.NewMCPServer("TestServer", "1.0.0")
+			srv.AddTool(mcpgo.NewTool("qrdb_audit_query"), func(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+				got = req.GetArguments()
+				return mcpgo.NewToolResultText(`{"events":[],"total":0}`), nil
+			})
+			httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+			t.Cleanup(httpSrv.Close)
+
+			tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = tr.Close() })
+
+			_, err = tr.QRDBAudit().QueryAudit(context.Background(), qrdbtransport.AuditFilter{From: tc.from, To: tc.to})
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantFrom, got["from"], "from")
+			if tc.wantTo == "" {
+				assert.NotContains(t, got, "to")
+			} else {
+				assert.Equal(t, tc.wantTo, got["to"], "to")
+			}
+			for _, b := range []struct {
+				key  string
+				want time.Time
+			}{{"from", tc.from}, {"to", tc.to}} {
+				s, ok := got[b.key].(string)
+				if !ok {
+					continue
+				}
+				ts, err := time.Parse(time.RFC3339, s)
+				if assert.NoError(t, err, "%s: server parse of %q", b.key, s) {
+					assert.True(t, ts.Equal(b.want), "%s: server reads %s, want %s", b.key, ts.Format(time.RFC3339Nano), b.want.UTC().Format(time.RFC3339Nano))
+				}
+			}
+		})
+	}
+}
+
 func TestQRDBAuditClient_EmitAudit_NotImplemented(t *testing.T) {
 	tr, err := New(&transport.Config{Address: "http://127.0.0.1:1", Timeout: time.Second})
 	require.NoError(t, err)
