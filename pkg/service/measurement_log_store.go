@@ -11,6 +11,11 @@ import (
 
 const measurementLogSegment = "measurement-log/"
 
+// launchBindingsSuffix keys a node's launch bindings next to its log: the
+// running measured containers' IDs to the config digests they were
+// launched with.
+const launchBindingsSuffix = "/launch-bindings"
+
 // ErrMeasurementLogStoreConfig is returned by NewMeasurementLogStore without
 // a store or a node name.
 var ErrMeasurementLogStoreConfig = stderrors.New("measurement log store: an attestation store and a node name are required")
@@ -56,4 +61,26 @@ func (s *MeasurementLogStore) SaveMeasurementLog(ctx context.Context, entries []
 		return fmt.Errorf("measurement log: encode: %w", err)
 	}
 	return s.store.Put(ctx, s.key, record)
+}
+
+// LoadLaunchBindings implements orchestration.MeasurementLogStore.
+func (s *MeasurementLogStore) LoadLaunchBindings(ctx context.Context) (map[string]string, error) {
+	record, found, err := s.store.Get(ctx, s.key+launchBindingsSuffix)
+	if err != nil || !found {
+		return nil, err
+	}
+	var bindings map[string]string
+	if err := json.Unmarshal(record, &bindings); err != nil {
+		return nil, fmt.Errorf("launch bindings: decode stored record: %w", err)
+	}
+	return bindings, nil
+}
+
+// SaveLaunchBindings implements orchestration.MeasurementLogStore.
+func (s *MeasurementLogStore) SaveLaunchBindings(ctx context.Context, bindings map[string]string) error {
+	record, err := json.Marshal(bindings)
+	if err != nil {
+		return fmt.Errorf("launch bindings: encode: %w", err)
+	}
+	return s.store.Put(ctx, s.key+launchBindingsSuffix, record)
 }

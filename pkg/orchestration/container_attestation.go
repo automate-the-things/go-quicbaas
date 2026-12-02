@@ -288,9 +288,12 @@ type TPMAttestingRuntime struct {
 	// launched maps the ID of each container this runtime started with a
 	// measured launch to the config digest it was launched with, so Attest
 	// finds the launch though an attest request carries only the image and
-	// trust metadata. It is in memory only; Remove forgets an ID.
+	// trust metadata. With a logStore it is persisted with the log and
+	// restored with it on the same boot; Remove forgets an ID. bindSave
+	// orders the saves.
 	launchedMu sync.Mutex
 	launched   map[string]string
+	bindSave   sync.Mutex
 }
 
 // MeasurementLog returns the node measurement log of this runtime.
@@ -358,7 +361,7 @@ func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (str
 	}
 	id, err := r.ContainerRuntime.Run(ctx, spec)
 	if err == nil {
-		r.rememberLaunch(id, spec)
+		r.rememberLaunch(ctx, id, spec)
 	}
 	return id, err
 }
@@ -366,7 +369,7 @@ func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (str
 // rememberLaunch keeps the config digest a measured container was launched
 // with, keyed by its container ID. The digest was already validated by
 // measureLaunch; one that does not compute is not recorded.
-func (r *TPMAttestingRuntime) rememberLaunch(containerID string, spec *ContainerSpec) {
+func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID string, spec *ContainerSpec) {
 	if containerID == "" || spec == nil || !spec.TrustLevel.RequiresMeasuredLaunch() {
 		return
 	}
@@ -375,11 +378,17 @@ func (r *TPMAttestingRuntime) rememberLaunch(containerID string, spec *Container
 		return
 	}
 	r.launchedMu.Lock()
-	defer r.launchedMu.Unlock()
 	if r.launched == nil {
 		r.launched = make(map[string]string)
 	}
 	r.launched[containerID] = digest
+	r.launchedMu.Unlock()
+	// The container is running: a failed save does not stop it. It fails
+	// safe, as after a restart the container is attested with the request's
+	// own configuration, which a configured launch does not match.
+	if err := r.saveLaunchBindings(ctx); err != nil {
+		r.logger.Warnf("measured launch: container %s: %v; after a restart it is not attested with its launched configuration", containerID, err)
+	}
 }
 
 // launchedConfig returns the config digest the container was launched with,
@@ -397,12 +406,23 @@ func (r *TPMAttestingRuntime) launchedConfig(containerID string) (string, bool) 
 // Remove removes the container through the base runtime and, on success,
 // forgets the configuration it was launched with.
 func (r *TPMAttestingRuntime) Remove(ctx context.Context, containerID string) error {
+	// Restore first, so the stored bindings are not re-adopted after this
+	// container's is forgotten.
+	if err := r.restoreMeasurementLog(ctx); err != nil {
+		r.logger.Warnf("measured launch: remove %s: %v", containerID, err)
+	}
 	if err := r.ContainerRuntime.Remove(ctx, containerID); err != nil {
 		return err
 	}
 	r.launchedMu.Lock()
+	_, bound := r.launched[containerID]
 	delete(r.launched, containerID)
 	r.launchedMu.Unlock()
+	if bound {
+		if err := r.saveLaunchBindings(ctx); err != nil {
+			r.logger.Warnf("measured launch: remove %s: %v", containerID, err)
+		}
+	}
 	return nil
 }
 
@@ -415,7 +435,7 @@ func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *Containe
 	}
 	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
 	if err == nil && p != nil {
-		r.rememberLaunch(p.ContainerID, spec)
+		r.rememberLaunch(ctx, p.ContainerID, spec)
 	}
 	return p, err
 }
@@ -557,9 +577,9 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	// it was launched with: an attest request carries only the image and
 	// trust metadata, not the command, environment, mounts or limits. The
 	// image digest and trust label still come from the request, so a
-	// request naming another image or label finds no launch. The retained
-	// configuration is in memory only: a container launched before a
-	// restart is attested with the request's own configuration.
+	// request naming another image or label finds no launch. With a log
+	// store the binding is restored with the log, so a container launched
+	// before a same-boot restart keeps it.
 	if launched, ok := r.launchedConfig(containerID); ok {
 		configDigest = launched
 	}

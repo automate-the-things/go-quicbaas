@@ -15,6 +15,14 @@ type MeasurementLogStore interface {
 
 	// SaveMeasurementLog replaces the stored log with entries.
 	SaveMeasurementLog(ctx context.Context, entries []MeasurementLogEntry) error
+
+	// LoadLaunchBindings returns the stored launch bindings (the ID of each
+	// running measured container to the config digest it was launched
+	// with), or nil when none are stored.
+	LoadLaunchBindings(ctx context.Context) (map[string]string, error)
+
+	// SaveLaunchBindings replaces the stored launch bindings.
+	SaveLaunchBindings(ctx context.Context, bindings map[string]string) error
 }
 
 // WithMeasurementLogStore persists the node measurement log in store. The
@@ -46,8 +54,11 @@ func (r *TPMAttestingRuntime) readRegister(pcr int, bank string) ([]byte, error)
 }
 
 // restoreMeasurementLog adopts the stored log once, if it replays to the
-// TPM's current PCR values. A load error is returned and retried by the
-// next launch; a log that does not verify or replay is dropped.
+// TPM's current PCR values, and with it the stored launch bindings, so a
+// container launched before a restart is attested with the configuration it
+// was launched with. A load error is returned and retried by the next
+// launch; a log that does not verify or replay is dropped with its
+// bindings (their containers belong to an earlier boot).
 func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 	if r.logStore == nil {
 		return nil
@@ -61,14 +72,66 @@ func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load the measurement log: %w", err)
 	}
+	bindings, err := r.logStore.LoadLaunchBindings(ctx)
+	if err != nil {
+		return fmt.Errorf("load the launch bindings: %w", err)
+	}
 	if len(entries) > 0 {
 		if reason := r.replaysCurrentPCRs(entries); reason != nil {
 			r.logger.Warnf("measured launch: stored measurement log dropped (%v); the log starts again from the TPM's PCRs", reason)
 		} else if !r.log.adopt(entries) {
 			r.logger.Warnf("measured launch: stored measurement log not restored: the node log already holds entries")
+		} else {
+			r.adoptLaunchBindings(bindings)
 		}
 	}
 	r.logLoaded = true
+	return nil
+}
+
+// adoptLaunchBindings adds the restored bindings; a binding this runtime
+// already holds is kept.
+func (r *TPMAttestingRuntime) adoptLaunchBindings(bindings map[string]string) {
+	if len(bindings) == 0 {
+		return
+	}
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	if r.launched == nil {
+		r.launched = make(map[string]string, len(bindings))
+	}
+	for id, digest := range bindings {
+		if _, ok := r.launched[id]; !ok && id != "" && digest != "" {
+			r.launched[id] = digest
+		}
+	}
+}
+
+// saveLaunchBindings writes every launch binding this runtime holds. It
+// writes nothing until the stored bindings are restored, so a save never
+// drops the bindings of containers launched before a restart. Saves are
+// serialized and each snapshots inside the lock.
+func (r *TPMAttestingRuntime) saveLaunchBindings(ctx context.Context) error {
+	if r.logStore == nil {
+		return nil
+	}
+	r.logRestore.Lock()
+	loaded := r.logLoaded
+	r.logRestore.Unlock()
+	if !loaded {
+		return fmt.Errorf("save the launch bindings: the stored bindings are not restored yet")
+	}
+	r.bindSave.Lock()
+	defer r.bindSave.Unlock()
+	r.launchedMu.Lock()
+	snapshot := make(map[string]string, len(r.launched))
+	for id, digest := range r.launched {
+		snapshot[id] = digest
+	}
+	r.launchedMu.Unlock()
+	if err := r.logStore.SaveLaunchBindings(ctx, snapshot); err != nil {
+		return fmt.Errorf("save the launch bindings: %w", err)
+	}
 	return nil
 }
 

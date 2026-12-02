@@ -284,3 +284,38 @@ func TestNewMeasurementLogStore_Config(t *testing.T) {
 		t.Fatalf("no node: %v", err)
 	}
 }
+
+// TestMeasurementLogStore_LaunchBindingsRoundTrip checks that a node's launch
+// bindings are stored next to its log, apart from the log and other nodes.
+func TestMeasurementLogStore_LaunchBindingsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	store := attestationtest.NewMemoryStore()
+	logs, err := NewMeasurementLogStore(store, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := logs.LoadLaunchBindings(ctx); err != nil || got != nil {
+		t.Fatalf("no bindings stored yet: %v, %v", got, err)
+	}
+	want := map[string]string{"c1": "sha256:aa", "c2": "sha256:bb"}
+	if err := logs.SaveLaunchBindings(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := logs.LoadLaunchBindings(ctx)
+	if err != nil || len(got) != 2 || got["c1"] != "sha256:aa" || got["c2"] != "sha256:bb" {
+		t.Fatalf("LoadLaunchBindings = %v, %v; want %v", got, err, want)
+	}
+	if entries, err := logs.LoadMeasurementLog(ctx); err != nil || entries != nil {
+		t.Fatalf("the bindings must not overwrite the log record: %v, %v", entries, err)
+	}
+	other, _ := NewMeasurementLogStore(store, "node-b")
+	if got, err := other.LoadLaunchBindings(ctx); err != nil || got != nil {
+		t.Fatalf("each node has its own bindings: %v, %v", got, err)
+	}
+	if err := store.Put(ctx, logs.key+launchBindingsSuffix, []byte("{not json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logs.LoadLaunchBindings(ctx); err == nil {
+		t.Fatal("a binding record that does not decode must be an error")
+	}
+}

@@ -19,6 +19,9 @@ type memoryLogStore struct {
 	record  []byte
 	saveErr error
 	saves   int
+
+	bindings []byte
+	bindErr  error
 }
 
 func (s *memoryLogStore) LoadMeasurementLog(context.Context) ([]MeasurementLogEntry, error) {
@@ -40,6 +43,27 @@ func (s *memoryLogStore) SaveMeasurementLog(_ context.Context, entries []Measure
 	s.saves++
 	record, err := json.Marshal(entries)
 	s.record = record
+	return err
+}
+
+func (s *memoryLogStore) LoadLaunchBindings(context.Context) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bindings == nil {
+		return nil, nil
+	}
+	var bindings map[string]string
+	return bindings, json.Unmarshal(s.bindings, &bindings)
+}
+
+func (s *memoryLogStore) SaveLaunchBindings(_ context.Context, bindings map[string]string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bindErr != nil {
+		return s.bindErr
+	}
+	record, err := json.Marshal(bindings)
+	s.bindings = record
 	return err
 }
 
@@ -212,5 +236,150 @@ func TestMeasurementLogStore_TamperedLogIsDropped(t *testing.T) {
 	}
 	if n := len(restarted.log.Entries()); n != 0 {
 		t.Fatalf("a stored log whose chain does not verify must be dropped, restored %d entries", n)
+	}
+}
+
+// configuredTestSpec is a measured launch with a command and environment,
+// which an attest request does not carry.
+func configuredTestSpec(label string) *ContainerSpec {
+	spec := measuredTestSpec(label)
+	spec.Env = map[string]string{"MODE": "prod"}
+	spec.Command = []string{"/app", "serve"}
+	return spec
+}
+
+// bareTestSpec is spec as an attest request carries it: the image and trust
+// metadata, without the launch configuration.
+func bareTestSpec(spec *ContainerSpec) *ContainerSpec {
+	bare := *spec
+	bare.Env = nil
+	bare.Command = nil
+	return &bare
+}
+
+// TestMeasurementLogStore_RestartAttestsTheLaunchedConfiguration checks that
+// a container launched with a configuration before a same-boot restart is
+// attested, after the restart and without a relaunch, with the
+// configuration it was launched with.
+func TestMeasurementLogStore_RestartAttestsTheLaunchedConfiguration(t *testing.T) {
+	ctx := context.Background()
+	tpm := newFakeHostTPM()
+	store := &memoryLogStore{}
+	rt, _ := newStoredLogRuntime(t, tpm, store)
+	spec := configuredTestSpec("configured")
+	id, err := rt.Run(ctx, spec)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want, err := ContainerConfigDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restarted, base := newStoredLogRuntime(t, tpm, store)
+	evidence, err := restarted.Attest(ctx, bareTestSpec(spec), id)
+	if err != nil {
+		t.Fatalf("Attest after a restart: the launched configuration must be restored: %v", err)
+	}
+	if evidence.ConfigDigest != want {
+		t.Fatalf("ConfigDigest = %q, want the launched configuration's %q", evidence.ConfigDigest, want)
+	}
+	if !evidence.Measured || len(evidence.LaunchMeasurement) == 0 {
+		t.Fatalf("the restored launch must be attested as measured: %+v", evidence)
+	}
+	if n := len(base.runSpecs); n != 0 {
+		t.Fatalf("the restarted runtime launched %d containers, want none", n)
+	}
+}
+
+// TestMeasurementLogStore_RebootDropsTheLaunchBindings checks that bindings
+// stored on an earlier boot are not adopted with a dropped log.
+func TestMeasurementLogStore_RebootDropsTheLaunchBindings(t *testing.T) {
+	ctx := context.Background()
+	store := &memoryLogStore{}
+	rt, _ := newStoredLogRuntime(t, newFakeHostTPM(), store)
+	id, err := rt.Run(ctx, configuredTestSpec("configured"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	rebooted, _ := newStoredLogRuntime(t, newFakeHostTPM(), store)
+	if err := rebooted.restoreMeasurementLog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rebooted.launchedConfig(id); ok {
+		t.Fatal("a launch binding from an earlier boot must be dropped with its log")
+	}
+}
+
+// TestMeasurementLogStore_RemoveForgetsTheStoredBinding checks that removing
+// a container launched before a restart forgets its stored binding, and
+// keeps the others.
+func TestMeasurementLogStore_RemoveForgetsTheStoredBinding(t *testing.T) {
+	ctx := context.Background()
+	tpm := newFakeHostTPM()
+	store := &memoryLogStore{}
+	rt, _ := newStoredLogRuntime(t, tpm, store)
+	id, err := rt.Run(ctx, configuredTestSpec("configured"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	const other = "other-container"
+	rt.rememberLaunch(ctx, other, configuredTestSpec("other"))
+
+	restarted, _ := newStoredLogRuntime(t, tpm, store)
+	if err := restarted.Remove(ctx, id); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	again, _ := newStoredLogRuntime(t, tpm, store)
+	if err := again.restoreMeasurementLog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := again.launchedConfig(id); ok {
+		t.Fatal("a removed container's binding must not be restored")
+	}
+	if _, ok := again.launchedConfig(other); !ok {
+		t.Fatal("removing one container must keep the other's stored binding")
+	}
+}
+
+// TestMeasurementLogStore_FailedBindingSaveKeepsTheLaunch checks that a
+// failed binding write does not refuse a launch that already started: the
+// binding stays in memory, and only a restart loses it.
+func TestMeasurementLogStore_FailedBindingSaveKeepsTheLaunch(t *testing.T) {
+	ctx := context.Background()
+	store := &memoryLogStore{bindErr: errors.New("qrdb unavailable")}
+	rt, _ := newStoredLogRuntime(t, newFakeHostTPM(), store)
+	id, err := rt.Run(ctx, configuredTestSpec("configured"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, ok := rt.launchedConfig(id); !ok {
+		t.Fatal("the binding must be kept in memory when its write fails")
+	}
+}
+
+// TestMeasurementLogStore_BindingLoadErrorIsRetried checks that a failed
+// binding load leaves the restore to the next call.
+func TestMeasurementLogStore_BindingLoadErrorIsRetried(t *testing.T) {
+	ctx := context.Background()
+	tpm := newFakeHostTPM()
+	store := &memoryLogStore{}
+	rt, _ := newStoredLogRuntime(t, tpm, store)
+	id, err := rt.Run(ctx, configuredTestSpec("configured"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	good := store.bindings
+	store.bindings = []byte("{not json")
+	restarted, _ := newStoredLogRuntime(t, tpm, store)
+	if err := restarted.restoreMeasurementLog(ctx); err == nil {
+		t.Fatal("a binding record that does not decode must fail the restore")
+	}
+	store.bindings = good
+	if err := restarted.restoreMeasurementLog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := restarted.launchedConfig(id); !ok {
+		t.Fatal("the retried restore must adopt the stored binding")
 	}
 }
