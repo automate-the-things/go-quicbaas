@@ -1277,9 +1277,19 @@ func (h *IAMHandler) provisionRegistration(ctx context.Context, tenants iam.Tena
 func (h *IAMHandler) discardRegistration(ctx context.Context, sess *registrationSession) {
 	store, storeErr := h.getIdentityStore(ctx)
 	tenants, tenantErr := h.getTenantManager(ctx)
-	err := errors.Join(storeErr, tenantErr, h.discardRegistrationTenant(ctx, tenants, store, sess))
-	if err != nil {
-		h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
+	err := errors.Join(storeErr, tenantErr)
+	if err == nil {
+		err = h.discardRegistrationTenant(ctx, tenants, store, sess)
+	}
+	if err == nil {
+		return
+	}
+	h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
+	// The session is spent, so nothing else will try again: the sweeper
+	// retries the discard, with backoff, from the tenant's own registration
+	// record.
+	if sweeper := h.server.registrationSweeper; sweeper != nil && sess.tenantID != "" {
+		sweeper.retry(context.WithoutCancel(ctx), sess.tenantID, err)
 	}
 }
 
