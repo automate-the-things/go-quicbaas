@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -480,6 +481,95 @@ func TestUpdateTenant_RefusedWhileCreationRuns(t *testing.T) {
 	}
 	if obs.calls != 1 {
 		t.Errorf("settings observer calls = %d, want 1", obs.calls)
+	}
+}
+
+// interruptedStorage holds a tenant a stopped process left part-way through
+// its creation, beside one whose creation finished.
+func interruptedStorage(t *testing.T) *mockTenantStorage {
+	t.Helper()
+	st := newMockTenantStorage()
+	now := time.Now()
+	for _, tenant := range []*Tenant{
+		{ID: "burnin", Name: "Burn-in", Created: now, Updated: now, Provisioning: true},
+		{ID: "done", Name: "Done", Created: now, Updated: now},
+	} {
+		if err := st.CreateTenant(context.Background(), tenant); err != nil {
+			t.Fatalf("CreateTenant(%s): %v", tenant.ID, err)
+		}
+	}
+	return st
+}
+
+func TestResumeInterruptedCreations_FinishesAPersistedInProgressTenant(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewDefaultTenantManager(interruptedStorage(t))
+	order := &seedOrder{}
+	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
+	mgr.SetPromptSeeder(orderedPromptSeeder{order: order})
+	announced := &seedOrder{}
+	mgr.AddCreatedObserver(orderedCreatedObserver{order: announced})
+
+	renamed := "Renamed"
+	_, err := mgr.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed})
+	var qe *dberrors.QBError
+	if !errors.As(err, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Fatalf("UpdateTenant before resuming = %v, want a conflict", err)
+	}
+
+	resumed, err := mgr.ResumeInterruptedCreations(ctx)
+	if err != nil {
+		t.Fatalf("ResumeInterruptedCreations: %v", err)
+	}
+	if !slices.Equal(resumed, []string{"burnin"}) {
+		t.Errorf("resumed = %v, want [burnin]", resumed)
+	}
+	if want := []string{"roles:burnin", "prompts:burnin"}; !slices.Equal(order.steps, want) {
+		t.Errorf("steps = %v, want %v: only the interrupted tenant is seeded again", order.steps, want)
+	}
+	if want := []string{"created:burnin"}; !slices.Equal(announced.steps, want) {
+		t.Errorf("observers saw %v, want %v", announced.steps, want)
+	}
+	got, err := mgr.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if _, ok := tenantJSON(t, got)["provisioning"]; ok {
+		t.Error("a resumed tenant still reads as being created")
+	}
+	if _, err := mgr.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed}); err != nil {
+		t.Fatalf("UpdateTenant after resuming: %v", err)
+	}
+	got, err = mgr.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after update: %v", err)
+	}
+	if got.Name != "Renamed" {
+		t.Errorf("Name after update = %q, want %q", got.Name, "Renamed")
+	}
+}
+
+func TestResumeInterruptedCreations_LeavesTheFlagWhenASeedFails(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewDefaultTenantManager(interruptedStorage(t))
+	order := &seedOrder{}
+	boom := errors.New("prompt store sealed")
+	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
+	mgr.SetPromptSeeder(orderedPromptSeeder{order: order, err: boom})
+
+	resumed, err := mgr.ResumeInterruptedCreations(ctx)
+	if !errors.Is(err, boom) {
+		t.Fatalf("ResumeInterruptedCreations error = %v, want %v", err, boom)
+	}
+	if len(resumed) != 0 {
+		t.Errorf("resumed = %v, want none", resumed)
+	}
+	got, err := mgr.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("a tenant whose resumption failed was deleted: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Error("a tenant whose resumption failed reads as complete")
 	}
 }
 
