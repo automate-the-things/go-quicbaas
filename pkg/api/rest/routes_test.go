@@ -161,7 +161,10 @@ import (
 // and POST .../{id}/answer) under placement:read and placement:consent.
 // PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
 // handlers_capabilities.go), authenticated with no RBAC permission.
-const baseRouteTableSize = 680
+// PLUS 8 for the OCI distribution API (GET and HEAD /v2; GET, HEAD, POST,
+// PUT, PATCH and DELETE /v2/*, ociRegistryRouteSpecs, go-quicbaas#1684),
+// public because the registry authenticates each request itself.
+const baseRouteTableSize = 688
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
@@ -283,6 +286,19 @@ func TestRoutes_PublicRoutes(t *testing.T) {
 		"POST /acme/revoke-cert":         {},
 		"POST /acme/key-change":          {},
 		"GET /acme/ca-bundle":            {},
+
+		// OCI distribution API (GroupOCIRegistry): public on the
+		// platform-token surface because the registry authenticates every
+		// request itself (mTLS identity and attestation), and answers 503
+		// UNAVAILABLE while no registry handler is composed.
+		"GET /v2":      {},
+		"HEAD /v2":     {},
+		"GET /v2/*":    {},
+		"HEAD /v2/*":   {},
+		"POST /v2/*":   {},
+		"PUT /v2/*":    {},
+		"PATCH /v2/*":  {},
+		"DELETE /v2/*": {},
 
 		// Forge webhook ingress. PUBLIC AT THE PEP LAYER BY NECESSITY: a
 		// forge holds no platform identity and can present none, so an
