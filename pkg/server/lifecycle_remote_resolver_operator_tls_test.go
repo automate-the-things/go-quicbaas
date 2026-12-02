@@ -123,3 +123,30 @@ func TestServer_TokenTrustFollowsListenerCert(t *testing.T) {
 	assert.True(t, srv.operatorListenerCert)
 	assert.Empty(t, srv.operatorListenerCAFile, "the defaulted embedded chain is not the operator's CA")
 }
+
+// TestServer_TokenTrustExternalCAKeepsSystemRoots checks that a server booted
+// with an external CA and a supplied certificate trusts the token endpoint
+// the way an operator certificate is trusted (the system roots plus any
+// configured CA file), not through a data-dir chain it never generated.
+func TestServer_TokenTrustExternalCAKeepsSystemRoots(t *testing.T) {
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+
+	srv, err := NewServer(cfg, WithCA(newFakeTrustedCA(t)), WithTLSCertificate(&tls.Certificate{}))
+	require.NoError(t, err)
+	require.NoError(t, srv.initializeCA())
+
+	p := newRemoteBackendPool(nil, &OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"},
+		"https://10.20.30.40:7103/oauth2/token", filepath.Join(cfg.Storage.DataDir, "certs", "ca-chain.crt"),
+		config.SchedulerHostAffinityConfig{}, nil)
+	srv.configureTokenTrust(p)
+	ts := p.newTokenSource()
+	assert.True(t, ts.operatorCert, "an external CA's certificate is trusted like an operator certificate")
+	assert.Equal(t, cfg.Security.TLSCAFile, ts.operatorCAFile)
+
+	caFile, _ := writeOperatorPair(t, t.TempDir())
+	cfg.Security.TLSCAFile = caFile
+	require.NoError(t, srv.initializeCA())
+	assert.Equal(t, caFile, srv.operatorListenerCAFile)
+}
