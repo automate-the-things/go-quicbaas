@@ -332,15 +332,17 @@ func TestTenantProvisioner_CertModeFailedRollbackIsNeverReportedAsSuccess(t *tes
 func TestTenantProvisioner_CertModeRerunWithoutALoginFactorIsRefused(t *testing.T) {
 	f := newProvisionFixture(t)
 	ctx := context.Background()
-	first, cert := provisionCertTenant(t, f, provisionTenantID)
+	_, cert := provisionCertTenant(t, f, provisionTenantID)
 	factor := lookupMTLSFactor(t, f, iam.MTLSCredentialKey(cert))
 	require.NoError(t, f.factors.Remove(qrdbsdk.ContextWithTenant(ctx, provisionTenantID), factor.ID, true))
 
 	resp, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))})
 	assert.Nil(t, resp, "an admin without a login credential is never reported as provisioned")
-	var missing *TenantAdminLoginCredentialMissingError
-	require.ErrorAs(t, err, &missing)
-	assert.Equal(t, first.AdminUserID, missing.AdminUserID)
+	// The admin is still the tenant's active owner, so the re-run is refused
+	// as an owned tenant before it reaches the admin's login credential.
+	var qe *dberrors.QBError
+	require.True(t, errors.As(err, &qe), "want a *QBError, got %v", err)
+	assert.Equal(t, dberrors.ErrForbidden, qe.Code)
 }
 
 func TestTenantProvisioner_CertModeRerunRefusesAnAccountThatIsNotTheAdmin(t *testing.T) {
@@ -473,17 +475,18 @@ func TestTenantProvisioner_CertModeRollbackKeepsAConcurrentProvision(t *testing.
 		t.Run(point.name, func(t *testing.T) {
 			f := newProvisionFixture(t)
 			ctx := context.Background()
-			concurrent := *f.p
-			var winner *service.IAMProvisionTenantResponse
+			// A provision racing into the tenant once this call's admin is
+			// active is refused as an owned tenant, so the concurrent writer
+			// here is a direct account create into the same tenant.
+			var winner *iam.User
 			point.failDuring(t, f, func() {
 				var err error
-				winner, err = concurrent.Provision(ctx, &service.IAMProvisionTenantRequest{
-					IsolationType: qrdbsdk.TenantIsolationPrefix,
-					TenantID:      provisionTenantID,
-					AdminUsername: "operator",
-					AdminCSRPEM:   string(makeCSRPEM(t, "operator")),
+				winner, err = f.c.identityStore.CreateUser(ctx, provisionTenantID, iam.CreateUserOptions{
+					Username: "operator",
+					Name:     "operator",
+					Email:    "operator@acme.qrdb.local",
 				})
-				require.NoError(t, err, "the concurrent provision succeeds")
+				require.NoError(t, err, "the concurrent create succeeds")
 			})
 
 			_, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{IsolationType: qrdbsdk.TenantIsolationPrefix, TenantID: provisionTenantID, AdminCSRPEM: string(makeCSRPEM(t, "admin"))})
@@ -495,7 +498,7 @@ func TestTenantProvisioner_CertModeRollbackKeepsAConcurrentProvision(t *testing.
 			require.NoError(t, err, "the tenant the concurrent call provisioned into is kept")
 			operator, err := f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "operator")
 			require.NoError(t, err, "the concurrent call's admin is kept")
-			assert.Equal(t, winner.AdminUserID, operator.ID)
+			assert.Equal(t, winner.ID, operator.ID)
 		})
 	}
 }
@@ -601,18 +604,25 @@ func TestTenantProvisioner_BarrierRoutedIsolationIsRefusedBeforeAnyWrite(t *test
 	}
 }
 
-func TestTenantProvisioner_CertModeRerunReportsTheExistingAdmin(t *testing.T) {
+func TestTenantProvisioner_CertModeRerunOnAnOwnedTenantIsRefused(t *testing.T) {
 	f := newProvisionFixture(t)
-	first, _ := provisionCertTenant(t, f, provisionTenantID)
+	ctx := context.Background()
+	first, cert := provisionCertTenant(t, f, provisionTenantID)
 
-	again, err := f.p.Provision(context.Background(), &service.IAMProvisionTenantRequest{
+	again, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{
 		IsolationType: qrdbsdk.TenantIsolationPrefix,
 		TenantID:      provisionTenantID,
 		AdminCSRPEM:   string(makeCSRPEM(t, "admin")),
 	})
+	assert.Nil(t, again, "a tenant with an active owner is not provisioned again")
+	var qe *dberrors.QBError
+	require.True(t, errors.As(err, &qe), "want a *QBError, got %v", err)
+	assert.Equal(t, dberrors.ErrForbidden, qe.Code)
+	factor := lookupMTLSFactor(t, f, iam.MTLSCredentialKey(cert))
+	assert.NotNil(t, factor, "the owner's certificate is not rotated")
+	admin, err := f.c.identityStore.GetUser(ctx, provisionTenantID, first.AdminUserID)
 	require.NoError(t, err)
-	assert.Equal(t, first.AdminUserID, again.AdminUserID, "the re-run identifies the real administrator")
-	assert.Empty(t, again.AdminCertPEM, "a re-run does not rotate the admin's certificate")
+	assert.Equal(t, iam.LifecycleActive, admin.Lifecycle)
 }
 
 func TestTenantProvisioner_CertModeEnrollsUnderTheProvisionedTenant(t *testing.T) {

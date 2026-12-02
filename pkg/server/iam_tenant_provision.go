@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 const tenantProvisionOp = "iam.ProvisionTenant"
@@ -94,13 +95,17 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 	if err := req.Validate(); err != nil {
 		return nil, dberrors.Wrap(err, dberrors.ErrInvalidInput, tenantProvisionOp)
 	}
-
 	mode := req.Enrollment()
 	// users records the admin this call's create committed, the one account
 	// a failed call may roll back.
 	users := qrdbadapter.WrapUser(p.identity)
 	deps, err := p.dependencies(mode, users)
 	if err != nil {
+		return nil, err
+	}
+	// The seams are checked first, so the ownership lookup below has both
+	// stores; it runs before the bootstrap reads or writes the tenant.
+	if err := p.refuseOwnedTenant(ctx, req.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -167,6 +172,37 @@ func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvi
 // is spent before anything is returned: the system tenant may only invite a
 // tenant's first owner. The pending admin and the tenant stay, since a pending
 // user is not an owner.
+// refuseOwnedTenant refuses provisioning of a tenant that already has an
+// active owner, in either enrollment mode and before the bootstrap reads or
+// writes anything. It runs in the provisioner every transport shares, so a
+// gRPC call that reaches the provisioner directly is refused as REST is: the
+// system tenant may only invite or enroll a tenant's first owner. The refusal
+// is the forbidden *tenantctx.CrossTenantError the other owner-gated system
+// writes answer. A tenant that does not exist yet has no owner. It fails
+// closed: a tenant or identity store that cannot be asked counts as an owner.
+func (p *tenantProvisioner) refuseOwnedTenant(ctx context.Context, tenantID string) error {
+	if tenantctx.SystemReach(tenantctx.FirstOwnerInvite, p.tenantHasOwner(ctx, tenantID)) {
+		return nil
+	}
+	caller, _ := tenantctx.FromContext(ctx, tenantProvisionOp)
+	return &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   tenantProvisionOp,
+		Err:  &tenantctx.CrossTenantError{Operation: tenantProvisionOp, CallerTenant: caller, TargetTenant: tenantID},
+	}
+}
+
+// tenantHasOwner reports whether tenantID has an active owner, counting any
+// failure to find out as one. dependencies has checked both stores are set.
+func (p *tenantProvisioner) tenantHasOwner(ctx context.Context, tenantID string) bool {
+	if _, err := p.tenants.GetTenant(ctx, tenantID); err != nil {
+		var notFound *iam.TenantNotFoundError
+		return !errors.As(err, &notFound)
+	}
+	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
+	return err != nil || owned
+}
+
 func (p *tenantProvisioner) refuseIfOwnerActivated(ctx context.Context, tenantID, token string) error {
 	owned, err := p.identity.HasActiveOwner(ctx, tenantID)
 	if err == nil && !owned {
