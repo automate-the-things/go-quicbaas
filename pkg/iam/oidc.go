@@ -1064,10 +1064,12 @@ func (p *OIDCProvider) validateAuthorizeRequest(req *AuthorizeRequest) error {
 // requireGrantType refuses a client whose registration does not list
 // grantType (RFC 6749 §5.2 unauthorized_client). Call it after the client has
 // authenticated, so the answer reveals nothing to an unauthenticated caller.
+// A failed client read keeps its classification: an unknown or corrupt client
+// is invalid_client, a storage outage is server_error.
 func (p *OIDCProvider) requireGrantType(ctx context.Context, clientID, grantType string) error {
 	app, err := p.appStorage.GetApp(ctx, clientID)
 	if err != nil {
-		return NewOAuthError(ErrOAuthInvalidClient, "invalid client")
+		return clientLoadOAuthError(err)
 	}
 	if !contains(app.GrantTypes, grantType) {
 		return NewOAuthError(ErrOAuthUnauthorizedClient, grantType+" grant not allowed for this client")
