@@ -70,8 +70,7 @@ export async function getSDKClient(): Promise<Client> {
     if (isWailsRuntime()) {
       _client = await createClient({ transport: 'wails', token });
     } else {
-      const baseURL =
-        typeof window !== 'undefined' ? window.location.origin : '';
+      const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
       _client = await createClient({ transport: 'rest', baseURL, token });
     }
     return _client;
@@ -81,10 +80,31 @@ export async function getSDKClient(): Promise<Client> {
 }
 
 /**
- * resetSDKClient tears down the singleton. Used in tests to ensure a fresh
- * client per test case. Not intended for production use.
+ * activeConnection reports the transport and address getSDKClient uses:
+ * 'wails' with no address under Wails, otherwise 'rest' with the page origin.
+ */
+export function activeConnection(): { transport: string; address: string } {
+  if (isWailsRuntime()) {
+    return { transport: 'wails', address: '' };
+  }
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return { transport: 'rest', address: origin };
+}
+
+/**
+ * resetSDKClient tears down the singleton so the next getSDKClient builds a
+ * new client. Tests call it for a fresh client per case.
  */
 export function resetSDKClient(): void {
   _client = null;
   _initPromise = null;
+}
+
+/**
+ * getOriginSDKClient returns the client for the page's own daemon. Sign-in,
+ * registration, invite activation, session validation and sign-out use it.
+ * It is the getSDKClient client, which always talks to the page's own daemon.
+ */
+export async function getOriginSDKClient(): Promise<Client> {
+  return getSDKClient();
 }

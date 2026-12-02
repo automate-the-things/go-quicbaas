@@ -44,11 +44,13 @@
  *     - Assert the populated-row and detail-panel paths CONDITIONALLY
  *       (only when a row is present after page load).
  *
- * No ACP backend required. Inherits the admin storageState minted by
- * global-setup.ts (chromium-no-backend project).
+ * No ACP backend required. Runs as the factory tenant's admin
+ * (FACTORY_STORAGE_STATE, minted by global-setup.ts): orchestrator and
+ * scheduler permissions are tenant-only and refused to the system admin.
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -77,6 +79,10 @@ async function gotoJobDetail(page: TestPage, jobID: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 test.describe('Software Factory > Jobs list and job detail', () => {
+  // Orchestrator and scheduler permissions are tenant-scoped: run as the
+  // factory tenant's admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
 
   // =========================================================================
   // Jobs list — #/jobs

@@ -52,6 +52,9 @@ let inbox: Record<string, unknown>[] = [];
 /** Every attention listing URL the SDK issued. */
 let listings: URL[] = [];
 
+/** When true, the listing answers 500, the way a failed load does. */
+let failListing = false;
+
 /** Every resolve the SDK posted, as task ids. */
 let resolved: string[] = [];
 
@@ -75,6 +78,9 @@ function stubFetch(): void {
     }
     if (url.pathname.endsWith('/orchestrator/attention')) {
       listings.push(url);
+      if (failListing) {
+        return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
       const limit = Number(url.searchParams.get('limit') ?? '25');
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const page = inbox.slice(offset, offset + limit);
@@ -92,6 +98,7 @@ describe('attentionStore', () => {
   beforeEach(() => {
     inbox = [];
     listings = [];
+    failListing = false;
     resolved = [];
     resetOrchestratorStore();
     resetSDKClient();
@@ -129,6 +136,18 @@ describe('attentionStore', () => {
       expect(url.searchParams.get('project_id')).toBeNull();
     }
     expect(attentionStore.visibleAlerts.length).toBe(1);
+  });
+
+  it('a failed load keeps an error until the next good load', async () => {
+    inbox = [parked(1), ALERT];
+    failListing = true;
+    await refreshAttention();
+    expect(typeof attentionStore.error).toBe('string');
+    expect(attentionStore.error).not.toBe('');
+
+    failListing = false;
+    await refreshAttention();
+    expect(attentionStore.error).toBe('');
   });
 
   it('a background refresh replaces the set with the complete current one', async () => {

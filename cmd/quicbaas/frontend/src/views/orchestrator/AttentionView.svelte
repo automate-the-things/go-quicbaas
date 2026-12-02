@@ -132,6 +132,11 @@
     <div class="flex justify-center py-16">
       <span class="loading loading-spinner loading-lg"></span>
     </div>
+  {:else if attentionStore.error && attentionStore.items.length === 0}
+    <div class="alert alert-error" role="alert">
+      <span>{attentionStore.error}</span>
+      <button class="btn btn-sm" onclick={load}>Retry</button>
+    </div>
   {:else if shown.length === 0 && attentionStore.items.length > 0}
     <EmptyState
       icon={CheckCircle2}

@@ -29,10 +29,15 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Asset loading regression — base path', () => {
+  // The orchestrator, fleet and scheduler reads are tenant-scoped: run as
+  // the cert-enrolled admin of the non-system factory tenant.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   test('all assets load without 4xx/5xx errors and app mounts', async ({ page }) => {
     const failedRequests: string[] = [];
 

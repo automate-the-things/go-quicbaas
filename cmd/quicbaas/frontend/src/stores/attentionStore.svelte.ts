@@ -49,6 +49,8 @@ let total = $state(0);
 let facets: Record<string, Record<string, number>> = $state({});
 let loading = $state(false);
 let resolving: string | null = $state(null);
+/** Why the last load failed; '' after a good load. */
+let error = $state('');
 
 /** Session and tenant the cached items belong to; '' before anything is fetched. */
 let scope = $state('');
@@ -92,6 +94,7 @@ export const attentionStore = {
   get items() { return inScope() ? items : NO_ITEMS; },
   get total() { return inScope() ? total : 0; },
   get facets() { return inScope() ? facets : NO_FACETS; },
+  get error() { return error; },
   get loading() { return loading; },
   /** resolvingID is the task id a resolve action is currently in flight for. */
   get resolvingID() { return resolving; },
@@ -126,8 +129,10 @@ export async function refreshAttention(): Promise<void> {
     total = set.total;
     facets = set.facets;
     scope = asked;
+    error = '';
   } catch (err) {
-    showToast('error', `Could not load the attention inbox: ${errorText(err)}`);
+    error = `Could not load the attention inbox: ${errorText(err)}`;
+    showToast('error', error);
   } finally {
     loading = false;
   }

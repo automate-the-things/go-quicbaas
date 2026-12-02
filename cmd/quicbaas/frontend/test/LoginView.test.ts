@@ -48,6 +48,7 @@ const {
   mockWebAuthnBeginLogin,
   mockWebAuthnFinishLogin,
   mockLoginPIV,
+  mockActiveConnection,
 } = vi.hoisted(() => ({
   mockRouteDashboard: vi.fn(),
   mockSetConnected: vi.fn(),
@@ -60,6 +61,7 @@ const {
   mockWebAuthnBeginLogin: vi.fn(),
   mockWebAuthnFinishLogin: vi.fn(),
   mockLoginPIV: vi.fn(),
+  mockActiveConnection: vi.fn(),
 }));
 
 vi.mock('../src/stores/router.svelte.ts', () => ({
@@ -93,6 +95,14 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
       loginPIV: mockLoginPIV,
     },
   })),
+  getOriginSDKClient: vi.fn(async () => ({
+    auth: {
+      webAuthnBeginLogin: mockWebAuthnBeginLogin,
+      webAuthnFinishLogin: mockWebAuthnFinishLogin,
+      loginPIV: mockLoginPIV,
+    },
+  })),
+  activeConnection: mockActiveConnection,
 }));
 
 // ---------------------------------------------------------------------------
@@ -227,6 +237,11 @@ describe('LoginView', () => {
     vi.clearAllMocks();
     localStore = {};
     mockAuthStore.endReason = '';
+    mockActiveConnection.mockReturnValue({
+      transport: 'rest',
+      address: window.location.origin,
+      overridden: false,
+    });
   });
 
   afterEach(() => {

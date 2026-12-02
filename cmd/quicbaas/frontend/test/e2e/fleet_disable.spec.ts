@@ -19,11 +19,15 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { listTestFleetNodes } from './fixtures/api.js';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Fleet — card grid and detail affordances', () => {
+  // Fleet permissions are tenant-scoped: run as the factory tenant's admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   test.beforeAll(async () => {
     const list = await listTestFleetNodes();
     const count = list.nodes?.length ?? 0;

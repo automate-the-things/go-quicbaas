@@ -26,16 +26,18 @@
     shamir      → Shamir unseal flow with quorum progress (when sealed)
 
   Before initialization the BarrierStrategyPicker lets the admin provision any
-  of the three strategies. A shamir init reveals the minted shares behind a
-  save-acknowledgement gate (ShamirSharesReveal) — the shares are the only copy
-  of the unseal material and are returned exactly once.
+  of the three strategies. A shamir init is share-free: go-qrdb seals every
+  share to a Security Officer enclave and the response carries only the
+  threshold, the total and the sealed-share count. The view shows that
+  summary; each officer claims their share on the Ceremony page, so no
+  plaintext share ever reaches this page.
 
   All barrier traffic flows through the typed @quicbaas/sdk TenantBarrierClient
   (RestTenantBarrierClient under the hood); the view never builds raw URLs.
 -->
 <script lang="ts">
   import { showToast } from '../../stores/toast.svelte.ts';
-  import { getSDKClient } from '../../stores/sdkClient.ts';
+  import { getOriginSDKClient } from '../../stores/sdkClient.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Lock } from 'lucide-svelte';
   import {
@@ -47,11 +49,11 @@
     TenantBarrierClient,
     TenantBarrierStatusResponse,
     IAMTenant,
+    BarrierEnableEncryptionRequest,
   } from '@quicbaas/sdk';
   import {
     BarrierStatusBadge,
     BarrierStrategyPicker,
-    ShamirSharesReveal,
     ShamirShareInput,
     BarrierUnsealForm,
   } from '@quicbaas/svelte-security';
@@ -68,8 +70,9 @@
   // The per-tenant barrier is a REST-only surface, so the view constructs a
   // RestTenantBarrierClient against the current origin rather than going
   // through the auto-detected SDK singleton (which may be a Wails client whose
-  // tenantBarrier accessor is intentionally null). The IAM tenant list still
-  // comes from the shared singleton.
+  // tenantBarrier accessor is intentionally null). The IAM tenant list and the
+  // enable-encryption call go through getOriginSDKClient, the page's own
+  // daemon, like the barrier client.
   // ---------------------------------------------------------------------------
 
   const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
@@ -123,13 +126,15 @@
       },
       // init is unused by ShamirShareInput (we drive init via the picker), but
       // the structural contract requires it. Route it through the shamir init.
+      // The tenant init is share-free (the shares are sealed to officers), so
+      // no share material is ever returned to the caller.
       async init(req) {
-        const resp = await tb.tenantBarrierInit(tenantId, {
+        await tb.tenantBarrierInit(tenantId, {
           strategy: 'shamir',
           threshold: req.threshold,
           shares: req.total_shares,
         });
-        return { shares: resp?.shares ?? [] };
+        return { shares: [] };
       },
       async unseal(req) {
         const resp = await tb.tenantBarrierUnsealShare(tenantId, req.share);
@@ -157,18 +162,18 @@
   let loading = $state(false);
   let statusError: string | null = $state(null);
 
-  // Init state — the freshly minted shares are held here until the operator
-  // acknowledges saving them via ShamirSharesReveal.
+  // Init state — a shamir init's share-free summary (threshold, total, shares
+  // sealed to officers) is held here until the operator dismisses it.
   let initing = $state(false);
-  let revealedShares: string[] | null = $state(null);
-  let revealedThreshold = $state(0);
+  let initSummary: { threshold: number; total: number; share_count: number } | null =
+    $state(null);
   let sealing = $state(false);
 
   async function loadTenants(): Promise<void> {
     tenantsLoading = true;
     tenantsError = null;
     try {
-      const client = await getSDKClient();
+      const client = await getOriginSDKClient();
       const resp = await client.iam.listTenants();
       const seen = new Set<string>();
       tenants = resp.tenants.filter((t) => {
@@ -216,7 +221,7 @@
   $effect(() => {
     void selectedTenantID;
     // Reset transient init state when switching tenants.
-    revealedShares = null;
+    initSummary = null;
     void loadStatus();
   });
 
@@ -228,24 +233,28 @@
     if (selectedTenantID === '') return;
     initing = true;
     try {
-      // Encode here, not in the picker: a barrier credential is base64 BYTES
-      // on the wire, and unseal below has always encoded. Forwarding the
-      // picker's plaintext meant a barrier initialized through this view could
-      // not be unsealed through it — and worse, a passphrase that happens to
-      // be valid base64 initialized silently with different bytes
-      // (go-quicbaas#988). Both paths now go through the one encoder.
+      // Encode here, not in the picker: a barrier credential is BYTES, which
+      // the SDK base64-encodes once onto the wire, and unseal below goes
+      // through the same encoder. Forwarding the picker's plaintext meant a
+      // barrier initialized through this view could not be unsealed through
+      // it (go-quicbaas#988); handing the SDK an already-base64 string sent
+      // all-zero bytes (go-quicbaas#2372). Both paths now send the typed
+      // text's UTF-8 bytes through the one encoder.
       const resp = await tb.tenantBarrierInit(
         selectedTenantID,
         encodeInitParams(params),
       );
       if (params.strategy === 'shamir' && resp !== undefined) {
-        // Shamir returns the shares exactly once — reveal them behind the
-        // save-acknowledgement gate before refreshing status.
-        revealedShares = resp.shares;
-        revealedThreshold = resp.threshold;
+        // The shamir init is share-free: the shares are sealed to officer
+        // enclaves. Show the summary before refreshing status.
+        initSummary = {
+          threshold: Number(resp.threshold ?? 0),
+          total: Number(resp.total_shares ?? 0),
+          share_count: Number(resp.share_count ?? 0),
+        };
         showToast({
-          message: 'Tenant barrier initialized — store the Shamir shares securely!',
-          type: 'warning',
+          message: `Tenant barrier initialized: ${initSummary.share_count} shares sealed to officers`,
+          type: 'success',
         });
       } else {
         showToast({ message: 'Tenant barrier initialized', type: 'success' });
@@ -261,9 +270,77 @@
     }
   }
 
-  async function dismissShares(): Promise<void> {
-    revealedShares = null;
+  // ---------------------------------------------------------------------------
+  // Enable encryption — migrates a tenant's unencrypted (strategy none)
+  // barrier to a keyed one (POST /api/v1/tenants/{id}/barrier/enable-encryption).
+  // ---------------------------------------------------------------------------
+
+  let enableStrategy: 'passphrase' | 'shamir' = $state('passphrase');
+  let enableMechanism: 'swap' | 'inplace' = $state('swap');
+  let enableAvailability: 'online' | 'quiesced' = $state('online');
+  let enablePassphrase = $state('');
+  let enablePassphraseConfirm = $state('');
+  let enableThreshold = $state(2);
+  let enableTotal = $state(3);
+  let enableConfirming = $state(false);
+  let enabling = $state(false);
+
+  const enableValid = $derived(
+    enableStrategy === 'passphrase'
+      ? enablePassphrase !== '' && enablePassphrase === enablePassphraseConfirm
+      : Number.isInteger(enableThreshold) &&
+          Number.isInteger(enableTotal) &&
+          enableThreshold >= 1 &&
+          enableThreshold <= enableTotal,
+  );
+
+  const selectedTenantName = $derived(
+    tenants.find((t) => t.id === selectedTenantID)?.name ?? selectedTenantID,
+  );
+
+  async function handleEnableEncryption(): Promise<void> {
+    if (selectedTenantID === '' || !enableValid) return;
+    enabling = true;
+    const req: BarrierEnableEncryptionRequest = {
+      tenant_id: selectedTenantID,
+      strategy: enableStrategy,
+      mechanism: enableMechanism,
+      availability: enableAvailability,
+    };
+    if (enableStrategy === 'passphrase') {
+      // A barrier credential is BYTES: send the typed text's UTF-8 bytes, the
+      // way encodeInitParams encodes init's credential.
+      req.passphrase = new TextEncoder().encode(enablePassphrase);
+    } else {
+      req.shamir_threshold = enableThreshold;
+      req.shamir_total = enableTotal;
+    }
+    try {
+      const client = await getOriginSDKClient();
+      await client.barrier.enableEncryption(req);
+      showToast({
+        message: `Encryption migration started for tenant ${selectedTenantName}`,
+        type: 'success',
+      });
+      await loadStatus();
+    } catch (e) {
+      showToast({
+        message: e instanceof Error ? e.message : 'Enable encryption failed',
+        type: 'error',
+      });
+    } finally {
+      enablePassphrase = '';
+      enablePassphraseConfirm = '';
+      enableConfirming = false;
+      enabling = false;
+    }
+  }
+
+  async function dismissInitSummary(): Promise<void> {
+    // Reload first so the strategy picker never flashes between the notice
+    // and the initialized status.
     await loadStatus();
+    initSummary = null;
   }
 
   async function handlePassphraseUnseal(passphrase: string): Promise<void> {
@@ -359,13 +436,27 @@
                Not initialized → strategy picker
                ================================================================= -->
           {#if !status.initialized}
-            {#if revealedShares !== null}
-              <div data-testid="tenant-barrier-shares-reveal">
-                <ShamirSharesReveal
-                  shares={revealedShares}
-                  threshold={revealedThreshold}
-                  ondismiss={() => { void dismissShares(); }}
-                />
+            {#if initSummary !== null}
+              <div
+                class="alert alert-success text-sm flex flex-col items-start gap-2"
+                role="status"
+                data-testid="tenant-barrier-shamir-sealed"
+              >
+                <span>
+                  Tenant barrier initialized: any {initSummary.threshold} of {initSummary.total}
+                  shares unseal it, and {initSummary.share_count} shares are sealed to
+                  Security Officer enclaves.
+                </span>
+                <span class="text-base-content/70">
+                  No share is shown here: each officer claims their share on the Ceremony page.
+                </span>
+                <button
+                  class="btn btn-sm btn-primary"
+                  data-testid="tenant-barrier-shamir-sealed-dismiss"
+                  onclick={() => { void dismissInitSummary(); }}
+                >
+                  Dismiss
+                </button>
               </div>
             {:else}
               <div class="space-y-3" data-testid="tenant-barrier-init">
@@ -387,6 +478,113 @@
             <div class="alert alert-info text-sm" role="alert" data-testid="tenant-barrier-none">
               <span>This tenant has no encryption barrier (strategy: none).</span>
             </div>
+            <form
+              class="space-y-3"
+              aria-label="Enable encryption"
+              onsubmit={(e) => { e.preventDefault(); }}
+            >
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <label class="form-control">
+                  <span class="label-text text-xs">Strategy</span>
+                  <select class="select select-bordered select-sm" bind:value={enableStrategy}>
+                    <option value="passphrase">passphrase</option>
+                    <option value="shamir">shamir</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <span class="label-text text-xs">Mechanism</span>
+                  <select class="select select-bordered select-sm" bind:value={enableMechanism}>
+                    <option value="swap">swap</option>
+                    <option value="inplace">inplace</option>
+                  </select>
+                </label>
+                <label class="form-control">
+                  <span class="label-text text-xs">Availability</span>
+                  <select class="select select-bordered select-sm" bind:value={enableAvailability}>
+                    <option value="online">online</option>
+                    <option value="quiesced">quiesced</option>
+                  </select>
+                </label>
+              </div>
+              {#if enableStrategy === 'passphrase'}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <label class="form-control">
+                    <span class="label-text text-xs">Passphrase</span>
+                    <input
+                      type="password"
+                      class="input input-bordered input-sm"
+                      autocomplete="new-password"
+                      bind:value={enablePassphrase}
+                    />
+                  </label>
+                  <label class="form-control">
+                    <span class="label-text text-xs">Confirm passphrase</span>
+                    <input
+                      type="password"
+                      class="input input-bordered input-sm"
+                      autocomplete="new-password"
+                      bind:value={enablePassphraseConfirm}
+                    />
+                  </label>
+                </div>
+              {:else}
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <label class="form-control">
+                    <span class="label-text text-xs">Threshold</span>
+                    <input
+                      type="number"
+                      min="1"
+                      class="input input-bordered input-sm"
+                      bind:value={enableThreshold}
+                    />
+                  </label>
+                  <label class="form-control">
+                    <span class="label-text text-xs">Total shares</span>
+                    <input
+                      type="number"
+                      min="1"
+                      class="input input-bordered input-sm"
+                      bind:value={enableTotal}
+                    />
+                  </label>
+                </div>
+              {/if}
+              {#if enableConfirming}
+                <div class="alert alert-warning text-sm" data-testid="tenant-barrier-enable-confirm">
+                  <span>
+                    Enable encryption for tenant {selectedTenantName}? The tenant's
+                    barrier is re-encrypted with the new {enableStrategy} key.
+                  </span>
+                  <div class="flex gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      onclick={() => { enableConfirming = false; }}
+                      disabled={enabling}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-warning btn-sm"
+                      onclick={() => { void handleEnableEncryption(); }}
+                      disabled={enabling || !enableValid}
+                    >
+                      {enabling ? 'Starting...' : 'Confirm'}
+                    </button>
+                  </div>
+                </div>
+              {:else}
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  onclick={() => { enableConfirming = true; }}
+                  disabled={!enableValid}
+                >
+                  Enable
+                </button>
+              {/if}
+            </form>
 
           {:else if barrierStatus.strategy === 'software'}
             {#if status.sealed}

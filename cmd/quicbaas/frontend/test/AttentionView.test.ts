@@ -30,7 +30,7 @@ import type { AttentionItem } from '@quicbaas/sdk';
 const { mockRefreshAttention, mockResolveAttentionItem, state } = vi.hoisted(() => ({
   mockRefreshAttention: vi.fn(),
   mockResolveAttentionItem: vi.fn(),
-  state: { items: [] as AttentionItem[], total: 0, facets: {} as Record<string, Record<string, number>> },
+  state: { items: [] as AttentionItem[], total: 0, facets: {} as Record<string, Record<string, number>>, error: '' },
 }));
 
 vi.mock('../src/stores/attentionStore.svelte.ts', () => ({
@@ -39,6 +39,7 @@ vi.mock('../src/stores/attentionStore.svelte.ts', () => ({
     get total() { return state.total; },
     get facets() { return state.facets; },
     get loading() { return false; },
+    get error() { return state.error; },
     get resolvingID() { return null; },
     get oldestAgeInstant() { return undefined; },
     get visibleAlerts() { return state.items.filter((i) => i.kind !== 'parked_task'); },
@@ -77,6 +78,7 @@ beforeEach(() => {
   state.items = [];
   state.total = 0;
   state.facets = {};
+  state.error = '';
   mockRefreshAttention.mockClear();
   mockResolveAttentionItem.mockClear().mockResolvedValue(true);
 });
@@ -90,6 +92,15 @@ describe('AttentionView', () => {
   it('renders the empty state when nothing is waiting', async () => {
     render(AttentionView);
     expect(await screen.findByText('Nothing needs you right now')).toBeInTheDocument();
+  });
+
+  it('a failed load says so and offers a retry, not the empty inbox', async () => {
+    state.error = 'Could not load the attention inbox: boom';
+    render(AttentionView);
+
+    expect(await screen.findByText(/could not load the attention inbox/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByText('Nothing needs you right now')).toBeNull();
   });
 
   it('renders a card with the project, the linked issue, the recommendation and the primary action', async () => {
