@@ -856,7 +856,7 @@ func TestQRDBData_SeamlessTransportErrorNamesTheMissingSeam(t *testing.T) {
 		if !sdkerrors.IsUnimplemented(err) || data != nil {
 			t.Errorf("transport %v: QRDBData() = %v, %v, want a nil service and Unimplemented", tt, data, err)
 		}
-		if err == nil || !strings.Contains(err.Error(), "no transport credential option") {
+		if err == nil || !strings.Contains(err.Error(), qrdbMissingCredentialSeam) {
 			t.Errorf("transport %v: QRDBData() error %v does not name go-qrdb's missing transport credential option", tt, err)
 		}
 		_ = c.Close()

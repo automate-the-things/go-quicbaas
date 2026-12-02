@@ -160,7 +160,11 @@ type nodeDataService struct {
 	collections *qrdbsdk.Client
 }
 
-var _ quicbaas.QRDBDataService = (*nodeDataService)(nil)
+var _ quicbaas.QRDBTenantResolvingData = (*nodeDataService)(nil)
+
+// ResolvesTenantPerCall declares that KV, batch, transaction, MVCC and index
+// resolve the call's tenant, through Server.QRDBDataClient's service registry.
+func (d *nodeDataService) ResolvesTenantPerCall() {}
 
 // KV returns the data client's KV client.
 func (d *nodeDataService) KV() quicbaas.QRDBKVClient { return d.data.KV() }

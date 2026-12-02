@@ -21,6 +21,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
 
 // TestEmbeddedQRDBWiringError verifies the typed error formats correctly
@@ -153,6 +155,6 @@ func TestEmbeddedQRDBOption_EndToEnd(t *testing.T) {
 
 func TestNodeDataService_DeclaresTenantResolution(t *testing.T) {
 	var data any = &nodeDataService{}
-	_, ok := data.(interface{ ResolvesTenantPerCall() })
+	_, ok := data.(quicbaas.QRDBTenantResolvingData)
 	assert.True(t, ok, "nodeDataService does not declare that it resolves the tenant per call")
 }
