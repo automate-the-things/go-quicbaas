@@ -18,7 +18,12 @@ package iam_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -68,4 +73,25 @@ func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster 
 		return helpers.AuthSystemAdminContext(ctx, tc.httpEndpoint)
 	}
 	return view
+}
+
+// tenantAdminAccountID returns the account id of the tenant admin the
+// asTenantAdmin view authenticates as: the signed uid claim of its bearer,
+// which is the account the server resolves that caller to.
+func (tc *testCluster) tenantAdminAccountID(t *testing.T, tenantID string) string {
+	t.Helper()
+	view := tc.asTenantAdmin(t, tenantID)
+	bearer, err := view.bearer(context.Background())
+	require.NoError(t, err)
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "the tenant admin's bearer should be a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	require.NoError(t, err)
+	var claims struct {
+		UID json.RawMessage `json:"uid"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	uid := strings.Trim(string(claims.UID), `"`)
+	require.NotEmpty(t, uid, "the tenant admin's bearer should carry its account id")
+	return uid
 }
