@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"crypto/sha256"
 	"errors"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -4422,6 +4424,79 @@ func TestReplicateToTarget_DestBackendNotFound(t *testing.T) {
 	// Task processed but replication to target failed
 	if metrics.TasksProcessed.Load() < 1 {
 		t.Error("expected task to be processed")
+	}
+}
+
+// workerRecordingArchiver is a fake common.Archiver that records each key it
+// archives.
+type workerRecordingArchiver struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (a *workerRecordingArchiver) Put(key string, _ io.Reader) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.keys = append(a.keys, key)
+	return nil
+}
+
+func TestReplicateToTarget_ArchiveOnlyTarget(t *testing.T) {
+	logger := &mockLogger{}
+	catalog := newMockCatalogManager()
+	backends := newMockBackendManager()
+
+	srcStorage := newMockStorage()
+	backends.addBackend("primary", srcStorage)
+	rec := &workerRecordingArchiver{}
+	backends.addBackend("arch", config.NewArchiveStorage("glacier", rec))
+
+	testData := []byte("test data")
+	checksum := sha256.Sum256(testData)
+	srcStorage.putRaw("obj1", testData)
+
+	entry := &CatalogEntry{
+		Key:      "test-key",
+		Checksum: checksum[:],
+		PrimaryStore: StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj1",
+			Status:    LocationStatusActive,
+		},
+	}
+	catalog.Put(context.Background(), entry)
+
+	cfg := &WorkerConfig{
+		Workers:                1,
+		BatchSize:              1,
+		PollInterval:           10 * time.Millisecond,
+		MaxRetries:             0,
+		RetryDelay:             1 * time.Millisecond,
+		RetryBackoffMultiplier: 1.0,
+		TaskTimeout:            5 * time.Second,
+	}
+
+	w, err := NewReplicationWorker(catalog, backends, cfg, logger)
+	if err != nil {
+		t.Fatalf("NewReplicationWorker: %v", err)
+	}
+
+	err = w.replicateToTarget(context.Background(), entry, testData, "arch")
+	if err == nil || !strings.Contains(err.Error(), "archive-only") {
+		t.Errorf("replicateToTarget error = %v, want an archive-only error", err)
+	}
+	rec.mu.Lock()
+	recorded := len(rec.keys)
+	rec.mu.Unlock()
+	if recorded != 0 {
+		t.Errorf("archiver recorded %d writes, want none", recorded)
+	}
+	got, err := catalog.Get(context.Background(), "test-key")
+	if err != nil {
+		t.Fatalf("catalog Get: %v", err)
+	}
+	if got.HasLocation("arch") {
+		t.Error("catalog entry has an arch location, want none")
 	}
 }
 
