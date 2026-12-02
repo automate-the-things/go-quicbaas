@@ -145,10 +145,16 @@ func qrdbRAGRemoveChunks(ctx context.Context, kv qrdbrag.KVStore, vectors qrdbRA
 	for i := from; i < to; i++ {
 		ids = append(ids, qrdbRAGChunkVectorID(namespace, docID, i))
 	}
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	if err := vectors.DeleteVectors(ctx, namespace, ids); err != nil {
 		return err
 	}
 	for i := from; i < to; i++ {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
 		if err := kv.Delete(ctx, qrdbRAGChunkKey(namespace, docID, i)); err != nil {
 			return fmt.Errorf("delete chunk %d: %w", i, err)
 		}
@@ -294,7 +300,9 @@ type qrdbRAGLeaseRecord struct {
 // PutIfAbsent, renewed with CompareAndSwap while the mutation runs, taken over
 // with CompareAndSwap only once expired, and released with CompareAndDelete.
 // The mutation runs under a context the lease cancels when a renewal finds
-// another holder, so a holder that lost its lease stops writing.
+// another holder, when a renewal fails, and when a renewal cannot finish
+// before the lease would expire, so a holder that lost its lease, or cannot
+// confirm it still holds it, stops writing.
 type qrdbRAGDocLeases struct {
 	kv   qrdbRAGLeaseKVFunc
 	ttl  time.Duration
@@ -394,9 +402,28 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 	opCtx, cancel := context.WithCancelCause(ctx)
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	// A renewal the holder cannot confirm leaves the lease to expire, so the
+	// holder stops before it does: another node may take an expired lease
+	// over, and the two must never write the same document at once
+	// (go-quicbaas#1672 review). The mutation is cancelled when a renewal
+	// fails or does not finish within its bound, and when local time reaches
+	// the expiry the store last confirmed, less a margin, which also covers a
+	// renewer that cannot run.
+	margin := ttl / 10
+	confirmed := func(rec []byte) time.Duration {
+		var r qrdbRAGLeaseRecord
+		if err := json.Unmarshal(rec, &r); err != nil {
+			return 0
+		}
+		return time.Unix(0, r.Expires).Sub(now()) - margin
+	}
+	expiry := time.AfterFunc(confirmed(held), func() {
+		cancel(fmt.Errorf("%w: lease expiry reached without a confirmed renewal", errQRDBRAGLeaseLost))
+	})
 	// Only the renewer writes held until release has waited for it to stop.
 	go func() {
 		defer close(done)
+		defer expiry.Stop()
 		ticker := time.NewTicker(ttl / 3)
 		defer ticker.Stop()
 		for {
@@ -409,16 +436,22 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 			}
 			next, err := encode()
 			if err != nil {
-				continue
+				cancel(fmt.Errorf("%w: renewal failed: %v", errQRDBRAGLeaseLost, err))
+				return
 			}
-			swapped, err := kv.CompareAndSwap(context.WithoutCancel(ctx), key, held, next)
-			if swapped {
-				held = next
+			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), ttl/3)
+			swapped, err := kv.CompareAndSwap(rctx, key, held, next)
+			rcancel()
+			if err != nil {
+				cancel(fmt.Errorf("%w: renewal failed: %v", errQRDBRAGLeaseLost, err))
+				return
 			}
-			if err == nil && !swapped {
+			if !swapped {
 				cancel(errQRDBRAGLeaseLost)
 				return
 			}
+			held = next
+			expiry.Reset(confirmed(held))
 		}
 	}()
 	release := func() {
@@ -599,7 +632,13 @@ func (s *qrdbRAGService) deleteDocument(ctx context.Context, req *qrdbservice.De
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
 	var nf *qrdbservice.KeyNotFoundError
+	if err := context.Cause(ctx); err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
 	if err := s.kv.Delete(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID)); err != nil && !errors.As(err, &nf) {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	if err := context.Cause(ctx); err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
 	if err := s.kv.Delete(ctx, qrdbRAGDocMetaKey(req.Namespace, req.DocumentID)); err != nil {
@@ -683,9 +722,15 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		if err != nil {
 			return nil, fmt.Errorf("document %q: encode cleanup marker: %w", req.DocumentID, err)
 		}
+		if err := context.Cause(ctx); err != nil {
+			return nil, fmt.Errorf("document %q: write cleanup marker: %w", req.DocumentID, err)
+		}
 		if err := a.kv.Put(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID), b); err != nil {
 			return nil, fmt.Errorf("document %q: write cleanup marker: %w", req.DocumentID, err)
 		}
+	}
+	if err := context.Cause(ctx); err != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
 	}
 	resp, err := a.in.Ingest(ctx, ragReq)
 	if err != nil {
@@ -697,6 +742,9 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		return nil, fmt.Errorf("document %q re-ingested, but its stale chunks were not removed: %w", req.DocumentID, err)
 	}
 	if old > 0 {
+		if err := context.Cause(ctx); err != nil {
+			return nil, fmt.Errorf("document %q re-ingested and its stale chunks removed, but its cleanup marker was not removed: %w", req.DocumentID, err)
+		}
 		if err := a.kv.Delete(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID)); err != nil {
 			return nil, fmt.Errorf("document %q re-ingested and its stale chunks removed, but its cleanup marker was not removed: %w", req.DocumentID, err)
 		}
