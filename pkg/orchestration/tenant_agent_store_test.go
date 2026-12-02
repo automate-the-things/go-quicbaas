@@ -16,9 +16,11 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -27,6 +29,103 @@ func testTenantAgent(principal string) *TenantAgent {
 		Agent:        AgentRefTo("lead-1"),
 		Principal:    principal,
 		SigningKeyID: "tenant-agent-signing-tenant-a",
+	}
+}
+
+// guardedTestKV is a KV that offers every guarded write the tenant stores use.
+type guardedTestKV interface {
+	interfaces.KVStore
+	guardedCreator
+	guardedDeleter
+	guardedSwapper
+}
+
+// racingKV runs onGet once, right after the next Get returns from the inner
+// KV: it stands in for another store instance (another node) writing between
+// this instance's read and its write.
+type racingKV struct {
+	guardedTestKV
+	mu    sync.Mutex
+	onGet func()
+	fired bool
+}
+
+func newRacingKV(t *testing.T) *racingKV {
+	t.Helper()
+	inner, ok := NewMemoryTaskKV().(guardedTestKV)
+	if !ok {
+		t.Fatal("NewMemoryTaskKV does not offer every guarded write")
+	}
+	return &racingKV{guardedTestKV: inner}
+}
+
+func (k *racingKV) Get(ctx context.Context, key string) ([]byte, error) {
+	k.mu.Lock()
+	hook := k.onGet
+	k.onGet = nil
+	k.mu.Unlock()
+	data, err := k.guardedTestKV.Get(ctx, key)
+	if hook != nil {
+		hook()
+		k.mu.Lock()
+		k.fired = true
+		k.mu.Unlock()
+	}
+	return data, err
+}
+
+func TestTenantAgentStore_CompetingInstancesOneWins(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kv := newRacingKV(t)
+	a := NewTenantAgentStore(kv)
+	b := NewTenantAgentStore(kv)
+
+	var errB error
+	kv.onGet = func() { errB = b.CreateTenantAgent(ctx, "tenant-a", testTenantAgent("principal-b")) }
+	errA := a.CreateTenantAgent(ctx, "tenant-a", testTenantAgent("principal-a"))
+	if !kv.fired {
+		t.Fatal("the competing write never ran")
+	}
+	if errB != nil {
+		t.Fatalf("competing CreateTenantAgent() error = %v", errB)
+	}
+	var exists *TenantAgentExistsError
+	if !errors.As(errA, &exists) {
+		t.Errorf("CreateTenantAgent() error = %v, want *TenantAgentExistsError", errA)
+	} else if exists.Principal != "principal-b" {
+		t.Errorf("exists principal = %q, want principal-b", exists.Principal)
+	}
+	got, err := a.GetTenantAgent(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	if got.Principal != "principal-b" {
+		t.Errorf("stored principal = %q, want principal-b", got.Principal)
+	}
+}
+
+func TestTenantStores_RefuseAnUnguardedKV(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	var storeErr *AgentCatalogStoreError
+
+	plans := NewTenantPlanStore(kvstore.NewMemory())
+	if err := plans.PutTenantPlan(ctx, "tenant-a", testTenantPlan(1), 0); !errors.As(err, &storeErr) {
+		t.Errorf("PutTenantPlan() error = %v, want *AgentCatalogStoreError", err)
+	}
+	if _, err := plans.GetTenantPlan(ctx, "tenant-a"); !errors.Is(err, ErrTenantPlanUnknown) {
+		t.Errorf("GetTenantPlan() error = %v, want unknown", err)
+	}
+
+	agents := NewTenantAgentStore(kvstore.NewMemory())
+	if err := agents.CreateTenantAgent(ctx, "tenant-a", testTenantAgent("principal-a")); !errors.As(err, &storeErr) {
+		t.Errorf("CreateTenantAgent() error = %v, want *AgentCatalogStoreError", err)
+	}
+	if _, err := agents.GetTenantAgent(ctx, "tenant-a"); !errors.Is(err, ErrTenantAgentUnknown) {
+		t.Errorf("GetTenantAgent() error = %v, want unknown", err)
 	}
 }
 

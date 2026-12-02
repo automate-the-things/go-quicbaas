@@ -45,6 +45,47 @@ func testTenantPlan(rev uint64) *TenantPlan {
 	}
 }
 
+func TestTenantPlanStore_CompetingInstancesOneWins(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kv := newRacingKV(t)
+	a := NewTenantPlanStore(kv)
+	b := NewTenantPlanStore(kv)
+
+	race := func(t *testing.T, rev, expected uint64) {
+		t.Helper()
+		planB := testTenantPlan(rev)
+		planB.Principal = "p-b"
+		var errB error
+		kv.onGet = func() { errB = b.PutTenantPlan(ctx, "tenant-a", planB, expected) }
+		errA := a.PutTenantPlan(ctx, "tenant-a", testTenantPlan(rev), expected)
+		if !kv.fired {
+			t.Fatal("the competing write never ran")
+		}
+		kv.fired = false
+		if errB != nil {
+			t.Fatalf("competing PutTenantPlan() error = %v", errB)
+		}
+		var conflict *TenantPlanConflictError
+		if !errors.As(errA, &conflict) {
+			t.Errorf("PutTenantPlan() error = %v, want *TenantPlanConflictError", errA)
+		} else if conflict.Held != rev {
+			t.Errorf("conflict held = %d, want %d", conflict.Held, rev)
+		}
+		got, err := a.GetTenantPlan(ctx, "tenant-a")
+		if err != nil {
+			t.Fatalf("GetTenantPlan() error = %v", err)
+		}
+		if got.Principal != "p-b" || got.Revision != rev {
+			t.Errorf("stored plan = principal %q revision %d, want p-b revision %d", got.Principal, got.Revision, rev)
+		}
+	}
+
+	t.Run("create", func(t *testing.T) { race(t, 1, 0) })
+	t.Run("update", func(t *testing.T) { race(t, 2, 1) })
+}
+
 func TestTenantPlanStore_Lifecycle(t *testing.T) {
 	t.Parallel()
 
