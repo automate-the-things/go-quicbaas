@@ -440,6 +440,16 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Roles != nil && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
 		return
 	}
+	// An update that sets the account state needs the permission of the
+	// dedicated route for that state change, as users:update alone grants
+	// none: enabling or activating an account (the approve route) takes
+	// users:enable, and disabling it or moving it to any other state (the
+	// reject route) takes users:disable.
+	for _, action := range accountStateActions(req.Enabled, req.Lifecycle) {
+		if !h.server.authorizePermissionInTenant(w, r, tenantID, "users", action) {
+			return
+		}
+	}
 
 	// Get identity store
 	identityStore, ok := h.server.service.(interface {
@@ -488,6 +498,36 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, user)
+}
+
+// accountStateActions returns the users permission actions an update that
+// sets enabled or lifecycle needs, beyond users:update: "enable" to enable an
+// account or make it active, "disable" to disable it or move it to any other
+// state. An update that sets neither needs none.
+func accountStateActions(enabled *bool, lifecycle *iam.Lifecycle) []string {
+	var enable, disable bool
+	if enabled != nil {
+		if *enabled {
+			enable = true
+		} else {
+			disable = true
+		}
+	}
+	if lifecycle != nil {
+		if *lifecycle == iam.LifecycleActive {
+			enable = true
+		} else {
+			disable = true
+		}
+	}
+	var actions []string
+	if enable {
+		actions = append(actions, "enable")
+	}
+	if disable {
+		actions = append(actions, "disable")
+	}
+	return actions
 }
 
 // DeleteUser handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id} - Delete a user.
