@@ -22,6 +22,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { getSDKClient } from '../../stores/sdkClient.ts';
+  import { authStore } from '../../stores/auth.svelte.ts';
   import { formatDateTime } from '../../lib/time.ts';
   import { TransportNotSupportedError } from '@quicbaas/sdk';
   import type {
@@ -478,8 +479,11 @@
     cryptoUnavailable = false; cryptoBusy = false;
   }
 
+  // A key change or a new session (another login, a sign-out) clears what the
+  // panel holds, plaintext included, and drops responses still in flight.
   $effect(() => {
     void keyName;
+    void authStore.sessionKey;
     untrack(() => {
       generation += 1;
       loadedTabs = new Set<Tab>();
