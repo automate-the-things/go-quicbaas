@@ -272,6 +272,12 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 		}
 		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
 	}
+	if config.IsArchiveOnly(backend) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "archive_only").Inc()
+		}
+		return nil, api.NewUnsupportedOperationError("objectstorage.PutObject", "write an object to an archive-only backend", backendName)
+	}
 
 	// Compute checksum
 	checksum := sha256.Sum256(req.Value)
@@ -1028,6 +1034,12 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 
 // ReplicateObject replicates an object to target backends.
 func (s *objectStorageService) ReplicateObject(ctx context.Context, req *ReplicateObjectRequest) (*ReplicateObjectResponse, error) {
+	return s.replicateObject(ctx, req, false)
+}
+
+// replicateObject copies an object to each target backend. archive is true
+// only for ArchiveObject, which may write to an archive-only target.
+func (s *objectStorageService) replicateObject(ctx context.Context, req *ReplicateObjectRequest, archive bool) (*ReplicateObjectResponse, error) {
 	start := time.Now()
 	defer func() {
 		if s.metrics != nil && s.metrics.operationDuration != nil {
@@ -1126,6 +1138,14 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 			allSuccess = false
 			continue
 		}
+		if !archive && config.IsArchiveOnly(targetBackend) {
+			result.Success = false
+			result.Error = catalog.NewBackendArchiveOnlyError(target).Error()
+			result.Duration = time.Since(replicationStart).Milliseconds()
+			results[target] = result
+			allSuccess = false
+			continue
+		}
 
 		// Generate new object ref for replica
 		replicaRef := s.generateObjectRef(req.Key + ":" + target)
@@ -1213,6 +1233,13 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	}
 
 	sourceBackend := entry.PrimaryStore.Store
+
+	if b, err := s.backendMgr.GetBackend(req.TargetBackend); err == nil && config.IsArchiveOnly(b) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("migrate_object", "archive_only").Inc()
+		}
+		return nil, api.NewUnsupportedOperationError("objectstorage.MigrateObject", "migrate an object to an archive-only backend", req.TargetBackend)
+	}
 
 	// Replicate to target first
 	replicateReq := &ReplicateObjectRequest{
@@ -1344,7 +1371,8 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewNotConfiguredError("objectstorage.ArchiveObject", "archive store")
 	}
 
-	// Replicate to archive store
+	// Replicate to archive store; this is the one path that may write to an
+	// archive-only backend.
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
 		Targets:     []string{archiveStore},
@@ -1352,7 +1380,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	_, err = s.replicateObject(ctx, replicateReq, true)
 	if err != nil {
 		return nil, err
 	}
