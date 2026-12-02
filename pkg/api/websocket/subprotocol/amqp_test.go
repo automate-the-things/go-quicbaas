@@ -776,7 +776,9 @@ func TestAMQPHandler_BacklogLargerThanDeliveryBuffer(t *testing.T) {
 		t.Fatalf("Write Basic.Consume failed: %v", err)
 	}
 
-	// Consume-Ok may follow the first deliveries, so the reader skips it.
+	if class, method := readFirstAMQPMethod(t, ctx, handler, conn); class != ClassBasic || method != MethodBasicConsumeOk {
+		t.Fatalf("first frame after Basic.Consume is not Consume-Ok")
+	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -924,6 +926,55 @@ func TestAMQPHandler_ExclusiveQueueDeletedWithOwner(t *testing.T) {
 
 	s2, _ := startAMQPTestConn(t, handler, "s2")
 	declare(s2)
+}
+
+// readFirstAMQPMethod reads the next message and returns the class and
+// method of its first frame; 0, 0 when that frame is not a method frame.
+func readFirstAMQPMethod(t *testing.T, ctx context.Context, handler *AMQPHandler, conn *websocket.Conn) (class, method uint16) {
+	t.Helper()
+	_, data, err := conn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	frames := splitAMQPTestFrames(t, handler, data)
+	if len(frames) == 0 || frames[0].Type != FrameMethod || len(frames[0].Payload) < 4 {
+		return 0, 0
+	}
+	return binary.BigEndian.Uint16(frames[0].Payload[0:2]), binary.BigEndian.Uint16(frames[0].Payload[2:4])
+}
+
+// TestAMQPHandler_ConsumeOkPrecedesDeliveriesOnTheWire: a consumer of a
+// queue holding a stored message receives Consume-Ok before the
+// message's Basic.Deliver.
+func TestAMQPHandler_ConsumeOkPrecedesDeliveriesOnTheWire(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	conn, _ := startAMQPTestConn(t, handler, "order-session")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	for i := range 30 {
+		name := fmt.Sprintf("w%d", i)
+		if err := conn.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(1, name, false, false, false)); err != nil {
+			t.Fatalf("Write Queue.Declare failed: %v", err)
+		}
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatalf("Read Queue.Declare-Ok failed: %v", err)
+		}
+		handler.Hub().Publish(name, []byte("m"), 0, false)
+		if err := conn.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(1, name, fmt.Sprintf("c%d", i), true)); err != nil {
+			t.Fatalf("Write Basic.Consume failed: %v", err)
+		}
+		class, method := readFirstAMQPMethod(t, ctx, handler, conn)
+		if class == ClassBasic && method == MethodBasicDeliver {
+			t.Fatalf("iteration %d: Basic.Deliver before Consume-Ok", i)
+		}
+		if class != ClassBasic || method != MethodBasicConsumeOk {
+			t.Fatalf("iteration %d: first frame after Basic.Consume is %d.%d, not Consume-Ok", i, class, method)
+		}
+		if bodies := readAMQPBodies(t, ctx, handler, conn, 1); len(bodies) != 1 || bodies[0] != "m" {
+			t.Fatalf("iteration %d: bodies = %q, want [m]", i, bodies)
+		}
+	}
 }
 
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
