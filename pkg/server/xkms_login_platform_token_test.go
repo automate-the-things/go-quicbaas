@@ -15,6 +15,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -345,6 +346,71 @@ func TestXKMSLoginPlatformToken_PasskeyLoginReturnsPlatformTokens(t *testing.T) 
 		assert.NotContains(t, rec.Body.String(), passkeyModuleRefresh)
 		assertPasskeyPlatformToken(t, components, rec.Body.String())
 	})
+}
+
+// TestXKMSLoginPlatformToken_BeforeIAMReadyUnavailable pins the startup gate:
+// a server whose IAM components are set but not yet published by iamReady
+// answers 503 and issues no tokens.
+func TestXKMSLoginPlatformToken_BeforeIAMReadyUnavailable(t *testing.T) {
+	srv, _, user := newPasskeyLoginNode(t)
+	require.NotNil(t, srv.iamComponents)
+	srv.iamReady.Store(false)
+
+	router := passkeyRouter(t, srv, &passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+		identity:                passkeyModuleIdentity(user.ID, ""),
+	})
+
+	rec := postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil)
+
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Contains(t, rec.Body.String(), "identity service unavailable")
+	assert.NotContains(t, rec.Body.String(), "access_token")
+	assert.NotContains(t, rec.Body.String(), passkeyModuleToken)
+}
+
+// TestXKMSLoginPlatformToken_ConcurrentWithIAMAttach runs logins while another
+// goroutine attaches the IAM components as attachIAMComponents does (assign,
+// then publish iamReady). Under -race it proves the login reads iamComponents
+// only after iamReady publishes it; each login is either 503 or 200.
+func TestXKMSLoginPlatformToken_ConcurrentWithIAMAttach(t *testing.T) {
+	srv, components, user := newPasskeyLoginNode(t)
+	srv.iamComponents = nil
+	srv.iamReady.Store(false)
+
+	router := passkeyRouter(t, srv, &passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+		identity:                passkeyModuleIdentity(user.ID, ""),
+	})
+
+	const logins = 16
+	codes := make([]int, logins)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		<-start
+		srv.iamComponents = components
+		srv.iamReady.Store(true)
+	}()
+	for i := range logins {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			codes[i] = postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil).Code
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	for _, code := range codes {
+		assert.Contains(t, []int{http.StatusOK, http.StatusServiceUnavailable}, code)
+	}
+	rec := postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assertPasskeyPlatformToken(t, components, rec.Body.String())
 }
 
 // assertPasskeyRefused checks a fail-closed refusal: 401 and none of the

@@ -268,7 +268,7 @@ func (m *xkmsLoginPlatformTokenModule) exchangeLoginTokens(next http.HandlerFunc
 			return
 		}
 
-		if m.server.iamComponents == nil {
+		if !m.server.iamReady.Load() || m.server.iamComponents == nil {
 			http.Error(w, "identity service unavailable", http.StatusServiceUnavailable)
 			return
 		}

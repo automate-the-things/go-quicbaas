@@ -90,6 +90,7 @@ func bootOperatorTLSIntegrationNode(t *testing.T, requireAuthz bool) (*Server, s
 	// Production attaches IAM in startService before the REST listener serves
 	// logins: the components on the server, the OIDC provider on the facade.
 	srv.iamComponents = components
+	srv.iamReady.Store(true)
 	srv.quicBaaSService = &grpcOIDCGetterService{provider: components.GetOIDCProvider()}
 
 	return srv, components, diskLeaf(t, certFile)

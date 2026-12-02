@@ -127,6 +127,7 @@ func newPasskeyJWKSNode(t *testing.T) (*Server, service.IAMComponents) {
 	require.NoError(t, err, "first boot")
 	require.NotNil(t, components.GetWebAuthnManager(), "IAM composes the WebAuthn surface")
 	srv.iamComponents = components
+	srv.iamReady.Store(true)
 	srv.quicBaaSService = &grpcOIDCGetterService{provider: components.GetOIDCProvider()}
 	concrete, ok := components.(*iamComponents)
 	require.True(t, ok)

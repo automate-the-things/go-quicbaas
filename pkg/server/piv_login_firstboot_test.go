@@ -63,6 +63,7 @@ func newIntegrationLikeNode(t *testing.T, configure ...func(*Server)) (*Server, 
 	require.NoError(t, err, "first boot")
 	// Production attaches IAM in startService before the REST listener serves logins.
 	srv.iamComponents = components
+	srv.iamReady.Store(true)
 
 	certPEM, err := os.ReadFile(certPath)
 	require.NoError(t, err)
