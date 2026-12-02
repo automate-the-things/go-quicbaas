@@ -19,6 +19,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -169,6 +170,7 @@ func (w *VerifyWorker) executeVerify(task *VerifyTask) error {
 	// Track verification results
 	var failedStores []string
 	healthyCount := 0
+	skippedArchive := 0
 
 	for _, store := range storesToVerify {
 		loc := entry.GetLocation(store)
@@ -177,6 +179,13 @@ func (w *VerifyWorker) executeVerify(task *VerifyTask) error {
 		}
 
 		if loc.Status != LocationStatusActive {
+			continue
+		}
+
+		// A write-only archive cannot be read back to verify, so its
+		// location is neither healthy nor failed (go-quicbaas#2487 review).
+		if backend, berr := w.backends.GetBackend(loc.Store); berr == nil && config.IsArchiveOnly(backend) {
+			skippedArchive++
 			continue
 		}
 
@@ -195,7 +204,7 @@ func (w *VerifyWorker) executeVerify(task *VerifyTask) error {
 	}
 
 	// Return error if all locations failed
-	if healthyCount == 0 && len(storesToVerify) > 0 {
+	if healthyCount == 0 && len(storesToVerify) > skippedArchive {
 		return NewVerificationError(task.Key, "all stores", nil)
 	}
 

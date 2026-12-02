@@ -362,6 +362,12 @@ func (e *ArchiveBackendNotBuiltError) Error() string {
 }
 
 // createArchiveStorage builds an archive-only backend as a write-only store.
+//
+// The archivers register themselves from go-objstore's own factory package:
+// pkg/factory/factory_glacier.go (//go:build glacier) and
+// factory_azurearchive.go (//go:build azurearchive) call RegisterArchiver in
+// init. This package already imports that factory, so setting the tag is
+// enough and no blank import is needed.
 func createArchiveStorage(backendType string, settings map[string]string) (common.Storage, error) {
 	if !factory.IsArchiverRegistered(backendType) {
 		return nil, api.NewOperationFailedError("create archive backend",
