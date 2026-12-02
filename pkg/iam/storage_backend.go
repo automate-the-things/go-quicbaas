@@ -278,6 +278,13 @@ func (s *BackendStorage) put(ctx context.Context, key string, value []byte) erro
 	return s.kv.Put(ctx, key, value)
 }
 
+// tenantRecordContext binds the system tenant for a tenant-record key
+// operation. Tenant records are platform records and live in the system
+// store, whatever tenant the caller is bound to.
+func tenantRecordContext(ctx context.Context) context.Context {
+	return tenantctx.WithSystem(ctx)
+}
+
 // get retrieves a value using the KVStore.
 func (s *BackendStorage) get(ctx context.Context, key string) ([]byte, error) {
 	return s.kv.Get(ctx, key)
@@ -375,7 +382,7 @@ func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error
 
 	// The store decides the create once: of two concurrent creates of one
 	// id, exactly one stores and the other is told the id is taken.
-	stored, err := s.creator.PutIfAbsent(ctx, tenantKey(tenant.ID), data)
+	stored, err := s.creator.PutIfAbsent(tenantRecordContext(ctx), tenantKey(tenant.ID), data)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrStorage, Op: "iam.tenant.create", Err: err}
 	}
@@ -387,7 +394,7 @@ func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error
 
 // GetTenant retrieves a tenant by ID.
 func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
-	data, err := s.get(ctx, tenantKey(id))
+	data, err := s.get(tenantRecordContext(ctx), tenantKey(id))
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +412,7 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 	key := tenantKey(tenant.ID)
 
 	// Verify tenant exists
-	_, err := s.get(ctx, key)
+	_, err := s.get(tenantRecordContext(ctx), key)
 	if err != nil {
 		return err
 	}
@@ -415,7 +422,7 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.update", Err: err}
 	}
 
-	return s.put(ctx, key, data)
+	return s.put(tenantRecordContext(ctx), key, data)
 }
 
 // DeleteTenant removes a tenant and all associated BaaS-owned data (cascade
@@ -427,7 +434,7 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	key := tenantKey(id)
 
 	// Verify tenant exists
-	_, err := s.get(ctx, key)
+	_, err := s.get(tenantRecordContext(ctx), key)
 	if err != nil {
 		return err
 	}
@@ -490,7 +497,7 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
 	// 8. Finally delete the tenant record
-	return s.delete(ctx, key)
+	return s.delete(tenantRecordContext(ctx), key)
 }
 
 // ListTenants retrieves tenants with pagination.
@@ -505,7 +512,7 @@ func (s *BackendStorage) ListTenants(ctx context.Context, opts ListOptions) ([]*
 	// colon-separated segments. Sub-resource keys like settings, quotas, users
 	// and roles all contain additional ":" separators after the tenant ID.
 	var tenants []*Tenant
-	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+	err := s.kv.Scan(tenantRecordContext(ctx), prefix, func(key string, value []byte) error {
 		// Extract the portion after the prefix (the tenant ID portion)
 		suffix := strings.TrimPrefix(key, prefix)
 
@@ -566,7 +573,7 @@ func (s *BackendStorage) CountTenants(ctx context.Context, opts ListOptions) (in
 
 // TenantExists checks if a tenant exists.
 func (s *BackendStorage) TenantExists(ctx context.Context, id string) (bool, error) {
-	_, err := s.get(ctx, tenantKey(id))
+	_, err := s.get(tenantRecordContext(ctx), tenantKey(id))
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return false, nil
