@@ -32,6 +32,20 @@ import (
 // the integration suite.
 const IntegrationCAPath = "/etc/quicbaas/certs/ca.crt"
 
+// IntegrationCAFileEnv names a host file holding the integration CA; when set
+// it replaces IntegrationCAPath, so a host-side test trusts a stack whose CA is
+// not installed at the in-container path.
+const IntegrationCAFileEnv = "QUICBAAS_INTEGRATION_CA_FILE"
+
+// integrationCAFile returns the CA file to trust: IntegrationCAFileEnv when
+// set, IntegrationCAPath otherwise.
+func integrationCAFile() string {
+	if path := os.Getenv(IntegrationCAFileEnv); path != "" {
+		return path
+	}
+	return IntegrationCAPath
+}
+
 var (
 	integrationCAOnce sync.Once
 	integrationCAPool *x509.CertPool
@@ -45,14 +59,15 @@ var (
 // bans InsecureSkipVerify so falling back to no-trust is not an option).
 func IntegrationCertPool() (*x509.CertPool, error) {
 	integrationCAOnce.Do(func() {
-		pem, err := os.ReadFile(IntegrationCAPath)
+		path := integrationCAFile()
+		pem, err := os.ReadFile(path)
 		if err != nil {
-			integrationCAErr = fmt.Errorf("read integration CA %s: %w", IntegrationCAPath, err)
+			integrationCAErr = fmt.Errorf("read integration CA %s: %w", path, err)
 			return
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pem) {
-			integrationCAErr = fmt.Errorf("integration CA %s: no PEM certificates", IntegrationCAPath)
+			integrationCAErr = fmt.Errorf("integration CA %s: no PEM certificates", path)
 			return
 		}
 		integrationCAPool = pool
