@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"errors"
 	"time"
 )
 
@@ -182,7 +181,13 @@ type ownRun struct {
 // ownRunResult is how a guarded conclusion ended.
 type ownRunResult struct {
 	won bool
+	// err is a failed write of the run's outcome: the job does not carry
+	// it, so the worker reports it again.
 	err error
+	// lostHistory is the history record of an outcome that committed but
+	// could not be written, nor kept pending on the job. The outcome is
+	// not applied again: only this record is written again (retryLostHistory).
+	lostHistory *JobExecution
 }
 
 func withOwnRun(ctx context.Context, own ownRun) context.Context {
@@ -219,7 +224,60 @@ func (s *SchedulerEngine) historyWriteFailed(ctx context.Context, job *Job, exec
 		return
 	}
 	if keepErr := s.keepHistoryPending(ctx, job, exec); keepErr != nil {
-		res.noteWriteError(ErrStorageError{Op: "SaveExecution", Cause: errors.Join(err, keepErr)})
+		// The outcome has committed: the worker's report is recorded and is
+		// not taken again. Only the history record is still to be written.
+		s.logWarn("Job %d: the history of its run started %s could not be written (%v) nor kept pending (%v); it is written again",
+			job.ID, exec.StartedAt, err, keepErr)
+		rec := *exec
+		res.lostHistory = &rec
+	}
+}
+
+// retryLostHistory writes again the history record of a remote run whose
+// outcome committed but whose history could neither be written nor kept
+// pending, until one of the two succeeds, the engine stops, or the storage
+// timeout passes. The outcome itself is never applied again.
+func (s *SchedulerEngine) retryLostHistory(ctx context.Context, job *Job, res *ownRunResult) {
+	if res == nil || res.lostHistory == nil {
+		return
+	}
+	exec := res.lostHistory
+	res.lostHistory = nil
+	if exec.ID == 0 {
+		// One identity for every attempt, so a record that was stored by an
+		// attempt that reported failure is replaced, not duplicated.
+		if id, err := stableExecutionID(exec.EndedAt); err == nil {
+			exec.ID = id
+		}
+	}
+	giveUp := time.Now().Add(s.config.DefaultTimeout)
+	backoff := 50 * time.Millisecond
+	for {
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			s.logWarn("Job %d: the engine stopped before the history of its run started %s was written", job.ID, exec.StartedAt)
+			return
+		case <-timer.C:
+		}
+		storageCtx, cancel := s.outcomeContext(ctx)
+		err := s.storage.SaveExecution(storageCtx, exec)
+		if err != nil {
+			s.storageErrors.Add(1)
+			err = s.keepHistoryPending(storageCtx, job, exec)
+		}
+		cancel()
+		if err == nil {
+			return
+		}
+		if time.Now().After(giveUp) {
+			s.logError("Job %d: the history of its run started %s was not written: %v", job.ID, exec.StartedAt, err)
+			return
+		}
+		if backoff *= 2; backoff > time.Second {
+			backoff = time.Second
+		}
 	}
 }
 

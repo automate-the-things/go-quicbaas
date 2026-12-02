@@ -291,7 +291,7 @@ func TestRemoteHandler_TheFiringNodeKeepsAFailedHistoryWritePending(t *testing.T
 
 // TestRemoteHandler_TheFiringNodeReportsALostHistoryRecord: when neither the
 // history write nor keeping it pending succeeds, the worker is told.
-func TestRemoteHandler_TheFiringNodeReportsALostHistoryRecord(t *testing.T) {
+func TestRemoteHandler_TheFiringNodeWritesALostHistoryRecordAgain(t *testing.T) {
 	storage := newConcludingStorage()
 	firing := clusteredNode(t, storage, "node-1")
 	job := seedRunningJob(t, storage.mockJobStorage, remoteJob(time.Minute))
@@ -307,19 +307,27 @@ func TestRemoteHandler_TheFiringNodeReportsALostHistoryRecord(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	err := firing.CompleteRemoteRun(ctx, ref, &JobResult{Success: true, Message: "renewed"}, nil)
-	var storageErr ErrStorageError
-	if !errors.As(err, &storageErr) {
-		t.Fatalf("a completion whose history was lost: err = %v, want an ErrStorageError", err)
+	// The outcome committed: the report is recorded, and the worker is not
+	// asked to send it again.
+	if err := firing.CompleteRemoteRun(ctx, ref, &JobResult{Success: true, Message: "renewed"}, nil); err != nil {
+		t.Fatalf("a completion whose outcome committed but whose history was lost: %v, want it recorded", err)
 	}
-
+	// The storage recovers: the engine writes the lost record again, and
+	// only the record.
 	storage.errMu.Lock()
 	storage.saveExecutionErr = nil
 	storage.getJobErr = nil
 	storage.errMu.Unlock()
 	waitDone(t, done)
-	if stored := storedJob(t, storage.mockJobStorage, job.ID); stored.ConcludedBy != "execution@node-1" {
-		t.Fatalf("the outcome was not written: ConcludedBy = %q", stored.ConcludedBy)
+	executions := history(t, storage.mockJobStorage, job.ID)
+	if len(executions) != 1 || executions[0].Output != "renewed" {
+		t.Fatalf("history after the storage recovered = %+v, want the one record of the result", executions)
+	}
+	if stored := storedJob(t, storage.mockJobStorage, job.ID); stored.ConcludedBy != "execution@node-1" || stored.RunCount != 1 {
+		t.Fatalf("the outcome was not written once: ConcludedBy = %q, RunCount = %d", stored.ConcludedBy, stored.RunCount)
+	}
+	if err := firing.CompleteRemoteRun(ctx, ref, &JobResult{Success: true, Message: "renewed"}, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
+		t.Fatalf("a second report of the recorded run: %v, want ErrRemoteRunNotOpen", err)
 	}
 }
 

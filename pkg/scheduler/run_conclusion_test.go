@@ -535,6 +535,81 @@ func TestClusteredUpdate_AStaleUpdateKeepsARecoverysConclusion(t *testing.T) {
 	}
 }
 
+// TestClusteredPreRunFailure_AStaleDispatchKeepsARecoverysConclusion: a
+// dispatch read the job Running, and finds no handler for it. Before it
+// writes the failure, another node recovers the run. The failure is found
+// before any run starts, so there is no run guard: the write rechecks the
+// status the dispatch read and leaves the recovery's conclusion as it stands.
+func TestClusteredPreRunFailure_AStaleDispatchKeepsARecoverysConclusion(t *testing.T) {
+	storage := newConcludingStorage()
+	dispatcher := clusteredNode(t, storage, "node-1")
+	recoverer := clusteredNode(t, storage, "node-2")
+	job := seedRunningJob(t, storage.mockJobStorage, runningRecoveryJob())
+	stale := copyJob(job)
+
+	if _, err := recoverer.RecoverAbandonedRun(context.Background(), job, goodAttestation()); err != nil {
+		t.Fatalf("RecoverAbandonedRun: %v", err)
+	}
+	recovered := storedJob(t, storage.mockJobStorage, job.ID)
+
+	// No node registers the job's handler.
+	dispatcher.executeJob(context.Background(), stale, time.Time{})
+
+	stored := storedJob(t, storage.mockJobStorage, job.ID)
+	if stored.Status != recovered.Status || stored.FailCount != recovered.FailCount ||
+		stored.ConcludedBy != "recovery@node-2" || stored.LastError != recovered.LastError {
+		t.Fatalf("the stale failure overwrote the recovery: STORED %s/%d failures by %q (%q), recovery left %s/%d (%q)",
+			stored.Status, stored.FailCount, stored.ConcludedBy, stored.LastError,
+			recovered.Status, recovered.FailCount, recovered.LastError)
+	}
+	if got := dispatcher.StaleDispatches(); got != 1 {
+		t.Errorf("StaleDispatches = %d, want 1", got)
+	}
+}
+
+// TestClusteredPreRunFailure_ARecoveryBetweenTheReadAndTheWriteIsKept: a
+// dispatch claimed a pending firing and finds no handler for it. Between its
+// failure's read and its write, another node runs that firing and the run is
+// recovered. The guarded write reads the record again and leaves the
+// recovery's conclusion, counters and history as they stand.
+func TestClusteredPreRunFailure_ARecoveryBetweenTheReadAndTheWriteIsKept(t *testing.T) {
+	storage := newConcludingStorage()
+	dispatcher := clusteredNode(t, storage, "node-1")
+	recoverer := clusteredNode(t, storage, "node-2")
+	pending := runningRecoveryJob()
+	pending.Status = JobStatusPending
+	job := seedRunningJob(t, storage.mockJobStorage, pending)
+
+	var recovered *Job
+	storage.interleave = func() {
+		running := storedJob(t, storage.mockJobStorage, job.ID)
+		running.Status = JobStatusRunning
+		running.RunStartedAt = time.Now()
+		if err := storage.mockJobStorage.UpdateJob(context.Background(), running); err != nil {
+			t.Errorf("starting the run on another node: %v", err)
+			return
+		}
+		if _, err := recoverer.RecoverAbandonedRun(context.Background(), running, goodAttestation()); err != nil {
+			t.Errorf("recovery between the failure's read and its write: %v", err)
+			return
+		}
+		recovered = storedJob(t, storage.mockJobStorage, job.ID)
+	}
+
+	dispatcher.executeJob(context.Background(), copyJob(job), job.NextRun)
+
+	if recovered == nil {
+		t.Fatal("the recovery did not run between the failure's read and its write")
+	}
+	stored := storedJob(t, storage.mockJobStorage, job.ID)
+	if stored.Status != recovered.Status || stored.FailCount != recovered.FailCount ||
+		stored.ConcludedBy != "recovery@node-2" || len(stored.PendingHistory) != len(recovered.PendingHistory) {
+		t.Fatalf("the failure overwrote the recovery: STORED %s/%d failures by %q with %d pending records, recovery left %s/%d with %d",
+			stored.Status, stored.FailCount, stored.ConcludedBy, len(stored.PendingHistory),
+			recovered.Status, recovered.FailCount, len(recovered.PendingHistory))
+	}
+}
+
 // TestRecoverAbandonedRun_AFailedHistoryWriteSurvivesTheNextRun: a recovery
 // whose history write failed keeps the record on the job; a new run of the
 // job does not lose it, and a later attempt writes it once.

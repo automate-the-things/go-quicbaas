@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 )
@@ -156,6 +157,67 @@ func TestRemoteHandler_AStandaloneEngineReportsAFailedOutcomeWrite(t *testing.T)
 	}
 	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
 		t.Fatalf("a third completion of the recorded run: %v, want ErrRemoteRunNotOpen", err)
+	}
+}
+
+// TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain: the
+// outcome write succeeds but the history record can neither be written nor
+// kept pending. The outcome committed, so the run is not reopened for the
+// worker's report: the report is recorded once, a second one is refused, and
+// only the lost record is written again once the storage recovers.
+func TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain(t *testing.T) {
+	storage := newMockJobStorage()
+	var failLater sync.Once
+	storage.afterUpdateJob = func(stored *Job) {
+		if stored.RunCount == 1 {
+			// The outcome is written; every later job write fails.
+			failLater.Do(func() {
+				storage.errMu.Lock()
+				storage.updateJobErr = errors.New("disk full")
+				storage.errMu.Unlock()
+			})
+		}
+	}
+	engine := New(DefaultConfig(), storage)
+	job := seedRunningJob(t, storage, remoteJob(time.Minute))
+
+	done := fire(engine, job)
+	run := openRun(t, engine, job.ID)
+	storage.errMu.Lock()
+	storage.saveExecutionErr = errors.New("disk full")
+	storage.errMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := &JobResult{Success: true, Message: "renewed"}
+	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); err != nil {
+		t.Fatalf("a completion whose outcome committed but whose history was lost: %v, want it recorded", err)
+	}
+	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
+		t.Fatalf("a second report of the committed outcome: %v, want ErrRemoteRunNotOpen", err)
+	}
+	stored := storedJob(t, storage, job.ID)
+	if stored.Status != JobStatusPending || stored.RunCount != 1 {
+		t.Fatalf("job after the history failure is %s with run count %d, want Pending with 1", stored.Status, stored.RunCount)
+	}
+	if got := len(history(t, storage, job.ID)); got != 0 {
+		t.Fatalf("history while the storage fails has %d records, want none", got)
+	}
+
+	storage.errMu.Lock()
+	storage.saveExecutionErr = nil
+	storage.updateJobErr = nil
+	storage.errMu.Unlock()
+	waitDone(t, done)
+
+	stored = storedJob(t, storage, job.ID)
+	if stored.Status != JobStatusPending || stored.RunCount != 1 || stored.FailCount != 0 {
+		t.Fatalf("job after the history retry is %s with run count %d and %d failures, want Pending with 1 and 0",
+			stored.Status, stored.RunCount, stored.FailCount)
+	}
+	executions := history(t, storage, job.ID)
+	if len(executions) != 1 || executions[0].Status != JobStatusCompleted || executions[0].Output != "renewed" {
+		t.Fatalf("history after the retry = %+v, want one completed record of the result", executions)
 	}
 }
 

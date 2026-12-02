@@ -1505,7 +1505,7 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 	handler, ok := s.getHandler(job.Handler)
 	remote := !ok && IsRemoteHandler(job.Handler)
 	if !ok && !remote {
-		s.handleJobFailure(storageCtx, job, HandlerNotFoundError{Handler: job.Handler})
+		s.failBeforeRun(storageCtx, job, claimedFiring, HandlerNotFoundError{Handler: job.Handler})
 		return
 	}
 
@@ -1513,7 +1513,7 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 	// wrote it: the handler acts across every tenant, so it never runs for
 	// one. The job fails without being retried.
 	if err := checkPlatformHandler(job); err != nil {
-		s.handleJobFailure(storageCtx, job, err)
+		s.failBeforeRun(storageCtx, job, claimedFiring, err)
 		return
 	}
 
@@ -1701,6 +1701,9 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 			if !interrupted && remoteRes.err != nil && s.concluder == nil {
 				s.awaitRemoteRetry(ctx, runBase, exec.StartedAt, waiter, timeout)
 			}
+			// An outcome that committed is not taken again; a history
+			// record it lost is written again here.
+			s.retryLostHistory(ctx, job, remoteRes)
 		}
 	}
 	recordResultUnlessTimedOut := func(res struct {
@@ -2058,6 +2061,72 @@ func (s *SchedulerEngine) handleJobFailure(ctx context.Context, job *Job, err er
 	// Persist the outcome under the job's stripe lock so a concurrent
 	// cancel or delete cannot be clobbered by this write.
 	s.persistJobOutcome(storageCtx, job, apply)
+	s.failureCount.Add(1)
+}
+
+// failBeforeRun records a failure found before the run started: no handler
+// for the job, or a platform handler refused for a tenant's job. No run is
+// started, so there is no run guard to conclude through. On a clustered
+// engine the stripe lock is this node's exclusivity only: the record the
+// dispatch read may since have run, or been recovered, on another node. The
+// failure is written by a guarded mutation that rechecks the status and
+// firing the dispatch read, so a record that moved on is left as it stands.
+func (s *SchedulerEngine) failBeforeRun(ctx context.Context, job *Job, claimedFiring time.Time, err error) {
+	if s.concluder == nil {
+		s.handleJobFailure(ctx, job, err)
+		return
+	}
+	now := time.Now()
+	reason := err.Error()
+
+	// The outcome is written even when the engine is stopping; see
+	// outcomeContext.
+	storageCtx, cancel := s.outcomeContext(ctx)
+	defer cancel()
+
+	lock := s.jobLock(job.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	var skip string
+	written, mErr := s.mutateJob(storageCtx, job.ID, JobTenantID(job), func(current *Job) (*Job, error) {
+		switch {
+		case current.Status != job.Status, !current.NextRun.Equal(job.NextRun):
+			skip = fmt.Sprintf("dispatched as %s at %s, record now %s at %s",
+				job.Status, job.NextRun, current.Status, current.NextRun)
+			return nil, errNoJobWrite
+		case !claimedFiring.IsZero() && !current.NextRun.Equal(claimedFiring):
+			skip = fmt.Sprintf("claimed firing %s, record now at %s", claimedFiring, current.NextRun)
+			return nil, errNoJobWrite
+		case current.Status == JobStatusRunning, current.Status == JobStatusCanceled,
+			current.Status == JobStatusCompleted, current.Status == JobStatusPaused:
+			// A running run is another execution's to conclude; a terminal
+			// or paused record is not run by this dispatch.
+			skip = fmt.Sprintf("status is %s", current.Status)
+			return nil, errNoJobWrite
+		}
+		next := *current
+		next.Status = JobStatusFailed
+		next.LastError = reason
+		next.FailCount++
+		next.UpdatedAt = now
+		return &next, nil
+	})
+	switch {
+	case errors.Is(mErr, errNoJobWrite):
+		s.staleDispatches.Add(1)
+		s.logDebug("Job %d (%s): its failure before the run (%s) is not written: %s", job.ID, job.Name, reason, skip)
+		return
+	case mErr != nil:
+		if !isJobNotFound(mErr) {
+			s.storageErrors.Add(1)
+			s.logWarn("Job %d: its failure before the run (%s) could not be written: %v", job.ID, reason, mErr)
+		}
+		return
+	case written == nil:
+		// The job is gone; it is not recreated.
+		return
+	}
+	job.Status, job.LastError, job.FailCount, job.UpdatedAt = written.Status, written.LastError, written.FailCount, written.UpdatedAt
 	s.failureCount.Add(1)
 }
 
