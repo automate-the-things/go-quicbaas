@@ -542,13 +542,18 @@ func (r *ToolRegistry) executeCryptoSign(ctx context.Context, args map[string]in
 		return nil, api.NewInvalidBase64Error("message", err)
 	}
 
+	salt, err := getStrictInt(args, "pss_salt_length")
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.SignRequest{
 		KeyID:         getString(args, "key_id"),
 		Message:       message,
 		HashAlgorithm: service.HashAlgorithm(getString(args, "hash_algorithm")),
 		PreHashed:     getBool(args, "pre_hashed"),
 		Padding:       service.SignaturePadding(getString(args, "padding")),
-		PSSSaltLength: getInt(args, "pss_salt_length"),
+		PSSSaltLength: salt,
 		MGF1Hash:      service.HashAlgorithm(getString(args, "mgf1_hash")),
 	}
 

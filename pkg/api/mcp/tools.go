@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -1580,6 +1581,66 @@ func getStrictBool(args map[string]interface{}, key string) (bool, error) {
 		return false, &BoolArgError{Arg: key}
 	}
 	return v, nil
+}
+
+// IntArgError reports a tool argument that must be an integer but is not:
+// a fractional, non-finite or out-of-range number, a non-numeric string, or
+// a value of another type. It maps to an invalid-input error.
+type IntArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *IntArgError) Error() string {
+	return "mcp: " + e.Arg + " must be an integer"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *IntArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictInt reads an integer argument without truncating or zeroing an
+// invalid value. An absent key returns 0. A JSON number must be finite,
+// whole and within int range; a string must parse as a base-10 integer.
+// Any other value returns an IntArgError.
+func getStrictInt(args map[string]interface{}, key string) (int, error) {
+	raw, present := args[key]
+	if !present {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) ||
+			v < float64(math.MinInt) || v >= float64(math.MaxInt) {
+			return 0, &IntArgError{Arg: key}
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, &IntArgError{Arg: key}
+		}
+		return int(v), nil
+	case uint64:
+		n, err := conv.SafeUint64ToInt(v)
+		if err != nil {
+			return 0, &IntArgError{Arg: key}
+		}
+		return n, nil
+	case string:
+		if v == "" {
+			return 0, &IntArgError{Arg: key}
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, &IntArgError{Arg: key}
+		}
+		return n, nil
+	default:
+		return 0, &IntArgError{Arg: key}
+	}
 }
 
 // Helper function to extract int argument.
