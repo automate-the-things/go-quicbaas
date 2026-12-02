@@ -333,10 +333,13 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// resolves to nothing fails the create. Seeding is therefore part of
 	// creating the tenant, not a follow-up the operator is expected to know
 	// about, and a seeding failure fails the whole creation rather than
-	// leaving behind a tenant nothing can be provisioned into.
+	// leaving behind a tenant nothing can be provisioned into. The rollback
+	// runs even when the request was cancelled, so readable built-in roles
+	// never outlive a failed creation.
 	if m.roleSeeder != nil {
 		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return nil, dberrors.Wrapf(errors.Join(err, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			cleanupCtx := context.WithoutCancel(ctx)
+			return nil, dberrors.Wrapf(errors.Join(err, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -346,13 +349,17 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// configured, the same reasoning as the roles above.
 	if m.promptSeeder != nil {
 		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
+			cleanupCtx := context.WithoutCancel(ctx)
 			// The roles seeded above are this creation's own step to undo,
 			// innermost first: the tenant's deletion would not remove them.
+			// The cleanup runs on a context the request's cancellation does
+			// not reach, so a request that timed out mid-seed still leaves no
+			// roles or record behind.
 			var unseed error
 			if m.roleSeeder != nil {
-				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
+				unseed = m.roleSeeder.DeleteBuiltInRoles(cleanupCtx, tenantID)
 			}
-			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
 		}
 	}
 

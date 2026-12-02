@@ -102,6 +102,96 @@ func TestCreateTenant_PromptSeedFailureUnseedsRoles(t *testing.T) {
 	}
 }
 
+// cancelAwareStorage fails a delete made on a cancelled request, as the real
+// store's does.
+type cancelAwareStorage struct{ TenantStorage }
+
+func (s cancelAwareStorage) DeleteTenant(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.TenantStorage.DeleteTenant(ctx, id)
+}
+
+// cancelAwareRoleSeeder records the roles it seeds, can fail its seed after
+// cancelling the request, and refuses a delete made on a cancelled request.
+type cancelAwareRoleSeeder struct {
+	roles    map[string]bool
+	failSeed error
+	cancel   context.CancelFunc
+}
+
+func (s *cancelAwareRoleSeeder) SeedBuiltInRoles(_ context.Context, tenantID string) error {
+	s.roles[tenantID] = true
+	if s.failSeed != nil {
+		s.cancel()
+		return s.failSeed
+	}
+	return nil
+}
+
+func (s *cancelAwareRoleSeeder) DeleteBuiltInRoles(ctx context.Context, tenantID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delete(s.roles, tenantID)
+	return nil
+}
+
+// cancellingPromptSeeder fails its seed after the request has timed out.
+type cancellingPromptSeeder struct {
+	cancel context.CancelFunc
+	err    error
+}
+
+func (s cancellingPromptSeeder) SeedTenant(_ context.Context, _ string) error {
+	s.cancel()
+	return s.err
+}
+
+// TestCreateTenant_PromptSeedFailureAfterCancelRollsBack proves a prompt-seed
+// failure on a request that timed out mid-seed still removes the roles and
+// the catalog record, so a retried create never finds a half-made tenant.
+func TestCreateTenant_PromptSeedFailureAfterCancelRollsBack(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewDefaultTenantManager(cancelAwareStorage{newMockTenantStorage()})
+	roles := &cancelAwareRoleSeeder{roles: map[string]bool{}}
+	mgr.SetRoleSeeder(roles)
+	boom := errors.New("prompt store sealed")
+	mgr.SetPromptSeeder(cancellingPromptSeeder{cancel: cancel, err: boom})
+
+	_, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+	if !errors.Is(err, boom) {
+		t.Fatalf("CreateTenant error = %v, want it to wrap the seed cause", err)
+	}
+	if roles.roles["burnin"] {
+		t.Fatal("built-in roles still readable after a failed prompt seed, so a retried create would count the tenant as created")
+	}
+	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
+		t.Fatal("catalog record survived a failed prompt seed on a cancelled request")
+	}
+}
+
+// TestCreateTenant_RoleSeedFailureAfterCancelRollsBack proves a role-seed
+// failure on a request that timed out mid-seed still removes the catalog
+// record.
+func TestCreateTenant_RoleSeedFailureAfterCancelRollsBack(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr := NewDefaultTenantManager(cancelAwareStorage{newMockTenantStorage()})
+	boom := errors.New("role store sealed")
+	mgr.SetRoleSeeder(&cancelAwareRoleSeeder{roles: map[string]bool{}, failSeed: boom, cancel: cancel})
+
+	_, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+	if !errors.Is(err, boom) {
+		t.Fatalf("CreateTenant error = %v, want it to wrap the seed cause", err)
+	}
+	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
+		t.Fatal("catalog record survived a failed role seed on a cancelled request")
+	}
+}
+
 // TestSetPromptSeeder_Accessor proves the setter/accessor round-trips the
 // wired seeder and that an unwired one leaves CreateTenant working.
 func TestSetPromptSeeder_Accessor(t *testing.T) {
