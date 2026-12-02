@@ -51,6 +51,34 @@ type TenantAgent struct {
 
 	// UpdatedAt is when the appointment was last written.
 	UpdatedAt time.Time `json:"updated_at,omitempty"`
+
+	// State is where the appointment is in its life: enrolling while its
+	// identity is being enrolled, active once it may act, retiring while
+	// its identity is being revoked. Empty is a record written before
+	// states existed, which is active.
+	State string `json:"state,omitempty"`
+
+	// ClaimID names the appointment attempt that wrote an enrolling record,
+	// so only that attempt can activate it.
+	ClaimID string `json:"claim_id,omitempty"`
+}
+
+// Tenant Agent appointment states.
+const (
+	// TenantAgentEnrolling is an appointment whose identity is being
+	// enrolled; it may not act yet.
+	TenantAgentEnrolling = "enrolling"
+	// TenantAgentActive is an appointment whose identity is enrolled.
+	TenantAgentActive = "active"
+	// TenantAgentRetiring is an appointment whose identity is being
+	// revoked; it may not act and is deleted once revocation succeeds.
+	TenantAgentRetiring = "retiring"
+)
+
+// IsActive reports whether the appointment may act: it is active, or it
+// was written before appointments carried a state.
+func (a *TenantAgent) IsActive() bool {
+	return a != nil && (a.State == TenantAgentActive || a.State == "")
 }
 
 // Validate reports the first missing or malformed field as an
@@ -78,6 +106,15 @@ var (
 	// ErrTenantAgentExists reports an appointment refused because the tenant
 	// already has a Tenant Agent.
 	ErrTenantAgentExists = errors.New("tenant agent: already appointed")
+
+	// ErrTenantAgentClaimLost is returned when an appointment attempt can
+	// no longer activate the record it wrote: the record is gone, another
+	// attempt owns it, or it is no longer enrolling.
+	ErrTenantAgentClaimLost = errors.New("tenant agent: appointment claim lost")
+
+	// ErrTenantAgentEnrolling is returned when retirement meets an
+	// appointment whose enrollment is still in flight. It is retryable.
+	ErrTenantAgentEnrolling = errors.New("tenant agent: enrollment in progress")
 )
 
 // UnknownTenantAgentError reports a tenant with no Tenant Agent appointed.

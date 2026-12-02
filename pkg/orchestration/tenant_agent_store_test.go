@@ -248,6 +248,153 @@ func TestTenantAgentStore_UpdateRequiresAnAppointment(t *testing.T) {
 	}
 }
 
+func createEnrollingTenantAgent(t *testing.T, store TenantAgentStore, tenant, claimID string) *TenantAgent {
+	t.Helper()
+	agent := testTenantAgent("tenant-agent-a")
+	agent.State = TenantAgentEnrolling
+	agent.ClaimID = claimID
+	if err := store.CreateTenantAgent(context.Background(), tenant, agent); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	return agent
+}
+
+func TestTenantAgentStore_ActivateOnTheMatchingClaim(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTenantAgentStore()
+	ctx := context.Background()
+	createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+	active, err := store.ActivateTenantAgent(ctx, "tenant-a", "claim-1")
+	if err != nil {
+		t.Fatalf("ActivateTenantAgent() error = %v", err)
+	}
+	if active.State != TenantAgentActive || !active.IsActive() || active.Principal != "tenant-agent-a" {
+		t.Fatalf("activated = %+v, want the active appointment", active)
+	}
+	got, err := store.GetTenantAgent(ctx, "tenant-a")
+	if err != nil || got.State != TenantAgentActive {
+		t.Fatalf("GetTenantAgent() = %+v, %v; want active", got, err)
+	}
+}
+
+func TestTenantAgentStore_ActivateRefusesALostClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("deleted", func(t *testing.T) {
+		t.Parallel()
+		store := NewInMemoryTenantAgentStore()
+		createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+		if err := store.DeleteTenantAgent(ctx, "tenant-a"); err != nil {
+			t.Fatalf("DeleteTenantAgent() error = %v", err)
+		}
+		if _, err := store.ActivateTenantAgent(ctx, "tenant-a", "claim-1"); !errors.Is(err, ErrTenantAgentClaimLost) {
+			t.Fatalf("error = %v, want ErrTenantAgentClaimLost", err)
+		}
+		if _, err := store.GetTenantAgent(ctx, "tenant-a"); !errors.Is(err, ErrTenantAgentUnknown) {
+			t.Fatalf("GetTenantAgent() error = %v, want no record", err)
+		}
+	})
+	t.Run("another claim", func(t *testing.T) {
+		t.Parallel()
+		store := NewInMemoryTenantAgentStore()
+		createEnrollingTenantAgent(t, store, "tenant-a", "claim-2")
+		if _, err := store.ActivateTenantAgent(ctx, "tenant-a", "claim-1"); !errors.Is(err, ErrTenantAgentClaimLost) {
+			t.Fatalf("error = %v, want ErrTenantAgentClaimLost", err)
+		}
+		if got, _ := store.GetTenantAgent(ctx, "tenant-a"); got.State != TenantAgentEnrolling {
+			t.Fatalf("record = %+v, want it left enrolling", got)
+		}
+	})
+	t.Run("retiring", func(t *testing.T) {
+		t.Parallel()
+		store := NewInMemoryTenantAgentStore()
+		createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+		if _, err := store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now().Add(time.Hour)); err != nil {
+			t.Fatalf("BeginRetireTenantAgent() error = %v", err)
+		}
+		if _, err := store.ActivateTenantAgent(ctx, "tenant-a", "claim-1"); !errors.Is(err, ErrTenantAgentClaimLost) {
+			t.Fatalf("error = %v, want ErrTenantAgentClaimLost", err)
+		}
+	})
+}
+
+func TestTenantAgentStore_BeginRetireRefusesAFreshEnrollment(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTenantAgentStore()
+	ctx := context.Background()
+	createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+	if _, err := store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now().Add(-time.Hour)); !errors.Is(err, ErrTenantAgentEnrolling) {
+		t.Fatalf("error = %v, want ErrTenantAgentEnrolling", err)
+	}
+	if _, err := store.ActivateTenantAgent(ctx, "tenant-a", "claim-1"); err != nil {
+		t.Fatalf("the enrollment keeps its claim: %v", err)
+	}
+}
+
+func TestTenantAgentStore_BeginRetireTakesOverAStaleEnrollment(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTenantAgentStore()
+	ctx := context.Background()
+	createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+	held, err := store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("BeginRetireTenantAgent() error = %v", err)
+	}
+	if held.State != TenantAgentRetiring || held.IsActive() || held.Principal != "tenant-agent-a" {
+		t.Fatalf("held = %+v, want the retiring appointment", held)
+	}
+	again, err := store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now().Add(-time.Hour))
+	if err != nil || again.State != TenantAgentRetiring {
+		t.Fatalf("a retry of retirement = %+v, %v; want it retiring", again, err)
+	}
+}
+
+func TestTenantAgentStore_FinishRetireDeletesOnlyTheRetiringRecord(t *testing.T) {
+	t.Parallel()
+
+	store := NewInMemoryTenantAgentStore()
+	ctx := context.Background()
+	if err := store.CreateTenantAgent(ctx, "tenant-a", testTenantAgent("tenant-agent-a")); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	held, err := store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now())
+	if err != nil {
+		t.Fatalf("BeginRetireTenantAgent() error = %v", err)
+	}
+	if err := store.FinishRetireTenantAgent(ctx, "tenant-a", testTenantAgent("tenant-agent-a")); err == nil {
+		t.Fatal("FinishRetireTenantAgent() accepted a record that is not retiring")
+	}
+
+	// A record replaced after retirement began is not the one retired.
+	if err := store.DeleteTenantAgent(ctx, "tenant-a"); err != nil {
+		t.Fatalf("DeleteTenantAgent() error = %v", err)
+	}
+	if err := store.CreateTenantAgent(ctx, "tenant-a", testTenantAgent("tenant-agent-b")); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	if err := store.FinishRetireTenantAgent(ctx, "tenant-a", held); err != nil {
+		t.Fatalf("FinishRetireTenantAgent() error = %v", err)
+	}
+	if got, err := store.GetTenantAgent(ctx, "tenant-a"); err != nil || got.Principal != "tenant-agent-b" {
+		t.Fatalf("GetTenantAgent() = %+v, %v; want the new appointment kept", got, err)
+	}
+
+	held, err = store.BeginRetireTenantAgent(ctx, "tenant-a", time.Now())
+	if err != nil {
+		t.Fatalf("BeginRetireTenantAgent() error = %v", err)
+	}
+	if err := store.FinishRetireTenantAgent(ctx, "tenant-a", held); err != nil {
+		t.Fatalf("FinishRetireTenantAgent() error = %v", err)
+	}
+	if _, err := store.GetTenantAgent(ctx, "tenant-a"); !errors.Is(err, ErrTenantAgentUnknown) {
+		t.Fatalf("GetTenantAgent() error = %v, want the retired record gone", err)
+	}
+}
+
 func TestTenantAgentStore_TenantsAreIsolated(t *testing.T) {
 	t.Parallel()
 

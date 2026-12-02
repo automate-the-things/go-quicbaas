@@ -47,6 +47,22 @@ type TenantAgentStore interface {
 	// and the timestamps into the struct it is given). A record changed or
 	// replaced since then is left alone, and that is not an error.
 	ReleaseTenantAgent(ctx context.Context, tenantID string, claimed *TenantAgent) error
+
+	// ActivateTenantAgent moves the enrolling appointment written by the
+	// attempt claimID to active and returns it. It refuses with
+	// ErrTenantAgentClaimLost when the record is gone, another attempt
+	// wrote it, or it is no longer enrolling.
+	ActivateTenantAgent(ctx context.Context, tenantID, claimID string) (*TenantAgent, error)
+
+	// BeginRetireTenantAgent moves the appointment to retiring and returns
+	// it. An active, legacy or already-retiring record is taken; an
+	// enrolling record is refused with ErrTenantAgentEnrolling unless it
+	// was last written before staleBefore, when it is taken over.
+	BeginRetireTenantAgent(ctx context.Context, tenantID string, staleBefore time.Time) (*TenantAgent, error)
+
+	// FinishRetireTenantAgent removes the appointment only while it is
+	// byte-for-byte the retiring record BeginRetireTenantAgent returned.
+	FinishRetireTenantAgent(ctx context.Context, tenantID string, held *TenantAgent) error
 }
 
 // tenantAgentStore is the single KV-backed TenantAgentStore. Like the agent
@@ -292,6 +308,94 @@ func (s *tenantAgentStore) deleteTenantAgent(ctx context.Context, tenantID strin
 		return &AgentCatalogStoreError{Message: "failed to delete tenant agent: " + err.Error(), Cause: err}
 	}
 	return nil
+}
+
+// ActivateTenantAgent implements TenantAgentStore.
+func (s *tenantAgentStore) ActivateTenantAgent(ctx context.Context, tenantID, claimID string) (*TenantAgent, error) {
+	agent, err := s.swapTenantAgent(ctx, tenantID, func(held *TenantAgent) error {
+		if held == nil || claimID == "" || held.ClaimID != claimID || held.State != TenantAgentEnrolling {
+			return ErrTenantAgentClaimLost
+		}
+		held.State = TenantAgentActive
+		return nil
+	})
+	s.audit(ctx, AuditActionUpdate, tenantID, err)
+	return agent, err
+}
+
+// BeginRetireTenantAgent implements TenantAgentStore.
+func (s *tenantAgentStore) BeginRetireTenantAgent(ctx context.Context, tenantID string, staleBefore time.Time) (*TenantAgent, error) {
+	agent, err := s.swapTenantAgent(ctx, tenantID, func(held *TenantAgent) error {
+		if held == nil {
+			return &UnknownTenantAgentError{TenantID: normalizeStoreTenant(tenantID)}
+		}
+		if held.State == TenantAgentEnrolling && !held.UpdatedAt.Before(staleBefore) {
+			return ErrTenantAgentEnrolling
+		}
+		held.State = TenantAgentRetiring
+		return nil
+	})
+	s.audit(ctx, AuditActionUpdate, tenantID, err)
+	return agent, err
+}
+
+// FinishRetireTenantAgent implements TenantAgentStore.
+func (s *tenantAgentStore) FinishRetireTenantAgent(ctx context.Context, tenantID string, held *TenantAgent) error {
+	var err error
+	if held == nil || held.State != TenantAgentRetiring {
+		err = &InputValidationError{Field: "tenant_agent", Message: "must be the retiring record"}
+	} else {
+		err = s.releaseTenantAgent(ctx, tenantID, held)
+	}
+	s.audit(ctx, AuditActionDelete, tenantID, err)
+	return err
+}
+
+// swapTenantAgent reads the tenant's record, lets decide change it (held is
+// nil when there is none) and writes the change with compare-and-swap,
+// reading again when another writer got in between. It returns the record
+// as written.
+func (s *tenantAgentStore) swapTenantAgent(ctx context.Context, tenantID string, decide func(held *TenantAgent) error) (*TenantAgent, error) {
+	if err := s.begin(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	tenant := normalizeStoreTenant(tenantID)
+	key, err := tenantAgentKey(tenant)
+	if err != nil {
+		return nil, err
+	}
+	if s.swapper == nil {
+		return nil, &AgentCatalogStoreError{Message: "tenant agents need a store that can decide a write; this one cannot guard a write"}
+	}
+
+	unlock := s.recordMu.lock(tenant)
+	defer unlock()
+
+	for attempt := 0; attempt < maxConclusionSwapAttempts; attempt++ {
+		held, raw, err := s.loadTenantAgent(ctx, key, tenant)
+		if err != nil && !errors.Is(err, ErrTenantAgentUnknown) {
+			return nil, err
+		}
+		if err := decide(held); err != nil {
+			return nil, err
+		}
+		held.UpdatedAt = s.now()
+		data, err := json.Marshal(held)
+		if err != nil {
+			return nil, &AgentCatalogStoreError{Message: "failed to marshal tenant agent: " + err.Error(), Cause: err}
+		}
+		written, err := s.swapper.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			if qerrors.IsNotFound(err) {
+				continue
+			}
+			return nil, &AgentCatalogStoreError{Message: "failed to write tenant agent: " + err.Error(), Cause: err}
+		}
+		if written {
+			return held, nil
+		}
+	}
+	return nil, &AgentCatalogStoreError{Message: "tenant agent write is contended; the record kept changing under it"}
 }
 
 // audit emits exactly one store event per mutating call, recording a refused
