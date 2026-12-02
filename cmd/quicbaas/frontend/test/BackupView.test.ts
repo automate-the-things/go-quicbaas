@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent, within, cleanup } from '@testing-library/svelte';
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
   getSDKClient: vi.fn(),
@@ -331,6 +331,30 @@ describe('BackupView', () => {
     expect(second).toBeDisabled();
     expect(second.getAttribute('title')).toContain('no shard data');
     expect(first).toBeEnabled();
+  });
+
+  it('keeps Create and every Restore disabled across a remount while a restore runs', async () => {
+    let resolve!: (v: unknown) => void;
+    mockRestore.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Restore' })[0]);
+    await fireEvent.click(within(restoreDialog()).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    cleanup();
+
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    expect(mockCreate).not.toHaveBeenCalled();
+
+    resolve({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
   });
 });
 
