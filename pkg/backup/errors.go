@@ -181,3 +181,16 @@ func (e *NoShardsError) Error() string {
 	}
 	return e.Op + ": backup contains no shards: nothing to back up or restore"
 }
+
+// BackupNotFoundError reports that a backup's metadata object does not
+// exist. Only a missing metadata object is reported this way: a metadata
+// read that fails for any other reason, or metadata that cannot be decoded,
+// is returned as its own error.
+type BackupNotFoundError struct {
+	ID string // The backup that was looked up
+}
+
+// Error implements the error interface.
+func (e *BackupNotFoundError) Error() string {
+	return "backup " + e.ID + " not found"
+}

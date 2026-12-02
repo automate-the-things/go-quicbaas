@@ -1870,3 +1870,80 @@ func TestMockStorage_DeleteCoverage(t *testing.T) {
 	_, err = storage.Get("del-key")
 	assert.Error(t, err)
 }
+
+// TestBackupManager_GetBackup pins the direct metadata lookup: a missing
+// backup is BackupNotFoundError, and a metadata read or decode failure is
+// returned as itself, never as not found.
+func TestBackupManager_GetBackup(t *testing.T) {
+	t.Run("found", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		created, err := manager.CreateBackup(ctx, BackupTypeFull)
+		require.NoError(t, err)
+
+		got, err := manager.GetBackup(ctx, created.ID)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, created.ID, got.ID)
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+
+		got, err := manager.GetBackup(context.Background(), "nonexistent-backup")
+		assert.Nil(t, got)
+		var notFound *BackupNotFoundError
+		require.True(t, errors.As(err, &notFound), "expected *BackupNotFoundError, got %T: %v", err, err)
+		assert.Equal(t, "nonexistent-backup", notFound.ID)
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		const id = "corrupt-backup"
+		require.NoError(t, manager.backend.PutWithContext(ctx, manager.metadataKey(id), bytes.NewReader([]byte("{not json"))))
+
+		got, err := manager.GetBackup(ctx, id)
+		require.Error(t, err)
+		assert.Nil(t, got)
+		var notFound *BackupNotFoundError
+		assert.False(t, errors.As(err, &notFound), "corrupt metadata must not read as not found: %v", err)
+
+		// The list keeps skipping a backup whose metadata cannot be read.
+		list, err := manager.ListBackups(ctx, 0)
+		require.NoError(t, err)
+		for _, b := range list.Backups {
+			assert.NotEqual(t, id, b.ID)
+		}
+	})
+
+	t.Run("read failure", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		created, err := manager.CreateBackup(ctx, BackupTypeFull)
+		require.NoError(t, err)
+
+		failing := &MockStorageWithErrors{MockStorage: NewMockStorage()}
+		require.NoError(t, failing.PutWithContext(ctx, manager.metadataKey(created.ID), bytes.NewReader([]byte("{}"))))
+		readErr := errors.New("metadata read refused")
+		failing.SetGetError(readErr)
+		manager.backend = failing
+
+		got, err := manager.GetBackup(ctx, created.ID)
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, readErr)
+		var notFound *BackupNotFoundError
+		assert.False(t, errors.As(err, &notFound), "a read failure must not read as not found: %v", err)
+
+		list, err := manager.ListBackups(ctx, 0)
+		require.NoError(t, err)
+		assert.Empty(t, list.Backups, "the list skips a backup whose metadata cannot be read")
+	})
+}

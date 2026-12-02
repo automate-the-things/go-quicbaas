@@ -309,6 +309,7 @@ type stubDurableBackups struct {
 	list       []*backup.Backup
 	verify     *backup.VerificationResult
 	listErr    error
+	getErr     error
 	deleteErr  error
 	verifyErr  error
 	restoreErr error
@@ -342,6 +343,22 @@ func (s *stubDurableBackups) ListBackups(_ context.Context, _ int) (*backup.Back
 		return nil, s.listErr
 	}
 	return &backup.BackupList{Backups: s.list, TotalCount: len(s.list)}, nil
+}
+
+func (s *stubDurableBackups) GetBackup(_ context.Context, backupID string) (*backup.Backup, error) {
+	s.lists++
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
+	if s.listErr != nil {
+		return nil, s.listErr
+	}
+	for _, b := range s.list {
+		if b != nil && b.ID == backupID {
+			return b, nil
+		}
+	}
+	return nil, &backup.BackupNotFoundError{ID: backupID}
 }
 
 func (s *stubDurableBackups) DeleteBackup(_ context.Context, backupID string) error {
@@ -748,6 +765,30 @@ func TestQRDBBackupServicerProxy_VerifyUsesDurableManager(t *testing.T) {
 	assert.Same(t, stub.verify, vr)
 	assert.Equal(t, []string{"VerifyBackup"}, stub.calls)
 	assert.Equal(t, []string{"node-id"}, stub.ids)
+}
+
+// A durable backup whose metadata cannot be read answers the read failure,
+// not BackupNotFoundError, and the operation never reaches the manager.
+func TestQRDBBackupServicerProxy_ReadFailureIsNotNotFound(t *testing.T) {
+	readErr := errors.New("metadata read refused")
+	durable := &stubDurableBackups{
+		list:   []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{0: {}}}},
+		getErr: readErr,
+	}
+	p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+	ctx := context.Background()
+
+	_, getErr := p.GetBackup(ctx, "bk-1")
+	deleteErr := p.DeleteBackup(ctx, "bk-1")
+	_, restoreErr := p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1"})
+	_, verifyErr := p.VerifyBackup(ctx, "bk-1")
+	for name, err := range map[string]error{"get": getErr, "delete": deleteErr, "restore": restoreErr, "verify": verifyErr} {
+		assert.ErrorIs(t, err, readErr, name)
+		assert.False(t, errors.As(err, new(*qrdbservice.BackupNotFoundError)), "%s: a read failure must not answer not found: %v", name, err)
+	}
+	assert.Empty(t, durable.deletes, "a failed read must never reach the manager's delete")
+	assert.Empty(t, durable.restores, "a failed read must never reach the manager's restore")
+	assert.Empty(t, durable.verifies, "a failed read must never reach the manager's verify")
 }
 
 func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {

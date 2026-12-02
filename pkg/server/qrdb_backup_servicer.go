@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -59,6 +60,7 @@ type qrdbDurableBackups interface {
 	CreateBackup(ctx context.Context, backupType backup.BackupType) (*backup.Backup, error)
 	RestoreBackup(ctx context.Context, backupID string, opts *backup.RestoreOptions) error
 	ListBackups(ctx context.Context, limit int) (*backup.BackupList, error)
+	GetBackup(ctx context.Context, backupID string) (*backup.Backup, error)
 	DeleteBackup(ctx context.Context, backupID string) error
 	VerifyBackup(ctx context.Context, backupID string) (*backup.VerificationResult, error)
 }
@@ -91,25 +93,25 @@ func qrdbBackupInfoFromDurable(b *backup.Backup) qrdbservice.BackupInfo {
 }
 
 // durableBackupByID returns the durable backup with the given ID. An empty
-// ID answers BackupEmptyIDError and an unknown ID BackupNotFoundError, as
-// the node's qrdb backup service answers. The manager has no exported
-// single-backup read, so the backup is found in the manager's list.
+// ID answers BackupEmptyIDError and a missing backup BackupNotFoundError, as
+// the node's qrdb backup service answers. A metadata read that fails for any
+// other reason is returned as itself, never as not found.
 func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (*backup.Backup, error) {
 	if id == "" {
 		return nil, &qrdbservice.BackupEmptyIDError{}
 	}
-	list, err := mgr.ListBackups(ctx, 0)
+	b, err := mgr.GetBackup(ctx, id)
 	if err != nil {
+		var nf *backup.BackupNotFoundError
+		if errors.As(err, &nf) {
+			return nil, &qrdbservice.BackupNotFoundError{ID: id}
+		}
 		return nil, err
 	}
-	if list != nil {
-		for _, b := range list.Backups {
-			if b != nil && b.ID == id {
-				return b, nil
-			}
-		}
+	if b == nil {
+		return nil, &qrdbservice.BackupNotFoundError{ID: id}
 	}
-	return nil, &qrdbservice.BackupNotFoundError{ID: id}
+	return b, nil
 }
 
 // durableShardsRestored counts the shards of b a durable restore restored. It
@@ -281,8 +283,7 @@ func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservic
 }
 
 // GetBackup reads a durable backup when a durable manager is configured,
-// and otherwise delegates to the node's backup service. The manager has no
-// exported single-backup read, so the proxy finds the backup in its list.
+// and otherwise delegates to the node's backup service.
 func (p *qrdbBackupServicerProxy) GetBackup(ctx context.Context, id string) (*qrdbservice.BackupInfo, error) {
 	if mgr := p.durableManager(); mgr != nil {
 		b, err := durableBackupByID(ctx, mgr, id)

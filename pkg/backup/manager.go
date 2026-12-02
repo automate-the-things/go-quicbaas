@@ -873,6 +873,21 @@ func (m *BackupManager) ListBackups(ctx context.Context, limit int) (*BackupList
 	return m.listBackups(ctx, limit, "")
 }
 
+// GetBackup reads one backup's metadata by ID. Only a backup whose metadata
+// object does not exist returns BackupNotFoundError; metadata that cannot be
+// read or decoded returns that error, so a storage failure is never reported
+// as a missing backup.
+func (m *BackupManager) GetBackup(ctx context.Context, backupID string) (*Backup, error) {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, &ManagerClosedError{Op: "GetBackup"}
+	}
+	m.mu.RUnlock()
+
+	return m.getBackupMetadata(ctx, backupID)
+}
+
 // DeleteBackup deletes a backup.
 func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error {
 	m.mu.RLock()
@@ -1377,6 +1392,9 @@ func (m *BackupManager) getBackupMetadata(ctx context.Context, backupID string) 
 
 	reader, err := m.backend.GetWithContext(ctx, m.metadataKey(backupID))
 	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, &BackupNotFoundError{ID: backupID}
+		}
 		return nil, api.NewOperationFailedError("get backup metadata", err)
 	}
 	defer reader.Close()
