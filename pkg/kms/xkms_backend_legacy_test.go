@@ -53,6 +53,104 @@ func seedLegacySymmetricKey(t *testing.T, backend *XKMSBackend, name string, ver
 	return ciphertext
 }
 
+// seedEncodedLegacySymmetricKey stores keyID, an ID whose go-xkms name is
+// encoded, under the legacy type with the ownership record the backend wrote
+// before the upgrade (as parent's version when parent is set), and returns
+// ciphertext it encrypted plus its attributes.
+func seedEncodedLegacySymmetricKey(t *testing.T, backend *XKMSBackend, keyID, parent string, version int, plaintext []byte) ([]byte, *xkmssdk.KeyAttributes) {
+	t.Helper()
+	ctx := context.Background()
+	attrs := backend.xkmsKeyAttributes(keyID, AlgAES256GCM)
+	attrs.KeyType = legacySymmetricKeyType
+	_, encoded := decodeXKMSKeyName(attrs.CN)
+	require.True(t, encoded)
+	_, err := dbxkms.GenerateSymmetricKey(ctx, "software", attrs)
+	require.NoError(t, err)
+	require.NoError(t, backend.claimXKMSKeyAs(ctx, attrs, parent))
+	encrypted, err := dbxkms.Encrypt(ctx, backend.xkmsKeyIdentity(attrs), plaintext, &xkmssdk.EncryptOptions{})
+	require.NoError(t, err)
+	if encrypted.Metadata == nil {
+		encrypted.Metadata = make(map[string][]byte)
+	}
+	encrypted.Metadata[keyVersionMetadataKey] = []byte{byte('0' + version)}
+	ciphertext, err := backend.serializeEncryptedData(encrypted)
+	require.NoError(t, err)
+	return ciphertext, attrs
+}
+
+// An encoded tenant key stored under the legacy type keeps resolving, and
+// decrypts, encrypts, rotates and deletes, after the cached lookup.
+func TestXKMSBackend_AnEncodedLegacyKeyStaysUsableAfterTheUpgrade(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+	const id = "tenant/acme/legacy"
+	plaintext := []byte("legacy tenant secret")
+	ct, attrs := seedEncodedLegacySymmetricKey(t, backend, id, "", 1, plaintext)
+
+	_, err = backend.GetKeyMetadata(ctx, id)
+	require.NoError(t, err)
+	_, err = backend.GetKeyMetadata(ctx, id)
+	require.NoError(t, err, "the cached lookup must still find the legacy key")
+
+	got, err := backend.Decrypt(ctx, id, ct, nil)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, got)
+
+	ct2, err := backend.Encrypt(ctx, id, plaintext, nil)
+	require.NoError(t, err)
+	got, err = backend.Decrypt(ctx, id, ct2, nil)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, got)
+
+	_, err = backend.RotateKey(ctx, id)
+	require.NoError(t, err)
+
+	require.NoError(t, backend.DeleteKey(ctx, id))
+	owned, err := backend.ownsXKMSKey(ctx, attrs.CN, backend.xkmsKeyIdentity(attrs), true)
+	require.NoError(t, err)
+	require.False(t, owned, "the legacy ownership record must be released")
+}
+
+// A rotated version of an encoded legacy key, stored under the legacy type
+// with its version record, still decrypts.
+func TestXKMSBackend_AnEncodedLegacyRotatedVersionStillDecrypts(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+	const id = "tenant/acme/rotated"
+	plaintext := []byte("rotated tenant secret")
+	seedEncodedLegacySymmetricKey(t, backend, id, "", 1, plaintext)
+	ct2, _ := seedEncodedLegacySymmetricKey(t, backend, backend.buildVersionedKeyID(id, 2), id, 2, plaintext)
+
+	got, err := backend.Decrypt(ctx, id, ct2, nil)
+	require.NoError(t, err)
+	require.Equal(t, plaintext, got)
+}
+
+// Deleting an encoded legacy key that is not cached releases its legacy
+// ownership record, so the key no longer resolves.
+func TestXKMSBackend_DeletingAnUncachedEncodedLegacyKeyReleasesItsRecord(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+	const id = "tenant/acme/gone"
+	_, attrs := seedEncodedLegacySymmetricKey(t, backend, id, "", 1, []byte("gone"))
+
+	require.NoError(t, backend.DeleteKey(ctx, id))
+	owned, err := backend.ownsXKMSKey(ctx, attrs.CN, backend.xkmsKeyIdentity(attrs), true)
+	require.NoError(t, err)
+	require.False(t, owned, "the legacy ownership record must be released")
+	_, err = backend.GetKeyMetadata(ctx, id)
+	require.Error(t, err)
+}
+
 // A key stored before the upgrade, and the data it encrypted, stay usable
 // after it: the backend finds the key under its old type, decrypts what it
 // encrypted, encrypts new data with it and deletes it.
