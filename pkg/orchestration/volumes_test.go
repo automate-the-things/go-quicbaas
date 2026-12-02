@@ -128,6 +128,40 @@ func newTestAttacher(t *testing.T, p VolumeProvider) *VolumeAttacher {
 	return a
 }
 
+// A replicated provider that encrypts hands Attach the ciphertext device, so
+// a raw claim on it would export the encrypted bytes: attach refuses it
+// before touching the provider.
+func TestVolumeAttacherRefusesRawClaimOnEncryptedReplicatedVolume(t *testing.T) {
+	ctx := context.Background()
+	raw := []VolumeClaim{{Name: "blk", SizeBytes: 1 << 20, Target: "/dev/blk"}}
+
+	p := newFakeVolumeProvider()
+	a := newTestAttacher(t, fakeReplicatedProvider{p})
+	a.SetEncrypted(true)
+	if _, err := a.Attach(ctx, raw); !errors.Is(err, ErrVolumeUnsupported) {
+		t.Fatalf("Attach = %v, want ErrVolumeUnsupported", err)
+	}
+	if countCalls(p.calls, "provision ") != 0 || countCalls(p.calls, "attach ") != 0 {
+		t.Fatalf("calls = %v, want none before the refusal", p.calls)
+	}
+
+	// Without encryption the raw claim attaches.
+	p = newFakeVolumeProvider()
+	a = newTestAttacher(t, fakeReplicatedProvider{p})
+	a.SetEncrypted(false)
+	if _, err := a.Attach(ctx, raw); err != nil {
+		t.Fatalf("unencrypted raw Attach: %v", err)
+	}
+
+	// An encrypted filesystem claim attaches.
+	p = newFakeVolumeProvider()
+	a = newTestAttacher(t, fakeReplicatedProvider{p})
+	a.SetEncrypted(true)
+	if _, err := a.Attach(ctx, []VolumeClaim{{Name: "data", SizeBytes: 1 << 20, FSType: "ext4", Target: "/d"}}); err != nil {
+		t.Fatalf("encrypted ext4 Attach: %v", err)
+	}
+}
+
 func TestVolumeClaimValidate(t *testing.T) {
 	cases := []struct {
 		name  string
