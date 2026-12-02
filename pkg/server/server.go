@@ -426,6 +426,11 @@ type Server struct {
 	// workspaces, stopped at shutdown.
 	orchWorkspaceSweep *orchestrationSweeps
 
+	// tenantCreationRecovery retries the interrupted tenant creations the
+	// boot resume skipped or could not finish; see
+	// tenant_creation_recovery.go. It is stopped at shutdown.
+	tenantCreationRecovery *orchestrationSweeps
+
 	// sdlcLabelSweeps is the SDLC module's forge-label reconciliation
 	// goroutine, started by startSDLC and stopped before the module detaches.
 	sdlcLabelSweeps *sdlcLabelSweeps
@@ -1336,6 +1341,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		// closed under an in-progress initializeIAMComponents write, which
 		// panics the whole test binary rather than merely failing a test.
 		s.initWG.Wait()
+
+		// Stop retrying interrupted tenant creations before the stores
+		// they write to close.
+		s.stopTenantCreationRecovery()
 
 		s.logger.Info("Initiating graceful shutdown...")
 		startTime := time.Now()

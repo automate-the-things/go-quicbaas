@@ -913,7 +913,12 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.logger.Info("Interrupted tenant creation finished", "tenant", id)
 	}
 	if resumeErr != nil {
-		s.logger.WithError(resumeErr).Warn("Interrupted tenant creations not finished; affected tenants refuse updates until a later boot finishes them or they are deleted")
+		s.logger.WithError(resumeErr).Warn("Interrupted tenant creations not finished; affected tenants refuse updates until a later pass finishes them or they are deleted")
+	}
+	// A creation skipped above because its dead creator's claim was still
+	// live is finished by the recovery loop once that claim expires.
+	if s.currentStoreResolver() != nil {
+		s.startTenantCreationRecovery(tenantManager)
 	}
 
 	s.logger.Info("IAM components initialized successfully")

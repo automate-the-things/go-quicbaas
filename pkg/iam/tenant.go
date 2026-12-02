@@ -542,46 +542,91 @@ func tenantCreationClaimFailure(op, tenantID string, err error) error {
 // it refuses to resume anything, since it could not tell a running creation
 // from an interrupted one.
 func (m *DefaultTenantManager) ResumeInterruptedCreations(ctx context.Context) ([]string, error) {
+	resumed, _, err := m.resumeInterrupted(ctx)
+	return resumed, err
+}
+
+// TenantCreationRecoveryInterval is how often RecoverInterruptedCreations
+// should be ticked. It is well under the creation claim's lease, so a
+// creation skipped because a dead creator's claim was still live is
+// finished soon after that claim expires.
+const TenantCreationRecoveryInterval = time.Minute
+
+// RecoverInterruptedCreations retries, on every tick, the interrupted
+// creations a resume pass could not finish: those skipped because another
+// node's claim was still live (a creator that died inside its lease), and
+// those whose step failed. report is called after a pass that finished a
+// tenant or met an error. It returns when ctx is done, when a pass leaves
+// nothing pending, or when the manager has no creation claims.
+func (m *DefaultTenantManager) RecoverInterruptedCreations(ctx context.Context, tick <-chan time.Time, report func(resumed []string, err error)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+		}
+		resumed, pending, err := m.resumeInterrupted(ctx)
+		if len(resumed) > 0 || err != nil {
+			report(resumed, err)
+		}
+		var cfg *TenantCreationClaimConfigError
+		if errors.As(err, &cfg) {
+			return
+		}
+		if pending == 0 && err == nil {
+			return
+		}
+	}
+}
+
+// resumeInterrupted runs one resume pass. pending counts the tenants still
+// being created after it: skipped because another node holds a live claim,
+// or failed.
+func (m *DefaultTenantManager) resumeInterrupted(ctx context.Context) (resumed []string, pending int, err error) {
 	const op = "iam.ResumeInterruptedCreations"
 	tenants, err := m.storage.ListTenants(ctx, ListOptions{})
 	if err != nil {
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to list tenants")
+		return nil, 0, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to list tenants")
 	}
-	var resumed []string
 	var errs []error
 	for _, tenant := range tenants {
 		if tenant == nil || !tenant.Provisioning {
 			continue
 		}
 		if m.creationClaims == nil {
-			return nil, dberrors.Wrapf(&TenantCreationClaimConfigError{Field: "TenantCreationClaims"}, dberrors.ErrInternal, op, "interrupted tenant creations cannot be resumed without creation claims")
+			return nil, 0, dberrors.Wrapf(&TenantCreationClaimConfigError{Field: "TenantCreationClaims"}, dberrors.ErrInternal, op, "interrupted tenant creations cannot be resumed without creation claims")
 		}
-		done, err := m.resumeCreation(ctx, tenant.ID)
+		done, busy, err := m.resumeCreation(ctx, tenant.ID)
 		if err != nil {
 			errs = append(errs, err)
+			pending++
+			continue
+		}
+		if busy {
+			pending++
 			continue
 		}
 		if done {
 			resumed = append(resumed, tenant.ID)
 		}
 	}
-	return resumed, errors.Join(errs...)
+	return resumed, pending, errors.Join(errs...)
 }
 
 // resumeCreation finishes one interrupted creation under its claim. It
-// reports false, with no error, when another node holds a live claim on the
-// tenant or the tenant is no longer being created. A failed step is not
-// undone: the record keeps the flag, so it stays unusable and the next boot
-// retries it.
-func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID string) (bool, error) {
+// reports busy when another node holds a live claim on the tenant, and
+// neither done nor busy when the tenant is no longer being created. A failed
+// step is not undone: the record keeps the flag, so it stays unusable and
+// the next pass retries it.
+func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID string) (done, busy bool, err error) {
 	const op = "iam.ResumeInterruptedCreations"
 	claim, err := m.creationClaims.TakeOver(ctx, tenantID)
 	if err != nil {
-		var busy *TenantCreationInProgressError
-		if errors.As(err, &busy) {
-			return false, nil
+		var inProgress *TenantCreationInProgressError
+		if errors.As(err, &inProgress) {
+			return false, true, nil
 		}
-		return false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to claim tenant creation: %s", tenantID)
+		return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to claim tenant creation: %s", tenantID)
 	}
 	defer releaseTenantCreationClaim(ctx, claim)
 	ctx, cancel := context.WithTimeout(ctx, tenantCreationWorkTimeout)
@@ -591,16 +636,16 @@ func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID stri
 	tenant, err := m.storage.GetTenant(ctx, tenantID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
-			return false, nil
+			return false, false, nil
 		}
-		return false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to read tenant: %s", tenantID)
+		return false, false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to read tenant: %s", tenantID)
 	}
 	if tenant == nil || !tenant.Provisioning {
-		return false, nil
+		return false, false, nil
 	}
 	if m.provisioner != nil || m.dekProvisioner != nil {
 		// Those steps are not known to be idempotent, so they are not redone.
-		return false, &dberrors.QBError{
+		return false, false, &dberrors.QBError{
 			Code:    dberrors.ErrConflict,
 			Op:      op,
 			Err:     &IAMMessageError{Message: "tenant creation was interrupted before its database and key steps could be confirmed: " + tenantID},
@@ -609,22 +654,22 @@ func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID stri
 	}
 	if m.roleSeeder != nil {
 		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant built-in roles: %s", tenantID)
+			return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant built-in roles: %s", tenantID)
 		}
 	}
 	if m.promptSeeder != nil {
 		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
-			return false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant prompt set: %s", tenantID)
+			return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant prompt set: %s", tenantID)
 		}
 	}
 	if err := claim.Held(ctx); err != nil {
-		return false, dberrors.Wrapf(err, dberrors.ErrConflict, op, "tenant creation was taken over before it completed: %s", tenantID)
+		return false, false, dberrors.Wrapf(err, dberrors.ErrConflict, op, "tenant creation was taken over before it completed: %s", tenantID)
 	}
 	ready := *tenant
 	ready.Provisioning = false
 	ready.Updated = time.Now()
 	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
-		return false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to record tenant creation complete: %s", tenantID)
+		return false, false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to record tenant creation complete: %s", tenantID)
 	}
 	if len(m.createdObservers) > 0 {
 		observerCtx := context.WithoutCancel(ctx)
@@ -632,7 +677,7 @@ func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID stri
 			observer.TenantCreated(observerCtx, tenantID)
 		}
 	}
-	return true, nil
+	return true, false, nil
 }
 
 // GetTenant retrieves a tenant by ID.
