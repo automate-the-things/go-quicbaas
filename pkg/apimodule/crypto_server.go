@@ -50,12 +50,13 @@ var errNodeSignUnserved = status.Error(codes.Unimplemented,
 // the backend binds it the node answers InvalidArgument instead. Requests
 // with an empty context are served by the embedded server.
 //
-// It does not serve Sign or Verify either. The production crypto backend
+// It does not serve Sign or Verify to TCP peers either. The production crypto backend
 // signs with the key's original version even after RotateKey (it never
 // resolves the key metadata's current Version), and Verify ignores the
 // requested KeyVersion, so serving them would newly expose signing on a
 // stale key. Until the backend resolves the signing key version, the node
-// answers both RPCs Unimplemented.
+// answers both RPCs Unimplemented to TCP peers. Unix-socket peers were served
+// both through the legacy Crypto server before this mount and keep them.
 type nodeCryptoServer struct {
 	*grpcapi.CryptoServer
 }
@@ -94,14 +95,22 @@ func (nodeCryptoServer) VerifyHMAC(context.Context, *pb.VerifyHMACRequest) (*pb.
 	return nil, errNodeHMACUnserved
 }
 
-// Sign is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) Sign(context.Context, *pb.SignRequest) (*pb.SignResponse, error) {
-	return nil, errNodeSignUnserved
+// Sign is served to Unix-socket peers only; see nodeCryptoServer. The Unix
+// SDK called it through the legacy Crypto server before the node mounted
+// Crypto for TCP peers, so those peers keep that implementation unchanged.
+func (s nodeCryptoServer) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
+	if !isUnixPeer(ctx) {
+		return nil, errNodeSignUnserved
+	}
+	return s.CryptoServer.Sign(ctx, req)
 }
 
-// Verify is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) Verify(context.Context, *pb.VerifyRequest) (*pb.VerifyResponse, error) {
-	return nil, errNodeSignUnserved
+// Verify is served to Unix-socket peers only, as Sign is.
+func (s nodeCryptoServer) Verify(ctx context.Context, req *pb.VerifyRequest) (*pb.VerifyResponse, error) {
+	if !isUnixPeer(ctx) {
+		return nil, errNodeSignUnserved
+	}
+	return s.CryptoServer.Verify(ctx, req)
 }
 
 // errNodeRewrapUnserved is what the node answers for Rewrap.

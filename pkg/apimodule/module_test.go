@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -434,6 +435,48 @@ func TestModule_Crypto_SignVerifyUnimplementedOverGRPC(t *testing.T) {
 		assert.Equal(t, codes.Unimplemented, status.Code(err), "Rewrap: got %v", err)
 		assert.Equal(t, status.Convert(errNodeRewrapUnserved).Message(), status.Convert(err).Message())
 	})
+}
+
+// TestNodeCryptoServer_SignVerifyServedToUnixPeers proves a Unix-socket peer
+// keeps Sign and Verify: before the node mounted Crypto for TCP peers, the
+// Unix SDK reached both through the legacy Crypto server, so they still
+// reach the crypto service there. A TCP peer and a call with no peer are
+// still answered Unimplemented without reaching it.
+func TestNodeCryptoServer_SignVerifyServedToUnixPeers(t *testing.T) {
+	var signed, verified int
+	svc := &mocks.MockCryptoService{
+		SignFunc: func(_ context.Context, req *service.SignRequest) (*service.SignResponse, error) {
+			signed++
+			return &service.SignResponse{KeyID: req.KeyID, KeyVersion: 1, Signature: []byte("sig")}, nil
+		},
+		VerifyFunc: func(_ context.Context, req *service.VerifyRequest) (*service.VerifyResponse, error) {
+			verified++
+			return &service.VerifyResponse{KeyID: req.KeyID, KeyVersion: req.KeyVersion, Valid: true}, nil
+		},
+	}
+	srv := nodeCryptoServer{CryptoServer: grpcapi.NewCryptoServer(svc, testLogger(t))}
+	unixCtx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.UnixAddr{Name: "s", Net: "unix"}})
+	tcpCtx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4433}})
+
+	signResp, err := srv.Sign(unixCtx, &pb.SignRequest{KeyId: "k1", Message: []byte("m")})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("sig"), signResp.GetSignature())
+	verifyResp, err := srv.Verify(unixCtx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: []byte("sig"), KeyVersion: 1})
+	require.NoError(t, err)
+	assert.True(t, verifyResp.GetValid())
+	assert.Equal(t, 1, signed, "Sign over a Unix socket must reach the crypto service")
+	assert.Equal(t, 1, verified, "Verify over a Unix socket must reach the crypto service")
+
+	for name, ctx := range map[string]context.Context{"tcp peer": tcpCtx, "no peer": context.Background()} {
+		t.Run(name, func(t *testing.T) {
+			_, err := srv.Sign(ctx, &pb.SignRequest{KeyId: "k1", Message: []byte("m")})
+			assert.Equal(t, codes.Unimplemented, status.Code(err), "Sign: got %v", err)
+			_, err = srv.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: []byte("sig"), KeyVersion: 1})
+			assert.Equal(t, codes.Unimplemented, status.Code(err), "Verify: got %v", err)
+		})
+	}
+	assert.Equal(t, 1, signed, "Sign from a non-Unix peer must not reach the crypto service")
+	assert.Equal(t, 1, verified, "Verify from a non-Unix peer must not reach the crypto service")
 }
 
 // dataKeyCryptoService is a MockCryptoService that counts the data-key
