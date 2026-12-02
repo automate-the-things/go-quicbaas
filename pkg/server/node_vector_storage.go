@@ -424,7 +424,9 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 				// A writer that bypasses this node moves neither the
 				// revision nor, with a count-preserving swap, the count:
 				// re-read every kept vector at its listed version, then
-				// check the count once more.
+				// check the count once more. The write revision is read
+				// again after the re-reads, so a tracked write that began
+				// or ended during them also sends the scan round again.
 				ok, err := verifyScannedVectors(ctx, vc, req.Namespace, all)
 				if err != nil {
 					return nil, err
@@ -434,7 +436,7 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 					if err != nil {
 						return nil, err
 					}
-					if int(info.VectorCount) == count {
+					if r2, quiet2 := writes.revision(req.Namespace); int(info.VectorCount) == count && quiet2 && r2 == rev {
 						sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 						return all, nil
 					}
