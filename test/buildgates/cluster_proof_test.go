@@ -147,6 +147,10 @@ func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
 			t.Errorf("%s recipe does not set %s", target, env)
 		}
 	}
+	// The proof compares the nodes' commit with this checkout's.
+	if !strings.Contains(recipe, `export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)";`) {
+		t.Errorf("%s recipe does not export QUICBAAS_EXPECTED_COMMIT=\"$(GIT_COMMIT)\"", target)
+	}
 	if strings.Contains(recipe, "http://localhost:") {
 		t.Errorf("%s recipe exports a plain http:// node URL; the REST listeners are TLS-only", target)
 	}
@@ -195,6 +199,86 @@ func TestClusterComposeNodesServeFixtureCertificates(t *testing.T) {
 			if !env[want] {
 				t.Errorf("%s environment lacks %s", name, want)
 			}
+		}
+	}
+}
+
+// TestClusterImageTagIsPerRun guards that every QUICBAAS_CLUSTER_IMAGE export
+// in the Makefile carries RUN_ID_SLUG, so concurrent checkouts on one host
+// never share (and run) one another's cluster node image.
+func TestClusterImageTagIsPerRun(t *testing.T) {
+	const export = "export QUICBAAS_CLUSTER_IMAGE="
+	const want = `export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)";`
+	makefile := readRepoFile(t, "Makefile")
+	n := 0
+	for _, line := range strings.Split(makefile, "\n") {
+		i := strings.Index(line, export)
+		if i < 0 {
+			continue
+		}
+		n++
+		if !strings.HasPrefix(line[i:], want) {
+			t.Errorf("Makefile exports a cluster image without RUN_ID_SLUG: %s", strings.TrimSpace(line))
+		}
+	}
+	if n < 3 {
+		t.Errorf("Makefile has %d QUICBAAS_CLUSTER_IMAGE exports; want one in each of the 3 cluster targets", n)
+	}
+}
+
+// TestClusterComposeNodesShareOneTrustDomain guards that every cluster node
+// sets QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN, all to one value: first-boot IAM
+// bootstrap under TLS fails with ErrNoSPIFFETrustDomain without it.
+func TestClusterComposeNodesShareOneTrustDomain(t *testing.T) {
+	const key = "QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN="
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.cluster.yml")), &doc); err != nil {
+		t.Fatalf("decode docker-compose.cluster.yml: %v", err)
+	}
+	services, ok := doc["services"].(map[string]any)
+	if !ok {
+		t.Fatal("docker-compose.cluster.yml has no services map")
+	}
+	domain := ""
+	for _, name := range clusterNodeServices {
+		svc, ok := services[name].(map[string]any)
+		if !ok {
+			t.Fatalf("service %s is missing", name)
+		}
+		got := ""
+		list, _ := svc["environment"].([]any)
+		for _, e := range list {
+			if s, ok := e.(string); ok && strings.HasPrefix(s, key) {
+				got = strings.TrimPrefix(s, key)
+			}
+		}
+		if got == "" {
+			t.Errorf("%s environment does not set %s", name, key)
+			continue
+		}
+		if domain == "" {
+			domain = got
+		}
+		if got != domain {
+			t.Errorf("%s sets trust domain %q; the other nodes set %q", name, got, domain)
+		}
+	}
+}
+
+// TestClusterDeploymentProofAuthenticatesAndPinsTheCommit guards that the
+// deployment proof reads /api/v1/cluster/status (admin:status) as the tenant
+// operator, not anonymously, and requires the nodes to report this
+// checkout's commit (QUICBAAS_EXPECTED_COMMIT).
+func TestClusterDeploymentProofAuthenticatesAndPinsTheCommit(t *testing.T) {
+	src := readRepoFile(t, "test", "integration", "cluster", "deployment_proof_test.go")
+	for _, want := range []string{
+		`"QUICBAAS_EXPECTED_COMMIT"`,
+		"newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)",
+		"func dpStatus(ctx context.Context, client *http.Client, url string)",
+		`dpGetJSON(ctx, client, url+"/api/v1/cluster/status"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("deployment_proof_test.go lacks %q", want)
 		}
 	}
 }

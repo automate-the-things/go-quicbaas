@@ -32,6 +32,8 @@ services:
       - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node1.crt
       - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node1.key
       - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -88,6 +90,8 @@ services:
       - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node2.crt
       - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node2.key
       - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -145,6 +149,8 @@ services:
       - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node3.crt
       - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node3.key
       - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data
@@ -207,6 +213,8 @@ services:
       - QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node4.crt
       - QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node4.key
       - QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt
+      # One SPIFFE trust domain on every node, the fixture CA's (certfixture/topology.json): first-boot IAM bootstrap needs it under TLS.
+      - QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.integration
       - QUICBAAS_LOGGING_LEVEL=info
       - QUICBAAS_LOGGING_FORMAT=json
       - QUICBAAS_STORAGE_DATA_DIR=/data

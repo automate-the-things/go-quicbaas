@@ -53,6 +53,9 @@ import (
 const (
 	deploymentProofStateEnv   = "QUICBAAS_DEPLOYMENT_PROOF_STATE"
 	deploymentProofVersionEnv = "QUICBAAS_EXPECTED_VERSION"
+	// deploymentProofCommitEnv names this checkout's GIT_COMMIT, which every
+	// node must report.
+	deploymentProofCommitEnv = "QUICBAAS_EXPECTED_COMMIT"
 
 	deploymentProofKeyLeaderNodeID = "DEPLOYMENT_PROOF_LEADER_NODE_ID"
 	deploymentProofKeyLeaderURL    = "DEPLOYMENT_PROOF_LEADER_URL"
@@ -97,6 +100,9 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	// One build: every node reports the release version and one commit.
 	want := os.Getenv(deploymentProofVersionEnv)
 	require.NotEmpty(t, want, "%s must be set; run 'make integration-test-cluster-failover'", deploymentProofVersionEnv)
+	// The nodes must run this checkout's commit, not another checkout's image.
+	wantCommit := os.Getenv(deploymentProofCommitEnv)
+	require.NotEmpty(t, wantCommit, "%s must be set; run 'make integration-test-cluster-failover'", deploymentProofCommitEnv)
 	var commit string
 	for _, url := range urls {
 		v, err := dpVersion(t.Context(), url)
@@ -108,13 +114,15 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 			commit = v.GitCommit
 		}
 		assert.Equal(t, commit, v.GitCommit, "node %s runs another commit", url)
+		assert.Equal(t, wantCommit, v.GitCommit, "node %s runs another checkout's commit", url)
 	}
 	t.Logf("all three nodes run version %s, commit %s", want, commit)
 
 	// Formation: three distinct members and one agreed leader among them.
 	ids := make([]uint64, 0, len(urls))
+	statusClient := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
 	for _, url := range urls {
-		status, err := dpStatus(t.Context(), url)
+		status, err := dpStatus(t.Context(), statusClient, url)
 		require.NoError(t, err, "cluster status of %s", url)
 		require.NotZero(t, status.NodeID, "node %s reports no node ID", url)
 		require.NotContains(t, ids, status.NodeID, "node %s reports a node ID another node has", url)
@@ -198,12 +206,12 @@ func dpNodeURLs(t *testing.T) []string {
 }
 
 // dpGetJSON decodes one GET response from a node into out.
-func dpGetJSON(ctx context.Context, url string, out any) error {
+func dpGetJSON(ctx context.Context, client *http.Client, url string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := newInsecureHTTPClient(deploymentProofRequestTimeout).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -215,9 +223,9 @@ func dpGetJSON(ctx context.Context, url string, out any) error {
 }
 
 // dpStatus reads GET /api/v1/cluster/status from one node.
-func dpStatus(ctx context.Context, url string) (*dpStatusView, error) {
+func dpStatus(ctx context.Context, client *http.Client, url string) (*dpStatusView, error) {
 	var status dpStatusView
-	if err := dpGetJSON(ctx, url+"/api/v1/cluster/status", &status); err != nil {
+	if err := dpGetJSON(ctx, client, url+"/api/v1/cluster/status", &status); err != nil {
 		return nil, err
 	}
 	return &status, nil
@@ -226,7 +234,7 @@ func dpStatus(ctx context.Context, url string) (*dpStatusView, error) {
 // dpVersion reads GET /api/v1/version from one node.
 func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 	var v dpVersionView
-	if err := dpGetJSON(ctx, url+"/api/v1/version", &v); err != nil {
+	if err := dpGetJSON(ctx, newInsecureHTTPClient(deploymentProofRequestTimeout), url+"/api/v1/version", &v); err != nil {
 		return nil, err
 	}
 	return &v, nil
@@ -237,11 +245,13 @@ func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 // returns the leader's ID and the URL of the node reporting that ID as its own.
 func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint64, leaderURL string) {
 	t.Helper()
+	// /api/v1/cluster/status needs admin:status, which the tenant operator holds.
+	client := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
 		own := make(map[uint64]string, len(urls))
 		for _, url := range urls {
-			status, err := dpStatus(ctx, url)
+			status, err := dpStatus(ctx, client, url)
 			if err != nil {
 				return false, err
 			}

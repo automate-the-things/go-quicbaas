@@ -2243,7 +2243,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
-	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all 2>/dev/null || true; \
@@ -2328,7 +2328,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
-	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/deployment-proof.env"; \
@@ -2361,6 +2361,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
 	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
 	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
+	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
 	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
 	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_OneBuildFormsAndServes$$' ./test/integration/cluster/ || exit $$?; \
 	. "$$STATE_FILE"; \
@@ -2396,7 +2397,7 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
-	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/scheduler-proof.env"; \
