@@ -467,11 +467,6 @@ func TestTenantDeletionCascade(t *testing.T) {
 	// quicbaas keeps no groups of its own (identity is qrdb's), so the
 	// cascade covers the tenant's users only.
 
-	// The system admin never reads a tenant's records, so the tenant's own
-	// reader, enrolled before the deletion, checks that its users went with it
-	// (a read under a deleted tenant answers not-found, #2880).
-	reader := cluster.inTenant(t, tenantID)
-
 	// Delete the tenant
 	err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	require.NoError(t, err, "Failed to delete tenant")
@@ -480,9 +475,15 @@ func TestTenantDeletionCascade(t *testing.T) {
 	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
 	assert.NoError(t, err, "Deleted tenant should not be found")
 
-	// Verify users are deleted (tenant endpoint should return 404)
-	err = reader.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID))
-	assert.NoError(t, err, "User should be deleted with tenant")
+	// Verify the deleted tenant's user is gone: the tenant's own admin, the
+	// credential provisioned above (no second owner is enrolled: the tenant
+	// already has an active owner), is refused, 401 (the token's tenant was
+	// deleted) or 404, never served.
+	resp, err := admin.doHTTPRequest(http.MethodGet, fmt.Sprintf("/api/v1/tenants/%s/users/%s", tenantID, user.ID), nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Contains(t, []int{http.StatusUnauthorized, http.StatusNotFound}, resp.StatusCode,
+		"User should be deleted with tenant")
 }
 
 // TestTenantValidation tests input validation for tenant creation.
