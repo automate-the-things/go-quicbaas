@@ -204,6 +204,9 @@ func contextWithAuthorizedSubject(ctx context.Context, authzCtx *platformtoken.A
 	if authzCtx.TenantID != "" {
 		ctx = tenantctx.WithTenant(ctx, authzCtx.TenantID)
 	}
+	// Bind the full verified identity, scopes included, so later checks
+	// (argument authorization) see the same grant as the method check.
+	ctx = qrdbsdk.WithIdentity(ctx, authorizedContextToQRDBIdentity(authzCtx))
 	return ctx
 }
 
