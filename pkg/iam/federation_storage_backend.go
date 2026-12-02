@@ -35,7 +35,8 @@ const (
 	keyPrefixProviderRec     = KeyPrefixIAM + "fed/provider/"
 	keyPrefixProviderNameIdx = KeyPrefixIAM + "fed/provider_name/"
 	keyPrefixLinkRec         = KeyPrefixIAM + "fed/link/"
-	keyPrefixLinkExternalIdx = KeyPrefixIAM + "fed/link_ext/"
+	keyPrefixLinkExternalIdx = KeyPrefixIAM + "fed/link_ext2/"
+	keyPrefixLinkExtLegacy   = KeyPrefixIAM + "fed/link_ext/"
 	keyPrefixLinkUserIdx     = KeyPrefixIAM + "fed/link_user/"
 	keyPrefixFedState        = KeyPrefixIAM + "fed/state/"
 )
@@ -43,8 +44,26 @@ const (
 func providerRecKey(id string) string       { return keyPrefixProviderRec + id }
 func providerNameIdxKey(name string) string { return keyPrefixProviderNameIdx + name }
 func linkRecKey(id string) string           { return keyPrefixLinkRec + id }
+
+// linkExternalIdxKey is the external-id index key of (providerID,
+// externalID). The provider ID is length-prefixed, so the key decodes to one
+// pair only: no two distinct pairs share a key, whatever either part holds.
 func linkExternalIdxKey(providerID, externalID string) string {
-	return keyPrefixLinkExternalIdx + providerID + "/" + externalID
+	return linkExternalIdxProviderPrefix(providerID) + externalID
+}
+
+// linkExternalIdxProviderPrefix is the prefix every external-id index key of
+// providerID starts with, and that no key of another provider starts with.
+func linkExternalIdxProviderPrefix(providerID string) string {
+	return keyPrefixLinkExternalIdx + strconv.Itoa(len(providerID)) + ":" + providerID + "/"
+}
+
+// legacyLinkExternalIdxKey is the external-id index key written before the
+// length-prefixed encoding. It joins the parts with "/", so it does not
+// identify one pair; it is only read, and an entry under it counts only when
+// the record it names carries the pair asked for.
+func legacyLinkExternalIdxKey(providerID, externalID string) string {
+	return keyPrefixLinkExtLegacy + providerID + "/" + externalID
 }
 func linkUserIdxKey(userID uint64, id string) string { return linkUserIdxPrefix(userID) + id }
 func linkUserIdxPrefix(userID uint64) string {
@@ -74,6 +93,9 @@ var _ ProviderStorage = (*BackendProviderStorage)(nil)
 // the per-tenant name index used by GetProviderByName.
 func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *ExternalProvider) error {
 	if err := provider.Validate(); err != nil {
+		return err
+	}
+	if err := validateNewProviderID(provider.ID); err != nil {
 		return err
 	}
 	ctx = withTenant(ctx, provider.TenantID)
@@ -235,7 +257,11 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 		return ErrLinkAlreadyExists
 	}
 	extKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
-	if _, err := s.kv.Get(ctx, extKey); err == nil {
+	taken, err := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
+	if err != nil {
+		return err
+	}
+	if taken {
 		return &dberrors.QBError{
 			Code: dberrors.ErrAlreadyExists,
 			Op:   "iam.federation.link.create",
@@ -281,9 +307,23 @@ func (s *BackendFederationStorage) getRouted(ctx context.Context, fullID string)
 }
 
 // GetLinkByExternal routes by the request's context tenant (federation runs in
-// one tenant's request scope) and resolves the external index.
+// one tenant's request scope) and resolves the external index: the
+// length-prefixed key first, then the legacy key. It returns a link only when
+// the record carries both providerID and externalID; any other record reports
+// ErrLinkNotFound.
 func (s *BackendFederationStorage) GetLinkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
-	idData, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID))
+	link, err := s.resolveExternal(ctx, linkExternalIdxKey(providerID, externalID), providerID, externalID)
+	if err == nil || !dberrors.IsNotFound(err) {
+		return link, err
+	}
+	return s.resolveExternal(ctx, legacyLinkExternalIdxKey(providerID, externalID), providerID, externalID)
+}
+
+// resolveExternal reads the external-id index entry at key and the record it
+// names. A missing entry, a missing record, or a record whose provider or
+// external ID differs from the pair asked for reports ErrLinkNotFound.
+func (s *BackendFederationStorage) resolveExternal(ctx context.Context, key, providerID, externalID string) (*FederatedIdentity, error) {
+	idData, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrLinkNotFound
@@ -291,7 +331,55 @@ func (s *BackendFederationStorage) GetLinkByExternal(ctx context.Context, provid
 		return nil, err
 	}
 	_, fullID := decodeTenantID(string(idData))
-	return s.getRouted(ctx, fullID)
+	link, err := s.getRouted(ctx, fullID)
+	if err != nil {
+		return nil, err
+	}
+	if link.ProviderID != providerID || link.ExternalID != externalID {
+		return nil, ErrLinkNotFound
+	}
+	return link, nil
+}
+
+// externalLinkTaken reports whether (providerID, externalID) already has an
+// external-id index entry: any entry under the length-prefixed key, or a
+// legacy entry whose record carries the pair. A lookup that fails other than
+// not-found is returned, so a create or update cannot proceed on it.
+func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, providerID, externalID string) (bool, error) {
+	// Only a not-found answer from the index may fall through to the legacy
+	// key: any other failure leaves the pair undecided, and treating it as
+	// free would let the write overwrite an occupied index entry.
+	if _, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
+		return true, nil
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
+	}
+	_, err := s.resolveExternal(ctx, legacyLinkExternalIdxKey(providerID, externalID), providerID, externalID)
+	if err == nil {
+		return true, nil
+	}
+	if dberrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// deleteLegacyExternalIndex deletes the legacy external-id index entry of
+// link when that entry names fullID. An entry naming another link, which the
+// legacy encoding allows, is left alone.
+func (s *BackendFederationStorage) deleteLegacyExternalIndex(ctx context.Context, link *FederatedIdentity, fullID string) error {
+	key := legacyLinkExternalIdxKey(link.ProviderID, link.ExternalID)
+	idData, err := s.kv.Get(ctx, key)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if _, indexed := decodeTenantID(string(idData)); indexed != fullID {
+		return nil
+	}
+	return s.deleteIfPresent(ctx, key)
 }
 
 // GetLinksByUser routes by the request's context tenant and returns every link
@@ -336,7 +424,11 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 	}
 	if existing.ExternalID != link.ExternalID || existing.ProviderID != link.ProviderID {
 		newExtKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
-		if _, err := s.kv.Get(ctx, newExtKey); err == nil {
+		taken, lookupErr := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if taken {
 			return &dberrors.QBError{
 				Code: dberrors.ErrAlreadyExists,
 				Op:   "iam.federation.link.update",
@@ -344,6 +436,7 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 			}
 		}
 		_ = s.kv.Delete(ctx, linkExternalIdxKey(existing.ProviderID, existing.ExternalID))
+		_ = s.deleteLegacyExternalIndex(ctx, existing, fullID)
 		if err := s.kv.Put(ctx, newExtKey, []byte(link.ID)); err != nil {
 			return err
 		}
@@ -370,6 +463,7 @@ func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string
 		return err
 	}
 	_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+	_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 	_ = s.kv.Delete(ctx, linkUserIdxKey(link.UserID, fullID))
 	return s.kv.Delete(ctx, linkRecKey(fullID))
 }
@@ -384,6 +478,7 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 	for _, link := range links {
 		_, fullID := decodeTenantID(link.ID)
 		_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+		_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 		_ = s.kv.Delete(ctx, linkUserIdxKey(userID, fullID))
 		if err := s.kv.Delete(ctx, linkRecKey(fullID)); err != nil {
 			return err

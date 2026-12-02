@@ -54,6 +54,49 @@ func (e *IdentityServiceUnavailableError) Error() string {
 	return fmt.Sprintf("identity service unavailable: %s", e.Reason)
 }
 
+// CallerGrantAuthorizerUnavailableError reports that a further caller
+// permission could not be decided because no authorizer is wired.
+type CallerGrantAuthorizerUnavailableError struct {
+	Reason string
+}
+
+// Error returns the error message.
+func (e *CallerGrantAuthorizerUnavailableError) Error() string {
+	return fmt.Sprintf("caller grant authorizer unavailable: %s", e.Reason)
+}
+
+// CallerGrantDeniedError reports that the caller does not hold a further
+// permission the request needs.
+type CallerGrantDeniedError struct {
+	Resource string
+	Action   string
+	Reason   string
+}
+
+// Error returns the error message.
+func (e *CallerGrantDeniedError) Error() string {
+	return fmt.Sprintf("%s:%s denied: %s", e.Resource, e.Action, e.Reason)
+}
+
+// tenantGrantDecider decides a further permission for the authenticated
+// caller in tenantID through the node authorizer. It fails closed when no
+// authorizer is wired or the caller is not authenticated.
+func (r *ToolRegistry) tenantGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		if r.grantAuthorizer == nil {
+			return &CallerGrantAuthorizerUnavailableError{Reason: "not configured"}
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: "authentication required"}
+		}
+		if err := r.grantAuthorizer.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: resource + ":" + action + " is required in the requested tenant"}
+		}
+		return nil
+	}
+}
+
 // getFederationManager retrieves the federation manager from the QuicBaaS service.
 func (r *ToolRegistry) getFederationManager(ctx context.Context) (iam.FederationManager, error) {
 	accessor, ok := r.service.(federationManagerAccessor)
@@ -559,29 +602,11 @@ func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, a
 	}
 
 	tenantID := getString(args, "tenant_id")
-	if err := fedMgr.DeleteProvider(iam.WithCallerGrantDecider(ctx, r.callerGrantDecider(tenantID)), tenantID, getProviderIDFromArgs(args)); err != nil {
+	ctx = iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID))
+	if err := fedMgr.DeleteProvider(ctx, tenantID, getProviderIDFromArgs(args)); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{"status": "deleted"})
-}
-
-// callerGrantDecider decides a further grant an IAM operation asks of the
-// MCP caller, in tenantID, with the wired authorizer. It fails closed: no
-// authorizer, no authenticated caller or a denial refuses the grant.
-func (r *ToolRegistry) callerGrantDecider(tenantID string) iam.CallerGrantDecider {
-	return func(ctx context.Context, resource, action string) error {
-		if r.callerGrantAuthz == nil {
-			return api.NewServiceUnavailableError("authorizer")
-		}
-		identity := qrdbsdk.IdentityFromContext(ctx)
-		if identity == nil {
-			return api.NewInsufficientPermissionsError("mcp.iam.federation.delete")
-		}
-		if err := r.callerGrantAuthz.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
-			return api.NewInsufficientPermissionsError("mcp.iam.federation.delete")
-		}
-		return nil
-	}
 }
 
 func (r *ToolRegistry) executeIAMFederationListProviders(ctx context.Context, args map[string]interface{}) (interface{}, error) {

@@ -16,11 +16,6 @@
 package server
 
 import (
-	"context"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
-	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 )
@@ -79,6 +74,10 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetTenantBarrierService(s.buildTenantBarrierService())
 	s.logger.Info("Tenant barrier service wired into MCP server")
 
+	// Further caller permissions (roles:assign for a linked provider delete)
+	// are decided by the same node authorizer REST uses.
+	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
+
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
 	// real responses. The proxies resolve the embedded node's servicers
@@ -89,38 +88,7 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	mcpServer.SetUserAuthFactorService(newQRDBUserAuthFactorServicerProxy(s))
 	s.logger.Info("User and UserAuthFactor services wired into MCP server")
 
-	// Wire the authorizer that decides a further grant an IAM tool asks of
-	// the MCP caller (roles:assign for a linked-provider delete).
-	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
-
 	return mcpServer, nil
-}
-
-// mcpCallerGrantAuthorizer is the qrdbsdk.Authorizer the MCP tools consult
-// for a further grant an IAM operation asks of the caller. It delegates to
-// the embedded qrdb node's composed RBAC[+ABAC] authorizer, recorded at node
-// construction, so the decision honours store-resolved role grants, a
-// platform token's scope permissions, the system-tenant cross-scope rule and
-// the SO deny-list, as on every other transport.
-//
-// The authorizer is resolved per call because the node is built later in the
-// lifecycle than the MCP server. Until it exists the decision fails closed
-// with a service-unavailable error.
-type mcpCallerGrantAuthorizer struct {
-	server *Server
-}
-
-// Compile-time interface check.
-var _ qrdbsdk.Authorizer = (*mcpCallerGrantAuthorizer)(nil)
-
-// Authorize implements qrdbsdk.Authorizer. The target tenant is the one bound
-// to ctx (qrdbsdk.ContextWithTenant); the MCP tool binds it.
-func (a *mcpCallerGrantAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
-	authz := a.server.capturedNodeAuthorizer()
-	if authz == nil {
-		return api.NewServiceUnavailableError("authorizer")
-	}
-	return authz.Authorize(ctx, identity, resource, action)
 }
 
 // ModuleMCPServer resolves the *mcpapi.Server backing the unified-API-server

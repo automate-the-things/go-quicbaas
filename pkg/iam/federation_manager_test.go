@@ -2730,7 +2730,7 @@ func TestProcessAuthentication_ExistingLink(t *testing.T) {
 }
 
 func TestProcessAuthentication_LinkByEmail(t *testing.T) {
-	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
+	manager, providerStorage, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
@@ -2744,6 +2744,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	provider.ApplyDefaults()
 	provider.ID = "provider-link"
 	provider.AllowLinking = true
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "new-ext-id",
@@ -2766,7 +2767,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 }
 
 func TestProcessAuthentication_JITProvision(t *testing.T) {
-	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	provider := createTestProvider("tenant1", "okta")
@@ -2774,6 +2775,7 @@ func TestProcessAuthentication_JITProvision(t *testing.T) {
 	provider.ID = "provider-jit"
 	provider.AutoProvision = true
 	provider.AllowLinking = false
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "brand-new-user",

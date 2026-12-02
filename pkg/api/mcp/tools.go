@@ -86,11 +86,9 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
-	// callerGrantAuthz decides a further grant an IAM operation asks of the
-	// MCP caller (roles:assign for a linked-provider delete). Wired
-	// post-construction via SetCallerGrantAuthorizer; nil during early boot
-	// and unit tests, in which case a further grant is refused.
-	callerGrantAuthz qrdbsdk.Authorizer
+	// grantAuthorizer decides further caller permissions a tool needs, such
+	// as roles:assign for a linked provider delete; nil decides none.
+	grantAuthorizer qrdbsdk.Authorizer
 }
 
 // ToolDefinition describes an MCP tool.
@@ -928,7 +926,7 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 // an IAM operation asks of the MCP caller. Pass nil to refuse every such
 // grant.
 func (r *ToolRegistry) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
-	r.callerGrantAuthz = a
+	r.grantAuthorizer = a
 }
 
 // ExecuteTool executes a tool by name with the given arguments.

@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// A JIT login whose link write is refused because the provider changed while
+// the user was provisioned leaves no user behind, so a retry through the
+// current provider can provision the user again and link it.
+func TestJITRefusedAtLinkWrite_RemovesUserAndRetrySucceeds(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name   string
+		change func(ProviderStorage, *ExternalProvider) error
+		retry  bool
+	}{
+		{"recreated", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return recreateProvider(ctx, p, loaded)
+		}, true},
+		{"deleted", func(p ProviderStorage, loaded *ExternalProvider) error {
+			return p.DeleteProvider(ctx, loaded.TenantID, loaded.ID)
+		}, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := NewMemoryProviderStorage()
+			wrapper := &changingProviderStorage{ProviderStorage: inner}
+			links := NewMemoryFederationStorage()
+			manager, identityStore, _ := newKeyTestManager(t, wrapper, links)
+
+			provider := createTestProvider("tenant1", "okta")
+			provider.ApplyDefaults()
+			provider.ID = "provider-jit"
+			provider.AutoProvision = true
+			provider.AllowLinking = false
+			loaded := persistTestProvider(t, inner, provider)
+			// The JIT flow reads the provider twice; the change runs in the
+			// second read, the check just before the link write.
+			wrapper.changeAt = 2
+			wrapper.change = func(context.Context) error { return tc.change(inner, loaded) }
+
+			claims := map[string]interface{}{
+				"sub":            "jit-user",
+				"email":          "jit@example.com",
+				"email_verified": true,
+			}
+			state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+
+			_, err := manager.processAuthentication(ctx, loaded, claims, state)
+			requireProviderChanged(t, err)
+			require.True(t, wrapper.changed)
+
+			_, err = identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+			require.Error(t, err, "the refused login leaves no provisioned user")
+
+			if !tc.retry {
+				return
+			}
+			replacement, err := inner.GetProvider(ctx, "tenant1", loaded.ID)
+			require.NoError(t, err)
+			wrapper.changeAt = 0
+			res, err := manager.processAuthentication(ctx, replacement, claims, state)
+			require.NoError(t, err, "the retry through the replacement provider logs in")
+			require.NotNil(t, res)
+
+			user, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+			require.NoError(t, err)
+			link, err := manager.linkByExternal(ctx, replacement, "jit-user")
+			require.NoError(t, err)
+			require.Equal(t, user.ID, link.UserID)
+		})
+	}
+}

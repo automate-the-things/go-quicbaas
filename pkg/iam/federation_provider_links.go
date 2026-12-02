@@ -54,7 +54,9 @@ func (e *ProviderLinksRemainError) Error() string {
 func (e *ProviderLinksRemainError) Unwrap() error { return e.Cause }
 
 // ProviderLinkRemovalError reports that a provider delete was refused because
-// the provider's account links could not be removed with it.
+// the provider's account links could not be removed with it. Reason is a fixed
+// description safe to return to callers. Cause, when set, is the store
+// failure; it is not part of the message and stays reachable through Unwrap.
 type ProviderLinkRemovalError struct {
 	ProviderID string
 	Reason     string
@@ -65,9 +67,6 @@ func (e *ProviderLinkRemovalError) Error() string {
 	msg := "cannot remove the account links of provider " + e.ProviderID
 	if e.Reason != "" {
 		msg += ": " + e.Reason
-	}
-	if e.Cause != nil {
-		msg += ": " + e.Cause.Error()
 	}
 	return msg
 }
@@ -207,7 +206,7 @@ func (m *MemoryFederationStorage) DeleteLinksForProvider(_ context.Context, tena
 		if link.ProviderID != providerID || link.TenantID != tenantID {
 			continue
 		}
-		externalKey := makeKey(link.ProviderID, link.ExternalID)
+		externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 		if indexed, ok := m.linksByExternal[externalKey]; ok && indexed.ID == id {
 			delete(m.linksByExternal, externalKey)
 		}
@@ -228,21 +227,26 @@ type providerLinkEntry struct {
 }
 
 // providerLinkIndex returns the external-id index entries under providerID in
-// the context's tenant. The prefix also matches a provider whose ID extends
-// providerID with "/", so callers check each record's ProviderID. The scan
-// only collects; records are read after it ends.
+// the context's tenant: the length-prefixed entries, then the legacy ones. The
+// legacy prefix also matches a provider whose ID extends providerID with "/",
+// so callers check each record's ProviderID. The scans only collect; records
+// are read after they end.
 func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, providerID string) ([]providerLinkEntry, error) {
-	prefix := keyPrefixLinkExternalIdx + providerID + "/"
 	var entries []providerLinkEntry
-	if err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
-		if !strings.HasPrefix(key, prefix) {
+	for _, prefix := range []string{
+		linkExternalIdxProviderPrefix(providerID),
+		keyPrefixLinkExtLegacy + providerID + "/",
+	} {
+		if err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+			if !strings.HasPrefix(key, prefix) {
+				return nil
+			}
+			_, fullID := decodeTenantID(string(value))
+			entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
 			return nil
+		}); err != nil {
+			return nil, err
 		}
-		_, fullID := decodeTenantID(string(value))
-		entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return entries, nil
 }
@@ -275,7 +279,18 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 		if link.ProviderID != providerID {
 			continue
 		}
-		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
+		// The external index entries drive the scan above, so they go
+		// last: if a delete fails, a retry still finds this link through
+		// them and finishes it. The record goes before them, and the user
+		// index before the record, so every state a failure leaves behind
+		// is one a retry resumes from.
+		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
+			return removed, err
+		}
+		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
+			return removed, err
+		}
+		if err := s.deleteLegacyExternalIndex(ctx, link, entry.fullID); err != nil {
 			return removed, err
 		}
 		if entry.key != linkExternalIdxKey(providerID, link.ExternalID) {
@@ -283,10 +298,7 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 				return removed, err
 			}
 		}
-		if err := s.deleteIfPresent(ctx, linkUserIdxKey(link.UserID, entry.fullID)); err != nil {
-			return removed, err
-		}
-		if err := s.deleteIfPresent(ctx, linkRecKey(entry.fullID)); err != nil {
+		if err := s.deleteIfPresent(ctx, linkExternalIdxKey(providerID, link.ExternalID)); err != nil {
 			return removed, err
 		}
 		removed = append(removed, link)
