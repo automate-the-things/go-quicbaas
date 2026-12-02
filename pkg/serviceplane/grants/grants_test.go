@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"strings"
 	"sync"
 	"testing"
@@ -781,6 +782,82 @@ func TestCertificate_RenewsTheLeafBeforeItExpires(t *testing.T) {
 			assert.False(t, e.revoked(t, renewed))
 		})
 	}
+}
+
+// revokeFailCA wraps a CA, records every certificate it signs and refuses to
+// revoke the serial fail.
+type revokeFailCA struct {
+	CA
+	fail   *big.Int
+	mu     sync.Mutex
+	signed []*x509.Certificate
+}
+
+func (c *revokeFailCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
+	cert, err := c.CA.SignCSR(ctx, csrPEM, opts)
+	if err == nil {
+		c.mu.Lock()
+		c.signed = append(c.signed, cert)
+		c.mu.Unlock()
+	}
+	return cert, err
+}
+
+func (c *revokeFailCA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
+	if serial.Cmp(c.fail) == 0 {
+		return errors.New("revoke refused")
+	}
+	return c.CA.Revoke(ctx, serial, reason)
+}
+
+// A renewal whose revoke of the prior SVID fails revokes the new SVID and
+// puts the prior one back in the store.
+func TestIdentity_AFailedPriorRevokeKeepsThePriorSVID(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	id := e.grant(serviceplane.GrantIdentity).(*Identity)
+	ctx := context.Background()
+
+	_, err := id.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	prior := SPIFFEID(trustDomain, m) + "#" + held.SerialNumber.Text(16)
+	w := &revokeFailCA{CA: e.ca, fail: held.SerialNumber}
+	id.CA = w
+	id.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := id.Grant(ctx, m, prior)
+	require.Error(t, err)
+	assert.Empty(t, ref)
+	assert.Equal(t, held.SerialNumber, e.kept(t, "acme", "tenant/acme/services/web/svid").SerialNumber, "the prior SVID stays in the store")
+	require.Len(t, w.signed, 1)
+	assert.True(t, e.revoked(t, w.signed[0]), "the new SVID is revoked")
+	assert.False(t, e.revoked(t, held))
+}
+
+// A renewal whose revoke of the prior leaf fails revokes the new leaf and
+// puts the prior one back in the store.
+func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	g := e.grant(serviceplane.GrantCertificate).(*Certificate)
+	ctx := context.Background()
+
+	_, err := g.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	prior := held.SerialNumber.Text(16)
+	w := &revokeFailCA{CA: e.ca, fail: held.SerialNumber}
+	g.CA = w
+	g.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := g.Grant(ctx, m, prior)
+	require.Error(t, err)
+	assert.Empty(t, ref)
+	assert.Equal(t, held.SerialNumber, e.kept(t, "acme", "tenant/acme/services/web/tls").SerialNumber, "the prior leaf stays in the store")
+	require.Len(t, w.signed, 1)
+	assert.True(t, e.revoked(t, w.signed[0]), "the new leaf is revoked")
+	assert.False(t, e.revoked(t, held))
 }
 
 // A replacement registration that fails leaves the prior name registered.
