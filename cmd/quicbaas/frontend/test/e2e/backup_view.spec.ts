@@ -78,6 +78,31 @@ async function listIds(): Promise<string[]> {
   return (body.backups ?? []).map((b) => b.backup_id);
 }
 
+/**
+ * The live key the backup round trip checks: written with VALUE_A before the
+ * backup, changed to VALUE_B after it, and expected back at VALUE_A after the
+ * restore.
+ */
+const KV_URL = (): string => `${serverBase()}/api/v1/kv/default/${encodeURIComponent(KV_KEY)}`;
+const KV_KEY = `backup-e2e-${Date.now()}`;
+const VALUE_A = `before-backup-${Date.now()}`;
+const VALUE_B = `after-backup-${Date.now()}`;
+
+async function kvPut(value: string): Promise<void> {
+  const resp = await authFetch(KV_URL(), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  expect(resp.ok, `PUT ${KV_KEY}: ${resp.status} ${resp.ok ? '' : await resp.text()}`).toBe(true);
+}
+
+async function kvGet(): Promise<unknown> {
+  const resp = await authFetch(KV_URL());
+  expect(resp.ok, `GET ${KV_KEY}: ${resp.status} ${resp.ok ? '' : await resp.text()}`).toBe(true);
+  return ((await resp.json()) as { value?: unknown }).value;
+}
+
 async function gotoBackup(page: Page): Promise<void> {
   await navigateTo(page, '#/backup');
   await expect(page.getByRole('heading', { name: 'Backup', level: 1 })).toBeVisible();
@@ -107,6 +132,10 @@ test.describe('Cluster > Backup', () => {
   });
 
   test.afterAll(async () => {
+    if (!gated) {
+      const kv = await authFetch(KV_URL(), { method: 'DELETE' });
+      if (!kv.ok && kv.status !== 404) console.warn(`cleanup DELETE ${KV_KEY}: ${kv.status}`);
+    }
     if (!createdId) return;
     const resp = await authFetch(`${BACKUPS()}/${encodeURIComponent(createdId)}`, { method: 'DELETE' });
     if (!resp.ok && resp.status !== 404) {
@@ -129,6 +158,9 @@ test.describe('Cluster > Backup', () => {
   test('creates a backup of the live keyspace', async ({ page }) => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
+
+    await kvPut(VALUE_A);
+    expect(await kvGet(), 'the seeded live key').toBe(VALUE_A);
 
     const before = await listIds();
     await expect(createButton(page)).toBeEnabled();
@@ -153,6 +185,10 @@ test.describe('Cluster > Backup', () => {
     const row = backupRow(page, createdId);
     await expect(row).toBeVisible();
     await expect(row).toContainText('completed');
+
+    // Change the live key after the backup; the restore must bring VALUE_A back.
+    await kvPut(VALUE_B);
+    expect(await kvGet(), 'the live key after the backup').toBe(VALUE_B);
   });
 
   test('verifies the new backup', async ({ page }) => {
@@ -209,6 +245,7 @@ test.describe('Cluster > Backup', () => {
     expect(post.status(), `POST .../restore: ${body}`).toBe(200);
     await expect(page.locator('div[role="alert"].alert-success', { hasText: id })).toBeVisible();
     expect(((await post.json()) as { status: string }).status).toBe('completed');
+    expect(await kvGet(), 'the live key after the restore holds its backed-up value').toBe(VALUE_A);
     await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
     test.info().annotations.push({ type: 'restore', description: 'completed' });
     expect(restorePosts, 'restore POSTs in total').toBe(1);
