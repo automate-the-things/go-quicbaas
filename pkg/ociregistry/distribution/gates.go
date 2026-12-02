@@ -114,6 +114,11 @@ func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandl
 	if auth == nil {
 		return OCIDistGates{}, &AttestationHandlerRequiredError{}
 	}
+	// The gates authenticate through auth, so a PCR baseline or AIK
+	// allowlist in cfg holds only if auth enforces it.
+	if err := auth.CheckAttestationRestrictions(cfg); err != nil {
+		return OCIDistGates{}, err
+	}
 	g := &attestedGate{identity: identity, auth: auth, require: cfg.RequireAttestation}
 	return OCIDistGates{Read: g.wrap, Write: g.wrap}, nil
 }

@@ -14,6 +14,7 @@
 package distribution
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -442,4 +443,62 @@ func TestAttestationChallengeRoute_IssuesNonceForIdentity(t *testing.T) {
 	rec = serve(router, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	require.NotEmpty(t, rec.Header().Get(HeaderRegistrySession))
+}
+
+func TestNewAttestedGates_RefusesPCRsTheAuthHandlerDoesNotEnforce(t *testing.T) {
+	cfg := ociregistry.DefaultAttestationConfig()
+	cfg.RequiredPCRs = map[int][]byte{0: bytes.Repeat([]byte{0x01}, 32)}
+
+	_, err := NewAttestedGates(VerifiedPeerIdentity, newGateAuth(t, &gateAttestor{}), cfg)
+	var mismatch *ociregistry.AttestationRestrictionMismatchError
+	require.True(t, errors.As(err, &mismatch), "err = %v", err)
+	require.Equal(t, "required_pcrs", mismatch.Restriction)
+}
+
+func TestNewAttestedGates_RefusesAIKsTheAuthHandlerDoesNotEnforce(t *testing.T) {
+	cfg := ociregistry.DefaultAttestationConfig()
+	cfg.AllowedAIKs = []string{"some-fingerprint"}
+
+	_, err := NewAttestedGates(VerifiedPeerIdentity, newGateAuth(t, &gateAttestor{}), cfg)
+	var mismatch *ociregistry.AttestationRestrictionMismatchError
+	require.True(t, errors.As(err, &mismatch), "err = %v", err)
+	require.Equal(t, "allowed_aiks", mismatch.Restriction)
+}
+
+// restrictedRegistryHandler composes the registry handler over an auth
+// handler requiring pcrs, with the same PCRs in its attestation config.
+func restrictedRegistryHandler(t *testing.T, pcrs map[int][]byte) (http.Handler, *ociregistry.RegistryAuthHandler) {
+	t.Helper()
+	auth, err := ociregistry.NewRegistryAuthHandler(&gateAttestor{}, allowPolicy{}, &memSessions{},
+		ociregistry.WithRequiredPCRs(pcrs))
+	require.NoError(t, err)
+	cfg := ociregistry.DefaultAttestationConfig()
+	cfg.RequiredPCRs = pcrs
+	h, err := NewRegistryHandler(RegistryHandlerConfig{
+		Backend:     newFakeOCIBackend(),
+		Identity:    VerifiedPeerIdentity,
+		Auth:        auth,
+		Attestation: &cfg,
+	})
+	require.NoError(t, err)
+	return h, auth
+}
+
+func TestNewRegistryHandler_MismatchingQuoteDenied(t *testing.T) {
+	h, auth := restrictedRegistryHandler(t, map[int][]byte{0: bytes.Repeat([]byte{0x01}, 32)})
+
+	req := peerRequest(t, http.MethodGet, "/v2/", pusherID)
+	req.Header.Set(ociregistry.HeaderAttestationEvidence, evidenceFor(t, auth, pusherID))
+	rec := serve(h, req)
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
+	require.Empty(t, rec.Header().Get(HeaderRegistrySession))
+}
+
+func TestNewRegistryHandler_MatchingRestrictionsServe(t *testing.T) {
+	h, auth := restrictedRegistryHandler(t, map[int][]byte{0: make([]byte, 32)})
+
+	req := peerRequest(t, http.MethodGet, "/v2/", pusherID)
+	req.Header.Set(ociregistry.HeaderAttestationEvidence, evidenceFor(t, auth, pusherID))
+	rec := serve(h, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

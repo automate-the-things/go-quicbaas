@@ -14,12 +14,14 @@
 package ociregistry
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -211,6 +213,51 @@ func WithAllowedAIKs(aiks []string) AuthHandlerOption {
 			h.allowedAIKs[aik] = struct{}{}
 		}
 	}
+}
+
+// AttestationRestrictionMismatchError reports an attestation restriction
+// that a registry configuration names but the auth handler does not
+// enforce. Restriction is "required_pcrs" or "allowed_aiks".
+type AttestationRestrictionMismatchError struct {
+	Restriction string
+	Reason      string
+}
+
+func (e *AttestationRestrictionMismatchError) Error() string {
+	return fmt.Sprintf("registry: attestation restriction %s is not enforced by the auth handler: %s", e.Restriction, e.Reason)
+}
+
+// CheckAttestationRestrictions reports whether h enforces every restriction
+// cfg names. Each PCR in cfg.RequiredPCRs must be required by h with equal
+// bytes. A non-empty cfg.AllowedAIKs needs h to have an AIK allowlist whose
+// every entry cfg.AllowedAIKs also allows. An empty restriction in cfg
+// imposes nothing. h is not changed.
+func (h *RegistryAuthHandler) CheckAttestationRestrictions(cfg RegistryAttestationConfig) error {
+	for index, want := range cfg.RequiredPCRs {
+		have, ok := h.requiredPCRs[index]
+		if !ok {
+			return &AttestationRestrictionMismatchError{Restriction: "required_pcrs", Reason: fmt.Sprintf("PCR %d is not required", index)}
+		}
+		if !bytes.Equal(have, want) {
+			return &AttestationRestrictionMismatchError{Restriction: "required_pcrs", Reason: fmt.Sprintf("PCR %d requires a different value", index)}
+		}
+	}
+	if len(cfg.AllowedAIKs) == 0 {
+		return nil
+	}
+	if len(h.allowedAIKs) == 0 {
+		return &AttestationRestrictionMismatchError{Restriction: "allowed_aiks", Reason: "no AIK allowlist is enforced"}
+	}
+	allowed := make(map[string]struct{}, len(cfg.AllowedAIKs))
+	for _, aik := range cfg.AllowedAIKs {
+		allowed[aik] = struct{}{}
+	}
+	for aik := range h.allowedAIKs {
+		if _, ok := allowed[aik]; !ok {
+			return &AttestationRestrictionMismatchError{Restriction: "allowed_aiks", Reason: fmt.Sprintf("AIK %s is allowed beyond the configured list", aik)}
+		}
+	}
+	return nil
 }
 
 // WithPolicyName sets the OPA policy name for access control.
