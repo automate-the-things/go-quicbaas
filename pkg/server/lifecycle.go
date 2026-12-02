@@ -292,6 +292,12 @@ func (s *Server) initializeCA() error {
 	if s.opts.externalCA != nil {
 		s.adoptCA(s.opts.externalCA)
 		s.logger.Info("Using external certificate authority — skipping internal CA bootstrap")
+		// The supplied CA and certificate are not this server's data-dir
+		// chain, so the token endpoint is trusted the way an operator
+		// certificate is: the system roots plus the configured CA file, if
+		// any (an empty file means the system roots alone).
+		s.operatorListenerCert = true
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 		// Only issue a TLS serving cert when this server actually serves TLS.
 		if !s.config.Security.TLSEnabled {
 			return nil
