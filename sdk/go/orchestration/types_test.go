@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	pkgorch "github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	sdkorch "github.com/jeremyhahn/go-quicbaas/sdk/go/orchestration"
 )
 
@@ -148,8 +149,8 @@ func TestDefaultDenyAcrossBoundary(t *testing.T) {
 		ImageDigest: testDigest,
 		TrustLabel:  "legacy",
 	}
-	grants := sdkorch.UnsignedImageGrants{"legacy": "tenant-a/legacy-ci"}
-	grant, ok := grants.AllowUnsigned(t.Context(), spec)
+	grants := sdkorch.UnsignedImageGrants{"tenant-a/legacy": "tenant-a/legacy-ci"}
+	grant, ok := grants.AllowUnsigned(tenantctx.WithTenant(t.Context(), "tenant-a"), spec)
 	if !ok || grant != "tenant-a/legacy-ci" {
 		t.Fatalf("AllowUnsigned = %q, %v", grant, ok)
 	}

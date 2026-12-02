@@ -136,7 +136,7 @@ func TestMeasuredLaunchRuntime_PersistsTheLog(t *testing.T) {
 	cfg := MeasuredLaunchConfig{
 		TPM:      tpm,
 		Runtime:  startingRuntime{},
-		Unsigned: orchestration.UnsignedImageGrants{"dev": "TICKET-7"},
+		Unsigned: orchestration.UnsignedImageGrants{"acme/dev": "TICKET-7"},
 		Node:     "node-a",
 	}
 	spec := &orchestration.ContainerSpec{

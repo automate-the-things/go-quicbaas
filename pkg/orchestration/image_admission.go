@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -45,16 +47,23 @@ type UnsignedImagePolicy interface {
 	AllowUnsigned(ctx context.Context, spec *ContainerSpec) (grant string, ok bool)
 }
 
-// UnsignedImageGrants is an UnsignedImagePolicy keyed by trust label: a
-// spec whose TrustLabel names a grant may launch an unsigned image under it.
+// UnsignedImageGrants is an UnsignedImagePolicy keyed by "<tenant>/<trust
+// label>": a grant admits an unsigned image only for the authenticated
+// tenant's workloads whose spec carries that TrustLabel. Another tenant's
+// workload with the same label is not granted, and a request that carries no
+// authenticated tenant is refused.
 type UnsignedImageGrants map[string]string
 
-// AllowUnsigned implements UnsignedImagePolicy.
-func (g UnsignedImageGrants) AllowUnsigned(_ context.Context, spec *ContainerSpec) (string, bool) {
+// AllowUnsigned implements UnsignedImagePolicy. The tenant is read from ctx.
+func (g UnsignedImageGrants) AllowUnsigned(ctx context.Context, spec *ContainerSpec) (string, bool) {
 	if spec == nil || spec.TrustLabel == "" {
 		return "", false
 	}
-	grant, ok := g[spec.TrustLabel]
+	tenant, err := tenantctx.FromContext(ctx, "UnsignedImageGrants.AllowUnsigned")
+	if err != nil || tenant == "" {
+		return "", false
+	}
+	grant, ok := g[tenant+"/"+spec.TrustLabel]
 	if !ok || grant == "" {
 		return "", false
 	}

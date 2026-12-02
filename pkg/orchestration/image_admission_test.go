@@ -204,8 +204,8 @@ func TestTPMAttestingRuntime_DefaultDeny(t *testing.T) {
 		tpm := newFakeHostTPM()
 		before := tpm.pcr(uint32(MeasurementPCRDefault))
 		rt, base := newAttestingTestRuntime(t, tpm, reference)
-		WithUnsignedImagePolicy(UnsignedImageGrants{"legacy": "tenant-a/legacy-ci"})(rt)
-		if _, err := rt.Run(t.Context(), unsignedSpec("other")); !errors.Is(err, ErrImageUnsigned) {
+		WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": "tenant-a/legacy-ci"})(rt)
+		if _, err := rt.Run(tenantctx.WithTenant(t.Context(), "tenant-a"), unsignedSpec("other")); !errors.Is(err, ErrImageUnsigned) {
 			t.Fatalf("error %v does not wrap ErrImageUnsigned", err)
 		}
 		refused(t, rt, base, tpm, before)
@@ -232,9 +232,9 @@ func TestTPMAttestingRuntime_DefaultDeny(t *testing.T) {
 			7:                             make([]byte, sha256.Size),
 			uint32(MeasurementPCRDefault): expectedExtend(before, granted),
 		})
-		WithUnsignedImagePolicy(UnsignedImageGrants{"legacy": grant})(rt)
+		WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
 
-		if _, err := rt.Run(t.Context(), spec); err != nil {
+		if _, err := rt.Run(tenantctx.WithTenant(t.Context(), "tenant-a"), spec); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
 		if base.launchCount() != 1 {
@@ -335,8 +335,8 @@ func TestAttest_AllowUnsignedLaunchReportsRecordedMeasurement(t *testing.T) {
 		7:                             make([]byte, sha256.Size),
 		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), granted),
 	})
-	WithUnsignedImagePolicy(UnsignedImageGrants{"legacy": grant})(rt)
-	if _, err := rt.Run(t.Context(), spec); err != nil {
+	WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
+	if _, err := rt.Run(tenantctx.WithTenant(t.Context(), "tenant-a"), spec); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
