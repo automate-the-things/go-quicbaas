@@ -365,6 +365,24 @@ func (h *RegistryAuthHandler) Authorize(ctx context.Context, session *RegistrySe
 	return nil
 }
 
+// AuthorizeIdentity evaluates the registry policy for a request made by
+// the workload clientID without attestation: the policy sees the identity,
+// method and path, and no AIK or PCRs. Errors and denials map as in
+// Authorize.
+func (h *RegistryAuthHandler) AuthorizeIdentity(ctx context.Context, clientID string, req *http.Request) error {
+	if req == nil || clientID == "" {
+		return AttestationRequiredError{}
+	}
+	decision, err := h.policyEngine.Evaluate(ctx, h.policyName, registryPolicyInput(clientID, nil, nil, req))
+	if err != nil {
+		return PolicyEvaluationFailedError{Policy: h.policyName, Cause: err}
+	}
+	if !decision.Allow {
+		return AccessDeniedError{Subject: clientID, Resource: req.URL.Path, Reason: decision.Reason}
+	}
+	return nil
+}
+
 // registryPolicyInput is the access policy's input for req made by the
 // attested client clientID with the given AIK and verified PCRs.
 func registryPolicyInput(clientID string, aik []byte, pcrs map[int][]byte, req *http.Request) map[string]any {

@@ -16,6 +16,7 @@ package distribution
 import (
 	"encoding/base64"
 	"net/http"
+	"net/url"
 
 	"github.com/gorilla/mux"
 
@@ -37,23 +38,41 @@ const attestationChallengePath = "/v2/_attestation/challenge"
 type IdentityFunc func(*http.Request) (string, bool)
 
 // VerifiedPeerIdentity is the IdentityFunc for mTLS: the first URI SAN
-// (the SPIFFE ID) of the leaf of the first verified client chain. It
-// returns false when the connection is not TLS, the client certificate
-// was not verified, or the leaf has no URI SAN. Unverified peer
+// of the leaf of the first verified client chain that is a SPIFFE ID
+// (spiffe://<trust domain>/<path>, with no user info, port, query or
+// fragment). It returns false when the connection is not TLS, the client
+// certificate was not verified, or the leaf has no SPIFFE ID among its URI
+// SANs; any other URI SAN is not a workload identity. Unverified peer
 // certificates are never trusted.
 func VerifiedPeerIdentity(r *http.Request) (string, bool) {
 	if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 		return "", false
 	}
 	leaf := r.TLS.VerifiedChains[0][0]
-	if leaf == nil || len(leaf.URIs) == 0 || leaf.URIs[0] == nil {
+	if leaf == nil {
 		return "", false
 	}
-	id := leaf.URIs[0].String()
-	if id == "" {
-		return "", false
+	for _, u := range leaf.URIs {
+		if isSPIFFEID(u) {
+			return u.String(), true
+		}
 	}
-	return id, true
+	return "", false
+}
+
+// isSPIFFEID reports whether u is a SPIFFE ID: the spiffe scheme, a trust
+// domain, a non-root path, and no user info, port, query, fragment or
+// opaque part.
+func isSPIFFEID(u *url.URL) bool {
+	return u != nil &&
+		u.Scheme == "spiffe" &&
+		u.Host != "" &&
+		u.Path != "" && u.Path != "/" &&
+		u.User == nil &&
+		u.Port() == "" &&
+		u.RawQuery == "" &&
+		u.Fragment == "" &&
+		u.Opaque == ""
 }
 
 // IdentityRequiredError is returned when the gates or the challenge route
@@ -65,8 +84,10 @@ func (e *IdentityRequiredError) Error() string {
 	return "registry: the OCI distribution gates require an identity function"
 }
 
-// AttestationHandlerRequiredError is returned when attestation is
-// required, or the challenge route is mounted, without an auth handler.
+// AttestationHandlerRequiredError is returned when the gates, or the
+// challenge route, are built without an auth handler. The handler is
+// always required: its registry policy authorizes every request, with or
+// without attestation.
 type AttestationHandlerRequiredError struct{}
 
 // Error implements the error interface.
@@ -82,12 +103,15 @@ func (e *AttestationHandlerRequiredError) Error() string {
 // otherwise 403 DENIED. Evidence that authenticates sets
 // HeaderRegistrySession on the response. Every request on a session is
 // authorized by the registry policy for its own method and path; a session
-// proves attestation, not access to every resource.
+// proves attestation, not access to every resource. Without
+// cfg.RequireAttestation the registry policy still authorizes every
+// request for the caller's identity (otherwise 403 DENIED), so auth is
+// always required.
 func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig) (OCIDistGates, error) {
 	if identity == nil {
 		return OCIDistGates{}, &IdentityRequiredError{}
 	}
-	if cfg.RequireAttestation && auth == nil {
+	if auth == nil {
 		return OCIDistGates{}, &AttestationHandlerRequiredError{}
 	}
 	g := &attestedGate{identity: identity, auth: auth, require: cfg.RequireAttestation}
@@ -109,6 +133,10 @@ func (g *attestedGate) wrap(next http.Handler) http.Handler {
 			return
 		}
 		if !g.require {
+			if err := g.auth.AuthorizeIdentity(r.Context(), id, r); err != nil {
+				writeOCIError(w, http.StatusForbidden, "DENIED", err.Error())
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
