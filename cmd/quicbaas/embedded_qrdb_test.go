@@ -150,3 +150,9 @@ func TestEmbeddedQRDBOption_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, opt)
 }
+
+func TestNodeDataService_DeclaresTenantResolution(t *testing.T) {
+	var data any = &nodeDataService{}
+	_, ok := data.(interface{ ResolvesTenantPerCall() })
+	assert.True(t, ok, "nodeDataService does not declare that it resolves the tenant per call")
+}

@@ -847,6 +847,22 @@ func TestQRDBData_RefusesBearerOnTransportsWithoutSeam(t *testing.T) {
 	}
 }
 
+func TestQRDBData_SeamlessTransportErrorNamesTheMissingSeam(t *testing.T) {
+	for _, tt := range []TransportType{TransportREST, TransportQUIC, TransportMCP} {
+		c := &client{opts: defaultOptions(), address: "127.0.0.1:1"}
+		c.opts.transportType = tt
+		WithAuthToken("row1652-token")(c.opts)
+		data, err := c.QRDBData()
+		if !sdkerrors.IsUnimplemented(err) || data != nil {
+			t.Errorf("transport %v: QRDBData() = %v, %v, want a nil service and Unimplemented", tt, data, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "no transport credential option") {
+			t.Errorf("transport %v: QRDBData() error %v does not name go-qrdb's missing transport credential option", tt, err)
+		}
+		_ = c.Close()
+	}
+}
+
 // TestQRDBData_RefusesMCPCredentials pins that an MCP token or MCP
 // username/password, which go-qrdb's MCP client cannot carry, gets an
 // Unimplemented error rather than anonymous data calls.
@@ -866,5 +882,254 @@ func TestQRDBData_RefusesMCPCredentials(t *testing.T) {
 			t.Errorf("%s: QRDBData() = %v, %v, want a nil service and Unimplemented", name, data, err)
 		}
 		_ = c.Close()
+	}
+}
+
+// tenantResolvingNode is a node data client that declares, as the CLI's
+// embedded wiring does, that its data services resolve the call's tenant.
+type tenantResolvingNode struct{ QRDBDataService }
+
+func (tenantResolvingNode) ResolvesTenantPerCall() {}
+
+// tenantStubs are one tenant's KV, batch, transaction and index services.
+type tenantStubs struct {
+	kv    *recordingKVService
+	batch *reachedBatchService
+	txn   *reachedTransactionService
+	idx   *reachedIndexService
+}
+
+// tenantRegistry is a go-qrdb service registry that hands each tenant its
+// own data services and records, per service, every tenant it was asked for.
+type tenantRegistry struct {
+	qrdbservice.Registry
+	mu      sync.Mutex
+	tenants map[string]*tenantStubs
+	asked   map[string][]string
+}
+
+func (r *tenantRegistry) stubs(service, tenant string) *tenantStubs {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if service != "" {
+		r.asked[service] = append(r.asked[service], tenant)
+	}
+	s, ok := r.tenants[tenant]
+	if !ok {
+		s = &tenantStubs{
+			kv:    &recordingKVService{},
+			batch: &reachedBatchService{},
+			txn:   &reachedTransactionService{},
+			idx:   &reachedIndexService{},
+		}
+		r.tenants[tenant] = s
+	}
+	return s
+}
+
+// seen returns the distinct tenants the registry was asked for, per service.
+func (r *tenantRegistry) seen() map[string][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string][]string, len(r.asked))
+	for service, tenants := range r.asked {
+		for _, tenant := range tenants {
+			found := false
+			for _, have := range out[service] {
+				found = found || have == tenant
+			}
+			if !found {
+				out[service] = append(out[service], tenant)
+			}
+		}
+	}
+	return out
+}
+
+func (r *tenantRegistry) forget() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = map[string][]string{}
+}
+
+func (r *tenantRegistry) KVService(tenant, _ string) (qrdbservice.KVServicer, error) {
+	return r.stubs("kv", tenant).kv, nil
+}
+
+func (r *tenantRegistry) MVCCService(tenant, _ string) (qrdbservice.MVCCKVServicer, error) {
+	r.stubs("mvcc", tenant)
+	return reachedMVCCService{}, nil
+}
+
+func (r *tenantRegistry) IndexService(tenant, _ string) (qrdbservice.IndexServicer, error) {
+	return r.stubs("index", tenant).idx, nil
+}
+
+func (r *tenantRegistry) TransactionService(tenant, _ string) (qrdbservice.TransactionServicer, error) {
+	return r.stubs("transaction", tenant).txn, nil
+}
+
+func (r *tenantRegistry) BatchService(tenant, _ string) (qrdbservice.BatchServicer, error) {
+	return r.stubs("batch", tenant).batch, nil
+}
+
+// newTenantResolvingQRDBData builds QRDBData() over a go-qrdb embedded
+// transport that resolves each data call's tenant through reg, as the node's
+// Server.QRDBDataClient does, wrapped in a data service that declares it.
+func newTenantResolvingQRDBData(t *testing.T) (QRDBDataService, *tenantRegistry) {
+	t.Helper()
+	reg := &tenantRegistry{tenants: map[string]*tenantStubs{}, asked: map[string][]string{}}
+	sys := reg.stubs("", qrdbsdk.SystemTenantID)
+	tr, err := qrdbembedded.New(sys.kv, stubAdminService{},
+		qrdbembedded.WithBatchService(sys.batch),
+		qrdbembedded.WithTransactionService(sys.txn),
+		qrdbembedded.WithMVCCService(reachedMVCCService{}),
+		qrdbembedded.WithIndexService(sys.idx),
+		qrdbembedded.WithServiceRegistry(reg),
+	)
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	scoped, err := tr.WithDatabase("row1652db")
+	if err != nil {
+		t.Fatalf("WithDatabase: %v", err)
+	}
+	node, err := qrdbsdk.NewClient(scoped)
+	if err != nil {
+		t.Fatalf("qrdbsdk.NewClient: %v", err)
+	}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: sys.kv, Admin: stubAdminService{}, Data: tenantResolvingNode{node}})
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	return data, reg
+}
+
+func TestQRDBData_EmbeddedTenantResolvingDataServesTheBoundTenant(t *testing.T) {
+	data, reg := newTenantResolvingQRDBData(t)
+	ctxA := qrdbsdk.ContextWithTenant(context.Background(), "row1652-tenant-a")
+	ctxB := qrdbsdk.ContextWithTenant(context.Background(), "row1652-tenant-b")
+
+	if err := data.KV().Put(ctxA, "row1652/k", []byte("a")); err != nil {
+		t.Fatalf("tenant a KV().Put: %v", err)
+	}
+	if got, err := reg.stubs("", "row1652-tenant-a").kv.get("row1652/k"); err != nil || string(got) != "a" {
+		t.Errorf("tenant a's store = %q, %v, want %q", got, err, "a")
+	}
+	if got, err := reg.stubs("", qrdbsdk.SystemTenantID).kv.get("row1652/k"); err == nil {
+		t.Errorf("tenant a's Put landed in the system store: %q", got)
+	}
+	got, err := data.KV().Get(ctxB, "row1652/k")
+	if err == nil || sdkerrors.IsForbidden(err) || string(got) == "a" {
+		t.Errorf("tenant b KV().Get of tenant a's key = %q, %v, want tenant b's not-found", got, err)
+	}
+
+	put := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte("row1652/k"), Value: []byte("b")}
+	if _, err := data.Batch().ExecuteBatch(ctxB, []qrdbtransport.Op{put}); err != nil {
+		t.Errorf("tenant b Batch().ExecuteBatch: %v", err)
+	}
+	if _, err := data.Transaction().ExecuteTransaction(ctxB, &qrdbtransport.TransactionRequest{SuccessOps: []qrdbtransport.Op{put}}); err != nil {
+		t.Errorf("tenant b Transaction().ExecuteTransaction: %v", err)
+	}
+	if rev, err := data.MVCC().CurrentRevision(ctxB); err != nil || rev != 1652 {
+		t.Errorf("tenant b MVCC().CurrentRevision = %d, %v, want 1652", rev, err)
+	}
+	if _, err := data.Index().IndexList(ctxB); err != nil {
+		t.Errorf("tenant b Index().IndexList: %v", err)
+	}
+	b := reg.stubs("", "row1652-tenant-b")
+	if !b.batch.reached || !b.txn.reached || !b.idx.reached {
+		t.Errorf("tenant b's stubs not reached: batch %v, transaction %v, index %v", b.batch.reached, b.txn.reached, b.idx.reached)
+	}
+	for _, tenant := range []string{"row1652-tenant-a", qrdbsdk.SystemTenantID} {
+		s := reg.stubs("", tenant)
+		if s.batch.reached || s.txn.reached || s.idx.reached {
+			t.Errorf("tenant b's calls reached tenant %s's stubs: batch %v, transaction %v, index %v", tenant, s.batch.reached, s.txn.reached, s.idx.reached)
+		}
+	}
+
+	want := map[string][]string{
+		"kv":          {"row1652-tenant-a", "row1652-tenant-b"},
+		"batch":       {"row1652-tenant-b"},
+		"transaction": {"row1652-tenant-b"},
+		"mvcc":        {"row1652-tenant-b"},
+		"index":       {"row1652-tenant-b"},
+	}
+	seen := reg.seen()
+	for service, tenants := range want {
+		if strings.Join(seen[service], ",") != strings.Join(tenants, ",") {
+			t.Errorf("registry %s asked for tenants %v, want %v", service, seen[service], tenants)
+		}
+	}
+	for service := range seen {
+		if _, ok := want[service]; !ok {
+			t.Errorf("registry %s asked for tenants %v, want none", service, seen[service])
+		}
+	}
+}
+
+func TestQRDBData_EmbeddedTenantResolvingDataHonoursSDKAndIdentityTenant(t *testing.T) {
+	data, reg := newTenantResolvingQRDBData(t)
+
+	sdkCtx := qbtransport.ContextWithTenant(context.Background(), "row1652-tenant-a")
+	if err := data.KV().Put(sdkCtx, "row1652/k", []byte("sdk")); err != nil {
+		t.Fatalf("SDK-bound KV().Put: %v", err)
+	}
+	if got, err := reg.stubs("", "row1652-tenant-a").kv.get("row1652/k"); err != nil || string(got) != "sdk" {
+		t.Errorf("tenant a's store after an SDK-bound Put = %q, %v, want %q", got, err, "sdk")
+	}
+
+	idCtx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{TenantID: "row1652-tenant-b"})
+	if err := data.KV().Put(idCtx, "row1652/k", []byte("identity")); err != nil {
+		t.Fatalf("identity-bound KV().Put: %v", err)
+	}
+	if got, err := reg.stubs("", "row1652-tenant-b").kv.get("row1652/k"); err != nil || string(got) != "identity" {
+		t.Errorf("tenant b's store after an identity-bound Put = %q, %v, want %q", got, err, "identity")
+	}
+
+	reg.forget()
+	withIdentity := func(tenant string) context.Context {
+		return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "user", TenantID: tenant})
+	}
+	refused := map[string]context.Context{
+		"go-qrdb and SDK bindings":     qbtransport.ContextWithTenant(qrdbsdk.ContextWithTenant(context.Background(), "row1652-tenant-a"), "row1652-tenant-c"),
+		"identity and go-qrdb binding": qrdbsdk.ContextWithTenant(withIdentity("row1652-tenant-b"), "row1652-tenant-c"),
+		"identity and SDK binding":     qbtransport.ContextWithTenant(withIdentity("row1652-tenant-b"), "row1652-tenant-c"),
+		"identity without a tenant":    withIdentity(""),
+	}
+	put := qrdbtransport.Op{Type: qrdbtransport.OpPut, Key: []byte("row1652/k"), Value: []byte("c")}
+	for name, ctx := range refused {
+		if err := data.KV().Put(ctx, "row1652/k", []byte("c")); !sdkerrors.IsForbidden(err) {
+			t.Errorf("KV().Put with %s: err %v, want Forbidden", name, err)
+		}
+		if _, err := data.Batch().ExecuteBatch(ctx, []qrdbtransport.Op{put}); !sdkerrors.IsForbidden(err) {
+			t.Errorf("Batch().ExecuteBatch with %s: err %v, want Forbidden", name, err)
+		}
+		if _, err := data.MVCC().CurrentRevision(ctx); !sdkerrors.IsForbidden(err) {
+			t.Errorf("MVCC().CurrentRevision with %s: err %v, want Forbidden", name, err)
+		}
+	}
+	if seen := reg.seen(); len(seen) != 0 {
+		t.Errorf("refused calls reached the registry: %v", seen)
+	}
+}
+
+func TestQRDBData_EmbeddedTenantResolvingDataUnboundCallIsSystem(t *testing.T) {
+	data, reg := newTenantResolvingQRDBData(t)
+	sys := reg.stubs("", qrdbsdk.SystemTenantID)
+
+	if err := data.KV().Put(context.Background(), "row1652/sys", []byte("system")); err != nil {
+		t.Fatalf("unbound KV().Put: %v", err)
+	}
+	if got, err := sys.kv.get("row1652/sys"); err != nil || string(got) != "system" {
+		t.Errorf("system store after an unbound Put = %q, %v, want %q", got, err, "system")
+	}
+	ctxSys := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+	if got, err := data.KV().Get(ctxSys, "row1652/sys"); err != nil || string(got) != "system" {
+		t.Errorf("system-bound KV().Get = %q, %v, want %q", got, err, "system")
+	}
+	if _, err := data.Index().IndexList(context.Background()); err != nil || !sys.idx.reached {
+		t.Errorf("unbound Index().IndexList: err %v, system index reached %v", err, sys.idx.reached)
 	}
 }
