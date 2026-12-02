@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -295,12 +296,9 @@ func (s *BackendStorage) deleteByPrefix(ctx context.Context, prefix string) erro
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		if err := s.kv.Delete(ctx, key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runBounded(ctx, len(keys), func(ctx context.Context, i int) error {
+		return s.kv.Delete(ctx, keys[i])
+	})
 }
 
 // deleteAppsWithIndexes deletes apps and their global indexes.
@@ -324,8 +322,11 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 		return err
 	}
 
-	// Delete app records and indexes for each app (tenant-scoped + legacy).
-	for _, clientID := range clientIDs {
+	// Delete app records and indexes for each app (tenant-scoped + legacy),
+	// a few apps at a time. Every app is finished before the tenant-scoped
+	// index entries below are removed, so no record loses its index.
+	if err := runBounded(ctx, len(clientIDs), func(ctx context.Context, i int) error {
+		clientID := clientIDs[i]
 		_ = s.delete(ctx, appKey(tenantID, clientID))
 		if tid := TenantFromClientID(clientID); tid != "" && tid != tenantID {
 			_ = s.delete(appTenantContext(ctx, tid), appKey(tid, clientID))
@@ -333,10 +334,63 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 		_ = s.delete(ctx, legacyAppKey(clientID))
 		// Delete app index: __iam:idx:app:<clientID>
 		_ = s.delete(ctx, KeyPrefixAppIndex+clientID)
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Delete all tenant-scoped app index entries
 	return s.deleteByPrefix(ctx, appPrefix)
+}
+
+// tenantDeleteWorkers bounds the deletes a tenant cascade runs at once: each
+// delete is a replicated write, so a tenant's cascade must not cost one
+// commit round per record, nor flood the store.
+const tenantDeleteWorkers = 8
+
+// runBounded calls fn for every i in [0, n) with at most tenantDeleteWorkers
+// calls in flight. It fails closed: after the first error, or once ctx is
+// done, no further call starts. It waits for the calls in flight and returns
+// every error joined, ctx.Err() included when the context stopped it.
+func runBounded(ctx context.Context, n int, fn func(ctx context.Context, i int) error) error {
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		errs   []error
+		failed bool
+	)
+	stopped := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return failed
+	}
+	sem := make(chan struct{}, tenantDeleteWorkers)
+
+	for i := 0; i < n && !stopped(); i++ {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if err := ctx.Err(); err != nil {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+			break
+		}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := fn(ctx, i); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				failed = true
+				mu.Unlock()
+			}
+		}(i)
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // -----------------------------------------------------------------------------
@@ -398,7 +452,8 @@ func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error
 // delete): roles, policies, apps, sessions, settings, and quotas.
 // User records live in qrdb and are deprovisioned by
 // DefaultTenantManager.DeleteTenant through the routed UserStorage before this
-// storage-level cascade runs.
+// storage-level cascade runs. The records of each phase are removed a few at a
+// time; the tenant record goes last so a failed cascade can be retried.
 func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	key := tenantKey(id)
 
