@@ -22,6 +22,7 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -864,6 +865,37 @@ func TestQRDBBackupServicerProxy_DeleteUsesDurableManager(t *testing.T) {
 	require.NoError(t, p.DeleteBackup(ctx, "node-id"))
 	assert.Equal(t, []string{"DeleteBackup"}, stub.calls)
 	assert.Equal(t, []string{"node-id"}, stub.ids)
+}
+
+// TestServer_BackupManagerPublishIsSynchronized drives the backup manager's
+// publish and clear against the proxy's per-request durable resolver; under
+// -race it fails if the field is read or written without the lock.
+func TestServer_BackupManagerPublishIsSynchronized(t *testing.T) {
+	s := &Server{}
+	mgr := &backup.BackupManager{}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			if i%2 == 0 {
+				s.setBackupManager(mgr)
+			} else {
+				s.setBackupManager(nil)
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 1000; i++ {
+			_ = newQRDBBackupServicerProxy(s).durableManager()
+		}
+	}()
+	wg.Wait()
+
+	s.setBackupManager(mgr)
+	assert.Same(t, mgr, s.GetBackupManager())
 }
 
 func TestQRDBBackupServicerProxy_VerifyUsesDurableManager(t *testing.T) {
