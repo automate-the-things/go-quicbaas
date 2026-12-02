@@ -54,6 +54,11 @@ also fails a case whose curl command line carries the token.
   P. ci-template v1.64: unless CI_RUNNER_POOL is `balanced`, every event
      takes the hosted default with a ::notice and no call; under `balanced`
      A to M hold, and a merge_group event goes hosted by the #2427 refusal.
+  Q. ci-template v1.67: on a push to main, CI_QUEUE_RUNNER_LABEL is added to
+     every self-hosted list (the main-only lists included); unset or empty
+     adds nothing, an invalid value adds nothing with a ::warning, and a
+     pull request, a hosted selection and a merge_group run (hosted here by
+     the #2427 refusal) never take it.
 
 Run: python3 -I software/templates/github-actions/testdata/runner-select-tests.py
 """
@@ -141,7 +146,7 @@ def jobs(*js, total=None):
 
 
 def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="push", head="", ref="refs/heads/main", private="false",
-        pool="balanced", ml="", mld=""):
+        pool="balanced", ml="", mld="", ql=None):
     with tempfile.TemporaryDirectory() as d:
         d = pathlib.Path(d)
         (d / "bin").mkdir()
@@ -163,6 +168,8 @@ def run(resp, server="https://github.com", hs="10", c1="10", c2="10", event="pus
             "PRIVATE": private, "WAIT_LIMIT": "600",
             "POOL": pool, "ML": ml, "MLD": mld,
         }
+        if ql is not None:
+            env["QL"] = ql
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
                            env=env, capture_output=True, text=True, timeout=60)
         outs = dict(l.split("=", 1) for l in (d / "out").read_text().splitlines() if "=" in l)
@@ -455,6 +462,42 @@ case("P6 POOL=balanced: a merge_group event goes hosted by the #2427 refusal, no
      event="merge_group", ref="refs/heads/gh-readonly-queue/main/pr-7-abc")
 case("P7 off github.com the forge labels hold whatever POOL is",
      [], HOSTED, HOSTED, ["not github.com"], [V164], calls=0, server="gitea", pool="")
+
+# Q. v1.67 (Tenant Agent order 2026-12-01 19:03Z): CI_QUEUE_RUNNER_LABEL is
+# added to every self-hosted list on a push to main; a merge_group run stays
+# hosted here (#2427), so it never takes it; unset or empty changes nothing;
+# a pull request never takes it.
+V67 = "ci-template v1.67"
+QREF = "refs/heads/gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567"
+QSELF = '["self-hosted","linux","x64","bigdisk","merge-queue"]'
+QSELF_D = '["self-hosted","linux","x64","bigdisk-docker","merge-queue"]'
+case("Q1 push to main, CI_QUEUE_RUNNER_LABEL set: both self-hosted lists take it, with a notice",
+     WIN, QSELF, QSELF_D, ["::notice::", "a push to main run", "runner label merge-queue", V67], ["::warning::"], ql="merge-queue")
+case("Q2 push to main, CI_QUEUE_RUNNER_LABEL unset: unchanged",
+     WIN, SELF, SELF_D, ["run on the Dells"], [V67])
+case("Q3 push to main, CI_QUEUE_RUNNER_LABEL empty: unchanged",
+     WIN, SELF, SELF_D, ["run on the Dells"], [V67], ql="")
+case("Q4 merge_group, label set: hosted by the #2427 refusal, no label",
+     WIN, HOSTED, HOSTED, ["a merge_group event", REFUSED], [V67, "merge-queue"], calls=0,
+     event="merge_group", ref=QREF, ql="merge-queue")
+case("Q5 same-repository pull request, label set: never taken",
+     WIN, SELF, SELF_D, ["run on the Dells"], [V67, "merge-queue"], event="pull_request", head="o/r",
+     ref="refs/pull/7/merge", ql="merge-queue")
+case("Q6 push to main, label set, hosted by the balance: hosted, no label, no notice",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], [V67, "merge-queue"], ql="merge-queue")
+case("Q7 push to main, label set, CI_RUNNER_POOL unset: hosted, no label",
+     WIN, HOSTED, HOSTED, [], [V67, "merge-queue"], calls=0, pool="", ql="merge-queue")
+case("Q8 push to main with the main-only labels and the queue label: each main list takes it",
+     WIN, '["self-hosted","linux","x64","main-a","merge-queue"]', '["self-hosted","linux","x64","main-b","merge-queue"]',
+     [MAIN_ONLY, "runner label merge-queue"], calls=0, ml="main-a", mld="main-b", ql="merge-queue")
+case("Q9 push to main, an invalid CI_QUEUE_RUNNER_LABEL: unchanged, with a warning",
+     WIN, SELF, SELF_D, ["::warning::", "CI_QUEUE_RUNNER_LABEL='bad?x' is not a runner label", V67],
+     ["also takes the runner label"], ql='bad"x')
+case("Q10 a fork's pull request, label set: hosted, no label",
+     WIN, HOSTED, HOSTED, ["a fork"], [V67, "merge-queue"], calls=0, event="pull_request", head="f/r",
+     ref="refs/pull/7/merge", ql="merge-queue")
+case("Q11 off github.com, label set: no selection, no label",
+     [], HOSTED, HOSTED, ["not github.com"], [V67], calls=0, server="gitea", ql="merge-queue")
 
 print(f"{'ALL PASS' if not FAILS else f'{FAILS} FAILED'}")
 sys.exit(1 if FAILS else 0)

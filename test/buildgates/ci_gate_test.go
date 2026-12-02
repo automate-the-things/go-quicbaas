@@ -241,19 +241,23 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 	}
 }
 
-// ciGateIf is CI Gate's job-level `if:` (ci-template v1.64; v1.53 plus
-// merge_group, which runs on always() as a pull request does).
-const ciGateIf = "${{ ((startsWith(github.event_name, 'pull_request') || github.event_name == 'merge_group') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// ciGateIf is CI Gate's job-level `if:` (ci-template v1.67; v1.53 plus
+// merge_group, which runs on always() as a pull request does, and v1.67's
+// pull request on !cancelled() when the repository variable CI_MERGE_QUEUE
+// is `true`).
+const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
 //
 // On a pull request (pull_request or pull_request_target) the gate runs on
 // always(): a skipped required check counts as passed, so a failed or
-// cancelled PR run must still post a failing gate. On every other event it
-// runs on !cancelled(): a main run that a newer one superseded posts a
-// skipped gate, not a red one. A schedule run whose guard read main as busy
-// skips the gate, as before.
+// cancelled PR run must still post a failing gate. v1.67: when the
+// repository variable CI_MERGE_QUEUE is `true` the merge queue's merge_group
+// run guards main, so a pull request's gate runs on !cancelled() and a
+// cancelled PR run posts none. On every other event it runs on !cancelled():
+// a main run that a newer one superseded posts a skipped gate, not a red
+// one. A schedule run whose guard read main as busy skips the gate, as before.
 func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	_, bodies := ciJobs(t, readFile(t, ciWorkflowPath))
 	gate := bodies[gateJobName]
@@ -269,39 +273,52 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		event, verdict string
 		cancelled      bool
 		want           bool
+		mergeQueue     string // vars.CI_MERGE_QUEUE; "" is unset
 	}{
-		{"pull_request", "run", false, true},
-		{"pull_request", "run", true, true},
-		{"pull_request", "busy", false, true},
-		{"pull_request", "busy", true, true},
-		{"pull_request_target", "run", false, true},
-		{"pull_request_target", "run", true, true},
-		{"pull_request_target", "busy", false, true},
-		{"pull_request_target", "busy", true, true},
+		{"pull_request", "run", false, true, ""},
+		{"pull_request", "run", true, true, ""},
+		{"pull_request", "busy", false, true, ""},
+		{"pull_request", "busy", true, true, ""},
+		{"pull_request_target", "run", false, true, ""},
+		{"pull_request_target", "run", true, true, ""},
+		{"pull_request_target", "busy", false, true, ""},
+		{"pull_request_target", "busy", true, true, ""},
 		// v1.64: the merge queue waits on the gate, so it runs on always().
-		{"merge_group", "run", false, true},
-		{"merge_group", "run", true, true},
-		{"merge_group", "busy", true, true},
-		{"push", "run", false, true},
-		{"push", "run", true, false},
-		{"workflow_dispatch", "run", false, true},
-		{"workflow_dispatch", "run", true, false},
-		{"schedule", "run", false, true},
-		{"schedule", "run", true, false},
-		{"schedule", "busy", false, false},
+		{"merge_group", "run", false, true, ""},
+		{"merge_group", "run", true, true, ""},
+		{"merge_group", "busy", true, true, ""},
+		{"push", "run", false, true, ""},
+		{"push", "run", true, false, ""},
+		{"workflow_dispatch", "run", false, true, ""},
+		{"workflow_dispatch", "run", true, false, ""},
+		{"schedule", "run", false, true, ""},
+		{"schedule", "run", true, false, ""},
+		{"schedule", "busy", false, false, ""},
+		// v1.67: CI_MERGE_QUEUE `true` puts a pull request on !cancelled();
+		// merge_group keeps always(); any other value changes nothing.
+		{"pull_request", "run", false, true, "true"},
+		{"pull_request", "run", true, false, "true"},
+		{"pull_request", "held", false, true, "true"},
+		{"pull_request_target", "run", true, false, "true"},
+		{"merge_group", "run", true, true, "true"},
+		{"push", "run", true, false, "true"},
+		{"pull_request", "run", true, true, "false"},
 	} {
 		ctx := map[string]any{
 			"github":      map[string]any{"event_name": c.event},
 			"needs":       map[string]any{"preflight": map[string]any{"outputs": map[string]any{"verdict": c.verdict}}},
 			"__cancelled": c.cancelled,
 		}
+		if c.mergeQueue != "" {
+			ctx["vars"] = map[string]any{"CI_MERGE_QUEUE": c.mergeQueue}
+		}
 		v, err := ghEval(ciGateIf, ctx)
 		if err != nil {
-			t.Errorf("%s, verdict %s, cancelled %v: %v", c.event, c.verdict, c.cancelled, err)
+			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: %v", c.event, c.verdict, c.cancelled, c.mergeQueue, err)
 			continue
 		}
 		if got, ok := v.(bool); !ok || got != c.want {
-			t.Errorf("%s, verdict %s, cancelled %v: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, v, c.want)
+			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, c.mergeQueue, v, c.want)
 		}
 	}
 	// The ci-template's check(): only success passes, a skip passes only for
@@ -318,9 +335,28 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		"          if [ \"${SCHEDULE_GUARD}\" = refused ]; then\n",
 		"              *) echo \"FAIL $1 ($2)\"; BAD=1;;\n",
 		"          exit $BAD\n",
+		// v1.67: a held pull request run passes as HELD, and only when
+		// preflight succeeded.
+		"          HOLD_REASON: ${{ needs.preflight.outputs.hold }}\n",
+		"          if [ \"${SCHEDULE_GUARD}\" = held ] && [ \"${PULL}\" = true ] && [ \"${{ needs.preflight.result }}\" = success ]; then\n",
 	} {
 		if !strings.Contains(gate, line) {
 			t.Errorf("%s's check differs from the ci-template; it lacks:\n%s", gateJobName, line)
+		}
+	}
+	// v1.67: preflight's hold step, the guard's `held` verdict and the
+	// output CI Gate reads.
+	body := readFile(t, ciWorkflowPath)
+	for _, want := range []string{
+		"      - name: Hold a pull request run (v1.67)\n        id: hold\n        if: ${{ github.event_name == 'pull_request' }}\n",
+		"          HOLD_LABELS: 'needs-coordinator do-not-finish needs-owner'\n",
+		"          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67\n",
+		"          elif [ \"$EVENT\" = pull_request ] && [ -n \"$HOLD\" ]; then\n            # v1.67: held (the hold step's reason); every job skips and CI Gate passes as HELD.\n            verdict=held\n",
+		"      hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held\n",
+		"      pull-requests: read     # v1.67: the hold step reads the live PR\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ci.yml lacks the ci-template v1.67 held-run text:\n%s", want)
 		}
 	}
 }
