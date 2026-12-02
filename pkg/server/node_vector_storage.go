@@ -326,7 +326,10 @@ var errIncompleteVectorScan = errors.New("vector scan did not return every vecto
 // pages, so a scan is accepted only after every vector it keeps is re-read
 // from storage by ID at the version and update time it was listed with, and the namespace count
 // is still the same; a vector gone or changed meanwhile discards the vectors
-// and uses up a pass. The re-read costs one point read per vector, with no
+// and uses up a pass. Such a writer can also swap a vector the re-read has
+// already passed, which no point read sees; it moves the namespace's stored
+// update time, which every write sets, so a scan whose namespace update time
+// changed since its pass began starts over. The re-read costs one point read per vector, with no
 // vector or metadata payload. With a nil writes only the count checks and the
 // re-read apply. If nodeScanMaxPasses passes still fall short it returns errIncompleteVectorScan
 // rather than an incomplete set, so a caller such as an index rebuild never
@@ -339,6 +342,7 @@ var errIncompleteVectorScan = errors.New("vector scan did not return every vecto
 // otherwise never end. The context is checked before every request.
 func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, writes *vectorScanSnapshots) ([]*qrdbtransport.VectorData, error) {
 	count, distinct := -1, -1
+	var nsUpdated int64
 	var seen map[uint64]struct{}
 	var all []*qrdbtransport.VectorData
 	reset := func() {
@@ -366,8 +370,8 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 		if err != nil {
 			return nil, err
 		}
-		if c := int(info.VectorCount); c != count {
-			count, distinct = c, -1
+		if c := int(info.VectorCount); c != count || info.UpdatedAt != nsUpdated {
+			count, distinct, nsUpdated = c, -1, info.UpdatedAt
 			reset()
 		}
 		page := *req
@@ -420,13 +424,15 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 				return nil, err
 			}
 			r, quiet := writes.revision(req.Namespace)
-			if int(info.VectorCount) == count && clean && quiet && r == rev {
+			if int(info.VectorCount) == count && info.UpdatedAt == nsUpdated && clean && quiet && r == rev {
 				// A writer that bypasses this node moves neither the
-				// revision nor, with a count-preserving swap, the count:
-				// re-read every kept vector at its listed version, then
-				// check the count once more. The write revision is read
-				// again after the re-reads, so a tracked write that began
-				// or ended during them also sends the scan round again.
+				// revision nor, with a count-preserving swap, the count,
+				// but it moves the namespace's stored update time, which
+				// every write sets: re-read every kept vector at its
+				// listed version, then check the count and update time
+				// once more. The write revision is read again after the
+				// re-reads, so a tracked write that began or ended during
+				// them also sends the scan round again.
 				ok, err := verifyScannedVectors(ctx, vc, req.Namespace, all)
 				if err != nil {
 					return nil, err
@@ -436,7 +442,7 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 					if err != nil {
 						return nil, err
 					}
-					if r2, quiet2 := writes.revision(req.Namespace); int(info.VectorCount) == count && quiet2 && r2 == rev {
+					if r2, quiet2 := writes.revision(req.Namespace); int(info.VectorCount) == count && info.UpdatedAt == nsUpdated && quiet2 && r2 == rev {
 						sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
 						return all, nil
 					}
