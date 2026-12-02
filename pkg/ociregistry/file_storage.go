@@ -19,11 +19,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
+
+// entityTypeRE is the shape of an entity type, which names a directory
+// directly under the storage root.
+var entityTypeRE = regexp.MustCompile("^[a-z0-9_-]+$")
 
 // FileStorageClient is a single-node disk-backed QuicBaaSStorageClient
 // suitable for Phase 5's first ship. Each entity type maps to a
@@ -42,6 +47,7 @@ import (
 // Keys may contain URL-unsafe characters (e.g. tag references with
 // slashes and colons); we percent-encode them to keep the on-disk
 // names portable across Linux and macOS.
+
 type FileStorageClient struct {
 	root string
 	mu   sync.Mutex
@@ -61,29 +67,53 @@ func NewFileStorageClient(root string) (*FileStorageClient, error) {
 
 // Put writes a value to <root>/<entityType>/<encodedKey>.
 func (f *FileStorageClient) Put(_ context.Context, entityType, key string, value []byte, _ time.Duration) error {
-	if entityType == "" || key == "" {
-		return &MessageError{Msg: "registry: file storage: entityType and key are required"}
+	dir, full, err := f.path(entityType, key)
+	if err != nil {
+		return err
 	}
-	dir, path := f.path(entityType, key)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, value, 0o600); err != nil {
+	// The temp file's name starts with "." and an encoded key never does,
+	// so it cannot collide with any key's live file.
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(value); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, full); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // Get reads <root>/<entityType>/<encodedKey>. Missing files return
 // (nil, false, nil); errors other than ErrNotExist propagate.
 func (f *FileStorageClient) Get(_ context.Context, entityType, key string) ([]byte, bool, error) {
-	_, path := f.path(entityType, key)
+	_, full, err := f.path(entityType, key)
+	if err != nil {
+		return nil, false, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, false, nil
@@ -96,10 +126,13 @@ func (f *FileStorageClient) Get(_ context.Context, entityType, key string) ([]by
 // Delete removes <root>/<entityType>/<encodedKey>. A missing file is
 // not an error so callers can issue best-effort deletes.
 func (f *FileStorageClient) Delete(_ context.Context, entityType, key string) error {
-	_, path := f.path(entityType, key)
+	_, full, err := f.path(entityType, key)
+	if err != nil {
+		return err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
@@ -109,7 +142,10 @@ func (f *FileStorageClient) Delete(_ context.Context, entityType, key string) er
 // prefix. Results are sorted lexicographically. cursor is a key from
 // a previous response; pagination starts strictly after it.
 func (f *FileStorageClient) List(_ context.Context, entityType, prefix string, limit int, cursor string) ([]string, string, bool, error) {
-	dir := filepath.Join(f.root, entityType)
+	dir, err := f.dirFor(entityType)
+	if err != nil {
+		return nil, "", false, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	entries, err := os.ReadDir(dir)
@@ -121,7 +157,9 @@ func (f *FileStorageClient) List(_ context.Context, entityType, prefix string, l
 	}
 	all := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if e.IsDir() {
+		// Directories and in-flight temp files (".tmp-*") are not keys; an
+		// encoded key never starts with ".".
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		k, err := decodeKey(e.Name())
@@ -143,17 +181,55 @@ func (f *FileStorageClient) List(_ context.Context, entityType, prefix string, l
 	return all, "", false, nil
 }
 
-func (f *FileStorageClient) path(entityType, key string) (dir, full string) {
-	dir = filepath.Join(f.root, entityType)
+func (f *FileStorageClient) path(entityType, key string) (dir, full string, err error) {
+	if key == "" {
+		return "", "", &MessageError{Msg: "registry: file storage: key is required"}
+	}
+	dir, err = f.dirFor(entityType)
+	if err != nil {
+		return "", "", err
+	}
 	full = filepath.Join(dir, encodeKey(key))
-	return dir, full
+	if !strings.HasPrefix(full, dir+string(os.PathSeparator)) {
+		return "", "", &MessageError{Msg: "registry: file storage: key escapes its entity directory"}
+	}
+	return dir, full, nil
+}
+
+// dirFor returns the directory holding entityType's keys. entityType must
+// match entityTypeRE, and the directory must sit directly inside the root.
+func (f *FileStorageClient) dirFor(entityType string) (string, error) {
+	if !entityTypeRE.MatchString(entityType) {
+		return "", &MessageError{Msg: fmt.Sprintf("registry: file storage: invalid entity type %q", entityType)}
+	}
+	root := filepath.Clean(f.root)
+	dir := filepath.Join(root, entityType)
+	if !strings.HasPrefix(dir, root+string(os.PathSeparator)) {
+		return "", &MessageError{Msg: "registry: file storage: entity type escapes the root"}
+	}
+	return dir, nil
 }
 
 // encodeKey makes a key safe for use as a filename by percent-encoding
-// every byte that isn't an unreserved URL character. Round-trips
+// every byte outside [A-Za-z0-9_-], so "." and "~" are encoded too: an
+// encoded key never starts with ".", never contains "..", and never
+// contains a path separator. Round-trips
 // through decodeKey for List() to surface the original keys.
 func encodeKey(k string) string {
-	return url.PathEscape(k)
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(k))
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&0x0f])
+	}
+	return b.String()
 }
 
 func decodeKey(name string) (string, error) {
