@@ -55,7 +55,7 @@ func (f *fakeBackupServer) CreateBackup(_ context.Context, req *pb.CreateBackupR
 	if err := f.fail(); err != nil {
 		return nil, err
 	}
-	return &pb.CreateBackupResponse{BackupId: "b-1"}, nil
+	return &pb.CreateBackupResponse{BackupId: "b-1", Size: 4096, Timestamp: backupCreatedAt.UnixNano()}, nil
 }
 
 func (f *fakeBackupServer) ListBackups(_ context.Context, req *pb.ListBackupsRequest) (*pb.ListBackupsResponse, error) {
@@ -87,6 +87,27 @@ func newBackupClient(t *testing.T, fake *fakeBackupServer) (backup.Client, *Tran
 	})
 	tr := &Transport{cfg: &transport.Config{Timeout: 5 * time.Second}, conn: srv.dial(t)}
 	return backup.NewClient(tr), tr
+}
+
+var backupCreatedAt = time.Date(2026, 12, 2, 9, 30, 0, 7, time.UTC)
+
+// A backup to the node's configured storage (the request the client sends
+// for an empty BackupRequest) reaches CreateBackup, and its answer maps
+// onto the SDK response.
+func TestBackupHandler_CreateWritesABackup(t *testing.T) {
+	fake := &fakeBackupServer{}
+	client, _ := newBackupClient(t, fake)
+
+	resp, err := client.Create(context.Background(), &backup.BackupRequest{})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if fake.lastCreate == nil {
+		t.Fatal("Create did not reach CreateBackup")
+	}
+	if resp.BackupID != "b-1" || resp.Size != 4096 || resp.Status != backupCreateCompleted || !resp.CreatedAt.Equal(backupCreatedAt) {
+		t.Errorf("Create = %+v, want b-1, 4096 bytes, %s, created %v", resp, backupCreateCompleted, backupCreatedAt)
+	}
 }
 
 func TestBackupHandler_RestoreCarriesTheBackupID(t *testing.T) {
@@ -172,6 +193,9 @@ func TestBackupHandler_MapsServerRefusals(t *testing.T) {
 		}
 		if _, err := client.List(context.Background()); !is(err) {
 			t.Errorf("List answering %s gave %v", code, err)
+		}
+		if _, err := client.Create(context.Background(), &backup.BackupRequest{}); !is(err) {
+			t.Errorf("Create answering %s gave %v", code, err)
 		}
 	}
 }

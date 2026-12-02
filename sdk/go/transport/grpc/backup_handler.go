@@ -53,14 +53,29 @@ func handleBackupRequest(ctx context.Context, conn *grpc.ClientConn, method stri
 	return handler(ctx, pb.NewQuicBaaSClient(conn), req)
 }
 
-// handleBackupCreate refuses every Create: the SDK requires a destination,
-// and CreateBackupRequest has no field to carry it.
-func handleBackupCreate(_ context.Context, _ pb.QuicBaaSClient, req interface{}) (interface{}, error) {
+// handleBackupCreate takes the service's create request the backup client
+// sends (a backup to the node's configured storage) and answers the
+// service's create response. CreateBackup answers once the backup is
+// written, so a successful call reports it completed.
+func handleBackupCreate(ctx context.Context, client pb.QuicBaaSClient, req interface{}) (interface{}, error) {
 	const op = "grpc.backup.Create"
 	if _, err := sdkRequest[service.CreateBackupRequest](op, req); err != nil {
 		return nil, err
 	}
-	return nil, errors.NewUnimplemented(op, "CreateBackupRequest has no destination field")
+	resp, err := client.CreateBackup(ctx, &pb.CreateBackupRequest{})
+	if err != nil {
+		return nil, convertGRPCError(err, op)
+	}
+	size := resp.GetSize()
+	if size < 0 {
+		size = 0
+	}
+	return &service.CreateBackupResponse{
+		BackupID:  resp.GetBackupId(),
+		Size:      uint64(size),
+		Timestamp: resp.GetTimestamp(),
+		Status:    backupCreateCompleted,
+	}, nil
 }
 
 // handleBackupList takes the service's list request the backup client sends
@@ -108,3 +123,6 @@ func handleBackupRestore(ctx context.Context, client pb.QuicBaaSClient, req inte
 
 // backupRestoreCompleted is the service status of a finished restore.
 const backupRestoreCompleted = "completed"
+
+// backupCreateCompleted is the service status of a written backup.
+const backupCreateCompleted = "completed"
