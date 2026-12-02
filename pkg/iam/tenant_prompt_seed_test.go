@@ -18,9 +18,13 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 )
 
 // seedOrder records which seeding steps ran, in order.
@@ -331,6 +335,83 @@ func TestCreateTenant_CompletionMarkerFailureRollsBack(t *testing.T) {
 	want := []string{"roles:burnin", "prompts:burnin", "unroles:burnin"}
 	if !slices.Equal(order.steps, want) {
 		t.Errorf("steps = %v, want %v", order.steps, want)
+	}
+}
+
+// memoryPromptStores resolves each tenant to its own in-memory store.
+type memoryPromptStores struct {
+	mu     sync.Mutex
+	stores map[string]qrdbsdk.KVStore
+}
+
+func (r *memoryPromptStores) Resolve(_ context.Context, tenantID string) (qrdbsdk.KVStore, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	store, ok := r.stores[tenantID]
+	if !ok {
+		store = qrdbsdk.NewMemoryKVStore()
+		r.stores[tenantID] = store
+	}
+	return store, nil
+}
+
+// newRealPromptSeeder is a prompt seeder writing through a real prompt store
+// with one registered prompt.
+func newRealPromptSeeder(t *testing.T) (*prompts.Seeder, *prompts.Store) {
+	t.Helper()
+	reg := prompts.NewRegistry()
+	if _, err := reg.Register(prompts.SetSpec{
+		Kind:        "iam_seed_test",
+		Description: "a set for tenant creation tests",
+		Prompts:     []prompts.PromptSpec{{Name: "charter", Description: "the worker's charter", Default: "Work the issue."}},
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	store, err := prompts.NewStore(&memoryPromptStores{stores: map[string]qrdbsdk.KVStore{}}, prompts.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	seeder, err := prompts.NewSeeder(store, "test")
+	if err != nil {
+		t.Fatalf("NewSeeder: %v", err)
+	}
+	return seeder, store
+}
+
+func TestCreateTenant_CompletionMarkerFailureUnseedsPrompts(t *testing.T) {
+	ctx := context.Background()
+	seeder, store := newRealPromptSeeder(t)
+
+	ok := NewDefaultTenantManager(newMockTenantStorage())
+	ok.SetPromptSeeder(seeder)
+	if _, err := ok.CreateTenant(ctx, CreateTenantOptions{ID: "seeded", Name: "Seeded"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	records, err := store.List(ctx, "seeded", "", "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if n := len(records); n != 1 {
+		t.Fatalf("the seeder wrote %d records, want 1; the test would prove nothing", n)
+	}
+
+	boom := errors.New("catalog sealed")
+	mgr := NewDefaultTenantManager(failingUpdateStorage{TenantStorage: newMockTenantStorage(), err: boom})
+	mgr.SetRoleSeeder(orderedRoleSeeder{order: &seedOrder{}})
+	mgr.SetPromptSeeder(seeder)
+	if _, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"}); !errors.Is(err, boom) {
+		t.Fatalf("CreateTenant error = %v, want %v", err, boom)
+	}
+	records, err = store.List(ctx, "burnin", "", "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(records) != 0 {
+		names := make([]string, 0, len(records))
+		for _, record := range records {
+			names = append(names, record.Name)
+		}
+		t.Errorf("prompts %v survived a creation whose completion could not be recorded", names)
 	}
 }
 
