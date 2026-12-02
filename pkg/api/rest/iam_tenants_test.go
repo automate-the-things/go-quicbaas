@@ -360,7 +360,7 @@ func TestUpdateTenant(t *testing.T) {
 		rctx.URLParams.Add("tenant_id", "tenant-123")
 
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant-123", strings.NewReader("{invalid"))
-		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), "tenant-123"), chi.RouteCtxKey, rctx))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -379,7 +379,7 @@ func TestUpdateTenant(t *testing.T) {
 
 		body := `{"name":"Updated Tenant"}`
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant-123", strings.NewReader(body))
-		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), "tenant-123"), chi.RouteCtxKey, rctx))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -398,7 +398,7 @@ func TestUpdateTenant(t *testing.T) {
 
 		body := `{"name":"Updated Tenant","settings":{"enabled":false},"quotas":{"maxUsers":200}}`
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant-123", strings.NewReader(body))
-		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), "tenant-123"), chi.RouteCtxKey, rctx))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -436,7 +436,7 @@ func TestDeleteTenant(t *testing.T) {
 		rctx.URLParams.Add("tenant_id", "tenant-123")
 
 		req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tenant-123", nil)
-		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), "tenant-123"), chi.RouteCtxKey, rctx))
 		w := httptest.NewRecorder()
 
 		handler.DeleteTenant(w, req)
