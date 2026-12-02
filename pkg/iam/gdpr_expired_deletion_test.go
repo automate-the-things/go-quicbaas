@@ -77,6 +77,99 @@ func newFlakyGDPRManager(t *testing.T) (*GDPRManager, *MockGDPRAuditLogger, *fla
 	return manager, auditLogger, storage
 }
 
+// interleavingDeletionStorage runs a hook once, just before the first write
+// that moves a request to processing. The hook stands for another server
+// acting on the same request between this server's read and its write.
+type interleavingDeletionStorage struct {
+	DeletionStorage
+
+	mu   sync.Mutex
+	hook func()
+}
+
+func (s *interleavingDeletionStorage) takeHook(req *DataDeletionRequest) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.Status != DeletionStatusProcessing {
+		return nil
+	}
+	hook := s.hook
+	s.hook = nil
+	return hook
+}
+
+func (s *interleavingDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error {
+	if hook := s.takeHook(req); hook != nil {
+		hook()
+	}
+	return s.DeletionStorage.UpdateDeletionRequest(ctx, req)
+}
+
+// newSharedGDPRManagers builds two managers, as on two servers, over the same
+// storage.
+func newSharedGDPRManagers(t *testing.T) (a, b *GDPRManager, storage *interleavingDeletionStorage, audit *MockGDPRAuditLogger) {
+	t.Helper()
+
+	audit = &MockGDPRAuditLogger{}
+	storage = &interleavingDeletionStorage{DeletionStorage: NewMemoryDeletionStorage()}
+	deps := GDPRManagerDependencies{
+		ConsentStorage:    NewMemoryConsentStorage(),
+		DataExportStorage: NewMemoryDataExportStorage(),
+		DeletionStorage:   storage,
+		UserStorage:       NewMemoryStorage(),
+		SessionStorage:    NewMemorySessionStorage(),
+		AuditLogger:       audit,
+	}
+	var err error
+	a, err = NewGDPRManager(deps)
+	require.NoError(t, err)
+	b, err = NewGDPRManager(deps)
+	require.NoError(t, err)
+	return a, b, storage, audit
+}
+
+func TestProcessDeletion_ClaimIsAtomicAcrossManagers(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cancel between read and claim", func(t *testing.T) {
+		a, b, storage, audit := newSharedGDPRManagers(t)
+		req := requestExpiredDeletion(t, a, "tenant-a", 601)
+
+		var cancelErr error
+		storage.hook = func() { cancelErr = b.CancelDeletion(ctx, req.ID, "602") }
+		_, procErr := a.ProcessDeletion(ctx, req.ID)
+
+		require.NoError(t, cancelErr)
+		require.Error(t, procErr)
+		assert.Equal(t, DeletionStatusCancelled, deletionStatus(t, a, req.ID))
+		_, err := a.deps.UserStorage.GetUser(ctx, "tenant-a", 601)
+		require.NoError(t, err, "a cancelled request must not erase the user")
+		for _, e := range eventsWithAction(audit.GetEvents(), "data_deletion.completed") {
+			assert.NotEqual(t, req.ID, e.Details["deletion_id"])
+		}
+	})
+
+	t.Run("second processor between read and claim", func(t *testing.T) {
+		a, b, storage, audit := newSharedGDPRManagers(t)
+		req := requestExpiredDeletion(t, a, "tenant-a", 603)
+
+		var bErr error
+		storage.hook = func() { _, bErr = b.ProcessDeletion(ctx, req.ID) }
+		_, procErr := a.ProcessDeletion(ctx, req.ID)
+
+		require.NoError(t, bErr)
+		require.Error(t, procErr)
+		assert.Equal(t, DeletionStatusCompleted, deletionStatus(t, a, req.ID))
+		var completed []GDPRAuditEvent
+		for _, e := range eventsWithAction(audit.GetEvents(), "data_deletion.completed") {
+			if e.Details["deletion_id"] == req.ID {
+				completed = append(completed, e)
+			}
+		}
+		assert.Len(t, completed, 1, "the deletion completes exactly once")
+	})
+}
+
 // requestExpiredDeletion creates a user and a pending deletion request for it
 // whose grace window has already ended.
 func requestExpiredDeletion(t *testing.T, manager *GDPRManager, tenantID string, userID uint64) *DataDeletionRequest {
