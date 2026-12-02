@@ -31,16 +31,19 @@ import (
 const Interval = 5 * time.Millisecond
 
 // Wait evaluates cond until it returns true or timeout passes, and reports
-// whether cond held. cond is always evaluated at least once, and once more
-// at the deadline, so a condition that becomes true just as the bound
-// passes is not reported as a timeout.
+// whether cond held. cond is always evaluated at least once. Wait reports
+// false only after an evaluation that began at or after the deadline returned
+// false, so a condition that becomes true while the goroutine is delayed past
+// the bound is still seen. A zero or negative timeout evaluates cond exactly
+// once.
 func Wait(timeout time.Duration, cond func() bool) bool {
 	deadline := time.Now().Add(timeout)
 	for {
+		started := time.Now()
 		if cond() {
 			return true
 		}
-		if !time.Now().Before(deadline) {
+		if !started.Before(deadline) {
 			return false
 		}
 		wait := Interval

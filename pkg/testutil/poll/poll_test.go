@@ -53,8 +53,13 @@ func TestWait_SeesBackgroundWork(t *testing.T) {
 
 func TestWait_FalseAfterBoundAndChecksAtDeadline(t *testing.T) {
 	var calls atomic.Int32
+	var last atomic.Int64
 	start := time.Now()
-	ok := Wait(30*time.Millisecond, func() bool { calls.Add(1); return false })
+	ok := Wait(30*time.Millisecond, func() bool {
+		calls.Add(1)
+		last.Store(int64(time.Since(start)))
+		return false
+	})
 	elapsed := time.Since(start)
 	if ok {
 		t.Fatal("Wait = true for a condition that never holds")
@@ -62,8 +67,8 @@ func TestWait_FalseAfterBoundAndChecksAtDeadline(t *testing.T) {
 	if elapsed < 30*time.Millisecond {
 		t.Fatalf("Wait returned after %v, before its 30ms bound", elapsed)
 	}
-	if calls.Load() < 2 {
-		t.Fatalf("cond evaluated %d times, want at least 2 (first and at deadline)", calls.Load())
+	if at := time.Duration(last.Load()); at < 30*time.Millisecond {
+		t.Fatalf("last evaluation at %v, want at or after the 30ms bound", at)
 	}
 }
 
