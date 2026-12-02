@@ -99,34 +99,25 @@ describe('XKMSKeyPanel', () => {
     expect(screen.getByTestId('public-key-pem').textContent).toBe(PEM);
   });
 
-  it('lists the versions and toggles one version, reloading the list', async () => {
+  it('lists the versions read-only, with no per-version enable or disable', async () => {
     renderPanel();
     await openTab('Versions');
     await waitFor(() => expect(screen.getByText('v2')).toBeInTheDocument());
     expect(keys.listKeyVersions).toHaveBeenCalledWith('signer');
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable version 2' }));
-    await waitFor(() => expect(keys.disableKeyVersion).toHaveBeenCalledWith('signer', 2));
-    await waitFor(() => expect(keys.listKeyVersions).toHaveBeenCalledTimes(2));
-    await fireEvent.click(screen.getByRole('button', { name: 'Enable version 1' }));
-    await waitFor(() => expect(keys.enableKeyVersion).toHaveBeenCalledWith('signer', 1));
-    await waitFor(() => expect(keys.listKeyVersions).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole('button', { name: 'Disable version 2' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enable version 1' })).toBeNull();
+    expect(keys.disableKeyVersion).not.toHaveBeenCalled();
+    expect(keys.enableKeyVersion).not.toHaveBeenCalled();
   });
 
-  it('enables and disables all versions only after confirmation', async () => {
+  it('offers no enable-all or disable-all control', async () => {
     renderPanel();
     await openTab('Versions');
     await waitFor(() => screen.getByText('v2'));
-    await fireEvent.click(screen.getByRole('button', { name: 'Enable all versions' }));
+    expect(screen.queryByRole('button', { name: 'Enable all versions' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Disable all versions' })).toBeNull();
     expect(keys.enableAllKeyVersions).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm enable all' }));
-    await waitFor(() => expect(keys.enableAllKeyVersions).toHaveBeenCalledWith('signer'));
-    await waitFor(() => expect(keys.listKeyVersions).toHaveBeenCalledTimes(2));
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable all versions' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Cancel all versions' }));
     expect(keys.disableAllKeyVersions).not.toHaveBeenCalled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable all versions' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm disable all' }));
-    await waitFor(() => expect(keys.disableAllKeyVersions).toHaveBeenCalledWith('signer'));
   });
 
   it('rotates only after confirmation, shows the new version and reloads the versions', async () => {

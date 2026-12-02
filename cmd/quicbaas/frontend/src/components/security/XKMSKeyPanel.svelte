@@ -15,7 +15,7 @@
 
 <!--
   XKMSKeyPanel manages one xkms key: its details and public key, its
-  versions (enable or disable one or all), rotation, deletion, and the
+  versions (listed read-only), rotation, deletion, and the
   encrypt, decrypt, sign and verify operations on UTF-8 text. Each tab loads
   on first open and keeps its own loading and error state; a response that
   arrives after the key changed is dropped. Key material and plaintext are
@@ -135,8 +135,6 @@
   let versions = $state<XKMSKeyVersion[]>([]);
   let versionsLoading = $state(false);
   let versionsError = $state('');
-  let versionBusy = $state(false);
-  let bulkConfirm = $state<'enable' | 'disable' | null>(null);
 
   async function loadVersions(id: string, gen: number): Promise<void> {
     versionsLoading = true;
@@ -156,51 +154,9 @@
     }
   }
 
-  async function toggleVersion(v: XKMSKeyVersion): Promise<void> {
-    const id = keyId;
-    const gen = generation;
-    versionBusy = true;
-    versionsError = '';
-    try {
-      const keys = await keysClient();
-      if (gen !== generation) return;
-      if (!keys) { unavailable = true; return; }
-      if (isEnabled(v.status)) await keys.disableKeyVersion(id, v.version);
-      else await keys.enableKeyVersion(id, v.version);
-      if (gen !== generation) return;
-      await loadVersions(id, gen);
-    } catch (err: unknown) {
-      if (gen !== generation) return;
-      failed(err, (m) => { versionsError = m; });
-    } finally {
-      if (gen === generation) versionBusy = false;
-    }
-  }
-
-  async function confirmBulk(): Promise<void> {
-    const action = bulkConfirm;
-    if (!action) return;
-    const id = keyId;
-    const gen = generation;
-    versionBusy = true;
-    versionsError = '';
-    try {
-      const keys = await keysClient();
-      if (gen !== generation) return;
-      if (!keys) { unavailable = true; return; }
-      const res = action === 'enable' ? await keys.enableAllKeyVersions(id) : await keys.disableAllKeyVersions(id);
-      if (gen !== generation) return;
-      bulkConfirm = null;
-      showToast({ message: res.message || `${res.count} versions ${action}d`, type: 'success' });
-      await loadVersions(id, gen);
-    } catch (err: unknown) {
-      if (gen !== generation) return;
-      bulkConfirm = null;
-      failed(err, (m) => { versionsError = m; });
-    } finally {
-      if (gen === generation) versionBusy = false;
-    }
-  }
+  // The list is read-only: the daemon's version enable and disable handlers
+  // answer success without changing any backend state, so a control here
+  // would report a quarantine that never happened.
 
   // ---------------------------------------------------------------------------
   // Rotate and delete
@@ -378,7 +334,7 @@
   function resetAll(): void {
     unavailable = false;
     info = null; detailsLoading = false; detailsError = '';
-    versions = []; versionsLoading = false; versionsError = ''; versionBusy = false; bulkConfirm = null;
+    versions = []; versionsLoading = false; versionsError = '';
     confirmAction = null; actionBusy = false; actionError = ''; rotatedVersion = null;
     plainText = ''; cipherText = ''; nonce = ''; tag = ''; decrypted = null; cryptoError = ''; cryptoBusy = false;
     signText = ''; signature = ''; verified = null; signError = ''; signBusy = false;
@@ -505,49 +461,19 @@
         {#if versionsError}
           <div class="alert alert-error text-sm mb-3" role="alert">{versionsError}</div>
         {/if}
-        <div class="flex gap-2 mb-3">
-          <button class="btn btn-sm btn-outline gap-1" disabled={versionBusy} onclick={() => { bulkConfirm = 'enable'; }} aria-label="Enable all versions">
-            <Unlock class="h-4 w-4" /> Enable all
-          </button>
-          <button class="btn btn-sm btn-outline gap-1" disabled={versionBusy} onclick={() => { bulkConfirm = 'disable'; }} aria-label="Disable all versions">
-            <Lock class="h-4 w-4" /> Disable all
-          </button>
-        </div>
-        {#if bulkConfirm}
-          <div class="alert alert-warning text-sm mb-3 flex items-center justify-between" role="alertdialog" aria-label="Confirm all versions">
-            <span>{bulkConfirm === 'enable' ? 'Enable' : 'Disable'} every version of <span class="font-mono">{keyId}</span>?</span>
-            <span class="flex gap-1">
-              <button class="btn btn-ghost btn-xs" onclick={() => { bulkConfirm = null; }} aria-label="Cancel all versions">Cancel</button>
-              <button
-                class="btn btn-primary btn-xs"
-                disabled={versionBusy}
-                onclick={() => void confirmBulk()}
-                aria-label={bulkConfirm === 'enable' ? 'Confirm enable all' : 'Confirm disable all'}
-              >{bulkConfirm === 'enable' ? 'Enable all' : 'Disable all'}</button>
-            </span>
-          </div>
-        {/if}
         {#if versionsLoading}
           <div class="flex justify-center py-6"><span class="loading loading-spinner loading-md"></span></div>
         {:else if versions.length === 0}
           <p class="text-sm text-base-content/60">No versions found.</p>
         {:else}
           <table class="table table-sm" aria-label="Versions">
-            <thead><tr><th>Version</th><th>Status</th><th>Created</th><th></th></tr></thead>
+            <thead><tr><th>Version</th><th>Status</th><th>Created</th></tr></thead>
             <tbody>
               {#each versions as v (v.version)}
                 <tr>
                   <td class="font-mono text-xs">v{v.version}</td>
                   <td><span class="badge badge-xs {isEnabled(v.status) ? 'badge-success' : 'badge-ghost'}">{v.status}</span></td>
                   <td class="text-xs text-base-content/50">{v.created_at ? formatDateTime(v.created_at) : '—'}</td>
-                  <td>
-                    <button
-                      class="btn btn-ghost btn-xs"
-                      disabled={versionBusy}
-                      onclick={() => void toggleVersion(v)}
-                      aria-label={`${isEnabled(v.status) ? 'Disable' : 'Enable'} version ${v.version}`}
-                    >{isEnabled(v.status) ? 'Disable' : 'Enable'}</button>
-                  </td>
                 </tr>
               {/each}
             </tbody>
