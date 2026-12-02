@@ -192,6 +192,18 @@ type QRDBDataService interface {
 	Index() QRDBIndexClient
 }
 
+// QRDBTenantResolvingData is a QRDBDataService whose KV, batch, transaction,
+// MVCC and index services resolve the tenant from the call's go-qrdb context,
+// through a go-qrdb service registry (as a go-qrdb embedded transport built
+// with WithServiceRegistry and scoped with WithDatabase does). Implement it
+// only when that holds: QRDBData then binds the call's tenant as go-qrdb's
+// tenant binding instead of refusing a call bound to a non-system tenant.
+type QRDBTenantResolvingData interface {
+	QRDBDataService
+	// ResolvesTenantPerCall is a marker; it is never called.
+	ResolvesTenantPerCall()
+}
+
 var _ QRDBDataService = (*QRDBClient)(nil)
 
 // =============================================================================
@@ -1011,28 +1023,49 @@ func (c *client) qrdbEmbedding() (QRDBEmbeddingClient, error) {
 	return ec, nil
 }
 
+// qrdbMissingCredentialSeam names the go-qrdb seam whose absence makes
+// QRDBData refuse an authenticated REST, QUIC or MCP client: the SDK's
+// transport.Config, and the REST, QUIC and MCP transports built from it, take
+// no bearer, header or credential. It is a stable substring of that error.
+const qrdbMissingCredentialSeam = "no transport credential option"
+
+// qrdbSeamlessTransportVersion is the pinned go-qrdb release whose REST, QUIC
+// and MCP SDK transports lack the credential seam.
+const qrdbSeamlessTransportVersion = "v0.30.1-alpha"
+
 // QRDBData returns go-qrdb's data services through a go-qrdb SDK client.
 //
 // Embedded: when the client carries QRDBEmbeddedServicers.Data, it serves
 // the calls, so every data service reaches the node; otherwise this client's
 // own go-qrdb client does. With the CLI's embedded wiring, an embedded write
-// and a network read of the same key meet in one keyspace. The node's KV, batch, transaction, MVCC
-// and index services on the default database are the system tenant's: they
-// do not resolve the context's tenant, so a call whose context binds another
-// tenant (go-qrdb's ContextWithTenant, this SDK's transport.ContextWithTenant,
-// or the tenant of the authenticated identity go-qrdb's WithIdentity carries)
-// is refused rather than served from the system keyspace, as is a context
-// naming two different tenants. Collections resolve (tenant, database)
-// through the registry and pass through, with a tenant bound by
-// transport.ContextWithTenant or carried by the authenticated identity bound
-// as go-qrdb's binding.
+// and a network read of the same key meet in one keyspace. The tenant of a
+// call comes from go-qrdb's ContextWithTenant, this SDK's
+// transport.ContextWithTenant, or the tenant of the authenticated identity
+// go-qrdb's WithIdentity carries; a context naming two different tenants, or
+// an authenticated identity without a tenant, is refused (Forbidden) on
+// every path.
+//
+//   - A Data service that implements QRDBTenantResolvingData (the CLI's
+//     embedded node does: its data services resolve the tenant per call
+//     through the node's service registry) serves a KV, batch, transaction,
+//     MVCC or index call bound to a tenant from that tenant's keyspace: the
+//     tenant is bound as go-qrdb's binding. An unbound call is the system
+//     tenant's.
+//   - Any other Data service, and this client's own go-qrdb client, cannot be
+//     told apart from a system-tenant client, so a KV, batch, transaction,
+//     MVCC or index call bound to a non-system tenant is refused (Forbidden)
+//     rather than served from the system keyspace.
+//   - Collections resolve (tenant, database) through the registry on every
+//     path, with a tenant bound by transport.ContextWithTenant or carried by
+//     the authenticated identity bound as go-qrdb's binding.
 //
 // gRPC and Unix: a client configured with WithAuthToken sends the token as
 // "authorization: Bearer <token>" metadata on every data call. REST, QUIC
-// and MCP: go-qrdb's transports carry no bearer, so a client with an auth
-// token gets an Unimplemented error rather than anonymous data calls. MCP: a
-// client configured with WithMCPAuthToken or WithMCPCredentials gets the same
-// Unimplemented error, since go-qrdb's MCP client carries neither credential.
+// and MCP: go-qrdb v0.30.1-alpha's SDK transports have no transport
+// credential option, so a client with an auth token gets an Unimplemented
+// error rather than unauthenticated data calls. MCP: a client configured with
+// WithMCPAuthToken or WithMCPCredentials gets the same Unimplemented error.
+// These stay refused until go-qrdb's SDK transports take a credential option.
 //
 // The qrdb connection this opens is released by the parent client's Close;
 // after Close, QRDBData returns an error. A caller-supplied node client
@@ -1053,19 +1086,25 @@ func (c *client) QRDBData() (QRDBDataService, error) {
 			}
 			data = qrdb
 		}
-		return &preparedQRDBData{inner: data, prepare: refuseTenantBoundQRDBCall, prepareCollections: scopeQRDBCollectionsTenant}, nil
+		prepare := refuseTenantBoundQRDBCall
+		if _, ok := data.(QRDBTenantResolvingData); ok {
+			prepare = bindQRDBCallTenant
+		}
+		return &preparedQRDBData{inner: data, prepare: prepare, prepareCollections: scopeQRDBCollectionsTenant}, nil
 	}
 	if c.opts.authToken != "" {
 		switch c.opts.transportType {
 		case TransportREST, TransportQUIC, TransportMCP:
 			return nil, sdkerrors.NewUnimplemented("QRDBData",
-				"go-qrdb's REST, QUIC and MCP transports cannot carry the client's bearer token; use the gRPC transport for authenticated data calls")
+				"go-qrdb "+qrdbSeamlessTransportVersion+"'s REST, QUIC and MCP SDK transports have "+qrdbMissingCredentialSeam+
+					", so the client's bearer token cannot reach the node; the call is refused rather than sent unauthenticated: use the gRPC or Unix transport for authenticated data calls")
 		}
 	}
 	if c.opts.transportType == TransportMCP &&
 		(c.opts.mcpAuthToken != "" || c.opts.mcpUsername != "" || c.opts.mcpPassword != "") {
 		return nil, sdkerrors.NewUnimplemented("QRDBData",
-			"go-qrdb's MCP transport cannot carry the client's MCP credentials; use the gRPC transport for authenticated data calls")
+			"go-qrdb "+qrdbSeamlessTransportVersion+"'s MCP SDK transport has "+qrdbMissingCredentialSeam+
+				", so the client's MCP credentials cannot reach the node; the call is refused rather than sent unauthenticated: use the gRPC or Unix transport for authenticated data calls")
 	}
 	qrdb, err := c.qrdbClient()
 	if err != nil {
@@ -1154,6 +1193,22 @@ func scopeQRDBCollectionsTenant(ctx context.Context) (context.Context, error) {
 // whatever the context names, so serving the call would let one tenant read
 // and write another's (and the system's) data. Conflicting bindings are
 // refused too.
+// bindQRDBCallTenant is the KV, batch, transaction, MVCC and index prepare
+// hook for a QRDBTenantResolvingData: a context binding conflicting tenants,
+// or an authenticated identity without a tenant, is refused (Forbidden); a
+// call bound to a tenant carries it as go-qrdb's tenant binding, so the data
+// service resolves that tenant's keyspace; an unbound call passes unchanged.
+func bindQRDBCallTenant(ctx context.Context) (context.Context, error) {
+	id, bound, err := qrdbCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !bound {
+		return ctx, nil
+	}
+	return qrdbsdk.ContextWithTenant(ctx, id), nil
+}
+
 func refuseTenantBoundQRDBCall(ctx context.Context) (context.Context, error) {
 	id, bound, err := qrdbCallTenant(ctx)
 	if err != nil {
