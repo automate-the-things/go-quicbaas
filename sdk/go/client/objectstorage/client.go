@@ -1011,6 +1011,11 @@ func (r *streamGetReader) ReadMetadata() (*ObjectMetadata, error) {
 		Size: chunk.TotalSize,
 	}
 	r.totalSize = chunk.TotalSize
+	// A single-chunk (or empty) object ends with this chunk: later Reads
+	// drain the buffer and then return io.EOF without calling Recv again.
+	if chunk.IsLast {
+		r.eof = true
+	}
 
 	// Buffer the data from first chunk.
 	if len(chunk.Data) > 0 {

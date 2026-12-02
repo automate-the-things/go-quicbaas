@@ -2808,6 +2808,51 @@ func TestStreamGetReader_ReadAfterEOF(t *testing.T) {
 	}
 }
 
+// TestStreamGetReader_ReadMetadataThenReadAll covers a reader whose first
+// chunk is also its last (a single-chunk or empty object): ReadMetadata
+// consumes that chunk, and io.ReadAll must then drain the buffer and end
+// with a clean EOF, never calling Recv on the finished stream.
+func TestStreamGetReader_ReadMetadataThenReadAll(t *testing.T) {
+	errClosed := stderrors.New("recv on closed stream")
+	tests := []struct {
+		name string
+		data string
+	}{
+		{name: "single chunk", data: "hello object"},
+		{name: "empty object", data: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			steps := []func() (interface{}, error){chunkStep(tt.data, true)}
+			i := 0
+			stream := &mockStream{recvFn: func() (interface{}, error) {
+				if i >= len(steps) {
+					return nil, errClosed
+				}
+				step := steps[i]
+				i++
+				return step()
+			}}
+			reader := &streamGetReader{stream: stream, req: &GetObjectRequest{Key: "test:key"}}
+
+			if _, err := reader.ReadMetadata(); err != nil {
+				t.Fatalf("ReadMetadata error = %v, want nil", err)
+			}
+			got, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("io.ReadAll after ReadMetadata error = %v, want nil", err)
+			}
+			if string(got) != tt.data {
+				t.Errorf("io.ReadAll = %q, want %q", got, tt.data)
+			}
+			if stream.recvIndex != 1 {
+				t.Errorf("Recv called %d times, want 1", stream.recvIndex)
+			}
+		})
+	}
+}
+
 func TestStreamGetReader_ReadMidStreamError(t *testing.T) {
 	failure := errors.NewUnavailable("mockStream.Recv", "connection reset")
 	stream := &mockStream{recvFn: recvSequence(
