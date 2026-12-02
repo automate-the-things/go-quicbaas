@@ -2246,6 +2246,48 @@ func TestObjectStorage_ArchiveOnlyBackend(t *testing.T) {
 	})
 }
 
+// TestObjectStorage_ArchiveOnlyIsNotAReplica proves an archive-only copy is
+// recorded only as the archive location: it can never be read back, so it
+// must not count toward MinReplicas (go-quicbaas#2487 review).
+func TestObjectStorage_ArchiveOnlyIsNotAReplica(t *testing.T) {
+	svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+	fake := &svcRecordingArchiver{}
+	backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", fake), &catalog.BackendConfig{
+		Type:    "glacier",
+		Enabled: true,
+		Tier:    catalog.TierCold,
+	})
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+
+	_, err := svc.PutObject(ctx, &PutObjectRequest{
+		Key:         "test:archnotreplica",
+		Value:       []byte("archive data"),
+		ContentType: "text/plain",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	resp, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+		Key:         "test:archnotreplica",
+		TargetStore: "arch",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, fake.recorded(), 1)
+
+	entry, err := catalogMgr.Get(ctx, "test:archnotreplica")
+	require.NoError(t, err)
+	require.NotNil(t, entry.ArchiveStore)
+	assert.Equal(t, "arch", entry.ArchiveStore.Store)
+	for _, r := range entry.Replicas {
+		assert.NotEqual(t, "arch", r.Store, "an archive-only copy is not a replica")
+	}
+
+	entry.ReplicationPolicy = &catalog.ReplicationPolicy{Enabled: true, MinReplicas: 2}
+	assert.True(t, entry.NeedsMoreReplicas(), "the archive-only copy does not count toward MinReplicas")
+}
+
 func TestArchiveObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())
