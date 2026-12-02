@@ -453,9 +453,12 @@ func TestReportSimilarityScores(t *testing.T) {
 
 	ids := make([]string, len(ranked))
 	scores := make([]float32, len(ranked))
+	rankScores := make([]float32, len(ranked))
 	for i, r := range ranked {
-		ids[i], scores[i] = r.ID, r.Score
+		ids[i], scores[i], rankScores[i] = r.ID, r.Score, r.RankScore
 	}
 	assert.Equal(t, []string{"b", "a", "x", "c"}, ids)
-	assert.InDeltaSlice(t, []float32{0.8, 0.8, 0.8, 0.75}, scores, 1e-6)
+	// Each result keeps its own similarity: "a" reports 0.9 below "b"'s 0.8.
+	assert.InDeltaSlice(t, []float32{0.8, 0.9, 0, 0.75}, scores, 1e-6)
+	assert.InDeltaSlice(t, []float32{0.0166, 0.0164, 0.0160, 0.0150}, rankScores, 1e-6)
 }
