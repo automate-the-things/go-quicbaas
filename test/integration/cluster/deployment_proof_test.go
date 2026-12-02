@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +49,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 const (
@@ -60,16 +62,25 @@ const (
 	deploymentProofKeyLeaderNodeID = "DEPLOYMENT_PROOF_LEADER_NODE_ID"
 	deploymentProofKeyLeaderURL    = "DEPLOYMENT_PROOF_LEADER_URL"
 	deploymentProofKeyKey          = "DEPLOYMENT_PROOF_KEY"
+	deploymentProofKeyTenantID     = "DEPLOYMENT_PROOF_TENANT_ID"
+	deploymentProofKeyOperatorCert = "DEPLOYMENT_PROOF_OPERATOR_CERT"
+	deploymentProofKeyOperatorKey  = "DEPLOYMENT_PROOF_OPERATOR_KEY"
 
 	deploymentProofRequestTimeout = 30 * time.Second
 )
 
 // dpState is what the formation run hands to the leader-stop run. It is
-// written as KEY=value lines so the Makefile can source it.
+// written as KEY=value lines so the Makefile can source it. Besides the
+// leader and the smoke key, it names the tenant the formation run kept and
+// the files holding its tenant operator's PIV certificate and key, so the
+// leader-stop run reads the key in the tenant it was written to.
 type dpState struct {
-	leaderNodeID uint64
-	leaderURL    string
-	key          string
+	leaderNodeID     uint64
+	leaderURL        string
+	key              string
+	tenantID         string
+	operatorCertPath string
+	operatorKeyPath  string
 }
 
 // dpStatusView is the part of GET /api/v1/cluster/status these tests read.
@@ -147,7 +158,24 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	// Read the leader last, so the node the Makefile stops is the leader when
 	// the test ends.
 	leaderID, leaderURL := dpWaitForLeader(t, urls, 0)
-	dpWriteState(t, statePath, dpState{leaderNodeID: leaderID, leaderURL: leaderURL, key: key})
+	// The leader-stop run is another process: hand it this process's tenant
+	// operator, so it reads the key in the tenant it was written to.
+	tenantID, certPEM, keyPEM, err := helpers.ExportTenantOperator(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "export the tenant operator")
+	certPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-operator.crt")
+	keyPath := filepath.Join(filepath.Dir(statePath), "deployment-proof-operator.key")
+	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600), "write %s", certPath)
+	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600), "write %s", keyPath)
+	dpWriteState(t, statePath, dpState{
+		leaderNodeID:     leaderID,
+		leaderURL:        leaderURL,
+		key:              key,
+		tenantID:         tenantID,
+		operatorCertPath: certPath,
+		operatorKeyPath:  keyPath,
+	})
+	// The next phase reads this process's tenant, so TestMain keeps it.
+	keepDataPlaneTenants = true
 	t.Logf("recorded platform-shard leader node %d (%s) and key %s in %s", leaderID, leaderURL, key, statePath)
 }
 
@@ -165,6 +193,15 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 		}
 	}
 	require.Len(t, survivors, 2, "the stopped leader %s must be one of the three nodes", state.leaderURL)
+
+	// The formation process kept its tenant and handed over its tenant
+	// operator, which logs in at a survivor because the stopped leader may be
+	// node 1. The target's cleanup removes the cluster's data dirs.
+	certPEM, err := os.ReadFile(state.operatorCertPath)
+	require.NoError(t, err, "read %s", state.operatorCertPath)
+	keyPEM, err := os.ReadFile(state.operatorKeyPath)
+	require.NoError(t, err, "read %s", state.operatorKeyPath)
+	helpers.AdoptTenantOperator(survivors[0], state.tenantID, certPEM, keyPEM)
 
 	newLeader, newLeaderURL := dpWaitForLeader(t, survivors, state.leaderNodeID)
 	t.Logf("node %d (%s) leads the platform shard after node %d was stopped",
@@ -280,10 +317,13 @@ func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint6
 // dpWriteState records the leader and the key for the leader-stop run.
 func dpWriteState(t *testing.T, path string, state dpState) {
 	t.Helper()
-	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n",
+	content := fmt.Sprintf("%s=%d\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
 		deploymentProofKeyLeaderNodeID, state.leaderNodeID,
 		deploymentProofKeyLeaderURL, state.leaderURL,
-		deploymentProofKeyKey, state.key)
+		deploymentProofKeyKey, state.key,
+		deploymentProofKeyTenantID, state.tenantID,
+		deploymentProofKeyOperatorCert, state.operatorCertPath,
+		deploymentProofKeyOperatorKey, state.operatorKeyPath)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600), "write %s", path)
 }
 
@@ -310,14 +350,20 @@ func dpReadState(t *testing.T) dpState {
 
 	leaderNodeID, err := strconv.ParseUint(values[deploymentProofKeyLeaderNodeID], 10, 64)
 	require.NoError(t, err, "%s in %s", deploymentProofKeyLeaderNodeID, path)
-	for _, key := range []string{deploymentProofKeyLeaderURL, deploymentProofKeyKey} {
+	for _, key := range []string{
+		deploymentProofKeyLeaderURL, deploymentProofKeyKey,
+		deploymentProofKeyTenantID, deploymentProofKeyOperatorCert, deploymentProofKeyOperatorKey,
+	} {
 		require.NotEmpty(t, values[key], "%s in %s", key, path)
 	}
 	require.NotZero(t, leaderNodeID, "%s in %s", deploymentProofKeyLeaderNodeID, path)
 
 	return dpState{
-		leaderNodeID: leaderNodeID,
-		leaderURL:    values[deploymentProofKeyLeaderURL],
-		key:          values[deploymentProofKeyKey],
+		leaderNodeID:     leaderNodeID,
+		leaderURL:        values[deploymentProofKeyLeaderURL],
+		key:              values[deploymentProofKeyKey],
+		tenantID:         values[deploymentProofKeyTenantID],
+		operatorCertPath: values[deploymentProofKeyOperatorCert],
+		operatorKeyPath:  values[deploymentProofKeyOperatorKey],
 	}
 }
