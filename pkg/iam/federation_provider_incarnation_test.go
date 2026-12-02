@@ -176,7 +176,7 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 	manager, identityStore, _ := newKeyTestManager(t, providers, links)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 	}))
 	t.Cleanup(srv.Close)
 

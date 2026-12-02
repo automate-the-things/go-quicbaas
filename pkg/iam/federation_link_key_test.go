@@ -47,7 +47,8 @@ func persistTestProvider(t *testing.T, storage ProviderStorage, provider *Extern
 }
 
 // newKeyTestManager builds a federation manager over the given provider and
-// link stores and returns its identity store.
+// link stores and returns its identity store. It builds the manager with the
+// production link guard over a plain account, as the server wires one.
 func newKeyTestManager(t *testing.T, providers ProviderStorage, links FederationStorage) (*DefaultFederationManager, *IdentityStore, *federationTestAuditLogger) {
 	t.Helper()
 	identityStore := NewIdentityStore(IdentityStoreOptions{
@@ -61,6 +62,7 @@ func newKeyTestManager(t *testing.T, providers ProviderStorage, links Federation
 		WithStateStorage(NewMemoryStateStorage()),
 		WithFederationIdentityStore(identityStore),
 		WithFederationAuditLogger(audit),
+		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
 	)
 	require.NoError(t, err)
 	return manager, identityStore, audit
@@ -333,7 +335,7 @@ func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
 		}
 		manager, identityStore, _ := newKeyTestManager(t, providers, links)
 
-		srv := userInfoServer(t, `{"sub":"ext-1","email":"caller@example.com","name":"Caller"}`)
+		srv := userInfoServer(t, `{"sub":"ext-1","email":"caller@example.com","email_verified":true,"name":"Caller"}`)
 		provider := createTestProvider("tenant1", "idp-p1")
 		provider.ID = "p1"
 		provider.UserInfoURL = srv.URL
@@ -628,7 +630,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served.Store(true)
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 			}))
 			t.Cleanup(srv.Close)
 
@@ -756,7 +758,7 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 		{"LinkAccount", func(t *testing.T) flowSetup {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 			}))
 			t.Cleanup(srv.Close)
 			provider := createTestProvider("tenant1", "okta")
@@ -784,7 +786,11 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 			s := flow.setup(t)
 			writeDone := make(chan error, 1)
 			go func() { writeDone <- s.run() }()
-			<-s.links.paused
+			select {
+			case <-s.links.paused:
+			case err := <-writeDone:
+				t.Fatalf("the flow ended before its link write: %v", err)
+			}
 
 			replaceDone := make(chan error, 1)
 			go func() {
@@ -939,7 +945,7 @@ func TestLinkAccount_RefusesProviderRecreatedDuringClaims(t *testing.T) {
 			hookErrs <- err
 		})
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -1401,7 +1407,7 @@ func TestLinkKeyCover_UpdateProvider_Refusals(t *testing.T) {
 func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	ctx := context.Background()
 	var body atomic.Value
-	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-1","email":"a@example.com","email_verified":true}`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body.Load().(string)))
@@ -1430,7 +1436,7 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 
 	body.Store(`{"email":"a@example.com"}`)
 	require.Error(t, manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok"), "a userinfo answer without a subject links nothing")
-	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-1","email":"a@example.com","email_verified":true}`)
 
 	links.createErr = errLinkCoverKV
 	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
@@ -1444,7 +1450,7 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, bobLinks)
 
-	body.Store(`{"sub":"ext-2","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-2","email":"a@example.com","email_verified":true}`)
 	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
 	assert.ErrorIs(t, err, ErrFederatedIdentityAlreadyLinked, "a user has one link per provider")
 
