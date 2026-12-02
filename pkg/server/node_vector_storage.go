@@ -545,7 +545,10 @@ func (s *vectorScanSnapshots) refresh(ctx context.Context, vc qrdbtransport.Vect
 // snapshot whose count still matches and whose age is within the TTL;
 // without it, it always re-reads and stores the result.
 func (s *vectorScanSnapshots) load(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, reuse bool) ([]*qrdbtransport.VectorData, error) {
-	tenant, _ := tenantctx.Lookup(ctx)
+	tenant, err := tenantctx.FromContext(ctx, "vector scan")
+	if err != nil {
+		return nil, err
+	}
 	key := vectorSnapshotKey{tenant: tenant, namespace: req.Namespace, vectors: req.IncludeVectors, metadata: req.IncludeMetadata}
 	info, err := vc.GetNamespaceInfo(ctx, &qrdbtransport.GetNamespaceInfoRequest{Namespace: req.Namespace})
 	if err != nil {
