@@ -354,6 +354,53 @@ func TestAttest_AllowUnsignedLaunchReportsRecordedMeasurement(t *testing.T) {
 	}
 }
 
+// TestAttest_UsesTheLaunchedConfiguration checks that attesting a measured
+// container finds its launch by the configuration it was launched with, even
+// when the attest request carries only the image and trust metadata.
+func TestAttest_UsesTheLaunchedConfiguration(t *testing.T) {
+	const grant = "tenant-a/legacy-ci"
+	spec := measuredTestSpec("legacy")
+	spec.ImageSignature = nil
+	spec.Env = map[string]string{"MODE": "prod"}
+	spec.Command = []string{"/app", "serve"}
+	granted, err := LaunchMeasurementUnder(spec, measuredTestPolicy(spec, grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpm := newFakeHostTPM()
+	rt, _ := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+		7:                             make([]byte, sha256.Size),
+		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), granted),
+	})
+	WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
+	ctx := tenantctx.WithTenant(t.Context(), "tenant-a")
+	id, err := rt.Run(ctx, spec)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	bare := *spec
+	bare.Env = nil
+	bare.Command = nil
+	evidence, err := rt.Attest(ctx, &bare, id)
+	if err != nil {
+		t.Fatalf("Attest: the launched configuration must be found: %v", err)
+	}
+	want, err := ContainerConfigDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.ConfigDigest != want {
+		t.Fatalf("ConfigDigest = %q, want the launched configuration's %q", evidence.ConfigDigest, want)
+	}
+
+	var unavailable *AttestationUnavailableError
+	if _, err := rt.Attest(ctx, &bare, id+"-never-launched"); !errors.As(err, &unavailable) {
+		t.Fatalf("Attest of a container never launched: got %v, want AttestationUnavailableError", err)
+	}
+}
+
 func TestAttest_MeasuredSpecNeverRunIsUnavailable(t *testing.T) {
 	spec := measuredTestSpec("never-run")
 	// The measurement register is untouched and the reference values say
