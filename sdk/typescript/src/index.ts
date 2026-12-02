@@ -406,6 +406,7 @@ export type {
 export type {
   BackupsClient,
   BackupInfo,
+  BackupCreateResponse,
   BackupListOptions,
   BackupListResponse,
   BackupRestoreRequest,

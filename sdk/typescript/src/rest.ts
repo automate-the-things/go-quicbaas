@@ -258,6 +258,7 @@ import type {
 } from './xkms.js';
 import type {
   BackupsClient,
+  BackupCreateResponse,
   BackupListOptions,
   BackupListResponse,
   BackupRestoreRequest,
@@ -5893,6 +5894,15 @@ export class RestBackupsClient implements BackupsClient {
 
   constructor(baseUrl: string, config: ClientConfig = {}) {
     this.http = newFetchHelper(baseUrl, config);
+  }
+
+  // Maps to POST /api/v1/backups
+  async create(): Promise<BackupCreateResponse> {
+    return this.http.fetchJSON<BackupCreateResponse>('/api/v1/backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
   }
 
   // Maps to GET /api/v1/backups[?limit=][&offset=]

@@ -67,14 +67,21 @@ describe('RestBackupClient', () => {
     expect(resp.backups).toEqual([]);
   });
 
-  it('offers no create, so no request can report an empty backup as made', async () => {
-    const f = makeFetch({});
-    const c = client(f) as unknown as Record<string, unknown>;
-    expect('create' in c).toBe(false);
-    expect(c.create).toBeUndefined();
+  it('create() POSTs {} to /api/v1/backups and returns the new backup', async () => {
+    const f = makeFetch({ backup_id: 'backup-9', timestamp: 1, size: 10, status: 'completed' }, 201);
+    const resp = await client(f).create();
+    const { url, init } = call(f);
+    expect(url.endsWith('/api/v1/backups')).toBe(true);
+    expect(init.method).toBe('POST');
+    expect(init.body).toBe('{}');
+    expect(resp.backup_id).toBe('backup-9');
     const dist = await import('../dist/rest.js');
-    expect('create' in (new dist.RestClient('https://example').backups as object)).toBe(false);
-    expect(f).not.toHaveBeenCalled();
+    expect(typeof new dist.RestClient('https://example').backups.create).toBe('function');
+  });
+
+  it('create() rejects on a 500', async () => {
+    const f = makeFetch({ error: 'backup store unavailable' }, 500);
+    await expect(client(f).create()).rejects.toThrow();
   });
 
   it('delete() sends DELETE /api/v1/backups/{id}', async () => {

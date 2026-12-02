@@ -4008,6 +4008,14 @@ export class RestBackupsClient {
     constructor(baseUrl, config = {}) {
         this.http = newFetchHelper(baseUrl, config);
     }
+    // Maps to POST /api/v1/backups
+    async create() {
+        return this.http.fetchJSON('/api/v1/backups', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+    }
     // Maps to GET /api/v1/backups[?limit=][&offset=]
     async list(opts = {}) {
         const params = {};

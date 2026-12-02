@@ -55,11 +55,21 @@ export interface BackupStatusResponse {
     issues?: string[];
 }
 /**
- * BackupsClient lists, restores, verifies and deletes backups. Maps to
- * /api/v1/backups/* REST endpoints. It has no create until the daemon's
- * backup service captures the cluster's data.
+ * BackupsClient creates, lists, restores, verifies and deletes backups. Maps
+ * to /api/v1/backups/* REST endpoints. Backups and restores run through
+ * go-qrdb on main.
  */
+/** BackupCreateResponse is the reply to POST /api/v1/backups. */
+export interface BackupCreateResponse {
+    backup_id: string;
+    /** Unix nanoseconds. */
+    timestamp: number;
+    size: number;
+    status: string;
+}
 export interface BackupsClient {
+    /** create takes a full backup of the node's live data. POST /api/v1/backups */
+    create(): Promise<BackupCreateResponse>;
     /** list enumerates backups. GET /api/v1/backups */
     list(opts?: BackupListOptions): Promise<BackupListResponse>;
     /** restore restores a backup. POST /api/v1/backups/{id}/restore */

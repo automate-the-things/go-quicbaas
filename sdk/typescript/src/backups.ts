@@ -15,10 +15,9 @@
 // Backup domain types.
 //
 // Mirrors pkg/api/rest/handlers_backup.go (/api/v1/backups/*). BackupsClient
-// lists, restores, verifies and deletes cluster backups. It has no create
-// until the daemon's backup service captures the cluster's data: today that
-// service stores a backup with no shards and reports it completed, so a
-// created backup could not restore the cluster.
+// creates, lists, restores, verifies and deletes backups. Backups and
+// restores run through go-qrdb on main: a created backup captures the node's
+// live data and a restore writes it back into the live data.
 //
 // Wire note: `timestamp` is the Go int64 the server sends (unix seconds or
 // nanoseconds), passed through unchanged as a number. Shard IDs are numbers.
@@ -94,11 +93,22 @@ export interface BackupStatusResponse {
 // ---------------------------------------------------------------------------
 
 /**
- * BackupsClient lists, restores, verifies and deletes backups. Maps to
- * /api/v1/backups/* REST endpoints. It has no create until the daemon's
- * backup service captures the cluster's data.
+ * BackupsClient creates, lists, restores, verifies and deletes backups. Maps
+ * to /api/v1/backups/* REST endpoints. Backups and restores run through
+ * go-qrdb on main.
  */
+/** BackupCreateResponse is the reply to POST /api/v1/backups. */
+export interface BackupCreateResponse {
+  backup_id: string;
+  /** Unix nanoseconds. */
+  timestamp: number;
+  size: number;
+  status: string;
+}
+
 export interface BackupsClient {
+  /** create takes a full backup of the node's live data. POST /api/v1/backups */
+  create(): Promise<BackupCreateResponse>;
   /** list enumerates backups. GET /api/v1/backups */
   list(opts?: BackupListOptions): Promise<BackupListResponse>;
 
