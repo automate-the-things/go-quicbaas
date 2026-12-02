@@ -806,7 +806,8 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	existingLinks, err := m.linkStorage.GetLinksByUser(ctx, userID)
 	if err == nil {
 		for _, link := range existingLinks {
-			if link.ProviderID == providerID {
+			// A link of a deleted incarnation of the provider no longer counts.
+			if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
 				return ErrFederatedIdentityAlreadyLinked
 			}
 		}
@@ -1405,16 +1406,45 @@ func (m *DefaultFederationManager) confirmProviderCurrent(ctx context.Context, t
 // manager cannot fall between them. The link is stamped with the provider's
 // Created time, so a link that another manager's delete and re-registration
 // overtook never resolves under the new provider. A refused check returns
-// its error unwrapped.
+// its error unwrapped. A link of the same subject stamped with another
+// incarnation of the provider is removed before the write, so it does not
+// hold the subject.
 func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Context, tenantID string, provider *ExternalProvider, op string, identity *FederatedIdentity) error {
 	m.providerLinkMu.RLock()
 	defer m.providerLinkMu.RUnlock()
 	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
 		return err
 	}
+	if err := m.removeStaleIncarnationLink(ctx, provider, identity.ExternalID, op); err != nil {
+		return err
+	}
 	identity.ProviderCreated = provider.Created
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
+	}
+	return nil
+}
+
+// removeStaleIncarnationLink removes the link of externalID under provider
+// when it is stamped with another incarnation of the provider. Such a link
+// can never resolve again (linkByExternal), so it is removed before the
+// current link is written instead of holding the subject. A legacy link
+// without a stamp is kept, and CreateLink decides. A failed read or removal
+// refuses the write.
+func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, provider *ExternalProvider, externalID, op string) error {
+	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
+	if errors.Is(err, ErrLinkNotFound) {
+		return nil
+	}
+	if err != nil {
+		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to read the existing identity link", err)
+	}
+	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID ||
+		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
+		return nil
+	}
+	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) {
+		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to remove a link of a deleted provider", err)
 	}
 	return nil
 }
