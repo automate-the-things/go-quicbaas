@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -76,6 +77,83 @@ func TestQRDBAuditClient_QueryAudit_MethodPathQueryAndBearer(t *testing.T) {
 	}
 	if !reflect.DeepEqual(page, want) {
 		t.Errorf("page:\n got %+v\nwant %+v", page, want)
+	}
+}
+
+// TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds: From and To
+// reach go-qrdb with their fractional seconds, so a sub-second range is
+// neither widened nor narrowed.
+func TestQRDBAuditClient_QueryAudit_BoundsKeepFractionalSeconds(t *testing.T) {
+	cases := []struct {
+		name             string
+		from, to         time.Time
+		wantFrom, wantTo string
+	}{
+		{
+			name:     "fractional",
+			from:     time.Date(2026, 1, 2, 11, 59, 59, 100_000_000, time.UTC),
+			to:       time.Date(2026, 1, 2, 13, 0, 0, 900_000_000, time.FixedZone("UTC+1", 3600)),
+			wantFrom: "2026-01-02T11:59:59.1Z",
+			wantTo:   "2026-01-02T12:00:00.9Z",
+		},
+		{
+			name:     "whole second unchanged",
+			from:     time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC),
+			wantFrom: "2026-01-02T12:00:00Z",
+			wantTo:   "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu       sync.Mutex
+				from, to string
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				from, to = r.URL.Query().Get("from"), r.URL.Query().Get("to")
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(auditPageJSON))
+			}))
+			t.Cleanup(srv.Close)
+
+			tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0}, WithAuthToken("tok-audit"))
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(func() { _ = tr.Close() })
+
+			if _, err := tr.QRDBAudit().QueryAudit(context.Background(), qrdbtransport.AuditFilter{From: tc.from, To: tc.to}); err != nil {
+				t.Fatalf("QueryAudit: %v", err)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if from != tc.wantFrom {
+				t.Errorf("from: got %q, want %q", from, tc.wantFrom)
+			}
+			if to != tc.wantTo {
+				t.Errorf("to: got %q, want %q", to, tc.wantTo)
+			}
+			for _, b := range []struct {
+				name string
+				got  string
+				want time.Time
+			}{{"from", from, tc.from}, {"to", to, tc.to}} {
+				if b.got == "" {
+					continue
+				}
+				ts, err := time.Parse(time.RFC3339, b.got)
+				if err != nil {
+					t.Errorf("%s: server parse of %q: %v", b.name, b.got, err)
+					continue
+				}
+				if !ts.Equal(b.want) {
+					t.Errorf("%s: server reads %s, want %s", b.name, ts.Format(time.RFC3339Nano), b.want.UTC().Format(time.RFC3339Nano))
+				}
+			}
+		})
 	}
 }
 
