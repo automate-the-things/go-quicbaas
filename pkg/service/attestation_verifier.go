@@ -1058,20 +1058,23 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	// the launch-log check, not by a fixed cumulative digest. A reference
 	// that names only such registers keeps the full comparison. A reference
 	// that names such a register lists the launches it approves: each logged
-	// launch's from-reset value must be one of them before the register's
-	// cumulative value is excluded.
+	// launch's from-reset value, or the register's value after the launches
+	// logged up to it, must be one of them before the register's cumulative
+	// value is excluded.
 	for idx := range exclude {
 		listed, named := reference[idx]
 		if !named || host == nil {
 			continue
 		}
+		register := make([]byte, bankHash.Size())
 		for i := range host.LaunchLog {
 			e := &host.LaunchLog[i]
 			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != orchestration.MeasurementLogLaunch {
 				continue
 			}
 			value := launchFromReset(bankHash, e.Measurement)
-			if !admits(listed, value) {
+			register = extendRegister(bankHash, register, e.Measurement)
+			if !admits(listed, value) && !admits(listed, register) {
 				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
 						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"},
 					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
@@ -1103,11 +1106,17 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 // at its reset value, by the extend rule ReplayMeasurementLog applies:
 // H(zero || H(measurement)) in the bank's hash.
 func launchFromReset(bankHash crypto.Hash, measurement []byte) []byte {
+	return extendRegister(bankHash, make([]byte, bankHash.Size()), measurement)
+}
+
+// extendRegister is register extended with one launch of measurement:
+// H(register || H(measurement)) in the bank's hash.
+func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
 	h := bankHash.New()
 	h.Write(measurement)
 	digest := h.Sum(nil)
 	h = bankHash.New()
-	h.Write(make([]byte, bankHash.Size()))
+	h.Write(register)
 	h.Write(digest)
 	return h.Sum(nil)
 }
