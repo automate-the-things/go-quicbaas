@@ -15,6 +15,8 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"testing"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -23,30 +25,59 @@ import (
 )
 
 // TestMapToToolName_TrustedCA pins the #1330 MCP re-export of the go-xkms
-// CAService: every method names the server's xkms.ca.* tool.
+// CAService: every method names the go-xkms module's canonical xkms_ca_* tool.
 func TestMapToToolName_TrustedCA(t *testing.T) {
 	tr := &Transport{}
-	for method, want := range trustedCAMethodTools {
-		if got := tr.mapToToolName(trustedCAServiceName, method); got != want {
-			t.Errorf("mapToToolName(%q) = %q, want %q", method, got, want)
+	// The go-xkms module's tool names: mcptool.ToolName of each xkms.ca.*
+	// method, which the composed node mounts.
+	want := map[string]string{
+		"GetCABundle":        "xkms_ca_bundle",
+		"GetCACertificate":   "xkms_ca_certificate",
+		"SignCSR":            "xkms_ca_sign-csr",
+		"IssueCertificate":   "xkms_ca_issue",
+		"RevokeCertificate":  "xkms_ca_revoke",
+		"GenerateCRL":        "xkms_ca_crl",
+		"IsRevoked":          "xkms_ca_is-revoked",
+		"IssueEKCertificate": "xkms_ca_tcg_issue-ek",
+		"IssueAKCertificate": "xkms_ca_tcg_issue-ak",
+		"SignTCGCSR":         "xkms_ca_tcg_sign-csr",
+		"EnrollDevice":       "xkms_ca_tcg_enroll",
+	}
+	for method, name := range want {
+		if got := tr.mapToToolName(trustedCAServiceName, method); got != name {
+			t.Errorf("mapToToolName(%q) = %q, want %q", method, got, name)
 		}
 	}
 	// The 7 go-xkms CAService verbs and the 4 TCGCAService verbs (#1330).
 	assert.Len(t, trustedCAMethodTools, 11)
 	for _, method := range []string{"IssueEKCertificate", "IssueAKCertificate", "SignTCGCSR", "EnrollDevice"} {
-		if got, want := tr.mapToToolName(tcgCAServiceName, method), trustedCAMethodTools[method]; got != want {
-			t.Errorf("mapToToolName(TCGCA, %q) = %q, want %q", method, got, want)
+		if got := tr.mapToToolName(tcgCAServiceName, method); got != want[method] {
+			t.Errorf("mapToToolName(TCGCA, %q) = %q, want %q", method, got, want[method])
 		}
 	}
 }
 
+// paramsJSON asserts the tool arguments are the go-xkms module's contract,
+// exactly one string argument params_json, and returns it decoded.
+func paramsJSON(t *testing.T, args map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	require.Len(t, args, 1, "the module's tools take exactly one argument: %v", args)
+	raw, ok := args["params_json"].(string)
+	require.True(t, ok, "params_json must be a string: %v", args)
+	var params map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(raw), &params))
+	return params
+}
+
 // TestTCGCAEnrollDevice_OverMCP pins Security().TCGCA() on MCP: EnrollDevice
-// calls xkms.ca.tcg.enroll with the packed CSR as base64 and decodes the
+// calls xkms_ca_tcg_enroll with the request in params_json, the packed CSR as
+// base64, and decodes the
 // go-xkms response (#1330).
 func TestTCGCAEnrollDevice_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms.ca.tcg.enroll",
+		wantTool: "xkms_ca_tcg_enroll",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			args = paramsJSON(t, args)
 			assert.Equal(t, "dev-1", args["common_name"])
 			assert.Equal(t, "Q1NS", args["packed_csr"])
 		},
@@ -64,13 +95,15 @@ func TestTCGCAEnrollDevice_OverMCP(t *testing.T) {
 }
 
 // TestTrustedCASignCSR_OverMCP drives Security().TrustedCA().SignCSR's wire
-// form end to end: csr_pem travels as the PEM text the xkms.ca.signCSR tool
-// takes, and the tool's result decodes into go-xkms's SignCSRResponse.
+// form end to end: the xkms_ca_sign-csr tool takes the go-xkms request verbatim
+// in params_json (csr_pem as base64), and the tool's result decodes into
+// go-xkms's SignCSRResponse.
 func TestTrustedCASignCSR_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms.ca.signCSR",
+		wantTool: "xkms_ca_sign-csr",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
-			assert.Equal(t, "-----BEGIN CERTIFICATE REQUEST-----", args["csr_pem"])
+			args = paramsJSON(t, args)
+			assert.Equal(t, base64.StdEncoding.EncodeToString([]byte("-----BEGIN CERTIFICATE REQUEST-----")), args["csr_pem"])
 			assert.Equal(t, "server", args["profile"])
 		},
 		// The server's go-xkms response, JSON-encoded ([]byte as base64).
@@ -87,11 +120,13 @@ func TestTrustedCASignCSR_OverMCP(t *testing.T) {
 	assert.Equal(t, "0a", out.SerialNumber)
 }
 
-// TestTrustedCAIsRevoked_OverMCP checks a second verb's arguments and result.
+// TestTrustedCAIsRevoked_OverMCP checks a second verb's arguments and result
+// on the xkms_ca_is-revoked tool.
 func TestTrustedCAIsRevoked_OverMCP(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
-		wantTool: "xkms.ca.isRevoked",
+		wantTool: "xkms_ca_is-revoked",
 		assertArgs: func(t *testing.T, args map[string]interface{}) {
+			args = paramsJSON(t, args)
 			assert.Equal(t, "0a", args["serial_number"])
 		},
 		result: map[string]interface{}{"revoked": true},
