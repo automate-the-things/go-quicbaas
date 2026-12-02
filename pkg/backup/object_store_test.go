@@ -102,6 +102,33 @@ func TestQRDBObjectStore_CanceledContext(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+// cancelOnRead cancels its context on the first Read, as a caller canceled
+// while Put is still consuming its input.
+type cancelOnRead struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnRead) Read(p []byte) (int, error) {
+	c.cancel()
+	return c.r.Read(p)
+}
+
+// TestQRDBObjectStore_PutCanceledDuringReadWritesNothing checks that a caller
+// canceled while Put reads its input gets the cancellation and that no object
+// is written.
+func TestQRDBObjectStore_PutCanceledDuringReadWritesNothing(t *testing.T) {
+	store := newLocalObjectStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := store.PutWithContext(ctx, "backups/c/data", &cancelOnRead{r: bytes.NewReader([]byte("payload")), cancel: cancel})
+	assert.ErrorIs(t, err, context.Canceled)
+
+	_, err = store.GetWithContext(context.Background(), "backups/c/data")
+	assert.True(t, dberrors.IsNotFound(err), "a canceled put wrote its object: %v", err)
+}
+
 // Backups written by the earlier go-objstore backend stay readable: the
 // go-qrdb object store uses the same provider, settings and object keys.
 func TestQRDBObjectStore_ReadsObjectsWrittenByGoObjstore(t *testing.T) {
