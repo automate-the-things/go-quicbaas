@@ -104,7 +104,9 @@ func (f *teardownClusterFixture) seedUsers(ctx context.Context, t *testing.T, id
 // cli integration shard runs between tests: a tenant with data is deleted on
 // a 10 s bound, and the next tenant is provisioned on a 30 s bound at once,
 // after which its admin user and tenant record are read. Each step must
-// succeed inside its own bound.
+// succeed inside its own bound. The 10 s delete bound is asserted in a build
+// without the race detector; under the race detector the delete must still
+// succeed.
 func TestTenantTeardown_NextTenantProvisionsWithinBound(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -131,13 +133,23 @@ func TestTenantTeardown_NextTenantProvisionsWithinBound(t *testing.T) {
 				f.seedUsers(sctx, t, a, tc.users)
 				scancel()
 
-				dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+				deleteBound := 10 * time.Second
+				dlimit := deleteBound
+				if raceEnabled {
+					dlimit = 2 * time.Minute
+				}
+				dctx, dcancel := context.WithTimeout(context.Background(), dlimit)
 				start := time.Now()
 				err := f.c.tenantManager.DeleteTenant(dctx, a)
 				dtook := time.Since(start)
 				dcancel()
 				t.Logf("delete %s took %s", a, dtook)
 				require.NoError(t, err, "delete %s (took %s)", a, dtook)
+				// The race detector slows the delete several times over, so the wall-clock
+				// bound is asserted only without it; under it the delete must still succeed.
+				if !raceEnabled {
+					require.Less(t, dtook, deleteBound, "delete %s", a)
+				}
 
 				bctx, bcancel := context.WithTimeout(context.Background(), 30*time.Second)
 				adminID, took := f.provision(bctx, t, b)
