@@ -825,3 +825,37 @@ func TestClaim_ASlowFillSlotKeepsItsClaim(t *testing.T) {
 		t.Fatalf("after fill = %+v, %v", svc, err)
 	}
 }
+
+// A first slot switch whose grants fail relaunches the deployed instance it
+// halted, so the service keeps serving on its deployed manifest.
+func TestSwitchSlot_AFailedFirstSwitchKeepsTheDeployedInstance(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	m := *validManifest()
+	m.Role = "user"
+	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: m}
+	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
+		t.Fatalf("fill slot a: %v", err)
+	}
+	f.grants[GrantRBAC].failRole = "user"
+	err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a")
+	wantErr(t, err, ErrGrant)
+
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != StateRunning {
+		t.Errorf("state = %s, want %s", svc.State, StateRunning)
+	}
+	if svc.Slot != "" {
+		t.Errorf("slot = %q, want none", svc.Slot)
+	}
+	if svc.Manifest.Role != "operator" {
+		t.Errorf("role = %q, want the deployed operator", svc.Manifest.Role)
+	}
+	if got, want := f.launcher.running(), []string{"web@", "web@a"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("running = %v, want %v: the deployed instance is down after a failed switch", got, want)
+	}
+}

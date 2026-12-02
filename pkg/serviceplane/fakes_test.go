@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -105,6 +106,9 @@ type launcher struct {
 	onLaunch func(ctx context.Context) error
 	// onHalt, when set, runs after a Halt that succeeds.
 	onHalt func()
+	// live holds the instances launched and not halted since, keyed
+	// name@slot.
+	live map[string]bool
 }
 
 func (l *launcher) Launch(ctx context.Context, svc *Service) error {
@@ -113,9 +117,29 @@ func (l *launcher) Launch(ctx context.Context, svc *Service) error {
 	err, hook := l.launchErr, l.onLaunch
 	l.mu.Unlock()
 	if hook != nil {
-		return hook(ctx)
+		err = hook(ctx)
+	}
+	if err == nil {
+		l.mu.Lock()
+		if l.live == nil {
+			l.live = map[string]bool{}
+		}
+		l.live[svc.Name+"@"+svc.Slot] = true
+		l.mu.Unlock()
 	}
 	return err
+}
+
+// running answers the live instances, sorted.
+func (l *launcher) running() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]string, 0, len(l.live))
+	for k := range l.live {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (g *memGuard) setLoseSwaps(lose bool) {
@@ -128,6 +152,9 @@ func (l *launcher) Halt(_ context.Context, svc *Service) error {
 	l.mu.Lock()
 	l.calls = append(l.calls, "halt "+svc.Name)
 	err, hook := l.haltErr, l.onHalt
+	if err == nil {
+		delete(l.live, svc.Name+"@"+svc.Slot)
+	}
 	l.mu.Unlock()
 	if err == nil && hook != nil {
 		hook()
