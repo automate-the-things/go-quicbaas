@@ -258,6 +258,60 @@ func TestBootstrapService_Noise_UnknownSuite_IsInvalidInput(t *testing.T) {
 	}
 }
 
+// TestBootstrapService_NoiseSuiteWithoutItsKey_IsInvalidInput checks that an
+// explicit noise_suite is validated whether or not any Noise key is present:
+// an unknown suite, or a pinned suite without its own server key, is refused
+// as invalid input before any fetch (auto must not fall through to Direct).
+func TestBootstrapService_NoiseSuiteWithoutItsKey_IsInvalidInput(t *testing.T) {
+	called := false
+	svc := newFakeBootstrapService(func(context.Context, xkbootstrap.Config) (*xkbootstrap.CABundle, error) {
+		called = true
+		return sampleBundle(), nil
+	})
+
+	cases := []struct {
+		name string
+		req  BootstrapRequest
+		want error
+	}{
+		{"unknown suite, no keys", BootstrapRequest{NoiseSuite: "noise_ik"}, errBootstrapUnknownNoiseSuite},
+		{"p256 pinned, no keys", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteP256}, xkbootstrap.ErrSuiteKeyMissing},
+		{"nk pinned, no keys", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteNK}, xkbootstrap.ErrSuiteKeyMissing},
+		{"p256 pinned, only the nk key", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteP256, NoiseStaticKey: "deadbeef"}, xkbootstrap.ErrSuiteKeyMissing},
+		{"nk pinned, only the p256 key", BootstrapRequest{NoiseSuite: BootstrapNoiseSuiteNK, NoiseP256StaticKey: "04abcdef"}, xkbootstrap.ErrSuiteKeyMissing},
+	}
+	calls := []struct {
+		name string
+		call func(context.Context, *BootstrapRequest) (*BootstrapBundleResponse, error)
+	}{
+		{"auto", svc.Auto},
+		{"noise", svc.Noise},
+	}
+	for _, tc := range cases {
+		for _, c := range calls {
+			t.Run(tc.name+"/"+c.name, func(t *testing.T) {
+				called = false
+				req := tc.req
+				req.ServerURL = "https://kms.example.com:8443"
+				resp, err := c.call(context.Background(), &req)
+				if resp != nil {
+					t.Errorf("resp = %v, want nil", resp)
+				}
+				var qbErr *errors.QBError
+				if !stderrors.As(err, &qbErr) || qbErr.Code != errors.ErrInvalidInput {
+					t.Errorf("err = %v, want invalid-input QBError", err)
+				}
+				if !stderrors.Is(err, tc.want) {
+					t.Errorf("err = %v, want it to wrap %v", err, tc.want)
+				}
+				if called {
+					t.Errorf("fetch ran for a rejected noise suite")
+				}
+			})
+		}
+	}
+}
+
 // The Noise suite refusals are caller configuration, not server faults: each
 // maps to invalid input and keeps its sentinel reachable through errors.Is.
 func TestBootstrapService_SuiteErrors_AreInvalidInput(t *testing.T) {
