@@ -184,6 +184,27 @@ type methodPermission struct {
 // permissions, and quicbaas already maps the identical verbs on its own
 // quicbaas.ceremony.v1.Ceremony surface to those permissions, so the qrdb.v1
 // mirror carries the same (strictly narrower than qrdb) scope requirement.
+// systemTenantOnlyGRPCMethods are the gRPC methods only a system-tenant
+// identity may call, whatever permissions a token carries. go-qrdb registers
+// the backup permissions as cross-tenant scope: a qrdb backup holds every
+// tenant's shard data and a restore rolls back every tenant, so a tenant that
+// grants itself backup:read or backup:restore must still be refused.
+var systemTenantOnlyGRPCMethods = map[string]struct{}{
+	"/qrdb.v1.QRDBService/BackupCreate":  {},
+	"/qrdb.v1.QRDBService/BackupList":    {},
+	"/qrdb.v1.QRDBService/BackupGet":     {},
+	"/qrdb.v1.QRDBService/BackupDelete":  {},
+	"/qrdb.v1.QRDBService/BackupRestore": {},
+	"/qrdb.v1.QRDBService/BackupVerify":  {},
+}
+
+// isSystemTenantOnlyGRPCMethod reports whether fullMethod may only be called
+// by a system-tenant identity.
+func isSystemTenantOnlyGRPCMethod(fullMethod string) bool {
+	_, ok := systemTenantOnlyGRPCMethods[fullMethod]
+	return ok
+}
+
 var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierShareClaimBegin":            true,
 	"/qrdb.v1.QRDBService/BarrierShareClaimComplete":         true,
@@ -292,8 +313,19 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// also outside brokerServiceDescs; they are mapped below by REST parity,
 	// each taking the grant its REST twin requires (go-quicbaas#1624).
 	//
-	// Every other IAMService method stays unmapped and default-denied; a
-	// method is mapped only by REST parity, taking its REST twin's grant.
+	// A method is mapped only by REST parity, taking exactly its REST twin's
+	// grant; every other IAMService method stays unmapped and default-denied.
+	// GenerateExport and ProcessDeletion stay unmapped by owner ruling: export
+	// generation and erasure processing are refused on every transport.
+	// RequestExport stays unmapped with them: the request starts export
+	// generation in the background with no further check.
+	// The delegated-admin assignment verbs, CheckAdminPermission,
+	// EndImpersonation, GetActiveImpersonations, GetExportStatus,
+	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
+	// looks its object up by ID with no tenant check, so a grant would let a
+	// caller reach another tenant's record.
+	// AssignRole, RevokeRole and UpdateUser stay unmapped too, pending a
+	// separate change that gates role assignment on each of them.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// Mirrors QRDBService CreateUser (users:create). A request naming roles
@@ -301,8 +333,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// CreateUser requires (AuthorizeRoleAssignmentWriteOnCreate).
 	"/quicbaas.iam.v1.IAMService/CreateUser": {"users", "create"},
 	// Mirror QRDBService GetUser/GetUserByUsername (users:read).
-	"/quicbaas.iam.v1.IAMService/GetUser":                   {"users", "read"},
-	"/quicbaas.iam.v1.IAMService/GetUserByUsername":         {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetUser":           {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
+	// Mirror QRDBService ListUsers (users:list).
+	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
+	// Mirror QRDBService DeleteUser (users:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
@@ -335,6 +371,55 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/ListTenants":  {"tenants", "list"},
 	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
+
+	// ---- IAMService apps, policies, impersonation, gdpr ----
+	//
+	// By owner ruling each takes exactly its REST route's grant
+	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
+	// under .../ are /api/v1/tenants/{tenant_id}/.
+
+	// Mirrors REST POST .../apps/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RegisterApp": {"tenants", "create"},
+	// Mirrors REST GET .../apps/{client_id} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetApp": {"tenants", "read"},
+	// Mirrors REST GET .../apps/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListApps": {"tenants", "read"},
+	// Mirrors REST PUT .../apps/{client_id} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdateApp": {"tenants", "create"},
+	// Mirrors REST DELETE .../apps/{client_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteApp": {"tenants", "delete"},
+	// Mirrors REST POST .../apps/{client_id}/rotate-secret (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RotateAppSecret": {"tenants", "create"},
+
+	// Mirrors REST POST .../policies/ (tenants:create).
+	"/quicbaas.iam.v1.IAMService/CreatePolicy": {"tenants", "create"},
+	// Mirrors REST GET .../policies/{policy_name} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetPolicy": {"tenants", "read"},
+	// Mirrors REST GET .../policies/ (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListPolicies": {"tenants", "read"},
+	// Mirrors REST PUT .../policies/{policy_name} (tenants:create).
+	"/quicbaas.iam.v1.IAMService/UpdatePolicy": {"tenants", "create"},
+	// Mirrors REST DELETE .../policies/{policy_name} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeletePolicy": {"tenants", "delete"},
+	// Mirrors REST POST .../policies/test (tenants:create).
+	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
+	// Mirrors REST POST .../policies/validate (tenants:create).
+	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
+
+	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
+	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/consent (tenants:create).
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
+	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (tenants:create).
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (tenants:read).
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consents (tenants:read).
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
+
+	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
@@ -1071,9 +1156,9 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// identically on a direct qrdb node and through the broker.
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
-	// actually wires — barrier, ceremony, credential, user, user-auth-factor,
-	// timeseries — plus Health (public, above) and Status. Every other
-	// qrdb.v1 method (KV, lease, lock, index, vector, ...) dispatches to
+	// actually wires — barrier, backup, ceremony, credential, user,
+	// user-auth-factor, timeseries — plus Health (public, above) and Status.
+	// Every other qrdb.v1 method (KV, lease, lock, index, vector, ...) dispatches to
 	// codes.Unimplemented server-side and stays default-denied here; the
 	// quicbaas-namespaced services are the canonical broker surface for
 	// those capabilities.
@@ -1174,6 +1259,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
 	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
 	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+
+	// ---- qrdb.v1.QRDBService: backup ----
+	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's
+	// own transports use for these verbs.
+	"/qrdb.v1.QRDBService/BackupCreate":  {"backup", "create"},
+	"/qrdb.v1.QRDBService/BackupList":    {"backup", "list"},
+	"/qrdb.v1.QRDBService/BackupGet":     {"backup", "read"},
+	"/qrdb.v1.QRDBService/BackupDelete":  {"backup", "delete"},
+	"/qrdb.v1.QRDBService/BackupRestore": {"backup", "restore"},
+	"/qrdb.v1.QRDBService/BackupVerify":  {"backup", "verify"},
 
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
