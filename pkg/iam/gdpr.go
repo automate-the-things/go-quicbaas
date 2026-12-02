@@ -1247,7 +1247,7 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete user profile (last step)
 	if shouldDelete("profile") {
-		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil && !(resumed && dberrors.IsNotFound(err)) {
+		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil && (!resumed || !dberrors.IsNotFound(err)) {
 			return nil, api.NewOperationFailedError("delete user profile", err)
 		}
 		summary.ProfileDeleted = true
