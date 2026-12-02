@@ -13,8 +13,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -346,6 +348,194 @@ func TestXKMSLoginPlatformToken_PasskeyLoginReturnsPlatformTokens(t *testing.T) 
 		assert.NotContains(t, rec.Body.String(), passkeyModuleRefresh)
 		assertPasskeyPlatformToken(t, components, rec.Body.String())
 	})
+}
+
+const lifecycleStubRefreshBody = `{"access_token":"xkms-renewed-test","refresh_token":"xkms-refresh-test-2","token_type":"Bearer","expires_in":900}`
+
+// lifecycleStubModule is passkeyStubModule plus go-xkms's session lifecycle
+// routes: refresh is public and logout is a session route, as go-xkms
+// registers them. Each answers X-Module: stub and records its calls.
+type lifecycleStubModule struct {
+	passkeyStubModule
+
+	mu           sync.Mutex
+	refreshCalls int
+	logoutCalls  int
+	refreshBody  string
+	logoutBody   string
+}
+
+func (m *lifecycleStubModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+	m.passkeyStubModule.RegisterHTTP(r)
+	r.HandlePublic(http.MethodPost, "/api/v1/auth/refresh", func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		m.mu.Lock()
+		m.refreshCalls++
+		m.refreshBody = string(raw)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Module", "stub")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(lifecycleStubRefreshBody))
+	})
+	r.Handle(http.MethodPost, "/api/v1/auth/logout", qrdbsdk.Permission("auth:logout"), func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		m.mu.Lock()
+		m.logoutCalls++
+		m.logoutBody = string(raw)
+		m.mu.Unlock()
+		w.Header().Set("X-Module", "stub")
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+func (m *lifecycleStubModule) calls() (refresh, logout int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.refreshCalls, m.logoutCalls
+}
+
+// lifecycleRouter mounts the lifecycle stub, wrapped by the exchange for srv.
+func lifecycleRouter(t *testing.T, srv *Server, stub *lifecycleStubModule) http.Handler {
+	t.Helper()
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	return moduleRouter(hosted)
+}
+
+func newLifecycleStub(userID uint64) *lifecycleStubModule {
+	return &lifecycleStubModule{passkeyStubModule: passkeyStubModule{
+		platformTokenStubModule: platformTokenStubModule{status: http.StatusOK, body: passkeyLoginBody},
+		identity:                passkeyModuleIdentity(userID, "user_handle"),
+	}}
+}
+
+// postLifecycleRoute posts body to path with an optional bearer.
+func postLifecycleRoute(router http.Handler, path, bearer, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+type lifecycleTokens struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    *int64 `json:"expires_in"`
+}
+
+// passkeyLoginTokens runs a passkey login through router and returns its
+// platform tokens.
+func passkeyLoginTokens(t *testing.T, router http.Handler) lifecycleTokens {
+	t.Helper()
+	rec := postPlatformTokenRoute(router, passkeyLoginFinishRoute, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var tokens lifecycleTokens
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tokens))
+	require.NotEmpty(t, tokens.AccessToken)
+	require.NotEmpty(t, tokens.RefreshToken)
+	require.NotEqual(t, passkeyModuleRefresh, tokens.RefreshToken)
+	return tokens
+}
+
+func refreshBody(token string) string {
+	raw, _ := json.Marshal(map[string]string{"refresh_token": token})
+	return string(raw)
+}
+
+func TestXKMSLoginPlatformToken_PasskeyLoginRefreshesAtTheModuleRoute(t *testing.T) {
+	srv, components, user := newPasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+	login := passkeyLoginTokens(t, router)
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Empty(t, rec.Header().Get("X-Module"), "the provider answers, not the module")
+	refreshCalls, _ := stub.calls()
+	assert.Zero(t, refreshCalls, "the module's refresh handler must not run")
+	var renewed lifecycleTokens
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &renewed))
+	require.NotEmpty(t, renewed.AccessToken)
+	require.NotEmpty(t, renewed.RefreshToken)
+	assert.NotEmpty(t, renewed.TokenType)
+	require.NotNil(t, renewed.ExpiresIn)
+	assert.Positive(t, *renewed.ExpiresIn)
+	verifyAgainstJWKS(t, components.GetOIDCProvider(), renewed.AccessToken)
+	assert.NotEqual(t, login.RefreshToken, renewed.RefreshToken, "the refresh credential rotates")
+
+	replay := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, replay.Code, replay.Body.String())
+	refreshCalls, _ = stub.calls()
+	assert.Zero(t, refreshCalls, "a rotated provider credential must not reach the module")
+}
+
+func TestXKMSLoginPlatformToken_PasskeyLoginLogoutRevokesThePlatformSession(t *testing.T) {
+	srv, components, user := newPasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+	login := passkeyLoginTokens(t, router)
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, refreshBody(login.RefreshToken))
+
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	_, logoutCalls := stub.calls()
+	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
+
+	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
+
+	_, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.Error(t, err, "logout revokes the platform access token")
+}
+
+func TestXKMSLoginPlatformToken_ModuleRefreshAndLogoutPassThrough(t *testing.T) {
+	srv, _, user := newPasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+	body := refreshBody(passkeyModuleRefresh)
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/refresh", "", body)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "stub", rec.Header().Get("X-Module"))
+	assert.Equal(t, lifecycleStubRefreshBody, rec.Body.String())
+	refreshCalls, _ := stub.calls()
+	assert.Equal(t, 1, refreshCalls)
+	stub.mu.Lock()
+	assert.Equal(t, body, stub.refreshBody, "the module sees the body unchanged")
+	stub.mu.Unlock()
+
+	rec = postLifecycleRoute(router, "/api/v1/auth/logout", passkeyModuleToken, body)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.Equal(t, "stub", rec.Header().Get("X-Module"))
+	_, logoutCalls := stub.calls()
+	assert.Equal(t, 1, logoutCalls)
+	stub.mu.Lock()
+	assert.Equal(t, body, stub.logoutBody, "the module sees the body unchanged")
+	stub.mu.Unlock()
+}
+
+func TestXKMSLoginPlatformToken_RefreshBeforeIAMReadyPassesThrough(t *testing.T) {
+	srv, _, user := newPasskeyLoginNode(t)
+	require.NotNil(t, srv.iamComponents)
+	srv.iamReady.Store(false)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody("any-refresh-test"))
+
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "stub", rec.Header().Get("X-Module"))
+	refreshCalls, _ := stub.calls()
+	assert.Equal(t, 1, refreshCalls)
 }
 
 // TestXKMSLoginPlatformToken_BeforeIAMReadyUnavailable pins the startup gate:
