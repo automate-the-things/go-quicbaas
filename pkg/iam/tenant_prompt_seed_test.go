@@ -504,6 +504,7 @@ func interruptedStorage(t *testing.T) *mockTenantStorage {
 func TestResumeInterruptedCreations_FinishesAPersistedInProgressTenant(t *testing.T) {
 	ctx := context.Background()
 	mgr := NewDefaultTenantManager(interruptedStorage(t))
+	mgr.SetCreationClaims(newTestCreationClaims(t, newCreationClaimStores(), nil))
 	order := &seedOrder{}
 	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
 	mgr.SetPromptSeeder(orderedPromptSeeder{order: order})
@@ -552,6 +553,7 @@ func TestResumeInterruptedCreations_FinishesAPersistedInProgressTenant(t *testin
 func TestResumeInterruptedCreations_LeavesTheFlagWhenASeedFails(t *testing.T) {
 	ctx := context.Background()
 	mgr := NewDefaultTenantManager(interruptedStorage(t))
+	mgr.SetCreationClaims(newTestCreationClaims(t, newCreationClaimStores(), nil))
 	order := &seedOrder{}
 	boom := errors.New("prompt store sealed")
 	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
@@ -570,6 +572,217 @@ func TestResumeInterruptedCreations_LeavesTheFlagWhenASeedFails(t *testing.T) {
 	}
 	if tenantJSON(t, got)["provisioning"] != true {
 		t.Error("a tenant whose resumption failed reads as complete")
+	}
+}
+
+// A resume with nothing to fence it could finish a creation another node is
+// still running, so it refuses rather than run unfenced.
+func TestResumeInterruptedCreations_RefusesWithoutClaims(t *testing.T) {
+	ctx := context.Background()
+	mgr := NewDefaultTenantManager(interruptedStorage(t))
+	order := &seedOrder{}
+	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
+	mgr.SetPromptSeeder(orderedPromptSeeder{order: order})
+
+	resumed, err := mgr.ResumeInterruptedCreations(ctx)
+	var cfg *TenantCreationClaimConfigError
+	if !errors.As(err, &cfg) {
+		t.Fatalf("ResumeInterruptedCreations without claims = %v, want a config error", err)
+	}
+	if len(resumed) != 0 || len(order.steps) != 0 {
+		t.Errorf("resumed %v with steps %v, want nothing done", resumed, order.steps)
+	}
+	got, err := mgr.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Error("an unfenced resume finished the tenant")
+	}
+}
+
+// creationNodes builds two tenant managers over one catalog and one claim
+// store, as two nodes of a cluster see them.
+func creationNodes(t *testing.T, st TenantStorage, clock *creationClaimClock) (*DefaultTenantManager, *DefaultTenantManager) {
+	t.Helper()
+	stores := newCreationClaimStores()
+	a := NewDefaultTenantManager(st)
+	a.SetCreationClaims(newTestCreationClaims(t, stores, clock))
+	b := NewDefaultTenantManager(st)
+	b.SetCreationClaims(newTestCreationClaims(t, stores, clock))
+	return a, b
+}
+
+// A node restarting during another node's creation must not finish it: the
+// creating node can still overwrite the record with its last write or delete
+// it in its rollback.
+func TestResumeInterruptedCreations_SkipsACreationRunningOnAnotherNode(t *testing.T) {
+	ctx := context.Background()
+	a, b := creationNodes(t, newMockTenantStorage(), newCreationClaimClock())
+	seeder := pausingPromptSeeder{entered: make(chan struct{}), release: make(chan error, 1)}
+	a.SetPromptSeeder(seeder)
+	order := &seedOrder{}
+	b.SetRoleSeeder(orderedRoleSeeder{order: order})
+	b.SetPromptSeeder(orderedPromptSeeder{order: order})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+		done <- err
+	}()
+	<-seeder.entered
+
+	resumed, err := b.ResumeInterruptedCreations(ctx)
+	if err != nil {
+		t.Errorf("ResumeInterruptedCreations: %v", err)
+	}
+	if len(resumed) != 0 || len(order.steps) != 0 {
+		t.Errorf("resumed %v with steps %v, want a running creation left alone", resumed, order.steps)
+	}
+	got, err := b.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Error("a creation still running on another node reads as complete")
+	}
+	renamed := "Renamed"
+	_, err = b.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed})
+	var qe *dberrors.QBError
+	if !errors.As(err, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Errorf("UpdateTenant during the other node's creation = %v, want a conflict", err)
+	}
+
+	seeder.release <- nil
+	if err := <-done; err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	got, err = a.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after creation: %v", err)
+	}
+	if _, ok := tenantJSON(t, got)["provisioning"]; ok || got.Name != "Burn-in" {
+		t.Errorf("after creation: name %q, provisioning %v; want a finished Burn-in", got.Name, tenantJSON(t, got)["provisioning"])
+	}
+}
+
+// Once a creation's lease has expired another node may finish it. The
+// original creator, if it was only slow, must then neither write its
+// completion over the finished record nor roll the tenant back.
+func TestResumeInterruptedCreations_TakesOverAnExpiredCreation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		seeded error
+	}{
+		{name: "the creator's completion write is refused", seeded: nil},
+		{name: "the creator's rollback is refused", seeded: errors.New("prompt store sealed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			clock := newCreationClaimClock()
+			a, b := creationNodes(t, newMockTenantStorage(), clock)
+			seeder := pausingPromptSeeder{entered: make(chan struct{}), release: make(chan error, 1)}
+			a.SetPromptSeeder(seeder)
+			order := &seedOrder{}
+			b.SetRoleSeeder(orderedRoleSeeder{order: order})
+			b.SetPromptSeeder(orderedPromptSeeder{order: order})
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := a.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+				done <- err
+			}()
+			<-seeder.entered
+			clock.Advance(tenantCreationClaimLease + time.Second)
+
+			resumed, err := b.ResumeInterruptedCreations(ctx)
+			if err != nil {
+				t.Fatalf("ResumeInterruptedCreations: %v", err)
+			}
+			if !slices.Equal(resumed, []string{"burnin"}) {
+				t.Fatalf("resumed = %v, want [burnin]", resumed)
+			}
+			renamed := "Renamed"
+			if _, err := b.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed}); err != nil {
+				t.Fatalf("UpdateTenant after the takeover: %v", err)
+			}
+
+			seeder.release <- tc.seeded
+			err = <-done
+			var lost *TenantCreationClaimLostError
+			if !errors.As(err, &lost) {
+				t.Errorf("CreateTenant after losing its claim = %v, want claim lost", err)
+			}
+			got, err := b.GetTenant(ctx, "burnin")
+			if err != nil {
+				t.Fatalf("the creator that lost its claim deleted the tenant: %v", err)
+			}
+			if got.Name != "Renamed" {
+				t.Errorf("Name = %q, want %q: the creator overwrote the finished record", got.Name, "Renamed")
+			}
+			if _, ok := tenantJSON(t, got)["provisioning"]; ok {
+				t.Error("the finished tenant reads as being created again")
+			}
+		})
+	}
+}
+
+// countingUpdateStorage counts the record writes that follow the create.
+type countingUpdateStorage struct {
+	TenantStorage
+	mu      sync.Mutex
+	updates int
+}
+
+func (s *countingUpdateStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
+	s.mu.Lock()
+	s.updates++
+	s.mu.Unlock()
+	return s.TenantStorage.UpdateTenant(ctx, tenant)
+}
+
+// slowPromptSeeder holds the seed long enough for a second resumer to
+// overlap the first.
+type slowPromptSeeder struct{}
+
+func (slowPromptSeeder) SeedTenant(_ context.Context, _ string) error {
+	time.Sleep(100 * time.Millisecond)
+	return nil
+}
+
+func (slowPromptSeeder) UnseedTenant(_ context.Context, _ string) error { return nil }
+
+func TestResumeInterruptedCreations_ConcurrentResumersFinishOnce(t *testing.T) {
+	ctx := context.Background()
+	st := &countingUpdateStorage{TenantStorage: interruptedStorage(t)}
+	a, b := creationNodes(t, st, nil)
+	a.SetPromptSeeder(slowPromptSeeder{})
+	b.SetPromptSeeder(slowPromptSeeder{})
+
+	var wg sync.WaitGroup
+	results := make([][]string, 2)
+	errs := make([]error, 2)
+	for i, mgr := range []*DefaultTenantManager{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = mgr.ResumeInterruptedCreations(ctx)
+		}()
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("resumer %d: %v", i, err)
+		}
+	}
+	if all := append(slices.Clone(results[0]), results[1]...); !slices.Equal(all, []string{"burnin"}) {
+		t.Errorf("resumed %v and %v, want burnin once", results[0], results[1])
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.updates != 1 {
+		t.Errorf("completion writes = %d, want 1", st.updates)
 	}
 }
 
