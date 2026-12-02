@@ -134,9 +134,9 @@ RestBootstrapClient builds `/api/v1/bootstrap/<mode>` from the mode name.
 |---|---|---|---|---|
 | GET | `/api/v1/cluster/leader` | HandleGetClusterLeader | rest.ts | covered: views/cluster/ClusterDashboard.svelte |
 | GET | `/api/v1/cluster/leader/{shardID}` | HandleGetLeader | rest.ts | covered: views/cluster/ClusterDashboard.svelte |
-| DELETE | `/api/v1/cluster/migrate/` | HandleCancelMigration | - (rest.ts†) | covered: components/cluster/ClusterOperationsPanel.svelte |
-| POST | `/api/v1/cluster/migrate/` | HandleStartMigration | rest.ts | covered: components/cluster/ClusterOperationsPanel.svelte |
-| GET | `/api/v1/cluster/migrate/status` | HandleGetMigrationStatus | - (rest.ts†) | covered: components/cluster/ClusterOperationsPanel.svelte |
+| DELETE | `/api/v1/cluster/migrate/` | HandleCancelMigration | - (rest.ts†) | not covered |
+| POST | `/api/v1/cluster/migrate/` | HandleStartMigration | rest.ts | not covered |
+| GET | `/api/v1/cluster/migrate/status` | HandleGetMigrationStatus | - (rest.ts†) | not covered |
 | GET | `/api/v1/cluster/nodes/` | HandleListNodes | rest.ts | covered: views/cluster/NodesView.svelte |
 | POST | `/api/v1/cluster/nodes/` | HandleAddNode | rest.ts | covered: components/cluster/NodeMembershipDialog.svelte |
 | GET | `/api/v1/cluster/nodes/non-leader` | HandleListNonLeaderNodes | rest.ts | covered: views/cluster/NodesView.svelte |
@@ -669,10 +669,10 @@ RestSecretsClient builds `/api/v1/secrets/<path>` for the `*` routes (POST store
 | POST | `/api/v1/xkms/keys/{id}/sign` | HandleXKMSSign | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
 | POST | `/api/v1/xkms/keys/{id}/verify` | HandleXKMSVerify | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
 | GET | `/api/v1/xkms/keys/{id}/versions` | HandleXKMSListKeyVersions | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
-| POST | `/api/v1/xkms/keys/{id}/versions/disable-all` | HandleXKMSDisableAllKeyVersions | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
-| POST | `/api/v1/xkms/keys/{id}/versions/enable-all` | HandleXKMSEnableAllKeyVersions | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
-| POST | `/api/v1/xkms/keys/{id}/versions/{version}/disable` | HandleXKMSDisableKeyVersion | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
-| POST | `/api/v1/xkms/keys/{id}/versions/{version}/enable` | HandleXKMSEnableKeyVersion | - (rest.ts†) | covered: components/security/XKMSKeyPanel.svelte |
+| POST | `/api/v1/xkms/keys/{id}/versions/disable-all` | HandleXKMSDisableAllKeyVersions | - (rest.ts†) | not covered |
+| POST | `/api/v1/xkms/keys/{id}/versions/enable-all` | HandleXKMSEnableAllKeyVersions | - (rest.ts†) | not covered |
+| POST | `/api/v1/xkms/keys/{id}/versions/{version}/disable` | HandleXKMSDisableKeyVersion | - (rest.ts†) | not covered |
+| POST | `/api/v1/xkms/keys/{id}/versions/{version}/enable` | HandleXKMSEnableKeyVersion | - (rest.ts†) | not covered |
 | GET | `/api/v1/xkms/pin/lockout` | HandleXKMSGetLockoutStatus | - | not covered |
 | POST | `/api/v1/xkms/pin/lockout/reset` | HandleXKMSResetLockout | - | not covered |
 | POST | `/api/v1/xkms/pin/so/change` | HandleXKMSChangeSOPIN | - | not covered |
