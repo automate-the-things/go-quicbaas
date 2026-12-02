@@ -198,4 +198,14 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 	link, err := manager.linkByExternal(ctx, loaded, "ext-abc")
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, link.UserID)
+
+	// Unlinking removes the current link and the stale-incarnation link alike.
+	require.NoError(t, manager.UnlinkAccount(ctx, user.ID, "tenant1", loaded.ID))
+	_, err = manager.linkByExternal(ctx, loaded, "ext-abc")
+	require.Error(t, err)
+	remaining, err := links.GetLinksByUser(ctx, user.ID)
+	require.NoError(t, err)
+	for _, l := range remaining {
+		assert.NotEqual(t, loaded.ID, l.ProviderID, "link %s to the provider survived the unlink", l.ID)
+	}
 }

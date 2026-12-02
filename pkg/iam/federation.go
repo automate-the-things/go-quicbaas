@@ -863,24 +863,28 @@ func (m *DefaultFederationManager) UnlinkAccount(ctx context.Context, userID uin
 			"failed to get identity links", err)
 	}
 
-	var targetLink *FederatedIdentity
+	// Collect every link of the user to this provider: a link left by a
+	// deleted incarnation of the provider can sit next to the current one,
+	// and unlinking must not leave either behind.
+	var targetLinks []*FederatedIdentity
 	for _, link := range links {
 		if link.ProviderID == providerID {
-			targetLink = link
-			break
+			targetLinks = append(targetLinks, link)
 		}
 	}
 
-	if targetLink == nil {
+	if len(targetLinks) == 0 {
 		return ErrFederatedIdentityNotFound
 	}
 
 	// Get provider for audit
 	provider, _ := m.providerStorage.GetProvider(ctx, tenantID, providerID)
 
-	if err := m.linkStorage.DeleteLink(ctx, targetLink.ID); err != nil {
-		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
-			"failed to delete identity link", err)
+	for _, targetLink := range targetLinks {
+		if err := m.linkStorage.DeleteLink(ctx, targetLink.ID); err != nil {
+			return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
+				"failed to delete identity link", err)
+		}
 	}
 
 	// Log audit event
