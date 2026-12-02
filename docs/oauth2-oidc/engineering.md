@@ -313,8 +313,12 @@ backward-compatible config knobs support the posture without changing it when
 unset:
 
 - **Per-protocol `bind_address`** (`server.{rest,grpc,quic,mcp,unix}.bind_address`)
-  overrides the shared `server.host` for that listener only, so privileged
-  protocols can bind a private interface independently of any public-facing one.
+  overrides the shared `server.host` for that listener. On the embedded qrdb
+  node the REST, gRPC and MCP listeners share one bind host, so their overrides
+  must agree: every enabled one of the three must resolve to the same host, or
+  the validator refuses startup (see `ServerConfig.NodeListenHost`). The `quic`
+  and `unix` overrides stay per listener, so those protocols can bind a private
+  interface independently of the others.
   Empty (default) = use `server.host` for every listener (current behavior).
   Resolved via `ServerConfig.ResolveBindHost`.
 - **`security.require_mtls`** flips the server TLS client-auth posture from the
