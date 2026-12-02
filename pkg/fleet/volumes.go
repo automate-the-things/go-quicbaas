@@ -182,7 +182,7 @@ func WrapVolumeRuntime(cfg VolumeConfig, workDir string, inner orchestration.Con
 	if v := strings.TrimSpace(cfg.Settings["encrypted"]); v != "" {
 		on, perr := strconv.ParseBool(v)
 		if perr != nil {
-			return nil, fmt.Errorf("%w: fleet volumes: settings.encrypted: %v", orchestration.ErrVolumeInvalidArgument, perr)
+			return nil, fmt.Errorf("%w: fleet volumes: settings.encrypted: %w", orchestration.ErrVolumeInvalidArgument, perr)
 		}
 		attacher.SetEncrypted(on)
 	}
