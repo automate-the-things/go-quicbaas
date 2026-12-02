@@ -493,8 +493,16 @@ func (s *runnerRun) drive(ctx context.Context) (err error) {
 	// a completion runs rather than a second, thinner copy of it.
 	defer s.abandonWorker(ctx)
 	// The run's public summary is recorded on every exit, and before the
-	// teardown above: deferred calls run last-in first-out.
-	defer func() { s.recordSummary(ctx, err) }()
+	// teardown above: deferred calls run last-in first-out. A stage that
+	// panics leaves err unset, so the panic is recorded as a failed run and
+	// then raised again for the job envelope, which fails the job.
+	defer func() {
+		if r := recover(); r != nil {
+			s.recordSummary(ctx, errRunPanicked)
+			panic(r)
+		}
+		s.recordSummary(ctx, err)
+	}()
 
 	state := s.job.StartState
 	if state == "" {
@@ -534,6 +542,10 @@ func (s *runnerRun) drive(ctx context.Context) (err error) {
 		state = next
 	}
 }
+
+// errRunPanicked is the error a run's summary is recorded with when a stage
+// panicked: the panic leaves the run's own error unset.
+var errRunPanicked = errors.New("the run panicked")
 
 // recordSummary records the run's structured public summary as a task
 // artifact. A run whose own context was cancelled records none: it did not
