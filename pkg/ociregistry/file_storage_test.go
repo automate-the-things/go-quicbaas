@@ -15,6 +15,10 @@ package ociregistry
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -113,5 +117,119 @@ func TestFileStorageClient_RoundTripsExoticKeys(t *testing.T) {
 	}
 	if len(keys) != 3 {
 		t.Errorf("expected 3 keys after roundtrip, got %v", keys)
+	}
+}
+
+// newContainedFileStorage returns a client rooted at <parent>/root, so a
+// test can check that nothing appears beside the root.
+func newContainedFileStorage(t *testing.T) (c *FileStorageClient, parent, root string) {
+	t.Helper()
+	parent = t.TempDir()
+	root = filepath.Join(parent, "root")
+	c, err := NewFileStorageClient(root)
+	if err != nil {
+		t.Fatalf("NewFileStorageClient: %v", err)
+	}
+	return c, parent, root
+}
+
+// requireDirNames fails unless dir holds exactly the given names.
+func requireDirNames(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", dir, err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%s holds %q, want %q", dir, got, want)
+	}
+}
+
+func TestFileStorage_TmpSuffixKeysDoNotCollide(t *testing.T) {
+	c, _ := NewFileStorageClient(t.TempDir())
+	ctx := context.Background()
+	if err := c.Put(ctx, "m", "app:v1.tmp", []byte("A"), 0); err != nil {
+		t.Fatalf("Put app:v1.tmp: %v", err)
+	}
+	if err := c.Put(ctx, "m", "app:v1", []byte("B"), 0); err != nil {
+		t.Fatalf("Put app:v1: %v", err)
+	}
+	for k, want := range map[string]string{"app:v1.tmp": "A", "app:v1": "B"} {
+		got, ok, err := c.Get(ctx, "m", k)
+		if err != nil || !ok || string(got) != want {
+			t.Errorf("Get %s = %q ok=%v err=%v, want %q", k, got, ok, err, want)
+		}
+	}
+	keys, _, _, err := c.List(ctx, "m", "", 0, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if strings.Join(keys, ",") != "app:v1,app:v1.tmp" {
+		t.Errorf("List = %q, want [app:v1 app:v1.tmp]", keys)
+	}
+}
+
+func TestFileStorage_RejectsBadEntityType(t *testing.T) {
+	c, parent, root := newContainedFileStorage(t)
+	ctx := context.Background()
+	for _, et := range []string{"../x", "a/b", "A", ""} {
+		if err := c.Put(ctx, et, "k", []byte("v"), 0); err == nil {
+			t.Errorf("Put with entity type %q succeeded", et)
+		}
+		if _, _, err := c.Get(ctx, et, "k"); err == nil {
+			t.Errorf("Get with entity type %q succeeded", et)
+		}
+		if err := c.Delete(ctx, et, "k"); err == nil {
+			t.Errorf("Delete with entity type %q succeeded", et)
+		}
+		if _, _, _, err := c.List(ctx, et, "", 0, ""); err == nil {
+			t.Errorf("List with entity type %q succeeded", et)
+		}
+	}
+	requireDirNames(t, parent, "root")
+	requireDirNames(t, root)
+}
+
+func TestFileStorage_DotKeysStayInside(t *testing.T) {
+	c, parent, root := newContainedFileStorage(t)
+	ctx := context.Background()
+	keys := []string{"..", "../escape", ".hidden"}
+	for _, k := range keys {
+		if err := c.Put(ctx, "m", k, []byte(k), 0); err != nil {
+			t.Fatalf("Put %q: %v", k, err)
+		}
+		got, ok, err := c.Get(ctx, "m", k)
+		if err != nil || !ok || string(got) != k {
+			t.Errorf("Get %q = %q ok=%v err=%v", k, got, ok, err)
+		}
+	}
+	listed, _, _, err := c.List(ctx, "m", "", 0, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	sort.Strings(keys)
+	if strings.Join(listed, "\n") != strings.Join(keys, "\n") {
+		t.Errorf("List = %q, want %q", listed, keys)
+	}
+	requireDirNames(t, parent, "root")
+	requireDirNames(t, root, "m")
+	dir := filepath.Join(root, "m")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != len(keys) {
+		t.Fatalf("%s holds %d entries, want %d", dir, len(entries), len(keys))
+	}
+	for _, e := range entries {
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			t.Errorf("unexpected entry %q in %s", e.Name(), dir)
+		}
 	}
 }
