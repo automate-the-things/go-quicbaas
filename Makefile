@@ -1362,6 +1362,8 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #   awskms gcpkms azurekv vault
 #   awss3 gcpstorage azureblob minio
 #                               need live cloud credentials / endpoints
+#   glacier azurearchive        cloud SDK archive backends; run by hand with
+#                               -tags glacier / -tags azurearchive
 #   gpu                         needs an NVIDIA GPU
 # openvino_live drives a REAL OpenVINO Model Server on a REAL NPU
 # (pkg/orchestration/openvino_backend_live_test.go). It is exempt for the
@@ -1373,7 +1375,7 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
-	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio \
+	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
 	openvino_live
 

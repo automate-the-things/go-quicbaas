@@ -1169,12 +1169,23 @@ func (s *objectStorageService) replicateObject(ctx context.Context, req *Replica
 			SyncedAt:   time.Now().UnixNano(),
 		}
 
-		if err := s.catalogMgr.AddLocation(ctx, req.Key, loc); err != nil {
+		// An archive-only copy can never be read back, so it is the archive
+		// location only and never counts as a replica (go-quicbaas#2487 review).
+		var catalogErr error
+		if archive && config.IsArchiveOnly(targetBackend) {
+			catalogErr = s.catalogMgr.Update(ctx, req.Key, func(e *catalog.CatalogEntry) error {
+				e.SetArchiveStore(loc)
+				return nil
+			})
+		} else {
+			catalogErr = s.catalogMgr.AddLocation(ctx, req.Key, loc)
+		}
+		if catalogErr != nil {
 			// Best effort - location added but catalog update failed
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
 				"target": target,
-				"error":  err.Error(),
+				"error":  catalogErr.Error(),
 			}).Warn("failed to add replica location to catalog")
 		}
 
