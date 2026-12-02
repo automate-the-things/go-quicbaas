@@ -102,6 +102,7 @@
   $effect(() => { void loadBackups(); });
 
   async function createBackup(): Promise<void> {
+    if (creating || restoringId !== null) return;
     creating = true;
     try {
       const client = await getSDKClient();
@@ -150,10 +151,13 @@
   /**
    * confirmRestore restores the backup the confirm dialog asked about into
    * the live keyspace. The list is not reloaded: a restore does not change it.
+   * It sends nothing while a create or another restore runs, because a backup
+   * taken during a restore could capture partly restored data.
    */
   async function confirmRestore(): Promise<void> {
     const b = restoreTarget;
     if (!b) return;
+    if (creating || restoringId !== null) return;
     restoreTarget = null;
     restoringId = b.backup_id;
     try {
@@ -263,7 +267,7 @@
               >Verify</button>
               <button
                 class="btn btn-xs btn-ghost text-warning"
-                disabled={restoringId !== null || busyId === b.backup_id || !b.shards || b.shards.length === 0}
+                disabled={creating || restoringId !== null || busyId === b.backup_id || !b.shards || b.shards.length === 0}
                 title={!b.shards || b.shards.length === 0 ? 'This backup holds no shard data to restore' : undefined}
                 onclick={() => { restoreTarget = b; }}
               >{#if restoringId === b.backup_id}<span class="loading loading-spinner loading-xs"></span>{/if}Restore</button>
@@ -298,7 +302,7 @@
         </p>
         <div class="modal-action">
           <button class="btn btn-ghost" onclick={() => { restoreTarget = null; }}>Cancel</button>
-          <button class="btn btn-warning" onclick={() => { void confirmRestore(); }}>Restore backup</button>
+          <button class="btn btn-warning" disabled={creating || restoringId !== null} onclick={() => { void confirmRestore(); }}>Restore backup</button>
         </div>
       </div>
       <button type="button" class="modal-backdrop" tabindex="-1" aria-label="Close" onclick={() => { restoreTarget = null; }}></button>
