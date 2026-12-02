@@ -456,6 +456,50 @@ func TestRedeploy_ReplacesTheManifestAndReappliesGrants(t *testing.T) {
 	wantErr(t, err, ErrNotFound)
 }
 
+// Replace refuses a service a release rollout switched to a slot: the
+// record's release would otherwise revert the replaced manifest.
+func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	rm := *validManifest()
+	rm.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
+	rel := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: rm}
+	if err := f.plane.FillSlot(ctx, 1, "a", rel); err != nil {
+		t.Fatalf("fill slot a: %v", err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"); err != nil {
+		t.Fatalf("switch to a: %v", err)
+	}
+	f.launcher.mu.Lock()
+	calls := len(f.launcher.calls)
+	f.launcher.mu.Unlock()
+
+	m := validManifest()
+	m.Image.Digest = "sha256:" + strings.Repeat("ef", 32)
+	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+	wantErr(t, err, ErrTransition)
+
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != StateRunning || svc.Slot != "a" {
+		t.Errorf("state %s slot %q, want running in a", svc.State, svc.Slot)
+	}
+	if svc.Release == nil || svc.Release.Version != "2.0.0" {
+		t.Errorf("release = %+v, want 2.0.0", svc.Release)
+	}
+	if svc.Manifest.Image.Digest != rm.Image.Digest {
+		t.Errorf("digest = %s, want the release's %s", svc.Manifest.Image.Digest, rm.Image.Digest)
+	}
+	f.launcher.mu.Lock()
+	after := len(f.launcher.calls)
+	f.launcher.mu.Unlock()
+	if after != calls {
+		t.Errorf("launcher calls %d -> %d: a refused replace launched or halted", calls, after)
+	}
+}
+
 func TestUndeploy_HaltsRevokesInReverseAndRemoves(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
