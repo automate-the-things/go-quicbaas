@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -461,11 +462,14 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 // postJSON performs a POST request with JSON body.
 // Includes retry logic for transient Raft errors.
 // A 204 No Content is success with nothing to decode; target is left untouched.
-// A retry answered 409 for a body naming its own id counts as created once a
-// GET of that id succeeds (the GET fills target); otherwise the 409 is returned.
+// A tenant create whose previous attempt got no response and whose retry
+// answers 409 counts as created only when confirmTenantCreated verifies it
+// (which fills target); otherwise the failure is returned.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
 	backoff := retryBackoff{delay: retryDelay}
 	var lastErr error
+	var transportErr error
+	prevNoResponse := false
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
@@ -476,8 +480,12 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 		resp, err := tc.doHTTPRequest(http.MethodPost, path, body)
 		if err != nil {
 			lastErr = err
+			transportErr = err
+			prevNoResponse = true
 			continue
 		}
+		afterNoResponse := prevNoResponse
+		prevNoResponse = false
 
 		if resp.StatusCode == http.StatusNoContent {
 			resp.Body.Close()
@@ -496,17 +504,19 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 		resp.Body.Close()
 		lastErr = &qberrors.MessageError{Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(respBody))}
 
-		// A retry's 409 may be the resource an earlier attempt created after
-		// the client gave up on it: confirm it by reading it back.
-		if id, ok := helpers.CreatedOnRetry(attempt, resp.StatusCode, body); ok {
-			dst := target
-			if dst == nil {
-				dst = &map[string]interface{}{}
-			}
-			if tc.getJSON(path+"/"+url.PathEscape(id), dst) == nil {
+		// A tenant create retried after an attempt that got no response may
+		// have been completed by the server unseen: its 409 counts as created
+		// only once the tenant is confirmed fully seeded.
+		if path == "/api/v1/tenants" {
+			if id, ok := helpers.CreatedOnRetry(attempt, resp.StatusCode, afterNoResponse, body); ok {
+				if err := tc.confirmTenantCreated(id, body, target); err != nil {
+					return &qberrors.WrappedMessageError{
+						Message: fmt.Sprintf("tenant %s create not confirmed: %v after an attempt with no response (%v)", id, lastErr, transportErr),
+						Cause:   err,
+					}
+				}
 				return nil
 			}
-			return lastErr
 		}
 
 		// Check if this is a retryable error
@@ -516,6 +526,37 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 	}
 
 	return &qberrors.WrappedMessageError{Message: "max retries exceeded", Cause: lastErr}
+}
+
+// confirmTenantCreated verifies that tenant id, met on a retried create, is
+// the one the request asked for and is fully set up. The catalog record is
+// written before provisioning and seeding, so a readable record alone does not
+// show the create completed; the seeded built-in roles do. On success the
+// tenant read back is decoded into target (when non-nil).
+func (tc *testCluster) confirmTenantCreated(id string, body, target interface{}) error {
+	var got map[string]interface{}
+	if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id), &got); err != nil {
+		return err
+	}
+	if !helpers.RequestFieldsMatch(body, got) {
+		return &qberrors.MessageError{Message: fmt.Sprintf("existing tenant %s does not match the request", id)}
+	}
+	for _, r := range qrdbsdk.BuiltInRoles(id) {
+		var role map[string]interface{}
+		if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id)+"/roles/"+url.PathEscape(r.ID), &role); err != nil {
+			return &qberrors.WrappedMessageError{Message: fmt.Sprintf("tenant %s built-in role %s not readable", id, r.Name), Cause: err}
+		}
+	}
+	if target != nil {
+		raw, err := json.Marshal(got)
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(raw, target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // putJSON performs a PUT request with JSON body.
