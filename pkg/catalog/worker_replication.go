@@ -21,6 +21,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -234,6 +235,9 @@ func (w *ReplicationWorker) replicateToTarget(
 	dstBackend, err := w.backends.GetBackend(target)
 	if err != nil {
 		return NewReplicationError(entry.Key, target, err)
+	}
+	if config.IsArchiveOnly(dstBackend) {
+		return NewReplicationError(entry.Key, target, NewBackendArchiveOnlyError(target))
 	}
 
 	// Generate object reference for target
