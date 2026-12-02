@@ -16,6 +16,8 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -257,6 +259,26 @@ func (*qrdbBackupOptionUnsupportedError) ErrorClass() errclass.Class {
 	return errclass.InvalidArgument
 }
 
+// qrdbBackupRestoreTargetError refuses a durable restore that targets shard
+// IDs the backup does not hold: the manager would skip them and restore
+// nothing for them while reporting success.
+type qrdbBackupRestoreTargetError struct {
+	BackupID string
+	Missing  []uint64
+	Have     []uint64
+}
+
+// Error implements error.
+func (e *qrdbBackupRestoreTargetError) Error() string {
+	return fmt.Sprintf("backup restore: target shards %v are not in backup %s, which holds shards %v",
+		e.Missing, e.BackupID, e.Have)
+}
+
+// ErrorClass maps the refusal to InvalidArgument.
+func (*qrdbBackupRestoreTargetError) ErrorClass() errclass.Class {
+	return errclass.InvalidArgument
+}
+
 // ListBackups lists the node's durable backups when a durable manager is
 // configured, and otherwise delegates to the node's backup service.
 func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservice.BackupInfo, error) {
@@ -331,6 +353,21 @@ func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbse
 		b, err := durableBackupByID(ctx, mgr, opts.BackupID)
 		if err != nil {
 			return nil, err
+		}
+		if len(opts.TargetShards) > 0 {
+			var missing []uint64
+			for _, id := range opts.TargetShards {
+				if _, ok := b.Shards[id]; !ok {
+					missing = append(missing, id)
+				}
+			}
+			if len(missing) > 0 {
+				return nil, &qrdbBackupRestoreTargetError{
+					BackupID: opts.BackupID,
+					Missing:  missing,
+					Have:     slices.Sorted(maps.Keys(b.Shards)),
+				}
+			}
 		}
 		start := time.Now()
 		if err := mgr.RestoreBackup(ctx, opts.BackupID, &backup.RestoreOptions{

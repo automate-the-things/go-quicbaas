@@ -18,8 +18,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -124,7 +126,7 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 		verify:   &qrdbservice.VerifyResult{Valid: true, ChecksumMatch: true},
 		deleteEr: errors.New("delete refused"),
 	}
-	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}, list: []*backup.Backup{{ID: "bk-1"}}}
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}, list: []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{1: {}, 2: {}}}}}
 	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
@@ -489,6 +491,44 @@ func TestQRDBBackupServicerProxy_CreateWithRealManagerIsDurable(t *testing.T) {
 	assert.Equal(t, errclass.NotFound, errclass.Classify(err))
 }
 
+// A restore through the real manager that targets the live platform shard,
+// which the whole-store backup does not hold under that ID, is refused and
+// leaves the live value; a restore targeting the backup's own shard IDs
+// restores them.
+func TestQRDBBackupServicerProxy_TargetedRestoreWithRealManager(t *testing.T) {
+	srv := newBackupTestServer(t)
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/target", []byte("v1")))
+
+	proxy := newQRDBBackupServicerProxy(srv)
+	info, err := proxy.CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/target", []byte("v2")))
+
+	_, err = proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID, TargetShards: []uint64{qbshards.PlatformShardID}})
+	require.Error(t, err, "a restore of a shard the backup does not hold must not succeed")
+	assert.Equal(t, errclass.InvalidArgument, errclass.Classify(err), "got %v", err)
+	got, err := kv.Get(ctx, "qrdb-backup-proxy/target")
+	require.NoError(t, err)
+	assert.Equal(t, "v2", string(got), "a refused restore leaves the live value")
+
+	b, err := srv.backupManager.GetBackup(ctx, info.ID)
+	require.NoError(t, err)
+	held := slices.Sorted(maps.Keys(b.Shards))
+	require.NotEmpty(t, held)
+	res, err := proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID, TargetShards: held})
+	require.NoError(t, err)
+	assert.Equal(t, len(held), res.ShardsRestored)
+	got, err = kv.Get(ctx, "qrdb-backup-proxy/target")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(got))
+}
+
 // With backup.work_dir set, a backup created through the proxy survives a
 // graceful stop: the work directory is scratch space the manager removes on
 // close, so it never holds the durable backups.
@@ -620,6 +660,23 @@ func TestQRDBBackupServicerProxy_RestoreUsesDurableManager(t *testing.T) {
 	durable.restoreErr = managerErr
 	_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: "bk-1"})
 	assert.Same(t, managerErr, err, "manager errors are returned unchanged")
+}
+
+// A targeted restore naming a shard the backup does not hold would restore
+// nothing; the proxy refuses it before the manager is reached.
+func TestQRDBBackupServicerProxy_RestoreRefusesTargetsOutsideBackup(t *testing.T) {
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{0: {}, 1: {}}}}}
+	p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+
+	res, err := p.RestoreBackup(context.Background(), qrdbservice.RestoreOptions{BackupID: "bk-1", TargetShards: []uint64{5}})
+	assert.Nil(t, res)
+	var targetErr *qrdbBackupRestoreTargetError
+	require.True(t, errors.As(err, &targetErr), "restore of a shard outside the backup: got %v", err)
+	assert.Equal(t, errclass.InvalidArgument, targetErr.ErrorClass())
+	assert.Equal(t, errclass.InvalidArgument, errclass.Classify(err))
+	assert.Equal(t, []uint64{5}, targetErr.Missing)
+	assert.Equal(t, []uint64{0, 1}, targetErr.Have)
+	assert.Empty(t, durable.restores, "a refused restore must never reach the durable manager")
 }
 
 func TestQRDBBackupServicerProxy_ListUsesDurableManager(t *testing.T) {
