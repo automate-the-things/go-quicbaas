@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/gitsign"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -43,6 +44,12 @@ const (
 	// Anthropic reviewer.
 	githubTrainReviewModel = "gpt-5"
 	githubTrainTrigger     = "train-itest:ready"
+
+	// githubTrainAuthorName and githubTrainAuthorEmail are the project's
+	// commit identity; the fixture's adopted cars are committed under it
+	// too, signed with the project key.
+	githubTrainAuthorName  = "agent-" + githubTrainProject
+	githubTrainAuthorEmail = "agent-" + githubTrainProject + "@example.internal"
 
 	// githubTrainDeadline bounds each wait on GitHub: a worker round, an
 	// Actions run on the queue head and the merge all happen inside it.
@@ -153,7 +160,7 @@ func registerGitHubTrainProject(t *testing.T, srv *server.Server, backend *e2eAg
 		TenantID: loopE2ETenant, Name: githubTrainProject,
 		WorkspacePath: factoryProjectWorkspace(t),
 		GitRepoURL:    env.CloneURL(), GitDefaultBranch: base,
-		GitAuthorName: "agent-" + githubTrainProject, GitAuthorEmail: "agent-" + githubTrainProject + "@example.internal",
+		GitAuthorName: githubTrainAuthorName, GitAuthorEmail: githubTrainAuthorEmail,
 		GitSigningEnabled: true, GitSigningKeyName: loopE2EKeyName, GitSigningKeyScope: loopE2EKeyScope, GitSigningKeyOwner: loopE2EKeyOwner,
 	})
 	require.NoError(t, err, "creating the project")
@@ -247,13 +254,16 @@ func (r *githubTrainRig) openDaemonCar(t *testing.T, fixtureBranches ...string) 
 
 // openFixtureCar commits one file on its own branch, opens the pull request
 // as the fixture and adopts it with its issue, as an operator brings in a
-// pull request the daemon did not open.
+// pull request the daemon did not open. The commit is signed with the
+// project key under the project's identity, so the train's signature
+// check accepts the car the way it accepts one the daemon committed.
 func (r *githubTrainRig) openFixtureCar(t *testing.T, name, path string) githubitest.PullRequest {
 	t.Helper()
 	ctx := context.Background()
 	branch := r.scratch.Namespace() + "-" + name
 	require.NoError(t, r.scratch.CutBranch(ctx, branch, r.base))
-	_, err := r.scratch.CommitFile(ctx, branch, path, "train car "+name+"\n", "add "+path)
+	who := githubitest.Identity{Name: githubTrainAuthorName, Email: githubTrainAuthorEmail}
+	_, err := r.scratch.CommitFileSigned(ctx, branch, path, "train car "+name+"\n", "add "+path, who, r.commitSigner(t))
 	require.NoError(t, err)
 	issue, err := r.scratch.OpenIssue(ctx, "Train car "+name, "Opened by the fixture, adopted with its pull request.")
 	require.NoError(t, err)
@@ -266,6 +276,20 @@ func (r *githubTrainRig) openFixtureCar(t *testing.T, name, path string) githubi
 	pr, err := r.scratch.GetPullRequest(ctx, number)
 	require.NoError(t, err)
 	return pr
+}
+
+// commitSigner signs a fixture commit object with the project's signing
+// key, held by the key service, in git's SSH signature format.
+func (r *githubTrainRig) commitSigner(t *testing.T) githubitest.CommitSigner {
+	t.Helper()
+	signer, err := r.srv.Service().SSHClient().Keys().Signer(
+		tenantctx.WithTenant(context.Background(), loopE2ETenant),
+		xkmsssh.GetKeyRequest{Scope: loopE2EKeyScope, Owner: loopE2EKeyOwner, Name: loopE2EKeyName},
+	)
+	require.NoError(t, err)
+	return func(payload []byte) ([]byte, []byte, error) {
+		return gitsign.SignCommit(signer, payload)
+	}
 }
 
 // approveAll approves every car at its own head in one pass, so every car
