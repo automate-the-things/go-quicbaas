@@ -258,6 +258,108 @@ func TestEnrollTenantAgentIdentity_RefusesToPromoteAnotherPrincipal(t *testing.T
 	})
 }
 
+// collidingUserStorage stands in for a store where another principal appears
+// under the enrollment's username after its first lookup: either between that
+// lookup and the shared path's re-read, or during the enrollment's own create.
+type collidingUserStorage struct {
+	*iam.MemoryStorage
+	hideFirstLookup bool
+	injectOnCreate  *iam.User
+	lookups         int
+	mu              sync.Mutex
+}
+
+func (s *collidingUserStorage) GetUserByUsername(ctx context.Context, tenantID, username string) (*iam.User, error) {
+	s.mu.Lock()
+	s.lookups++
+	hide := s.hideFirstLookup && s.lookups == 1
+	s.mu.Unlock()
+	if hide {
+		// A genuine not-found from the same store.
+		return s.MemoryStorage.GetUserByUsername(ctx, tenantID, "no-such-user-x")
+	}
+	return s.MemoryStorage.GetUserByUsername(ctx, tenantID, username)
+}
+
+func (s *collidingUserStorage) CreateUser(ctx context.Context, user *iam.User) error {
+	s.mu.Lock()
+	inject := s.injectOnCreate
+	s.injectOnCreate = nil
+	s.mu.Unlock()
+	if inject != nil {
+		if err := s.MemoryStorage.CreateUser(ctx, inject); err != nil {
+			return err
+		}
+	}
+	return s.MemoryStorage.CreateUser(ctx, user)
+}
+
+func TestEnrollTenantAgentIdentity_RefusesACollidingPrincipal(t *testing.T) {
+	t.Parallel()
+
+	human := func() *iam.User {
+		return &iam.User{
+			TenantID:    "automatethethings",
+			Username:    "tenant-agent-collide",
+			Name:        "Human",
+			Email:       "human@example.com",
+			Roles:       []string{"admin"},
+			AuthMethods: []string{iam.AuthMethodWebAuthn},
+			Lifecycle:   iam.LifecycleActive,
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, memory *iam.MemoryStorage, wrapper *collidingUserStorage)
+	}{
+		{
+			name: "a principal created after the first lookup",
+			setup: func(t *testing.T, memory *iam.MemoryStorage, wrapper *collidingUserStorage) {
+				if err := memory.CreateUser(context.Background(), human()); err != nil {
+					t.Fatalf("CreateUser() error = %v", err)
+				}
+				wrapper.hideFirstLookup = true
+			},
+		},
+		{
+			name: "a principal created during the enrollment's create",
+			setup: func(_ *testing.T, _ *iam.MemoryStorage, wrapper *collidingUserStorage) {
+				wrapper.injectOnCreate = human()
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			memory := iam.NewMemoryStorage()
+			wrapper := &collidingUserStorage{MemoryStorage: memory}
+			store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: wrapper, RoleStorage: memory})
+			tc.setup(t, memory, wrapper)
+			ctx := context.Background()
+
+			_, err := store.EnrollTenantAgentIdentity(ctx, "automatethethings", newTestCert(t, "tenant-agent-collide", nil))
+			var notTA *iam.NotATenantAgentIdentityError
+			if !errors.As(err, &notTA) {
+				t.Errorf("error = %v, want *NotATenantAgentIdentityError", err)
+			}
+			after, err := memory.GetUserByUsername(ctx, "automatethethings", "tenant-agent-collide")
+			if err != nil {
+				t.Fatalf("GetUserByUsername() error = %v", err)
+			}
+			if len(after.Roles) != 1 || after.Roles[0] != "admin" {
+				t.Errorf("roles = %v, want exactly [admin]", after.Roles)
+			}
+			if len(after.AuthMethods) != 1 || after.AuthMethods[0] != iam.AuthMethodWebAuthn {
+				t.Errorf("auth methods = %v, want exactly [%s]", after.AuthMethods, iam.AuthMethodWebAuthn)
+			}
+			if len(after.CertBindings) != 0 {
+				t.Errorf("cert bindings = %v, want none", after.CertBindings)
+			}
+		})
+	}
+}
+
 func TestEnrollTenantAgentIdentity_IsIsolatedPerTenant(t *testing.T) {
 	t.Parallel()
 
