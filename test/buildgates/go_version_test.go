@@ -91,11 +91,11 @@ func goVersionProblems(name, body, want string) []string {
 }
 
 // floatingGolangTag reports whether tag, the text after "golang:" in an image
-// reference, names a Go version other than want: it starts with a digit and is
-// neither want nor want followed by a variant ("-") or a digest ("@"). A tag
-// that is an expression (starting with "$") is not reported.
+// reference, is a literal tag other than want, want followed by a variant
+// ("-") or want followed by a digest ("@"). A named tag such as latest or
+// bookworm floats and is reported. An expression (starting with "$") is exempt.
 func floatingGolangTag(tag, want string) bool {
-	return tag != "" && tag[0] >= '0' && tag[0] <= '9' &&
+	return tag != "" && !strings.HasPrefix(tag, "$") &&
 		tag != want && !strings.HasPrefix(tag, want+"-") && !strings.HasPrefix(tag, want+"@")
 }
 
@@ -163,8 +163,8 @@ func isGoVersionFile(file string) bool {
 
 // workflowGoVersionProblems reports each literal Go version a workflow pins,
 // as a GO_VERSION: env value or a setup-go go-version: input, that is not
-// want, and each golang:<tag> image reference whose tag names another Go
-// version (the floatingGolangTag rule the Dockerfile check uses). An
+// want, and each golang:<tag> image reference whose literal tag is not the
+// pinned version (the floatingGolangTag rule the Dockerfile check uses). An
 // expression such as ${{ env.GO_VERSION }} and comment lines do not count.
 func workflowGoVersionProblems(name, body, want string) []string {
 	var problems []string
