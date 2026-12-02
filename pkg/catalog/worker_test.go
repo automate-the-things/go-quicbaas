@@ -2610,6 +2610,74 @@ func TestVerifyWorker_ChecksumMismatch(t *testing.T) {
 	}
 }
 
+// TestVerifyWorker_SkipsArchiveOnlyLocation proves a write-only archive
+// location is neither counted healthy nor marked failed: it cannot be read
+// back to verify (go-quicbaas#2487 review).
+func TestVerifyWorker_SkipsArchiveOnlyLocation(t *testing.T) {
+	logger := &mockLogger{}
+	catalog := newMockCatalogManager()
+	backends := newMockBackendManager()
+
+	storage := newMockStorage()
+	backends.addBackend("primary", storage)
+	backends.addBackend("arch", config.NewArchiveStorage("glacier", &workerRecordingArchiver{}))
+
+	testData := []byte("test data")
+	checksum := sha256.Sum256(testData)
+	storage.putRaw("obj-ref-1", testData)
+
+	entry := &CatalogEntry{
+		Key:      "test-key",
+		Checksum: checksum[:],
+		Status:   StatusArchived,
+		PrimaryStore: StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+			Status:    LocationStatusActive,
+		},
+		ArchiveStore: &StoreLocation{
+			Store:     "arch",
+			ObjectRef: "arch-ref-1",
+			Status:    LocationStatusActive,
+		},
+	}
+	catalog.Put(context.Background(), entry)
+
+	cfg := &WorkerConfig{
+		Workers:                1,
+		BatchSize:              1,
+		PollInterval:           10 * time.Millisecond,
+		RetryBackoffMultiplier: 1.0,
+		TaskTimeout:            5 * time.Second,
+	}
+	w, err := NewVerifyWorker(catalog, backends, cfg, logger)
+	if err != nil {
+		t.Fatalf("NewVerifyWorker: %v", err)
+	}
+	w.Start(context.Background())
+	defer w.Stop()
+
+	if err := w.executeVerify(&VerifyTask{Key: "test-key"}); err != nil {
+		t.Fatalf("executeVerify: %v", err)
+	}
+	// Verifying only the archive location is not a failure: nothing there
+	// can be read back, so nothing is checked.
+	if err := w.executeVerify(&VerifyTask{Key: "test-key", Stores: []string{"arch"}}); err != nil {
+		t.Fatalf("executeVerify of the archive-only location: %v", err)
+	}
+
+	got, err := catalog.Get(context.Background(), "test-key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PrimaryStore.Status != LocationStatusActive {
+		t.Errorf("primary status = %v, want active", got.PrimaryStore.Status)
+	}
+	if got.ArchiveStore == nil || got.ArchiveStore.Status != LocationStatusActive {
+		t.Errorf("archive location must stay active, got %+v", got.ArchiveStore)
+	}
+}
+
 // Test VerifyWorker with no checksum - should skip
 func TestVerifyWorker_NoChecksum(t *testing.T) {
 	logger := &mockLogger{}
