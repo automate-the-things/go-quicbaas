@@ -16,6 +16,7 @@ package config
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -110,43 +111,48 @@ func TestIsArchiveOnly(t *testing.T) {
 	}
 }
 
-func TestCreateStorageBackendByType_ArchiveBackends(t *testing.T) {
-	tests := []struct {
-		name     string
-		settings map[string]string
-		switchTx string
-	}{
-		{
-			name:     "glacier",
-			settings: map[string]string{"vaultName": "v", "region": "us-east-1"},
-			switchTx: "WITH_GLACIER",
-		},
-		{
-			name:     "azurearchive",
-			settings: map[string]string{"accountName": "acct", "accountKey": "a2V5", "containerName": "c"},
-			switchTx: "WITH_AZURE_ARCHIVE",
-		},
+// assertArchiveBackendBuilt requires that the archive backend name is
+// registered in this build and that the factory constructs it, in any case,
+// as a write-only archive store; empty settings are a construction error, not
+// a missing build.
+func assertArchiveBackendBuilt(t *testing.T, name string, settings map[string]string) {
+	t.Helper()
+	require.True(t, factory.IsArchiverRegistered(name), "%s tag is on but its archiver is not registered", name)
+
+	for _, typ := range []string{name, strings.ToUpper(name)} {
+		s, err := CreateStorageBackendByType(typ, settings)
+		require.NoError(t, err, typ)
+		_, ok := s.(*ArchiveStorage)
+		assert.True(t, ok, "%s: got %T, want *ArchiveStorage", typ, s)
+		assert.True(t, IsArchiveOnly(s), "%s: not archive-only", typ)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			registered := factory.IsArchiverRegistered(tt.name)
-			if registered {
-				for _, typ := range []string{tt.name, strings.ToUpper(tt.name)} {
-					s, err := CreateStorageBackendByType(typ, tt.settings)
-					require.NoError(t, err, typ)
-					_, ok := s.(*ArchiveStorage)
-					assert.True(t, ok, "%s: got %T, want *ArchiveStorage", typ, s)
-				}
-				s, err := CreateStorageBackendByType(tt.name, map[string]string{})
-				assert.Error(t, err, "empty settings")
-				assert.Nil(t, s, "empty settings")
-				return
-			}
-			s, err := CreateStorageBackendByType(tt.name, tt.settings)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.switchTx)
-			assert.Nil(t, s)
-		})
-	}
+	s, err := CreateStorageBackendByType(name, map[string]string{})
+	require.Error(t, err, "empty settings")
+	assert.Nil(t, s, "empty settings")
+	var nb *ArchiveBackendNotBuiltError
+	assert.False(t, errors.As(err, &nb), "empty settings: got a not-built error: %v", err)
 }
+
+// assertArchiveBackendNotBuilt requires that the archive backend name is not
+// registered in this build and that the factory refuses it, naming the build
+// switch that would register it.
+func assertArchiveBackendNotBuilt(t *testing.T, name, switchText string, settings map[string]string) {
+	t.Helper()
+	require.False(t, factory.IsArchiverRegistered(name), "%s tag is off but its archiver is registered", name)
+
+	s, err := CreateStorageBackendByType(name, settings)
+	require.Error(t, err)
+	assert.Nil(t, s)
+	assert.Contains(t, err.Error(), switchText)
+	var nb *ArchiveBackendNotBuiltError
+	require.True(t, errors.As(err, &nb), "got %T, want an ArchiveBackendNotBuiltError: %v", err, err)
+	assert.Equal(t, name, nb.Backend)
+}
+
+// glacierTestSettings and azureArchiveTestSettings are placeholder settings
+// that construct each archive backend without calling it.
+var (
+	glacierTestSettings      = map[string]string{"vaultName": "v", "region": "us-east-1"}
+	azureArchiveTestSettings = map[string]string{"accountName": "acct", "accountKey": "a2V5", "containerName": "c"}
+)
