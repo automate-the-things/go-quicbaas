@@ -365,6 +365,40 @@ func TestBootstrapAuto_RejectsUnknownNoiseSuite(t *testing.T) {
 	assert.Equal(t, "noise_ik", typed.Got)
 }
 
+// TestBootstrapAuto_RejectsNoiseSuiteWithoutItsKey: for auto and noise, an
+// explicit --noise-suite is checked whether or not a Noise key is given: an
+// unknown suite, or a pinned suite without its own key, is refused before any
+// fetch. Verbs without Noise ignore the flag.
+func TestBootstrapAuto_RejectsNoiseSuiteWithoutItsKey(t *testing.T) {
+	const serverURL = "https://kms.example.com:8443"
+
+	t.Run("auto unknown suite", func(t *testing.T) {
+		refuseFetch(t)
+		_, err := runBootstrapVerb(t, "auto", "--server-url", serverURL, "--noise-suite", "noise_ik")
+		var typed *BootstrapInvalidNoiseSuiteError
+		require.ErrorAs(t, err, &typed)
+		assert.Equal(t, "noise_ik", typed.Got)
+	})
+	t.Run("auto p256 pinned, no key", func(t *testing.T) {
+		refuseFetch(t)
+		_, err := runBootstrapVerb(t, "auto", "--server-url", serverURL, "--noise-suite", "p256_aesgcm")
+		assert.ErrorIs(t, err, trustbootstrap.ErrSuiteKeyMissing)
+	})
+	t.Run("noise nk pinned, only the p256 key", func(t *testing.T) {
+		refuseFetch(t)
+		_, err := runBootstrapVerb(t, "noise", "--server-url", serverURL,
+			"--noise-p256-static-key", "04"+strings.Repeat("ab", trustbootstrap.P256PublicKeySize-1),
+			"--noise-suite", "noise_nk")
+		assert.ErrorIs(t, err, trustbootstrap.ErrSuiteKeyMissing)
+	})
+	t.Run("dane ignores the noise suite", func(t *testing.T) {
+		captureFetch(t)
+		_, err := runBootstrapVerb(t, "dane", "--server-url", serverURL,
+			"--hostname", "kms.example.com", "--noise-suite", "p256_aesgcm")
+		require.NoError(t, err)
+	})
+}
+
 // TestBootstrapAuto_FetchErrorSurfaces: a fetch error reaches the command
 // error with its sentinel intact.
 func TestBootstrapAuto_FetchErrorSurfaces(t *testing.T) {
