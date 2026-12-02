@@ -351,6 +351,9 @@ type amqpQueueState struct {
 	// message goes to one of them, round-robin from next.
 	consumers []amqpQueueConsumer
 	next      int
+	// hadConsumer is set once the queue gets its first consumer; an
+	// auto-delete queue is deleted only after that. Guarded by queuesMu.
+	hadConsumer bool
 }
 
 // amqpQueueConsumer is one consumer of a registry queue.
@@ -526,12 +529,22 @@ func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, a
 // deleteQueue removes name from the registry and unsubscribes the broker
 // client from it. It returns the number of messages the queue held.
 func (h *AMQPHandler) deleteQueue(name string) (uint32, bool, error) {
+	return h.deleteQueueIf(name, nil)
+}
+
+// deleteQueueIf is deleteQueue for a queue cond, called under queuesMu,
+// accepts; a nil cond accepts every queue. A queue cond refuses is kept,
+// and deleteQueueIf returns 0, false, nil.
+func (h *AMQPHandler) deleteQueueIf(name string, cond func(*amqpQueueState) bool) (uint32, bool, error) {
 	h.declareMu.Lock()
 	defer h.declareMu.Unlock()
 
 	h.queuesMu.Lock()
 	queue := h.queues[name]
 	var count uint32
+	if queue != nil && cond != nil && !cond(queue) {
+		queue = nil
+	}
 	if queue != nil {
 		count = uint32(len(queue.messages))
 		delete(h.queues, name)
@@ -654,6 +667,7 @@ func (h *AMQPHandler) addQueueConsumer(queueName string, consumer amqpQueueConsu
 	if queue == nil {
 		return
 	}
+	queue.hadConsumer = true
 	for i, c := range queue.consumers {
 		if c.sessionID == consumer.sessionID && c.consumerTag == consumer.consumerTag {
 			queue.consumers[i] = consumer
@@ -676,14 +690,33 @@ func (h *AMQPHandler) removeQueueConsumer(queueName, sessionID, consumerTag stri
 }
 
 // removeSessionConsumers removes every consumer of sessionID from the
-// registry.
-func (h *AMQPHandler) removeSessionConsumers(sessionID string) {
+// registry. It returns the names of the queues it removed at least one
+// consumer from.
+func (h *AMQPHandler) removeSessionConsumers(sessionID string) []string {
 	h.queuesMu.Lock()
 	defer h.queuesMu.Unlock()
-	for _, queue := range h.queues {
+	var names []string
+	for name, queue := range h.queues {
+		before := len(queue.consumers)
 		queue.removeConsumersLocked(func(c amqpQueueConsumer) bool {
 			return c.sessionID == sessionID
 		})
+		if len(queue.consumers) < before {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// autoDeleteQueue deletes name, its routes and its broker subscription
+// when it is an auto-delete queue that has had a consumer and has none
+// left. Call it with no lock held.
+func (h *AMQPHandler) autoDeleteQueue(name string) {
+	// A hub error is ignored, as in deleteExclusiveQueues.
+	if _, deleted, _ := h.deleteQueueIf(name, func(q *amqpQueueState) bool {
+		return q.autoDelete && q.hadConsumer && len(q.consumers) == 0
+	}); deleted {
+		h.removeQueueRoutes(name)
 	}
 }
 
@@ -747,7 +780,7 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 		// Stop dispatching to this connection, then take back what it
 		// holds: per queue, the unacknowledged deliveries in tag order,
 		// then the ones it was handed but never sent, then what was stored.
-		h.removeSessionConsumers(session.ID)
+		consumed := h.removeSessionConsumers(session.ID)
 		clientState.mu.Lock()
 		channelNumbers := make([]uint16, 0, len(clientState.channels))
 		for n := range clientState.channels {
@@ -775,6 +808,9 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 		}
 		h.requeueUnacked(unacked)
 		h.deleteExclusiveQueues(session.ID)
+		for _, name := range consumed {
+			h.autoDeleteQueue(name)
+		}
 	}()
 
 	// Store client state
@@ -1325,6 +1361,9 @@ func (h *AMQPHandler) handleChannelClose(ctx context.Context, frame *AMQPFrame, 
 		h.removeQueueConsumer(consumer.queueName, session.ID, consumer.consumerTag)
 	}
 	h.requeueUnacked(unacked)
+	for _, consumer := range closed {
+		h.autoDeleteQueue(consumer.queueName)
+	}
 
 	// Send Channel.Close-Ok (no fields)
 	return h.buildMethodFrame(frame.Channel, ClassChannel, MethodChannelCloseOk, nil), nil
@@ -1975,11 +2014,15 @@ func (h *AMQPHandler) handleBasicCancel(ctx context.Context, frame *AMQPFrame, a
 	// Remove consumer, from the connection and from the registry queue,
 	// under state.mu so the delivery goroutine sees both or neither.
 	state.mu.Lock()
-	if consumer, exists := state.consumers[consumerTag]; exists {
+	consumer, removed := state.consumers[consumerTag]
+	if removed {
 		delete(state.consumers, consumerTag)
 		h.removeQueueConsumer(consumer.queueName, session.ID, consumerTag)
 	}
 	state.mu.Unlock()
+	if removed {
+		h.autoDeleteQueue(consumer.queueName)
+	}
 
 	// Send Basic.Cancel-Ok if not no-wait
 	if noWait {
