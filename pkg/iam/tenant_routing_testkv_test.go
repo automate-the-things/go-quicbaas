@@ -180,6 +180,23 @@ func (r *routingTestKV) CompareAndSwap(ctx context.Context, key string, expected
 
 var _ deletionSwapper = (*routingTestKV)(nil)
 
+// PutIfAbsent stores value only when key is absent.
+func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+func (r *routingTestKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.PutIfAbsent(ctx, key, value)
+}
+
 func (r *routingTestKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	st, err := r.resolve(ctx)
 	if err != nil {
