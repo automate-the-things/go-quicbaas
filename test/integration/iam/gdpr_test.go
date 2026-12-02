@@ -253,8 +253,8 @@ func TestGDPR_GrantConsent_AllPurposes(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	purposes := []string{
 		"marketing",
@@ -316,8 +316,8 @@ func TestGDPR_GrantConsent_WithExpiry(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 	expiryTime := time.Now().Add(365 * 24 * time.Hour) // 1 year from now
@@ -367,8 +367,8 @@ func TestGDPR_GrantConsent_UpdateExisting(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -446,8 +446,8 @@ func TestGDPR_WithdrawConsent_Success(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -499,8 +499,8 @@ func TestGDPR_WithdrawConsent_NotFound(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -531,8 +531,8 @@ func TestGDPR_GetConsent_Success(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -586,8 +586,8 @@ func TestGDPR_ListConsents_Empty(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -615,8 +615,8 @@ func TestGDPR_ListConsents_Multiple(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -681,8 +681,8 @@ func TestGDPR_RequestExport_AllFormats(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	for _, format := range []string{"csv", "xml"} {
 		t.Run(format+"_refused", func(t *testing.T) {
@@ -743,8 +743,8 @@ func TestGDPR_RequestExport_DuplicatePending(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -789,8 +789,8 @@ func TestGDPR_GetExportStatus_Transitions(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	userID := generateGDPRUserID()
 
@@ -872,8 +872,8 @@ func TestGDPR_GenerateExport_AllCategories(t *testing.T) {
 
 	// Create user with some data
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant some consents
 	for _, purpose := range []string{"marketing", "analytics"} {
@@ -938,9 +938,9 @@ func TestGDPR_GenerateExport_SelectiveCategories(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
+	// Writes run as the system admin, reads as the tenant's admin.
 	sys := cluster
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant consent
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
@@ -1025,8 +1025,8 @@ func TestGDPR_RequestDeletion_Success(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	deletionReq := DeletionRequest{
 		Reason:          "User requested account deletion",
@@ -1073,10 +1073,9 @@ func TestGDPR_RequestDeletion_CustomGracePeriod(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	defer cleanupTestTenant(t, cluster, tenantID)
-	// The system principal is refused a tenant's own records; it still
-	// enrols the users.
+	// Writes run as the system admin, reads as the tenant's admin.
 	sys := cluster
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	testCases := []struct {
 		name            string
@@ -1180,8 +1179,8 @@ func TestGDPR_CancelDeletion_DuringGracePeriod(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request deletion with long grace period
 	deletionReq := DeletionRequest{
@@ -1242,8 +1241,8 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request deletion with a zero grace period (takes the default window)
 	deletionReq := DeletionRequest{
@@ -1338,8 +1337,8 @@ func TestGDPR_ProcessDeletion_Success(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Create some data for the user
 	consent := ConsentRequest{Purpose: "marketing", Version: "1.0"}
@@ -1439,8 +1438,8 @@ func TestGDPR_ProcessDeletion_PartialCategories(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Create consent data
 	consent := ConsentRequest{Purpose: "analytics", Version: "1.0"}
@@ -1498,8 +1497,8 @@ func TestGDPR_ProcessDeletion_PreserveCategories(t *testing.T) {
 
 	userID := generateGDPRUserID()
 	userID = createTestUser(t, cluster, tenantID, userID)
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Create consent data
 	consent := ConsentRequest{Purpose: "data_processing", Version: "1.0"}
@@ -1586,8 +1585,8 @@ func TestGDPR_GrantConsent(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	consent := ConsentRequest{
 		Purpose:   "marketing",
@@ -1627,8 +1626,8 @@ func TestGDPR_WithdrawConsent(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// First grant consent
 	consent := ConsentRequest{
@@ -1678,8 +1677,8 @@ func TestGDPR_ListConsents(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant multiple consents
 	purposes := []string{"marketing", "analytics", "functional"}
@@ -1724,8 +1723,8 @@ func TestGDPR_RequestDataExport(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	exportReq := ExportRequest{
 		Format: "json",
@@ -1760,8 +1759,8 @@ func TestGDPR_GetExportStatus(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request export
 	exportReq := ExportRequest{
@@ -1813,8 +1812,8 @@ func TestGDPR_RequestDataDeletion(t *testing.T) {
 	createTestTenant(t, cluster, tenantID)
 	defer cleanupTestTenant(t, cluster, tenantID)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	deletionReq := DeletionRequest{
 		Reason:          "User requested account deletion",
@@ -1850,8 +1849,8 @@ func TestGDPR_CancelDeletion(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request deletion
 	deletionReq := DeletionRequest{
@@ -1904,8 +1903,8 @@ func TestGDPR_SelectiveExport(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request export with specific categories
 	exportReq := ExportRequest{
@@ -1941,8 +1940,8 @@ func TestGDPR_PartialDeletion(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Request partial deletion - delete sessions but preserve profile
 	deletionReq := DeletionRequest{
@@ -1979,8 +1978,8 @@ func TestGDPR_ConsentHistory(t *testing.T) {
 
 	tenantID := sharedGDPRTenantID(t, cluster)
 	userID := createTestUser(t, cluster, tenantID, generateGDPRUserID())
-	// The system principal is refused a tenant's own records.
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	// Writes run as the system admin, reads as the tenant's admin.
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	// Grant consent
 	consent := ConsentRequest{
@@ -2032,10 +2031,9 @@ func TestGDPR_ExportFormats(t *testing.T) {
 	defer cluster.Close()
 
 	tenantID := sharedGDPRTenantID(t, cluster)
-	// The system principal is refused a tenant's own records; it still
-	// enrols the users.
+	// Writes run as the system admin, reads as the tenant's admin.
 	sys := cluster
-	cluster = cluster.asTenantAdmin(t, tenantID)
+	cluster = cluster.asGDPRCaller(t, tenantID)
 
 	formats := []string{"json", "csv", "xml"}
 
