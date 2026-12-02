@@ -150,13 +150,23 @@ func (c *client) qrdbClusterSubClient(op string) (*QRDBClient, error) {
 	if !qrdbSubClientSpeaksGRPC(c.opts.transportType) {
 		return nil, errQRDBBearerUncarried(op)
 	}
+	if c.opts.authToken == "" {
+		// MCP credentials apply to the MCP transport only; gRPC and Unix
+		// carry the platform token, and none is configured.
+		return qrdbClient, nil
+	}
 	return c.qrdbBearerClient(op)
 }
 
-// qrdbNeedsBearer reports whether a WithAuthToken bearer must reach the
-// network qrdb sub-client.
+// qrdbNeedsBearer reports whether credentials (WithAuthToken, WithMCPAuthToken
+// or WithMCPCredentials) must reach the network qrdb sub-client. go-qrdb's
+// REST, QUIC and MCP cluster clients send none, so a client with any of them
+// is refused there rather than calling anonymously.
 func (c *client) qrdbNeedsBearer() bool {
-	return c.opts != nil && c.opts.embeddedQRDB == nil && c.opts.authToken != ""
+	if c.opts == nil || c.opts.embeddedQRDB != nil {
+		return false
+	}
+	return c.opts.authToken != "" || c.opts.mcpAuthToken != "" || c.opts.mcpUsername != ""
 }
 
 // errQRDBBearerUncarried refuses a token the selected transport's qrdb

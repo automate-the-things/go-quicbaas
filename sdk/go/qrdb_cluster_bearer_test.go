@@ -213,6 +213,59 @@ func TestQRDBClusterAccessors_TokenOverRESTQUICMCPIsRefused(t *testing.T) {
 	}
 }
 
+// TestQRDBClusterAccessors_MCPCredentialsAreRefused proves the cluster,
+// membership and rebalance accessors refuse a client configured with
+// WithMCPAuthToken or WithMCPCredentials over MCP (go-qrdb's MCP cluster
+// clients send no credentials), and that MCP-only credentials do not make the
+// gRPC accessors fail or wrap an empty bearer.
+func TestQRDBClusterAccessors_MCPCredentialsAreRefused(t *testing.T) {
+	base, err := qrdbembedded.New(stubKVService{}, stubAdminService{})
+	require.NoError(t, err)
+	qc, err := qrdbsdk.NewClient(base)
+	require.NoError(t, err)
+
+	newClient := func(tt TransportType, opt Option) *client {
+		opts := defaultOptions()
+		require.NoError(t, opt(opts))
+		opts.transportType = tt
+		c := &client{opts: opts, address: "127.0.0.1:1"}
+		c.qrdb.once.Do(func() { c.qrdb.client = qc })
+		return c
+	}
+
+	creds := map[string]Option{
+		"WithMCPAuthToken":   WithMCPAuthToken("t-1649"),
+		"WithMCPCredentials": WithMCPCredentials("u-1649", "p-1649"),
+	}
+	for name, opt := range creds {
+		c := newClient(TransportMCP, opt)
+
+		cc, err := c.QRDBCluster()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%s: QRDBCluster err = %v, want InvalidInput", name, err)
+		assert.Nil(t, cc, "%s: QRDBCluster client", name)
+
+		mc, err := c.QRDBMembership()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%s: QRDBMembership err = %v, want InvalidInput", name, err)
+		assert.Nil(t, mc, "%s: QRDBMembership client", name)
+
+		rc, err := c.QRDBRebalance()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%s: QRDBRebalance err = %v, want InvalidInput", name, err)
+		assert.Nil(t, rc, "%s: QRDBRebalance client", name)
+
+		c = newClient(TransportGRPC, opt)
+		cc, err = c.QRDBCluster()
+		assert.NoError(t, err, "%s over gRPC: QRDBCluster", name)
+		assert.NotNil(t, cc, "%s over gRPC: QRDBCluster client", name)
+		mc, err = c.QRDBMembership()
+		assert.NoError(t, err, "%s over gRPC: QRDBMembership", name)
+		assert.NotNil(t, mc, "%s over gRPC: QRDBMembership client", name)
+		rc, err = c.QRDBRebalance()
+		assert.NoError(t, err, "%s over gRPC: QRDBRebalance", name)
+		_, wrapped := rc.(*qrdbBearerRebalanceClient)
+		assert.False(t, wrapped, "%s over gRPC: QRDBRebalance wrapped an empty bearer", name)
+	}
+}
+
 // closeCountingTransport is an inner transport that counts Close calls.
 type closeCountingTransport struct {
 	closes int
