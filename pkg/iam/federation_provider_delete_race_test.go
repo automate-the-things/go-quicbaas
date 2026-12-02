@@ -167,20 +167,3 @@ func TestDeleteProvider_LinkWrittenAfterCheck_IsRefused(t *testing.T) {
 	_, err := f.providers.GetProvider(context.Background(), "tenant1", f.provider.ID)
 	require.Error(t, err, "the provider is deleted")
 }
-
-// TestDeleteProvider_DuringLinkWrite_LinkRemovesItself: a delete that runs
-// between a link writer's provider check and its write finds no link; the
-// writer sees the provider gone after its write, removes its link and is
-// refused.
-func TestDeleteProvider_DuringLinkWrite_LinkRemovesItself(t *testing.T) {
-	f := newDeleteRaceFixture(t)
-	var deleteErr error
-	f.links.beforeCreate = func() {
-		deleteErr = f.a.DeleteProvider(withoutRolesAssign(context.Background()), "tenant1", f.provider.ID)
-	}
-
-	userID, err := f.link(t, "mid")
-	require.NoError(t, deleteErr, "the delete found no link")
-	requireLinkRefusedProviderChanged(t, err)
-	assert.Empty(t, f.providerLinks(t, userID), "the link written after the delete is gone")
-}

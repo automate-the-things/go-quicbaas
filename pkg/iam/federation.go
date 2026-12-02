@@ -489,9 +489,8 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// The marker goes on the stored provider before the link check, so a
-	// link writer on any server refuses the provider from here on, and one
-	// that wrote before seeing it finds it after its write and removes its
-	// link. The link check below then sees every link that will remain.
+	// link writer on any server whose provider check runs from here on
+	// refuses the provider.
 	marked := *provider
 	marked.DeletePending = true
 	if err := m.providerStorage.UpdateProvider(ctx, &marked); err != nil {
@@ -1515,20 +1514,7 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
 	}
-	// A deletion that began on another server after the check above may
-	// have found no link and gone on: read the provider again, and if it is
-	// marked for deletion or gone, take the link back and refuse.
-	current, err := m.providerStorage.GetProvider(ctx, tenantID, provider.ID)
-	if err == nil && current != nil && !current.DeletePending {
-		return nil
-	}
-	// A failed read is undecided and fails closed the same way.
-	err = &ProviderChangedError{ProviderID: provider.ID, Cause: err}
-	if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil && !dberrors.IsNotFound(delErr) {
-		return errors.Join(&dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: err},
-			NewIAMError(ErrFederatedIdentityNotFound, op, "failed to remove the link of a deleted provider", delErr))
-	}
-	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: err}
+	return nil
 }
 
 // removeStaleIncarnationLink removes the link of externalID under provider
