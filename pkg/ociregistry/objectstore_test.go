@@ -140,20 +140,20 @@ func TestObjectStorage_RegistryRoundTrip(t *testing.T) {
 
 	layer := []byte("layer bytes")
 	layerDigest := sha256Digest(layer)
-	require.NoError(t, reg.PutBlob(ctx, layerDigest, layer))
+	require.NoError(t, reg.PutBlob(ctx, "alpine", layerDigest, layer))
 	emptyDigest := sha256Digest(nil)
-	require.NoError(t, reg.PutBlob(ctx, emptyDigest, []byte{}))
+	require.NoError(t, reg.PutBlob(ctx, "alpine", emptyDigest, []byte{}))
 
-	got, err := reg.GetBlob(ctx, layerDigest)
+	got, err := reg.GetBlob(ctx, "alpine", layerDigest)
 	require.NoError(t, err)
 	assert.Equal(t, layer, got)
-	got, err = reg.GetBlob(ctx, emptyDigest)
+	got, err = reg.GetBlob(ctx, "alpine", emptyDigest)
 	require.NoError(t, err)
 	assert.Empty(t, got)
-	ok, err := reg.BlobExists(ctx, sha256Digest([]byte("absent")))
+	ok, err := reg.BlobExists(ctx, "alpine", sha256Digest([]byte("absent")))
 	require.NoError(t, err)
 	assert.False(t, ok)
-	_, err = reg.GetBlob(ctx, sha256Digest([]byte("absent")))
+	_, err = reg.GetBlob(ctx, "alpine", sha256Digest([]byte("absent")))
 	assert.ErrorAs(t, err, &BlobNotFoundError{})
 
 	// The blob is an object in the object-storage service.

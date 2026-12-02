@@ -37,6 +37,10 @@ import (
 )
 
 // fakeOCIBackend is an in-memory OCIDistBackend for handler tests.
+// blobRepoKey keys the fake's blobs by repository and digest, as the real
+// backend does: a blob is visible only in a repository it was pushed to.
+func blobRepoKey(name, digest string) string { return name + "@" + digest }
+
 type fakeOCIBackend struct {
 	mu        sync.Mutex
 	blobs     map[string][]byte
@@ -59,7 +63,7 @@ func newFakeOCIBackend() *fakeOCIBackend {
 	}
 }
 
-func (f *fakeOCIBackend) PutBlob(_ context.Context, digest string, content []byte) error {
+func (f *fakeOCIBackend) PutBlob(_ context.Context, name, digest string, content []byte) error {
 	if f.onPutBlob != nil {
 		f.onPutBlob(digest, content)
 	}
@@ -68,24 +72,24 @@ func (f *fakeOCIBackend) PutBlob(_ context.Context, digest string, content []byt
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.blobs[digest] = append([]byte(nil), content...)
+	f.blobs[blobRepoKey(name, digest)] = append([]byte(nil), content...)
 	return nil
 }
 
-func (f *fakeOCIBackend) GetBlob(_ context.Context, digest string) ([]byte, error) {
+func (f *fakeOCIBackend) GetBlob(_ context.Context, name, digest string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	b, ok := f.blobs[digest]
+	b, ok := f.blobs[blobRepoKey(name, digest)]
 	if !ok {
 		return nil, &MessageError{Msg: "blob unknown"}
 	}
 	return b, nil
 }
 
-func (f *fakeOCIBackend) BlobExists(_ context.Context, digest string) (bool, error) {
+func (f *fakeOCIBackend) BlobExists(_ context.Context, name, digest string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, ok := f.blobs[digest]
+	_, ok := f.blobs[blobRepoKey(name, digest)]
 	return ok, nil
 }
 
@@ -477,7 +481,7 @@ func TestOCIDist_BlobChunkedUpload(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	assert.Equal(t, sha256Of(full), rec.Header().Get("Docker-Content-Digest"))
 
-	got, err := backend.GetBlob(context.Background(), sha256Of(full))
+	got, err := backend.GetBlob(context.Background(), "apps/web", sha256Of(full))
 	require.NoError(t, err)
 	assert.Equal(t, full, got)
 
@@ -508,7 +512,7 @@ func TestOCIDist_BlobCommitChunkedTail(t *testing.T) {
 	rec = doChunked(router, http.MethodPut, "/v2/apps/web/blobs/uploads/"+id+"?digest="+sha256Of(full), []byte("world"))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	got, err := backend.GetBlob(context.Background(), sha256Of(full))
+	got, err := backend.GetBlob(context.Background(), "apps/web", sha256Of(full))
 	require.NoError(t, err)
 	assert.Equal(t, full, got)
 }
@@ -525,9 +529,31 @@ func TestOCIDist_BlobCommitChunkedEmptyBody(t *testing.T) {
 	rec = doChunked(router, http.MethodPut, "/v2/apps/web/blobs/uploads/"+id+"?digest="+sha256Of(full), nil)
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 
-	got, err := backend.GetBlob(context.Background(), sha256Of(full))
+	got, err := backend.GetBlob(context.Background(), "apps/web", sha256Of(full))
 	require.NoError(t, err)
 	assert.Equal(t, full, got)
+}
+
+// TestOCIDist_BlobInOtherRepoIs404 checks that a blob pushed to one
+// repository is not readable through another by its digest.
+func TestOCIDist_BlobInOtherRepoIs404(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+
+	blob := []byte("private layer")
+	d := sha256Of(blob)
+	rec := do(router, http.MethodPost, "/v2/private/app/blobs/uploads/?digest="+d, blob, nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		rec = do(router, method, "/v2/public/app/blobs/"+d, nil, nil)
+		assert.Equal(t, http.StatusNotFound, rec.Code, method)
+		if method == http.MethodGet {
+			assert.Contains(t, rec.Body.String(), "BLOB_UNKNOWN")
+		}
+		rec = do(router, method, "/v2/private/app/blobs/"+d, nil, nil)
+		assert.Equal(t, http.StatusOK, rec.Code, method)
+	}
 }
 
 func TestOCIDist_BlobCommitChunkedTailTooLarge(t *testing.T) {
@@ -539,7 +565,7 @@ func TestOCIDist_BlobCommitChunkedTailTooLarge(t *testing.T) {
 	rec := doChunked(router, http.MethodPut, "/v2/apps/web/blobs/uploads/"+id+"?digest="+sha256Of(full), full)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code, rec.Body.String())
 
-	_, err := backend.GetBlob(context.Background(), sha256Of(full))
+	_, err := backend.GetBlob(context.Background(), "apps/web", sha256Of(full))
 	assert.Error(t, err)
 }
 

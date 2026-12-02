@@ -196,13 +196,19 @@ func (e *OCIDistGateRequiredError) Error() string {
 // rely on grpcapi.RegistryService here because the spec's
 // blob-then-manifest dance doesn't fit the JSON-envelope contract.
 type OCIDistBackend interface {
-	// PutBlob persists a content-addressable blob. The digest must
-	// match the SHA-256 of the supplied content.
-	PutBlob(ctx context.Context, digest string, content []byte) error
-	// GetBlob returns the bytes at the supplied digest.
-	GetBlob(ctx context.Context, digest string) ([]byte, error)
-	// BlobExists reports whether the blob is present.
-	BlobExists(ctx context.Context, digest string) (bool, error)
+	// PutBlob persists a content-addressable blob in repository name.
+	// The digest must match the SHA-256 of the supplied content. A blob
+	// is visible only in a repository it was pushed (or its manifest was
+	// put) to.
+	PutBlob(ctx context.Context, name, digest string, content []byte) error
+	// GetBlob returns the bytes at the supplied digest in repository
+	// name. A blob is visible only in a repository it was pushed (or its
+	// manifest was put) to; elsewhere it is not found.
+	GetBlob(ctx context.Context, name, digest string) ([]byte, error)
+	// BlobExists reports whether the blob is present in repository name.
+	// A blob is visible only in a repository it was pushed (or its
+	// manifest was put) to.
+	BlobExists(ctx context.Context, name, digest string) (bool, error)
 	// PutManifest persists a manifest under name:reference.
 	PutManifest(ctx context.Context, name, reference string, mediaType string, content []byte) (digest string, err error)
 	// GetManifest returns the manifest bytes + media type.
@@ -500,13 +506,13 @@ func (h *OCIDistHandlers) deleteManifest(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *OCIDistHandlers) headBlob(w http.ResponseWriter, r *http.Request) {
-	digest := mux.Vars(r)["digest"]
-	exists, err := h.backend.BlobExists(r.Context(), digest)
+	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
+	exists, err := h.backend.BlobExists(r.Context(), name, digest)
 	if err != nil || !exists {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", "blob does not exist")
 		return
 	}
-	data, err := h.backend.GetBlob(r.Context(), digest)
+	data, err := h.backend.GetBlob(r.Context(), name, digest)
 	if err != nil {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", err.Error())
 		return
@@ -517,8 +523,8 @@ func (h *OCIDistHandlers) headBlob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
-	digest := mux.Vars(r)["digest"]
-	data, err := h.backend.GetBlob(r.Context(), digest)
+	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
+	data, err := h.backend.GetBlob(r.Context(), name, digest)
 	if err != nil {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", err.Error())
 		return
@@ -560,7 +566,7 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 			writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 			return
 		}
-		if err := h.commitBlob(r.Context(), digest, body); err != nil {
+		if err := h.commitBlob(r.Context(), name, digest, body); err != nil {
 			writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
 			return
 		}
@@ -662,7 +668,7 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
 	}
-	err := h.commitBlob(r.Context(), digest, buf)
+	err := h.commitBlob(r.Context(), sess.name, digest, buf)
 	h.inFlight.Add(-int64(len(buf)))
 	if err != nil {
 		writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
@@ -677,13 +683,13 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 // handing it to the backend. This is the spec's integrity check —
 // callers attest by digest; we MUST refuse to write content whose
 // hash doesn't match.
-func (h *OCIDistHandlers) commitBlob(ctx context.Context, digest string, content []byte) error {
+func (h *OCIDistHandlers) commitBlob(ctx context.Context, name, digest string, content []byte) error {
 	want := strings.TrimPrefix(digest, "sha256:")
 	got := sha256.Sum256(content)
 	if hex.EncodeToString(got[:]) != want {
 		return &MessageError{Msg: fmt.Sprintf("digest mismatch: claimed %s, computed sha256:%x", digest, got)}
 	}
-	return h.backend.PutBlob(ctx, digest, content)
+	return h.backend.PutBlob(ctx, name, digest, content)
 }
 
 // deleteUpload cancels an in-progress upload (spec § cancelling an

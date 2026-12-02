@@ -34,22 +34,61 @@ func TestOCIDistBackend_BlobPutGet(t *testing.T) {
 	sum := sha256.Sum256(content)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
 
-	if err := reg.PutBlob(ctx, digest, content); err != nil {
+	if err := reg.PutBlob(ctx, "alpine", digest, content); err != nil {
 		t.Fatalf("PutBlob: %v", err)
 	}
-	exists, err := reg.BlobExists(ctx, digest)
+	exists, err := reg.BlobExists(ctx, "alpine", digest)
 	if err != nil {
 		t.Fatalf("BlobExists: %v", err)
 	}
 	if !exists {
 		t.Fatal("expected blob to exist after PutBlob")
 	}
-	got, err := reg.GetBlob(ctx, digest)
+	got, err := reg.GetBlob(ctx, "alpine", digest)
 	if err != nil {
 		t.Fatalf("GetBlob: %v", err)
 	}
 	if string(got) != string(content) {
 		t.Errorf("GetBlob = %q, want %q", got, content)
+	}
+}
+
+// TestRegistry_BlobAndManifestScopedToRepo checks that a blob, and the
+// bytes of a manifest, are readable only in a repository they were pushed
+// to: the digest alone does not reach them from another repository.
+func TestRegistry_BlobAndManifestScopedToRepo(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+
+	content := []byte("private layer")
+	d := sha256Digest(content)
+	if err := reg.PutBlob(ctx, "a/x", d, content); err != nil {
+		t.Fatalf("PutBlob: %v", err)
+	}
+	if _, err := reg.GetBlob(ctx, "b/y", d); err == nil {
+		t.Fatal("GetBlob from another repository succeeded")
+	}
+	if exists, err := reg.BlobExists(ctx, "b/y", d); err != nil || exists {
+		t.Fatalf("BlobExists from another repository = %v, %v; want false, nil", exists, err)
+	}
+	if got, err := reg.GetBlob(ctx, "a/x", d); err != nil || string(got) != string(content) {
+		t.Fatalf("GetBlob in its own repository = %q, %v", got, err)
+	}
+
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}`)
+	md, err := reg.PutManifest(ctx, "a/x", "v1", "application/vnd.oci.image.manifest.v1+json", manifest)
+	if err != nil {
+		t.Fatalf("PutManifest: %v", err)
+	}
+	if _, err := reg.GetBlob(ctx, "b/y", md); err == nil {
+		t.Fatal("GetBlob of a manifest digest from another repository succeeded")
+	}
+	got, err := reg.GetBlob(ctx, "a/x", md)
+	if err != nil {
+		t.Fatalf("GetBlob of a manifest digest in its own repository: %v", err)
+	}
+	if string(got) != string(manifest) {
+		t.Errorf("GetBlob = %q, want %q", got, manifest)
 	}
 }
 
@@ -371,14 +410,14 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 
 	var refused DistributionEncryptionUnsupportedError
-	if err := reg.PutBlob(ctx, digest, content); !errors.As(err, &refused) {
+	if err := reg.PutBlob(ctx, "alpine", digest, content); !errors.As(err, &refused) {
 		t.Fatalf("PutBlob error = %v, want DistributionEncryptionUnsupportedError", err)
 	}
 	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}`)
 	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest); !errors.As(err, &refused) {
 		t.Fatalf("PutManifest error = %v, want DistributionEncryptionUnsupportedError", err)
 	}
-	exists, err := reg.BlobExists(ctx, digest)
+	exists, err := reg.BlobExists(ctx, "alpine", digest)
 	if err != nil {
 		t.Fatalf("BlobExists: %v", err)
 	}
@@ -389,7 +428,7 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 		t.Fatal("a refused PutManifest stored the manifest")
 	}
 
-	if err := newTestRegistry(t).PutBlob(ctx, digest, content); err != nil {
+	if err := newTestRegistry(t).PutBlob(ctx, "alpine", digest, content); err != nil {
 		t.Fatalf("PutBlob with encryption by default off: %v", err)
 	}
 }
