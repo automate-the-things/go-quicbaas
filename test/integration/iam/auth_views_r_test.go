@@ -66,10 +66,23 @@ func tenantOwner(t *testing.T, tc *testCluster, tenantID string) pivUser {
 	if owner, ok := tenantOwners.Load(key); ok {
 		return owner.(pivUser)
 	}
-	owner := enrollPIVUser(t, tc.asSystemAdmin(), tenantID, "resolver",
+	owner := enrollPIVUser(t, tenantOwnerCreator(t, tc, tenantID), tenantID, "resolver",
 		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
 	actual, _ := tenantOwners.LoadOrStore(key, owner)
 	return actual.(pivUser)
+}
+
+// tenantOwnerCreator returns the view that creates tenantID's resolver user.
+// A shared tenant already has an active owner (its provisioned admin), so
+// the system tenant may no longer invite another one: that tenant's own
+// admin creates the resolver. A tenant with no owner yet gets its first
+// owner invite from the system admin.
+func tenantOwnerCreator(t *testing.T, tc *testCluster, tenantID string) *testCluster {
+	t.Helper()
+	if sharedTenantAdmin(tenantID) != nil {
+		return tc.asTenantAdmin(t, tenantID)
+	}
+	return tc.asSystemAdmin()
 }
 
 // enrollPIVUser has creator create a PIV user named after label in tenantID,

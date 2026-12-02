@@ -29,9 +29,6 @@ import (
 // is tc.client.Do.
 func (tc *testCluster) rawDo(req *http.Request) (*http.Response, error) {
 	bearer := tc.bearer
-	if tc.writeBearer != nil && (req.Method == http.MethodPost || req.Method == http.MethodPut) {
-		bearer = tc.writeBearer
-	}
 	if bearer != nil {
 		ctx, cancel := context.WithTimeout(req.Context(), defaultTimeout)
 		defer cancel()
