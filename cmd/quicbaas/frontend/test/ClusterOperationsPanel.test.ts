@@ -1,7 +1,7 @@
 /**
  * ClusterOperationsPanel unit tests: the rebalance plan, a rebalance start
- * with its progress poll, a migration start with its progress poll and a
- * confirmed cancel, inline errors for a failed call, and the session guard
+ * with its progress poll, the absence of the migration controls the daemon
+ * does not back, inline errors for a failed call, and the session guard
  * that drops a late answer and stops a poll.
  */
 
@@ -54,17 +54,11 @@ function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
   return { promise, resolve };
 }
 
-function migrationStatus(status: string, percent: number): Record<string, unknown> {
+function rebalanceStatus(status: string, percent: number): Record<string, unknown> {
   return {
-    operation_id: 'mig-1', status, keys_processed: 10, bytes_processed: 100,
-    percent_complete: percent, elapsed_time: 3, timestamp: '2026-11-21T00:00:00Z',
+    operation_id: 'reb-1', status, percent_complete: percent, elapsed_time: 3,
+    timestamp: '2026-11-21T00:00:00Z',
   };
-}
-
-async function startMigration(source = '1', target = '2'): Promise<void> {
-  await fireEvent.input(screen.getByLabelText('Source shard'), { target: { value: source } });
-  await fireEvent.input(screen.getByLabelText('Target shard'), { target: { value: target } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Start migration' }));
 }
 
 beforeEach(() => {
@@ -128,59 +122,16 @@ describe('ClusterOperationsPanel', () => {
     expect(cluster.startRebalance).not.toHaveBeenCalled();
   });
 
-  it('starts a migration and polls its progress to a terminal status', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    cluster.migrationStatus
-      .mockResolvedValueOnce(migrationStatus('in_progress', 25))
-      .mockResolvedValueOnce(migrationStatus('completed', 100));
+  it('offers no migration start, status or cancel control', async () => {
     render(ClusterOperationsPanel);
-    await fireEvent.input(screen.getByLabelText('Entity types'), { target: { value: 'kv, documents' } });
-    await startMigration();
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/25/));
-    expect(cluster.startMigration).toHaveBeenCalledWith({ source_shard_id: 1, target_shard_id: 2, entity_types: ['kv', 'documents'] });
-    expect(cluster.migrationStatus).toHaveBeenCalledWith('mig-1');
-    await vi.advanceTimersByTimeAsync(2000);
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/completed/));
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(cluster.migrationStatus).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('region', { name: 'Migration' })).toBeNull();
+    expect(screen.queryByLabelText('Source shard')).toBeNull();
+    expect(screen.queryByLabelText('Target shard')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start migration' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Cancel migration' })).toBeNull();
-  });
-
-  it('rejects a missing or non-numeric shard without a call', async () => {
-    render(ClusterOperationsPanel);
-    await startMigration('', '2');
-    await waitFor(() => expect(screen.getByTestId('migration-error')).toHaveTextContent(/Source shard/));
-    await startMigration('1', 'x');
-    await waitFor(() => expect(screen.getByTestId('migration-error')).toHaveTextContent(/Target shard/));
+    expect(screen.queryByTestId('migration-progress')).toBeNull();
     expect(cluster.startMigration).not.toHaveBeenCalled();
-  });
-
-  it('cancels a migration after confirmation and stops the poll', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    cluster.migrationStatus.mockResolvedValue(migrationStatus('in_progress', 25));
-    render(ClusterOperationsPanel);
-    await startMigration();
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/25/));
-    await fireEvent.click(screen.getByRole('button', { name: 'Cancel migration' }));
-    expect(cluster.cancelMigration).not.toHaveBeenCalled();
-    const dialog = screen.getByRole('dialog', { name: 'Cancel migration confirmation' });
-    expect(dialog).toHaveTextContent('mig-1');
-    await fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));
-    await waitFor(() => expect(cluster.cancelMigration).toHaveBeenCalledWith('mig-1'));
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/cancelled/));
-    const calls = cluster.migrationStatus.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(cluster.migrationStatus).toHaveBeenCalledTimes(calls);
-  });
-
-  it('keeps the migration when the cancel is dismissed', async () => {
-    cluster.migrationStatus.mockResolvedValue(migrationStatus('in_progress', 25));
-    render(ClusterOperationsPanel);
-    await startMigration();
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/25/));
-    await fireEvent.click(screen.getByRole('button', { name: 'Cancel migration' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Keep running' }));
-    expect(screen.queryByRole('dialog', { name: 'Cancel migration confirmation' })).toBeNull();
+    expect(cluster.migrationStatus).not.toHaveBeenCalled();
     expect(cluster.cancelMigration).not.toHaveBeenCalled();
   });
 
@@ -189,14 +140,6 @@ describe('ClusterOperationsPanel', () => {
     render(ClusterOperationsPanel);
     await fireEvent.click(screen.getByRole('button', { name: 'Show plan' }));
     await waitFor(() => expect(screen.getByTestId('rebalance-error')).toHaveTextContent('plan refused'));
-  });
-
-  it.each([403, 503])('shows a %i from a migration start inline', async (status) => {
-    cluster.startMigration.mockRejectedValue(new APIError(status, 'migration refused'));
-    render(ClusterOperationsPanel);
-    await startMigration();
-    await waitFor(() => expect(screen.getByTestId('migration-error')).toHaveTextContent('migration refused'));
-    expect(cluster.migrationStatus).not.toHaveBeenCalled();
   });
 
   it('stops a poll on an error', async () => {
@@ -232,26 +175,26 @@ describe('ClusterOperationsPanel', () => {
 
   it('stops a poll when the session changes', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    cluster.migrationStatus.mockResolvedValue(migrationStatus('in_progress', 25));
+    cluster.rebalanceStatus.mockResolvedValue(rebalanceStatus('in_progress', 25));
     render(ClusterOperationsPanel);
-    await startMigration();
-    await waitFor(() => expect(screen.getByTestId('migration-progress')).toHaveTextContent(/25/));
+    await fireEvent.click(screen.getByRole('button', { name: 'Start rebalance' }));
+    await waitFor(() => expect(screen.getByTestId('rebalance-progress')).toHaveTextContent(/25/));
     setAuthenticated({ access_token: sessionToken('usr_B') });
     flushSync();
-    expect(screen.queryByTestId('migration-progress')).toBeNull();
-    const calls = cluster.migrationStatus.mock.calls.length;
+    expect(screen.queryByTestId('rebalance-progress')).toBeNull();
+    const calls = cluster.rebalanceStatus.mock.calls.length;
     await vi.advanceTimersByTimeAsync(6000);
-    expect(cluster.migrationStatus).toHaveBeenCalledTimes(calls);
+    expect(cluster.rebalanceStatus).toHaveBeenCalledTimes(calls);
   });
 
   it('stops a poll on unmount', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    cluster.migrationStatus.mockResolvedValue(migrationStatus('in_progress', 25));
+    cluster.rebalanceStatus.mockResolvedValue(rebalanceStatus('in_progress', 25));
     const { unmount } = render(ClusterOperationsPanel);
-    await startMigration();
-    await waitFor(() => expect(cluster.migrationStatus).toHaveBeenCalledTimes(1));
+    await fireEvent.click(screen.getByRole('button', { name: 'Start rebalance' }));
+    await waitFor(() => expect(cluster.rebalanceStatus).toHaveBeenCalledTimes(1));
     unmount();
     await vi.advanceTimersByTimeAsync(6000);
-    expect(cluster.migrationStatus).toHaveBeenCalledTimes(1);
+    expect(cluster.rebalanceStatus).toHaveBeenCalledTimes(1);
   });
 });

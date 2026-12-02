@@ -15,10 +15,9 @@
 
 <!--
   ClusterOperationsPanel runs the cluster's long operations: it shows the
-  rebalance plan, starts a rebalance and follows its progress, and starts a
-  data migration between two shards, follows its progress and cancels it
-  after a confirmation. Progress is read at a fixed interval until a terminal
-  status, an error, a session change or unmount. A session change also drops
+  rebalance plan, starts a rebalance and follows its progress. It offers no
+  data migration: the daemon does not start one. Progress is read at a
+  fixed interval until a terminal status, an error, a session change or unmount. A session change also drops
   any answer still in flight and clears what the previous principal saw.
 -->
 <script lang="ts">
@@ -30,10 +29,8 @@
     RebalancePlanResponse,
     RebalanceRequest,
     RebalanceStatusResponse,
-    MigrationRequest,
-    MigrationStatusResponse,
   } from '@quicbaas/sdk';
-  import { Shuffle, ArrowRightLeft, X } from 'lucide-svelte';
+  import { Shuffle } from 'lucide-svelte';
 
   /** Milliseconds between two progress reads. */
   const POLL_INTERVAL_MS = 2000;
@@ -175,98 +172,10 @@
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Migration
-  // ---------------------------------------------------------------------------
-
-  let migrationSource = $state('');
-  let migrationTarget = $state('');
-  let migrationEntityTypes = $state('');
-  let migrationStarting = $state(false);
-  let migrationOpId = $state('');
-  let migrationStartStatus = $state('');
-  let migrationProgress = $state<MigrationStatusResponse | null>(null);
-  let migrationError = $state('');
-  let confirmCancel = $state(false);
-  let cancelling = $state(false);
-  let migrationCluster: ClusterClient | null = null;
-  let stopMigration: (() => void) | null = null;
-
-  function stopMigrationPoll(): void {
-    stopMigration?.();
-    stopMigration = null;
-  }
-
-  const migrationStatusText = $derived(migrationProgress?.status ?? migrationStartStatus);
-  const migrationRunning = $derived(migrationOpId !== '' && !isTerminal(migrationStatusText));
-
-  async function startMigration(): Promise<void> {
-    migrationError = '';
-    const source = parseCount(migrationSource, 'Source shard', true);
-    if (typeof source !== 'number') { migrationError = source ?? 'Source shard is required'; return; }
-    const target = parseCount(migrationTarget, 'Target shard', true);
-    if (typeof target !== 'number') { migrationError = target ?? 'Target shard is required'; return; }
-    const req: MigrationRequest = { source_shard_id: source, target_shard_id: target };
-    const types = migrationEntityTypes.split(',').map((t) => t.trim()).filter((t) => t !== '');
-    if (types.length > 0) req.entity_types = types;
-
-    const forSession = authStore.sessionKey;
-    migrationStarting = true;
-    stopMigrationPoll();
-    try {
-      const cluster = await clusterFor();
-      if (forSession !== authStore.sessionKey) return;
-      if (!cluster) { migrationError = UNAVAILABLE; return; }
-      const resp = await cluster.startMigration(req);
-      if (forSession !== authStore.sessionKey) return;
-      migrationCluster = cluster;
-      migrationOpId = resp.operation_id;
-      migrationStartStatus = resp.status;
-      migrationProgress = null;
-      showToast({ message: `Migration ${resp.operation_id} started.`, type: 'success' });
-      const opId = resp.operation_id;
-      stopMigration = poll(
-        () => cluster.migrationStatus(opId),
-        (v) => { migrationProgress = v; },
-        (msg) => { migrationError = msg; },
-        () => { stopMigration = null; },
-      );
-    } catch (err: unknown) {
-      if (forSession !== authStore.sessionKey) return;
-      migrationError = errText(err);
-    } finally {
-      if (forSession === authStore.sessionKey) migrationStarting = false;
-    }
-  }
-
-  async function cancelMigration(): Promise<void> {
-    const cluster = migrationCluster;
-    const opId = migrationOpId;
-    if (!cluster || opId === '') return;
-    const forSession = authStore.sessionKey;
-    cancelling = true;
-    migrationError = '';
-    stopMigrationPoll();
-    try {
-      const resp = await cluster.cancelMigration(opId);
-      if (forSession !== authStore.sessionKey) return;
-      if (resp.cancelled) {
-        migrationStartStatus = 'cancelled';
-        if (migrationProgress) migrationProgress = { ...migrationProgress, status: 'cancelled' };
-        showToast({ message: `Migration ${opId} cancelled.`, type: 'success' });
-      } else {
-        migrationError = resp.message || `Migration ${opId} was not cancelled`;
-      }
-    } catch (err: unknown) {
-      if (forSession !== authStore.sessionKey) return;
-      migrationError = errText(err);
-    } finally {
-      if (forSession === authStore.sessionKey) {
-        cancelling = false;
-        confirmCancel = false;
-      }
-    }
-  }
+  // No migration control: the daemon's migration handlers fabricate an
+  // operation ID without starting a migration, report every status as
+  // not_found and answer a cancel with a fabricated success, so a control
+  // here would announce data movement that never happens.
 
   // ---------------------------------------------------------------------------
   // Session guard: a new principal never sees the previous one's operations,
@@ -276,24 +185,14 @@
   $effect(() => {
     void authStore.sessionKey;
     stopRebalancePoll();
-    stopMigrationPoll();
     plan = null;
     planLoading = false;
     rebalanceStarting = false;
     rebalanceOpId = '';
     rebalanceProgress = null;
     rebalanceError = '';
-    migrationStarting = false;
-    migrationCluster = null;
-    migrationOpId = '';
-    migrationStartStatus = '';
-    migrationProgress = null;
-    migrationError = '';
-    confirmCancel = false;
-    cancelling = false;
     return () => {
       stopRebalancePoll();
-      stopMigrationPoll();
     };
   });
 
@@ -358,72 +257,4 @@
     </div>
   </section>
 
-  <section class="card bg-base-200 shadow-sm" aria-label="Migration">
-    <div class="card-body gap-3">
-      <h2 class="card-title text-base"><ArrowRightLeft class="h-4 w-4" /> Migration</h2>
-
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <label class="form-control">
-          <span class="label-text text-xs">Source shard</span>
-          <input class="input input-sm input-bordered" type="text" inputmode="numeric" bind:value={migrationSource} />
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Target shard</span>
-          <input class="input input-sm input-bordered" type="text" inputmode="numeric" bind:value={migrationTarget} />
-        </label>
-        <label class="form-control">
-          <span class="label-text text-xs">Entity types</span>
-          <input class="input input-sm input-bordered" type="text" placeholder="all, or comma separated" bind:value={migrationEntityTypes} />
-        </label>
-      </div>
-      <div class="flex items-center gap-2">
-        <button class="btn btn-sm btn-primary" onclick={() => { void startMigration(); }} disabled={migrationStarting}>
-          {#if migrationStarting}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Start migration
-        </button>
-        {#if migrationRunning}
-          <button class="btn btn-sm btn-error btn-outline" onclick={() => { confirmCancel = true; }}>
-            <X class="h-4 w-4" /> Cancel migration
-          </button>
-        {/if}
-      </div>
-
-      {#if migrationOpId}
-        <div class="text-sm space-y-1" data-testid="migration-progress">
-          <div>
-            Operation <span class="font-mono">{migrationOpId}</span>:
-            <span class="badge badge-sm">{migrationStatusText}</span>
-            {percent(migrationProgress?.percent_complete)}
-            {#if migrationProgress}
-              &nbsp;&bull;&nbsp; {migrationProgress.keys_processed} keys, {migrationProgress.bytes_processed} bytes
-            {/if}
-          </div>
-          <progress class="progress progress-primary w-full" value={migrationProgress?.percent_complete ?? 0} max="100"></progress>
-        </div>
-      {/if}
-
-      {#if migrationError}
-        <div class="alert alert-error text-sm" role="alert" data-testid="migration-error">{migrationError}</div>
-      {/if}
-    </div>
-  </section>
 </div>
-
-{#if confirmCancel}
-  <dialog class="modal modal-open" open aria-label="Cancel migration confirmation">
-    <div class="modal-box">
-      <h3 class="text-base font-semibold mb-2">Cancel migration?</h3>
-      <p class="text-sm text-base-content/70">
-        Stop migration <span class="font-mono font-semibold">{migrationOpId}</span>? The data moved so far stays where it is.
-      </p>
-      <div class="modal-action">
-        <button class="btn btn-ghost" onclick={() => { confirmCancel = false; }}>Keep running</button>
-        <button class="btn btn-error" onclick={() => { void cancelMigration(); }} disabled={cancelling}>
-          {#if cancelling}<span class="loading loading-spinner loading-xs"></span>{/if}
-          Confirm cancel
-        </button>
-      </div>
-    </div>
-    <button class="modal-backdrop" onclick={() => { confirmCancel = false; }} aria-label="Close cancel dialog"></button>
-  </dialog>
-{/if}

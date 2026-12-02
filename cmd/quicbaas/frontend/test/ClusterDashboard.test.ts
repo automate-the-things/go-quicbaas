@@ -115,7 +115,7 @@ describe('ClusterDashboard', () => {
     render(ClusterDashboard);
     expect(screen.getByTestId('cluster-operations')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Show plan' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Start migration' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start migration' })).toBeNull();
   });
 
   it('shows that leadership is not available when the client has no cluster', async () => {
