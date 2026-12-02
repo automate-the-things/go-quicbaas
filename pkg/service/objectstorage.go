@@ -792,6 +792,12 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 	for _, key := range result.Keys {
 		entry, err := s.catalogMgr.Get(ctx, key)
 		if err != nil {
+			if req.Strict && !catalog.IsNotFound(err) {
+				if s.metrics != nil && s.metrics.operationErrors != nil {
+					s.metrics.operationErrors.WithLabelValues("list_objects", "storage_error").Inc()
+				}
+				return nil, api.NewStorageOperationError("objectstorage.ListObjects", "read catalog entry", err)
+			}
 			continue
 		}
 

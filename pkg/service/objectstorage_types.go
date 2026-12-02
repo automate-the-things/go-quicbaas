@@ -312,6 +312,12 @@ type ListObjectsRequest struct {
 
 	// IncludeTags indicates whether to include tags in results.
 	IncludeTags bool
+
+	// Strict fails the listing when a listed entry's catalog record cannot
+	// be read; an entry deleted since the listing (catalog not-found) is
+	// skipped either way. Without Strict such entries are skipped, as
+	// before.
+	Strict bool
 }
 
 // Validate validates the ListObjectsRequest.

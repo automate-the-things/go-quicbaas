@@ -220,12 +220,15 @@ func (c *ObjectStoreClient) Delete(ctx context.Context, entityType, key string) 
 	return nil
 }
 
-// List returns the live keys of entityType that begin with prefix.
+// List returns the live keys of entityType that begin with prefix. A
+// listed key whose catalog record cannot be read fails the listing
+// rather than dropping out of it.
 func (c *ObjectStoreClient) List(ctx context.Context, entityType, prefix string, limit int, cursor string) ([]string, string, bool, error) {
 	resp, err := c.objects.ListObjects(c.ctx(ctx), &service.ListObjectsRequest{
 		Prefix: objectKey(entityType, prefix),
 		Limit:  limit,
 		Cursor: cursor,
+		Strict: true,
 	})
 	if err != nil {
 		return nil, "", false, err
