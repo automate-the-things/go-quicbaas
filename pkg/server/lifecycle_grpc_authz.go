@@ -17,7 +17,7 @@ import (
 	"context"
 	"errors"
 
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -163,20 +163,22 @@ func (s *Server) grpcAuthorizationInterceptors() (ggrpc.UnaryServerInterceptor, 
 			grpcapi.WithSealedWindowAuthBypass(sealedBypass), grpcapi.WithRBACAuthorizer(rbac)), nil
 }
 
-// qrdbGRPCRBACAuthorizer is go-qrdb's RBAC decision point for the gRPC and
-// Unix gate: the embedded node's RBACClient, resolved per call because the
-// node client is wired later than the gate is built. A call before the
-// node is ready fails closed with QRDBNodeClientUnavailableError.
+// qrdbGRPCRBACAuthorizer is go-qrdb's decision point for the gRPC and Unix
+// gate: the embedded node's composed RBAC+ABAC authorizer recorded by
+// nodeAuthorizerCapture, resolved per call because the node is built later
+// than the gate. It is asked with the full qrdbsdk.Identity, so a token's
+// verified scp reaches go-qrdb as ScopePermissions. Before the node is built
+// it fails closed with QRDBNodeClientUnavailableError.
 type qrdbGRPCRBACAuthorizer struct{ server *Server }
 
 var _ grpcapi.GRPCRBACAuthorizer = (*qrdbGRPCRBACAuthorizer)(nil)
 
-// Authorize asks the embedded node's RBAC authorizer whether identity may
+// Authorize asks the embedded node's composed authorizer whether identity may
 // perform action on resource, in the tenant bound to ctx.
-func (a *qrdbGRPCRBACAuthorizer) Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error {
-	node := a.server.GetQRDBNodeClient()
-	if node == nil {
+func (a *qrdbGRPCRBACAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	authz := a.server.capturedNodeAuthorizer()
+	if authz == nil {
 		return &QRDBNodeClientUnavailableError{}
 	}
-	return node.RBAC().Authorize(ctx, identity, resource, action)
+	return authz.Authorize(ctx, identity, resource, action)
 }

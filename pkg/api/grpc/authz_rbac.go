@@ -19,20 +19,19 @@ import (
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
-// GRPCRBACAuthorizer is go-qrdb's RBAC decision point as the gRPC gate sees
-// it: the embedded node's RBACClient.Authorize, with its ABAC decorator. The
-// gate asks it after the platform-token Validator has authenticated the
-// caller and granted the permission from the token's scp, so a request
-// passes only when the token and go-qrdb both allow it.
+// GRPCRBACAuthorizer is go-qrdb's decision point as the gRPC gate sees it:
+// the embedded node's composed RBAC and ABAC authorizer, asked with go-qrdb's
+// full qrdbsdk.Identity. The gate asks it after the platform-token Validator
+// has authenticated the caller and granted the permission from the token's
+// scp, so a request passes only when the token and go-qrdb both allow it.
 type GRPCRBACAuthorizer interface {
-	Authorize(ctx context.Context, identity *qrdbtransport.Identity, resource, action string) error
+	Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error
 }
 
 // WithRBACAuthorizer installs go-qrdb's authorizer on the gRPC authorization
@@ -43,18 +42,20 @@ func WithRBACAuthorizer(rbac GRPCRBACAuthorizer) AuthzInterceptorOption {
 	}
 }
 
-// authorizedContextToQRDBIdentity projects the validated token onto the
-// identity go-qrdb's authorizer decides for: the token's subject, tenant and
-// roles verbatim, and nothing the caller supplies outside the token. A nil
+// authorizedContextToQRDBIdentity projects the validated token onto go-qrdb's
+// full qrdbsdk.Identity: the token's subject, tenant and roles verbatim and
+// its verified scp as ScopePermissions, as the REST and platform-bearer paths
+// build it, and nothing the caller supplies outside the token. A nil
 // AuthorizedContext projects to an empty identity, which go-qrdb denies.
-func authorizedContextToQRDBIdentity(authzCtx *platformtoken.AuthorizedContext) *qrdbtransport.Identity {
+func authorizedContextToQRDBIdentity(authzCtx *platformtoken.AuthorizedContext) *qrdbsdk.Identity {
 	if authzCtx == nil {
-		return &qrdbtransport.Identity{}
+		return &qrdbsdk.Identity{}
 	}
-	return &qrdbtransport.Identity{
-		Subject:  authzCtx.Subject,
-		TenantID: authzCtx.TenantID,
-		Roles:    authzCtx.Roles,
+	return &qrdbsdk.Identity{
+		Subject:          authzCtx.Subject,
+		TenantID:         authzCtx.TenantID,
+		Roles:            authzCtx.Roles,
+		ScopePermissions: authzCtx.Scopes,
 	}
 }
 
