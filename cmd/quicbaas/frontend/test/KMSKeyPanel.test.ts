@@ -13,7 +13,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { flushSync } from 'svelte';
 import { APIError } from '@quicbaas/sdk';
+import { setUnauthenticated } from '../src/stores/auth.svelte.ts';
 import type {
   KMSKeyMetadata,
   KMSKeyPolicy,
@@ -287,6 +289,37 @@ describe('KMSKeyPanel', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Decrypt' }));
     await waitFor(() => expect(kms.decrypt).toHaveBeenCalledWith({ key_id: 'app-key', ciphertext: 'Y2lwaGVy' }));
     await waitFor(() => expect(screen.getByTestId('decrypted-text')).toHaveTextContent('hello'));
+  });
+
+  it('clears the decrypted plaintext and the inputs when the session changes', async () => {
+    kms.encrypt.mockResolvedValue({ ciphertext: 'Y2lwaGVy', key_id: 'app-key', algorithm: 'AES-256-GCM' });
+    kms.decrypt.mockResolvedValue({ plaintext: btoa('hello'), key_id: 'app-key' });
+    renderPanel();
+    await openTab('Encrypt');
+    await fireEvent.input(screen.getByLabelText('Plaintext'), { target: { value: 'hello' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Encrypt' }));
+    await waitFor(() => expect(screen.getByLabelText('Ciphertext')).toHaveValue('Y2lwaGVy'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Decrypt' }));
+    await waitFor(() => expect(screen.getByTestId('decrypted-text')).toHaveTextContent('hello'));
+    setUnauthenticated();
+    flushSync();
+    await waitFor(() => expect(screen.queryByTestId('decrypted-text')).not.toBeInTheDocument());
+    expect(screen.getByLabelText('Plaintext')).toHaveValue('');
+  });
+
+  it('drops a decrypt response that lands after the session changed', async () => {
+    let resolveDecrypt: (v: { plaintext: string; key_id: string }) => void = () => {};
+    kms.decrypt.mockReturnValue(new Promise((r) => { resolveDecrypt = r; }));
+    renderPanel();
+    await openTab('Encrypt');
+    await fireEvent.input(screen.getByLabelText('Ciphertext'), { target: { value: 'Y2lwaGVy' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Decrypt' }));
+    await waitFor(() => expect(kms.decrypt).toHaveBeenCalled());
+    setUnauthenticated();
+    flushSync();
+    resolveDecrypt({ plaintext: btoa('late'), key_id: 'app-key' });
+    await new Promise((r) => setTimeout(r, 0));
+    await waitFor(() => expect(screen.queryByTestId('decrypted-text')).not.toBeInTheDocument());
   });
 
   it('makes no encrypt or decrypt call for empty input', async () => {
