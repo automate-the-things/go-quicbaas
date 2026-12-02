@@ -517,8 +517,13 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	if parked == nil || parked.FaultClass != orchestration.FaultWorkspaceUnfit {
 		t.Fatalf("parked = %+v, want the workspace fault class", parked)
 	}
-	if !strings.Contains(parked.Message, "repository not found") {
-		t.Fatalf("the park lost what git said: %q", parked.Message)
+	// The park names the failed git command, never git's output: that can
+	// carry anything the remote printed, and it stays on the audit trail.
+	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "exited 128") {
+		t.Fatalf("the park does not name the failed git command: %q", parked.Message)
+	}
+	if strings.Contains(parked.Message, "repository not found") {
+		t.Fatalf("the park carries git's output: %q", parked.Message)
 	}
 	if len(rig.agents.promptTexts()) != 0 {
 		t.Error("the worker was prompted against a checkout that was never made")
@@ -531,6 +536,49 @@ func TestRunner_ACheckoutThatFailsEndsTheAttemptWithItsEvidence(t *testing.T) {
 	}
 	if !sawEvidence {
 		t.Error("the failed checkout left no evidence on the job")
+	}
+}
+
+// TestRunner_AFailedCheckoutPublishesNoGitOutput: what git printed can carry a
+// secret no redaction pattern recognises, so neither the park nor the comment
+// posted on the issue repeats it; the job's audit trail keeps it.
+func TestRunner_AFailedCheckoutPublishesNoGitOutput(t *testing.T) {
+	rig := newRunnerRig(t)
+	rig.container.cloneErr = errors.New("remote: zq81x-opaque-marker refused")
+
+	job := rig.job(t)
+	err := rig.runner.Run(context.Background(), job)
+	var escalated *EscalatedError
+	if !errors.As(err, &escalated) {
+		t.Fatalf("err = %v, want the run to end parked", err)
+	}
+	parked := job.Parked()
+	if parked == nil {
+		t.Fatal("the run did not park")
+	}
+	if strings.Contains(parked.Message, "zq81x") {
+		t.Errorf("the park carries git's output: %q", parked.Message)
+	}
+	if !strings.Contains(parked.Message, "git clone") || !strings.Contains(parked.Message, "128") {
+		t.Errorf("the park does not name the failed git command and its exit: %q", parked.Message)
+	}
+	comments := rig.forge.commentsOn(25)
+	if len(comments) == 0 {
+		t.Error("the park posted no comment on the issue")
+	}
+	for _, c := range comments {
+		if strings.Contains(c.Body, "zq81x") {
+			t.Errorf("a posted comment carries git's output: %q", c.Body)
+		}
+	}
+	var sawEvidence bool
+	for _, details := range rig.auditDetails(auditCheckout) {
+		if strings.Contains(details, "zq81x") {
+			sawEvidence = true
+		}
+	}
+	if !sawEvidence {
+		t.Error("git's output is not on the job's audit trail")
 	}
 }
 
