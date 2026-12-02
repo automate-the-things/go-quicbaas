@@ -960,14 +960,16 @@ func (s *SDLCService) ForgeToken(ctx context.Context, tenantID string, cfg sdlc.
 // grant of that forge type names (ForgeTokenGrants). Any other binding is
 // refused with *sdlc.ForgeTokenGrantError before the command runs: it does
 // not fall back to the tenant's secret, so a node that mints its own tokens
-// never mixes the two custody models for one forge type.
+// never mixes the two custody models for one forge type. The command is asked
+// for the binding's own repository, so the token a worker container receives
+// answers for that repository alone.
 func (s *SDLCService) forgeToken(ctx context.Context, tenantID string, cfg sdlc.ForgeConfig) (string, error) {
 	if s.usesNodeForgeToken(cfg) {
 		source := s.forgeTokens[cfg.Type]
 		if !s.forgeGrants[cfg.Type].Allows(tenantID, cfg.Owner, cfg.Repo) {
 			return "", &sdlc.ForgeTokenGrantError{TenantID: tenantID, Owner: cfg.Owner, Repo: cfg.Repo}
 		}
-		return source.ForgeToken(ctx, cfg.BaseURL)
+		return source.ForgeToken(ctx, cfg.BaseURL, cfg.Owner+"/"+cfg.Repo)
 	}
 	ref := cfg.TokenSecretRef
 	if ref == "" {

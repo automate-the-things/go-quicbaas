@@ -404,9 +404,12 @@ sdlc:
     # request, and a worker re-resolves the token before it pushes, so a token
     # that expires during a long session is replaced, not reused. A reviewer
     # with its own token_secret_ref keeps that identity. The command runs without a shell, with the daemon's
-    # environment plus QUICBAAS_FORGE_TYPE and QUICBAAS_FORGE_BASE_URL, and
-    # prints one JSON object on stdout: {"token": "...", "expires_at":
-    # "<RFC 3339>"}. The token is cached per forge base URL and the command runs
+    # environment plus QUICBAAS_FORGE_TYPE, QUICBAAS_FORGE_BASE_URL and
+    # QUICBAAS_FORGE_REPOSITORY ("owner/repo"), and must print a token limited
+    # to that one repository (a GitHub App installation token minted for that
+    # repository, for example), as one JSON object on stdout: {"token": "...",
+    # "expires_at": "<RFC 3339>"}. The token is cached per forge base URL and
+    # repository, and the command runs
     # again, once for all concurrent callers, at expires_at - refresh_before;
     # the token never reaches a log, an error or the command's argv.
 

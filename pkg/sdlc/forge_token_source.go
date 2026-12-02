@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 )
 
 // Defaults a CommandTokenSourceConfig's zero durations take.
@@ -26,15 +27,18 @@ const (
 // Environment variables a forge token command receives on top of the
 // daemon's own environment.
 const (
-	ForgeCommandEnvType    = "QUICBAAS_FORGE_TYPE"
-	ForgeCommandEnvBaseURL = "QUICBAAS_FORGE_BASE_URL"
+	ForgeCommandEnvType       = "QUICBAAS_FORGE_TYPE"
+	ForgeCommandEnvBaseURL    = "QUICBAAS_FORGE_BASE_URL"
+	ForgeCommandEnvRepository = "QUICBAAS_FORGE_REPOSITORY"
 )
 
 // ForgeTokenSource yields the token that authenticates calls to the forge at
-// baseURL. A source decides how the token is obtained and how long it is
+// baseURL for one repository, given as "owner/repo". The token answers for
+// that one repository: a source must never hand one repository's token to
+// another. A source decides how the token is obtained and how long it is
 // reused.
 type ForgeTokenSource interface {
-	ForgeToken(ctx context.Context, baseURL string) (string, error)
+	ForgeToken(ctx context.Context, baseURL, repository string) (string, error)
 }
 
 // ForgeTokenRunner runs argv with env added to the daemon's environment and
@@ -87,7 +91,8 @@ type CommandTokenSource struct {
 	// allowed holds the normalized AllowedBaseURLs.
 	allowed map[string]bool
 
-	// entries maps a base URL to its *commandTokenEntry.
+	// entries maps a cache key (the normalized base URL, a NUL and the
+	// lower-cased "owner/repo") to its *commandTokenEntry.
 	entries sync.Map
 }
 
@@ -304,10 +309,11 @@ func NewCommandTokenSource(cfg CommandTokenSourceConfig) (*CommandTokenSource, e
 	return s, nil
 }
 
-// ForgeToken returns the cached token for baseURL while it is fresh, and
-// otherwise runs the command. Only one caller per base URL runs it; the
-// others wait for that run or for ctx.
-func (s *CommandTokenSource) ForgeToken(ctx context.Context, baseURL string) (string, error) {
+// ForgeToken returns the cached token for baseURL and repository while it is
+// fresh, and otherwise runs the command. One token is cached per base URL and
+// repository; only one caller per base URL and repository runs the command,
+// and the others wait for that run or for ctx.
+func (s *CommandTokenSource) ForgeToken(ctx context.Context, baseURL, repository string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -315,7 +321,10 @@ func (s *CommandTokenSource) ForgeToken(ctx context.Context, baseURL string) (st
 	if !ok || !s.allowed[norm] {
 		return "", &ForgeTokenOriginError{BaseURL: baseURL}
 	}
-	entry, err := s.entry(baseURL)
+	if !validForgeTokenRepository(repository) {
+		return "", &InvalidInputError{Field: "repository", Message: fmt.Sprintf("the forge token command is asked for one repository as owner/repo, not %q", repository)}
+	}
+	entry, err := s.entry(norm + "\x00" + strings.ToLower(repository))
 	if err != nil {
 		return "", err
 	}
@@ -333,7 +342,7 @@ func (s *CommandTokenSource) ForgeToken(ctx context.Context, baseURL string) (st
 	if token, ok := entry.fresh(s.clock()); ok {
 		return token, nil
 	}
-	cached, err := s.run(ctx, baseURL)
+	cached, err := s.run(ctx, baseURL, repository)
 	if err != nil {
 		return "", err
 	}
@@ -341,20 +350,30 @@ func (s *CommandTokenSource) ForgeToken(ctx context.Context, baseURL string) (st
 	return cached.token, nil
 }
 
-func (s *CommandTokenSource) entry(baseURL string) (*commandTokenEntry, error) {
-	if found, ok := s.entries.Load(baseURL); ok {
+func (s *CommandTokenSource) entry(key string) (*commandTokenEntry, error) {
+	if found, ok := s.entries.Load(key); ok {
 		entry, ok := found.(*commandTokenEntry)
 		if !ok {
-			return nil, fmt.Errorf("sdlc: forge token entry for %q has type %T", baseURL, found)
+			return nil, fmt.Errorf("sdlc: forge token entry for key %q (base URL and repository) has type %T", key, found)
 		}
 		return entry, nil
 	}
-	found, _ := s.entries.LoadOrStore(baseURL, &commandTokenEntry{refresh: make(chan struct{}, 1)})
+	found, _ := s.entries.LoadOrStore(key, &commandTokenEntry{refresh: make(chan struct{}, 1)})
 	entry, ok := found.(*commandTokenEntry)
 	if !ok {
-		return nil, fmt.Errorf("sdlc: forge token entry for %q has type %T", baseURL, found)
+		return nil, fmt.Errorf("sdlc: forge token entry for key %q (base URL and repository) has type %T", key, found)
 	}
 	return entry, nil
+}
+
+// validForgeTokenRepository reports whether repository is exactly
+// "owner/repo": one slash, both halves non-empty, and no whitespace.
+func validForgeTokenRepository(repository string) bool {
+	owner, repo, ok := strings.Cut(repository, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return false
+	}
+	return strings.IndexFunc(repository, unicode.IsSpace) < 0
 }
 
 func (e *commandTokenEntry) fresh(now time.Time) (string, bool) {
@@ -366,11 +385,13 @@ func (e *commandTokenEntry) fresh(now time.Time) (string, bool) {
 }
 
 // run runs the command once and parses what it printed.
-func (s *CommandTokenSource) run(ctx context.Context, baseURL string) (*cachedForgeToken, error) {
+func (s *CommandTokenSource) run(ctx context.Context, baseURL, repository string) (*cachedForgeToken, error) {
 	runCtx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 
-	env := append(append([]string(nil), s.env...), ForgeCommandEnvBaseURL+"="+baseURL)
+	env := append(append([]string(nil), s.env...),
+		ForgeCommandEnvBaseURL+"="+baseURL,
+		ForgeCommandEnvRepository+"="+repository)
 	stdout, err := s.runner(runCtx, s.argv, env)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
