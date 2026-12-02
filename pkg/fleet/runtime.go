@@ -997,7 +997,7 @@ func (r *Runtime) SweepLegacyContainers(ctx context.Context, owners []string) []
 	if r.containerRuntime == nil || len(owners) == 0 {
 		return nil
 	}
-	sweeper, ok := r.containerRuntime.(orchestration.ContainerOwnerSweeper)
+	sweeper, ok := orchestration.RuntimeAs[orchestration.ContainerOwnerSweeper](r.containerRuntime)
 	if !ok {
 		return nil
 	}
