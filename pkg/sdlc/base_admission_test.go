@@ -78,6 +78,28 @@ func TestReadBaseState_FailedCheckOnHeadIsRed(t *testing.T) {
 	}
 }
 
+// TestReadBaseState_AFailedCheckIsRedWhileOthersRun: a check that already
+// failed on the base head makes the base red even while another check runs,
+// so ordinary work is not admitted onto a known-broken base.
+func TestReadBaseState_AFailedCheckIsRedWhileOthersRun(t *testing.T) {
+	now := time.Now().UTC()
+	forge := newFakeForge()
+	forge.checks[fakeForgeHeadSHA] = []ForgeCheckRun{
+		baseCheck("lint", "completed", "failure", now),
+		baseCheck("test", "in_progress", "", now),
+	}
+	base, err := readBaseState(context.Background(), forge, testBinding().Repo(), "main", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.CI != CIFailure || !base.Red() {
+		t.Fatalf("base = %+v, want red while a check still runs", base)
+	}
+	if admitOnBase(base, []string{"feature"}, DefaultMainFixLabel) {
+		t.Fatal("a feature issue was admitted onto a red base")
+	}
+}
+
 func TestReadBaseState_SuccessPendingAndNoChecks(t *testing.T) {
 	now := time.Now().UTC()
 	cases := map[CIState][]ForgeCheckRun{

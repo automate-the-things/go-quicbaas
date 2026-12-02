@@ -40,8 +40,9 @@ func (b BaseState) Red() bool {
 	return b.CI == CIFailure
 }
 
-// readBaseState reads the CI state of the head of branch, by the merge
-// gate's definition of the checks (ciStateOf). A blank branch is the
+// readBaseState reads the CI state of the head of branch (baseCIStateOf). A
+// failed check makes the base red even while other checks still run; a head
+// whose checks are only pending stays pending. A blank branch is the
 // project's fallback default branch.
 func readBaseState(ctx context.Context, forge ForgeBackend, repo RepoRef, branch string, now time.Time) (BaseState, error) {
 	branch = strings.TrimSpace(branch)
@@ -56,7 +57,23 @@ func readBaseState(ctx context.Context, forge ForgeBackend, repo RepoRef, branch
 	if err != nil {
 		return BaseState{}, err
 	}
-	return BaseState{Branch: branch, HeadSHA: head.SHA, CI: ciStateOf(runs, head.SHA, now)}, nil
+	return BaseState{Branch: branch, HeadSHA: head.SHA, CI: baseCIStateOf(runs, head.SHA, now)}, nil
+}
+
+// baseCIStateOf is the base branch's CI state: CIFailure when any finished
+// check on headSHA failed (by the merge gate's failure rule: neither success
+// nor skipped), even while other checks still run, so a known-broken base
+// is not masked by a pending one; otherwise the merge gate's ciStateOf.
+func baseCIStateOf(runs []ForgeCheckRun, headSHA string, now time.Time) CIState {
+	for _, check := range checkRecordsFor(runs, headSHA, now) {
+		if check.HeadSHA != headSHA || !check.Status.Finished() {
+			continue
+		}
+		if check.Status != CheckSuccess && check.Status != CheckSkipped {
+			return CIFailure
+		}
+	}
+	return ciStateOf(runs, headSHA, now)
 }
 
 // admitOnBase reports whether an issue with labels may be adopted on base.
