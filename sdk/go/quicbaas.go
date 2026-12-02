@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"crypto/tls"
 	stderrors "errors"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -1769,6 +1770,9 @@ type client struct {
 	imagesOnce   sync.Once
 	imagesClient *ImagesClient
 	imagesErr    error
+	// imagesTransport is the transport images() built; Close closes its
+	// idle connections.
+	imagesTransport *http.Transport
 
 	// M10 — extended security service (lazily initialized).
 	securityOnce sync.Once
@@ -2081,6 +2085,17 @@ func (c *client) Close() error {
 	// closes the caller-owned servicers, so closing it here is safe.
 	if c.qrdb.client != nil {
 		qrdbErr = c.qrdb.client.Close()
+	}
+
+	// The image-registry client owns its own HTTP transport. As with qrdb,
+	// running the Once waits for an initialization in progress and makes
+	// any later Images() call fail; then the transport's idle connections
+	// are closed.
+	c.imagesOnce.Do(func() {
+		c.imagesErr = errImagesClientClosed()
+	})
+	if c.imagesTransport != nil {
+		c.imagesTransport.CloseIdleConnections()
 	}
 	return stderrors.Join(transportErr, qrdbErr)
 }

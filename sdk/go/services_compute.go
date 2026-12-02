@@ -35,7 +35,8 @@ type ComputeService interface {
 	// client certificate and keeps any registry session across calls. A
 	// client without a TCP address (Unix socket, embedded, or an injected
 	// transport) needs WithImagesURL; without it Images returns an
-	// InvalidInput error.
+	// InvalidInput error. Client.Close releases the registry client's
+	// connections, and after Close Images returns an error.
 	Images() (*ImagesClient, error)
 }
 
@@ -61,19 +62,26 @@ func (c *client) images() (*ImagesClient, error) {
 		}
 		// No http.Client.Timeout: blob pulls are bounded by the caller's
 		// context.
-		hc := &http.Client{Transport: &http.Transport{
+		tr := &http.Transport{
 			Proxy:             http.ProxyFromEnvironment,
 			TLSClientConfig:   tlsCfg,
 			ForceAttemptHTTP2: true,
-		}}
+		}
+		hc := &http.Client{Transport: tr}
 		ic, err := images.NewClient(base, images.WithHTTPClient(hc))
 		if err != nil {
 			c.imagesErr = err
 			return
 		}
 		c.imagesClient = ic
+		c.imagesTransport = tr
 	})
 	return c.imagesClient, c.imagesErr
+}
+
+// errImagesClientClosed is the error Images returns after Client.Close.
+func errImagesClientClosed() error {
+	return sdkerrors.NewConnection("Compute.Images", "client is closed")
 }
 
 // imagesBaseURL returns the base URL of the REST listener that serves the OCI
