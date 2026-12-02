@@ -40,13 +40,15 @@ func (c *QRDBAuditClient) EmitAudit(context.Context, qrdbtransport.AuditEvent) e
 }
 
 // QueryAudit queries audit events with go-qrdb's qrdb_audit_query tool.
+// From and To are sent as RFC 3339 with fractional seconds, so a sub-second
+// range reaches the server unchanged.
 func (c *QRDBAuditClient) QueryAudit(ctx context.Context, f qrdbtransport.AuditFilter) (*qrdbtransport.AuditPage, error) {
 	args := map[string]interface{}{}
 	if !f.From.IsZero() {
-		args["from"] = f.From.UTC().Format(time.RFC3339)
+		args["from"] = f.From.UTC().Format(time.RFC3339Nano)
 	}
 	if !f.To.IsZero() {
-		args["to"] = f.To.UTC().Format(time.RFC3339)
+		args["to"] = f.To.UTC().Format(time.RFC3339Nano)
 	}
 	for k, v := range map[string]string{
 		"actor":     f.Actor,
