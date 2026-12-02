@@ -12,13 +12,18 @@
  *  2. Create dialog errors — empty display name gives "Display name is
  *     required."; static_token with no token gives "Access token is required
  *     for the Static Token policy."
- *  3. Create — claude / static_token with a fixed placeholder token. Success:
- *     the dialog closes and the card shows status "active". Refusal (no
- *     credential store): the dialog's error is non-empty, a `refused`
- *     annotation is recorded and the row tests return early.
+ *  3. Create — two claude / static_token accounts with a fixed placeholder
+ *     token, both in a project the spec creates in beforeAll (so no
+ *     tenant-wide default is ever touched). Success: the dialog closes and
+ *     each card shows status "active"; the first account of the new project
+ *     scope becomes its default (badge shown, its Set default disabled) and
+ *     the second does not. Refusal (no credential store): the dialog's error
+ *     is non-empty, a `refused` annotation is recorded and the row tests
+ *     return early.
  *  4. Search — the name narrows the count to "1 of N accounts"; an unknown
  *     name shows the no-match panel.
- *  5. Set default — the card shows the "default" badge.
+ *  5. Set default — switches the project default to the second account and
+ *     back; the "default" badge follows it.
  *  6. Usage — "View usage" opens the "Account usage" dialog; "Close" closes it.
  *  7. Revoke — the status badge becomes "revoked" and Revoke is disabled.
  *  8. Delete — the confirm dialog's "Delete" removes the card.
@@ -37,7 +42,9 @@
  *  - Row buttons:       "Set {name} as default" (1071), "View usage for {name}" (1096),
  *                       "Revoke {name}" (1105), "Delete {name}" (1113)
  *  - Create dialog:     <dialog aria-label="Create account">          (line 473)
- *  - Dialog fields:     #acct-provider, #acct-display-name, #acct-refresh-policy,
+ *  - Dialog fields:     #acct-provider, #acct-display-name, #acct-project
+ *                       ("" = Tenant-wide, else project id, 505-517),
+ *                       #acct-refresh-policy,
  *                       #acct-access-token (static_token only, 548-560)
  *  - Dialog error:      p.text-error                                  (line 662)
  *  - Delete dialog:     aria-label="Confirm delete account" + "Delete" (lines 851, 869-877)
@@ -46,6 +53,10 @@
  * REST endpoints:
  *  GET    /api/v1/agent-accounts?tenant_id=system        → {accounts: [...]}
  *  DELETE /api/v1/agent-accounts/{id}?tenant_id=system
+ *  POST   /api/v1/projects {tenant_id: system, name}       → 201 {project: {id}}
+ *  DELETE /api/v1/projects/{id}?tenant_id=system
+ *
+ * Cleanup (afterAll) deletes both accounts, then the project.
  *
  * The access token is a fixed placeholder string, never a real credential.
  */
@@ -74,6 +85,12 @@ const TS = Date.now();
 const ACCOUNT_NAME = `e2e-acct-${TS}`;
 const PLACEHOLDER_TOKEN = 'e2e-placeholder-not-a-credential';
 const LIST_URL = `${serverBase()}/api/v1/agent-accounts?tenant_id=${SYSTEM_TENANT_ID}`;
+// The second account; it must not contain ACCOUNT_NAME, so test 4's search
+// still matches exactly one card.
+const ALT_NAME = `e2e-acct-alt-${TS}`;
+// The project both accounts live in: its default scope is the spec's own.
+const PROJECT_NAME = `e2e-acct-proj-${TS}`;
+let projectID = '';
 
 const VALIDATION_MESSAGES = [
   'Display name is required.',
@@ -106,14 +123,55 @@ async function assertGatedState(page: Page): Promise<void> {
   ).toBeVisible();
 }
 
-function accountCard(page: Page): Locator {
+function accountCard(page: Page, name = ACCOUNT_NAME): Locator {
   return page.locator('.card').filter({
-    has: page.getByRole('button', { name: `Delete ${ACCOUNT_NAME}`, exact: true }),
+    has: page.getByRole('button', { name: `Delete ${name}`, exact: true }),
   });
+}
+
+function defaultBadge(card: Locator): Locator {
+  return card.locator('.badge', { hasText: /^\s*default\s*$/ });
 }
 
 function createDialog(page: Page): Locator {
   return page.getByRole('dialog', { name: 'Create account' });
+}
+
+// Creates a claude / static_token account named `name` in the spec's
+// project through the Create dialog. Returns 'created' when the dialog
+// closes, or the daemon's refusal message shown in the dialog.
+async function createInDialog(page: Page, name: string): Promise<'created' | string> {
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  const dialog = createDialog(page);
+  await expect(dialog).toBeVisible();
+
+  await dialog.locator('#acct-provider').selectOption('claude');
+  await dialog.locator('#acct-display-name').fill(name);
+  await dialog.locator('#acct-project').selectOption(projectID);
+  await dialog.locator('#acct-refresh-policy').selectOption('static_token');
+  await dialog.locator('#acct-access-token').fill(PLACEHOLDER_TOKEN);
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+
+  const errorLine = dialog.locator('p.text-error');
+  let outcome = 'pending';
+  await expect.poll(async () => {
+    if (!(await dialog.isVisible())) { outcome = 'created'; return outcome; }
+    const text = ((await errorLine.textContent().catch(() => '')) ?? '').trim();
+    if (text !== '' && !VALIDATION_MESSAGES.includes(text)) { outcome = 'refused'; return outcome; }
+    return 'pending';
+  }, { timeout: 15_000 }).not.toBe('pending');
+
+  if (outcome === 'created') return 'created';
+  return ((await errorLine.textContent()) ?? '').trim();
+}
+
+function recordRefusal(message: string): void {
+  expect(message.length).toBeGreaterThan(0);
+  refused = true;
+  test.info().annotations.push({
+    type: 'refused',
+    description: `The daemon refused to create the account (credential store unavailable): ${message}`,
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -122,23 +180,50 @@ function createDialog(page: Page): Locator {
 
 test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete', () => {
 
+  test.beforeAll(async () => {
+    if (await probeAccounts()) return;
+    const resp = await authFetch(`${serverBase()}/api/v1/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant_id: SYSTEM_TENANT_ID, name: PROJECT_NAME }),
+    });
+    const text = await resp.text();
+    expect(resp.status, `POST /api/v1/projects: ${text}`).toBe(201);
+    const body = JSON.parse(text) as { project?: { id?: string } };
+    projectID = body.project?.id ?? '';
+    expect(projectID).toBeTruthy();
+  });
+
   test.afterAll(async () => {
     try {
       const resp = await authFetch(LIST_URL);
-      if (!resp.ok) return;
-      const body = (await resp.json()) as { accounts?: Array<{ id: string; display_name?: string }> };
-      for (const acct of body.accounts ?? []) {
-        if (acct.display_name !== ACCOUNT_NAME) continue;
-        const del = await authFetch(
-          `${serverBase()}/api/v1/agent-accounts/${encodeURIComponent(acct.id)}?tenant_id=${SYSTEM_TENANT_ID}`,
-          { method: 'DELETE' },
-        );
-        if (!del.ok && del.status !== 404) {
-          console.warn(`afterAll: delete account ${acct.id} answered ${del.status}`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { accounts?: Array<{ id: string; display_name?: string }> };
+        for (const acct of body.accounts ?? []) {
+          if (acct.display_name !== ACCOUNT_NAME && acct.display_name !== ALT_NAME) continue;
+          const del = await authFetch(
+            `${serverBase()}/api/v1/agent-accounts/${encodeURIComponent(acct.id)}?tenant_id=${SYSTEM_TENANT_ID}`,
+            { method: 'DELETE' },
+          );
+          if (!del.ok && del.status !== 404) {
+            console.warn(`afterAll: delete account ${acct.id} answered ${del.status}`);
+          }
         }
       }
     } catch (err) {
       console.warn(`afterAll: account cleanup failed: ${String(err)}`);
+    }
+    if (projectID === '') return;
+    try {
+      const del = await authFetch(
+        `${serverBase()}/api/v1/projects/${encodeURIComponent(projectID)}?tenant_id=${SYSTEM_TENANT_ID}`,
+        { method: 'DELETE' },
+      );
+      if (!del.ok && del.status !== 404) {
+        console.warn(`afterAll: delete project ${projectID} answered ${del.status}`);
+      }
+    } catch (err) {
+      console.warn(`afterAll: project cleanup failed: ${String(err)}`);
     }
   });
 
@@ -181,44 +266,32 @@ test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete
     await expect(dialog).toBeHidden();
   });
 
-  test('3. Create a static-token account: the card shows active, or the refusal is shown', async ({ page }) => {
+  test('3. Create two static-token accounts in the spec project: both active, the first is its default, or the refusal is shown', async ({ page }) => {
     if (await probeAccounts()) { await assertGatedState(page); return; }
     await gotoAccounts(page);
 
-    await page.getByRole('button', { name: 'Create account', exact: true }).click();
-    const dialog = createDialog(page);
-    await expect(dialog).toBeVisible();
-
-    await dialog.locator('#acct-provider').selectOption('claude');
-    await dialog.locator('#acct-display-name').fill(ACCOUNT_NAME);
-    await dialog.locator('#acct-refresh-policy').selectOption('static_token');
-    await dialog.locator('#acct-access-token').fill(PLACEHOLDER_TOKEN);
-    await dialog.getByRole('button', { name: 'Create', exact: true }).click();
-
-    const errorLine = dialog.locator('p.text-error');
-    let outcome = 'pending';
-    await expect.poll(async () => {
-      if (!(await dialog.isVisible())) { outcome = 'created'; return outcome; }
-      const text = ((await errorLine.textContent().catch(() => '')) ?? '').trim();
-      if (text !== '' && !VALIDATION_MESSAGES.includes(text)) { outcome = 'refused'; return outcome; }
-      return 'pending';
-    }, { timeout: 15_000 }).not.toBe('pending');
-
-    if (outcome === 'refused') {
-      const message = ((await errorLine.textContent()) ?? '').trim();
-      expect(message.length).toBeGreaterThan(0);
-      refused = true;
-      test.info().annotations.push({
-        type: 'refused',
-        description: `The daemon refused to create the account (credential store unavailable): ${message}`,
-      });
-      return;
-    }
+    const first = await createInDialog(page, ACCOUNT_NAME);
+    if (first !== 'created') { recordRefusal(first); return; }
 
     const card = accountCard(page);
     await expect(card).toBeVisible();
     await expect(card.getByText(ACCOUNT_NAME, { exact: true })).toBeVisible();
     await expect(card.locator('.badge', { hasText: /^\s*active\s*$/ })).toBeVisible();
+    // The first account of an empty project scope becomes that scope's default.
+    await expect(defaultBadge(card)).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: `Set ${ACCOUNT_NAME} as default`, exact: true }),
+    ).toBeDisabled();
+
+    const second = await createInDialog(page, ALT_NAME);
+    if (second !== 'created') { recordRefusal(second); return; }
+
+    const alt = accountCard(page, ALT_NAME);
+    await expect(alt).toBeVisible();
+    await expect(alt.locator('.badge', { hasText: /^\s*active\s*$/ })).toBeVisible();
+    // A second account does not displace the scope's default.
+    await expect(defaultBadge(alt)).toHaveCount(0);
+    await expect(defaultBadge(card)).toBeVisible();
   });
 
   test('4. Search narrows the list to the account and shows no-match for an unknown name', async ({ page }) => {
@@ -239,13 +312,25 @@ test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete
     await expect(accountCard(page)).toBeVisible();
   });
 
-  test('5. Set as default shows the default badge on the card', async ({ page }) => {
+  test('5. Set default moves the project default from one account to the other', async ({ page }) => {
     if (await probeAccounts()) { await assertGatedState(page); return; }
     if (refused) return;
     await gotoAccounts(page);
 
-    await page.getByRole('button', { name: `Set ${ACCOUNT_NAME} as default`, exact: true }).click();
-    await expect(accountCard(page).locator('.badge', { hasText: /^\s*default\s*$/ })).toBeVisible();
+    // Both accounts live in the spec's project, so no tenant-wide default moves.
+    const card = accountCard(page);
+    const alt = accountCard(page, ALT_NAME);
+    const setFirst = page.getByRole('button', { name: `Set ${ACCOUNT_NAME} as default`, exact: true });
+    const setAlt = page.getByRole('button', { name: `Set ${ALT_NAME} as default`, exact: true });
+
+    await setAlt.click();
+    await expect(defaultBadge(alt)).toBeVisible();
+    await expect(defaultBadge(card)).toHaveCount(0);
+    await expect(setFirst).toBeEnabled();
+
+    await setFirst.click();
+    await expect(defaultBadge(card)).toBeVisible();
+    await expect(defaultBadge(alt)).toHaveCount(0);
   });
 
   test('6. View usage opens the Account usage dialog and Close closes it', async ({ page }) => {
