@@ -15,9 +15,15 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // A JIT login whose link write is refused because the provider changed while
@@ -87,4 +93,86 @@ func TestJITRefusedAtLinkWrite_RemovesUserAndRetrySucceeds(t *testing.T) {
 			require.Equal(t, user.ID, link.UserID)
 		})
 	}
+}
+
+var errOnceFailKV = errors.New("test kv: put failed")
+
+// onceFailKV fails the first Put of a key under prefix, then behaves.
+type onceFailKV struct {
+	interfaces.KVStore
+	prefix string
+	failed bool
+}
+
+func (k *onceFailKV) Put(ctx context.Context, key string, value []byte) error {
+	if !k.failed && strings.HasPrefix(key, k.prefix) {
+		k.failed = true
+		return errOnceFailKV
+	}
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func TestJITLinkWriteFailsPartway_RollbackLeavesNoLinkAndRetrySucceeds(t *testing.T) {
+	ctx := context.Background()
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	fail := &onceFailKV{KVStore: kv, prefix: keyPrefixLinkUserIdx}
+	links := NewBackendFederationStorage(fail)
+	providers := NewMemoryProviderStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+	provider := createTestProvider("acme", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit-partial"
+	provider.AutoProvision = true
+	provider.AllowLinking = false
+	loaded := persistTestProvider(t, providers, provider)
+
+	claims := map[string]interface{}{
+		"sub":            "jit-partial",
+		"email":          "jitp@example.com",
+		"email_verified": true,
+	}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "acme"}
+
+	_, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.Error(t, err, "the login whose link write failed partway fails")
+	require.True(t, fail.failed)
+	_, err = identityStore.GetUserByEmail(ctx, "acme", "jitp@example.com")
+	require.Error(t, err, "the failed login leaves no provisioned user")
+
+	res, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.NoError(t, err, "a second login with the same subject provisions the user")
+	require.NotNil(t, res)
+	user, err := identityStore.GetUserByEmail(ctx, "acme", "jitp@example.com")
+	require.NoError(t, err)
+
+	// Every link record and index entry left belongs to the provisioned
+	// user; none points at the rolled-back one.
+	tctx := withTenant(ctx, "acme")
+	records := map[string]uint64{}
+	require.NoError(t, kv.Scan(tctx, keyPrefixLinkRec, func(_ string, v []byte) error {
+		var l FederatedIdentity
+		if err := json.Unmarshal(v, &l); err != nil {
+			return err
+		}
+		records[l.ID] = l.UserID
+		return nil
+	}))
+	require.Len(t, records, 1, "one link record is left")
+	for id, uid := range records {
+		assert.Equal(t, user.ID, uid, "link %s belongs to the provisioned user", id)
+	}
+	require.NoError(t, kv.Scan(tctx, linkExternalIdxProviderPrefix(loaded.ID), func(k string, v []byte) error {
+		uid, ok := records[string(v)]
+		assert.True(t, ok, "external index %s points at a link record", k)
+		assert.Equal(t, user.ID, uid, "external index %s points at the provisioned user", k)
+		return nil
+	}))
+	require.NoError(t, kv.Scan(tctx, keyPrefixLinkUserIdx, func(k string, v []byte) error {
+		uid, ok := records[string(v)]
+		assert.True(t, ok, "user index %s points at a link record", k)
+		assert.Equal(t, user.ID, uid, "user index %s points at the provisioned user", k)
+		return nil
+	}))
 }
