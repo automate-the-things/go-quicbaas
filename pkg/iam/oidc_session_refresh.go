@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"time"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -180,6 +181,30 @@ func (p *OIDCProvider) IssueRefreshForSessionBearer(ctx context.Context, bearer 
 
 // RefreshSession redeems a refresh credential: it validates and rotates the
 // presented token and mints a renewed access token for the same session.
+// SessionRefreshUnknownTokenError reports that the token store holds no
+// credential with the presented value: this provider never issued it, or the
+// store dropped it. A caller that fronts another issuer's refresh route uses it
+// to hand such a credential on; every other caller sees the wrapped
+// SessionRefreshRejectedError through errors.As (go-quicbaas#1665).
+type SessionRefreshUnknownTokenError struct {
+	Rejected *SessionRefreshRejectedError
+}
+
+func (e *SessionRefreshUnknownTokenError) Error() string {
+	if e.Rejected == nil {
+		return (&SessionRefreshRejectedError{Reason: "unknown refresh token"}).Error()
+	}
+	return e.Rejected.Error()
+}
+
+// Unwrap returns the rejection, so errors.As finds a SessionRefreshRejectedError.
+func (e *SessionRefreshUnknownTokenError) Unwrap() error {
+	if e.Rejected == nil {
+		return nil
+	}
+	return e.Rejected
+}
+
 func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshRequest) (*SessionTokens, error) {
 	if req.RefreshToken == "" {
 		return nil, &SessionRefreshTokenRequiredError{}
@@ -190,7 +215,11 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 
 	stored, err := p.tokenService.storage.GetTokenByValue(ctx, req.RefreshToken)
 	if err != nil || stored == nil {
-		return nil, &SessionRefreshRejectedError{Reason: "unknown refresh token"}
+		rejected := &SessionRefreshRejectedError{Reason: "unknown refresh token"}
+		if err == nil || dberrors.IsNotFound(err) {
+			return nil, &SessionRefreshUnknownTokenError{Rejected: rejected}
+		}
+		return nil, rejected
 	}
 	if stored.TokenType != TokenTypeRefresh {
 		return nil, &SessionRefreshRejectedError{Reason: "not a refresh token"}
