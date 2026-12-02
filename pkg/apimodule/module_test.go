@@ -54,7 +54,7 @@ type stubKMSManager struct{}
 func (stubKMSManager) GenerateKey(context.Context, *xkmstypes.KeyAttributes) (interface{}, error) {
 	return nil, nil
 }
-func (stubKMSManager) ImportKey(context.Context, string, []byte, string) (interface{}, error) {
+func (stubKMSManager) ImportKey(context.Context, string, []byte, string, bool) (interface{}, error) {
 	return nil, nil
 }
 func (stubKMSManager) GetKey(context.Context, string) (interface{}, error)  { return nil, nil }
@@ -209,9 +209,10 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.CertificateService_ServiceDesc,
 		&pb.TrustService_ServiceDesc,
 		&pb.PIVService_ServiceDesc,
+		&pb.TrustedCAService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the four Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -262,7 +263,7 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 }
 
 // TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves
-// CertificateService, TrustService, and PIVService are registered for the
+// CertificateService, TrustService, PIVService, and TrustedCAService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
 // canonical xkms.v1 surface (see module.go's package doc). Crypto is a plain
@@ -283,6 +284,7 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		pb.CertificateService_ServiceDesc.ServiceName,
 		pb.TrustService_ServiceDesc.ServiceName,
 		pb.PIVService_ServiceDesc.ServiceName,
+		pb.TrustedCAService_ServiceDesc.ServiceName,
 	}
 	for _, name := range legacy {
 		_, ok := info[name]

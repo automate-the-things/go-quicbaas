@@ -414,6 +414,7 @@ type grpcServers struct {
 	certificate        pb.CertificateServiceServer
 	trust              pb.TrustServiceServer
 	piv                pb.PIVServiceServer
+	trustedCA          pb.TrustedCAServiceServer
 }
 
 // HostGRPCServers carries the gRPC servers the host builds from IAM state
@@ -519,6 +520,7 @@ var grpcRegistrations = []grpcRegistration{
 	{desc: &pb.CertificateService_ServiceDesc, capability: "certificate", pick: func(s *grpcServers) any { return s.certificate }, unixOnly: true},
 	{desc: &pb.TrustService_ServiceDesc, capability: "trust", pick: func(s *grpcServers) any { return s.trust }, unixOnly: true},
 	{desc: &pb.PIVService_ServiceDesc, capability: "piv", pick: func(s *grpcServers) any { return s.piv }, unixOnly: true},
+	{desc: &pb.TrustedCAService_ServiceDesc, capability: "trusted-ca", pick: func(s *grpcServers) any { return s.trustedCA }, unixOnly: true},
 }
 
 // publicGRPCMethods is the exact set of this module's gRPC methods the
@@ -793,7 +795,7 @@ func (m *Module) bind() (*grpcServers, error) {
 	// capability services above, with the SAME nil-gating
 	// pkg/server/lifecycle.go applies on the legacy transport.
 	//
-	// CertificateService, TrustService, and PIVService are bound for
+	// CertificateService, TrustService, PIVService, and TrustedCAService are bound for
 	// Unix-socket peers only (unixOnly in grpcRegistrations; see the
 	// package doc): the Unix SDK still calls these legacy wire names. They
 	// use the legacy constructors and lifecycle.go's nil-gating; TCP callers
@@ -811,6 +813,10 @@ func (m *Module) bind() (*grpcServers, error) {
 	}
 	// PIVService is unconditional, as lifecycle.go's registerPIVService is.
 	built.piv = facade
+	// TrustedCAService is unconditional, as lifecycle.go's
+	// registerTrustedCAService is; each verb answers Unimplemented until the
+	// CA is wired.
+	built.trustedCA = grpcapi.NewTrustedCAServer(facade)
 
 	// KeyManagement and DEKManagement are quicbaas-native here: the pinned
 	// go-xkms serves no DEK surface and no quicbaas.kms.v1 name (package
