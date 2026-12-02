@@ -196,7 +196,8 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 // launches it, with no appraisal and no second slot. It is the library
 // form for an embedder that drives its own launches; the served redeploy
 // is Redeploy, which rolls a signed Release out through the rollout
-// controller.
+// controller. A service a release rollout switched to a slot is refused
+// with ErrTransition; it redeploys through Redeploy.
 func (p *Plane) Replace(ctx context.Context, tenant string, sm *SignedManifest) (*Service, error) {
 	m, err := p.verify(VerbRedeploy, tenant, sm)
 	if err != nil {
@@ -474,6 +475,11 @@ func (p *Plane) claim(ctx context.Context, verb Verb, tenant, name string) (*sto
 	}
 	if !legal {
 		return nil, p.fail(string(verb), cur.svc, ErrTransition, &TransitionError{Verb: verb, State: cur.svc.State})
+	}
+	// The record of a service rolled out to a release reads its manifest
+	// from the release: an in-place replace would be reverted on reload.
+	if verb == VerbRedeploy && (cur.svc.Release != nil || cur.svc.Slot != "") {
+		return nil, p.fail(string(verb), cur.svc, ErrTransition, fmt.Errorf("rolled out to a release (slot %q): redeploy it through a signed release", cur.svc.Slot))
 	}
 	if verb == VerbStart || verb == VerbResume || verb == VerbRestart {
 		if err := launchable(cur.svc); err != nil {
