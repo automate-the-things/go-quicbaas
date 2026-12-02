@@ -2348,14 +2348,17 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	done; \
 	echo "$(YELLOW)Building cluster node image $$QUICBAAS_CLUSTER_IMAGE once (version $$QUICBAAS_VERSION, commit $$GIT_COMMIT)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
 	NODE3_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 8080); \
-	export QUICBAAS_NODE1_URL="http://localhost:$${NODE1_HTTP##*:}"; \
-	export QUICBAAS_NODE2_URL="http://localhost:$${NODE2_HTTP##*:}"; \
-	export QUICBAAS_NODE3_URL="http://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_NODE1_URL="https://localhost:$${NODE1_HTTP##*:}"; \
+	export QUICBAAS_NODE2_URL="https://localhost:$${NODE2_HTTP##*:}"; \
+	export QUICBAAS_NODE3_URL="https://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
 	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
 	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
 	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
