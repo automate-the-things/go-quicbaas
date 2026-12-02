@@ -318,6 +318,12 @@ func (s *CryptoServer) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignR
 		return nil, status.Error(codes.InvalidArgument, "unsupported mgf1_hash: "+req.Mgf1Hash.String())
 	}
 
+	if req.HashAlgorithm != pb.HashAlgorithm_HASH_ALG_UNSPECIFIED {
+		if _, known := pb.HashAlgorithm_name[int32(req.HashAlgorithm)]; !known {
+			return nil, status.Error(codes.InvalidArgument, "unsupported hash_algorithm: "+req.HashAlgorithm.String())
+		}
+	}
+
 	svcReq := &service.SignRequest{
 		KeyID:         req.KeyId,
 		Message:       req.Message,

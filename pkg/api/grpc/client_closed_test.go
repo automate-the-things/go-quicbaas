@@ -51,6 +51,8 @@ func TestClient_KMSSign_RejectsUnknownPadding(t *testing.T) {
 		{"lower-case pss", &service.SignRequest{Padding: "pss"}, "pss"},
 		{"oaep", &service.SignRequest{Padding: "OAEP"}, "OAEP"},
 		{"md5 mgf1", &service.SignRequest{Padding: service.SignaturePaddingPSS, MGF1Hash: "MD5"}, "MD5"},
+		{"md5 hash algorithm", &service.SignRequest{Padding: service.SignaturePaddingPSS, HashAlgorithm: "MD5"}, "MD5"},
+		{"lower-case sha256 hash algorithm", &service.SignRequest{Padding: service.SignaturePaddingPSS, HashAlgorithm: "sha256"}, "sha256"},
 	}
 	for _, tc := range bad {
 		resp, err := client.KMSSign(context.Background(), tc.req)
