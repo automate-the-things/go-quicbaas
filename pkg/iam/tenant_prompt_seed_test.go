@@ -19,6 +19,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // seedOrder records which seeding steps ran, in order.
@@ -329,6 +331,65 @@ func TestCreateTenant_CompletionMarkerFailureRollsBack(t *testing.T) {
 	want := []string{"roles:burnin", "prompts:burnin", "unroles:burnin"}
 	if !slices.Equal(order.steps, want) {
 		t.Errorf("steps = %v, want %v", order.steps, want)
+	}
+}
+
+// An update accepted while the creation still runs would be overwritten by
+// the creation's last write, which clears the provisioning flag from the
+// record it wrote first, so it is refused until the creation has finished.
+func TestUpdateTenant_RefusedWhileCreationRuns(t *testing.T) {
+	mgr := newTestTenantManager()
+	roles := &cancelAwareRoleSeeder{roles: map[string]bool{}}
+	mgr.SetRoleSeeder(roles)
+	seeder := pausingPromptSeeder{entered: make(chan struct{}), release: make(chan error, 1)}
+	mgr.SetPromptSeeder(seeder)
+	obs := &countingSettingsObserver{}
+	mgr.AddSettingsObserver(obs)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+		done <- err
+	}()
+	<-seeder.entered
+
+	renamed := "Renamed"
+	_, err := mgr.UpdateTenant(context.Background(), "burnin", UpdateTenantOptions{Name: &renamed})
+	var qe *dberrors.QBError
+	if !errors.As(err, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Errorf("UpdateTenant during creation = %v, want a conflict: the creation's last write would overwrite the update", err)
+	}
+	if obs.calls != 0 {
+		t.Errorf("settings observers notified of an update the creation overwrites")
+	}
+
+	seeder.release <- nil
+	if err := <-done; err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+
+	got, err := mgr.GetTenant(context.Background(), "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after creation: %v", err)
+	}
+	if got.Name != "Burn-in" {
+		t.Errorf("Name after creation = %q, want %q: the refused update left a trace", got.Name, "Burn-in")
+	}
+	if _, err := mgr.UpdateTenant(context.Background(), "burnin", UpdateTenantOptions{Name: &renamed}); err != nil {
+		t.Fatalf("UpdateTenant after creation: %v", err)
+	}
+	got, err = mgr.GetTenant(context.Background(), "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after update: %v", err)
+	}
+	if got.Name != "Renamed" {
+		t.Errorf("Name after update = %q, want %q", got.Name, "Renamed")
+	}
+	if _, ok := tenantJSON(t, got)["provisioning"]; ok {
+		t.Error("an updated tenant reads as being created")
+	}
+	if obs.calls != 1 {
+		t.Errorf("settings observer calls = %d, want 1", obs.calls)
 	}
 }
 
