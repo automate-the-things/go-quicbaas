@@ -334,6 +334,8 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"the codex review label with a waiver", coverage("codex  " + selfHostedWaiver + "hardware: x"), "review-only"},
 		{"the qwen review label with a waiver", coverage("qwen  " + selfHostedWaiver + "hardware: x"), "review-only"},
 		{"the codex review label in a list", coverage("[self-hosted, codex]"), "review-only"},
+		{"the codex review label in an expression inside a list", coverage(`[self-hosted, "${{ 'codex' }}"]`), "review-only"},
+		{"the qwen review label in an expression inside a labels mapping list", coverage(`{labels: [self-hosted, "${{ 'qwen' }}"]}`), "review-only"},
 		{"the codex review label in an expression", coverage("${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}"), "review-only"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -396,6 +398,10 @@ func TestReviewLabelProblems_Mutations(t *testing.T) {
 		{"a hosted runner", "ubuntu-latest", ""},
 		{"a review label in an expression", "${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}", "job j runs on the review-only label \"codex\""},
 		{"a review label in a fromJSON array", "${{ fromJSON('[\"self-hosted\",\"qwen\"]') }}", "job j runs on the review-only label \"qwen\""},
+		{"a review label in an expression inside a list", `[self-hosted, "${{ 'codex' }}"]`, "job j runs on the review-only label \"codex\""},
+		{"a review label in an expression inside a labels mapping list", `{labels: [self-hosted, "${{ 'qwen' }}"]}`, "job j runs on the review-only label \"qwen\""},
+		{"a review label in a fromJSON expression inside a list", `[self-hosted, "${{ fromJSON('[\"linux\",\"codex\"]') }}"]`, "job j runs on the review-only label \"codex\""},
+		{"an expression inside a list with no review label", `[self-hosted, "${{ 'bigdisk' }}"]`, ""},
 		{"a review label in another case", "Codex", "job j runs on the review-only label \"Codex\""},
 		{"an expression with no review label", preflightRunner, ""},
 	} {
