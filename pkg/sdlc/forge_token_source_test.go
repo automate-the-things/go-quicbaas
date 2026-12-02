@@ -16,6 +16,8 @@ const (
 	testForgeTokenArgv = "/usr/local/bin/token-helper"
 	testForgeBaseURL   = "https://api.github.com"
 
+	testForgeRepository = "acme/api"
+
 	testForgeEnterpriseURL = "https://github.example.test/api/v3"
 )
 
@@ -83,7 +85,7 @@ func TestCommandTokenSource_FirstCallRunsCommandWithEnv(t *testing.T) {
 	runner := &countingRunner{stdout: tokenOutput(testForgeToken, testTokenEpoch.Add(time.Hour))}
 	s := newTestTokenSource(t, runner.run, clock)
 
-	got, err := s.ForgeToken(context.Background(), testForgeBaseURL)
+	got, err := s.ForgeToken(context.Background(), testForgeBaseURL, testForgeRepository)
 	if err != nil {
 		t.Fatalf("ForgeToken: %v", err)
 	}
@@ -94,7 +96,7 @@ func TestCommandTokenSource_FirstCallRunsCommandWithEnv(t *testing.T) {
 		t.Fatalf("runner calls = %d, want 1", runner.calls.Load())
 	}
 	env := *runner.env.Load()
-	want := []string{ForgeCommandEnvType + "=github", ForgeCommandEnvBaseURL + "=" + testForgeBaseURL}
+	want := []string{ForgeCommandEnvType + "=github", ForgeCommandEnvBaseURL + "=" + testForgeBaseURL, ForgeCommandEnvRepository + "=" + testForgeRepository}
 	if strings.Join(env, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("env = %v, want %v", env, want)
 	}
@@ -106,11 +108,11 @@ func TestCommandTokenSource_ReusesTokenUntilRefreshPoint(t *testing.T) {
 	s := newTestTokenSource(t, runner.run, clock)
 	ctx := context.Background()
 
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); err != nil {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); err != nil {
 		t.Fatalf("first ForgeToken: %v", err)
 	}
 	clock.set(testTokenEpoch.Add(54 * time.Minute))
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); err != nil {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); err != nil {
 		t.Fatalf("second ForgeToken: %v", err)
 	}
 	if runner.calls.Load() != 1 {
@@ -120,7 +122,7 @@ func TestCommandTokenSource_ReusesTokenUntilRefreshPoint(t *testing.T) {
 	// At expires_at - refresh_before the next caller runs the command.
 	runner.stdout = tokenOutput(testForgeToken, testTokenEpoch.Add(2*time.Hour))
 	clock.set(testTokenEpoch.Add(55 * time.Minute))
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); err != nil {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); err != nil {
 		t.Fatalf("third ForgeToken: %v", err)
 	}
 	if runner.calls.Load() != 2 {
@@ -135,12 +137,84 @@ func TestCommandTokenSource_CachesPerBaseURL(t *testing.T) {
 	ctx := context.Background()
 
 	for _, baseURL := range []string{testForgeBaseURL, testForgeEnterpriseURL, testForgeBaseURL} {
-		if _, err := s.ForgeToken(ctx, baseURL); err != nil {
+		if _, err := s.ForgeToken(ctx, baseURL, testForgeRepository); err != nil {
 			t.Fatalf("ForgeToken(%s): %v", baseURL, err)
 		}
 	}
 	if runner.calls.Load() != 2 {
 		t.Fatalf("runner calls = %d, want one per base URL (2)", runner.calls.Load())
+	}
+}
+
+// The command is asked for one repository at a time, and each repository's
+// token is cached apart, so one repository's token is never handed to another.
+func TestCommandTokenSource_EachRepositoryGetsItsOwnToken(t *testing.T) {
+	clock := newFakeTokenClock()
+	var mu sync.Mutex
+	var envs [][]string
+	runner := func(_ context.Context, _, env []string) ([]byte, error) {
+		mu.Lock()
+		envs = append(envs, append([]string(nil), env...))
+		mu.Unlock()
+		repo := ""
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, ForgeCommandEnvRepository+"="); ok {
+				repo = v
+			}
+		}
+		return tokenOutput("tok-"+strings.ReplaceAll(repo, "/", "-"), testTokenEpoch.Add(time.Hour)), nil
+	}
+	s := newTestTokenSource(t, runner, clock)
+	ctx := context.Background()
+
+	api, err := s.ForgeToken(ctx, testForgeBaseURL, "acme/api")
+	if err != nil {
+		t.Fatalf("ForgeToken(acme/api): %v", err)
+	}
+	web, err := s.ForgeToken(ctx, testForgeBaseURL, "acme/web")
+	if err != nil {
+		t.Fatalf("ForgeToken(acme/web): %v", err)
+	}
+	if api != "tok-acme-api" || web != "tok-acme-web" {
+		t.Errorf("tokens = %q, %q; want each repository's own", api, web)
+	}
+	again, err := s.ForgeToken(ctx, testForgeBaseURL, "ACME/API")
+	if err != nil {
+		t.Fatalf("ForgeToken(ACME/API): %v", err)
+	}
+	if again != api {
+		t.Errorf("ForgeToken(ACME/API) = %q, want acme/api's cached token", again)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(envs) != 2 {
+		t.Fatalf("runner ran %d times, want 2 (one per repository)", len(envs))
+	}
+	for i, repo := range []string{"acme/api", "acme/web"} {
+		var got []string
+		for _, kv := range envs[i] {
+			if v, ok := strings.CutPrefix(kv, ForgeCommandEnvRepository+"="); ok {
+				got = append(got, v)
+			}
+		}
+		if len(got) != 1 || got[0] != repo {
+			t.Errorf("run %d repository env = %v, want exactly [%s]", i, got, repo)
+		}
+	}
+}
+
+func TestCommandTokenSource_RefusesARepositoryThatIsNotOwnerSlashRepo(t *testing.T) {
+	for _, repo := range []string{"", "acme", "acme/", "/api", "acme/api/x", "acme /api"} {
+		clock := newFakeTokenClock()
+		runner := &countingRunner{stdout: tokenOutput(testForgeToken, testTokenEpoch.Add(time.Hour))}
+		s := newTestTokenSource(t, runner.run, clock)
+		_, err := s.ForgeToken(context.Background(), testForgeBaseURL, repo)
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("ForgeToken(%q) error = %v, want ErrInvalidInput", repo, err)
+		}
+		if runner.calls.Load() != 0 {
+			t.Errorf("ForgeToken(%q) ran the command %d times, want 0", repo, runner.calls.Load())
+		}
 	}
 }
 
@@ -165,7 +239,7 @@ func TestCommandTokenSource_ConcurrentCallersShareOneRun(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			token, err := s.ForgeToken(context.Background(), testForgeBaseURL)
+			token, err := s.ForgeToken(context.Background(), testForgeBaseURL, testForgeRepository)
 			if err == nil && token != testForgeToken {
 				err = errors.New("a caller got a different token")
 			}
@@ -192,7 +266,7 @@ func TestCommandTokenSource_FailingRunnerIsTypedAndRetried(t *testing.T) {
 	s := newTestTokenSource(t, runner.run, clock)
 	ctx := context.Background()
 
-	_, err := s.ForgeToken(ctx, testForgeBaseURL)
+	_, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository)
 	var cmdErr *ForgeTokenCommandError
 	if !errors.As(err, &cmdErr) {
 		t.Fatalf("err = %v, want *ForgeTokenCommandError", err)
@@ -207,7 +281,7 @@ func TestCommandTokenSource_FailingRunnerIsTypedAndRetried(t *testing.T) {
 
 	runner.err = nil
 	runner.stdout = tokenOutput(testForgeToken, testTokenEpoch.Add(time.Hour))
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); err != nil {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); err != nil {
 		t.Fatalf("ForgeToken after a failure: %v", err)
 	}
 	if runner.calls.Load() != 2 {
@@ -230,7 +304,7 @@ func TestCommandTokenSource_TimeoutIsTyped(t *testing.T) {
 		t.Fatalf("NewCommandTokenSource: %v", err)
 	}
 
-	_, err = s.ForgeToken(context.Background(), testForgeBaseURL)
+	_, err = s.ForgeToken(context.Background(), testForgeBaseURL, testForgeRepository)
 	var cmdErr *ForgeTokenCommandError
 	if !errors.As(err, &cmdErr) || !cmdErr.TimedOut {
 		t.Fatalf("err = %v, want a timed-out *ForgeTokenCommandError", err)
@@ -257,7 +331,7 @@ func TestCommandTokenSource_UnusableOutputIsRefused(t *testing.T) {
 			runner := &countingRunner{stdout: []byte(tc.stdout)}
 			s := newTestTokenSource(t, runner.run, newFakeTokenClock())
 
-			_, err := s.ForgeToken(context.Background(), testForgeBaseURL)
+			_, err := s.ForgeToken(context.Background(), testForgeBaseURL, testForgeRepository)
 			var outErr *ForgeTokenOutputError
 			if !errors.As(err, &outErr) {
 				t.Fatalf("err = %v, want *ForgeTokenOutputError", err)
@@ -276,7 +350,7 @@ func TestCommandTokenSource_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); !errors.Is(err, context.Canceled) {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if runner.calls.Load() != 0 {
@@ -296,7 +370,7 @@ func TestCommandTokenSource_CancelledWhileWaitingForRefresh(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.ForgeToken(context.Background(), testForgeBaseURL)
+		_, err := s.ForgeToken(context.Background(), testForgeBaseURL, testForgeRepository)
 		done <- err
 	}()
 	<-started
@@ -304,7 +378,7 @@ func TestCommandTokenSource_CancelledWhileWaitingForRefresh(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	waiting := make(chan error, 1)
 	go func() {
-		_, err := s.ForgeToken(ctx, testForgeBaseURL)
+		_, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository)
 		waiting <- err
 	}()
 	cancel()
@@ -326,7 +400,7 @@ func TestCommandTokenSource_RunnerCancelledReturnsCtxErr(t *testing.T) {
 	}
 	s := newTestTokenSource(t, runner, newFakeTokenClock())
 
-	if _, err := s.ForgeToken(ctx, testForgeBaseURL); !errors.Is(err, context.Canceled) {
+	if _, err := s.ForgeToken(ctx, testForgeBaseURL, testForgeRepository); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
@@ -404,7 +478,7 @@ func TestCommandTokenSource_RefusesABaseURLOutsideTheAllowedOrigins(t *testing.T
 		"https://user@api.github.com",
 		"not a url",
 	} {
-		_, err := s.ForgeToken(context.Background(), baseURL)
+		_, err := s.ForgeToken(context.Background(), baseURL, testForgeRepository)
 		var originErr *ForgeTokenOriginError
 		if !errors.As(err, &originErr) {
 			t.Fatalf("ForgeToken(%q) err = %v, want *ForgeTokenOriginError", baseURL, err)
@@ -421,7 +495,7 @@ func TestCommandTokenSource_AllowedOriginsCompareNormalized(t *testing.T) {
 	s := newTestTokenSource(t, runner.run, newFakeTokenClock())
 
 	for _, baseURL := range []string{"https://API.GitHub.com/", testForgeEnterpriseURL + "/"} {
-		if _, err := s.ForgeToken(context.Background(), baseURL); err != nil {
+		if _, err := s.ForgeToken(context.Background(), baseURL, testForgeRepository); err != nil {
 			t.Fatalf("ForgeToken(%q): %v", baseURL, err)
 		}
 	}

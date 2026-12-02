@@ -1015,15 +1015,17 @@ func TestSDLCService_UnbindSurvivesAnUnresolvableForgeToken(t *testing.T) {
 }
 
 // sdlcFakeTokenSource is a sdlc.ForgeTokenSource that returns a fixed token
-// or error and records the base URLs it was asked for.
+// or error and records the base URLs and repositories it was asked for.
 type sdlcFakeTokenSource struct {
-	token    string
-	err      error
-	baseURLs []string
+	token        string
+	err          error
+	baseURLs     []string
+	repositories []string
 }
 
-func (f *sdlcFakeTokenSource) ForgeToken(_ context.Context, baseURL string) (string, error) {
+func (f *sdlcFakeTokenSource) ForgeToken(_ context.Context, baseURL, repository string) (string, error) {
 	f.baseURLs = append(f.baseURLs, baseURL)
+	f.repositories = append(f.repositories, repository)
 	return f.token, f.err
 }
 
@@ -1113,6 +1115,30 @@ func TestSDLCService_ForgeTokenComesFromTheNodeCommandWithoutReadingTheSecret(t 
 	}
 	if len(source.baseURLs) != 2 || source.baseURLs[0] != cfg.BaseURL {
 		t.Fatalf("source asked for %v, want the binding's base URL twice", source.baseURLs)
+	}
+}
+
+// TestSDLCService_NodeForgeTokenIsAskedForTheBindingsRepository: the node's
+// command is asked for the binding's own repository, so a token a worker
+// container receives answers for that repository alone, never for another
+// granted one.
+func TestSDLCService_NodeForgeTokenIsAskedForTheBindingsRepository(t *testing.T) {
+	rig := newSDLCServiceRig(t)
+	cfg := rig.binding().Forge
+	source := &sdlcFakeTokenSource{token: "command-token"}
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
+	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{cfg.Owner + "/api", cfg.Owner + "/web"}}},
+	}
+	ctx := context.Background()
+	for _, repo := range []string{"api", "web"} {
+		if _, err := rig.svc.ForgeToken(ctx, sdlcTestTenant, withRepo(cfg, cfg.Owner, repo)); err != nil {
+			t.Fatalf("ForgeToken(%s): %v", repo, err)
+		}
+	}
+	want := []string{cfg.Owner + "/api", cfg.Owner + "/web"}
+	if strings.Join(source.repositories, ",") != strings.Join(want, ",") {
+		t.Fatalf("source asked for repositories %v, want %v", source.repositories, want)
 	}
 }
 
