@@ -324,8 +324,10 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// BaaS operator wiring plan-tier limits at tenant creation time).
 		if opts.EngineQuotas != nil {
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", err)
+				undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
+					return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
+				})
+				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", errors.Join(err, undo))
 			}
 		}
 
@@ -333,19 +335,26 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// WAL features, barrier modes) when provided.
 		if opts.EngineEntitlements != nil {
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", err)
+				undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
+					return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
+				})
+				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", errors.Join(err, undo))
 			}
 		}
 	}
 
 	// Store the tenant in the BaaS-layer IAM storage.
 	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
-		// Roll back the engine-side tenant creation on BaaS storage failure.
+		// Roll back the engine-side tenant creation on BaaS storage failure,
+		// on a context the request's cancellation does not reach: without a
+		// catalog record, startup recovery cannot find the engine tenant.
+		var undo error
 		if m.qrdbProvisioner != nil {
-			_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			undo = m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
+				return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
+			})
 		}
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
+		return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
 
 	// Provision tenant database infrastructure if a provisioner is configured.
