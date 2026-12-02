@@ -25,6 +25,7 @@ import { getSDKClient } from '../src/stores/sdkClient.ts';
 import { showToast } from '../src/stores/toast.svelte.ts';
 import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
+import { resetBackupOps } from '../src/stores/backupOps.svelte.ts';
 
 const mockList = vi.fn();
 const mockCreate = vi.fn();
@@ -45,6 +46,7 @@ function rows(n: number) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetBackupOps();
   mockList.mockResolvedValue({ backups: BACKUPS, total_count: 2 });
   mockCreate.mockResolvedValue({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'pending' });
   mockDelete.mockResolvedValue({ success: true });

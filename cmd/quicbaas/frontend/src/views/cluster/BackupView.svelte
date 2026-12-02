@@ -25,6 +25,7 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
+  import { backupOps, beginCreate, endCreate, beginRestore, endRestore } from '../../stores/backupOps.svelte.ts';
   import { HardDrive } from 'lucide-svelte';
   import { formatDateTime } from '../../lib/time.ts';
   import type { BackupInfo, BackupVerifyResponse } from '@quicbaas/sdk';
@@ -66,11 +67,11 @@
   /** busyId is the backup a verify or delete is running on. */
   let busyId: string | null = $state(null);
   /** creating is true while a create request runs. */
-  let creating = $state(false);
+  const creating = $derived(backupOps.creating);
   /** restoreTarget is the backup the confirm dialog asks about, or null. */
   let restoreTarget: BackupInfo | null = $state(null);
   /** restoringId is the backup a restore is running on, or null. */
-  let restoringId: string | null = $state(null);
+  const restoringId = $derived(backupOps.restoringId);
 
   // ---------------------------------------------------------------------------
   // Data loading and actions
@@ -102,8 +103,7 @@
   $effect(() => { void loadBackups(); });
 
   async function createBackup(): Promise<void> {
-    if (creating || restoringId !== null) return;
-    creating = true;
+    if (!beginCreate()) return;
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -113,7 +113,7 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
     } finally {
-      creating = false;
+      endCreate();
     }
   }
 
@@ -157,9 +157,8 @@
   async function confirmRestore(): Promise<void> {
     const b = restoreTarget;
     if (!b) return;
-    if (creating || restoringId !== null) return;
+    if (!beginRestore(b.backup_id)) return;
     restoreTarget = null;
-    restoringId = b.backup_id;
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -168,7 +167,7 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to restore backup');
     } finally {
-      restoringId = null;
+      endRestore();
     }
   }
 
