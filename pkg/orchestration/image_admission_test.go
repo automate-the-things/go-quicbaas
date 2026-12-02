@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // testImageSignature is signature material for testDigest. The test
@@ -288,19 +290,30 @@ func TestTPMAttestingRuntime_DefaultDeny(t *testing.T) {
 }
 
 func TestUnsignedImageGrants(t *testing.T) {
-	grants := UnsignedImageGrants{"legacy": "tenant-a/legacy-ci", "empty": ""}
-	if grant, ok := grants.AllowUnsigned(t.Context(), &ContainerSpec{TrustLabel: "legacy"}); !ok || grant != "tenant-a/legacy-ci" {
+	grants := UnsignedImageGrants{"tenant-a/legacy": "tenant-a/legacy-ci", "tenant-a/empty": ""}
+	ctxA := tenantctx.WithTenant(t.Context(), "tenant-a")
+	if grant, ok := grants.AllowUnsigned(ctxA, &ContainerSpec{TrustLabel: "legacy"}); !ok || grant != "tenant-a/legacy-ci" {
 		t.Fatalf("legacy label: got %q %v", grant, ok)
 	}
-	for name, spec := range map[string]*ContainerSpec{
-		"Nil":        nil,
-		"NoLabel":    {},
-		"Ungranted":  {TrustLabel: "other"},
-		"EmptyGrant": {TrustLabel: "empty"},
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		spec *ContainerSpec
+	}{
+		"Nil":         {ctxA, nil},
+		"NoLabel":     {ctxA, &ContainerSpec{}},
+		"Ungranted":   {ctxA, &ContainerSpec{TrustLabel: "other"}},
+		"EmptyGrant":  {ctxA, &ContainerSpec{TrustLabel: "empty"}},
+		"CrossTenant": {tenantctx.WithTenant(t.Context(), "tenant-b"), &ContainerSpec{TrustLabel: "legacy"}},
+		"NoTenant":    {t.Context(), &ContainerSpec{TrustLabel: "legacy"}},
 	} {
-		if _, ok := grants.AllowUnsigned(t.Context(), spec); ok {
+		if _, ok := grants.AllowUnsigned(tc.ctx, tc.spec); ok {
 			t.Errorf("%s: must not be granted", name)
 		}
+	}
+
+	bare := UnsignedImageGrants{"legacy": "legacy-ci"}
+	if _, ok := bare.AllowUnsigned(ctxA, &ContainerSpec{TrustLabel: "legacy"}); ok {
+		t.Error("a grant keyed by the bare trust label must admit nothing")
 	}
 }
 
