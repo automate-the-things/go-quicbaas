@@ -809,7 +809,7 @@ func TestDeleteProvider(t *testing.T) {
 				providerID = tc.setup(manager, providerStorage)
 			}
 
-			err := manager.DeleteProvider(ctx, tc.tenantID, providerID)
+			err := manager.DeleteProvider(withRolesAssign(ctx), tc.tenantID, providerID)
 
 			if tc.wantErr {
 				if err == nil {
@@ -1577,7 +1577,7 @@ func TestOAuthClientCache(t *testing.T) {
 		_, _ = manager.BeginLogin(ctx, "tenant1", "okta", "https://app.example.com/callback")
 
 		// Delete provider
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		// Verify cache was invalidated
 		manager.clientCacheMu.RLock()
@@ -1846,7 +1846,7 @@ func TestAuditLogging(t *testing.T) {
 		// Clear existing events
 		auditLogger.clearEvents()
 
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		events := auditLogger.getEvents()
 		found := false
@@ -2104,7 +2104,7 @@ func TestFederationManagerWithNilAuditLogger(t *testing.T) {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 
-	err = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}

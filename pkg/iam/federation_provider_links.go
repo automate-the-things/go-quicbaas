@@ -91,7 +91,7 @@ func (e *ProviderDeleteGrantError) Error() string {
 	if e.Undecided {
 		return "cannot confirm that provider " + e.ProviderID + " has no linked accounts"
 	}
-	return "deleting provider " + e.ProviderID + ", which has linked accounts, takes " + e.Permission
+	return "deleting provider " + e.ProviderID + ", which has or can gain linked accounts, takes " + e.Permission
 }
 
 // Unwrap returns the underlying cause.
@@ -104,9 +104,13 @@ const (
 )
 
 // requireProviderDeleteGrant takes roles:assign from the caller deleting
-// provider when it has linked accounts or its link store cannot say it has
-// none. It fails closed: a link lookup that errors refuses the delete, and so
-// does a context whose caller grant decider is missing or denies.
+// provider when it has linked accounts, when its link store cannot say it has
+// none, or when it can gain links at all (AllowLinking or AutoProvision): the
+// link check and the later link removal are separate storage operations, so a
+// link another manager writes between them would be removed without the
+// grant. Only a provider that can gain no links and has none seen deletes
+// without it. It fails closed: a link lookup that errors refuses the delete,
+// and so does a context whose caller grant decider is missing or denies.
 func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Context, provider *ExternalProvider) error {
 	permission := providerDeleteGrantResource + ":" + providerDeleteGrantAction
 	linked, err := m.HasProviderLinks(ctx, provider.TenantID, provider.ID)
@@ -117,9 +121,15 @@ func (m *DefaultFederationManager) requireProviderDeleteGrant(ctx context.Contex
 			Err:  &ProviderDeleteGrantError{ProviderID: provider.ID, Permission: permission, Undecided: true, Cause: err},
 		}
 	}
-	if !linked {
+	if !linked && !provider.AllowLinking && !provider.AutoProvision {
 		return nil
 	}
+	return m.requireCallerDeleteGrant(ctx, provider, permission)
+}
+
+// requireCallerDeleteGrant asks the caller grant decider bound in ctx for
+// roles:assign and wraps a refusal as a ProviderDeleteGrantError.
+func (m *DefaultFederationManager) requireCallerDeleteGrant(ctx context.Context, provider *ExternalProvider, permission string) error {
 	if err := RequireCallerGrant(ctx, providerDeleteGrantResource, providerDeleteGrantAction); err != nil {
 		return &dberrors.QBError{
 			Code: dberrors.ErrForbidden,
