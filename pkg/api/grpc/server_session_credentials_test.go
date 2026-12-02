@@ -38,7 +38,10 @@ const (
 )
 
 // revokeCall is one RevokeSubjectCredentials call a recordingCredentialRevoker saw.
-type revokeCall struct{ tenantID, subject string }
+type revokeCall struct {
+	tenantID string
+	uid      uint64
+}
 
 // recordingCredentialRevoker is a CredentialRevoker that records each call and
 // returns err. It lives in this file, which has no build constraint, because
@@ -49,10 +52,10 @@ type recordingCredentialRevoker struct {
 	err   error
 }
 
-func (r *recordingCredentialRevoker) RevokeSubjectCredentials(_ context.Context, tenantID, subject string) (int, error) {
+func (r *recordingCredentialRevoker) RevokeSubjectCredentials(_ context.Context, tenantID string, uid uint64) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, revokeCall{tenantID: tenantID, subject: subject})
+	r.calls = append(r.calls, revokeCall{tenantID: tenantID, uid: uid})
 	return len(r.calls), r.err
 }
 
@@ -90,7 +93,7 @@ func TestSessionServer_RevokeAllRevokesCallerCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(1), resp.GetRevokedCount())
 
-	require.Equal(t, []revokeCall{{tenantID: credentialsTenant, subject: credentialsSubject}}, revoker.calls)
+	require.Equal(t, []revokeCall{{tenantID: credentialsTenant, uid: credentialsUserID}}, revoker.calls)
 	_, err = storage.GetSession(context.Background(), credentialsSessionID)
 	require.Error(t, err, "the caller's session record must be deleted")
 }

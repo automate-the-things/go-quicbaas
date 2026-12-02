@@ -542,6 +542,13 @@ type Token struct {
 	// TenantID is the token tenant
 	TenantID string `json:"tenant_id" yaml:"tenant_id"`
 
+	// UserID is the qrdb user id (uid) of the account the credential was
+	// issued to. Subject differs by login method (the decimal uid for a
+	// hardware login, the ceremony subject for a session login), so ownership
+	// is recorded and matched by this immutable id. Zero for a credential
+	// issued to a client or service.
+	UserID uint64 `json:"uid,omitempty" yaml:"uid,omitempty"`
+
 	// SessionID is the login session (sid claim) an access token was minted for.
 	SessionID string `json:"sid,omitempty" yaml:"sid,omitempty"`
 

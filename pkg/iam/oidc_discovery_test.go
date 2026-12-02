@@ -184,4 +184,8 @@ func (m *memTokenStorage) DeleteExpiredTokens(_ context.Context) error { return 
 func (m *memTokenStorage) ListTokensByUser(_ context.Context, _ string) ([]*iam.Token, error) {
 	return nil, nil
 }
+
+func (m *memTokenStorage) ListTokensByOwner(_ context.Context, _ string, _ uint64) ([]*iam.Token, error) {
+	return nil, nil
+}
 func (m *memTokenStorage) RevokeUserTokens(_ context.Context, _ string) error { return nil }

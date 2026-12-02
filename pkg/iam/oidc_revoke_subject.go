@@ -53,24 +53,28 @@ func (e *CredentialRevocationError) Unwrap() error {
 }
 
 // RevokeSubjectCredentials revokes every stored access and refresh credential
-// that subject holds in tenantID, which is what logging out everywhere has to
-// end: a login keeps no session record, so deleting session records alone
-// leaves its bearer and refresh credential usable. Each token is revoked under
-// its own tenant. It returns how many tokens it revoked, and every failure
-// joined: a logout that could not revoke a credential must not report success.
-func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID, subject string) (int, error) {
+// the account with qrdb user id uid holds in tenantID, which is what logging
+// out everywhere has to end: a login keeps no session record, so deleting
+// session records alone leaves its bearer and refresh credential usable.
+// Credentials are matched by their recorded owner and not by subject, because
+// each login method puts a different subject on them (the decimal uid for a
+// hardware login, the ceremony subject for a session login), and a subject
+// string can name another account. Each token is revoked under its own
+// tenant. It returns how many tokens it revoked, and every failure joined: a
+// logout that could not revoke a credential must not report success.
+func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	if tenantID == "" {
 		return 0, &CredentialRevocationInputError{Field: "tenant_id"}
 	}
-	if subject == "" {
-		return 0, &CredentialRevocationInputError{Field: "subject"}
+	if uid == 0 {
+		return 0, &CredentialRevocationInputError{Field: "uid"}
 	}
 	if p.tokenService == nil || p.tokenService.storage == nil {
 		return 0, &SessionRefreshUnavailableError{}
 	}
 	storage := p.tokenService.storage
 
-	tokens, err := storage.ListTokensByUser(withTokenTenant(ctx, tenantID), subject)
+	tokens, err := storage.ListTokensByOwner(withTokenTenant(ctx, tenantID), tenantID, uid)
 	if err != nil {
 		return 0, &CredentialRevocationError{Op: "list", Cause: err}
 	}

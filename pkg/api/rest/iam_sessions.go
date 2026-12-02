@@ -27,7 +27,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -567,11 +566,12 @@ func (h *IAMHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // revokeCallerCredentials ends the access and refresh credentials the
-// caller's bearer subject holds in its tenant, through the OIDC provider
-// that stored them. It writes the error response and returns false when
-// the provider is unavailable (503) or a credential could not be revoked
-// (500): a logout that left a credential usable must not report success.
-func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, subject interfaces.Subject) bool {
+// caller's account (qrdb user id callerID) holds in tenantID, through the
+// OIDC provider that stored them. It writes the error response and returns
+// false when the provider is unavailable (503) or a credential could not be
+// revoked (500): a logout that left a credential usable must not report
+// success.
+func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Request, tenantID string, callerID uint64) bool {
 	oidcProvider, ok := h.server.service.(interface {
 		GetOIDCProvider(ctx context.Context) (*iam.OIDCProvider, error)
 	})
@@ -586,7 +586,10 @@ func (h *IAMHandler) revokeCallerCredentials(w http.ResponseWriter, r *http.Requ
 			NewIAMAPIError(ErrTemporarilyUnavailable, "credential revocation not available"))
 		return false
 	}
-	if _, err := provider.RevokeSubjectCredentials(r.Context(), subject.TenantID, subject.ID); err != nil {
+	// Credentials are owned by the account's immutable uid, which the caller
+	// resolved: the subject string differs by login method and can name
+	// another account.
+	if _, err := provider.RevokeSubjectCredentials(r.Context(), tenantID, callerID); err != nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "failed to revoke login credentials"))
 		return false
@@ -664,7 +667,7 @@ func (h *IAMHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if !h.revokeCallerCredentials(w, r, subject) {
+		if !h.revokeCallerCredentials(w, r, subject.TenantID, callerID) {
 			return
 		}
 		err = mgr.RevokeAllForUser(ctx, callerID, subject.TenantID)
