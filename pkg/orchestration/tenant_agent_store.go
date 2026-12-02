@@ -21,7 +21,6 @@ import (
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // TenantAgentStore persists each tenant's one TenantAgent appointment. Every
@@ -42,6 +41,12 @@ type TenantAgentStore interface {
 
 	// DeleteTenantAgent removes the tenant's appointment. It is idempotent.
 	DeleteTenantAgent(ctx context.Context, tenantID string) error
+
+	// ReleaseTenantAgent removes the appointment only while it is
+	// byte-for-byte the one claimed wrote (CreateTenantAgent fills TenantID
+	// and the timestamps into the struct it is given). A record changed or
+	// replaced since then is left alone, and that is not an error.
+	ReleaseTenantAgent(ctx context.Context, tenantID string, claimed *TenantAgent) error
 }
 
 // tenantAgentStore is the single KV-backed TenantAgentStore. Like the agent
@@ -52,8 +57,17 @@ type tenantAgentStore struct {
 	now     func() time.Time
 
 	// recordMu serializes each tenant's read-modify-write of its one record
-	// within this process.
+	// within this process, which saves a losing round trip in-process. It
+	// decides nothing across instances: the guarded writes below do.
 	recordMu keyedMutex
+
+	// creator, deleter and swapper are kv's put-if-absent, compare-and-delete
+	// and compare-and-swap, found by type assertion when the store is built.
+	// A write that needs one refuses when it is missing, because only they
+	// decide a race between store instances (separate nodes) sharing the KV.
+	creator guardedCreator
+	deleter guardedDeleter
+	swapper guardedSwapper
 }
 
 // Compile-time interface satisfaction check.
@@ -62,13 +76,17 @@ var _ TenantAgentStore = (*tenantAgentStore)(nil)
 // NewTenantAgentStore returns a TenantAgentStore backed by kv.
 func NewTenantAgentStore(kv interfaces.KVStore, opts ...StoreOption) TenantAgentStore {
 	cfg := newStoreConfig(opts...)
-	return &tenantAgentStore{kv: kv, auditor: cfg.auditor, now: func() time.Time { return time.Now().UTC() }}
+	store := &tenantAgentStore{kv: kv, auditor: cfg.auditor, now: func() time.Time { return time.Now().UTC() }}
+	store.creator, _ = kv.(guardedCreator)
+	store.deleter, _ = kv.(guardedDeleter)
+	store.swapper, _ = kv.(guardedSwapper)
+	return store
 }
 
 // NewInMemoryTenantAgentStore returns a memory-backed binding of the store
 // returned by NewTenantAgentStore, for tests and embedded use.
 func NewInMemoryTenantAgentStore() TenantAgentStore {
-	return NewTenantAgentStore(kvstore.NewMemory())
+	return NewTenantAgentStore(NewMemoryTaskKV())
 }
 
 // begin runs the checks every call makes before touching the KV.
@@ -124,28 +142,90 @@ func (s *tenantAgentStore) writeTenantAgent(ctx context.Context, tenantID string
 		return err
 	}
 
+	if s.creator == nil || s.swapper == nil {
+		return &AgentCatalogStoreError{Message: "tenant agents need a store that can decide a write; this one cannot guard a write"}
+	}
+
 	unlock := s.recordMu.lock(tenant)
 	defer unlock()
 
-	held, err := s.loadTenantAgent(ctx, key, tenant)
-	switch {
-	case err == nil && create:
-		return &TenantAgentExistsError{TenantID: tenant, Principal: held.Principal}
-	case err != nil && (!create || !errors.Is(err, ErrTenantAgentUnknown)):
+	// Each write is decided by the store: another instance may write between
+	// a load and the write that follows it, and then the loop reads again.
+	for attempt := 0; attempt < maxConclusionSwapAttempts; attempt++ {
+		held, raw, err := s.loadTenantAgent(ctx, key, tenant)
+		switch {
+		case err == nil && create:
+			return &TenantAgentExistsError{TenantID: tenant, Principal: held.Principal}
+		case err != nil && (!create || !errors.Is(err, ErrTenantAgentUnknown)):
+			return err
+		}
+		now := s.now()
+		agent.UpdatedAt = now
+		agent.CreatedAt = now
+		if held != nil {
+			agent.CreatedAt = held.CreatedAt
+		}
+		data, err := json.Marshal(agent)
+		if err != nil {
+			return &AgentCatalogStoreError{Message: "failed to marshal tenant agent: " + err.Error(), Cause: err}
+		}
+		var written bool
+		if create {
+			written, err = s.creator.PutIfAbsent(ctx, key, data)
+		} else {
+			written, err = s.swapper.CompareAndSwap(ctx, key, raw, data)
+		}
+		if err != nil {
+			return &AgentCatalogStoreError{Message: "failed to write tenant agent: " + err.Error(), Cause: err}
+		}
+		if written {
+			return nil
+		}
+		// Not written: a create meets the record that won (the next load
+		// refuses with it) or, if that record was deleted in between, tries
+		// again; an update swaps against the record that is held now.
+	}
+	return &AgentCatalogStoreError{Message: "tenant agent write is contended; the record kept changing under it"}
+}
+
+// ReleaseTenantAgent removes the tenant's appointment only while it is
+// byte-for-byte the record claimed wrote (CreateTenantAgent fills TenantID
+// and the timestamps into the struct it is given). A record changed or
+// replaced since then is left alone, and that is not an error.
+func (s *tenantAgentStore) ReleaseTenantAgent(ctx context.Context, tenantID string, claimed *TenantAgent) error {
+	err := s.releaseTenantAgent(ctx, tenantID, claimed)
+	s.audit(ctx, AuditActionDelete, tenantID, err)
+	return err
+}
+
+func (s *tenantAgentStore) releaseTenantAgent(ctx context.Context, tenantID string, claimed *TenantAgent) error {
+	if err := s.begin(ctx, tenantID); err != nil {
 		return err
 	}
-	now := s.now()
-	agent.UpdatedAt = now
-	agent.CreatedAt = now
-	if held != nil {
-		agent.CreatedAt = held.CreatedAt
+	if claimed == nil {
+		return &InputValidationError{Field: "tenant_agent", Message: "must not be nil"}
 	}
-	data, err := json.Marshal(agent)
+	if s.deleter == nil {
+		return &AgentCatalogStoreError{Message: "tenant agents need a store that can decide a write; this one cannot guard a write"}
+	}
+	tenant := normalizeStoreTenant(tenantID)
+	key, err := tenantAgentKey(tenant)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(claimed)
 	if err != nil {
 		return &AgentCatalogStoreError{Message: "failed to marshal tenant agent: " + err.Error(), Cause: err}
 	}
-	if err := s.kv.Put(ctx, key, data); err != nil {
-		return &AgentCatalogStoreError{Message: "failed to write tenant agent: " + err.Error(), Cause: err}
+
+	unlock := s.recordMu.lock(tenant)
+	defer unlock()
+
+	if _, err := s.deleter.CompareAndDelete(ctx, key, data); err != nil {
+		if qerrors.IsNotFound(err) {
+			return nil
+		}
+		return &AgentCatalogStoreError{Message: "failed to release tenant agent: " + err.Error(), Cause: err}
 	}
 	return nil
 }
@@ -159,26 +239,29 @@ func (s *tenantAgentStore) GetTenantAgent(ctx context.Context, tenantID string) 
 	if err != nil {
 		return nil, err
 	}
-	return s.loadTenantAgent(ctx, key, normalizeStoreTenant(tenantID))
+	agent, _, err := s.loadTenantAgent(ctx, key, normalizeStoreTenant(tenantID))
+	return agent, err
 }
 
-func (s *tenantAgentStore) loadTenantAgent(ctx context.Context, key, tenantID string) (*TenantAgent, error) {
+// loadTenantAgent reads the tenant's appointment and the raw bytes it was
+// decoded from, which a compare-and-swap of the record needs.
+func (s *tenantAgentStore) loadTenantAgent(ctx context.Context, key, tenantID string) (*TenantAgent, []byte, error) {
 	data, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
-			return nil, &UnknownTenantAgentError{TenantID: tenantID}
+			return nil, nil, &UnknownTenantAgentError{TenantID: tenantID}
 		}
-		return nil, &AgentCatalogStoreError{Message: "failed to read tenant agent: " + err.Error(), Cause: err}
+		return nil, nil, &AgentCatalogStoreError{Message: "failed to read tenant agent: " + err.Error(), Cause: err}
 	}
 	if len(data) == 0 {
-		return nil, &UnknownTenantAgentError{TenantID: tenantID}
+		return nil, nil, &UnknownTenantAgentError{TenantID: tenantID}
 	}
 	var agent TenantAgent
 	if err := json.Unmarshal(data, &agent); err != nil {
-		return nil, &AgentCatalogStoreError{Message: "failed to unmarshal tenant agent: " + err.Error(), Cause: err}
+		return nil, nil, &AgentCatalogStoreError{Message: "failed to unmarshal tenant agent: " + err.Error(), Cause: err}
 	}
 	agent.TenantID = tenantID
-	return &agent, nil
+	return &agent, data, nil
 }
 
 // DeleteTenantAgent removes the tenant's appointment; a missing one is

@@ -22,7 +22,6 @@ import (
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
-	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
 // TenantPlanStore persists each tenant's one TenantPlan. Writes are
@@ -51,8 +50,16 @@ type tenantPlanStore struct {
 	now     func() time.Time
 
 	// recordMu serializes each tenant's read-modify-write of its one record
-	// within this process.
+	// within this process, which saves a losing round trip in-process. It
+	// decides nothing across instances: the guarded writes below do.
 	recordMu keyedMutex
+
+	// creator and swapper are kv's put-if-absent and compare-and-swap, found
+	// by type assertion when the store is built. A write refuses when either
+	// is missing, because only they decide a race between store instances
+	// (separate nodes) sharing the KV.
+	creator guardedCreator
+	swapper guardedSwapper
 }
 
 // Compile-time interface satisfaction check.
@@ -61,13 +68,16 @@ var _ TenantPlanStore = (*tenantPlanStore)(nil)
 // NewTenantPlanStore returns a TenantPlanStore backed by kv.
 func NewTenantPlanStore(kv interfaces.KVStore, opts ...StoreOption) TenantPlanStore {
 	cfg := newStoreConfig(opts...)
-	return &tenantPlanStore{kv: kv, auditor: cfg.auditor, now: func() time.Time { return time.Now().UTC() }}
+	store := &tenantPlanStore{kv: kv, auditor: cfg.auditor, now: func() time.Time { return time.Now().UTC() }}
+	store.creator, _ = kv.(guardedCreator)
+	store.swapper, _ = kv.(guardedSwapper)
+	return store
 }
 
 // NewInMemoryTenantPlanStore returns a memory-backed binding of the store
 // returned by NewTenantPlanStore, for tests and embedded use.
 func NewInMemoryTenantPlanStore() TenantPlanStore {
-	return NewTenantPlanStore(kvstore.NewMemory())
+	return NewTenantPlanStore(NewMemoryTaskKV())
 }
 
 // begin runs the checks every call makes before touching the KV.
@@ -129,11 +139,14 @@ func (s *tenantPlanStore) putTenantPlan(ctx context.Context, tenantID string, pl
 	if err != nil {
 		return err
 	}
+	if s.creator == nil || s.swapper == nil {
+		return &AgentCatalogStoreError{Message: "tenant plans need a store that can decide a write; this one cannot guard a write"}
+	}
 
 	unlock := s.recordMu.lock(tenant)
 	defer unlock()
 
-	held, err := s.loadTenantPlan(ctx, key, tenant)
+	held, raw, err := s.loadTenantPlan(ctx, key, tenant)
 	if err != nil && !errors.Is(err, ErrTenantPlanUnknown) {
 		return err
 	}
@@ -154,8 +167,27 @@ func (s *tenantPlanStore) putTenantPlan(ctx context.Context, tenantID string, pl
 	if err != nil {
 		return &AgentCatalogStoreError{Message: "failed to marshal tenant plan: " + err.Error(), Cause: err}
 	}
-	if err := s.kv.Put(ctx, key, data); err != nil {
+	// The write is decided by the store, not by the check above: another
+	// instance may have written since the load.
+	var written bool
+	if held == nil {
+		written, err = s.creator.PutIfAbsent(ctx, key, data)
+	} else {
+		written, err = s.swapper.CompareAndSwap(ctx, key, raw, data)
+	}
+	if err != nil {
 		return &AgentCatalogStoreError{Message: "failed to write tenant plan: " + err.Error(), Cause: err}
+	}
+	if !written {
+		var nowHeld uint64
+		current, _, err := s.loadTenantPlan(ctx, key, tenant)
+		switch {
+		case err == nil:
+			nowHeld = current.Revision
+		case !errors.Is(err, ErrTenantPlanUnknown):
+			return err
+		}
+		return &TenantPlanConflictError{TenantID: tenant, Expected: expectedRevision, Held: nowHeld}
 	}
 	return nil
 }
@@ -169,26 +201,29 @@ func (s *tenantPlanStore) GetTenantPlan(ctx context.Context, tenantID string) (*
 	if err != nil {
 		return nil, err
 	}
-	return s.loadTenantPlan(ctx, key, normalizeStoreTenant(tenantID))
+	plan, _, err := s.loadTenantPlan(ctx, key, normalizeStoreTenant(tenantID))
+	return plan, err
 }
 
-func (s *tenantPlanStore) loadTenantPlan(ctx context.Context, key, tenantID string) (*TenantPlan, error) {
+// loadTenantPlan reads the tenant's plan and the raw bytes it was decoded
+// from, which a compare-and-swap of the record needs.
+func (s *tenantPlanStore) loadTenantPlan(ctx context.Context, key, tenantID string) (*TenantPlan, []byte, error) {
 	data, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if qerrors.IsNotFound(err) {
-			return nil, &UnknownTenantPlanError{TenantID: tenantID}
+			return nil, nil, &UnknownTenantPlanError{TenantID: tenantID}
 		}
-		return nil, &AgentCatalogStoreError{Message: "failed to read tenant plan: " + err.Error(), Cause: err}
+		return nil, nil, &AgentCatalogStoreError{Message: "failed to read tenant plan: " + err.Error(), Cause: err}
 	}
 	if len(data) == 0 {
-		return nil, &UnknownTenantPlanError{TenantID: tenantID}
+		return nil, nil, &UnknownTenantPlanError{TenantID: tenantID}
 	}
 	var plan TenantPlan
 	if err := json.Unmarshal(data, &plan); err != nil {
-		return nil, &AgentCatalogStoreError{Message: "failed to unmarshal tenant plan: " + err.Error(), Cause: err}
+		return nil, nil, &AgentCatalogStoreError{Message: "failed to unmarshal tenant plan: " + err.Error(), Cause: err}
 	}
 	plan.TenantID = tenantID
-	return &plan, nil
+	return &plan, data, nil
 }
 
 // DeleteTenantPlan removes the tenant's plan; a missing one is success.

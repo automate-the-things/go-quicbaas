@@ -90,7 +90,7 @@ func TestTenantPlanStore_Lifecycle(t *testing.T) {
 	t.Parallel()
 
 	auditor := &recordingAuditor{}
-	store := NewTenantPlanStore(kvstore.NewMemory(), WithStoreAuditor(auditor)).(*tenantPlanStore)
+	store := NewTenantPlanStore(NewMemoryTaskKV(), WithStoreAuditor(auditor)).(*tenantPlanStore)
 	clock := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	store.now = func() time.Time { return clock }
 	ctx := context.Background()
