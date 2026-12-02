@@ -51,8 +51,9 @@ Almost all of hardening is configuration, not command line:
   `QUICBAAS_SECURITY_REQUIRE_AUTHZ`, `QUICBAAS_SECURITY_TLS_CLIENT_AUTH`,
   `QUICBAAS_SECURITY_INSECURE_DEV_MODE`, `QUICBAAS_SECURITY_LIVENESS_CACHE_TTL`
   are all in the explicit list `pkg/config/loader.go` reads.
-- `server.*.bind_address` — per-protocol ingress, so one listener can be private
-  while another is not.
+- `server.*.bind_address` — per-protocol ingress; the REST, gRPC and MCP
+  listeners must resolve to the same host, so private ingress for one of them
+  moves all three.
 - `server.sealed_bind_host` — the pre-unseal surface, bound independently and
   defaulting to loopback. See [`../bootstrap/user.md`](../bootstrap/user.md).
 - `raft.*` mTLS — `QUICBAAS_RAFT_MUTUAL_TLS` and its cert/key/CA companions.
