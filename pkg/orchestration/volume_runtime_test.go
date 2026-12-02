@@ -1061,6 +1061,50 @@ func TestVolumeRuntimeRefusesAVolumeAnotherRuntimeHolds(t *testing.T) {
 	}
 }
 
+// A runtime that died after reserving a volume but before journaling its
+// attachment leaves an owner marker its state file does not name. Its restart
+// drops that marker, so the volume does not stay in use forever; a marker of
+// another owner is left alone.
+func TestVolumeRuntimeRestartDropsUnjournaledOwnerMarkers(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the volume lock is a Linux flock")
+	}
+	ctx := context.Background()
+	prov := newFakeVolumeProvider()
+	locks := t.TempDir()
+	staging := t.TempDir()
+	self, err := filepath.Abs(filepath.Join(staging, VolumeStateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(locks, "data.owner")
+	theirs := filepath.Join(locks, "other.owner")
+	if err := os.WriteFile(mine, []byte(self), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(theirs, []byte("/elsewhere/state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := newLockedVolumeRuntime(t, prov, staging, locks); err != nil {
+		t.Fatalf("NewVolumeRuntime a: %v", err)
+	}
+	if _, err := os.Stat(mine); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("this runtime's unjournaled marker: stat = %v, want it removed", err)
+	}
+	if got, err := os.ReadFile(theirs); err != nil || string(got) != "/elsewhere/state" {
+		t.Fatalf("another owner's marker = %q, %v; want it untouched", got, err)
+	}
+
+	b, err := newLockedVolumeRuntime(t, prov, "", locks)
+	if err != nil {
+		t.Fatalf("NewVolumeRuntime b: %v", err)
+	}
+	if _, err := b.Run(ctx, dataSpec("b")); err != nil {
+		t.Fatalf("b.Run of the freed volume: %v", err)
+	}
+}
+
 // A restart that recovers a volume another runtime now holds fails closed.
 func TestNewVolumeRuntimeRefusesARecoveredVolumeAnotherRuntimeHolds(t *testing.T) {
 	if runtime.GOOS != "linux" {
