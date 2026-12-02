@@ -261,6 +261,50 @@ func TestAttestedGates_SessionFromOtherIdentityIs403(t *testing.T) {
 	requireOCIError(t, serve(router, req), http.StatusForbidden, "DENIED")
 }
 
+// readOnlyPolicy allows only reads: GET and HEAD.
+type readOnlyPolicy struct{}
+
+func (readOnlyPolicy) Evaluate(_ context.Context, _ string, input map[string]any) (*ociregistry.PolicyDecision, error) {
+	if m, _ := input["method"].(string); m == http.MethodGet || m == http.MethodHead {
+		return &ociregistry.PolicyDecision{Allow: true}, nil
+	}
+	return &ociregistry.PolicyDecision{Allow: false, Reason: "read-only"}, nil
+}
+
+// errOnWritePolicy allows reads and fails to evaluate anything else.
+type errOnWritePolicy struct{}
+
+func (errOnWritePolicy) Evaluate(_ context.Context, _ string, input map[string]any) (*ociregistry.PolicyDecision, error) {
+	if m, _ := input["method"].(string); m == http.MethodGet || m == http.MethodHead {
+		return &ociregistry.PolicyDecision{Allow: true}, nil
+	}
+	return nil, errors.New("policy engine down")
+}
+
+func TestAttestedGates_SessionReauthorizesEachRequest(t *testing.T) {
+	auth, err := ociregistry.NewRegistryAuthHandler(&gateAttestor{}, readOnlyPolicy{}, &memSessions{})
+	require.NoError(t, err)
+	router := gateRouter(t, auth, ociregistry.DefaultAttestationConfig())
+	sid := attest(t, router, auth)
+
+	onSession := func(method, path, session string) *http.Request {
+		req := peerRequest(t, method, path, pusherID)
+		req.Header.Set(HeaderRegistrySession, session)
+		return req
+	}
+
+	rec := serve(router, onSession(http.MethodGet, "/v2/_catalog", sid))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	requireOCIError(t, serve(router, onSession(http.MethodPut, "/v2/repo/manifests/latest", sid)), http.StatusForbidden, "DENIED")
+	requireOCIError(t, serve(router, onSession(http.MethodDelete, "/v2/repo/manifests/latest", sid)), http.StatusForbidden, "DENIED")
+
+	errAuth, err := ociregistry.NewRegistryAuthHandler(&gateAttestor{}, errOnWritePolicy{}, &memSessions{})
+	require.NoError(t, err)
+	errRouter := gateRouter(t, errAuth, ociregistry.DefaultAttestationConfig())
+	errSID := attest(t, errRouter, errAuth)
+	requireOCIError(t, serve(errRouter, onSession(http.MethodPut, "/v2/repo/manifests/latest", errSID)), http.StatusForbidden, "DENIED")
+}
+
 func TestAttestedGates_EvidenceForOtherIdentityIs403(t *testing.T) {
 	auth := newGateAuth(t, &gateAttestor{})
 	router := gateRouter(t, auth, ociregistry.DefaultAttestationConfig())
