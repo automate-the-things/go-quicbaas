@@ -727,6 +727,105 @@ func TestResumeInterruptedCreations_TakesOverAnExpiredCreation(t *testing.T) {
 	}
 }
 
+// A process that died after persisting Provisioning and restarted inside its
+// own claim's lease finds the claim live and skips the tenant at boot. The
+// recovery loop retries it, and finishes it once the dead creator's claim
+// has expired, then stops on its own.
+func TestRecoverInterruptedCreations_FinishesAfterTheDeadCreatorsLeaseExpires(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clock := newCreationClaimClock()
+	a, b := creationNodes(t, interruptedStorage(t), clock)
+	if _, err := a.creationClaims.Claim(ctx, "burnin"); err != nil {
+		t.Fatalf("Claim by the dead creator: %v", err)
+	}
+
+	resumed, err := b.ResumeInterruptedCreations(ctx)
+	if err != nil || len(resumed) != 0 {
+		t.Fatalf("boot ResumeInterruptedCreations = %v, %v; want nothing resumed under a live claim", resumed, err)
+	}
+	renamed := "Renamed"
+	var qe *dberrors.QBError
+	if _, err := b.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed}); !errors.As(err, &qe) || qe.Code != dberrors.ErrConflict {
+		t.Fatalf("UpdateTenant under the dead creator's claim = %v, want a conflict", err)
+	}
+
+	tick := make(chan time.Time)
+	done := make(chan struct{})
+	var reported []string
+	go func() {
+		defer close(done)
+		b.RecoverInterruptedCreations(ctx, tick, func(ids []string, err error) {
+			if err != nil {
+				t.Errorf("recovery pass: %v", err)
+			}
+			reported = append(reported, ids...)
+		})
+	}()
+	send := func() {
+		select {
+		case tick <- time.Now():
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the recovery loop stopped taking ticks")
+		}
+	}
+
+	// Two ticks while the claim is live: the second is taken only once the
+	// first pass has finished.
+	send()
+	send()
+	got, err := b.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Fatal("a tenant under a live claim was finished")
+	}
+	select {
+	case <-done:
+		t.Fatal("the recovery loop stopped with a creation still pending")
+	default:
+	}
+
+	clock.Advance(tenantCreationClaimLease + time.Second)
+	send()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the recovery loop did not stop once nothing was pending")
+	}
+	if !slices.Equal(reported, []string{"burnin"}) {
+		t.Errorf("reported %v, want [burnin]", reported)
+	}
+	got, err = b.GetTenant(ctx, "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after recovery: %v", err)
+	}
+	if _, ok := tenantJSON(t, got)["provisioning"]; ok {
+		t.Error("the tenant still reads as being created after its claim expired")
+	}
+	if _, err := b.UpdateTenant(ctx, "burnin", UpdateTenantOptions{Name: &renamed}); err != nil {
+		t.Errorf("UpdateTenant after recovery: %v", err)
+	}
+}
+
+func TestRecoverInterruptedCreations_ReturnsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	_, b := creationNodes(t, newMockTenantStorage(), newCreationClaimClock())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.RecoverInterruptedCreations(ctx, make(chan time.Time), func([]string, error) {})
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RecoverInterruptedCreations did not return after its context was cancelled")
+	}
+}
+
 // countingUpdateStorage counts the record writes that follow the create.
 type countingUpdateStorage struct {
 	TenantStorage
