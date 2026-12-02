@@ -58,7 +58,13 @@ func enrolledSimulator(t *testing.T) (*tpmsim.Simulator, *attestationtest.Author
 // readSimulatorPCRs reads the SHA-256 register values the TPM holds now.
 func readSimulatorPCRs(t *testing.T, sim *tpmsim.Simulator) map[uint32][]byte {
 	t.Helper()
-	banks, err := sim.TPM.ReadPCRs(simulatorReferencePCRs)
+	return readSimulatorPCRsAt(t, sim, simulatorReferencePCRs)
+}
+
+// readSimulatorPCRsAt reads the SHA-256 values the TPM holds now in pcrs.
+func readSimulatorPCRsAt(t *testing.T, sim *tpmsim.Simulator, pcrs []uint) map[uint32][]byte {
+	t.Helper()
+	banks, err := sim.TPM.ReadPCRs(pcrs)
 	if err != nil {
 		t.Fatalf("ReadPCRs: %v", err)
 	}
@@ -121,8 +127,12 @@ func TestSimulatorTPM_AttestedHostVerifies(t *testing.T) {
 }
 
 func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
+	// Provisioning extends PCR 16 with the platform measurement, so a
+	// measured launch uses a register the simulator leaves at its reset value.
+	const launchPCR = 23
 	sim, akRoot := enrolledSimulator(t)
 	spec := simulatorSpec(TrustLevelMeasured)
+	spec.MeasurementPCR = launchPCR
 
 	// The reference values for a measured launch carry the value the launch
 	// extends the measurement PCR to, computed before the launch happens.
@@ -130,8 +140,8 @@ func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchMeasurement: %v", err)
 	}
-	reference := readSimulatorPCRs(t, sim)
-	reference[uint32(MeasurementPCRDefault)] = expectedExtend(reference[uint32(MeasurementPCRDefault)], measurement)
+	reference := readSimulatorPCRsAt(t, sim, []uint{0, 7, MeasurementPCRDefault, launchPCR})
+	reference[uint32(launchPCR)] = expectedExtend(reference[uint32(launchPCR)], measurement)
 	rt := newSimulatorRuntime(t, sim, akRoot, reference)
 
 	if _, err := rt.Run(t.Context(), spec); err != nil {
@@ -144,8 +154,8 @@ func TestSimulatorTPM_MeasuredLaunchVerifies(t *testing.T) {
 	if !result.Measured {
 		t.Error("Tier 2 evidence must report a measured launch")
 	}
-	if got := result.PCRs[uint32(MeasurementPCRDefault)]; !bytes.Equal(got, reference[uint32(MeasurementPCRDefault)]) {
-		t.Fatalf("quoted measurement PCR = %x, replay yields %x", got, reference[uint32(MeasurementPCRDefault)])
+	if got := result.PCRs[uint32(launchPCR)]; !bytes.Equal(got, reference[uint32(launchPCR)]) {
+		t.Fatalf("quoted measurement PCR = %x, replay yields %x", got, reference[uint32(launchPCR)])
 	}
 }
 
