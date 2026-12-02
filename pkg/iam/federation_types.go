@@ -527,6 +527,10 @@ type ExternalProvider struct {
 	// behaviour.
 	RequireExplicitRoleMapping bool `json:"require_explicit_role_mapping,omitempty"`
 
+	// DeletePending marks a deletion in progress: link writers refuse the
+	// provider while it is set. Only DeleteProvider sets or clears it.
+	DeletePending bool `json:"delete_pending,omitempty"`
+
 	// Created is the provider creation timestamp.
 	Created time.Time `json:"created"`
 
