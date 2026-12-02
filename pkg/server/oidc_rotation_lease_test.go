@@ -118,6 +118,25 @@ func TestOIDCRotationLock_ExpiredLeaseTakeoverHasOneWinner(t *testing.T) {
 	require.False(t, oidcRotationLeaseExpired(held))
 }
 
+// TestOIDCRotationLock_RenewalsUseTheHookInPlaceAtAcquisition: a held
+// lease's renewals call the renew hook that was in place when the lease was
+// taken, so a later swap of the hook (a test restoring it) is not shared
+// with a holder that is still renewing.
+func TestOIDCRotationLock_RenewalsUseTheHookInPlaceAtAcquisition(t *testing.T) {
+	shortLeaseTTL(t, 90*time.Millisecond)
+	var a, b atomic.Int32
+	setLeaseHooks(t, nil, func(context.Context) { a.Add(1) })
+	kv := guardedMemoryKV(t)
+	lock := newOIDCRotationLock(kv, kv)
+	_, unlock, err := lock(context.Background(), "", iam.OIDCSigningKeyCN)
+	require.NoError(t, err)
+	t.Cleanup(unlock)
+
+	setLeaseHooks(t, nil, func(context.Context) { b.Add(1) })
+	require.Eventually(t, func() bool { return a.Load() >= 2 }, 2*time.Second, 10*time.Millisecond)
+	require.Zero(t, b.Load())
+}
+
 // A holder whose lease moved to another holder before it released leaves
 // the new holder's lease in place.
 func TestOIDCRotationLock_ReleaseKeepsNewHoldersLease(t *testing.T) {
