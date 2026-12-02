@@ -173,40 +173,40 @@ func (h *turnAdmissionHold) releaseUnlessKept(ctx context.Context) {
 
 // admitTurn claims the session's admission record in the ledger's shared
 // store, so a turn on any control-plane node over that store waits for this
-// one to be recorded. waited reports that another turn held it first: its
-// consumption may have landed since the caller's last pending check.
+// one to be recorded. The caller rechecks pending consumption after every
+// acquisition: another node's turn may have released the record, with its
+// consumption on the shared pending list, between the caller's first check
+// and this acquisition.
 //
 // A ledger that keeps no admission records, or a session with no pooled
 // account, admits without a hold. An unrecorded or expired record refuses
 // the turn as pending consumption; a store fault refuses it as an
 // unavailable spend check. Neither refusal is run or charged.
-func (s *agentServiceImpl) admitTurn(ctx context.Context, sessionID, turnID string) (*turnAdmissionHold, bool, error) {
+func (s *agentServiceImpl) admitTurn(ctx context.Context, sessionID, turnID string) (*turnAdmissionHold, error) {
 	store, ok := s.ledger.(turnAdmissionStore)
 	if !ok || sessionID == "" {
-		return nil, false, nil
+		return nil, nil
 	}
 	tenantID, accountID, err := s.turnSessionAccount(ctx, sessionID)
 	if err != nil {
-		return nil, false, spendCheckFault(ctx, sessionID, "", err)
+		return nil, spendCheckFault(ctx, sessionID, "", err)
 	}
 	if accountID == "" {
-		return nil, false, nil
+		return nil, nil
 	}
 	holder := s.node + "/" + turnID
 	wait := turnAdmissionFirstWait
-	waited := false
 	for {
 		raw, err := store.AcquireTurnAdmission(ctx, tenantID, accountID, sessionID, holder, time.Now().UTC())
 		switch {
 		case err == nil:
-			return newTurnAdmissionHold(ctx, store, s.logger, tenantID, accountID, sessionID, raw), waited, nil
+			return newTurnAdmissionHold(ctx, store, s.logger, tenantID, accountID, sessionID, raw), nil
 		case errors.Is(err, errTurnAdmissionBusy):
-			waited = true
 			timer := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return nil, waited, ctx.Err()
+				return nil, ctx.Err()
 			case <-timer.C:
 			}
 			wait *= 2
@@ -214,9 +214,9 @@ func (s *agentServiceImpl) admitTurn(ctx context.Context, sessionID, turnID stri
 				wait = turnAdmissionMaxWait
 			}
 		case errors.Is(err, errTurnAdmissionUnrecorded):
-			return nil, waited, &ConsumptionPendingError{SessionID: sessionID, AccountID: accountID, Pending: 1, Err: err}
+			return nil, &ConsumptionPendingError{SessionID: sessionID, AccountID: accountID, Pending: 1, Err: err}
 		default:
-			return nil, waited, spendCheckFault(ctx, sessionID, accountID, err)
+			return nil, spendCheckFault(ctx, sessionID, accountID, err)
 		}
 	}
 }

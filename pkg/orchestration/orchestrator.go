@@ -2452,15 +2452,18 @@ func (s *agentServiceImpl) runPromptTurn(ctx context.Context, plan *promptTurnPl
 	// node's; the admission record is in the ledger's shared store, held
 	// from before the spend check until the turn's consumption is visible
 	// to every node. See turn_admission.go.
-	admission, waited, err := s.admitTurn(ctx, plan.request.SessionID, plan.turnID)
+	admission, err := s.admitTurn(ctx, plan.request.SessionID, plan.turnID)
 	if err != nil {
 		return nil, err
 	}
 	defer admission.releaseUnlessKept(ctx)
 	plan.admission = admission
-	if waited {
-		// Another node's turn on this session finished while this one waited;
-		// its consumption is in the ledger or the shared pending list now.
+	if admission != nil {
+		// Every acquisition rechecks: another node's turn may have finished
+		// between the flush above and this acquisition, with its consumption
+		// on the shared pending list and not yet in the ledger. A nil
+		// admission means no shared admission store or no pooled account;
+		// the first flush covers it.
 		if err := s.flushPendingConsumption(ctx, plan.request.SessionID); err != nil {
 			return nil, err
 		}
