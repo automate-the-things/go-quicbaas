@@ -117,7 +117,13 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
+	// Whether a system caller is issuing into another tenant is read before
+	// urlTenant rebinds the request to the URL's tenant.
+	systemIssued := false
+	if caller, err := tenantctx.FromContext(r.Context(), "rest.IAM"); err == nil {
+		systemIssued = tenantctx.IsSystem(caller) && caller != tenantID
+	}
+	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -210,6 +216,15 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The system tenant's one user create in another tenant is the first
+	// owner invite: a pending account bound to the tenant's administrator
+	// role. Anything else is refused, whether or not the tenant has an owner.
+	if systemIssued && !isOwnerInvite(ctx, store, tenantID, opts) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "the system tenant may only invite a tenant's first owner"))
+		return
+	}
+
 	// A pending account is activated through an invite, so the invite store is
 	// resolved before anything is written: failing here leaves nothing behind.
 	// An unwired store is passed on as nil: CreateInvitedUser judges the
@@ -229,7 +244,13 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 	// all live in the service layer, shared with every other transport. The
 	// token is minted by go-qrdb and returned exactly once, here.
 	inviteExpiry := time.Duration(req.InviteExpiryHours) * time.Hour
-	user, inviteToken, invite, err := store.CreateInvitedUser(ctx, tenantID, opts, inviteStore, inviteExpiry)
+	// A system-issued create is a first-owner invite: it rechecks ownership
+	// after the write and refuses, spending the token, if an owner activated.
+	createInvited := store.CreateInvitedUser
+	if systemIssued {
+		createInvited = store.CreateFirstOwnerInvite
+	}
+	user, inviteToken, invite, err := createInvited(ctx, tenantID, opts, inviteStore, inviteExpiry)
 	if err != nil {
 		var rollbackErr *iam.UserRollbackError
 		if errors.As(err, &rollbackErr) {
@@ -300,6 +321,23 @@ func (h *IAMHandler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		InviteExpiresAt: invite.ExpiresAt,
 		InviteURL:       inviteURL,
 	})
+}
+
+// isOwnerInvite reports whether opts describe a first owner invite into
+// tenantID: a pending account whose every role is one of the tenant's owner
+// roles, with at least one role named. A role that cannot be read is not an
+// owner role.
+func isOwnerInvite(ctx context.Context, store *iam.IdentityStore, tenantID string, opts iam.CreateUserOptions) bool {
+	if opts.EffectiveLifecycle() != iam.LifecyclePending || len(opts.Roles) == 0 {
+		return false
+	}
+	for _, roleID := range opts.Roles {
+		role, err := store.GetRole(ctx, tenantID, roleID)
+		if err != nil || !iam.IsTenantOwnerRole(role) {
+			return false
+		}
+	}
+	return true
 }
 
 // GetUser handles GET /api/v1/tenants/{tenant_id}/users/{user_id} - Get a specific user.
@@ -396,6 +434,23 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An update that names roles, an empty list included, replaces the
+	// user's roles, so it also needs roles:assign in the user's tenant, as a
+	// create that names roles does. users:update alone grants no role.
+	if req.Roles != nil && !h.server.authorizePermissionInTenant(w, r, tenantID, "roles", "assign") {
+		return
+	}
+	// An update that sets the account state needs the permission of the
+	// dedicated route for that state change, as users:update alone grants
+	// none: enabling or activating an account (the approve route) takes
+	// users:enable, and disabling it or moving it to any other state (the
+	// reject route) takes users:disable.
+	for _, action := range accountStateActions(req.Enabled, req.Lifecycle) {
+		if !h.server.authorizePermissionInTenant(w, r, tenantID, "users", action) {
+			return
+		}
+	}
+
 	// Get identity store
 	identityStore, ok := h.server.service.(interface {
 		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
@@ -443,6 +498,36 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, http.StatusOK, user)
+}
+
+// accountStateActions returns the users permission actions an update that
+// sets enabled or lifecycle needs, beyond users:update: "enable" to enable an
+// account or make it active, "disable" to disable it or move it to any other
+// state. An update that sets neither needs none.
+func accountStateActions(enabled *bool, lifecycle *iam.Lifecycle) []string {
+	var enable, disable bool
+	if enabled != nil {
+		if *enabled {
+			enable = true
+		} else {
+			disable = true
+		}
+	}
+	if lifecycle != nil {
+		if *lifecycle == iam.LifecycleActive {
+			enable = true
+		} else {
+			disable = true
+		}
+	}
+	var actions []string
+	if enable {
+		actions = append(actions, "enable")
+	}
+	if disable {
+		actions = append(actions, "disable")
+	}
+	return actions
 }
 
 // DeleteUser handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id} - Delete a user.

@@ -19,6 +19,7 @@ package iam_test
 import (
 	"context"
 	"fmt"
+	"sync"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -43,24 +44,51 @@ type pivUser struct {
 // forms): go-qrdb places it on none of its five built-in roles, so the
 // quicbaas module grants it to Admin (pkg/apimodule/module_grants.go,
 // registerRoleGrants). The permission is self-scoped, so the view checks
-// subjects of tenantID only. The user is created and bound by the system
-// admin through the tenant lift, then logs in once; tenantID's deletion
-// removes it. The view holds no gRPC connection, so closing it is a no-op.
+// subjects of tenantID only. The user is tenantID's first owner
+// (tenantOwner), and each view logs in once; tenantID's deletion removes it. The view holds no gRPC connection, so closing it is a no-op.
 func (tc *testCluster) asResolver(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	user := enrollPIVUser(t, tc, tenantID, "resolver")
-
-	binding := map[string]interface{}{"role_id": builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin)}
-	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/roles", tenantID, user.id), binding, nil),
-		"bind the Admin role to the resolver")
-
-	return pivUserView(t, tc, user)
+	return pivUserView(t, tc, tenantOwner(t, tc, tenantID))
 }
 
-// enrollPIVUser has the system admin create a PIV user named after label in
-// tenantID and binds a fixture-CA client certificate to it through the invite
-// flow. The user holds no role.
-func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label string) pivUser {
+// tenantOwners holds, per endpoint and tenant, the owner asResolver enrolled.
+// The system tenant issues a tenant's first owner invite only once, so every
+// later caller in the tenant logs in as that same owner.
+var tenantOwners sync.Map // endpoint|tenantID -> pivUser
+
+// tenantOwner returns tenantID's owner, enrolling it on first use: the system
+// admin creates the user as a pending invite bound to the built-in Admin role
+// (the first owner invite), and the user activates its own invite with its
+// PIV certificate. No role is bound after the user is active.
+func tenantOwner(t *testing.T, tc *testCluster, tenantID string) pivUser {
+	t.Helper()
+	key := tc.httpEndpoint + "|" + tenantID
+	if owner, ok := tenantOwners.Load(key); ok {
+		return owner.(pivUser)
+	}
+	owner := enrollPIVUser(t, tenantOwnerCreator(t, tc, tenantID), tenantID, "resolver",
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	actual, _ := tenantOwners.LoadOrStore(key, owner)
+	return actual.(pivUser)
+}
+
+// tenantOwnerCreator returns the view that creates tenantID's resolver user.
+// A shared tenant already has an active owner (its provisioned admin), so
+// the system tenant may no longer invite another one: that tenant's own
+// admin creates the resolver. A tenant with no owner yet gets its first
+// owner invite from the system admin.
+func tenantOwnerCreator(t *testing.T, tc *testCluster, tenantID string) *testCluster {
+	t.Helper()
+	if sharedTenantAdmin(tenantID) != nil {
+		return tc.asTenantAdmin(t, tenantID)
+	}
+	return tc.asSystemAdmin()
+}
+
+// enrollPIVUser has creator create a PIV user named after label in tenantID,
+// holding roleIDs (none if empty), and binds a fixture-CA client certificate
+// to it through the invite flow.
+func enrollPIVUser(t *testing.T, creator *testCluster, tenantID, label string, roleIDs ...string) pivUser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()
@@ -78,21 +106,28 @@ func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label string) pivUse
 	})
 	require.NoError(t, err, "%s user client certificate", label)
 
-	var user struct {
-		ID          string `json:"id"`
-		InviteToken string `json:"invite_token"`
-	}
-	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
+	// The user is created pending, with its roles in the create request, and
+	// activates its own invite: nobody binds a role to it once it is active.
+	req := map[string]interface{}{
 		"email":        email,
 		"username":     generateUniqueUsername(),
 		"name":         label + " test user",
 		"enabled":      true,
 		"auth_methods": []string{"piv"},
-	}, &user))
+	}
+	if len(roleIDs) > 0 {
+		req["roles"] = roleIDs
+	}
+	var user struct {
+		ID          string `json:"id"`
+		InviteToken string `json:"invite_token"`
+	}
+	require.NoError(t, creator.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), req, &user),
+		"create %s user", label)
 	require.NotEmpty(t, user.ID, "%s user id", label)
 	require.NotEmpty(t, user.InviteToken, "%s user invite token", label)
 
-	require.NoError(t, helpers.ActivateInvitePIV(ctx, tc.httpEndpoint, tenantID, user.InviteToken, issued.CertificatePEM),
+	require.NoError(t, helpers.ActivateInvitePIV(ctx, creator.httpEndpoint, tenantID, user.InviteToken, issued.CertificatePEM),
 		"activate %s user", label)
 
 	return pivUser{id: user.ID, certPEM: issued.CertificatePEM, keyPEM: issued.PrivateKeyPEM}

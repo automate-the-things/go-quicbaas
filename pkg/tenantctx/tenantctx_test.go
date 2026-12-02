@@ -159,7 +159,7 @@ func TestContextForTarget_BindsTheResolvedTenant(t *testing.T) {
 }
 
 func TestAdminTarget_SystemCallerActsInTheNamedTenant(t *testing.T) {
-	ctx, tenantID, err := AdminTarget(WithSystem(context.Background()), "op", "acme")
+	ctx, tenantID, err := AdminTarget(WithSystem(context.Background()), "op", "acme", FirstOwnerInvite, noOwnerProbe)
 	require.NoError(t, err)
 	assert.Equal(t, "acme", tenantID)
 	bound, err := FromContext(ctx, "op")
@@ -167,8 +167,27 @@ func TestAdminTarget_SystemCallerActsInTheNamedTenant(t *testing.T) {
 	assert.Equal(t, "acme", bound)
 }
 
+func noOwnerProbe(context.Context, string) (bool, error) { return false, nil }
+
+func TestAdminTarget_SystemCallerRefusedOnceTheTenantHasAnOwner(t *testing.T) {
+	owned := func(context.Context, string) (bool, error) { return true, nil }
+	_, tenantID, err := AdminTarget(WithSystem(context.Background()), "op", "acme", FirstOwnerInvite, owned)
+	requireForbidden[*CrossTenantError](t, err)
+	assert.Empty(t, tenantID)
+
+	_, tenantID, err = AdminTarget(WithSystem(context.Background()), "op", "acme", Other, noOwnerProbe)
+	requireForbidden[*CrossTenantError](t, err)
+	assert.Empty(t, tenantID)
+}
+
+func TestTarget_SystemCallerRefusedInAnotherTenant(t *testing.T) {
+	tenantID, err := Target(WithSystem(context.Background()), "op", "acme")
+	requireForbidden[*CrossTenantError](t, err)
+	assert.Empty(t, tenantID)
+}
+
 func TestAdminTarget_SystemCallerNamingNothingStaysSystem(t *testing.T) {
-	ctx, tenantID, err := AdminTarget(WithSystem(context.Background()), "op", "")
+	ctx, tenantID, err := AdminTarget(WithSystem(context.Background()), "op", "", FirstOwnerInvite, noOwnerProbe)
 	require.NoError(t, err)
 	assert.Equal(t, SystemTenantID, tenantID)
 	bound, err := FromContext(ctx, "op")
@@ -178,7 +197,7 @@ func TestAdminTarget_SystemCallerNamingNothingStaysSystem(t *testing.T) {
 
 func TestAdminTarget_TenantCallerNamesOnlyItself(t *testing.T) {
 	caller := WithTenant(context.Background(), "acme")
-	ctx, tenantID, err := AdminTarget(caller, "op", "other")
+	ctx, tenantID, err := AdminTarget(caller, "op", "other", FirstOwnerInvite, noOwnerProbe)
 	cross := requireForbidden[*CrossTenantError](t, err)
 	assert.Equal(t, "acme", cross.CallerTenant)
 	assert.Equal(t, "other", cross.TargetTenant)
@@ -198,7 +217,7 @@ func TestDataTarget_SystemCallerIsRefusedATenantsData(t *testing.T) {
 	assert.Empty(t, tenantID)
 	assert.Equal(t, system, ctx)
 
-	_, managed, err := AdminTarget(system, "op", "acme")
+	_, managed, err := AdminTarget(system, "op", "acme", FirstOwnerInvite, noOwnerProbe)
 	require.NoError(t, err)
 	assert.Equal(t, "acme", managed, "the system principal still manages the named tenant")
 }
@@ -219,7 +238,7 @@ func TestDataTarget_TenantCallerReadsItsOwnTenant(t *testing.T) {
 
 func TestAdminTarget_RefusesAnUnboundCallerWhateverItNames(t *testing.T) {
 	for _, requested := range []string{"", "acme", SystemTenantID} {
-		_, tenantID, err := AdminTarget(context.Background(), "op", requested)
+		_, tenantID, err := AdminTarget(context.Background(), "op", requested, FirstOwnerInvite, noOwnerProbe)
 		requireForbidden[*MissingTenantError](t, err)
 		assert.Empty(t, tenantID)
 	}

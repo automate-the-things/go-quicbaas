@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 type recordingProvisioner struct {
@@ -96,7 +98,7 @@ func TestIAMProvisionTenantRequest_ValidateRefusesBadRequests(t *testing.T) {
 func TestIAMServiceWrapper_ProvisionTenant_Delegates(t *testing.T) {
 	want := &IAMProvisionTenantResponse{TenantID: "acme", AdminUserID: 42, AdminPending: true, InviteToken: "tok"}
 	prov := &recordingProvisioner{resp: want}
-	w := &iamServiceWrapper{provider: &mockIAMServiceProvider{provisioner: prov}}
+	w := &iamServiceWrapper{provider: &mockIAMServiceProvider{provisioner: prov, tenantMgr: newTenantNotFoundManager()}}
 
 	req := &IAMProvisionTenantRequest{TenantID: "acme", IsolationType: qrdbsdk.TenantIsolationPrefix, AdminEnrollment: IAMTenantAdminEnrollInvite}
 	got, err := w.ProvisionTenant(context.Background(), req)
@@ -135,9 +137,109 @@ func TestIAMServiceWrapper_ProvisionTenant_ProvisionerMissingOrFailing(t *testin
 	assert.ErrorIs(t, err, lookupErr)
 
 	provErr := stderrors.New("provision failed")
-	w = &iamServiceWrapper{provider: &mockIAMServiceProvider{provisioner: &recordingProvisioner{err: provErr}}}
+	w = &iamServiceWrapper{provider: &mockIAMServiceProvider{provisioner: &recordingProvisioner{err: provErr}, tenantMgr: newTenantNotFoundManager()}}
 	_, err = w.ProvisionTenant(ctx, req)
 	assert.ErrorIs(t, err, provErr)
+}
+
+// newTenantNotFoundManager is a tenant manager that knows no tenant, so the
+// tenant being provisioned is new and has no owner.
+func newTenantNotFoundManager() *mockTenantManager {
+	return &mockTenantManager{getFn: func(_ context.Context, id string) (*iam.Tenant, error) {
+		return nil, iam.NewTenantNotFoundError(id)
+	}}
+}
+
+// newOwnedTenantStore is an identity store in which tenant acme has an
+// active owner, alice, holding the tenant administrator role.
+func newOwnedTenantStore(t *testing.T) *iam.IdentityStore {
+	t.Helper()
+	ctx := context.Background()
+	mem := iam.NewMemoryStorage()
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+	owner, err := store.CreateRole(ctx, "acme", iam.CreateRoleOptions{Name: string(iam.AdminRoleTenantAdmin)})
+	require.NoError(t, err)
+	_, err = store.CreateUser(ctx, "acme", iam.CreateUserOptions{
+		Email: "alice@acme.test", Username: "alice", Roles: []string{owner.ID}, Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	has, err := store.HasActiveOwner(ctx, "acme")
+	require.NoError(t, err)
+	require.True(t, has, "acme has an active owner")
+	return store
+}
+
+// Provisioning names the tenant's administrator. Once the tenant has an
+// active owner, provisioning it again, under another admin username, is
+// refused before the provisioner runs, so no user is created.
+func TestIAMServiceWrapper_ProvisionTenant_RefusesOwnedTenant(t *testing.T) {
+	ctx := tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID)
+	store := newOwnedTenantStore(t)
+	prov := &recordingProvisioner{resp: &IAMProvisionTenantResponse{TenantID: "acme"}}
+	w := &iamServiceWrapper{provider: &mockIAMServiceProvider{
+		provisioner: prov, tenantMgr: &mockTenantManager{}, identityStore: store,
+	}}
+
+	req := &IAMProvisionTenantRequest{
+		TenantID: "acme", IsolationType: qrdbsdk.TenantIsolationPrefix,
+		AdminEnrollment: IAMTenantAdminEnrollInvite, AdminUsername: "mallory",
+	}
+	_, err := w.ProvisionTenant(ctx, req)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, errors.ErrForbidden), "an owned tenant is refused as forbidden: %v", err)
+	var cross *tenantctx.CrossTenantError
+	require.True(t, stderrors.As(err, &cross), "the refusal is the cross-tenant refusal: %v", err)
+	assert.Equal(t, tenantctx.SystemTenantID, cross.CallerTenant)
+	assert.Equal(t, "acme", cross.TargetTenant)
+	assert.Nil(t, prov.got, "a refused provisioning never reaches the provisioner")
+
+	users, err := store.ListUsers(ctx, "acme", iam.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	require.Len(t, users, 1, "no user was created")
+	assert.Equal(t, "alice", users[0].Username)
+}
+
+// A tenant that exists but has no active owner, and a tenant that does not
+// exist yet, are still provisioned.
+func TestIAMServiceWrapper_ProvisionTenant_OwnerlessTenantIsProvisioned(t *testing.T) {
+	ctx := context.Background()
+	req := &IAMProvisionTenantRequest{TenantID: "beta", IsolationType: qrdbsdk.TenantIsolationPrefix, AdminEnrollment: IAMTenantAdminEnrollInvite}
+
+	prov := &recordingProvisioner{resp: &IAMProvisionTenantResponse{TenantID: "beta"}}
+	w := &iamServiceWrapper{provider: &mockIAMServiceProvider{
+		provisioner: prov, tenantMgr: &mockTenantManager{}, identityStore: newOwnedTenantStore(t),
+	}}
+	_, err := w.ProvisionTenant(ctx, req)
+	require.NoError(t, err, "an existing tenant with no owner")
+	assert.Same(t, req, prov.got)
+
+	prov = &recordingProvisioner{resp: &IAMProvisionTenantResponse{TenantID: "beta"}}
+	w = &iamServiceWrapper{provider: &mockIAMServiceProvider{provisioner: prov, tenantMgr: newTenantNotFoundManager()}}
+	_, err = w.ProvisionTenant(ctx, req)
+	require.NoError(t, err, "a tenant that does not exist yet")
+	assert.Same(t, req, prov.got)
+}
+
+// Ownership that cannot be established counts as an owner existing.
+func TestIAMServiceWrapper_ProvisionTenant_OwnerUnknownIsRefused(t *testing.T) {
+	ctx := context.Background()
+	req := &IAMProvisionTenantRequest{TenantID: "acme", IsolationType: qrdbsdk.TenantIsolationPrefix, AdminEnrollment: IAMTenantAdminEnrollInvite}
+	cases := map[string]*mockIAMServiceProvider{
+		"no tenant manager":          {},
+		"tenant manager fails":       {tenantMgrErr: stderrors.New("down")},
+		"tenant lookup fails":        {tenantMgr: &mockTenantManager{getFn: func(context.Context, string) (*iam.Tenant, error) { return nil, stderrors.New("down") }}},
+		"existing tenant, no store":  {tenantMgr: &mockTenantManager{}},
+		"existing tenant, store err": {tenantMgr: &mockTenantManager{}, identityStoreErr: stderrors.New("down")},
+	}
+	for name, provider := range cases {
+		t.Run(name, func(t *testing.T) {
+			prov := &recordingProvisioner{}
+			provider.provisioner = prov
+			_, err := (&iamServiceWrapper{provider: provider}).ProvisionTenant(ctx, req)
+			assert.True(t, errors.Is(err, errors.ErrForbidden), "refused: %v", err)
+			assert.Nil(t, prov.got, "never reaches the provisioner")
+		})
+	}
 }
 
 func TestIAMServiceAdapter_GetTenantProvisioner(t *testing.T) {

@@ -40,7 +40,9 @@ import (
 // no-op.
 func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	admin := tc.asSystemAdmin()
+	// The auditor is created and bound by the tenant's owner: the system
+	// tenant has no reach into an owned tenant's users or roles.
+	admin := tc.inTenant(t, tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()

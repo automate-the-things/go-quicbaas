@@ -68,7 +68,7 @@ func TestPolicyCRUD(t *testing.T) {
 		}
 
 		var created iam.Policy
-		err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created)
+		err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created)
 		require.NoError(t, err)
 
 		assert.Equal(t, policyName, created.Metadata.Name)
@@ -80,7 +80,7 @@ func TestPolicyCRUD(t *testing.T) {
 	// Get policy
 	t.Run("Get", func(t *testing.T) {
 		var policy iam.Policy
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), &policy)
 		require.NoError(t, err)
 
 		assert.Equal(t, policyName, policy.Metadata.Name)
@@ -93,7 +93,7 @@ func TestPolicyCRUD(t *testing.T) {
 			Policies []iam.Policy `json:"policies"`
 			Cursor   string       `json:"cursor"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), &resp)
 		require.NoError(t, err)
 
 		found := false
@@ -139,7 +139,7 @@ func TestPolicyCRUD(t *testing.T) {
 		}
 
 		var updated iam.Policy
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), updateReq, &updated)
+		err := cluster.inTenant(t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, "Updated policy description", updated.Metadata.Description)
@@ -149,11 +149,11 @@ func TestPolicyCRUD(t *testing.T) {
 
 	// Delete policy
 	t.Run("Delete", func(t *testing.T) {
-		err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
+		err := cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policyName))
 		assert.NoError(t, err, "Deleted policy should not be found")
 	})
 }
@@ -286,7 +286,7 @@ func TestPolicyValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var policy iam.Policy
-			err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), tt.policy, &policy)
+			err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), tt.policy, &policy)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -294,7 +294,7 @@ func TestPolicyValidation(t *testing.T) {
 				assert.NoError(t, err)
 				// Clean up valid policy
 				if err == nil {
-					cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policy.Metadata.Name))
+					cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/policies/%s", tenantID, policy.Metadata.Name))
 				}
 			}
 		})
@@ -340,7 +340,7 @@ func TestPolicyEvaluation(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Test policy evaluation
 	checkReq := map[string]interface{}{
@@ -408,7 +408,7 @@ func TestPolicyPriority(t *testing.T) {
 	}
 
 	var deny iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), denyPolicy, &deny))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), denyPolicy, &deny))
 
 	// Create lower-priority allow policy
 	allowPolicy := map[string]interface{}{
@@ -435,7 +435,7 @@ func TestPolicyPriority(t *testing.T) {
 	}
 
 	var allow iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), allowPolicy, &allow))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), allowPolicy, &allow))
 
 	// Test that deny takes precedence
 	checkReq := map[string]interface{}{
@@ -499,7 +499,7 @@ func TestPolicyConditions(t *testing.T) {
 		}
 
 		var created iam.Policy
-		require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+		require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 		// Test with matching attribute
 		checkReq := map[string]interface{}{
@@ -574,7 +574,7 @@ func TestPolicyResourcePatterns(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	tests := []struct {
 		resource string
@@ -649,7 +649,7 @@ func TestPolicyTimeConditions(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	// Note: Actual time-based evaluation would require passing current time in context
 	// This is a structural test to ensure the policy is created correctly
@@ -711,7 +711,7 @@ func TestPolicyNetworkConditions(t *testing.T) {
 	}
 
 	var created iam.Policy
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	assert.Equal(t, "office-network-only", created.Metadata.Name)
 	assert.Len(t, created.Spec.Rules, 1)
