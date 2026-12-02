@@ -1413,20 +1413,26 @@ func (k *kvService) Watch(ctx context.Context, req *WatchRequest, stream chan<- 
 		for {
 			select {
 			case <-ctx.Done():
-				// Send canceled response
-				stream <- &WatchResponse{
+				// Send canceled response; never block on a reader that left.
+				select {
+				case stream <- &WatchResponse{
 					WatchID:      watchID,
 					Canceled:     true,
 					CancelReason: ctx.Err().Error(),
+				}:
+				default:
 				}
 				return
 			case event, ok := <-eventCh:
 				if !ok {
 					// Channel closed, watch ended
-					stream <- &WatchResponse{
+					select {
+					case stream <- &WatchResponse{
 						WatchID:      watchID,
 						Canceled:     true,
 						CancelReason: "watch closed",
+					}:
+					default:
 					}
 					return
 				}
