@@ -429,6 +429,7 @@ func TestProcessExpiredDeletions_SealedTenantDoesNotBlockOthers(t *testing.T) {
 	report, err := manager.ProcessExpiredDeletions(ctx, time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.Processed)
+	assert.Equal(t, 1, report.FailedTenants, "the sealed tenant is reported")
 	assert.Equal(t, DeletionStatusCompleted, deletionStatus(t, manager, req.ID))
 	_, err = manager.deps.UserStorage.GetUser(ctx, "acme", 801)
 	require.Error(t, err, "the healthy tenant's expired request must be erased")

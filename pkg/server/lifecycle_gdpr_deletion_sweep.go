@@ -88,9 +88,9 @@ func (s *Server) sweepExpiredDeletions(ctx context.Context, processor expiredDel
 	if err != nil {
 		s.logger.WithError(err).Warn("gdpr: expired deletion request pass failed")
 	}
-	if report.Processed > 0 || report.Failed > 0 {
-		s.logger.Infof("Processed %d expired GDPR deletion request(s); %d failed and remain for review or retry",
-			report.Processed, report.Failed)
+	if report.Processed > 0 || report.Failed > 0 || report.FailedTenants > 0 {
+		s.logger.Infof("Processed %d expired GDPR deletion request(s); %d failed and remain for review or retry; %d tenant(s) could not be listed",
+			report.Processed, report.Failed, report.FailedTenants)
 	}
 }
 

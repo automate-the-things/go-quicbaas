@@ -934,6 +934,15 @@ func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, no
 type ExpiredDeletionReport struct {
 	Processed int
 	Failed    int
+	// FailedTenants is the number of tenants whose requests could not be
+	// listed this pass; the next pass retries them.
+	FailedTenants int
+}
+
+// deletionTenantLister is implemented by a deletion storage that lists one
+// tenant at a time, so the sweep can go past a tenant it cannot reach.
+type deletionTenantLister interface {
+	DeletionTenants(ctx context.Context) ([]string, error)
 }
 
 // ProcessExpiredDeletions processes every pending deletion request, across
@@ -949,21 +958,52 @@ func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time
 
 	// ProcessDeletion takes m.mu for each request, so the listing runs
 	// without it.
-	pending, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
-		Status: DeletionStatusPending,
-	})
-	if err != nil {
-		return report, api.NewOperationFailedError("list pending deletion requests", err)
-	}
-	processing, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
-		Status: DeletionStatusProcessing,
-	})
-	if err != nil {
-		return report, api.NewOperationFailedError("list processing deletion requests", err)
+	if lister, ok := m.deps.DeletionStorage.(deletionTenantLister); ok {
+		tenantIDs, err := lister.DeletionTenants(ctx)
+		if err != nil {
+			return report, api.NewOperationFailedError("list pending deletion requests", err)
+		}
+		// Each tenant is listed on its own: a tenant that cannot be reached
+		// (a sealed barrier tenant) is counted and the pass goes on.
+		for _, tid := range tenantIDs {
+			pending, processing, err := m.listSweepDeletions(ctx, tid)
+			if err != nil {
+				report.FailedTenants++
+				continue
+			}
+			if err := m.processListedDeletions(ctx, now, pending, processing, &report); err != nil {
+				return report, err
+			}
+		}
+		return report, nil
 	}
 
+	pending, processing, err := m.listSweepDeletions(ctx, "")
+	if err != nil {
+		return report, err
+	}
 	err = m.processListedDeletions(ctx, now, pending, processing, &report)
 	return report, err
+}
+
+// listSweepDeletions lists the pending and processing requests of tenantID,
+// or of every tenant when tenantID is empty.
+func (m *GDPRManager) listSweepDeletions(ctx context.Context, tenantID string) (pending, processing []*DataDeletionRequest, err error) {
+	pending, err = m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		TenantID: tenantID,
+		Status:   DeletionStatusPending,
+	})
+	if err != nil {
+		return nil, nil, api.NewOperationFailedError("list pending deletion requests", err)
+	}
+	processing, err = m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		TenantID: tenantID,
+		Status:   DeletionStatusProcessing,
+	})
+	if err != nil {
+		return nil, nil, api.NewOperationFailedError("list processing deletion requests", err)
+	}
+	return pending, processing, nil
 }
 
 // processListedDeletions runs the expired pending requests and reclaims the

@@ -615,6 +615,11 @@ func (s *BackendDeletionStorage) UpdateDeletionRequest(ctx context.Context, req 
 	return s.kv.Put(ctx, deletionRecKey(fullID), data)
 }
 
+// DeletionTenants returns the tenants a sweep lists one at a time.
+func (s *BackendDeletionStorage) DeletionTenants(ctx context.Context) ([]string, error) {
+	return sweepTenantIDs(ctx, s.tenants)
+}
+
 // UpdateDeletionRequestIf writes req only when cond holds for the stored
 // record and the record is unchanged at the write, decided by the store's
 // compare-and-swap. A store without one refuses the write.
