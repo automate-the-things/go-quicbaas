@@ -22,9 +22,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,6 +108,42 @@ func TestCompute_Images_Cached(t *testing.T) {
 	second, err := c.Compute().Images()
 	require.NoError(t, err)
 	require.Same(t, first, second)
+}
+
+func TestCompute_Images_CloseReleasesConnections(t *testing.T) {
+	srv := httptest.NewUnstartedServer(&registryRecorder{})
+	var closed atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			closed.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NoError(t, ic.Ping(context.Background()))
+	require.Zero(t, closed.Load())
+
+	require.NoError(t, c.Close())
+	require.Eventually(t, func() bool { return closed.Load() >= 1 }, 5*time.Second, 10*time.Millisecond,
+		"the registry connection stayed open after Client.Close")
+}
+
+func TestCompute_Images_AfterCloseFails(t *testing.T) {
+	srv := httptest.NewTLSServer(&registryRecorder{})
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	require.NoError(t, c.Close())
+
+	ic, err := c.Compute().Images()
+	require.Error(t, err)
+	require.Nil(t, ic)
 }
 
 // newTestClientCert generates an ECDSA P-256 CA and a client leaf it signs.
