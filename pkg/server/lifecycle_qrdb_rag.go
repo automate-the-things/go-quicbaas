@@ -145,6 +145,39 @@ func qrdbRAGRemoveChunks(ctx context.Context, kv qrdbrag.KVStore, vectors qrdbRA
 	return nil
 }
 
+// qrdbRAGCleanupKey is the node's own key (not a go-qrdb mirror) recording how
+// many ordinals a document may still hold while a re-ingest's stale-chunk
+// cleanup is pending. go-qrdb's List keeps only ":meta" keys, so it is never
+// listed as a document.
+func qrdbRAGCleanupKey(namespace, docID string) string {
+	return "rag:" + namespace + ":" + docID + ":cleanup"
+}
+
+// qrdbRAGCleanupMarker is the cleanup key's value: ordinals [0, Through) may
+// still be stored for the document.
+type qrdbRAGCleanupMarker struct {
+	Through int `json:"Through"`
+}
+
+// qrdbRAGPendingCleanup returns the ordinal bound of a document's pending
+// stale-chunk cleanup, or 0 when none is pending. A read or decode failure is
+// returned.
+func qrdbRAGPendingCleanup(ctx context.Context, kv qrdbrag.KVStore, namespace, docID string) (int, error) {
+	b, err := kv.Get(ctx, qrdbRAGCleanupKey(namespace, docID))
+	var nf *qrdbservice.KeyNotFoundError
+	if errors.As(err, &nf) || (err == nil && len(b) == 0) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read cleanup marker: %w", err)
+	}
+	var m qrdbRAGCleanupMarker
+	if err := json.Unmarshal(b, &m); err != nil {
+		return 0, fmt.Errorf("decode cleanup marker: %w", err)
+	}
+	return m.Through, nil
+}
+
 // qrdbRAGVectorDeleter removes a document's chunk vectors. A vector that is
 // already gone is not a failure, so a retry after a partial delete finishes.
 type qrdbRAGVectorDeleter interface {
@@ -253,9 +286,12 @@ func (s *qrdbRAGService) Close() error {
 }
 
 // DeleteDocument removes a document's chunk vectors, then its chunk entries,
-// then its metadata. The metadata goes last, so a failure at any step leaves
-// the document listed and a retry finishes the delete. Every failure is
-// returned as a RAGDeleteError.
+// then its cleanup marker, then its metadata. The ordinals removed reach the
+// larger of the published count and a pending cleanup marker, which keeps the
+// old count of a shrinking re-ingest until its stale ordinals are gone. The
+// metadata goes last, so a failure at any step leaves the document listed and
+// a retry finishes the delete. Every failure, an unreadable metadata or marker
+// included, is returned as a RAGDeleteError.
 func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.DeleteRAGDocumentRequest) (*qrdbservice.DeleteRAGDocumentResponse, error) {
 	if s.closed.Load() {
 		return nil, &qrdbservice.RAGServiceClosedError{}
@@ -270,7 +306,17 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 	if !found {
 		return nil, &qrdbservice.RAGDocumentNotFoundError{ID: req.DocumentID, Namespace: req.Namespace}
 	}
-	if err := qrdbRAGRemoveChunks(ctx, s.kv, s.vectors, req.Namespace, req.DocumentID, 0, count); err != nil {
+	// A pending cleanup marker bounds ordinals a failed shrinking re-ingest
+	// left past the published count; they go with the document.
+	pending, err := qrdbRAGPendingCleanup(ctx, s.kv, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	if err := qrdbRAGRemoveChunks(ctx, s.kv, s.vectors, req.Namespace, req.DocumentID, 0, max(count, pending)); err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	var nf *qrdbservice.KeyNotFoundError
+	if err := s.kv.Delete(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID)); err != nil && !errors.As(err, &nf) {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
 	}
 	if err := s.kv.Delete(ctx, qrdbRAGDocMetaKey(req.Namespace, req.DocumentID)); err != nil {
@@ -281,7 +327,9 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 
 // qrdbRAGIngestor adapts go-qrdb's rag.Ingestor to the service layer's
 // RAGIngestor. go-qrdb's Ingestor overwrites a document's chunks and count
-// but keeps ordinals past the new count; the adapter removes them.
+// but keeps ordinals past the new count; the adapter removes them. A cleanup
+// marker written before the ingest keeps the old count until those ordinals
+// are gone, so a failed cleanup is finished by the retry or a delete.
 type qrdbRAGIngestor struct {
 	in      *qrdbrag.Ingestor
 	kv      qrdbrag.KVStore
@@ -291,7 +339,9 @@ type qrdbRAGIngestor struct {
 var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
 
 // Ingest maps the service request onto the pipeline's, chunk configuration
-// included, and the pipeline's response back.
+// included, and the pipeline's response back. Before the pipeline publishes
+// the new count it records the old one in the document's cleanup marker, and
+// it removes the marker only once the stale ordinals are gone.
 func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDocumentRequest) (*qrdbservice.RAGIngestResult, error) {
 	ragReq := &qrdbrag.IngestRequest{
 		Document: &qrdbrag.Document{
@@ -317,13 +367,36 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	if metaErr != nil {
 		return nil, fmt.Errorf("document %q: %w", req.DocumentID, metaErr)
 	}
+	// A cleanup an earlier ingest left unfinished still bounds the ordinals.
+	pending, err := qrdbRAGPendingCleanup(ctx, a.kv, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
+	}
+	old := max(oldCount, pending)
+	// The marker is durable before go-qrdb publishes the new count, so the
+	// old count survives a failed cleanup for the retry or a delete.
+	if old > 0 {
+		b, err := json.Marshal(qrdbRAGCleanupMarker{Through: old})
+		if err != nil {
+			return nil, fmt.Errorf("document %q: encode cleanup marker: %w", req.DocumentID, err)
+		}
+		if err := a.kv.Put(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID), b); err != nil {
+			return nil, fmt.Errorf("document %q: write cleanup marker: %w", req.DocumentID, err)
+		}
+	}
 	resp, err := a.in.Ingest(ctx, ragReq)
 	if err != nil {
 		return nil, err
 	}
 	// The new chunks and count are written; drop the old ordinals past them.
-	if err := qrdbRAGRemoveChunks(ctx, a.kv, a.vectors, req.Namespace, req.DocumentID, resp.ChunkCount, oldCount); err != nil {
+	// On failure the marker stays, and the retry or a delete finishes it.
+	if err := qrdbRAGRemoveChunks(ctx, a.kv, a.vectors, req.Namespace, req.DocumentID, resp.ChunkCount, old); err != nil {
 		return nil, fmt.Errorf("document %q re-ingested, but its stale chunks were not removed: %w", req.DocumentID, err)
+	}
+	if old > 0 {
+		if err := a.kv.Delete(ctx, qrdbRAGCleanupKey(req.Namespace, req.DocumentID)); err != nil {
+			return nil, fmt.Errorf("document %q re-ingested and its stale chunks removed, but its cleanup marker was not removed: %w", req.DocumentID, err)
+		}
 	}
 	return &qrdbservice.RAGIngestResult{
 		DocumentID: resp.DocumentID,
