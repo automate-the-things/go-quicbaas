@@ -289,9 +289,10 @@ func TestRemoteHandler_TheFiringNodeKeepsAFailedHistoryWritePending(t *testing.T
 	assertPendingHistoryWritten(t, storage.mockJobStorage, job.ID)
 }
 
-// TestRemoteHandler_TheFiringNodeReportsALostHistoryRecord: when neither the
-// history write nor keeping it pending succeeds, the worker is told.
-func TestRemoteHandler_TheFiringNodeWritesALostHistoryRecordAgain(t *testing.T) {
+// TestRemoteHandler_TheFiringNodeKeepsAnAcknowledgedResultPending: the
+// guarded outcome write carries the run's history record, so a result the
+// worker is told was recorded survives the failure of every write after it.
+func TestRemoteHandler_TheFiringNodeKeepsAnAcknowledgedResultPending(t *testing.T) {
 	storage := newConcludingStorage()
 	firing := clusteredNode(t, storage, "node-1")
 	job := seedRunningJob(t, storage.mockJobStorage, remoteJob(time.Minute))
@@ -312,13 +313,19 @@ func TestRemoteHandler_TheFiringNodeWritesALostHistoryRecordAgain(t *testing.T) 
 	if err := firing.CompleteRemoteRun(ctx, ref, &JobResult{Success: true, Message: "renewed"}, nil); err != nil {
 		t.Fatalf("a completion whose outcome committed but whose history was lost: %v, want it recorded", err)
 	}
-	// The storage recovers: the engine writes the lost record again, and
-	// only the record.
+	waitDone(t, done)
+	// The storage recovers: a flush writes the record, and only the record.
 	storage.errMu.Lock()
 	storage.saveExecutionErr = nil
 	storage.getJobErr = nil
 	storage.errMu.Unlock()
-	waitDone(t, done)
+	if stored := storedJob(t, storage.mockJobStorage, job.ID); len(stored.PendingHistory) != 1 ||
+		stored.PendingHistory[0].Output != "renewed" {
+		t.Fatalf("pending history after the acknowledgement = %+v, want the one record of the result", stored.PendingHistory)
+	}
+	if err := firing.flushPendingHistory(context.Background(), storedJob(t, storage.mockJobStorage, job.ID)); err != nil {
+		t.Fatalf("flushPendingHistory: %v", err)
+	}
 	executions := history(t, storage.mockJobStorage, job.ID)
 	if len(executions) != 1 || executions[0].Output != "renewed" {
 		t.Fatalf("history after the storage recovered = %+v, want the one record of the result", executions)

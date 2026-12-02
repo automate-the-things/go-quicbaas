@@ -272,7 +272,6 @@ func (s *SchedulerEngine) awaitRemoteRetry(ctx context.Context, base Job, starte
 		}
 		w.answer(remoteAnswer(w.ref, res, false))
 		if res.err == nil {
-			s.retryLostHistory(ctx, &job, res)
 			return
 		}
 		prev = w
@@ -447,12 +446,6 @@ func (s *SchedulerEngine) completeRemoteRunElsewhere(ctx context.Context, ref Re
 		s.handleJobError(ctx, job, exec, o.err)
 	} else {
 		s.handleJobSuccess(ctx, job, exec, o.result)
-	}
-	if res.lostHistory != nil {
-		// The outcome committed and is not taken again; the history record
-		// it lost is written again after the worker is answered, whatever
-		// becomes of the worker's request.
-		go s.retryLostHistory(context.WithoutCancel(ctx), job, res)
 	}
 	return remoteAnswer(ref, res, false)
 }

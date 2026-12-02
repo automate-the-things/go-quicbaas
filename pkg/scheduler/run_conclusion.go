@@ -184,10 +184,6 @@ type ownRunResult struct {
 	// err is a failed write of the run's outcome: the job does not carry
 	// it, so the worker reports it again.
 	err error
-	// lostHistory is the history record of an outcome that committed but
-	// could not be written, nor kept pending on the job. The outcome is
-	// not applied again: only this record is written again (retryLostHistory).
-	lostHistory *JobExecution
 }
 
 func withOwnRun(ctx context.Context, own ownRun) context.Context {
@@ -212,96 +208,71 @@ func (r *ownRunResult) noteWriteError(err error) {
 	}
 }
 
-// historyWriteFailed handles a run's history write that failed after its
-// outcome was written. For a run whose result a caller waits on (a remote
-// worker's completion), the record is kept pending on the job, where the
-// next execution or any recovery writes it; only if that also fails is the
-// caller told the result was not recorded. Other runs keep the best-effort
-// history they had.
-func (s *SchedulerEngine) historyWriteFailed(ctx context.Context, job *Job, exec *JobExecution, err error) {
-	res := runResultOf(ctx)
-	if res == nil {
-		return
+// withRunHistory makes a remote run's history record part of its outcome:
+// the outcome write also appends the record to the job's PendingHistory, so
+// a result the worker is told was recorded is durable before it is
+// acknowledged, whatever the history write that follows does. Other runs
+// keep the best-effort history they had.
+func (s *SchedulerEngine) withRunHistory(ctx context.Context, apply runOutcome, exec *JobExecution) runOutcome {
+	if runResultOf(ctx) == nil {
+		return apply
 	}
-	if keepErr := s.keepHistoryPending(ctx, job, exec); keepErr != nil {
-		// The outcome has committed: the worker's report is recorded and is
-		// not taken again. Only the history record is still to be written.
-		s.logWarn("Job %d: the history of its run started %s could not be written (%v) nor kept pending (%v); it is written again",
-			job.ID, exec.StartedAt, err, keepErr)
-		rec := *exec
-		res.lostHistory = &rec
-	}
-}
-
-// retryLostHistory writes again the history record of a remote run whose
-// outcome committed but whose history could neither be written nor kept
-// pending, until one of the two succeeds, the engine stops, or the storage
-// timeout passes. The outcome itself is never applied again.
-func (s *SchedulerEngine) retryLostHistory(ctx context.Context, job *Job, res *ownRunResult) {
-	if res == nil || res.lostHistory == nil {
-		return
-	}
-	exec := res.lostHistory
-	res.lostHistory = nil
 	if exec.ID == 0 {
-		// One identity for every attempt, so a record that was stored by an
-		// attempt that reported failure is replaced, not duplicated.
+		// One identity for the pending copy and every write of the record,
+		// so a record written more than once is replaced, not duplicated.
 		if id, err := stableExecutionID(exec.EndedAt); err == nil {
 			exec.ID = id
 		}
 	}
-	giveUp := time.Now().Add(s.config.DefaultTimeout)
-	backoff := 50 * time.Millisecond
-	for {
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			s.logWarn("Job %d: the engine stopped before the history of its run started %s was written", job.ID, exec.StartedAt)
-			return
-		case <-timer.C:
-		}
-		storageCtx, cancel := s.outcomeContext(ctx)
-		err := s.storage.SaveExecution(storageCtx, exec)
-		if err != nil {
-			s.storageErrors.Add(1)
-			err = s.keepHistoryPending(storageCtx, job, exec)
-		}
-		cancel()
-		if err == nil {
-			return
-		}
-		if time.Now().After(giveUp) {
-			s.logError("Job %d: the history of its run started %s was not written: %v", job.ID, exec.StartedAt, err)
-			return
-		}
-		if backoff *= 2; backoff > time.Second {
-			backoff = time.Second
-		}
+	rec := *exec
+	return func(j *Job) {
+		apply(j)
+		j.PendingHistory = append(append([]*JobExecution(nil), j.PendingHistory...), &rec)
 	}
 }
 
-// keepHistoryPending appends exec to the job's PendingHistory under a
-// stable ID. An absent job keeps nothing. The write is taken under the job's
-// stripe lock, as every other single-node write of the job is.
-func (s *SchedulerEngine) keepHistoryPending(ctx context.Context, job *Job, exec *JobExecution) error {
+// writeRunHistory writes the history record of a run whose outcome has
+// committed. A remote run's record already rides on the job as pending
+// history (withRunHistory): once it is written it is taken off the job, and
+// while either write fails it stays pending, so the acknowledged result is
+// never lost: the next flush of the job's pending history writes it.
+func (s *SchedulerEngine) writeRunHistory(ctx context.Context, job *Job, exec *JobExecution) {
+	err := s.storage.SaveExecution(ctx, exec)
+	if err != nil {
+		s.storageErrors.Add(1)
+	}
+	if runResultOf(ctx) == nil {
+		return
+	}
+	if err == nil {
+		err = s.dropPendingRecord(ctx, job, exec)
+	}
+	if err != nil {
+		// The outcome has committed with the record pending on the job: the
+		// worker's report is recorded and is not taken again, and the next
+		// flush of the job's pending history writes the record.
+		s.logWarn("Job %d: the history of its run started %s could not be written (%v); it stays pending on the job",
+			job.ID, exec.StartedAt, err)
+	}
+}
+
+// dropPendingRecord takes a written history record off the job's
+// PendingHistory. An absent job keeps nothing. The write is taken under the
+// job's stripe lock, as every other single-node write of the job is.
+func (s *SchedulerEngine) dropPendingRecord(ctx context.Context, job *Job, exec *JobExecution) error {
 	lock := s.jobLock(job.ID)
 	lock.Lock()
 	defer lock.Unlock()
 
-	rec := *exec
-	if rec.ID == 0 {
-		id, err := stableExecutionID(rec.EndedAt)
-		if err != nil {
-			return err
-		}
-		rec.ID = id
-	}
 	_, err := s.mutateJob(ctx, job.ID, JobTenantID(job), func(held *Job) (*Job, error) {
 		next := *held
-		next.PendingHistory = append(append([]*JobExecution(nil), held.PendingHistory...), &rec)
+		next.PendingHistory = withoutRecords(held.PendingHistory, []*JobExecution{exec})
 		return &next, nil
 	})
+	if isJobNotFound(err) {
+		// The job is gone, and its history with it.
+		return nil
+	}
 	return err
 }
 

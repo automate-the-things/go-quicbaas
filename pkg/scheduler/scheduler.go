@@ -1701,9 +1701,6 @@ func (s *SchedulerEngine) executeJob(ctx context.Context, job *Job, claimedFirin
 			if !interrupted && remoteRes.err != nil && s.concluder == nil {
 				s.awaitRemoteRetry(ctx, runBase, exec.StartedAt, waiter, timeout)
 			}
-			// An outcome that committed is not taken again; a history
-			// record it lost is written again here.
-			s.retryLostHistory(ctx, job, remoteRes)
 		}
 	}
 	recordResultUnlessTimedOut := func(res struct {
@@ -1810,14 +1807,11 @@ func (s *SchedulerEngine) handleInterruptedRun(ctx context.Context, job *Job, ex
 
 	s.logWarn("Job %d (%s) interrupted by scheduler shutdown; re-armed for %s",
 		job.ID, job.Name, job.NextRun)
-	if !s.persistJobOutcome(storageCtx, job, apply) {
+	if !s.persistJobOutcome(storageCtx, job, s.withRunHistory(storageCtx, apply, exec)) {
 		// Another writer concluded this run: its record and history stand.
 		return
 	}
-	if err := s.storage.SaveExecution(storageCtx, exec); err != nil {
-		s.storageErrors.Add(1)
-		s.historyWriteFailed(storageCtx, job, exec, err)
-	}
+	s.writeRunHistory(storageCtx, job, exec)
 }
 
 // handleJobSuccess processes a successful job execution.
@@ -1857,14 +1851,11 @@ func (s *SchedulerEngine) handleJobSuccess(ctx context.Context, job *Job, exec *
 
 	// Persist the outcome under the job's stripe lock so a concurrent
 	// cancel or delete cannot be clobbered by this write.
-	if !s.persistJobOutcome(storageCtx, job, apply) {
+	if !s.persistJobOutcome(storageCtx, job, s.withRunHistory(storageCtx, apply, exec)) {
 		// Another writer concluded this run: its record and history stand.
 		return
 	}
-	if err := s.storage.SaveExecution(storageCtx, exec); err != nil {
-		s.storageErrors.Add(1)
-		s.historyWriteFailed(storageCtx, job, exec, err)
-	}
+	s.writeRunHistory(storageCtx, job, exec)
 	s.successCount.Add(1)
 }
 
@@ -2024,14 +2015,11 @@ func (s *SchedulerEngine) handleJobError(ctx context.Context, job *Job, exec *Jo
 
 	// Persist the outcome under the job's stripe lock so a concurrent
 	// cancel or delete cannot be clobbered by this write.
-	if !s.persistJobOutcome(storageCtx, job, apply) {
+	if !s.persistJobOutcome(storageCtx, job, s.withRunHistory(storageCtx, apply, exec)) {
 		// Another writer concluded this run: its record and history stand.
 		return
 	}
-	if storageErr := s.storage.SaveExecution(storageCtx, exec); storageErr != nil {
-		s.storageErrors.Add(1)
-		s.historyWriteFailed(storageCtx, job, exec, storageErr)
-	}
+	s.writeRunHistory(storageCtx, job, exec)
 	s.failureCount.Add(1)
 }
 

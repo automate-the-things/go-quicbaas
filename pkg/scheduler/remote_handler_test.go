@@ -160,12 +160,13 @@ func TestRemoteHandler_AStandaloneEngineReportsAFailedOutcomeWrite(t *testing.T)
 	}
 }
 
-// TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain: the
-// outcome write succeeds but the history record can neither be written nor
-// kept pending. The outcome committed, so the run is not reopened for the
+// TestRemoteHandler_AStandaloneEngineKeepsAnAcknowledgedResultPending: the
+// outcome write succeeds, then the history write and every later job write
+// fail. The outcome committed, so the run is not reopened for the
 // worker's report: the report is recorded once, a second one is refused, and
-// only the lost record is written again once the storage recovers.
-func TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain(t *testing.T) {
+// the result is durable on the job as pending history, so the next flush
+// writes it once the storage recovers.
+func TestRemoteHandler_AStandaloneEngineKeepsAnAcknowledgedResultPending(t *testing.T) {
 	storage := newMockJobStorage()
 	var failLater sync.Once
 	storage.afterUpdateJob = func(stored *Job) {
@@ -189,16 +190,23 @@ func TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain(t *testing
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	result := &JobResult{Success: true, Message: "renewed"}
+	result := &JobResult{Success: true, Message: "renewed", Output: []byte("cert-bytes")}
 	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); err != nil {
 		t.Fatalf("a completion whose outcome committed but whose history was lost: %v, want it recorded", err)
 	}
 	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); !errors.Is(err, ErrRemoteRunNotOpen) {
 		t.Fatalf("a second report of the committed outcome: %v, want ErrRemoteRunNotOpen", err)
 	}
+	waitDone(t, done)
 	stored := storedJob(t, storage, job.ID)
 	if stored.Status != JobStatusPending || stored.RunCount != 1 {
 		t.Fatalf("job after the history failure is %s with run count %d, want Pending with 1", stored.Status, stored.RunCount)
+	}
+	// The acknowledged result was written with the outcome, so it is on
+	// the job although every later write failed.
+	if len(stored.PendingHistory) != 1 || stored.PendingHistory[0].Output != "renewed" ||
+		string(stored.PendingHistory[0].Result) != "cert-bytes" {
+		t.Fatalf("pending history after the acknowledgement = %+v, want the one record of the result", stored.PendingHistory)
 	}
 	if got := len(history(t, storage, job.ID)); got != 0 {
 		t.Fatalf("history while the storage fails has %d records, want none", got)
@@ -208,7 +216,9 @@ func TestRemoteHandler_AStandaloneEngineWritesALostHistoryRecordAgain(t *testing
 	storage.saveExecutionErr = nil
 	storage.updateJobErr = nil
 	storage.errMu.Unlock()
-	waitDone(t, done)
+	if err := engine.flushPendingHistory(context.Background(), storedJob(t, storage, job.ID)); err != nil {
+		t.Fatalf("flushPendingHistory: %v", err)
+	}
 
 	stored = storedJob(t, storage, job.ID)
 	if stored.Status != JobStatusPending || stored.RunCount != 1 || stored.FailCount != 0 {
