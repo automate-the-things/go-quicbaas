@@ -64,8 +64,17 @@
 
   /** verifyResults holds the last verify outcome per backup id. */
   let verifyResults: Record<string, VerifyBackupResponse> = $state({});
-  /** busyId is the backup a verify or delete is running on. */
-  let busyId: string | null = $state(null);
+  /**
+   * busy holds every backup id a verify or delete is running on. Each action
+   * removes only its own id, so actions on other rows do not clear it.
+   */
+  let busy: Record<string, true> = $state({});
+
+  function setBusy(id: string, on: boolean): void {
+    const next = { ...busy };
+    if (on) next[id] = true; else delete next[id];
+    busy = next;
+  }
   /** restoreTarget is the backup the confirm dialog asks about, or null. */
   let restoreTarget: BackupInfo | null = $state(null);
   // A running create (backupOps.creating) and a running restore
@@ -99,7 +108,9 @@
     }
   }
 
-  $effect(() => { void loadBackups(); });
+  // Reading listVersion makes every mounted view list again when a create
+  // finishes, even one that a since-destroyed view started.
+  $effect(() => { void backupOps.listVersion; void loadBackups(); });
 
   async function createBackup(): Promise<void> {
     if (backupOps.creating || backupOps.restoringId !== null) return;
@@ -109,7 +120,7 @@
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       const r = await client.backups.create();
       showToast('success', `Backup "${r.backup_id}" created`);
-      await loadBackups();
+      backupOps.listVersion += 1;
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
     } finally {
@@ -118,7 +129,7 @@
   }
 
   async function verifyBackup(b: BackupInfo): Promise<void> {
-    busyId = b.backup_id;
+    setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -127,14 +138,14 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to verify backup');
     } finally {
-      busyId = null;
+      setBusy(b.backup_id, false);
     }
   }
 
   async function deleteBackup(b: BackupInfo): Promise<void> {
     const label = b.backup_id;
     if (!window.confirm(`Delete backup "${label}"? This cannot be undone.`)) return;
-    busyId = b.backup_id;
+    setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -144,7 +155,7 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to delete backup');
     } finally {
-      busyId = null;
+      setBusy(b.backup_id, false);
     }
   }
 
@@ -262,18 +273,18 @@
             <div class="flex items-center gap-2">
               <button
                 class="btn btn-xs btn-ghost"
-                disabled={busyId === b.backup_id || backupOps.restoringId === b.backup_id}
+                disabled={busy[b.backup_id] || backupOps.restoringId === b.backup_id}
                 onclick={() => { void verifyBackup(b); }}
               >Verify</button>
               <button
                 class="btn btn-xs btn-ghost text-warning"
-                disabled={backupOps.creating || backupOps.restoringId !== null || busyId === b.backup_id || !b.shards || b.shards.length === 0}
+                disabled={backupOps.creating || backupOps.restoringId !== null || busy[b.backup_id] || !b.shards || b.shards.length === 0}
                 title={!b.shards || b.shards.length === 0 ? 'This backup holds no shard data to restore' : undefined}
                 onclick={() => { restoreTarget = b; }}
               >{#if backupOps.restoringId === b.backup_id}<span class="loading loading-spinner loading-xs"></span>{/if}Restore</button>
               <button
                 class="btn btn-xs btn-ghost text-error"
-                disabled={busyId === b.backup_id || backupOps.restoringId === b.backup_id}
+                disabled={busy[b.backup_id] || backupOps.restoringId === b.backup_id}
                 onclick={() => { void deleteBackup(b); }}
               >Delete</button>
               {#if verifyResults[b.backup_id]}
