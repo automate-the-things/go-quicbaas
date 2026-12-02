@@ -33,6 +33,7 @@ import (
 	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 
+	xkmscaprovider "github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -60,7 +61,6 @@ import (
 
 	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	qbstorage "github.com/jeremyhahn/go-quicbaas/pkg/storage"
-	filestorage "github.com/jeremyhahn/go-quicbaas/pkg/storage/file"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watchbridge"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
@@ -264,6 +264,8 @@ func (s *Server) resolveCAStoreType() (xkmssdk.StoreType, error) {
 }
 
 func (s *Server) initializeCA() error {
+	// Release the go-xkms module's resolver on every return (xkmsServiceForModule).
+	defer s.caSettled.Store(true)
 	// Build the unified secret resolver registry FIRST, before any of the
 	// CA-specific early returns below. The secrets manager is a core,
 	// always-on service: kms:// / credential:// URIs must resolve in EVERY
@@ -808,12 +810,43 @@ func (s *Server) initializeCA() error {
 // adoptCA makes ca the node's certificate authority. The CA adapter built
 // by NewServer takes it under its lock, so certificate logins already being
 // served (the unified listeners start before initializeCA) see either no CA
-// and fail closed, or this one.
+// and fail closed, or this one. It also hands the CA to the composed XKMS
+// service through bindCAToXKMSService.
 func (s *Server) adoptCA(ca xkmssdk.TrustedCA) {
 	s.xkmsCA = ca
 	if s.caAdapter != nil {
 		s.caAdapter.SetCA(ca)
 	}
+	s.bindCAToXKMSService()
+}
+
+// bindCAToXKMSService hands the node's adopted CA to the composed XKMS
+// service, so the canonical KeystoreService CA RPCs the go-xkms module serves
+// on the node (SignCSR, which PIV enrollment over gRPC uses) sign with the
+// same CA as the quicbaas CA adapter. It is a no-op until both the CA is
+// adopted and the XKMS service resolves, and it is called from both places,
+// whichever comes last. The CA is wrapped so a CSR signed or a certificate
+// issued with no tenant is recorded for the authenticated caller's tenant.
+func (s *Server) bindCAToXKMSService() {
+	if s.xkmsCA == nil {
+		return
+	}
+	pc, ok := s.xkmsCA.(xkmscaprovider.CA)
+	if !ok {
+		if s.logger != nil {
+			s.logger.Warn("adopted CA does not implement the XKMS CA provider; canonical KeystoreService CA RPCs stay unconfigured")
+		}
+		return
+	}
+	x, err := xkmssdk.Get()
+	if err != nil || x == nil {
+		return
+	}
+	trustDomain := ""
+	if s.config != nil {
+		trustDomain = s.config.IAM.SPIFFETrustDomain
+	}
+	x.SetCA(newTenantBoundXKMSCA(pc, trustDomain))
 }
 
 // issueTLSCertFromExternalCA configures TLS using the externally injected CA.
@@ -1631,16 +1664,11 @@ func (s *Server) startBackupManager() error {
 		Timeout:            timeout,
 	}
 
-	// Create file-based storage for the backup manager.
-	// The backup manager requires interfaces.Storage for snapshot iteration.
-	backupDataDir := filepath.Join(workDir, "storage")
-	fileConfig := filestorage.DefaultConfig()
-	fileConfig.DataDir = backupDataDir
-	backupStore, err := filestorage.New(fileConfig, s.logger)
-	if err != nil {
-		return api.NewOperationFailedError("create backup storage", err)
-	}
-	s.backupStorage = newBackupStorageAdapter(backupStore)
+	// The backup manager's data store is the embedded qrdb node's live
+	// platform-shard keyspace. It resolves the node per call and fails
+	// closed when no node is running, so startup without a node still
+	// succeeds.
+	s.backupStorage = newBackupLiveStorage(s.backupLiveStore)
 
 	// Create the backup manager
 	mgr, err := backup.NewBackupManager(backupConfig, s.backupStorage, s.raftNode, s.logger)
@@ -1731,7 +1759,7 @@ func (s *Server) stopBackupManager() error {
 
 	s.backupManager = nil
 
-	// Close the backup storage adapter
+	// Release the live storage adapter; closing it leaves the qrdb node running.
 	if s.backupStorage != nil {
 		if err := s.backupStorage.Close(); err != nil {
 			s.logger.WithError(err).Warn("Failed to close backup storage")
@@ -2013,6 +2041,8 @@ func (s *Server) startService() error {
 			// The proxy serves the direct barrier servicer, which keeps the
 			// verified SO PIN and the Shamir counts the client adapter drops.
 			s.publishBarrierServicer(bootstrapServices.Barrier)
+			// The node's protocol servers serve credentials through the credential proxy.
+			s.publishCredentialServicer(bootstrapServices.Credential)
 			s.logger.Info("Bootstrap ceremony services wired (node seal disabled): persistent data-plane barrier + manual credential/ceremony")
 		}
 	}
@@ -2221,6 +2251,8 @@ func (s *Server) startService() error {
 	// dbxkms.Initialize has run, which happens independently of node
 	// construction ordering.
 	if xkmsService, getErr := xkmssdk.Get(); getErr == nil {
+		// The CA may have been adopted before the XKMS service resolved.
+		s.bindCAToXKMSService()
 		if client := s.GetQRDBNodeClient(); client != nil {
 			xkmsService.SetUserClients(client.Users(), client.Roles())
 			// UserAuthFactors returns nil when the transport predates the

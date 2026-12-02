@@ -99,7 +99,7 @@ func (a *SchedulerAdapter) CreateJob(ctx context.Context, req *CreateSchedulerJo
 		return nil, err
 	}
 
-	if err := schedulerRefuseInternalHandler("CreateJob", req.Handler); err != nil {
+	if err := schedulerRefuseReservedHandler("CreateJob", req.Handler); err != nil {
 		return nil, err
 	}
 
@@ -167,7 +167,7 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	// A job run by an internal handler (a KMS grace job) is written only by
 	// the service that owns the handler: its handler and payload are not
 	// user-editable, and no job is turned into one.
-	if err := schedulerRefuseInternalHandler("UpdateJob", req.Handler); err != nil {
+	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
 	// Every update loads the current job: an internal job is not
@@ -179,7 +179,7 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err := schedulerTenantEnforceAccess(tenantID, current.TargetTenantID, "UpdateJob"); err != nil {
 		return nil, err
 	}
-	if err := schedulerRefuseInternalHandler("UpdateJob", current.Handler); err != nil {
+	if err := schedulerRefuseReservedHandler("UpdateJob", current.Handler); err != nil {
 		return nil, err
 	}
 
@@ -245,10 +245,22 @@ func (a *SchedulerAdapter) ListJobs(ctx context.Context, req *ListSchedulerJobsR
 		return nil, err
 	}
 
+	// A tenant caller that names no owner type lists the jobs its own tenant
+	// owns, the namespace CreateJob files them in by the same default; a
+	// tenant-owned listing always reads the resolved caller tenant's namespace.
+	ownerType := req.OwnerType
+	if ownerType == "" && tenantID != "" {
+		ownerType = SchedulerOwnerTypeTenant
+	}
+	ownerID := req.OwnerID
+	if ownerType == SchedulerOwnerTypeTenant && tenantID != "" {
+		ownerID = tenantID
+	}
+
 	// Convert request to scheduler.JobQuery
 	query := &scheduler.JobQuery{
-		OwnerType:      scheduler.OwnerType(req.OwnerType),
-		OwnerID:        req.OwnerID,
+		OwnerType:      scheduler.OwnerType(ownerType),
+		OwnerID:        ownerID,
 		TargetTenantID: targetTenantID,
 		Status:         scheduler.JobStatus(req.Status),
 		Handler:        req.Handler,
@@ -312,7 +324,7 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 
 	// A job run by an internal handler (a KMS grace job) runs only when its
 	// owner scheduled it: scheduler permissions cannot run it early.
-	if err := schedulerRefuseInternalHandler("TriggerJob", job.Handler); err != nil {
+	if err := schedulerRefuseReservedHandler("TriggerJob", job.Handler); err != nil {
 		return nil, err
 	}
 
@@ -538,10 +550,19 @@ var schedulerInternalHandlers = map[string]bool{
 	schedulerhandlers.HandlerLedgerPricing: true,
 }
 
-// schedulerRefuseInternalHandler refuses a scheduler API write that names, or
-// would edit a job of, an internal handler.
-func schedulerRefuseInternalHandler(operation, handler string) error {
-	if !schedulerInternalHandlers[handler] {
+// schedulerServiceInternalHandler is the handler whose jobs only its owning
+// service writes (KMSService.RotateKey files kms.grace_period through
+// ScheduleJob). Its jobs are tenant-owned and run bound to that tenant.
+const schedulerServiceInternalHandler = "kms.grace_period"
+
+// schedulerRefuseReservedHandler refuses a scheduler API write that names, or
+// would edit a job of, a reserved handler: an internal handler
+// (schedulerInternalHandlers), the service-internal kms.grace_period, or a
+// platform-owned handler (scheduler.IsPlatformHandler), which acts across
+// every tenant and is scheduled only by its owning service's internal
+// registration. It applies to every caller, the system tenant included.
+func schedulerRefuseReservedHandler(operation, handler string) error {
+	if !schedulerInternalHandlers[handler] && handler != schedulerServiceInternalHandler && !scheduler.IsPlatformHandler(handler) {
 		return nil
 	}
 	return NewError(errors.ErrForbidden, "scheduler."+operation,

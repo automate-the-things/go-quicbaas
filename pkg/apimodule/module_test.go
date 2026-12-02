@@ -157,12 +157,13 @@ func TestModule_LifecycleNoOps(t *testing.T) {
 // all seven broker capability services, the five quicbaas-native broker
 // data-plane services (ParameterStore, DynamicSecretsService,
 // ObjectStorageService, ObjectStorageAdmin, OllamaService), PromptService,
-// SecretsManagement, KeyManagement plus DEKManagement (quicbaas-native
-// because the pinned go-xkms serves no DEK surface and no quicbaas.kms.v1
-// name), and AttestationService (quicbaas-native because the pinned go-xkms
-// serves no Verifier RPCs), plus Crypto/CertificateService/TrustService/
-// PIVService served to Unix-socket peers only (see module.go's package doc
-// and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly), each with a method
+// SecretsManagement, KeyManagement, DEKManagement and Crypto
+// (quicbaas-native because the pinned go-xkms serves no DEK surface and no
+// quicbaas.kms.v1 name), and AttestationService (quicbaas-native because the
+// pinned go-xkms serves no Verifier RPCs), plus CertificateService/
+// TrustService/PIVService served to Unix-socket peers only (see module.go's
+// package doc and TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly),
+// each with a method
 // set identical to its generated service descriptor — the same wire surface
 // pkg/server/lifecycle.go registers on the legacy transport (minus the
 // qrdb-proxy planes that qrdb's own unified server already owns natively,
@@ -194,6 +195,7 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.SecretsManagement_ServiceDesc,
 		&pb.KeyManagement_ServiceDesc,
 		&pb.DEKManagement_ServiceDesc,
+		&pb.Crypto_ServiceDesc,
 		&pb.VectorDB_ServiceDesc,
 		&pb.VectorAdmin_ServiceDesc,
 		&pb.PromptService_ServiceDesc,
@@ -204,13 +206,14 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&iampb.FederationService_ServiceDesc,
 		&iampb.SessionService_ServiceDesc,
 		&iampb.IAMService_ServiceDesc,
-		&pb.Crypto_ServiceDesc,
+		&iampb.AuditService_ServiceDesc,
+		&iampb.PEPService_ServiceDesc,
 		&pb.CertificateService_ServiceDesc,
 		&pb.TrustService_ServiceDesc,
 		&pb.PIVService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the twenty-eight quicbaas-native and broker services and the four Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -260,11 +263,12 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 	}
 }
 
-// TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves Crypto,
+// TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves
 // CertificateService, TrustService, and PIVService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
-// canonical xkms.v1 surface (see module.go's package doc).
+// canonical xkms.v1 surface (see module.go's package doc). Crypto is a plain
+// registration served to every peer: go-xkms serves no quicbaas.kms.v1 name.
 func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
 	require.NoError(t, err)
@@ -278,7 +282,6 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		unixOnly[entry.desc.ServiceName] = entry.unixOnly
 	}
 	legacy := []string{
-		pb.Crypto_ServiceDesc.ServiceName,
 		pb.CertificateService_ServiceDesc.ServiceName,
 		pb.TrustService_ServiceDesc.ServiceName,
 		pb.PIVService_ServiceDesc.ServiceName,
@@ -288,6 +291,7 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, ok, "service %s must be registered for the Unix SDK's legacy wire name", name)
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
+	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
 }
 
 // TestModule_RegisterGRPC_ServesAttestationVerifier proves the node's network
