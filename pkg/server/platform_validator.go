@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -142,6 +143,9 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 	// unaffected.
 	ac, err := validator.Validate(ctx, parts[1], "", "", "")
 	if err != nil {
+		if platformBearerStoreUnavailable(err) {
+			return nil, &qrdbmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if err := enforcePlatformBearerCertificateBinding(ctx, ac.Confirmation); err != nil {
@@ -156,6 +160,17 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
 	}, ac.UserID), nil
+}
+
+// platformBearerStoreUnavailable reports whether the token could not be
+// checked because the store did not answer in time (a signing-key refresh
+// timeout or a liveness backend failure). The request is still refused, but
+// as unavailable so the caller retries, not as a bad credential.
+func platformBearerStoreUnavailable(err error) bool {
+	var refresh *iam.SigningKeyRefreshTimeoutError
+	var unknownKID *iam.UnknownKIDRefreshTimeoutError
+	var liveness *platformtoken.LivenessCheckError
+	return errors.As(err, &refresh) || errors.As(err, &unknownKID) || errors.As(err, &liveness)
 }
 
 func (a *platformBearerAuthenticator) resolveValidator(ctx context.Context) (*platformtoken.Validator, error) {
