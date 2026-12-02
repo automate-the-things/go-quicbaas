@@ -149,9 +149,19 @@ func deleteTenantUnlessShared(view *testCluster, tenantID string) {
 func (s *sharedTenant) auditorView(t *testing.T, cluster *testCluster) *testCluster {
 	t.Helper()
 	sharedTenants.Lock()
+	cached := s.auditor
+	sharedTenants.Unlock()
+	if cached != nil {
+		return cached
+	}
+	// The auditor is created outside the lock: creating it resolves the
+	// tenant's owner through sharedTenantAdmin, which takes the same
+	// non-reentrant lock.
+	auditor := cluster.asTenantAuditor(t, s.id)
+	sharedTenants.Lock()
 	defer sharedTenants.Unlock()
 	if s.auditor == nil {
-		s.auditor = cluster.asTenantAuditor(t, s.id)
+		s.auditor = auditor
 	}
 	return s.auditor
 }
