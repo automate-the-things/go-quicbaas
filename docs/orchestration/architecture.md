@@ -1669,8 +1669,9 @@ A measured launch is default deny. Before anything is measured,
 `TPMAttestingRuntime` admits the image: a spec carrying an `ImageSignature`
 is checked with the runtime's `ImageVerifier` (`WithImageVerifier`), and a
 spec without one launches only when the runtime's `UnsignedImagePolicy`
-(`WithUnsignedImagePolicy`, for example `UnsignedImageGrants` keyed by trust
-label) grants it. Anything else is refused with `ErrImageUnsigned` or
+(`WithUnsignedImagePolicy`, for example `UnsignedImageGrants` keyed by the
+authenticated tenant and trust label, so a grant never admits another
+tenant's workload) grants it. Anything else is refused with `ErrImageUnsigned` or
 `ErrImageSignatureRejected`; a signed image on a runtime with no verifier is
 refused too. A refused launch extends no PCR and adds no log entry. An
 allow-unsigned grant is never silent: its name goes into

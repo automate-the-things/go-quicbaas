@@ -317,7 +317,9 @@ type ImageVerifier = pkgorch.ImageVerifier
 // grant is folded into the launch policy and recorded in the log.
 type UnsignedImagePolicy = pkgorch.UnsignedImagePolicy
 
-// UnsignedImageGrants is an UnsignedImagePolicy keyed by trust label.
+// UnsignedImageGrants is an UnsignedImagePolicy keyed by "<tenant>/<trust
+// label>": a grant admits only the authenticated tenant's workloads with that
+// label, and a request without a tenant is refused.
 type UnsignedImageGrants = pkgorch.UnsignedImageGrants
 
 // ImageUnsignedError reports an unsigned image refused at launch.
