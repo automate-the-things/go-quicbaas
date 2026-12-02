@@ -2781,5 +2781,6 @@ jobs:
           check coverage    "${{ needs.coverage.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
-          check integration "${{ needs.integration.result }}" full   # v1.67: the full tier
+          # v1.67: integration is the full tier (merge_group, main, ci:full).
+          check integration "${{ needs.integration.result }}" full
           exit $BAD

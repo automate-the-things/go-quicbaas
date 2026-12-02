@@ -37,10 +37,20 @@ def check(cond, msg):
 
 
 def gate_if(text):
-    # A blank line is [ \t]*\n, not \s*\n: \s also matches \n, and the
-    # overlap backtracks exponentially on a run of newlines.
-    m = re.search(r"\n  ci-gate:\n(?:    .*\n|[ \t]*\n)*?    if: \$\{\{ (.*) \}\}\n", text)
-    return m.group(1) if m else None
+    # Read line by line, not with a regular expression: the pattern's blank
+    # line and indented line alternatives overlapped and could backtrack
+    # exponentially. The `if:` is the first line of the ci-gate job, before
+    # any line indented less than four spaces.
+    head = "\n  ci-gate:\n"
+    start = text.find(head)
+    if start < 0:
+        return None
+    for line in text[start + len(head):].split("\n"):
+        if line.startswith("    if: ${{ ") and line.endswith(" }}"):
+            return line[len("    if: ${{ "):-len(" }}")]
+        if line.strip() and not line.startswith("    "):
+            return None
+    return None
 
 
 def evaluate(expr, event, cancelled, verdict="run", queue=False):
