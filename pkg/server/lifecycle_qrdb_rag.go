@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strconv"
+	"sync"
 	"sync/atomic"
 
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
@@ -66,14 +67,16 @@ func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBindin
 // service with a complete delete, and its ingestor removes the chunks a
 // shrinking re-ingest leaves behind.
 func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter) qrdbservice.RAGServicer {
+	locks := &qrdbRAGDocLocks{}
 	return &qrdbRAGService{
 		RAGServicer: qrdbservice.NewRAGService(
-			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, vec, kv, qrdbRAGMaxDocSize), kv: kv, vectors: vectors},
+			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, vec, kv, qrdbRAGMaxDocSize), kv: kv, vectors: vectors, locks: locks},
 			&qrdbRAGRetriever{r: qrdbrag.NewRetriever(emb, vec, kv)},
 			store,
 		),
 		kv:      kv,
 		vectors: vectors,
+		locks:   locks,
 	}
 }
 
@@ -178,6 +181,50 @@ func qrdbRAGPendingCleanup(ctx context.Context, kv qrdbrag.KVStore, namespace, d
 	return m.Through, nil
 }
 
+// qrdbRAGDocLocks serializes this node's mutations of one document: the
+// wrapper's delete and the ingestor take the same per-document lock, so a
+// delete never acts on a chunk count an ingest is replacing. The key omits the
+// tenant scope (resolved from ctx inside go-qrdb), which only makes the lock
+// coarser, never unsafe. Entries are reference-counted and an idle document's
+// entry is removed on unlock.
+type qrdbRAGDocLocks struct {
+	mu sync.Mutex
+	m  map[string]*qrdbRAGDocLock
+}
+
+// qrdbRAGDocLock is one document's lock and the number of holders and waiters.
+type qrdbRAGDocLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the document's lock and returns its unlock.
+func (l *qrdbRAGDocLocks) lock(namespace, docID string) (unlock func()) {
+	key := namespace + "\x00" + docID
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[string]*qrdbRAGDocLock{}
+	}
+	d := l.m[key]
+	if d == nil {
+		d = &qrdbRAGDocLock{}
+		l.m[key] = d
+	}
+	d.refs++
+	l.mu.Unlock()
+
+	d.mu.Lock()
+	return func() {
+		d.mu.Unlock()
+		l.mu.Lock()
+		d.refs--
+		if d.refs == 0 {
+			delete(l.m, key)
+		}
+		l.mu.Unlock()
+	}
+}
+
 // qrdbRAGVectorDeleter removes a document's chunk vectors. A vector that is
 // already gone is not a failure, so a retry after a partial delete finishes.
 type qrdbRAGVectorDeleter interface {
@@ -262,6 +309,7 @@ type qrdbRAGService struct {
 	qrdbservice.RAGServicer // go-qrdb's service: Ingest, Query, List, Close
 	kv                      qrdbrag.KVStore
 	vectors                 qrdbRAGVectorDeleter
+	locks                   *qrdbRAGDocLocks // shared with the ingestor
 	closed                  atomic.Bool
 }
 
@@ -299,6 +347,7 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 	if req == nil {
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
 	}
+	defer s.locks.lock(req.Namespace, req.DocumentID)()
 	count, found, err := qrdbRAGStoredChunkCount(ctx, s.kv, req.Namespace, req.DocumentID)
 	if err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
@@ -334,6 +383,7 @@ type qrdbRAGIngestor struct {
 	in      *qrdbrag.Ingestor
 	kv      qrdbrag.KVStore
 	vectors qrdbRAGVectorDeleter
+	locks   *qrdbRAGDocLocks // shared with the wrapper's DeleteDocument
 }
 
 var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
@@ -362,7 +412,9 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		}
 	}
 	// Missing metadata is a new document: nothing to replace. Unreadable
-	// metadata stops the ingest before anything is written.
+	// metadata stops the ingest before anything is written. The document's
+	// lock keeps this node's delete of it out until the ingest is done.
+	defer a.locks.lock(req.Namespace, req.DocumentID)()
 	oldCount, _, metaErr := qrdbRAGStoredChunkCount(ctx, a.kv, req.Namespace, req.DocumentID)
 	if metaErr != nil {
 		return nil, fmt.Errorf("document %q: %w", req.DocumentID, metaErr)
