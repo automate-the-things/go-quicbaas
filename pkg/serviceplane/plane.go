@@ -328,7 +328,8 @@ func (p *Plane) Restart(ctx context.Context, tenant, name string) (*Service, err
 	return p.relaunch(ctx, VerbRestart, tenant, name, true)
 }
 
-// Stop halts a running service; start launches it again.
+// Stop halts a running service and every filled slot beside it, keeping
+// only the active slot; start launches the active instance again.
 func (p *Plane) Stop(ctx context.Context, tenant, name string) (*Service, error) {
 	cur, err := p.claim(ctx, VerbStop, tenant, name)
 	if err != nil {
@@ -341,7 +342,26 @@ func (p *Plane) Stop(ctx context.Context, tenant, name string) (*Service, error)
 		}
 		return nil, p.settle(ctx, VerbStop, cur, ErrLaunch, err)
 	}
+	// A rollout's filled slots that are not active run beside it.
+	for slot, rel := range running.Slots {
+		if slot == running.Slot {
+			continue
+		}
+		inst := slotInstance(running, slot, &rel)
+		if err := p.held(ctx, string(VerbStop), &cur, func(c context.Context) error { return p.launcher.Halt(c, inst) }); err != nil {
+			if lostClaim(err) {
+				return nil, err
+			}
+			return nil, p.settle(ctx, VerbStop, cur, ErrLaunch, fmt.Errorf("halt slot %s: %w", slot, err))
+		}
+	}
 	next := *cur.svc
+	// A halted slot no longer runs, so a later switch must not route to
+	// it: only the active slot is kept.
+	next.Slots = nil
+	if rel, ok := running.Slots[running.Slot]; ok && running.Slot != "" {
+		next.Slots = map[string]Release{running.Slot: rel}
+	}
 	next.State, next.Verb, next.Reason, next.UpdatedAt = StateStopped, "", "", p.now()
 	// The containers are down: settle that even if ctx ends now.
 	sctx, cancel := settleCtx(ctx)
