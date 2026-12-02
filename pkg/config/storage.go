@@ -326,6 +326,23 @@ func NewArchiveStorage(backend string, a common.Archiver) *ArchiveStorage {
 	return &ArchiveStorage{backend: backend, archiver: a}
 }
 
+// ArchiveOnly reports true: the store accepts writes only, so ordinary object
+// storage must not use it as a primary or a replica.
+func (s *ArchiveStorage) ArchiveOnly() bool { return true }
+
+// IsArchiveOnly reports whether s is a write-only archive store, which may be
+// used only as an archive target.
+func IsArchiveOnly(s common.Storage) bool {
+	a, ok := s.(interface{ ArchiveOnly() bool })
+	return ok && a.ArchiveOnly()
+}
+
+// IsArchiveOnlyType reports whether backendType builds an archive-only store.
+func IsArchiveOnlyType(backendType string) bool {
+	_, ok := archiveSwitches[strings.ToLower(backendType)]
+	return ok
+}
+
 // archiveSwitches maps each archive-only backend to the build switch that
 // registers it.
 var archiveSwitches = map[string]string{
