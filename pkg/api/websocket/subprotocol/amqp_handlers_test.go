@@ -1306,6 +1306,67 @@ func TestAMQPHandler_HandleTxRollback(t *testing.T) {
 	})
 }
 
+// TestAMQPHandler_TxPublishWaitsForCommit: publications on a transacted
+// channel reach their queue only on Tx.Commit, in order; Tx.Rollback and
+// Channel.Close discard them.
+func TestAMQPHandler_TxPublishWaitsForCommit(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	s, _ := q.newState()
+	r, _ := q.newState()
+	q.declare(s, "tx")
+
+	tx := func(method, wantOk uint16) {
+		t.Helper()
+		frames := q.call(s, ClassTx, method, nil)
+		if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != wantOk {
+			t.Fatalf("Tx method %d: got %d frames, want method %d", method, len(frames), wantOk)
+		}
+	}
+
+	tx(MethodTxSelect, MethodTxSelectOk)
+	q.publish(s, "tx", []byte("rolled"))
+	if body, ok := q.get(r, "tx"); ok {
+		t.Errorf("transactional publication delivered before commit: %q", body)
+	}
+	tx(MethodTxRollback, MethodTxRollbackOk)
+	if body, ok := q.get(r, "tx"); ok {
+		t.Errorf("rolled-back publication delivered: %q", body)
+	}
+
+	q.publish(s, "tx", []byte("c1"))
+	pubArgs := &bytes.Buffer{}
+	_ = binary.Write(pubArgs, binary.BigEndian, uint16(0))
+	writeShortString(pubArgs, "")
+	writeShortString(pubArgs, "tx")
+	pubArgs.WriteByte(0x00)
+	msg := q.h.buildMethodFrame(1, ClassBasic, MethodBasicPublish, pubArgs.Bytes())
+	msg = append(msg, q.h.buildFrame(FrameHeader, 1, amqpContentHeader(0))...)
+	mustNoResponse(t, q.h, q.session, s, msg)
+	if body, ok := q.get(r, "tx"); ok {
+		t.Errorf("transactional publication delivered before commit: %q", body)
+	}
+	tx(MethodTxCommit, MethodTxCommitOk)
+	for _, want := range []string{"c1", ""} {
+		if body, ok := q.get(r, "tx"); !ok || string(body) != want {
+			t.Errorf("after commit Basic.Get = %q, %v; want %q", body, ok, want)
+		}
+	}
+	if body, ok := q.get(r, "tx"); ok {
+		t.Errorf("after commit extra message %q", body)
+	}
+
+	q.publish(s, "tx", []byte("gone"))
+	closeArgs := &bytes.Buffer{}
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(200))
+	writeShortString(closeArgs, "bye")
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(0))
+	_ = binary.Write(closeArgs, binary.BigEndian, uint16(0))
+	q.call(s, ClassChannel, MethodChannelClose, closeArgs.Bytes())
+	if body, ok := q.get(r, "tx"); ok {
+		t.Errorf("publication of a closed transacted channel delivered: %q", body)
+	}
+}
+
 func TestAMQPHandler_BuildChannelClose(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 
