@@ -256,8 +256,8 @@ func launchMeasurementRecord(imageDigest, configDigest, policyDigest, trustLabel
 // It is the reference implementation of AttestingContainerRuntime and requires
 // nothing from go-trusted-platform.
 type TPMAttestingRuntime struct {
-	// ContainerRuntime is the embedded base runtime. Every verb except Run
-	// and RunInteractive is promoted from it unchanged.
+	// ContainerRuntime is the embedded base runtime. Every verb except Run,
+	// RunInteractive and Remove is promoted from it unchanged.
 	ContainerRuntime
 
 	tpm       HostTPM
@@ -284,6 +284,13 @@ type TPMAttestingRuntime struct {
 	logRestore sync.Mutex
 	logLoaded  bool
 	logSave    sync.Mutex
+
+	// launched maps the ID of each container this runtime started with a
+	// measured launch to the config digest it was launched with, so Attest
+	// finds the launch though an attest request carries only the image and
+	// trust metadata. It is in memory only; Remove forgets an ID.
+	launchedMu sync.Mutex
+	launched   map[string]string
 }
 
 // MeasurementLog returns the node measurement log of this runtime.
@@ -349,7 +356,54 @@ func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (str
 	if err := r.prepareLaunch(ctx, spec); err != nil {
 		return "", err
 	}
-	return r.ContainerRuntime.Run(ctx, spec)
+	id, err := r.ContainerRuntime.Run(ctx, spec)
+	if err == nil {
+		r.rememberLaunch(id, spec)
+	}
+	return id, err
+}
+
+// rememberLaunch keeps the config digest a measured container was launched
+// with, keyed by its container ID. The digest was already validated by
+// measureLaunch; one that does not compute is not recorded.
+func (r *TPMAttestingRuntime) rememberLaunch(containerID string, spec *ContainerSpec) {
+	if containerID == "" || spec == nil || !spec.TrustLevel.RequiresMeasuredLaunch() {
+		return
+	}
+	digest, err := ContainerConfigDigest(spec)
+	if err != nil {
+		return
+	}
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	if r.launched == nil {
+		r.launched = make(map[string]string)
+	}
+	r.launched[containerID] = digest
+}
+
+// launchedConfig returns the config digest the container was launched with,
+// if this runtime launched it with a measured launch.
+func (r *TPMAttestingRuntime) launchedConfig(containerID string) (string, bool) {
+	if containerID == "" {
+		return "", false
+	}
+	r.launchedMu.Lock()
+	defer r.launchedMu.Unlock()
+	digest, ok := r.launched[containerID]
+	return digest, ok
+}
+
+// Remove removes the container through the base runtime and, on success,
+// forgets the configuration it was launched with.
+func (r *TPMAttestingRuntime) Remove(ctx context.Context, containerID string) error {
+	if err := r.ContainerRuntime.Remove(ctx, containerID); err != nil {
+		return err
+	}
+	r.launchedMu.Lock()
+	delete(r.launched, containerID)
+	r.launchedMu.Unlock()
+	return nil
 }
 
 // RunInteractive performs a measured launch when the spec asks for one,
@@ -359,7 +413,11 @@ func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *Containe
 	if err := r.prepareLaunch(ctx, spec); err != nil {
 		return nil, err
 	}
-	return r.ContainerRuntime.RunInteractive(ctx, spec)
+	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
+	if err == nil && p != nil {
+		r.rememberLaunch(p.ContainerID, spec)
+	}
+	return p, err
 }
 
 // prepareLaunch measures the launch and, for a spec that requires a host
@@ -494,6 +552,16 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	configDigest, err := ContainerConfigDigest(spec)
 	if err != nil {
 		return nil, err
+	}
+	// A container this runtime launched is attested with the configuration
+	// it was launched with: an attest request carries only the image and
+	// trust metadata, not the command, environment, mounts or limits. The
+	// image digest and trust label still come from the request, so a
+	// request naming another image or label finds no launch. The retained
+	// configuration is in memory only: a container launched before a
+	// restart is attested with the request's own configuration.
+	if launched, ok := r.launchedConfig(containerID); ok {
+		configDigest = launched
 	}
 
 	host, err := r.appraiseHostFor(ctx, spec)
