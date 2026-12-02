@@ -382,6 +382,81 @@ func TestBackupManager_EncryptedCompressedRoundTrip(t *testing.T) {
 	}
 }
 
+// TestBackupManager_StoredObjectsDiscloseNoSnapshotPayload checks that an
+// encrypted backup's two stored objects expose no keyspace data: metadata.json
+// carries each shard's identity and checksum without its Data, and the data
+// object holds no plaintext.
+func TestBackupManager_StoredObjectsDiscloseNoSnapshotPayload(t *testing.T) {
+	plaintext := []byte("disclosure-plaintext-value")
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("disclosure-key"), plaintext))
+
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+
+	encKey := make([]byte, 32)
+	for i := range encKey {
+		encKey[i] = byte(i + 40)
+	}
+
+	manager, err := NewBackupManager(&Config{
+		StorageBackend:     "mock",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionAES256GCM,
+		EncryptionKey:      encKey,
+		WorkDir:            t.TempDir(),
+		Timeout:            5 * time.Minute,
+		StorageConfig:      map[string]string{"path": t.TempDir()},
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	defer manager.Close()
+
+	ctx := context.Background()
+	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+	require.NotEmpty(t, backup.Shards)
+
+	readObject := func(key string) []byte {
+		rc, err := manager.backend.GetWithContext(ctx, key)
+		require.NoError(t, err)
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		return b
+	}
+	dataObject := readObject(manager.dataKey(backup.ID))
+	metadataObject := readObject(manager.metadataKey(backup.ID))
+
+	assert.False(t, bytes.Contains(dataObject, plaintext), "the encrypted data object holds plaintext")
+	assert.False(t, bytes.Contains(metadataObject, plaintext), "metadata.json holds plaintext")
+
+	var stored Backup
+	assert.NoError(t, json.Unmarshal(metadataObject, &stored))
+	assert.Len(t, stored.Shards, len(backup.Shards))
+	for id, s := range stored.Shards {
+		if !assert.NotNil(t, s, "shard %d", id) {
+			continue
+		}
+		assert.Empty(t, s.Data, "metadata.json carries the snapshot payload of shard %d", id)
+		if orig := backup.Shards[id]; assert.NotNil(t, orig, "shard %d", id) {
+			assert.Equal(t, orig.Checksum, s.Checksum, "shard %d checksum", id)
+		}
+	}
+	for id, s := range backup.Shards {
+		assert.NotEmpty(t, s.Data, "the returned backup lost the Data of shard %d", id)
+	}
+
+	require.NoError(t, memStorage.Delete([]byte("disclosure-key")))
+	require.NoError(t, manager.RestoreBackup(ctx, backup.ID, &RestoreOptions{VerifyChecksum: true}))
+	value, err := memStorage.Get([]byte("disclosure-key"))
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, value)
+
+	result, err := manager.VerifyBackup(ctx, backup.ID)
+	require.NoError(t, err)
+	assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+}
+
 // ---------------------------------------------------------------------------
 // createShardSnapshot - cover GetShardRaftState error path
 // ---------------------------------------------------------------------------
