@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -78,6 +79,20 @@ func TestAuthorizedContextToQRDBIdentity(t *testing.T) {
 	}
 	if empty.Subject != "" || empty.TenantID != "" || len(empty.Roles) != 0 || len(empty.ScopePermissions) != 0 {
 		t.Fatalf("nil AuthorizedContext projected to %+v, want empty", empty)
+	}
+}
+
+// TestAuthorizedContextToQRDBIdentity_MarksTheTokenUID: the projection carries
+// the token's verified uid as REST's identity does, so the server's authorizer
+// can load the caller's stored user attributes.
+func TestAuthorizedContextToQRDBIdentity_MarksTheTokenUID(t *testing.T) {
+	got := authorizedContextToQRDBIdentity(&platformtoken.AuthorizedContext{
+		Subject:  "alice",
+		TenantID: "t1",
+		UserID:   7,
+	})
+	if uid := auth.SubjectFromIdentity(got).UserID; uid != 7 {
+		t.Fatalf("SubjectFromIdentity(identity).UserID = %d, want the token uid 7", uid)
 	}
 }
 
