@@ -278,10 +278,30 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
 		return err
 	}
+	// A write that fails part-way removes what it already wrote, so no
+	// partial link is left behind to hold the external subject.
 	if err := s.kv.Put(ctx, extKey, []byte(link.ID)); err != nil {
-		return err
+		return s.undoLinkWrite(ctx, err, linkRecKey(link.ID))
 	}
-	return s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID))
+	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
+		return s.undoLinkWrite(ctx, err, extKey, linkRecKey(link.ID))
+	}
+	return nil
+}
+
+// undoLinkWrite deletes keys a failed CreateLink already wrote and returns
+// the write error, joined with any cleanup error (never replaced by it).
+func (s *BackendFederationStorage) undoLinkWrite(ctx context.Context, writeErr error, keys ...string) error {
+	errs := []error{writeErr}
+	for _, key := range keys {
+		if err := s.kv.Delete(ctx, key); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 1 {
+		return writeErr
+	}
+	return errors.Join(errs...)
 }
 
 // GetLink decodes the tenant from the link id and reads the record.
