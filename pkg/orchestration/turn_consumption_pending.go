@@ -159,16 +159,51 @@ func (p *pendingConsumption) remove(entryID string) bool {
 	return false
 }
 
-// keepUnmarked notes that an entry's shared pending marker was not stored,
-// with the turn admission hold kept (marked unrecorded) until it is. A nil
-// hold is still noted, so a retry republishes the marker.
-func (p *pendingConsumption) keepUnmarked(entryID string, hold *turnAdmissionHold) {
+// keepUnmarkedIfPending notes that an entry's shared pending marker was not
+// stored, with the turn admission hold kept (marked unrecorded) until it is,
+// and reports true; a nil hold is still noted, so a retry republishes the
+// marker. It reports false, noting nothing, when the entry is no longer
+// pending: a concurrent retry stored and removed it. The check and the
+// registration are one critical section, as removeTakingUnmarked is, so a
+// hold is never registered for an entry a retry has already removed.
+func (p *pendingConsumption) keepUnmarkedIfPending(entryID string, hold *turnAdmissionHold) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	pending := false
+	for _, entry := range p.entries {
+		if entry.EntryID == entryID {
+			pending = true
+			break
+		}
+	}
+	if !pending {
+		return false
+	}
 	if p.unmarked == nil {
 		p.unmarked = make(map[string]*turnAdmissionHold)
 	}
 	p.unmarked[entryID] = hold
+	return true
+}
+
+// removeTakingUnmarked deletes the entry with entryID, reporting whether it
+// was still pending, and forgets its missing marker, returning the kept hold
+// (nil when there is none), in one critical section. A successful or
+// conflicting retry calls it, so a hold registered before the removal is
+// taken by that retry, and none is registered after it.
+func (p *pendingConsumption) removeTakingUnmarked(entryID string) (removed bool, hold *turnAdmissionHold) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, entry := range p.entries {
+		if entry.EntryID == entryID {
+			p.entries = append(p.entries[:i:i], p.entries[i+1:]...)
+			removed = true
+			break
+		}
+	}
+	hold = p.unmarked[entryID]
+	delete(p.unmarked, entryID)
+	return removed, hold
 }
 
 // isUnmarked reports whether an entry's shared pending marker is missing.
@@ -324,7 +359,11 @@ func (s *agentServiceImpl) recordLedgerEntryHeld(ctx context.Context, entry Cons
 			// record, kept and marked unrecorded, refuses the account's
 			// turns on every node until a retry lands one of them.
 			hold.keep(ctx)
-			s.pendingLedger.keepUnmarked(entry.EntryID, hold)
+			if !s.pendingLedger.keepUnmarkedIfPending(entry.EntryID, hold) {
+				// A concurrent retry already stored the entry and took
+				// nothing, so this write releases the record it just kept.
+				hold.release(ctx)
+			}
 		}
 		s.startPendingDrain()
 		s.logger.Warnf(
@@ -500,22 +539,25 @@ func (s *agentServiceImpl) retryPendingEntries(ctx context.Context, entries []Co
 		var conflict *ConsumptionConflictError
 		switch {
 		case err == nil:
-			s.pendingLedger.takeUnmarked(entry.EntryID).release(ectx)
+			s.clearSharedPending(ectx, entry)
+			// The removal takes the kept hold in the same critical section,
+			// so a failed original write cannot keep one after it.
+			removed, hold := s.pendingLedger.removeTakingUnmarked(entry.EntryID)
+			hold.release(ectx)
 			// Counted once the ledger holds it, as recordConsumption does,
 			// and only by the retry that removes it: two sessions retrying
 			// one entry count it once. A shared entry another node wrote is
 			// not on this node's list, so its writer counts it.
-			s.clearSharedPending(ectx, entry)
-			if s.pendingLedger.remove(entry.EntryID) {
+			if removed {
 				countFactoryTurn(metrics.GetMetrics(), entry, s.prices.Lists(entry.TenantID, entry.Engine, entry.Model))
 			}
 		case errors.As(err, &conflict):
 			// The id is already stored with a different record: the
 			// ledger holds a consumption for it, and retrying cannot
 			// change that. Logged, not kept.
-			s.pendingLedger.takeUnmarked(entry.EntryID).release(ectx)
 			s.clearSharedPending(ectx, entry)
-			s.pendingLedger.remove(entry.EntryID)
+			_, hold := s.pendingLedger.removeTakingUnmarked(entry.EntryID)
+			hold.release(ectx)
 			s.logger.Warnf(
 				"orchestration: pending consumption conflicts with the stored entry; dropped: session=%s entry=%s err=%s",
 				entry.SessionID, entry.EntryID, err.Error())
