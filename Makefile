@@ -1629,7 +1629,7 @@ AWSKMS_TEST_RUN := AWSKMS
 test-awskms: check-build-tags ## Run the AWS KMS seal unit tests (awskms tag, httptest-backed, no AWS access)
 	@echo "$(BLUE)Running AWS KMS seal unit tests...$(NC)"
 	@echo "$(YELLOW)Build tags: $(AWSKMS_TEST_TAGS)$(NC)"
-	$(GOTEST) -p 2 -tags '$(AWSKMS_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) -run '$(AWSKMS_TEST_RUN)' ./pkg/server/
+	$(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -tags '$(AWSKMS_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) -run '$(AWSKMS_TEST_RUN)' ./pkg/server/
 
 INTEROP_LEGS := oidc http3 grpc mcp
 
