@@ -532,8 +532,15 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		return nil, api.NewStorageOperationError("objectstorage.GetObject", "read object data", err)
 	}
 
-	// Update access time (async)
+	// Update access time (async). The update takes the key's write lock, so
+	// it waits until this read releases its read lock and cannot interleave
+	// with a PutObject or DeleteObject that replaces or removes the entry:
+	// a stale read-modify-write could otherwise restore a superseded entry
+	// whose backend object was already deleted.
 	go func() {
+		kl := s.keyLock(req.Key)
+		kl.Lock()
+		defer kl.Unlock()
 		if accessErr := s.catalogMgr.UpdateAccessTime(context.WithoutCancel(ctx), req.Key); accessErr != nil {
 			s.logger.WithError(accessErr).WithField("key", req.Key).Warn("failed to update access time")
 		}
