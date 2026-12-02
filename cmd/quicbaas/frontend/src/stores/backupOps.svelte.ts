@@ -25,12 +25,18 @@ export interface BackupOpsState {
   creating: boolean;
   /** restoringId is the backup a restore is running on, or null. */
   restoringId: string | null;
+  /**
+   * listVersion counts finished creates. A create that outlives the view
+   * that started it bumps it, so the BackupView that is mounted lists again.
+   */
+  listVersion: number;
 }
 
-export const backupOps: BackupOpsState = $state({ creating: false, restoringId: null });
+export const backupOps: BackupOpsState = $state({ creating: false, restoringId: null, listVersion: 0 });
 
-/** resetBackupOps sets both fields back; tests call it between cases. */
+/** resetBackupOps sets every field back; tests call it between cases. */
 export function resetBackupOps(): void {
   backupOps.creating = false;
   backupOps.restoringId = null;
+  backupOps.listVersion = 0;
 }
