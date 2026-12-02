@@ -17,10 +17,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -377,6 +380,88 @@ func TestQRDBRAG_DeleteAfterFailedShrinkRemovesStaleChunks(t *testing.T) {
 	assert.Empty(t, qrdbRAGTestVectorIDs(vec))
 }
 
+// A delete that has read the chunk count cannot finish beside an ingest of
+// the same document, so no ordinal outlives the metadata.
+func TestQRDBRAG_DeleteAndIngestOfOneDocumentDoNotInterleave(t *testing.T) {
+	svc, vec, kv := qrdbRAGTestStores()
+	ctx := context.Background()
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+
+	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	// Only the first read pauses; a sync.Once would also block the later
+	// readers until the first returned, hiding the overlap.
+	var fired atomic.Bool
+	kv.mu.Lock()
+	kv.getHook = func(key string) {
+		if key != metaKey || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		close(paused)
+		<-resume
+	}
+	kv.mu.Unlock()
+
+	delDone := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteDocument(ctx, &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+		delDone <- err
+	}()
+	<-paused
+
+	ingDone := make(chan error, 1)
+	go func() {
+		_, err := svc.IngestDocument(ctx, &qrdbservice.IngestDocumentRequest{
+			DocumentID:  "doc-1",
+			Text:        "New apples paragraph.\n\nNew rivers paragraph.\n\nNew mountains paragraph.",
+			Namespace:   "docs",
+			ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+		})
+		ingDone <- err
+	}()
+
+	var ingErr error
+	ingFinished := false
+	select {
+	case ingErr = <-ingDone:
+		ingFinished = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(resume)
+	require.NoError(t, <-delDone)
+	if !ingFinished {
+		ingErr = <-ingDone
+	}
+	require.NoError(t, ingErr)
+
+	count := 0
+	kv.mu.Lock()
+	if b, ok := kv.m[metaKey]; ok {
+		var meta struct {
+			ChunkCount int `json:"ChunkCount"`
+		}
+		require.NoError(t, json.Unmarshal(b, &meta))
+		count = meta.ChunkCount
+	}
+	kv.mu.Unlock()
+
+	var wantKeys []string
+	var wantIDs []uint64
+	for i := 0; i < count; i++ {
+		wantKeys = append(wantKeys, qrdbRAGChunkKey("docs", "doc-1", i))
+		wantIDs = append(wantIDs, qrdbRAGChunkVectorID("docs", "doc-1", i))
+	}
+	var chunkKeys []string
+	for _, k := range qrdbRAGTestKeys(kv, "rag:docs:doc-1:") {
+		if k != metaKey && k != qrdbRAGCleanupKey("docs", "doc-1") {
+			chunkKeys = append(chunkKeys, k)
+		}
+	}
+	assert.ElementsMatch(t, wantKeys, chunkKeys, "the chunk keys are exactly the listed count's ordinals (count %d)", count)
+	assert.ElementsMatch(t, wantIDs, qrdbRAGTestVectorIDs(vec), "the vectors are exactly the listed count's ordinals (count %d)", count)
+}
+
 // TestQRDBRAG_WrapperIsBound pins that the node's RAG service still
 // implements RAGRegistryBinder, which go-qrdb's server requires to bind it.
 func TestQRDBRAG_WrapperIsBound(t *testing.T) {
@@ -478,11 +563,25 @@ type fakeRAGKV struct {
 	failDelete map[string]bool
 	// failGet makes Get return this error for these keys.
 	failGet map[string]error
+	// getHook is called by Get after the value is read, outside the lock,
+	// so a test can pause a caller that holds a value it has just read.
+	getHook func(key string)
 }
 
 var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
 
 func (f *fakeRAGKV) Get(_ context.Context, key string) ([]byte, error) {
+	v, err := f.get(key)
+	f.mu.Lock()
+	hook := f.getHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook(key)
+	}
+	return v, err
+}
+
+func (f *fakeRAGKV) get(key string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err, ok := f.failGet[key]; ok {
