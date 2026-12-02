@@ -18,6 +18,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,6 +65,22 @@ func dialClusterNode(t *testing.T, endpoint string) pb.QuicBaaSClient {
 	return pb.NewQuicBaaSClient(conn)
 }
 
+// dialClusterNodeAt is dialClusterNode with the bearer logged in at loginURL,
+// the REST endpoint of the node at endpoint, so the node called is the node
+// that issued the bearer.
+func dialClusterNodeAt(t *testing.T, endpoint, loginURL string) pb.QuicBaaSClient {
+	t.Helper()
+	cfg, err := helpers.IntegrationTLSConfig()
+	require.NoError(t, err, "the crash test needs the stack's CA; set %s", helpers.IntegrationCAFileEnv)
+	conn, err := grpc.NewClient(endpoint,
+		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+		grpc.WithPerRPCCredentials(helpers.TenantOperatorGRPCCredentialsAt(t, loginURL)),
+	)
+	require.NoError(t, err, "dial %s", endpoint)
+	t.Cleanup(func() { _ = conn.Close() })
+	return pb.NewQuicBaaSClient(conn)
+}
+
 // runDocker runs one docker CLI command, fails the test with its output when
 // it does not succeed and returns its output otherwise.
 func runDocker(t *testing.T, args ...string) string {
@@ -76,20 +93,34 @@ func runDocker(t *testing.T, args ...string) string {
 }
 
 // containerGRPCClients dials the gRPC port of each container. The compose
-// file publishes container port 50051 on an ephemeral host port, which a
-// docker start may change, so the port is read from docker each time.
+// file publishes container ports 50051 and 8080 on ephemeral host ports,
+// which a docker start may change, so the ports are read from docker each
+// time. Each client's bearer is logged in at its container's REST port, so
+// it is issued by the node the client calls.
 func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient {
 	t.Helper()
+	rest, err := url.Parse(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "parse the first REST endpoint")
 	clients := make([]pb.QuicBaaSClient, len(containers))
 	for i, name := range containers {
-		lines := strings.Fields(runDocker(t, "port", name, "50051/tcp"))
-		require.NotEmpty(t, lines, "container %s publishes no gRPC port", name)
-		// "0.0.0.0:32768" or "[::]:32768": the host port follows the last colon.
-		port := lines[0][strings.LastIndex(lines[0], ":")+1:]
-		require.NotEmpty(t, port, "container %s gRPC port mapping %q", name, lines[0])
-		clients[i] = dialClusterNode(t, "localhost:"+port)
+		port := containerHostPort(t, name, "50051/tcp")
+		restPort := containerHostPort(t, name, "8080/tcp")
+		loginURL := rest.Scheme + "://localhost:" + restPort
+		clients[i] = dialClusterNodeAt(t, "localhost:"+port, loginURL)
 	}
 	return clients
+}
+
+// containerHostPort returns the host port docker published for the
+// container's port, such as "50051/tcp".
+func containerHostPort(t *testing.T, name, containerPort string) string {
+	t.Helper()
+	lines := strings.Fields(runDocker(t, "port", name, containerPort))
+	require.NotEmpty(t, lines, "container %s publishes no %s port", name, containerPort)
+	// "0.0.0.0:32768" or "[::]:32768": the host port follows the last colon.
+	port := lines[0][strings.LastIndex(lines[0], ":")+1:]
+	require.NotEmpty(t, port, "container %s %s port mapping %q", name, containerPort, lines[0])
+	return port
 }
 
 // TestSIGKILLAllVotersAcknowledgedWritesSurvive writes through the cluster,
