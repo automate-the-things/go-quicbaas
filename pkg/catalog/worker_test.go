@@ -4500,6 +4500,94 @@ func TestReplicateToTarget_ArchiveOnlyTarget(t *testing.T) {
 	}
 }
 
+func TestArchiveWorker_DeleteFromPrimaryArchiveOnlyRefused(t *testing.T) {
+	logger := &mockLogger{}
+	catalog := newMockCatalogManager()
+	backends := newMockBackendManager()
+
+	srcStorage := newMockStorage()
+	backends.addBackend("primary", srcStorage)
+	rec := &workerRecordingArchiver{}
+	backends.addBackend("arch", config.NewArchiveStorage("glacier", rec))
+
+	testData := []byte("test data for archive")
+	checksum := sha256.Sum256(testData)
+	srcStorage.putRaw("obj-ref-1", testData)
+
+	entry := &CatalogEntry{
+		Key:          "test-key",
+		Checksum:     checksum[:],
+		Status:       StatusActive,
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		PrimaryStore: StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+			Status:    LocationStatusActive,
+		},
+		ArchivePolicy: &ArchivePolicy{
+			Enabled:           true,
+			ArchiveAfterDays:  7,
+			DeleteFromPrimary: true,
+		},
+	}
+	catalog.Put(context.Background(), entry)
+
+	cfg := &WorkerConfig{
+		Workers:                1,
+		BatchSize:              1,
+		PollInterval:           10 * time.Millisecond,
+		MaxRetries:             0,
+		RetryDelay:             1 * time.Millisecond,
+		RetryBackoffMultiplier: 1.0,
+		TaskTimeout:            5 * time.Second,
+	}
+
+	w, err := NewArchiveWorker(catalog, backends, cfg, logger)
+	if err != nil {
+		t.Fatalf("NewArchiveWorker: %v", err)
+	}
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer w.Stop()
+
+	err = w.executeArchive(&ArchiveTask{Key: "test-key", TargetStore: "arch"})
+	if err == nil || !strings.Contains(err.Error(), "archive-only") {
+		t.Errorf("executeArchive error = %v, want an archive-only error", err)
+	}
+
+	rec.mu.Lock()
+	recorded := len(rec.keys)
+	rec.mu.Unlock()
+	if recorded != 0 {
+		t.Errorf("archiver recorded %d writes, want none", recorded)
+	}
+
+	got, err := catalog.Get(context.Background(), "test-key")
+	if err != nil {
+		t.Fatalf("catalog Get: %v", err)
+	}
+	if got.Status != StatusActive {
+		t.Errorf("status = %v, want active", got.Status)
+	}
+	if got.ArchiveStore != nil {
+		t.Error("catalog entry has an archive store, want none")
+	}
+
+	reader, err := srcStorage.GetWithContext(context.Background(), "obj-ref-1")
+	if err != nil {
+		t.Fatalf("primary data gone: %v", err)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read primary: %v", err)
+	}
+	if !bytes.Equal(data, testData) {
+		t.Error("primary data changed")
+	}
+}
+
 // TestReplicateToTarget_WriteError tests replicateToTarget when write to dest fails.
 func TestReplicateToTarget_WriteError(t *testing.T) {
 	logger := &mockLogger{}
