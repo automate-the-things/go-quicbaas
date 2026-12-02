@@ -386,8 +386,9 @@ func wrapNonNil(what string, err error) error {
 // Name registers the service's name in pkg/registry.
 type Name struct {
 	Registry NameRegistry
-	// TTL is the registration lease; the node agent renews it while the
-	// service runs. Below registry.MinTTL it is raised to MinTTL.
+	// TTL is the registration lease; the plane's RenewNames renews it while
+	// the service runs, which the server does on each recovery tick. Below
+	// registry.MinTTL it is raised to MinTTL.
 	TTL time.Duration
 	// Domain is the zone the name's address is under, as Certificate.Domain.
 	Domain string
@@ -657,10 +658,17 @@ type Config struct {
 	// TrustDomain is the operator's SPIFFE trust domain, the one the go-xkms
 	// CA issues under and go-qrdb login pins (iam.spiffe_trust_domain).
 	TrustDomain string
-	// SVIDValidity and NameTTL are optional.
+	// SVIDValidity and NameTTL are optional. NameTTL is the name lease,
+	// DefaultNameTTL when zero; the plane's RenewNames renews it, which the
+	// server runs on each recovery tick.
 	SVIDValidity time.Duration
 	NameTTL      time.Duration
 }
+
+// DefaultNameTTL is the name lease when Config.NameTTL is zero. It is longer
+// than the server's one-minute recovery tick, which renews it, so a running
+// service's name never lapses between two renewals.
+const DefaultNameTTL = 3 * time.Minute
 
 // All builds the five grants in deploy order. Every dependency is
 // required.
@@ -681,10 +689,14 @@ func All(c Config) ([]serviceplane.Grant, error) {
 		return nil, err
 	}
 	td := c.TrustDomain
+	nameTTL := c.NameTTL
+	if nameTTL == 0 {
+		nameTTL = DefaultNameTTL
+	}
 	return []serviceplane.Grant{
 		&Identity{CA: c.CA, Secrets: c.Secrets, TrustDomain: td, Validity: c.SVIDValidity},
 		&Certificate{CA: c.CA, Secrets: c.Secrets, Domain: c.Domain},
-		&Name{Registry: c.Registry, TTL: c.NameTTL, Domain: c.Domain, TrustDomain: td},
+		&Name{Registry: c.Registry, TTL: nameTTL, Domain: c.Domain, TrustDomain: td},
 		&RBAC{Roles: c.Roles, Secrets: c.Secrets, TrustDomain: td},
 		&Secrets{Secrets: c.Secrets, TrustDomain: td},
 	}, nil

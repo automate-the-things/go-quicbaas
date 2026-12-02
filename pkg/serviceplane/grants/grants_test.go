@@ -462,6 +462,28 @@ func TestAll_RequiresEveryDependency(t *testing.T) {
 	}
 }
 
+func TestAll_NameHasTheDefaultTTL(t *testing.T) {
+	e := newEnv(t)
+	full := Config{CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
+	nameOf := func(c Config) *Name {
+		t.Helper()
+		gs, err := All(c)
+		require.NoError(t, err)
+		for _, g := range gs {
+			if n, ok := g.(*Name); ok {
+				return n
+			}
+		}
+		t.Fatal("All holds no Name grant")
+		return nil
+	}
+	assert.Greater(t, DefaultNameTTL, time.Minute, "the lease outlives the one-minute renewal tick")
+	assert.Equal(t, DefaultNameTTL, nameOf(full).TTL, "a zero NameTTL is the default")
+	set := full
+	set.NameTTL = 5 * time.Minute
+	assert.Equal(t, 5*time.Minute, nameOf(set).TTL, "a set NameTTL is kept")
+}
+
 // TestPlane_DeployGrantsAndUndeployRevokesThemAll drives the real plane over
 // the five real grants.
 func TestPlane_DeployGrantsAndUndeployRevokesThemAll(t *testing.T) {
@@ -496,6 +518,59 @@ func TestPlane_DeployGrantsAndUndeployRevokesThemAll(t *testing.T) {
 	assert.Empty(t, e.roles.bound, "undeploy unbinds the role")
 	_, _, err = e.secrets.Get(acme, "tenant/acme/services/web/binding")
 	assert.Error(t, err, "undeploy unbinds the secrets")
+}
+
+func TestPlane_RenewNamesReRegistersAnExpiredName(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	svc, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	lease, _, err := parseNameRef(svc.Grants[serviceplane.GrantName])
+	require.NoError(t, err)
+
+	renewed, err := plane.RenewNames(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, renewed, "a live lease is renewed in place")
+	got, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	assert.Equal(t, svc.Grants[serviceplane.GrantName], got.Grants[serviceplane.GrantName])
+	assert.Equal(t, svc.Revision, got.Revision)
+	assert.Equal(t, svc.UpdatedAt, got.UpdatedAt, "a live lease writes nothing")
+
+	// The lease runs out.
+	require.NoError(t, e.reg.Deregister(acme, lease))
+	renewed, err = plane.RenewNames(ctx)
+	require.NoError(t, err)
+	require.Len(t, renewed, 1)
+	assert.Equal(t, "acme", renewed[0].Tenant)
+	assert.Equal(t, "web", renewed[0].Name)
+	got, err = plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	assert.NotEqual(t, svc.Grants[serviceplane.GrantName], got.Grants[serviceplane.GrantName], "the new lease is stored")
+	assert.Equal(t, svc.Revision, got.Revision)
+	names, _, err := e.reg.Resolve(acme, "web")
+	require.NoError(t, err)
+	require.Len(t, names, 1, "the name resolves again")
+
+	// A halted service is not renewed.
+	halted, err := plane.MarkHalted(ctx, "acme", "web", "test")
+	require.NoError(t, err)
+	lease, _, err = parseNameRef(halted.Grants[serviceplane.GrantName])
+	require.NoError(t, err)
+	require.NoError(t, e.reg.Deregister(acme, lease))
+	renewed, err = plane.RenewNames(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, renewed)
+	names, _, err = e.reg.Resolve(acme, "web")
+	require.NoError(t, err)
+	assert.Empty(t, names, "a halted service's name is not registered")
 }
 
 // TestPlane_TwoTenantsDeployTheSameName checks two tenants' services of one
