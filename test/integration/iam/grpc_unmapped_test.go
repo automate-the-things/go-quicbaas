@@ -46,8 +46,8 @@ func isGRPCUnmappedRefusal(out string) bool {
 
 // expectRoleRefusedOnGRPC runs the iam role command args and asserts the gRPC
 // method authorizer refuses it when the context's transport goes through that
-// authorizer (gRPC and the Unix socket). The role CRUD, role assignment and
-// user update RPCs carry no gRPC permission mapping on purpose, so gRPC
+// authorizer (gRPC and the Unix socket). The role CRUD and role assignment
+// RPCs carry no gRPC permission mapping on purpose, so gRPC
 // refuses them. It returns true when it
 // asserted the refusal (the caller ends the test there) and false, without
 // running the command, on every other transport, which keeps its success path.

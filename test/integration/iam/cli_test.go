@@ -1674,11 +1674,6 @@ func TestCLIUserUpdate(t *testing.T) {
 	}
 
 	t.Run("update-user", func(t *testing.T) {
-		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "update", userID,
-			"--tenant", tenantID,
-			"--name", "Updated User Name") {
-			return
-		}
 		output, err := cli.run("iam", "user", "update", userID,
 			"--tenant", tenantID,
 			"--name", "Updated User Name")
