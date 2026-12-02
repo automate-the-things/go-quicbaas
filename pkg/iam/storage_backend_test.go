@@ -1066,7 +1066,7 @@ func TestFederationManager_DeleteProvider_CascadeLinks(t *testing.T) {
 	}
 
 	// Delete provider
-	err = manager.DeleteProvider(ctx, "tenant-1", saved.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant-1", saved.ID)
 	if err != nil {
 		t.Fatalf("DeleteProvider failed: %v", err)
 	}
@@ -1131,7 +1131,7 @@ func TestFederationManager_WithNilAudit(t *testing.T) {
 	}
 
 	// Delete should also work
-	err = manager.DeleteProvider(ctx, "tenant-1", saved.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant-1", saved.ID)
 	if err != nil {
 		t.Fatalf("DeleteProvider (no audit) failed: %v", err)
 	}

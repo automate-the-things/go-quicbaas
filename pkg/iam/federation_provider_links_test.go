@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -178,7 +179,7 @@ func TestDeleteProvider_WithoutLinksRecordsNoLinkRemoval(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
 
-	require.NoError(t, manager.DeleteProvider(ctx, "tenant1", "prov-1"))
+	require.NoError(t, manager.DeleteProvider(withRolesAssign(ctx), "tenant1", "prov-1"))
 
 	assert.Empty(t, providerEvents(audit, "delete_links"))
 	assert.Len(t, providerEvents(audit, "delete"), 1)
@@ -402,6 +403,7 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 		name    string
 		links   func() FederationStorage
 		linked  bool
+		closed  bool // the provider allows neither linking nor auto-provisioning
 		decider *grantRecorder
 		allowed bool
 		asked   []string
@@ -417,10 +419,19 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 		},
 		{name: "linked, no decider bound", links: memoryLinks, linked: true},
 		{
-			name: "unlinked, nothing more asked", links: memoryLinks,
+			name: "unlinked, cannot gain links, nothing more asked", links: memoryLinks, closed: true,
 			decider: &grantRecorder{}, allowed: true,
 		},
-		{name: "unlinked, no decider bound", links: memoryLinks, allowed: true},
+		{name: "unlinked, cannot gain links, no decider bound", links: memoryLinks, closed: true, allowed: true},
+		{
+			name: "unlinked, can gain links, roles:assign held", links: memoryLinks,
+			decider: &grantRecorder{granted: map[string]bool{"roles:assign": true}},
+			allowed: true, asked: []string{"roles:assign"},
+		},
+		{
+			name: "unlinked, can gain links, roles:assign not held", links: memoryLinks,
+			decider: &grantRecorder{}, asked: []string{"roles:assign"},
+		},
 		{
 			name:    "link store cannot answer, roles:assign not held",
 			links:   func() FederationStorage { return linkStoreWithoutRemoval{NewMemoryFederationStorage()} },
@@ -432,7 +443,11 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 			links := tc.links()
 			manager, providers, audit := newLinksTestManager(t, links)
 			ctx := context.Background()
-			require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
+			provider := linksTestProvider("tenant1", "prov-1")
+			if tc.closed {
+				provider.AllowLinking, provider.AutoProvision = false, false
+			}
+			require.NoError(t, providers.CreateProvider(ctx, provider))
 			if tc.linked {
 				require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 501, "link-1", "prov-1", "ext-1")))
 			}
@@ -467,6 +482,52 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 			assert.Equal(t, AuditOutcomeFailure, deleteEvents[0].Outcome)
 		})
 	}
+}
+
+// TestDeleteProvider_ProviderThatCanGainLinksTakesRolesAssign pins that a
+// provider able to gain links takes roles:assign even with none seen: another
+// manager sharing the stores can write a link between the link check and the
+// removal, and that link must not be removed without the grant.
+func TestDeleteProvider_ProviderThatCanGainLinksTakesRolesAssign(t *testing.T) {
+	now := time.Now()
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	managerA := newIncarnationTestManager(t, providers, links, now)
+	managerB := newIncarnationTestManager(t, providers, links, now)
+	ctx := context.Background()
+
+	t.Run("linking allowed, no links", func(t *testing.T) {
+		provider := linksTestProvider("tenant1", "prov-open")
+		provider.AllowLinking, provider.AutoProvision = true, false
+		require.NoError(t, providers.CreateProvider(ctx, provider))
+
+		denied := &grantRecorder{}
+		err := managerA.DeleteProvider(WithCallerGrantDecider(ctx, denied.decide), "tenant1", "prov-open")
+		var grantErr *ProviderDeleteGrantError
+		require.ErrorAs(t, err, &grantErr)
+		assert.Equal(t, "prov-open", grantErr.ProviderID)
+		assert.Equal(t, "roles:assign", grantErr.Permission)
+		assert.False(t, grantErr.Undecided)
+		assert.Equal(t, []string{"roles:assign"}, denied.asked)
+		_, err = managerB.GetProvider(ctx, "tenant1", "prov-open")
+		require.NoError(t, err, "a refused delete keeps the provider")
+
+		require.NoError(t, managerA.DeleteProvider(withRolesAssign(ctx), "tenant1", "prov-open"))
+		_, err = providers.GetProvider(ctx, "tenant1", "prov-open")
+		assert.Error(t, err, "an allowed delete removes the provider")
+	})
+
+	t.Run("neither linking nor auto-provisioning, no links", func(t *testing.T) {
+		provider := linksTestProvider("tenant1", "prov-closed")
+		provider.AllowLinking, provider.AutoProvision = false, false
+		require.NoError(t, providers.CreateProvider(ctx, provider))
+
+		denied := &grantRecorder{}
+		require.NoError(t, managerA.DeleteProvider(WithCallerGrantDecider(ctx, denied.decide), "tenant1", "prov-closed"))
+		assert.Empty(t, denied.asked)
+		_, err := providers.GetProvider(ctx, "tenant1", "prov-closed")
+		assert.Error(t, err, "an allowed delete removes the provider")
+	})
 }
 
 // TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut pins that a delete is

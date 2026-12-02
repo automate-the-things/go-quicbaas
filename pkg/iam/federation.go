@@ -457,8 +457,9 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 }
 
 // DeleteProvider deletes a provider together with its account links. A
-// provider with linked accounts, or whose link store cannot say it has none,
-// also takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
+// provider with linked accounts, whose link store cannot say it has none, or
+// that can gain links concurrently (AllowLinking or AutoProvision set) also
+// takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
 // context with none bound is refused (see WithCallerGrantDecider and
 // WithInProcessCaller).
 func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
