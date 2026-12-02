@@ -73,6 +73,19 @@ type deleteFence struct {
 	// CreatedAt is when the holder last placed or renewed the fence.
 	CreatedAt time.Time `json:"created_at"`
 	Deleted   bool      `json:"deleted,omitempty"`
+	// Unsettled is set before the record delete: whether that delete applied
+	// cannot be told until it is settled. An unsettled fence never goes stale
+	// and is only turned into a tombstone, or released by a delete that
+	// settled the record.
+	Unsettled bool `json:"unsettled,omitempty"`
+}
+
+// fenceHolds reports whether f keeps binds of projectID out at now: a
+// tombstone or an unsettled fence always does, a live fence until
+// DeleteFenceTTL has passed since it was placed or renewed.
+func fenceHolds(f *deleteFence, projectID string, now time.Time) bool {
+	return f != nil && f.ProjectID == projectID &&
+		(f.Deleted || f.Unsettled || now.Sub(f.CreatedAt) < DeleteFenceTTL)
 }
 
 func deleteFenceKey(projectID string) string {
@@ -86,8 +99,10 @@ func deleteFenceKey(projectID string) string {
 // ClearProjectDeleteFence (the delete was refused or failed).
 //
 // A live fence held by another delete refuses this one with
-// *DeleteInProgressError; a stale fence (a crashed delete's) is replaced. A
-// tombstone means the project is already deleted, and is reported as
+// *DeleteInProgressError, whether or not it is unsettled; a stale fence (a
+// crashed delete's) is replaced. A stale unsettled fence is taken over and
+// stays unsettled: its delete may still apply, so only the new holder's
+// settlement removes it. A tombstone means the project is already deleted, and is reported as
 // *NotFoundError.
 func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID string) (string, error) {
 	if err := validateKeySegment("project_id", projectID); err != nil {
@@ -116,7 +131,12 @@ func (s *Store) FenceProjectDelete(ctx context.Context, tenantID, projectID stri
 				return "", &DeleteInProgressError{TenantID: tenantID, ProjectID: projectID}
 			}
 		}
-		fence := &deleteFence{ProjectID: projectID, Token: token, CreatedAt: now}
+		fence := &deleteFence{
+			ProjectID: projectID,
+			Token:     token,
+			CreatedAt: now,
+			Unsettled: held != nil && held.ProjectID == projectID && held.Unsettled,
+		}
 		applied, err := storeRecord(ctx, "FenceProjectDelete", store, key, raw, fence)
 		if err != nil {
 			return "", err
@@ -181,17 +201,32 @@ func (s *Store) MarkProjectDeleted(ctx context.Context, tenantID, projectID, tok
 // renewed, so one successful renew proves the fence stayed live from its
 // placement until now.
 func (s *Store) RenewProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error {
+	return s.restampDeleteFence(ctx, "RenewProjectDeleteFence", tenantID, projectID, token, false)
+}
+
+// PendProjectDelete renews the fence token holds on projectID and marks it
+// unsettled, right before the record delete: from then on the fence never
+// goes stale, so a delete whose outcome is lost keeps binds out until a
+// tombstone or a settled release removes it. It refuses as
+// RenewProjectDeleteFence does.
+func (s *Store) PendProjectDelete(ctx context.Context, tenantID, projectID, token string) error {
+	return s.restampDeleteFence(ctx, "PendProjectDelete", tenantID, projectID, token, true)
+}
+
+// restampDeleteFence is RenewProjectDeleteFence, and with unsettle set also
+// marks the fence unsettled.
+func (s *Store) restampDeleteFence(ctx context.Context, op, tenantID, projectID, token string, unsettle bool) error {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return err
 	}
-	store, err := s.guardedKV(ctx, "RenewProjectDeleteFence", tenantID)
+	store, err := s.guardedKV(ctx, op, tenantID)
 	if err != nil {
 		return err
 	}
 	key := deleteFenceKey(projectID)
 	conflict := &VersionConflictError{Entity: deleteFenceEntityName, TenantID: tenantID, ID: projectID}
 	for attempt := 0; attempt < fenceWriteAttempts; attempt++ {
-		held, raw, err := loadRecord[deleteFence](ctx, "RenewProjectDeleteFence", store, key)
+		held, raw, err := loadRecord[deleteFence](ctx, op, store, key)
 		if err != nil {
 			return err
 		}
@@ -202,7 +237,10 @@ func (s *Store) RenewProjectDeleteFence(ctx context.Context, tenantID, projectID
 		}
 		renewed := *held
 		renewed.CreatedAt = now
-		applied, err := storeRecord(ctx, "RenewProjectDeleteFence", store, key, raw, &renewed)
+		if unsettle {
+			renewed.Unsettled = true
+		}
+		applied, err := storeRecord(ctx, op, store, key, raw, &renewed)
 		if err != nil {
 			return err
 		}
@@ -210,15 +248,16 @@ func (s *Store) RenewProjectDeleteFence(ctx context.Context, tenantID, projectID
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
-			return backendError("RenewProjectDeleteFence", err)
+			return backendError(op, err)
 		}
 	}
 	return conflict
 }
 
 // ClearProjectDeleteFence removes the fence token placed. A fence another
-// delete has since placed is left alone, a tombstone is never removed, and an
-// absent fence is not an error.
+// delete has since placed is left alone, a tombstone is never removed, an
+// unsettled fence is never cleared (ReleaseProjectDeleteFence removes it once
+// its delete is settled), and an absent fence is not an error.
 func (s *Store) ClearProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return err
@@ -228,14 +267,33 @@ func (s *Store) ClearProjectDeleteFence(ctx context.Context, tenantID, projectID
 		return err
 	}
 	_, _, err = removeRecord(ctx, "ClearProjectDeleteFence", store, deleteFenceKey(projectID), func(f *deleteFence) bool {
+		return f.ProjectID == projectID && f.Token == token && !f.Deleted && !f.Unsettled
+	})
+	return err
+}
+
+// ReleaseProjectDeleteFence removes the fence token placed even when it is
+// unsettled, for a delete whose record was settled in place (the pending
+// record delete can no longer apply). A fence another delete has since placed
+// is left alone, a tombstone is never removed, and an absent fence is not an
+// error.
+func (s *Store) ReleaseProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error {
+	if err := validateKeySegment("project_id", projectID); err != nil {
+		return err
+	}
+	store, err := s.guardedKV(ctx, "ReleaseProjectDeleteFence", tenantID)
+	if err != nil {
+		return err
+	}
+	_, _, err = removeRecord(ctx, "ReleaseProjectDeleteFence", store, deleteFenceKey(projectID), func(f *deleteFence) bool {
 		return f.ProjectID == projectID && f.Token == token && !f.Deleted
 	})
 	return err
 }
 
 // ProjectDeleteFenced reports whether projectID is being or has been deleted:
-// a tombstone is held, whatever its age, or a fence younger than
-// DeleteFenceTTL is.
+// a tombstone or an unsettled fence is held, whatever its age, or a fence
+// younger than DeleteFenceTTL is.
 func (s *Store) ProjectDeleteFenced(ctx context.Context, tenantID, projectID string) (bool, error) {
 	if err := validateKeySegment("project_id", projectID); err != nil {
 		return false, err
@@ -248,11 +306,5 @@ func (s *Store) ProjectDeleteFenced(ctx context.Context, tenantID, projectID str
 	if err != nil {
 		return false, err
 	}
-	if fence == nil || fence.ProjectID != projectID {
-		return false, nil
-	}
-	if fence.Deleted {
-		return true, nil
-	}
-	return s.now().Sub(fence.CreatedAt) < DeleteFenceTTL, nil
+	return fenceHolds(fence, projectID, s.now()), nil
 }
