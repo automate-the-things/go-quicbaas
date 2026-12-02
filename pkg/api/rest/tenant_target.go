@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -207,4 +208,76 @@ func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.handleServiceError(w, r, err)
+}
+
+// authorizeRoleCeiling refuses a role write whose permission set exceeds what
+// the caller holds in tenantID (#2866). It runs iam.CheckRoleCeiling, the one
+// check every transport shares, deciding each permission with the caller's
+// own identity bound to tenantID, so a system administrator acting for a
+// tenant is bounded by its own grants there. An empty set asks nothing. No
+// authorizer answers 503, no identity 401, a refusal 403 that names no
+// permission. It returns false once it has answered.
+func (s *Server) authorizeRoleCeiling(w http.ResponseWriter, r *http.Request, tenantID string, permissions []string) bool {
+	empty := true
+	for _, p := range permissions {
+		if strings.TrimSpace(p) != "" {
+			empty = false
+			break
+		}
+	}
+	if empty {
+		return true
+	}
+
+	var authz qrdbsdk.Authorizer
+	if s != nil {
+		authz = s.barrierScopeAuthorizer()
+	}
+	if authz == nil {
+		RespondError(w, r, http.StatusServiceUnavailable,
+			&BarrierScopeAuthorizerUnavailableError{Reason: "not configured"})
+		return false
+	}
+	identity := qrdbsdk.IdentityFromContext(r.Context())
+	if identity == nil {
+		RespondError(w, r, http.StatusUnauthorized, &UnauthorizedError{Message: "authentication required"})
+		return false
+	}
+
+	ctx := qrdbsdk.ContextWithTenant(r.Context(), tenantID)
+	err := iam.CheckRoleCeiling(permissions, func(resource, action string) error {
+		return authz.Authorize(ctx, identity, resource, action)
+	})
+	if err == nil {
+		return true
+	}
+	var unavailable *BarrierScopeAuthorizerUnavailableError
+	if errors.As(err, &unavailable) {
+		RespondError(w, r, http.StatusServiceUnavailable, unavailable)
+		return false
+	}
+	RespondError(w, r, http.StatusForbidden, &ForbiddenError{
+		Reason: "the role grants permissions the caller does not hold in the requested tenant",
+	})
+	return false
+}
+
+// authorizeRoleIDsCeiling bounds binding the roles roleIDs names by the
+// caller's grants in tenantID: it gathers every named role's permissions and
+// runs authorizeRoleCeiling once. A role that does not exist is refused as not
+// found before any decision is asked, and nothing is written. Every lookup
+// error, not found included, is answered through handleServiceError.
+func (s *Server) authorizeRoleIDsCeiling(ctx context.Context, w http.ResponseWriter, r *http.Request, store *iam.IdentityStore, tenantID string, roleIDs []string) bool {
+	var permissions []string
+	for _, id := range roleIDs {
+		role, err := store.GetRole(ctx, tenantID, id)
+		if err != nil {
+			s.handleServiceError(w, r, err)
+			return false
+		}
+		if role != nil {
+			permissions = append(permissions, role.Permissions...)
+		}
+	}
+	return s.authorizeRoleCeiling(w, r, tenantID, permissions)
 }
