@@ -24,7 +24,7 @@ const readmePath = resolve(__dirname, 'e2e/README.md');
 const specDir = resolve(__dirname, 'e2e');
 
 const UNION_MARKER = 'export type RouteName =';
-const TABLE_HEADER = '| Route | Hash | Flows | Specs |';
+const TABLE_HEADER = '| Route | Hash paths | Flows covered | Not yet covered | Specs |';
 
 interface MatrixRow {
   route: string;
@@ -56,7 +56,7 @@ function matrixRows(markdown: string): MatrixRow[] {
     if (!line.startsWith('|')) break;
     const cells = line.split('|').slice(1, -1).map((c) => c.trim());
     const route = (cells[0] ?? '').replace(/`/g, '');
-    const specCell = cells[3] ?? '';
+    const specCell = (cells[cells.length - 1] ?? '').replace(/`/g, '');
     const specs =
       specCell === 'none'
         ? []
@@ -109,11 +109,11 @@ describe('E2E coverage matrix', () => {
       '# Title',
       '',
       TABLE_HEADER,
-      '| --- | --- | --- | --- |',
-      '| `alpha` | #/alpha | list | none |',
-      '| `beta` | #/beta/:id | detail | one.spec.ts, two.spec.ts |',
+      '| --- | --- | --- | --- | --- |',
+      '| `alpha` | `#/alpha` | list | none | none |',
+      '| `beta` | `#/beta/:id` | detail | none | `one.spec.ts`, `two.spec.ts` |',
       '',
-      '| `gamma` | #/gamma | list | none |',
+      '| `gamma` | `#/gamma` | list | none | none |',
     ].join('\n');
     expect(matrixRows(fixture)).toEqual([
       { route: 'alpha', specs: [] },
