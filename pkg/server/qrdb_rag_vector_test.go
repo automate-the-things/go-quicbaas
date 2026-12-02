@@ -16,6 +16,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,7 +80,7 @@ func TestQRDBRAG_AdaptersRoundTrip(t *testing.T) {
 	emb := &fakeRAGEmbedder{}
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	svc := newQRDBRAGServiceOver(emb, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec)
+	svc := newQRDBRAGServiceOver(emb, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, qrdbRAGTestLeases(kv))
 	ctx := context.Background()
 
 	text := "The first paragraph is about apples and orchards.\n\nThe second paragraph is about rivers and boats."
@@ -131,8 +132,18 @@ func TestQRDBRAG_AdaptersRoundTrip(t *testing.T) {
 func qrdbRAGTestStores() (qrdbservice.RAGServicer, *fakeRAGVectors, *fakeRAGKV) {
 	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
 	kv := &fakeRAGKV{m: map[string][]byte{}}
-	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec)
-	return svc, vec, kv
+	return qrdbRAGTestNode(vec, kv), vec, kv
+}
+
+// qrdbRAGTestNode is one node's RAG service over storage the nodes share:
+// each call builds its own document locks, as each node does.
+func qrdbRAGTestNode(vec *fakeRAGVectors, kv *fakeRAGKV) qrdbservice.RAGServicer {
+	return newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, qrdbRAGTestLeases(kv))
+}
+
+// qrdbRAGTestLeases keeps the document leases in kv.
+func qrdbRAGTestLeases(kv *fakeRAGKV) *qrdbRAGDocLeases {
+	return &qrdbRAGDocLeases{kv: func(context.Context) (qrdbRAGLeaseKV, error) { return kv, nil }}
 }
 
 // qrdbRAGTestIngest ingests text as doc-1 in namespace docs, one chunk per
@@ -383,7 +394,10 @@ func TestQRDBRAG_DeleteAfterFailedShrinkRemovesStaleChunks(t *testing.T) {
 // A delete that has read the chunk count cannot finish beside an ingest of
 // the same document, so no ordinal outlives the metadata.
 func TestQRDBRAG_DeleteAndIngestOfOneDocumentDoNotInterleave(t *testing.T) {
+	// Two nodes over shared storage: the delete runs on one, the ingest on
+	// the other, so only the cluster-wide lease can keep them apart.
 	svc, vec, kv := qrdbRAGTestStores()
+	other := qrdbRAGTestNode(vec, kv)
 	ctx := context.Background()
 	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
 
@@ -412,7 +426,7 @@ func TestQRDBRAG_DeleteAndIngestOfOneDocumentDoNotInterleave(t *testing.T) {
 
 	ingDone := make(chan error, 1)
 	go func() {
-		_, err := svc.IngestDocument(ctx, &qrdbservice.IngestDocumentRequest{
+		_, err := other.IngestDocument(ctx, &qrdbservice.IngestDocumentRequest{
 			DocumentID:  "doc-1",
 			Text:        "New apples paragraph.\n\nNew rivers paragraph.\n\nNew mountains paragraph.",
 			Namespace:   "docs",
@@ -566,17 +580,22 @@ type fakeRAGKV struct {
 	// getHook is called by Get after the value is read, outside the lock,
 	// so a test can pause a caller that holds a value it has just read.
 	getHook func(key string)
+	// getCtxHook is getHook with the caller's context.
+	getCtxHook func(ctx context.Context, key string)
 }
 
 var _ qrdbrag.KVStore = (*fakeRAGKV)(nil)
 
-func (f *fakeRAGKV) Get(_ context.Context, key string) ([]byte, error) {
+func (f *fakeRAGKV) Get(ctx context.Context, key string) ([]byte, error) {
 	v, err := f.get(key)
 	f.mu.Lock()
-	hook := f.getHook
+	hook, ctxHook := f.getHook, f.getCtxHook
 	f.mu.Unlock()
 	if hook != nil {
 		hook(key)
+	}
+	if ctxHook != nil {
+		ctxHook(ctx, key)
 	}
 	return v, err
 }
@@ -621,4 +640,112 @@ func (f *fakeRAGKV) Scan(_ context.Context, prefix string) (map[string][]byte, e
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeRAGKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.m[key]; ok {
+		return false, nil
+	}
+	f.m[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+func (f *fakeRAGKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if cur, ok := f.m[key]; !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	f.m[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
+func (f *fakeRAGKV) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if cur, ok := f.m[key]; !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	delete(f.m, key)
+	return true, nil
+}
+
+// qrdbRAGTestLeaseRecord writes a lease on docs/doc-1 held by someone else.
+func qrdbRAGTestLeaseRecord(t *testing.T, kv *fakeRAGKV, expires time.Time) {
+	t.Helper()
+	b, err := json.Marshal(qrdbRAGLeaseRecord{Holder: "other-node", Expires: expires.UnixNano()})
+	require.NoError(t, err)
+	kv.mu.Lock()
+	kv.m[qrdbRAGLeaseKey("docs", "doc-1")] = b
+	kv.mu.Unlock()
+}
+
+// An expired lease left by a node that died mid-mutation is taken over:
+// the delete goes ahead, and the lease is gone afterwards.
+func TestQRDBRAG_ExpiredLeaseIsTakenOver(t *testing.T) {
+	svc, _, kv := qrdbRAGTestStores()
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	qrdbRAGTestLeaseRecord(t, kv, time.Now().Add(-time.Second))
+
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.NoError(t, err)
+	assert.Empty(t, qrdbRAGTestKeys(kv, "rag"), "the document and its lease are gone")
+}
+
+// A lease another node holds keeps the document's mutations out; past the
+// wait they fail as busy and write nothing.
+func TestQRDBRAG_BusyDocumentTimesOut(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	leases := qrdbRAGTestLeases(kv)
+	leases.wait = 50 * time.Millisecond
+	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+	before := qrdbRAGTestKeys(kv, "rag:")
+	qrdbRAGTestLeaseRecord(t, kv, time.Now().Add(time.Hour))
+
+	var busy *qrdbRAGDocBusyError
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.ErrorAs(t, err, &busy)
+	_, err = svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{DocumentID: "doc-1", Text: "New text.", Namespace: "docs"})
+	require.ErrorAs(t, err, &busy)
+	assert.ElementsMatch(t, before, qrdbRAGTestKeys(kv, "rag:"), "nothing was written or removed")
+	assert.Len(t, qrdbRAGTestVectorIDs(vec), 1)
+}
+
+// A mutation whose lease another node takes over has its context cancelled
+// and fails, even if its remaining writes went through.
+func TestQRDBRAG_LostLeaseCancelsTheMutation(t *testing.T) {
+	vec := &fakeRAGVectors{vecs: map[uint64]fakeRAGVector{}}
+	kv := &fakeRAGKV{m: map[string][]byte{}}
+	leases := qrdbRAGTestLeases(kv)
+	leases.ttl = 30 * time.Millisecond
+	svc := newQRDBRAGServiceOver(&fakeRAGEmbedder{}, vec, kv, qrdbservice.NewScopedRAGStore(qrdbservice.NewRAGBinding()), vec, leases)
+	qrdbRAGTestIngest(t, svc, "Old apples paragraph.")
+
+	metaKey := qrdbRAGDocMetaKey("docs", "doc-1")
+	var fired atomic.Bool
+	var cause atomic.Value
+	kv.mu.Lock()
+	kv.getCtxHook = func(ctx context.Context, key string) {
+		if key != metaKey || !fired.CompareAndSwap(false, true) {
+			return
+		}
+		qrdbRAGTestLeaseRecord(t, kv, time.Now().Add(time.Hour))
+		select {
+		case <-ctx.Done():
+			cause.Store(context.Cause(ctx))
+		case <-time.After(5 * time.Second):
+		}
+	}
+	kv.mu.Unlock()
+
+	_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+	require.ErrorIs(t, err, errQRDBRAGLeaseLost)
+	got, _ := cause.Load().(error)
+	assert.ErrorIs(t, got, errQRDBRAGLeaseLost, "the mutation's context was cancelled when the renewal was refused")
+	b, _ := kv.get(qrdbRAGLeaseKey("docs", "doc-1"))
+	assert.Contains(t, string(b), "other-node", "the release leaves the new holder's lease alone")
 }
