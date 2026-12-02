@@ -556,6 +556,137 @@ func TestAppoint_RevokesThePrincipalWhenTheWriteFails(t *testing.T) {
 	}
 }
 
+// interleavingEnroller runs during() inside enrollment, before the identity
+// is enrolled, and records every revocation.
+type interleavingEnroller struct {
+	tenantagent.IdentityEnroller
+	during  func(ctx context.Context, tenant string)
+	mu      sync.Mutex
+	revoked []string
+}
+
+func (e *interleavingEnroller) EnrollTenantAgentIdentity(ctx context.Context, tenant string, cert *x509.Certificate) (*iam.User, error) {
+	if e.during != nil {
+		e.during(ctx, tenant)
+	}
+	return e.IdentityEnroller.EnrollTenantAgentIdentity(ctx, tenant, cert)
+}
+
+func (e *interleavingEnroller) RevokeTenantAgentIdentity(ctx context.Context, tenant, username string) error {
+	e.mu.Lock()
+	e.revoked = append(e.revoked, username)
+	e.mu.Unlock()
+	return e.IdentityEnroller.RevokeTenantAgentIdentity(ctx, tenant, username)
+}
+
+func TestAppoint_RetireDuringEnrollmentLeavesNoLiveIdentity(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+
+	t.Run("retire waits for the enrollment", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, tenant)
+		enroller := &interleavingEnroller{IdentityEnroller: f.identity}
+		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys, Now: time.Now})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+		var retireErr error
+		enroller.during = func(ctx context.Context, tenant string) { retireErr = svc.Retire(ctx, tenant) }
+
+		held, err := svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, cn)})
+		if err != nil {
+			t.Fatalf("Appoint() error = %v", err)
+		}
+		if !errors.Is(retireErr, orchestration.ErrTenantAgentEnrolling) {
+			t.Fatalf("Retire() during enrollment error = %v, want ErrTenantAgentEnrolling", retireErr)
+		}
+		if held.State != orchestration.TenantAgentActive || held.Principal != cn {
+			t.Fatalf("Appoint() = %+v, want the active appointment", held)
+		}
+		if !f.userExists(t, tenant, cn) || len(enroller.revoked) != 0 {
+			t.Fatalf("the appointed principal was revoked: %v", enroller.revoked)
+		}
+		if _, _, err := svc.Sign(context.Background(), tenant, []byte("x")); err != nil {
+			t.Fatalf("Sign() error = %v", err)
+		}
+	})
+
+	t.Run("a taken-over enrollment is revoked", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, tenant)
+		enroller := &interleavingEnroller{IdentityEnroller: f.identity}
+		enroller.during = func(ctx context.Context, tenant string) {
+			if err := f.store.DeleteTenantAgent(ctx, tenant); err != nil {
+				t.Errorf("DeleteTenantAgent() error = %v", err)
+			}
+		}
+		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys})
+		if err != nil {
+			t.Fatalf("New() error = %v", err)
+		}
+
+		_, err = svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, cn)})
+		if !errors.Is(err, orchestration.ErrTenantAgentClaimLost) {
+			t.Fatalf("Appoint() error = %v, want ErrTenantAgentClaimLost", err)
+		}
+		if len(enroller.revoked) != 1 || enroller.revoked[0] != cn {
+			t.Fatalf("revoked = %v, want the enrolled principal", enroller.revoked)
+		}
+		if f.userExists(t, tenant, cn) {
+			t.Fatal("a lost appointment left its principal enrolled")
+		}
+		if _, err := f.store.GetTenantAgent(context.Background(), tenant); !errors.Is(err, orchestration.ErrTenantAgentUnknown) {
+			t.Fatalf("GetTenantAgent() error = %v, want no record", err)
+		}
+	})
+}
+
+func TestSign_RefusesAnAppointmentThatIsNotActive(t *testing.T) {
+	t.Parallel()
+
+	const tenant = "tenant-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	if err := f.store.CreateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
+		Agent: orchestration.AgentRefTo("lead-1"), Principal: "tenant-agent-a", SigningKeyID: tenantagent.SigningKeyFor(tenant),
+		State: orchestration.TenantAgentEnrolling, ClaimID: "claim-1",
+	}); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); !errors.Is(err, tenantagent.ErrNotAppointed) {
+		t.Fatalf("Sign() error = %v, want ErrNotAppointed", err)
+	}
+	if signed, _ := f.keys.seen(); len(signed) != 0 {
+		t.Fatalf("signed with %v while enrolling", signed)
+	}
+}
+
+func TestRetire_TakesOverAnAbandonedEnrollment(t *testing.T) {
+	t.Parallel()
+
+	const tenant = "tenant-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	if err := f.store.CreateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
+		Agent: orchestration.AgentRefTo("lead-1"), Principal: "tenant-agent-a", SigningKeyID: tenantagent.SigningKeyFor(tenant),
+		State: orchestration.TenantAgentEnrolling, ClaimID: "claim-1",
+	}); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	later := func() time.Time { return time.Now().Add(time.Hour) }
+	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: f.identity, Keys: f.keys, Now: later})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if err := svc.Retire(ctx, tenant); err != nil {
+		t.Fatalf("Retire() error = %v", err)
+	}
+	if _, err := f.store.GetTenantAgent(ctx, tenant); !errors.Is(err, orchestration.ErrTenantAgentUnknown) {
+		t.Fatalf("GetTenantAgent() error = %v, want the abandoned record retired", err)
+	}
+}
+
 func TestNew_RequiresEveryDependency(t *testing.T) {
 	t.Parallel()
 

@@ -15,10 +15,13 @@ package tenantagent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -73,6 +76,9 @@ type Options struct {
 	Store    orchestration.TenantAgentStore
 	Identity IdentityEnroller
 	Keys     xkmssign.KeyOps
+
+	// Now is the service's clock; nil is time.Now.
+	Now func() time.Time
 }
 
 // Service appoints, retires and signs as a tenant's Tenant Agent.
@@ -81,6 +87,7 @@ type Service struct {
 	store    orchestration.TenantAgentStore
 	identity IdentityEnroller
 	keys     xkmssign.KeyOps
+	now      func() time.Time
 }
 
 // New returns a Service, or an error wrapping ErrNotConfigured naming the
@@ -96,7 +103,11 @@ func New(opts Options) (*Service, error) {
 	case opts.Keys == nil:
 		return nil, fmt.Errorf("%w: Keys is nil", ErrNotConfigured)
 	}
-	return &Service{catalog: opts.Catalog, store: opts.Store, identity: opts.Identity, keys: opts.Keys}, nil
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Service{catalog: opts.Catalog, store: opts.Store, identity: opts.Identity, keys: opts.Keys, now: now}, nil
 }
 
 // scope names the one tenant a call acts on. It refuses an unnamed tenant and
@@ -155,12 +166,21 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 
 	principal := strings.TrimSpace(req.Certificate.Subject.CommonName)
 	for range maxAppointAttempts {
+		claimID, err := newClaimID()
+		if err != nil {
+			return nil, err
+		}
+		// The record is written enrolling: it may not act, and retirement
+		// leaves it alone, until this call has enrolled its identity and
+		// activated it.
 		record := &orchestration.TenantAgent{
 			Agent:        req.Agent,
 			Principal:    principal,
 			SigningKeyID: SigningKeyFor(tenant),
+			State:        orchestration.TenantAgentEnrolling,
+			ClaimID:      claimID,
 		}
-		err := s.store.CreateTenantAgent(ctx, tenant, record)
+		err = s.store.CreateTenantAgent(ctx, tenant, record)
 		if err == nil {
 			// This call owns the claim, so it alone may undo it.
 			user, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate)
@@ -171,7 +191,11 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 				mismatch := fmt.Errorf("tenant agent: enrolled principal %q is not the claimed principal %q", user.Username, principal)
 				return nil, errors.Join(mismatch, s.store.ReleaseTenantAgent(ctx, tenant, record))
 			}
-			return s.store.GetTenantAgent(ctx, tenant)
+			active, err := s.store.ActivateTenantAgent(ctx, tenant, claimID)
+			if err != nil {
+				return nil, s.abandonClaim(ctx, tenant, record, err)
+			}
+			return active, nil
 		}
 		if !errors.Is(err, orchestration.ErrTenantAgentExists) {
 			// Nothing was enrolled, so nothing is revoked.
@@ -185,7 +209,9 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 			continue
 		case err != nil:
 			return nil, err
-		case held.Principal != principal:
+		case held.Principal != principal, held.State == orchestration.TenantAgentRetiring:
+			// A retiring appointment is being revoked; it is not re-appointed
+			// until retirement has finished.
 			return nil, &orchestration.TenantAgentExistsError{TenantID: tenant, Principal: held.Principal}
 		}
 
@@ -194,10 +220,14 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 		if _, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate); err != nil {
 			return nil, err
 		}
+		// The record keeps its state and claim: an enrollment in flight is
+		// still the one that activates it.
 		err = s.store.UpdateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
 			Agent:        req.Agent,
 			Principal:    principal,
 			SigningKeyID: SigningKeyFor(tenant),
+			State:        held.State,
+			ClaimID:      held.ClaimID,
 		})
 		switch {
 		case errors.Is(err, orchestration.ErrTenantAgentUnknown):
@@ -214,6 +244,20 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 // maxAppointAttempts bounds Appoint's claim loop: each further attempt
 // follows an appointment that was released or retired under the call.
 const maxAppointAttempts = 3
+
+// enrollStaleAfter is how long an appointment may stay enrolling before
+// retirement takes it over: an enrollment that has not finished by then
+// is taken to have been abandoned.
+const enrollStaleAfter = 5 * time.Minute
+
+// newClaimID names one appointment attempt.
+func newClaimID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("tenantagent: claim id: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
 
 // requireLead refuses ref unless it names an Agent declaring the lead role,
 // or a pool every member of which does: a pool fails over to any member, so
@@ -256,17 +300,37 @@ func (s *Service) Retire(ctx context.Context, tenantID string) error {
 	if err != nil {
 		return err
 	}
-	held, err := s.store.GetTenantAgent(ctx, tenant)
+	// The record moves to retiring first, so an enrollment in flight cannot
+	// activate it once its identity is revoked. A fresh enrollment is
+	// refused (retryable); an abandoned one is taken over.
+	held, err := s.store.BeginRetireTenantAgent(ctx, tenant, s.now().Add(-enrollStaleAfter))
 	if err != nil {
 		if errors.Is(err, orchestration.ErrTenantAgentUnknown) {
 			return nil
 		}
 		return err
 	}
+	// A failed revocation leaves the record retiring, so a retry finishes.
 	if err := s.identity.RevokeTenantAgentIdentity(ctx, tenant, held.Principal); err != nil {
 		return err
 	}
-	return s.store.DeleteTenantAgent(ctx, tenant)
+	return s.store.FinishRetireTenantAgent(ctx, tenant, held)
+}
+
+// abandonClaim undoes an appointment attempt whose enrolled identity could
+// not be activated: it revokes the principal unless another appointment
+// now holds it, and releases the record if it is still the one the
+// attempt wrote. It runs even if ctx is cancelled.
+func (s *Service) abandonClaim(ctx context.Context, tenant string, record *orchestration.TenantAgent, cause error) error {
+	cleanup := context.WithoutCancel(ctx)
+	errs := []error{cause}
+	current, err := s.store.GetTenantAgent(cleanup, tenant)
+	shared := err == nil && current.Principal == record.Principal && current.ClaimID != record.ClaimID
+	if !shared {
+		errs = append(errs, s.identity.RevokeTenantAgentIdentity(cleanup, tenant, record.Principal))
+	}
+	errs = append(errs, s.store.ReleaseTenantAgent(cleanup, tenant, record))
+	return errors.Join(errs...)
 }
 
 // Sign signs payload with tenantID's Tenant Agent key and returns the key ID
@@ -282,6 +346,10 @@ func (s *Service) Sign(ctx context.Context, tenantID string, payload []byte) (ke
 			return "", nil, fmt.Errorf("%w: %w", ErrNotAppointed, err)
 		}
 		return "", nil, err
+	}
+	if !held.IsActive() {
+		// Enrolling or retiring: the appointment may not act.
+		return "", nil, fmt.Errorf("%w: appointment is %s", ErrNotAppointed, held.State)
 	}
 	sig, err = s.keys.Sign(ctx, held.SigningKeyID, payload, HashAlgorithm, false)
 	if err != nil {
