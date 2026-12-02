@@ -473,13 +473,11 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		}
 
 		// Check if permission is explicitly denied
-		for _, deniedPerm := range assignment.DeniedPermissions {
-			if deniedPerm == req.Permission {
-				return &AdminCheckResponse{
-					Allowed: false,
-					Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
-				}, nil
-			}
+		if permissionDenied(assignment.DeniedPermissions, req.Permission) {
+			return &AdminCheckResponse{
+				Allowed: false,
+				Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
+			}, nil
 		}
 
 		// Get permissions for this role
