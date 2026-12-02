@@ -276,6 +276,10 @@ type Server struct {
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
 
+	// backupManagerMu guards backupManager, which request goroutines read
+	// through GetBackupManager while startBackupManager and
+	// stopBackupManager write it.
+	backupManagerMu sync.RWMutex
 	// Backup manager - handles backup and restore operations
 	backupManager *backup.BackupManager
 	// backupStorage is the backup manager's data store: the embedded qrdb
@@ -1398,7 +1402,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 
 		// Shutdown backup manager (before RAG and storage)
-		if s.backupManager != nil {
+		if s.GetBackupManager() != nil {
 			s.logger.Info("Shutting down backup manager...")
 			if err := s.stopBackupManager(); err != nil {
 				errs = append(errs, err)
@@ -1957,7 +1961,16 @@ func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 
 // GetBackupManager returns the backup manager (nil if not enabled).
 func (s *Server) GetBackupManager() *backup.BackupManager {
+	s.backupManagerMu.RLock()
+	defer s.backupManagerMu.RUnlock()
 	return s.backupManager
+}
+
+// setBackupManager publishes mgr (nil clears it) under backupManagerMu.
+func (s *Server) setBackupManager(mgr *backup.BackupManager) {
+	s.backupManagerMu.Lock()
+	defer s.backupManagerMu.Unlock()
+	s.backupManager = mgr
 }
 
 // CA returns the Certificate Authority (nil if TLS is disabled).

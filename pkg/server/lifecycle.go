@@ -1734,7 +1734,7 @@ func (s *Server) startBackupManager() error {
 		s.backupStorage = nil
 		return api.NewOperationFailedError("create backup manager", err)
 	}
-	s.backupManager = mgr
+	s.setBackupManager(mgr)
 
 	s.logger.Info("Backup manager initialized successfully")
 	return nil
@@ -1802,16 +1802,17 @@ func (s *Server) attachIAMComponents(svc service.QuicBaaS) error {
 }
 
 func (s *Server) stopBackupManager() error {
-	if s.backupManager == nil {
+	mgr := s.GetBackupManager()
+	if mgr == nil {
 		return nil
 	}
 
 	s.logger.Debug("Closing backup manager...")
-	if err := closeBackupMgrFn(s.backupManager); err != nil {
+	if err := closeBackupMgrFn(mgr); err != nil {
 		return api.NewOperationFailedError("close backup manager", err)
 	}
 
-	s.backupManager = nil
+	s.setBackupManager(nil)
 
 	// Release the live storage adapter; closing it leaves the qrdb node running.
 	if s.backupStorage != nil {
@@ -1958,8 +1959,8 @@ func (s *Server) startService() error {
 	}
 
 	// Add Backup manager if initialized
-	if s.backupManager != nil {
-		backupAdapter := service.NewBackupManagerAdapter(s.backupManager)
+	if mgr := s.GetBackupManager(); mgr != nil {
+		backupAdapter := service.NewBackupManagerAdapter(mgr)
 		builder = builder.WithBackupManager(backupAdapter)
 		s.logger.Info("Backup manager attached to service builder")
 	}
