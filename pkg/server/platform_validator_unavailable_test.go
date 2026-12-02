@@ -13,10 +13,11 @@ import (
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	"github.com/stretchr/testify/require"
+
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
-	"github.com/stretchr/testify/require"
 )
 
 // stubLivenessChecker answers every liveness check with a fixed result.
