@@ -528,3 +528,56 @@ func TestRequireCallerGrant(t *testing.T) {
 
 // memoryLinks returns a fresh in-memory link store.
 func memoryLinks() FederationStorage { return NewMemoryFederationStorage() }
+
+// storeLegacyProvider writes p into the in-memory provider store as stored
+// data, without validating it, as a provider stored before a later rule.
+func storeLegacyProvider(providers *MemoryProviderStorage, p *ExternalProvider) {
+	providers.mu.Lock()
+	defer providers.mu.Unlock()
+	stored := *p
+	providers.providers[makeKey(p.TenantID, p.ID)] = &stored
+	providers.providersByName[makeKey(p.TenantID, p.Name)] = &stored
+}
+
+// TestDeleteProvider_LegacyProviderIsDeleted pins that a stored provider
+// which no longer passes validation (linking allowed with no email domain
+// allowlist) can still be deleted, and that a refused delete clears its
+// deletion marker.
+func TestDeleteProvider_LegacyProviderIsDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		granted bool
+	}{
+		{name: "granted", granted: true},
+		{name: "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			links := NewMemoryFederationStorage()
+			manager, providers, _ := newLinksTestManager(t, links)
+			ctx := context.Background()
+			legacy := linksTestProvider("tenant1", "prov-legacy")
+			legacy.AllowLinking = true
+			legacy.AllowedEmailDomains = nil
+			require.Error(t, legacy.Validate(), "the stored provider no longer validates")
+			storeLegacyProvider(providers, legacy)
+			require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 701, "link-legacy", "prov-legacy", "ext-legacy")))
+			if tc.granted {
+				ctx = withRolesAssign(ctx)
+			}
+
+			err := manager.DeleteProvider(ctx, "tenant1", "prov-legacy")
+
+			stored, getErr := providers.GetProvider(ctx, "tenant1", "prov-legacy")
+			if tc.granted {
+				require.NoError(t, err)
+				assert.Error(t, getErr, "a granted delete removes the legacy provider")
+				return
+			}
+			require.Error(t, err)
+			var grantErr *ProviderDeleteGrantError
+			require.ErrorAs(t, err, &grantErr, "the delete is refused for the grant, not for the stored data")
+			require.NoError(t, getErr, "a refused delete keeps the provider")
+			assert.False(t, stored.DeletePending, "a refused delete clears its marker")
+		})
+	}
+}

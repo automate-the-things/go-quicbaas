@@ -245,6 +245,25 @@ func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *Ex
 	return nil
 }
 
+// SetProviderDeletePending sets or clears the stored provider's deletion
+// marker. It writes back only the record, without validating it.
+func (m *MemoryProviderStorage) SetProviderDeletePending(_ context.Context, tenantID, providerID string, pending bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := makeKey(tenantID, providerID)
+	stored, exists := m.providers[key]
+	if !exists {
+		return ErrProviderNotFound
+	}
+	p := *stored
+	p.DeletePending = pending
+	p.Updated = time.Now()
+	m.providers[key] = &p
+	m.providersByName[makeKey(tenantID, p.Name)] = &p
+	return nil
+}
+
 // DeleteProvider removes a provider.
 func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	m.mu.Lock()
