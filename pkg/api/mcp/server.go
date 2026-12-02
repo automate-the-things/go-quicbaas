@@ -162,3 +162,13 @@ func (s *Server) SetTenantGovernance(g mcpTenantGovernancer) {
 		s.tools.SetTenantGovernance(g)
 	}
 }
+
+// SetCallerGrantAuthorizer wires the authorizer that decides further caller
+// permissions a tool needs, such as roles:assign for deleting a provider
+// with linked accounts. Nil leaves those decisions undecidable, so a linked
+// provider delete is refused.
+func (s *Server) SetCallerGrantAuthorizer(authz qrdbsdk.Authorizer) {
+	if s.tools != nil {
+		s.tools.grantAuthorizer = authz
+	}
+}
