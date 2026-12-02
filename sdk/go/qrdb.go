@@ -960,6 +960,18 @@ func (c *client) buildQRDBEmbeddedClient() (*qrdbsdk.Client, error) {
 	if s.TimeSeries != nil {
 		embOpts = append(embOpts, qrdbembedded.WithTimeSeriesService(s.TimeSeries))
 	}
+	if s.Rebalance != nil {
+		embOpts = append(embOpts, qrdbembedded.WithRebalanceService(s.Rebalance))
+	}
+	if s.Lease != nil {
+		embOpts = append(embOpts, qrdbembedded.WithLeaseService(s.Lease))
+	}
+	if s.Watch != nil {
+		embOpts = append(embOpts, qrdbembedded.WithWatchService(s.Watch))
+	}
+	if s.MVCC != nil {
+		embOpts = append(embOpts, qrdbembedded.WithMVCCService(s.MVCC))
+	}
 
 	t, err := qrdbembedded.New(s.KV, s.Admin, embOpts...)
 	if err != nil {

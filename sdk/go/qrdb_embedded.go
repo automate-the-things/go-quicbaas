@@ -24,6 +24,23 @@ import (
 // BackupClient) through the embedded transport.
 type QRDBBackupServicer = qrdbservice.BackupServicer
 
+// QRDBRebalanceServicer is a re-export of go-qrdb's service.RebalanceServicer
+// interface. Required to serve QRDBRebalance() through the embedded transport.
+type QRDBRebalanceServicer = qrdbservice.RebalanceServicer
+
+// QRDBLeaseServicer is a re-export of go-qrdb's service.LeaseServicer
+// interface. Required, with QRDBWatchServicer and QRDBMVCCServicer, to serve
+// QRDBMembership() through the embedded transport.
+type QRDBLeaseServicer = qrdbservice.LeaseServicer
+
+// QRDBWatchServicer is a re-export of go-qrdb's service.WatchServicer
+// interface (see QRDBLeaseServicer).
+type QRDBWatchServicer = qrdbservice.WatchServicer
+
+// QRDBMVCCServicer is a re-export of go-qrdb's service.MVCCKVServicer
+// interface (see QRDBLeaseServicer).
+type QRDBMVCCServicer = qrdbservice.MVCCKVServicer
+
 // =============================================================================
 // QRDB Embedded Servicer Type Re-exports
 // =============================================================================
@@ -197,4 +214,18 @@ type QRDBEmbeddedServicers struct {
 	// Search().QRDBTimeSeries(). Optional: without it the time-series
 	// calls return an error.
 	TimeSeries QRDBTimeSeriesServicer
+
+	// Rebalance exposes go-qrdb's shard rebalance service. Must be non-nil
+	// for QRDBRebalance() to succeed against the embedded transport; without
+	// it QRDBRebalance returns *errors.QRDBRebalanceUnsupportedError.
+	Rebalance QRDBRebalanceServicer
+
+	// Lease, Watch and MVCC are the lease, watch and MVCC key-value
+	// services QRDBMembership()'s manager, store and advertiser use (they
+	// grant a lease, watch the membership prefix and read with revisions).
+	// Must be non-nil for QRDBMembership() to succeed against the embedded
+	// transport; without any of them QRDBMembership returns Unimplemented.
+	Lease QRDBLeaseServicer
+	Watch QRDBWatchServicer
+	MVCC  QRDBMVCCServicer
 }
