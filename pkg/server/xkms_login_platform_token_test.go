@@ -443,13 +443,26 @@ func passkeyLoginTokens(t *testing.T, router http.Handler) lifecycleTokens {
 	return tokens
 }
 
+// newActivePasskeyLoginNode is newPasskeyLoginNode with the user active: a
+// renewal and a platform bearer are honoured only while the principal can
+// authenticate.
+func newActivePasskeyLoginNode(t *testing.T) (*Server, service.IAMComponents, *iam.User) {
+	t.Helper()
+	srv, components, user := newPasskeyLoginNode(t)
+	active := iam.LifecycleActive
+	_, err := components.GetIdentityStore().UpdateUser(context.Background(), qrdbsdk.SystemTenantID, user.ID,
+		iam.UpdateUserOptions{Lifecycle: &active})
+	require.NoError(t, err)
+	return srv, components, user
+}
+
 func refreshBody(token string) string {
 	raw, _ := json.Marshal(map[string]string{"refresh_token": token})
 	return string(raw)
 }
 
 func TestXKMSLoginPlatformToken_PasskeyLoginRefreshesAtTheModuleRoute(t *testing.T) {
-	srv, components, user := newPasskeyLoginNode(t)
+	srv, components, user := newActivePasskeyLoginNode(t)
 	stub := newLifecycleStub(user.ID)
 	router := lifecycleRouter(t, srv, stub)
 	login := passkeyLoginTokens(t, router)
@@ -477,7 +490,7 @@ func TestXKMSLoginPlatformToken_PasskeyLoginRefreshesAtTheModuleRoute(t *testing
 }
 
 func TestXKMSLoginPlatformToken_PasskeyLoginLogoutRevokesThePlatformSession(t *testing.T) {
-	srv, components, user := newPasskeyLoginNode(t)
+	srv, components, user := newActivePasskeyLoginNode(t)
 	stub := newLifecycleStub(user.ID)
 	router := lifecycleRouter(t, srv, stub)
 	login := passkeyLoginTokens(t, router)

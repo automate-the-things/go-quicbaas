@@ -10,12 +10,16 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -28,6 +32,13 @@ var xkmsPasskeyLoginRoutes = []string{
 	"/api/v1/webauthn/login/finish",
 	"/api/v1/webauthn/sdk/authentication/finish",
 }
+
+// go-xkms's session lifecycle routes. A client that logged in through the
+// exchange holds provider-issued tokens and renews and logs out here.
+const (
+	xkmsRefreshRoute = "/api/v1/auth/refresh"
+	xkmsLogoutRoute  = "/api/v1/auth/logout"
+)
 
 const (
 	// xkmsSubjectKindKey is the identity metadata key go-xkms declares the
@@ -134,8 +145,11 @@ func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistr
 	}
 	bound := qrdbsdk.NewModuleHTTPRegistrar(
 		r.Router,
-		r.Handle,
+		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
+			r.Handle(method, pattern, perm, m.wrapLifecycleRoute(pattern, h))
+		},
 		func(method, pattern string, h http.HandlerFunc) {
+			h = m.wrapLifecycleRoute(pattern, h)
 			if _, ok := m.certRoutes[pattern]; ok {
 				// The module route exists only under allow_unattested, so
 				// these are the unattested claims of the quicbaas PIV login:
@@ -170,6 +184,167 @@ func (m *xkmsLoginPlatformTokenModule) AuthenticateHTTP(req *http.Request) (*qrd
 		}
 	}
 	return m.inner.AuthenticateHTTP(req)
+}
+
+// xkmsLifecycleBodyLimit caps the body a lifecycle wrapper reads before it
+// decides who redeems the credential.
+const xkmsLifecycleBodyLimit = 64 << 10
+
+// wrapLifecycleRoute wraps go-xkms's refresh and logout routes; every other
+// route is returned unchanged.
+func (m *xkmsLoginPlatformTokenModule) wrapLifecycleRoute(pattern string, h http.HandlerFunc) http.HandlerFunc {
+	switch pattern {
+	case xkmsRefreshRoute:
+		return m.platformRefresh(h)
+	case xkmsLogoutRoute:
+		return m.platformLogout(h)
+	}
+	return h
+}
+
+// lifecycleProvider returns the node's OIDC provider once IAM is published,
+// or nil before then.
+func (m *xkmsLoginPlatformTokenModule) lifecycleProvider() *iam.OIDCProvider {
+	if m.server == nil || !m.server.iamReady.Load() || m.server.iamComponents == nil {
+		return nil
+	}
+	return m.server.iamComponents.GetOIDCProvider()
+}
+
+// readLifecycleBody reads the request body up to xkmsLifecycleBodyLimit and
+// restores it, so next sees the body unchanged.
+func readLifecycleBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, xkmsLifecycleBodyLimit))
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return raw, err
+}
+
+// lifecycleRefreshToken returns the body's refresh_token, or "".
+func lifecycleRefreshToken(raw []byte) string {
+	var body struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &body) != nil {
+		return ""
+	}
+	return strings.TrimSpace(body.RefreshToken)
+}
+
+// lifecycleRequestURI is the htu a DPoP proof over r names.
+func lifecycleRequestURI(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + r.URL.Path
+}
+
+// platformRefresh fronts go-xkms's refresh route. The login exchange replaced
+// the module's tokens with the node OIDC provider's, so renewing those tokens
+// belongs to the provider; a refresh credential the provider never issued is
+// the module's own and still goes to the module, body unchanged
+// (go-quicbaas#1665 review).
+func (m *xkmsLoginPlatformTokenModule) platformRefresh(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		raw, err := readLifecycleBody(w, r)
+		if err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		provider := m.lifecycleProvider()
+		token := lifecycleRefreshToken(raw)
+		if provider == nil || token == "" {
+			next(w, r)
+			return
+		}
+
+		tokens, err := provider.RefreshSession(r.Context(), iam.SessionRefreshRequest{
+			RefreshToken: token,
+			DPoPProof:    r.Header.Get("DPoP"),
+			DPoPMethod:   r.Method,
+			DPoPURI:      lifecycleRequestURI(r),
+		})
+		var unknown *iam.SessionRefreshUnknownTokenError
+		if errors.As(err, &unknown) {
+			next(w, r)
+			return
+		}
+		if err != nil || tokens == nil {
+			http.Error(w, "invalid refresh token", http.StatusUnauthorized)
+			return
+		}
+
+		expiresIn := int64(time.Until(tokens.ExpiresAt) / time.Second)
+		if expiresIn < 0 {
+			expiresIn = 0
+		}
+		out, err := json.Marshal(map[string]any{
+			"access_token":  tokens.AccessToken,
+			"refresh_token": tokens.RefreshToken,
+			"token_type":    tokens.TokenType,
+			"expires_in":    expiresIn,
+		})
+		if err != nil {
+			http.Error(w, "token issuance failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(out)
+	}
+}
+
+// platformLogout fronts go-xkms's logout route. The login exchange replaced
+// the module's tokens with the node OIDC provider's, so logging out a platform
+// bearer revokes it, and the provider-issued refresh credential in the body,
+// at the provider; a module-issued bearer still goes to the module, body
+// unchanged (go-quicbaas#1665 review).
+func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		raw, err := readLifecycleBody(w, r)
+		if err != nil {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		provider := m.lifecycleProvider()
+		if provider == nil {
+			next(w, r)
+			return
+		}
+		authn, ok := newPlatformBearerAuthenticator(m.server).(*platformBearerAuthenticator)
+		if !ok {
+			next(w, r)
+			return
+		}
+		identity, err := authn.authenticateAuthorization(r.Context(), r.Header.Get("Authorization"))
+		if err != nil || identity == nil {
+			next(w, r)
+			return
+		}
+
+		ctx := r.Context()
+		if identity.TenantID != "" {
+			ctx = tenantctx.WithTenant(ctx, identity.TenantID)
+		}
+		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
+		failed := provider.RevokeSessionToken(ctx, bearer) != nil
+		if refresh := lifecycleRefreshToken(raw); refresh != "" {
+			// A refresh credential the provider never issued is not its to
+			// revoke; RevokeSessionToken reports that as not found.
+			if err := provider.RevokeSessionToken(ctx, refresh); err != nil && !dberrors.IsNotFound(err) {
+				failed = true
+			}
+		}
+		if failed {
+			http.Error(w, "logout failed", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // hasPeerCertificate reports whether the request presented a client
