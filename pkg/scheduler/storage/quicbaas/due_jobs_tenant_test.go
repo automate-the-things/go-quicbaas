@@ -12,7 +12,7 @@ import (
 // TestGetJobsDueForExecution_IncludesTenantJobs checks that due-job
 // discovery returns a tenant's due jobs as well as the system's, and skips
 // tenant keys that are not job records.
-func TestGetJobsDueForExecution_IncludesTenantJobs(t *testing.T) {
+func TestGetJobsDueForExecution_IncludesTenantJobsSkipsNonJobRecords(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore()
 	storage := NewStorage(kv)
