@@ -46,7 +46,7 @@ func (r *recordingArchiver) Put(key string, data io.Reader) error {
 
 func TestArchiveStorage_WriteOnly(t *testing.T) {
 	fake := &recordingArchiver{}
-	s := newArchiveStorage("glacier", fake)
+	s := NewArchiveStorage("glacier", fake)
 	ctx := context.Background()
 
 	require.NoError(t, s.Put("a", bytes.NewReader([]byte("one"))))
