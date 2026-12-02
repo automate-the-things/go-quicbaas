@@ -515,8 +515,40 @@ func (h *AMQPHandler) enqueue(queueName string, payload []byte) {
 	if queue == nil {
 		return
 	}
-	if !queue.dispatchLocked(message) {
-		queue.messages = append(queue.messages, message)
+	// Only an empty queue hands a message straight to a consumer: stored
+	// messages go first, so a new one joins the back of the queue.
+	if len(queue.messages) == 0 && queue.dispatchLocked(message) {
+		return
+	}
+	queue.messages = append(queue.messages, message)
+	queue.drainLocked()
+}
+
+// drainLocked hands stored messages, from the front, to consumers until
+// none has room. The caller holds h.queuesMu.
+func (q *amqpQueueState) drainLocked() {
+	for len(q.messages) > 0 && q.dispatchLocked(q.messages[0]) {
+		q.messages = q.messages[1:]
+	}
+}
+
+// drainFor resumes every queue that has stored messages and a consumer
+// delivering on deliveries. The delivery goroutine calls it whenever it has
+// taken a delivery off its buffer, so a backlog larger than the buffer
+// keeps flowing, in queue order, as capacity frees up.
+func (h *AMQPHandler) drainFor(deliveries chan<- amqpDelivery) {
+	h.queuesMu.Lock()
+	defer h.queuesMu.Unlock()
+	for _, queue := range h.queues {
+		if len(queue.messages) == 0 {
+			continue
+		}
+		for _, c := range queue.consumers {
+			if c.deliveries == deliveries {
+				queue.drainLocked()
+				break
+			}
+		}
 	}
 }
 
@@ -550,9 +582,7 @@ func (h *AMQPHandler) drainQueue(queueName string) {
 	if queue == nil {
 		return
 	}
-	for len(queue.messages) > 0 && queue.dispatchLocked(queue.messages[0]) {
-		queue.messages = queue.messages[1:]
-	}
+	queue.drainLocked()
 }
 
 // requeue puts payload back at the front of queueName and offers the
@@ -782,6 +812,7 @@ func (h *AMQPHandler) deliverMessages(ctx context.Context, conn *websocket.Conn,
 				// The consumer was cancelled after the registry handed
 				// it this message: give the message back to the queue.
 				h.requeue(delivery.queue, delivery.payload)
+				h.drainFor(state.deliveries)
 				continue
 			}
 
@@ -794,6 +825,8 @@ func (h *AMQPHandler) deliverMessages(ctx context.Context, conn *websocket.Conn,
 				return
 			}
 			h.messagesSent.Add(1)
+			// The buffer has room again: resume queues holding a backlog.
+			h.drainFor(state.deliveries)
 		}
 	}
 }
