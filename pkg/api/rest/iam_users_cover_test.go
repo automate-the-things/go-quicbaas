@@ -22,15 +22,25 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
+// asUpdater authenticates req as a member of tenantID: an update that sets
+// the account state asks the scope authorizer, which needs a caller.
+func asUpdater(req *http.Request, tenantID string) *http.Request {
+	return req.WithContext(qrdbsdk.WithIdentity(req.Context(),
+		&qrdbsdk.Identity{Subject: "updater", TenantID: tenantID}))
+}
+
 func TestUpdateUser_Success(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
+	// An update setting the account state asks users:enable or users:disable.
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 
 	ctx := context.Background()
 	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "T"}))
@@ -42,7 +52,7 @@ func TestUpdateUser_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(body)))
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
 	w := httptest.NewRecorder()
-	handler.UpdateUser(w, req)
+	handler.UpdateUser(w, asUpdater(req, "tenant1"))
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
@@ -101,8 +111,10 @@ func TestListUsers_Success(t *testing.T) {
 // unable to authenticate (nothing transitions out of a terminal state) with
 // everything it owns still live, and no later update could repair it.
 func TestUpdateUser_RefusesTheTerminalDeletingState(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
+	// An update setting the account state asks users:enable or users:disable.
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 
 	ctx := context.Background()
 	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "T"}))
@@ -114,7 +126,7 @@ func TestUpdateUser_RefusesTheTerminalDeletingState(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(`{"lifecycle":"deleting"}`)))
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
 	w := httptest.NewRecorder()
-	handler.UpdateUser(w, req)
+	handler.UpdateUser(w, asUpdater(req, "tenant1"))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code,
 		"a deletion claim was accepted as an ordinary update: %s", w.Body.String())
@@ -146,8 +158,10 @@ func TestUpdateUser_StillAcceptsTheReversibleStates(t *testing.T) {
 		iam.LifecycleDisabled,
 	} {
 		t.Run(string(state), func(t *testing.T) {
-			_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+			server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 			defer cleanup()
+			// An update setting the account state asks users:enable or users:disable.
+			server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 
 			ctx := context.Background()
 			require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "T"}))
@@ -160,7 +174,7 @@ func TestUpdateUser_StillAcceptsTheReversibleStates(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(body)))
 			req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
 			w := httptest.NewRecorder()
-			handler.UpdateUser(w, req)
+			handler.UpdateUser(w, asUpdater(req, "tenant1"))
 			require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 
 			stored, err := memStorage.GetUser(ctx, "tenant1", 11)
@@ -176,8 +190,10 @@ func TestUpdateUser_StillAcceptsTheReversibleStates(t *testing.T) {
 // is. Conflating them would let a future change satisfy one and quietly drop
 // the other, and each catches a case the other does not.
 func TestUpdateUser_PendingIsRefusedByTheTransitionTableNotTheGuard(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
+	// An update setting the account state asks users:enable or users:disable.
+	server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
 
 	ctx := context.Background()
 	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "tenant1", Name: "T"}))
@@ -189,7 +205,7 @@ func TestUpdateUser_PendingIsRefusedByTheTransitionTableNotTheGuard(t *testing.T
 	req := httptest.NewRequest(http.MethodPut, "/x", bytes.NewReader([]byte(`{"lifecycle":"pending"}`)))
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
 	w := httptest.NewRecorder()
-	handler.UpdateUser(w, req)
+	handler.UpdateUser(w, asUpdater(req, "tenant1"))
 
 	require.NotEqual(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), "illegal lifecycle transition",
