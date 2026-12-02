@@ -118,13 +118,13 @@ func TestAutomergeApproverList(t *testing.T) {
 	}
 }
 
-// TestAutomergeHeaderVersion holds automerge.yml to template v13.4 and to the
+// TestAutomergeHeaderVersion holds automerge.yml to template v13.6 and to the
 // `if` form of the fail-closed check.
 func TestAutomergeHeaderVersion(t *testing.T) {
 	src := readFile(t, filepath.Join(workflowsDir, "automerge.yml"))
 	first, _, _ := strings.Cut(src, "\n")
-	if !strings.HasPrefix(first, "# automerge v13.4") {
-		t.Errorf("automerge.yml line 1 is %q, want it to start with %q", first, "# automerge v13.4")
+	if !strings.HasPrefix(first, "# automerge v13.6") {
+		t.Errorf("automerge.yml line 1 is %q, want it to start with %q", first, "# automerge v13.6")
 	}
 	if strings.Contains(src, `[ -n "${AGENT_DOMAIN:-}" ] &&`) {
 		t.Errorf("automerge.yml still has the `A && B || C` fail-closed check; want the `if ... fi` form")

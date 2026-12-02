@@ -1399,9 +1399,9 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "CI_RUNNER_POOL hosted, a push to main with the hosted pool full", env: map[string]string{"POOL": "hosted"}, fix: hostedFull, notice: poolHosted, noCall: true},
 		{name: "CI_RUNNER_POOL unset, the main runner labels set", env: map[string]string{"POOL": "", "ML": "main-l", "MLD": "main-ld"}, fix: hostedFull, notice: poolHosted, noCall: true},
 		{name: "CI_RUNNER_POOL unset, CI_SELF_HOSTED_BIGDISK unset: no warning", env: map[string]string{"POOL": "", "C1": ""}, fix: hostedFull, notice: poolHosted, noCall: true},
-		// v1.67: CI_QUEUE_RUNNER_LABEL reaches only a push to main's
-		// self-hosted lists; a pull request and a merge_group run (hosted by
-		// #2427) never take it.
+		// v1.68: CI_QUEUE_RUNNER_LABEL replaces the pool label on a
+		// merge_group run only, and #2427 keeps merge_group hosted here: a
+		// pull request, a merge_group run and a push to main never take it.
 		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
 		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
 		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
@@ -1537,10 +1537,10 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.67.
+// ci-template version its rules follow, v1.70.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.67 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.67 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.70 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.70 ")
 	}
 }

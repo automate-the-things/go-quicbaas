@@ -335,21 +335,27 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		"          if [ \"${SCHEDULE_GUARD}\" = refused ]; then\n",
 		"              *) echo \"FAIL $1 ($2)\"; BAD=1;;\n",
 		"          exit $BAD\n",
-		// v1.67: a held pull request run passes as HELD, and only when
-		// preflight succeeded.
-		"          HOLD_REASON: ${{ needs.preflight.outputs.hold }}\n",
-		"          if [ \"${SCHEDULE_GUARD}\" = held ] && [ \"${PULL}\" = true ] && [ \"${{ needs.preflight.result }}\" = success ]; then\n",
+		// v1.70: a held pull request run is the `Report a held run (v1.70)`
+		// step's, which passes only under CI_MERGE_QUEUE `true`; the fail-closed
+		// step runs only when it skipped.
+		"      - name: Report a held run (v1.70)\n        id: held\n        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}\n",
+		"          HOLD_REASON: ${{ needs.preflight.outputs.hold }}\n          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}\n",
+		"          if [ \"${MERGE_QUEUE}\" = true ]; then\n",
+		"          exit 1\n\n      - name: Fail closed on any non-success\n        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70\n",
 	} {
 		if !strings.Contains(gate, line) {
 			t.Errorf("%s's check differs from the ci-template; it lacks:\n%s", gateJobName, line)
 		}
 	}
 	// v1.67: preflight's hold step, the guard's `held` verdict and the
-	// output CI Gate reads.
+	// output CI Gate reads; v1.69: needs-owner is the only hold label.
 	body := readFile(t, ciWorkflowPath)
+	if strings.Contains(gate, "= held ] && [") {
+		t.Errorf("%s's fail-closed step still passes a held verdict; v1.70 moved it to `Report a held run (v1.70)`", gateJobName)
+	}
 	for _, want := range []string{
 		"      - name: Hold a pull request run (v1.67)\n        id: hold\n        if: ${{ github.event_name == 'pull_request' }}\n",
-		"          HOLD_LABELS: 'needs-coordinator do-not-finish needs-owner'\n",
+		"          HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only\n",
 		"          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67\n",
 		"          elif [ \"$EVENT\" = pull_request ] && [ -n \"$HOLD\" ]; then\n            # v1.67: held (the hold step's reason); every job skips and CI Gate passes as HELD.\n            verdict=held\n",
 		"      hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held\n",
