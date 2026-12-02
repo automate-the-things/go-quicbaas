@@ -9,6 +9,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // argumentIAMService is an IAMService whose user writes record that they
@@ -235,4 +237,97 @@ func TestIAMServer_PlainUserWritesAskNothing(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, svc.created)
+}
+
+// multiPermValidator is a validator that accepts one bearer token and grants
+// a set of permissions, returning a fixed AuthorizedContext.
+type multiPermValidator struct {
+	token    string
+	granted  map[string]bool
+	authzCtx *platformtoken.AuthorizedContext
+}
+
+func (v *multiPermValidator) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	if token != v.token {
+		return nil, &platformtoken.InvalidTokenError{Detail: "signature did not verify"}
+	}
+	if !v.granted[requiredPerm] {
+		return nil, &platformtoken.ScopeDeniedError{Required: requiredPerm}
+	}
+	return v.authzCtx, nil
+}
+
+// scopeHonouringAuthorizer allows a permission when the identity carries it
+// as a verified token scope, or one of its roles grants it.
+type scopeHonouringAuthorizer struct {
+	mu         sync.Mutex
+	roleGrants map[string][]string
+	asked      []string
+}
+
+func (a *scopeHonouringAuthorizer) Authorize(_ context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	perm := resource + ":" + action
+	a.asked = append(a.asked, perm)
+	if identity == nil {
+		return &qrdbsdk.PermissionDeniedError{}
+	}
+	for _, p := range identity.ScopePermissions {
+		if p == perm {
+			return nil
+		}
+	}
+	for _, role := range identity.Roles {
+		for _, p := range a.roleGrants[role] {
+			if p == perm {
+				return nil
+			}
+		}
+	}
+	return &qrdbsdk.PermissionDeniedError{}
+}
+
+func TestIAMServer_ScopeOnlyCallerPassesArgumentCheckThroughInterceptor(t *testing.T) {
+	run := func(t *testing.T, scopes []string) (*argumentIAMService, error) {
+		t.Helper()
+		granted := map[string]bool{}
+		for _, s := range scopes {
+			granted[s] = true
+		}
+		validator := &multiPermValidator{
+			token:   "scope-token",
+			granted: granted,
+			authzCtx: &platformtoken.AuthorizedContext{
+				Subject:  "alice",
+				TenantID: argumentTenant,
+				Roles:    nil,
+				Scopes:   scopes,
+			},
+		}
+		authz := &scopeHonouringAuthorizer{}
+		srv, svc := newArgumentIAMServer(t, authz)
+		interceptor := UnaryAuthorizationInterceptor(validator, WithRBACAuthorizer(authz))
+		info := &grpc.UnaryServerInfo{FullMethod: iampb.IAMService_CreateUser_FullMethodName}
+		handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+			return srv.CreateUser(ctx, req.(*iampb.CreateUserRequest))
+		}
+		_, err := interceptor(ctxWithBearer("scope-token"), &iampb.CreateUserRequest{
+			TenantId: argumentTenant, Email: "bob@example.com", Roles: []string{"admin"},
+		}, info, handler)
+		return svc, err
+	}
+
+	t.Run("users:create and roles:assign scopes create a user with roles", func(t *testing.T) {
+		svc, err := run(t, []string{"users:create", "roles:assign"})
+		require.NoError(t, err)
+		assert.True(t, svc.created, "the verified scopes grant the create with roles")
+	})
+
+	t.Run("users:create scope alone is denied a user with roles", func(t *testing.T) {
+		svc, err := run(t, []string{"users:create"})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, svc.created, "the service must not run without roles:assign")
+	})
 }
