@@ -65,6 +65,7 @@ type qrdbDurableBackups interface {
 	ListBackups(ctx context.Context, limit int) (*backup.BackupList, error)
 	GetBackup(ctx context.Context, backupID string) (*backup.Backup, error)
 	DeleteBackup(ctx context.Context, backupID string) error
+	HasBackupData(ctx context.Context, backupID string) (bool, error)
 	VerifyBackup(ctx context.Context, backupID string) (*backup.VerificationResult, error)
 }
 
@@ -356,11 +357,25 @@ func (p *qrdbBackupServicerProxy) GetBackup(ctx context.Context, id string) (*qr
 
 // DeleteBackup deletes a durable backup when a durable manager is
 // configured, and otherwise delegates to the node's backup service. An
-// unknown durable backup answers BackupNotFoundError.
+// unknown durable backup answers BackupNotFoundError. The manager deletes a
+// backup's metadata before its data, so a delete whose data delete failed
+// leaves data with no metadata: a retry of that delete removes the data a
+// failed earlier delete left behind instead of answering not found. A
+// failure to check for that data is returned as itself, never as not found.
 func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) error {
 	if mgr := p.durableManager(); mgr != nil {
 		if _, err := durableBackupByID(ctx, mgr, id); err != nil {
-			return err
+			var notFound *qrdbservice.BackupNotFoundError
+			if !errors.As(err, &notFound) {
+				return err
+			}
+			hasData, dataErr := mgr.HasBackupData(ctx, id)
+			if dataErr != nil {
+				return dataErr
+			}
+			if !hasData {
+				return err
+			}
 		}
 		return mgr.DeleteBackup(ctx, id)
 	}

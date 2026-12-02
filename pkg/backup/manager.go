@@ -906,6 +906,32 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 	return nil
 }
 
+// HasBackupData reports whether the data of a backup is in the store,
+// whether or not its metadata is. A missing data key answers false with no
+// error; any other store error is returned.
+func (m *BackupManager) HasBackupData(ctx context.Context, backupID string) (bool, error) {
+	if backupID == "" {
+		return false, api.NewRequiredFieldError("backup ID")
+	}
+
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return false, &ManagerClosedError{Op: "HasBackupData"}
+	}
+	m.mu.RUnlock()
+
+	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, api.NewOperationFailedError("check backup data", err)
+	}
+	_ = reader.Close()
+	return true, nil
+}
+
 // ApplyRetentionPolicy applies the configured retention policy.
 func (m *BackupManager) ApplyRetentionPolicy(ctx context.Context) error {
 	if m.config.Schedule == nil || m.config.Schedule.RetentionPolicy == nil {
