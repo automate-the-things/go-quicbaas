@@ -365,6 +365,26 @@ func (a *VolumeAttacher) Attach(ctx context.Context, claims []VolumeClaim) ([]At
 	return vols, err
 }
 
+// refuseUnservable refuses, before any provider call, a claim set the
+// provider cannot serve encrypted. An encrypted replicated provider attaches
+// the replicated device, which holds the ciphertext; its plaintext mapping is
+// not exposed, so a raw claim would hand the container the encrypted bytes
+// (and let it overwrite the encryption header).
+func (a *VolumeAttacher) refuseUnservable(claims []VolumeClaim) error {
+	if !a.encrypted {
+		return nil
+	}
+	if _, ok := a.provider.(ReplicatedVolumeProvider); !ok {
+		return nil
+	}
+	for _, claim := range claims {
+		if claim.FSType == "" {
+			return fmt.Errorf("%w: volume %q: a raw claim on an encrypted replicated volume would expose the ciphertext device", ErrVolumeUnsupported, claim.Name)
+		}
+	}
+	return nil
+}
+
 // attach is Attach, also returning the volumes its rollback could not
 // release. The rollback runs on a cleanupContext, so a launch cancelled part
 // way still releases what it attached. journal, when set, is called with each
@@ -373,6 +393,9 @@ func (a *VolumeAttacher) Attach(ctx context.Context, claims []VolumeClaim) ([]At
 // Attach carries the promotion of a replicated volume, recorded before Promote.
 func (a *VolumeAttacher) attach(ctx context.Context, claims []VolumeClaim, journal func(AttachedVolume) error) (vols, held []AttachedVolume, err error) {
 	if err := validateClaims(claims); err != nil {
+		return nil, nil, err
+	}
+	if err := a.refuseUnservable(claims); err != nil {
 		return nil, nil, err
 	}
 	attached := make([]AttachedVolume, 0, len(claims))

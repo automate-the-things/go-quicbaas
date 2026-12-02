@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -177,6 +178,13 @@ func WrapVolumeRuntime(cfg VolumeConfig, workDir string, inner orchestration.Con
 	attacher, err := orchestration.NewVolumeAttacher(provider, orchestration.VolumeNodeID(node), staging)
 	if err != nil {
 		return nil, fmt.Errorf("fleet volumes: %w", err)
+	}
+	if v := strings.TrimSpace(cfg.Settings["encrypted"]); v != "" {
+		on, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return nil, fmt.Errorf("%w: fleet volumes: settings.encrypted: %v", orchestration.ErrVolumeInvalidArgument, perr)
+		}
+		attacher.SetEncrypted(on)
 	}
 	opts := []orchestration.VolumeRuntimeOption{orchestration.WithVolumeLockDir(lockDir)}
 	if strings.TrimSpace(workDir) != "" {
