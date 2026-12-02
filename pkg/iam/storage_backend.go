@@ -418,7 +418,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	key := tenantKey(id)
 
 	// Verify tenant exists
-	_, err := s.get(ctx, key)
+	cctx := tenantCatalogContext(ctx)
+	_, err := s.get(cctx, key)
 	if err != nil {
 		return err
 	}
@@ -480,8 +481,8 @@ func (s *BackendStorage) DeleteTenant(ctx context.Context, id string) error {
 	// 6. Delete tenant quota (ignore not found)
 	_ = s.delete(ctx, tenantQuotaKey(id))
 
-	// 8. Finally delete the tenant record
-	return s.delete(ctx, key)
+	// 7. Finally delete the tenant record
+	return s.delete(cctx, key)
 }
 
 // ListTenants retrieves tenants with pagination.
