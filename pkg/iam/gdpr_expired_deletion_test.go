@@ -32,7 +32,9 @@ type flakyDeletionStorage struct {
 	mu       sync.Mutex
 	failID   string
 	failLeft int
-	listErr  error
+	// failStatus, when set, limits the armed failure to writes of that status.
+	failStatus DeletionStatus
+	listErr    error
 }
 
 func (s *flakyDeletionStorage) armUpdateFailure(id string, times int) {
@@ -40,13 +42,23 @@ func (s *flakyDeletionStorage) armUpdateFailure(id string, times int) {
 	defer s.mu.Unlock()
 	s.failID = id
 	s.failLeft = times
+	s.failStatus = ""
+}
+
+// armStatusWriteFailure fails the next writes of id that set status.
+func (s *flakyDeletionStorage) armStatusWriteFailure(id string, status DeletionStatus, times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failID = id
+	s.failLeft = times
+	s.failStatus = status
 }
 
 // injectedFailure reports and consumes an armed write failure for req.
 func (s *flakyDeletionStorage) injectedFailure(req *DataDeletionRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if req.ID == s.failID && s.failLeft > 0 {
+	if req.ID == s.failID && s.failLeft > 0 && (s.failStatus == "" || req.Status == s.failStatus) {
 		s.failLeft--
 		return errors.New("injected update failure")
 	}
@@ -331,4 +343,66 @@ func TestProcessExpiredDeletions_ListErrorIsReturned(t *testing.T) {
 	assert.Equal(t, ExpiredDeletionReport{}, report)
 	assert.Equal(t, DeletionStatusPending, deletionStatus(t, manager, expired.ID))
 	assert.Empty(t, auditLogger.GetEvents())
+}
+
+// setProcessing stores req as claimed at startedAt.
+func setProcessing(t *testing.T, manager *GDPRManager, id string, startedAt time.Time) {
+	t.Helper()
+
+	stored, err := manager.deps.DeletionStorage.GetDeletionRequest(context.Background(), id)
+	require.NoError(t, err)
+	stored.Status = DeletionStatusProcessing
+	stored.StartedAt = &startedAt
+	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(context.Background(), stored))
+}
+
+func TestProcessExpiredDeletions_ReclaimsAbandonedProcessing(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("final write failed", func(t *testing.T) {
+		manager, _, storage := newFlakyGDPRManager(t)
+		req := requestExpiredDeletion(t, manager, "tenant-a", 701)
+		storage.armStatusWriteFailure(req.ID, DeletionStatusCompleted, 1)
+
+		now := time.Now()
+		report, err := manager.ProcessExpiredDeletions(ctx, now)
+		require.NoError(t, err)
+		assert.Equal(t, 0, report.Processed)
+		assert.Equal(t, 1, report.Failed)
+		assert.Equal(t, DeletionStatusProcessing, deletionStatus(t, manager, req.ID))
+
+		report, err = manager.ProcessExpiredDeletions(ctx, now.Add(2*time.Hour))
+		require.NoError(t, err)
+		assert.Equal(t, 1, report.Processed)
+		assert.Equal(t, DeletionStatusCompleted, deletionStatus(t, manager, req.ID))
+	})
+
+	t.Run("in-flight claim left alone", func(t *testing.T) {
+		manager, _, _ := newFlakyGDPRManager(t)
+		req := requestExpiredDeletion(t, manager, "tenant-a", 702)
+		now := time.Now()
+		setProcessing(t, manager, req.ID, now)
+
+		report, err := manager.ProcessExpiredDeletions(ctx, now.Add(time.Minute))
+		require.NoError(t, err)
+		assert.Equal(t, 0, report.Processed)
+		assert.Equal(t, 0, report.Failed)
+		assert.Equal(t, DeletionStatusProcessing, deletionStatus(t, manager, req.ID))
+		_, err = manager.deps.UserStorage.GetUser(ctx, "tenant-a", 702)
+		require.NoError(t, err, "an in-flight claim must not be erased again")
+	})
+
+	t.Run("crashed server", func(t *testing.T) {
+		manager, _, _ := newFlakyGDPRManager(t)
+		req := requestExpiredDeletion(t, manager, "tenant-a", 703)
+		now := time.Now()
+		setProcessing(t, manager, req.ID, now.Add(-2*time.Hour))
+
+		report, err := manager.ProcessExpiredDeletions(ctx, now)
+		require.NoError(t, err)
+		assert.Equal(t, 1, report.Processed)
+		assert.Equal(t, DeletionStatusCompleted, deletionStatus(t, manager, req.ID))
+		_, err = manager.deps.UserStorage.GetUser(ctx, "tenant-a", 703)
+		require.Error(t, err, "the abandoned erasure must be finished")
+	})
 }
