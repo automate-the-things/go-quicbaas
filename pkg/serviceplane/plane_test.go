@@ -859,3 +859,55 @@ func TestSwitchSlot_AFailedFirstSwitchKeepsTheDeployedInstance(t *testing.T) {
 		t.Errorf("running = %v, want %v: the deployed instance is down after a failed switch", got, want)
 	}
 }
+
+// Stopping a service after two rollouts halts the inactive slot that runs
+// beside the active one; start launches only the active slot again.
+func TestStop_HaltsEveryFilledSlot(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	relA := &Release{Kind: ReleaseService, Version: "2.0.0", Manifest: *validManifest()}
+	if err := f.plane.FillSlot(ctx, 1, "a", relA); err != nil {
+		t.Fatalf("fill slot a: %v", err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 1, "acme", "web", "a"); err != nil {
+		t.Fatalf("switch to a: %v", err)
+	}
+	relB := &Release{Kind: ReleaseService, Version: "3.0.0", Manifest: *validManifest()}
+	if err := f.plane.FillSlot(ctx, 2, "b", relB); err != nil {
+		t.Fatalf("fill slot b: %v", err)
+	}
+	if err := f.plane.SwitchSlot(ctx, 2, "acme", "web", "b"); err != nil {
+		t.Fatalf("switch to b: %v", err)
+	}
+	if got := strings.Join(f.launcher.running(), ","); got != "web@a,web@b" {
+		t.Fatalf("running after two rollouts = %s, want web@a,web@b", got)
+	}
+
+	svc, err := f.plane.Stop(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if svc.State != StateStopped {
+		t.Errorf("state = %s, want %s", svc.State, StateStopped)
+	}
+	if got := f.launcher.running(); len(got) != 0 {
+		t.Errorf("stop left %v running", got)
+	}
+	if _, ok := svc.Slots["b"]; len(svc.Slots) != 1 || !ok {
+		t.Errorf("slots = %v, want only the active slot b", svc.Slots)
+	}
+
+	svc, err = f.plane.Start(ctx, "acme", "web")
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if svc.State != StateRunning || svc.Slot != "b" {
+		t.Errorf("start: state %s slot %q, want running in b", svc.State, svc.Slot)
+	}
+	if svc.Release == nil || svc.Release.Version != "3.0.0" {
+		t.Errorf("start: release = %+v, want 3.0.0", svc.Release)
+	}
+	if got := strings.Join(f.launcher.running(), ","); got != "web@b" {
+		t.Errorf("running after start = %s, want web@b", got)
+	}
+}
