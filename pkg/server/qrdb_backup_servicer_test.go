@@ -529,6 +529,30 @@ func TestQRDBBackupServicerProxy_TargetedRestoreWithRealManager(t *testing.T) {
 	assert.Equal(t, "v1", string(got))
 }
 
+// A ValidateFirst restore through the real manager verifies a good backup
+// and restores it.
+func TestQRDBBackupServicerProxy_ValidateFirstRestoreWithRealManager(t *testing.T) {
+	srv := newBackupTestServer(t)
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+
+	ctx := context.Background()
+	kv := srv.GetKVStore(qbshards.PlatformShardID)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/validate", []byte("v1")))
+
+	proxy := newQRDBBackupServicerProxy(srv)
+	info, err := proxy.CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, "qrdb-backup-proxy/validate", []byte("v2")))
+
+	_, err = proxy.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: info.ID, ValidateFirst: true})
+	require.NoError(t, err)
+	got, err := kv.Get(ctx, "qrdb-backup-proxy/validate")
+	require.NoError(t, err)
+	assert.Equal(t, "v1", string(got))
+}
+
 // With backup.work_dir set, a backup created through the proxy survives a
 // graceful stop: the work directory is scratch space the manager removes on
 // close, so it never holds the durable backups.

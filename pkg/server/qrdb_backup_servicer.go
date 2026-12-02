@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/errclass"
@@ -130,6 +131,22 @@ func durableShardsRestored(b *backup.Backup, targets []uint64) int {
 		}
 	}
 	return n
+}
+
+// durableValidationRefusal is the error a ValidateFirst restore answers for a
+// backup that failed verification, as the node's qrdb backup service answers:
+// a checksum failure is a checksum mismatch, and any other failure is a restore
+// error naming the backup. The manager does not report the computed checksum,
+// so the mismatch carries only the expected one.
+func durableValidationRefusal(b *backup.Backup, vr *backup.VerificationResult) error {
+	if vr != nil && !vr.ChecksumValid {
+		return &qrdbservice.BackupChecksumMismatchError{Expected: b.Checksum}
+	}
+	var errs []string
+	if vr != nil {
+		errs = vr.Errors
+	}
+	return &qrdbservice.BackupRestoreError{BackupID: b.ID, Err: &qrdbBackupInvalidError{Errors: errs}}
 }
 
 // newQRDBBackupServicerProxy returns a proxy that resolves s's embedded node
@@ -279,6 +296,21 @@ func (*qrdbBackupRestoreTargetError) ErrorClass() errclass.Class {
 	return errclass.InvalidArgument
 }
 
+// qrdbBackupInvalidError reports a durable backup that failed verification
+// before a ValidateFirst restore, with the verification errors. It has no
+// error class of its own: the restore error that wraps it classifies it as
+// the node service's restore error does.
+type qrdbBackupInvalidError struct {
+	Errors []string
+}
+
+func (e *qrdbBackupInvalidError) Error() string {
+	if len(e.Errors) == 0 {
+		return "backup failed verification"
+	}
+	return "backup failed verification: " + strings.Join(e.Errors, "; ")
+}
+
 // ListBackups lists the node's durable backups when a durable manager is
 // configured, and otherwise delegates to the node's backup service.
 func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservice.BackupInfo, error) {
@@ -342,7 +374,9 @@ func (p *qrdbBackupServicerProxy) DeleteBackup(ctx context.Context, id string) e
 // RestoreBackup restores a durable backup when a durable manager is
 // configured, and otherwise delegates to the node's backup service. A
 // request carrying a decryption key is refused before the node is resolved;
-// an unknown durable backup answers BackupNotFoundError.
+// an unknown durable backup answers BackupNotFoundError. With ValidateFirst,
+// the durable backup is verified whole before anything is written, and a
+// backup that fails verification is refused.
 func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbservice.RestoreOptions) (*qrdbservice.RestoreResult, error) {
 	if len(opts.DecryptionKey) > 0 {
 		return nil, &qrdbBackupEncryptionUnsupportedError{Op: "restore"}
@@ -367,6 +401,15 @@ func (p *qrdbBackupServicerProxy) RestoreBackup(ctx context.Context, opts qrdbse
 					Missing:  missing,
 					Have:     slices.Sorted(maps.Keys(b.Shards)),
 				}
+			}
+		}
+		if opts.ValidateFirst {
+			vr, err := mgr.VerifyBackup(ctx, opts.BackupID)
+			if err != nil {
+				return nil, &qrdbservice.BackupRestoreError{BackupID: opts.BackupID, Err: err}
+			}
+			if vr == nil || !vr.Valid {
+				return nil, durableValidationRefusal(b, vr)
 			}
 		}
 		start := time.Now()
