@@ -50,10 +50,7 @@ type wireManifest struct {
 
 func wireRegistry(t *testing.T) http.Handler {
 	t.Helper()
-	files, err := ociregistry.NewFileStorageClient(t.TempDir())
-	require.NoError(t, err)
-	storage, err := ociregistry.NewQuicBaaSStorage(files)
-	require.NoError(t, err)
+	storage := newWireObjectStorage(t)
 	cfg := ociregistry.DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
 	cfg.Storage.Encrypted = false
