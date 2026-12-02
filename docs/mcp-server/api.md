@@ -11,8 +11,13 @@ MCP lets AI assistants call QuicBaaS operations as tools, over JSON-RPC 2.0.
 
 - **Streamable HTTP over TLS.** The tools are served by go-qrdb's unified MCP
   server, on the daemon's own MCP listener at `/mcp`. The listener starts only
-  when `server.mcp.enabled` is `true`; it listens on `server.mcp.port`, and
-  `server.mcp.bind_address` overrides `server.host` for this listener alone.
+  when `server.mcp.enabled` is `true`; it listens on `server.mcp.port`. The
+  embedded node binds its REST, gRPC and MCP listeners on one host: each
+  enabled listener uses its `bind_address` or else `server.host`, and they
+  must all resolve to the same host. If they do not, the daemon refuses to
+  start (the error names the first disagreeing `bind_address` key). To move
+  MCP to another interface, set the same `bind_address` on every enabled
+  listener.
 - **stdio only through the CLI bridge.** An MCP host that spawns a child
   process (Claude Desktop, Claude Code, opencode) runs
   `quicbaas mcp serve --stdio`, which relays each message to the HTTP
@@ -70,7 +75,22 @@ server:
   mcp:
     enabled: true
     port: 11443
-    # bind_address: 10.0.0.5   # optional; defaults to server.host
+    # bind_address: 10.0.0.5   # optional; must match the REST and gRPC bind host
+```
+
+To bind on an interface other than `server.host`, give every enabled listener
+the same `bind_address`:
+
+```yaml
+server:
+  rest:
+    bind_address: 10.0.0.5
+  grpc:
+    bind_address: 10.0.0.5
+  mcp:
+    enabled: true
+    port: 11443
+    bind_address: 10.0.0.5
 ```
 
 A session starts with `initialize`; the reply carries an `Mcp-Session-Id`
