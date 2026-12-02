@@ -163,31 +163,24 @@ func (p *qrdbDataRegistryProxy) BatchService(tenant, db string) (qrdbservice.Bat
 	return reg.BatchService(tenant, db)
 }
 
-// TableService resolves the node's table service for (tenant, db).
-func (p *qrdbDataRegistryProxy) TableService(tenant, db string) (qrdbservice.TableServicer, error) {
-	reg, err := p.current()
-	if err != nil {
-		return nil, err
-	}
-	return reg.TableService(tenant, db)
+// TableService refuses: tables are outside the data-services surface, so the
+// socket never serves the node's table service, even with authorization off.
+func (p *qrdbDataRegistryProxy) TableService(_, _ string) (qrdbservice.TableServicer, error) {
+	return nil, &qrdbservice.CapabilityUnsupportedError{Message: "table service is not served on this socket: outside the data-services surface"}
 }
 
-// SequenceService resolves the node's sequence service for (tenant, db).
-func (p *qrdbDataRegistryProxy) SequenceService(tenant, db string) (qrdbservice.SequenceServicer, error) {
-	reg, err := p.current()
-	if err != nil {
-		return nil, err
-	}
-	return reg.SequenceService(tenant, db)
+// SequenceService refuses: sequences are outside the data-services surface, so
+// the socket never serves the node's sequence service, even with authorization
+// off.
+func (p *qrdbDataRegistryProxy) SequenceService(_, _ string) (qrdbservice.SequenceServicer, error) {
+	return nil, &qrdbservice.CapabilityUnsupportedError{Message: "sequence service is not served on this socket: outside the data-services surface"}
 }
 
-// PrivilegeService resolves the node's privilege service for (tenant, db).
-func (p *qrdbDataRegistryProxy) PrivilegeService(tenant, db string) (qrdbservice.PrivilegeServicer, error) {
-	reg, err := p.current()
-	if err != nil {
-		return nil, err
-	}
-	return reg.PrivilegeService(tenant, db)
+// PrivilegeService refuses: privileges are outside the data-services surface,
+// so the socket never serves the node's privilege service, even with
+// authorization off.
+func (p *qrdbDataRegistryProxy) PrivilegeService(_, _ string) (qrdbservice.PrivilegeServicer, error) {
+	return nil, &qrdbservice.CapabilityUnsupportedError{Message: "privilege service is not served on this socket: outside the data-services surface"}
 }
 
 // CollectionService resolves the node's collection service for (tenant, db).

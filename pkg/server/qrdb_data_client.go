@@ -121,8 +121,8 @@ func (r *qrdbDefaultDatabaseRegistry) LockService(tenant, _ string) (qrdbservice
 // one keyspace. It follows the node across seal and unseal, as the
 // registry does. It returns an error while the node is absent.
 //
-// Collection, watch, lease, lock, vector, time-series and RAG services are
-// not served by this client.
+// Collection, watch, lease, lock, vector, table, sequence, privilege,
+// time-series and RAG services are not served by this client.
 func (s *Server) QRDBDataClient() (*qrdbsdk.Client, error) {
 	node := s.getQRDBNode()
 	if node == nil {
