@@ -176,6 +176,14 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 			return prior, nil
 		}
 	}
+	// A prior SVID is revoked once its successor is stored; keep it to put
+	// back should that revoke fail.
+	restore := func(context.Context) error { return nil }
+	if _, _, ok := strings.Cut(prior, "#"); ok {
+		if restore, err = replaced(tenantCtx(ctx, m), g.Secrets, svidPath(m)); err != nil {
+			return "", fmt.Errorf("identity %s: read the prior SVID: %w", id, err)
+		}
+	}
 	serial, err := issue(tenantCtx(ctx, m), g.CA, g.Secrets, svidPath(m), id, &xkmssdk.TrustedCASignOptions{
 		Profile:  xkmssdk.ProfileNameX509SVID,
 		Validity: g.Validity,
@@ -189,7 +197,8 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 	if _, old, ok := strings.Cut(prior, "#"); ok {
 		if err := revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, old); err != nil {
 			return "", errors.Join(fmt.Errorf("identity %s: revoke the prior SVID: %w", id, err),
-				revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, serial))
+				revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, serial),
+				wrapNonNil("restore the prior SVID", restore(tenantCtx(ctx, m))))
 		}
 	}
 	return id + "#" + serial, nil
@@ -249,6 +258,15 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 			return prior, nil
 		}
 	}
+	// The prior leaf is revoked once its successor is stored; keep it to
+	// put back should that revoke fail.
+	restore := func(context.Context) error { return nil }
+	if prior != "" {
+		var err error
+		if restore, err = replaced(tctx, g.Secrets, tlsPath(m)); err != nil {
+			return "", fmt.Errorf("certificate %s: read the prior leaf: %w", dns, err)
+		}
+	}
 	serial, err := issue(tctx, g.CA, g.Secrets, tlsPath(m), dns, &xkmssdk.TrustedCASignOptions{
 		Profile:  xkmssdk.ProfileNameACMELeaf,
 		Validity: g.Validity,
@@ -261,7 +279,8 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 	if prior != "" && prior != serial {
 		if err := revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, prior); err != nil {
 			return "", errors.Join(fmt.Errorf("certificate %s: revoke the prior leaf: %w", dns, err),
-				revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, serial))
+				revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, serial),
+				wrapNonNil("restore the prior leaf", restore(tctx)))
 		}
 	}
 	return serial, nil
@@ -337,6 +356,28 @@ func destroyAbsent(ctx context.Context, store SecretStore, path string) error {
 		return err
 	}
 	return nil
+}
+
+// replaced snapshots the credential at path before issue overwrites it and
+// answers the function that puts it back, or that destroys the new one when
+// there was none.
+func replaced(ctx context.Context, store SecretStore, path string) (restore func(context.Context) error, err error) {
+	data, meta, err := store.Get(ctx, path)
+	if qberrors.IsNotFound(err) {
+		return func(c context.Context) error { return destroyAbsent(c, store, path) }, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func(c context.Context) error { return store.Store(c, path, data, meta) }, nil
+}
+
+// wrapNonNil wraps err with what when err is set, and answers nil otherwise.
+func wrapNonNil(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 // ---------------------------------------------------------------------------
