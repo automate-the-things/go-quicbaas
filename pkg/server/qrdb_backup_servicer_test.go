@@ -317,6 +317,9 @@ type stubDurableBackups struct {
 	verifyErr  error
 	restoreErr error
 
+	data       map[string]bool // HasBackupData's answer per ID
+	hasDataErr error           // HasBackupData's error
+
 	deletes  []string
 	verifies []string
 	lists    int
@@ -367,6 +370,13 @@ func (s *stubDurableBackups) GetBackup(_ context.Context, backupID string) (*bac
 func (s *stubDurableBackups) DeleteBackup(_ context.Context, backupID string) error {
 	s.deletes = append(s.deletes, backupID)
 	return s.deleteErr
+}
+
+func (s *stubDurableBackups) HasBackupData(_ context.Context, backupID string) (bool, error) {
+	if s.hasDataErr != nil {
+		return false, s.hasDataErr
+	}
+	return s.data[backupID], nil
 }
 
 func (s *stubDurableBackups) VerifyBackup(_ context.Context, backupID string) (*backup.VerificationResult, error) {
@@ -865,6 +875,29 @@ func TestQRDBBackupServicerProxy_DeleteUsesDurableManager(t *testing.T) {
 	require.NoError(t, p.DeleteBackup(ctx, "node-id"))
 	assert.Equal(t, []string{"DeleteBackup"}, stub.calls)
 	assert.Equal(t, []string{"node-id"}, stub.ids)
+}
+
+func TestQRDBBackupServicerProxy_DeleteRetryRemovesOrphanedData(t *testing.T) {
+	stub := &stubBackupServicer{}
+	durable := &stubDurableBackups{data: map[string]bool{"bk-orphan": true}}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+
+	require.NoError(t, p.DeleteBackup(context.Background(), "bk-orphan"),
+		"a retried delete of a backup whose metadata is gone removes its data")
+	assert.Equal(t, []string{"bk-orphan"}, durable.deletes)
+	assert.Empty(t, stub.calls)
+}
+
+func TestQRDBBackupServicerProxy_DeleteDataCheckFailureIsNotNotFound(t *testing.T) {
+	stub := &stubBackupServicer{}
+	checkErr := errors.New("store unavailable")
+	durable := &stubDurableBackups{hasDataErr: checkErr}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+
+	err := p.DeleteBackup(context.Background(), "bk-unlisted")
+	assert.Same(t, checkErr, err, "a data check failure is returned unchanged")
+	assert.False(t, errors.As(err, new(*qrdbservice.BackupNotFoundError)), "a storage error is never not found")
+	assert.Empty(t, durable.deletes)
 }
 
 // TestServer_BackupManagerPublishIsSynchronized drives the backup manager's
