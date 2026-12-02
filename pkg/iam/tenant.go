@@ -444,6 +444,18 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 	if err != nil {
 		return nil, err
 	}
+	// CreateTenant clears the flag as its last write, from the record it
+	// wrote first; an update accepted before then would be overwritten by
+	// that write. The flag is cleared once and never set again, so an update
+	// that reads it clear can no longer be lost.
+	if tenant.Provisioning {
+		return nil, &dberrors.QBError{
+			Code:    dberrors.ErrConflict,
+			Op:      "iam.UpdateTenant",
+			Err:     &IAMMessageError{Message: "tenant is still being created: " + id},
+			Context: map[string]interface{}{"tenant_id": id},
+		}
+	}
 
 	// Apply updates
 	if opts.Name != nil {
