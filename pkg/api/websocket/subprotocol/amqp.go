@@ -275,7 +275,22 @@ type amqpClientState struct {
 	// frameMax is the negotiated frame-max; 0 until Tune-Ok, which means
 	// amqpDefaultFrameMax.
 	frameMax uint32
-	mu       sync.RWMutex
+	// activations are the consumer activations queued by the frames being
+	// handled. The read loop runs them after writing the reply that
+	// carries their Consume-Ok, so no delivery precedes it. Only the read
+	// loop touches it.
+	activations []func()
+	mu          sync.RWMutex
+}
+
+// activateConsumers runs and clears the consumer activations queued on
+// state. Call it only after the reply to the handled frames is written.
+func (h *AMQPHandler) activateConsumers(state *amqpClientState) {
+	activations := state.activations
+	state.activations = nil
+	for _, activate := range activations {
+		activate()
+	}
 }
 
 // amqpChannelState holds the state for an AMQP channel.
@@ -838,6 +853,9 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 			}
 			h.messagesSent.Add(1)
 		}
+		// Consumers start receiving only now that their Consume-Ok is
+		// written (at once for no-wait).
+		h.activateConsumers(clientState)
 	}
 }
 
@@ -1883,7 +1901,10 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 		return nil, err
 	}
 
-	// Register consumer, on the connection and on the registry queue.
+	// Register the consumer on the connection now. It joins the registry
+	// queue, and gets the messages stored before it attached, only once
+	// the reply carrying its Consume-Ok is written: the read loop runs
+	// the activation queued here after that write.
 	state.mu.Lock()
 	state.consumers[consumerTag] = amqpConsumer{
 		queueName:   queueName,
@@ -1893,16 +1914,29 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 		noAck:       noAck,
 		exclusive:   exclusive,
 	}
-	h.addQueueConsumer(queueName, amqpQueueConsumer{
-		sessionID:   session.ID,
-		consumerTag: consumerTag,
-		channel:     frame.Channel,
-		deliveries:  state.deliveries,
-	})
 	state.mu.Unlock()
 
-	// Hand the consumers the messages stored before they attached.
-	h.drainQueue(queueName)
+	channel := frame.Channel
+	state.activations = append(state.activations, func() {
+		state.mu.Lock()
+		// A Basic.Cancel or Channel.Close handled in the same batch
+		// removed the consumer before it was activated.
+		c, ok := state.consumers[consumerTag]
+		added := ok && c.queueName == queueName && c.channel == channel
+		if added {
+			h.addQueueConsumer(queueName, amqpQueueConsumer{
+				sessionID:   session.ID,
+				consumerTag: consumerTag,
+				channel:     channel,
+				deliveries:  state.deliveries,
+			})
+		}
+		state.mu.Unlock()
+		if added {
+			// Hand the consumer the messages stored before it attached.
+			h.drainQueue(queueName)
+		}
+	})
 
 	// Send Basic.Consume-Ok if not no-wait
 	if noWait {

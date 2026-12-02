@@ -2009,6 +2009,8 @@ func (q *amqpQueueTest) call(state *amqpClientState, class, method uint16, args 
 	if err != nil {
 		q.t.Fatalf("method %d.%d: %v", class, method, err)
 	}
+	// As the read loop does once the reply is written.
+	q.h.activateConsumers(state)
 	if response == nil {
 		return nil
 	}
@@ -2243,6 +2245,39 @@ func TestAMQPHandler_ConsumeOkBeforeDelivery(t *testing.T) {
 	}
 	if n := len(deliveries); n != 0 {
 		t.Fatalf("%d deliveries handed out before Consume-Ok was written", n)
+	}
+	q.h.activateConsumers(consumer)
+	got := receiveAMQPDeliveries(t, 1, deliveries)
+	if d := got[0][0]; string(d.payload) != "early" || d.consumerTag != "c1" {
+		t.Fatalf("delivery = %q for %q, want %q for c1", d.payload, d.consumerTag, "early")
+	}
+
+	// A consumer cancelled in the same batch as its Basic.Consume is
+	// never activated.
+	q.cancel(consumer, "c1")
+	other, otherDeliveries := q.newState()
+	cancelArgs := &bytes.Buffer{}
+	writeShortString(cancelArgs, "c2")
+	cancelArgs.WriteByte(0)
+	batch := q.h.buildMethodFrame(1, ClassBasic, MethodBasicConsume, consumeArgs("c2"))
+	batch = append(batch, q.h.buildMethodFrame(1, ClassBasic, MethodBasicCancel, cancelArgs.Bytes())...)
+	q.publish(publisher, "order", []byte("late"))
+	if _, err := q.h.handleFrame(context.Background(), batch, q.session, other); err != nil {
+		t.Fatalf("Basic.Consume + Basic.Cancel: %v", err)
+	}
+	q.h.activateConsumers(other)
+	if n := len(otherDeliveries); n != 0 {
+		t.Fatalf("a consumer cancelled before activation received %d deliveries", n)
+	}
+	queue := q.h.lookupQueue("order")
+	if queue == nil {
+		t.Fatal("queue order is gone")
+	}
+	q.h.queuesMu.Lock()
+	consumers := len(queue.consumers)
+	q.h.queuesMu.Unlock()
+	if consumers != 0 {
+		t.Fatalf("queue order has %d consumers after the same-batch cancel, want 0", consumers)
 	}
 }
 
