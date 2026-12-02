@@ -1525,7 +1525,7 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 // refuses the write.
 func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, provider *ExternalProvider, externalID, op string) error {
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
-	if errors.Is(err, ErrLinkNotFound) {
+	if dberrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
@@ -1535,7 +1535,7 @@ func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Contex
 		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
 	}
-	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) {
+	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !dberrors.IsNotFound(err) {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to remove a link of a deleted provider", err)
 	}
 	return nil
