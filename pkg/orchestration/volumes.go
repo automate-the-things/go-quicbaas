@@ -295,6 +295,12 @@ func (a *VolumeAttacher) ensure(ctx context.Context, claim VolumeClaim, growAfte
 		id = claim.Name
 	}
 	if st.SizeBytes < claim.SizeBytes {
+		// An encrypted local provider grows only detached, where XFS cannot
+		// grow, and refuses a mounted grow: the device would grow and the
+		// filesystem would not, so the grow is refused before it starts.
+		if _, replicated := a.provider.(ReplicatedVolumeProvider); a.encrypted && claim.FSType == "xfs" && !replicated {
+			return "", 0, true, false, fmt.Errorf("%w: volume %q: an encrypted XFS filesystem cannot be grown while unmounted", ErrVolumeUnsupported, claim.Name)
+		}
 		if err := a.provider.Resize(ctx, id, claim.SizeBytes); err != nil {
 			// A provider that grows only attached volumes (drbd) refuses a
 			// detached Resize; the launch grows it right after Attach.
@@ -501,8 +507,9 @@ func (a *VolumeAttacher) attachOne(ctx context.Context, claim VolumeClaim, journ
 	// its old size (XFS grows only mounted), and an equal-size Resize finishes
 	// it, so this also recovers a grow an earlier launch left undone. The local
 	// provider refuses any Resize of an attached encrypted volume
-	// (ErrResizeWhileAttached); its detached Resize in ensure grew the
-	// filesystem inside the container itself, so that refusal is not a failure.
+	// (ErrResizeWhileAttached). Its detached Resize in ensure grows an
+	// encrypted ext4 filesystem; an encrypted XFS grow is refused in ensure,
+	// so the refusal tolerated here only meets an equal-size Resize.
 	if existed && !claim.ReadOnly {
 		if err := a.provider.Resize(ctx, id, size); err != nil && !errors.Is(err, bslocal.ErrResizeWhileAttached) {
 			return v, fmt.Errorf("volume %q: grow filesystem after mount: %w", claim.Name, err)
