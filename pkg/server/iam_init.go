@@ -896,6 +896,18 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// still says it is being created, which refuses every update. Non-fatal:
 	// a tenant that cannot be finished keeps the mark and is retried on the
 	// next boot.
+	//
+	// Every node runs this at boot, so creation and its recovery are fenced
+	// by a cluster-wide claim per tenant: a node never finishes a creation
+	// another node is still running. With no store there is nothing to fence
+	// with, and the resume refuses to run unfenced.
+	if s.currentStoreResolver() != nil {
+		creationClaims, err := iam.NewTenantCreationClaims(s.liveTenantStoreResolver())
+		if err != nil {
+			return nil, &IAMComponentInitError{Component: "tenant creation claims", Cause: err}
+		}
+		tenantManager.SetCreationClaims(creationClaims)
+	}
 	resumed, resumeErr := tenantManager.ResumeInterruptedCreations(context.Background())
 	for _, id := range resumed {
 		s.logger.Info("Interrupted tenant creation finished", "tenant", id)
