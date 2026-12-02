@@ -453,23 +453,42 @@ func handleIAMUserDelete(ctx context.Context, svc service.QuicBaaS, req interfac
 	return map[string]bool{"success": true}, nil
 }
 
+// defaultIAMUserPageSize matches the identity store's default page of users.
+const defaultIAMUserPageSize = 100
+
 func handleIAMUserList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	store, err := identityStoreFor(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
 	tenantID, _ := iamRequestField(req, "TenantID")
-	limit := 0
-	if r, ok := req.(*iamsdk.ListUsersRequest); ok {
-		limit = r.PageSize
+	r, ok := iamRequestPayload[iamsdk.ListUsersRequest](req, "Request")
+	if !ok {
+		r = &iamsdk.ListUsersRequest{}
 	}
-	users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: limit})
+	pageSize := r.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultIAMUserPageSize
+	}
+	offset := 0
+	if r.PageToken != "" {
+		offset, err = strconv.Atoi(r.PageToken)
+		if err != nil || offset < 0 {
+			return nil, &InvalidPageTokenError{Service: iamUserService, Method: "List", Value: r.PageToken}
+		}
+	}
+	users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: pageSize, Offset: offset})
 	if err != nil {
 		return nil, err
 	}
 	out := &iamsdk.ListUsersResponse{Users: make([]iamsdk.User, 0, len(users))}
 	for _, u := range users {
 		out.Users = append(out.Users, *userToSDK(u))
+	}
+	out.Pagination.PageSize = pageSize
+	if len(users) == pageSize {
+		out.Pagination.NextPageToken = strconv.Itoa(offset + len(users))
+		out.Pagination.HasMore = true
 	}
 	return out, nil
 }

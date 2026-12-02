@@ -885,6 +885,13 @@ func contextError(ctx context.Context, op string) error {
 	return &errors.QBError{Code: code, Op: op, Err: err}
 }
 
+// kvCacheKey is the cache key of a tenant key on a shard. The same tenant key
+// on two shards is two values, so the shard is part of the key: a cache read,
+// write or invalidation on one shard never touches another shard's entry.
+func kvCacheKey(shardID uint64, key []byte) string {
+	return strconv.FormatUint(shardID, 10) + "|" + string(key)
+}
+
 func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, error) {
 	start := time.Now()
 	if k.svc.metrics != nil {
@@ -966,7 +973,7 @@ func (k *kvService) Put(ctx context.Context, req *PutRequest) (*PutResponse, err
 
 	// Update cache if available (use the same tenant-aware key)
 	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Set(context.Background(), string(key), req.Data)
+		_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), req.Data)
 	}
 
 	return resp, nil
@@ -1007,9 +1014,15 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 		return nil, err
 	}
 
+	// Determine shard ID (the cache read below keys on it)
+	shardID := req.ShardID
+	if shardID == 0 {
+		shardID = 1
+	}
+
 	// Check cache first (if consistency allows)
 	if req.Consistency == ConsistencyLevelEventual && k.svc.cacheManager != nil {
-		if data, err := k.svc.cacheManager.Get(context.Background(), string(key)); err == nil && len(data) > 0 {
+		if data, err := k.svc.cacheManager.Get(context.Background(), kvCacheKey(shardID, key)); err == nil && len(data) > 0 {
 			return &GetResponse{
 				ID:        req.ID,
 				Data:      data,
@@ -1018,12 +1031,6 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 				Found:     true,
 			}, nil
 		}
-	}
-
-	// Determine shard ID
-	shardID := req.ShardID
-	if shardID == 0 {
-		shardID = 1
 	}
 
 	// Build read options from request
@@ -1102,7 +1109,7 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 
 		// Update cache (only for non-empty values to avoid cache pollution)
 		if k.svc.cacheManager != nil && len(data) > 0 {
-			_ = k.svc.cacheManager.Set(context.Background(), string(key), data)
+			_ = k.svc.cacheManager.Set(context.Background(), kvCacheKey(shardID, key), data)
 		}
 	}
 
@@ -1186,7 +1193,7 @@ func (k *kvService) Delete(ctx context.Context, req *DeleteRequest) (*DeleteResp
 
 	// Invalidate cache (use the same tenant-aware key)
 	if k.svc.cacheManager != nil {
-		_ = k.svc.cacheManager.Delete(context.Background(), string(key))
+		_ = k.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, key))
 	}
 
 	resp := &DeleteResponse{
@@ -1406,20 +1413,26 @@ func (k *kvService) Watch(ctx context.Context, req *WatchRequest, stream chan<- 
 		for {
 			select {
 			case <-ctx.Done():
-				// Send canceled response
-				stream <- &WatchResponse{
+				// Send canceled response; never block on a reader that left.
+				select {
+				case stream <- &WatchResponse{
 					WatchID:      watchID,
 					Canceled:     true,
 					CancelReason: ctx.Err().Error(),
+				}:
+				default:
 				}
 				return
 			case event, ok := <-eventCh:
 				if !ok {
 					// Channel closed, watch ended
-					stream <- &WatchResponse{
+					select {
+					case stream <- &WatchResponse{
 						WatchID:      watchID,
 						Canceled:     true,
 						CancelReason: "watch closed",
+					}:
+					default:
 					}
 					return
 				}
@@ -1905,6 +1918,144 @@ func (b *batchService) BatchDelete(ctx context.Context, req *BatchDeleteRequest)
 	return resp, nil
 }
 
+// batchExecuteOpTypes maps a BatchExecuteOpType to the qrdb operation it
+// commits as.
+var batchExecuteOpTypes = map[BatchExecuteOpType]qrdbtransport.OpType{
+	BatchExecutePut:    qrdbtransport.OpPut,
+	BatchExecuteDelete: qrdbtransport.OpDelete,
+}
+
+// BatchExecute commits a mixed batch of puts and deletes as one qrdb atomic
+// batch, so every operation lands at a single revision. Unlike
+// BatchPut and BatchDelete the batch is never split into sub-batches: a
+// split would commit at several revisions and break all-or-nothing.
+func (b *batchService) BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error) {
+	start := time.Now()
+	if b.svc.metrics != nil {
+		b.svc.metrics.activeRequests.Inc()
+		defer func() {
+			b.svc.metrics.activeRequests.Dec()
+			b.svc.metrics.requestDuration.With("BatchExecute").Observe(time.Since(start).Seconds())
+		}()
+	}
+
+	ops, err := b.batchExecuteOps(ctx, req)
+	if err != nil {
+		if b.svc.metrics != nil {
+			b.svc.metrics.requestsTotal.With("BatchExecute", "invalid").Inc()
+		}
+		return nil, err
+	}
+
+	shardID := req.ShardID
+	if shardID == 0 {
+		shardID = 1
+	}
+	client, err := b.svc.qrdbForShard(shardID)
+	if err != nil {
+		return nil, b.batchExecuteFailure(err)
+	}
+	result, err := client.Batch().ExecuteBatch(ctx, ops)
+	if err != nil {
+		return nil, b.batchExecuteFailure(err)
+	}
+
+	// The batch committed atomically: drop every key it wrote or deleted
+	// from the cache, as kvService.Put and Delete do.
+	if b.svc.cacheManager != nil {
+		for _, op := range ops {
+			_ = b.svc.cacheManager.Delete(context.Background(), kvCacheKey(shardID, op.Key))
+		}
+	}
+
+	if b.svc.metrics != nil {
+		b.svc.metrics.requestsTotal.With("BatchExecute", "success").Inc()
+	}
+	return batchExecuteResponse(result, len(ops)), nil
+}
+
+// batchExecuteFailure counts and wraps a BatchExecute commit failure.
+func (b *batchService) batchExecuteFailure(err error) error {
+	if b.svc.metrics != nil {
+		b.svc.metrics.requestsTotal.With("BatchExecute", "error").Inc()
+		b.svc.metrics.errorsByType.With("raft_error").Inc()
+	}
+	return &errors.QBError{
+		Code: errors.ErrRaft,
+		Op:   "service.BatchExecute",
+		Err:  err,
+	}
+}
+
+// batchExecuteOps validates a BatchExecuteRequest and builds its qrdb
+// operations, each key placed in its entity type's keyspace.
+func (b *batchService) batchExecuteOps(ctx context.Context, req *BatchExecuteRequest) ([]qrdbtransport.Op, error) {
+	if req == nil {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "service.BatchExecute",
+			Err:  &api.NilInputError{Name: "request"},
+		}
+	}
+	if len(req.Operations) == 0 {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "service.BatchExecute",
+			Err:  &api.EmptyCollectionError{Field: "batch"},
+		}
+	}
+
+	ops := make([]qrdbtransport.Op, len(req.Operations))
+	for i, op := range req.Operations {
+		if op == nil {
+			return nil, batchExecuteItemError(i, "operation is required")
+		}
+		opType, ok := batchExecuteOpTypes[op.Type]
+		if !ok {
+			return nil, batchExecuteItemError(i, "unknown operation type")
+		}
+		if op.Key == "" {
+			return nil, batchExecuteItemError(i, "key is required")
+		}
+		prefix, err := b.svc.keyspaceResolver.BuildPrefix(ctx, op.EntityType)
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "service.BatchExecute",
+				Err:  &api.OperationFailedError{Operation: "validate entity type " + op.EntityType, Cause: err},
+			}
+		}
+		ops[i] = qrdbtransport.Op{
+			Type: opType,
+			Key:  append(prefix, op.Key...),
+		}
+		if opType == qrdbtransport.OpPut {
+			ops[i].Value = op.Value
+		}
+	}
+	return ops, nil
+}
+
+// batchExecuteItemError refuses the operation at index of a BatchExecute.
+func batchExecuteItemError(index int, message string) error {
+	return &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "service.BatchExecute",
+		Err:  &api.BatchItemValidationError{Index: index, Message: message},
+	}
+}
+
+// batchExecuteResponse converts the qrdb batch result into one result per
+// requested operation.
+func batchExecuteResponse(result *qrdbtransport.BatchResponse, count int) *BatchExecuteResponse {
+	resp := &BatchExecuteResponse{Results: make([]*BatchExecuteResult, count)}
+	for i := range resp.Results {
+		succeeded := result != nil && i < len(result.Responses) && result.Responses[i].Succeeded
+		resp.Results[i] = &BatchExecuteResult{Succeeded: succeeded}
+	}
+	return resp
+}
+
 // =============================================================================
 // Transaction Service Implementation
 // =============================================================================
@@ -2223,8 +2374,17 @@ func (q *queryService) Query(ctx context.Context, req *QueryRequest, stream chan
 		shardID = 1
 	}
 
-	// Scan via qrdb SDK for prefix scan
-	prefix := req.EntityType + ":"
+	// Scan the caller's tenant keyspace: writes store a non-system tenant's
+	// records under __t:<tenant>:<entity>:<id> (keyspaceResolver.BuildKey),
+	// so the scan prefix comes from the same resolver.
+	prefixBytes, err := q.svc.keyspaceResolver.BuildPrefix(ctx, req.EntityType)
+	if err != nil {
+		if q.svc.metrics != nil {
+			q.svc.metrics.requestsTotal.With("Query", "invalid").Inc()
+		}
+		return err
+	}
+	prefix := string(prefixBytes)
 	client, err := q.svc.qrdbForShard(shardID)
 	if err != nil {
 		if q.svc.metrics != nil {
@@ -4608,6 +4768,11 @@ func (s *quicBaaS) BatchGet(ctx context.Context, req *BatchGetRequest) (*BatchGe
 
 func (s *quicBaaS) BatchDelete(ctx context.Context, req *BatchDeleteRequest) (*BatchDeleteResponse, error) {
 	return s.batchService.BatchDelete(ctx, req)
+}
+
+// BatchExecute delegates to the batch service.
+func (s *quicBaaS) BatchExecute(ctx context.Context, req *BatchExecuteRequest) (*BatchExecuteResponse, error) {
+	return s.batchService.BatchExecute(ctx, req)
 }
 
 func (s *quicBaaS) Transaction(ctx context.Context, req *TransactionRequest) (*TransactionResponse, error) {
