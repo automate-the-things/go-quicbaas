@@ -1249,6 +1249,27 @@ func (m *BackupManager) metadataKey(backupID string) string {
 	return path.Join(m.prefix, backupID, "metadata.json")
 }
 
+// backupMetadataOnly returns the copy of a backup that is stored as
+// metadata.json: every shard keeps its ID, index, term, checksum and size but
+// not its Data, which is stored only in the data object (encrypted when the
+// backup is). It never modifies b.
+func backupMetadataOnly(b *Backup) *Backup {
+	meta := *b
+	if b.Shards != nil {
+		meta.Shards = make(map[uint64]*ShardSnapshot, len(b.Shards))
+		for id, s := range b.Shards {
+			if s == nil {
+				meta.Shards[id] = nil
+				continue
+			}
+			shard := *s
+			shard.Data = nil
+			meta.Shards[id] = &shard
+		}
+	}
+	return &meta
+}
+
 // uploadBackup uploads a backup to the storage backend.
 func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader io.Reader) error {
 	if backup == nil {
@@ -1264,7 +1285,8 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	// Upload metadata
-	metadataBytes, err := json.Marshal(backup)
+	// Snapshot payloads stay out of the metadata: they live only in the data object.
+	metadataBytes, err := json.Marshal(backupMetadataOnly(backup))
 	if err != nil {
 		return api.NewOperationFailedError("marshal backup metadata", err)
 	}
