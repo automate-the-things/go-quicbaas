@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -278,7 +279,18 @@ func (s *BackendStorage) put(ctx context.Context, key string, value []byte) erro
 
 // get retrieves a value using the KVStore.
 func (s *BackendStorage) get(ctx context.Context, key string) ([]byte, error) {
-	return s.kv.Get(ctx, key)
+	data, err := s.kv.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	// Some stores (the qrdb in-memory store among them) answer a missing key
+	// with no value and no error. A nil value is not found, so the creates'
+	// existence checks do not read it as a record. An empty, non-nil value is
+	// still a stored value.
+	if data == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.storage.get", Err: fmt.Errorf("key %q not found", key)}
+	}
+	return data, nil
 }
 
 // delete removes a value using the KVStore.
@@ -1429,6 +1441,48 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 	}
 
 	return tokens, nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on the recorded owner and not on the subject string.
+func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.BackendStorage.ListTokensByOwner", "uid is required")
+	}
+	values, err := s.list(ctx, KeyPrefixIAM+"token:")
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]*Token, 0)
+	seen := make(map[string]struct{})
+	for _, data := range values {
+		var token Token
+		if err := json.Unmarshal(data, &token); err != nil {
+			continue
+		}
+		if !tokenOwnedBy(&token, tenantID, uid) {
+			continue
+		}
+		if _, dup := seen[token.JTI]; dup {
+			continue
+		}
+		seen[token.JTI] = struct{}{}
+		tokens = append(tokens, &token)
+	}
+	return tokens, nil
+}
+
+// tokenOwnedBy reports whether token was issued to account uid in tenantID.
+// A refresh token stored before Token.UserID existed carries the owner only
+// in its frozen session, so that is read as well.
+func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
+	if token == nil || token.TenantID != tenantID {
+		return false
+	}
+	if token.UserID == uid {
+		return true
+	}
+	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
 }
 
 // RevokeUserTokens revokes all tokens for a user.

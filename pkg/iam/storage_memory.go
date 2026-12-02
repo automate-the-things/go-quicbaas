@@ -810,6 +810,10 @@ func (m *MemoryStorage) ListRoles(ctx context.Context, tenantID string, opts Lis
 		}
 	}
 
+	// Map iteration order is random; sort by ID so offset pages list every
+	// role exactly once, as ListUsers does.
+	slices.SortFunc(result, func(a, b *Role) int { return cmp.Compare(a.ID, b.ID) })
+
 	// Apply pagination
 	start := opts.Offset
 	if start >= len(result) {
@@ -1190,6 +1194,24 @@ func (m *MemoryStorage) ListTokensByUser(ctx context.Context, userID string) ([]
 		}
 	}
 
+	return result, nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID.
+func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.MemoryStorage.ListTokensByOwner", "uid is required")
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var result []*Token
+	for _, token := range m.tokens {
+		if tokenOwnedBy(token, tenantID, uid) {
+			t := *token
+			result = append(result, &t)
+		}
+	}
 	return result, nil
 }
 

@@ -143,6 +143,7 @@ func (v *Validator) Validate(cfg *Config) error {
 	v.validateTrust(cfg.Trust)
 	v.validateIAM(&cfg.IAM)
 	v.validateAddressBindings(cfg)
+	v.validateWebAuthnRPIDSource(cfg)
 
 	// Return errors if any
 	if len(v.errors) > 0 {
@@ -615,6 +616,9 @@ func (v *Validator) validateIAM(cfg *IAMConfig) {
 	v.addSectionError(cfg.WebAuthn.Validate(), "iam.webauthn")
 	v.addSectionError(cfg.SelfServiceRegistration.Validate(), "iam.self_service_registration")
 	v.addSectionError(cfg.DynamicClientRegistration.Validate(), "iam.dynamic_client_registration")
+	if cfg.LoginRatePerMin < 0 {
+		v.addError("iam.login_rate_per_min", "must not be negative; zero takes the module default")
+	}
 	v.addSectionError(cfg.GDPR.Validate(), "iam.gdpr")
 }
 

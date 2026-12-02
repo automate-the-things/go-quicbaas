@@ -243,6 +243,11 @@ type TokenStorage interface {
 	// ListTokensByUser retrieves tokens for a user.
 	ListTokensByUser(ctx context.Context, userID string) ([]*Token, error)
 
+	// ListTokensByOwner lists the tokens issued to the account with qrdb
+	// user id uid in tenantID, whatever subject each login method put on
+	// them. uid must be non-zero.
+	ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error)
+
 	// RevokeUserTokens revokes all tokens for a user.
 	RevokeUserTokens(ctx context.Context, userID string) error
 }
@@ -335,6 +340,11 @@ type CreateTenantOptions struct {
 	// QRDBTenantProvisioner.UpdateEntitlements immediately after engine-side
 	// CreateTenant succeeds.
 	EngineEntitlements *qrdbsdk.Entitlements
+
+	// SelfRegistration, when set, records on the tenant that self-service
+	// registration created it and has not finished. Only the self-registration
+	// broker sets it; see Tenant.SelfRegistration.
+	SelfRegistration *TenantSelfRegistration
 }
 
 // UpdateTenantOptions contains options for updating a tenant.
@@ -347,6 +357,11 @@ type UpdateTenantOptions struct {
 
 	// Quotas contains tenant quotas
 	Quotas *TenantQuotas
+
+	// FinishSelfRegistration, when true, removes the tenant's
+	// SelfRegistration record: the registrant finished the ceremony, so the
+	// tenant is no longer an unfinished registration's to discard.
+	FinishSelfRegistration bool
 }
 
 // IdentityStoreOptions contains options for creating an identity store.
