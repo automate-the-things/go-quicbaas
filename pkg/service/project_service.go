@@ -858,6 +858,18 @@ const (
 	fenceReleased
 )
 
+// deleteRecord deletes the project record guarded on readAt, the version
+// DeleteProject read before placing its fence, so a delete whose fence was
+// taken over while it stalled, and whose record the taker settled in place,
+// cannot remove it (go-quicbaas#1679 review). A store without a versioned
+// delete keeps the plain delete.
+func (s *projectServiceImpl) deleteRecord(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	if deleter, ok := s.store.(orchestration.ProjectVersionedDeleter); ok {
+		return deleter.DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+	}
+	return s.store.Delete(ctx, tenantID, projectID)
+}
+
 // settleFailedDelete decides a failed delete's fence outcome from what the
 // store now holds, detached from the request. A store delete can fail after
 // removing the record (a failed name release, say), or with an unknown
@@ -1522,11 +1534,12 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 
 	// The teardown may have outlasted the fence, so it is confirmed this
 	// delete's and marked unsettled before the record goes; from here only a
-	// tombstone or a settled release removes it.
+	// tombstone or a settled release removes it. The record delete is
+	// guarded on the version read before the fence was placed.
 	if err := pend(); err != nil {
 		return nil, err
 	}
-	if err := s.store.Delete(ctx, req.TenantID, req.ProjectID); err != nil {
+	if err := s.deleteRecord(ctx, req.TenantID, req.ProjectID, project.UpdatedAt); err != nil {
 		// The delete may have removed the record before it failed: settle
 		// on what the store now holds, not on the error.
 		outcome = s.settleFailedDelete(ctx, req.TenantID, req.ProjectID)

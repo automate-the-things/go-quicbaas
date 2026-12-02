@@ -975,3 +975,105 @@ func TestDeleteProject_RetriedDeleteSettlesAnUnsettledDelete(t *testing.T) {
 		t.Fatal("the held project delete applied after the retried delete")
 	}
 }
+
+// pausedDeleteStore blocks its first record delete before the store reads the
+// record, so a delete can be held between its pend and its record read.
+type pausedDeleteStore struct {
+	orchestration.ProjectStore
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *pausedDeleteStore) pause() {
+	s.once.Do(func() {
+		close(s.entered)
+		<-s.release
+	})
+}
+
+func (s *pausedDeleteStore) Delete(ctx context.Context, tenantID, projectID string) error {
+	s.pause()
+	return s.ProjectStore.Delete(ctx, tenantID, projectID)
+}
+
+func (s *pausedDeleteStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	s.pause()
+	deleter, ok := s.ProjectStore.(orchestration.ProjectVersionedDeleter)
+	if !ok {
+		return errors.New("test setup: pausedDeleteStore wraps a store without a versioned delete")
+	}
+	return deleter.DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+}
+
+func (s *pausedDeleteStore) SettleDelete(ctx context.Context, tenantID, projectID string) (bool, error) {
+	settler, ok := s.ProjectStore.(orchestration.ProjectDeleteSettler)
+	if !ok {
+		return false, errors.New("test setup: pausedDeleteStore wraps a project store that cannot settle a delete")
+	}
+	return settler.SettleDelete(ctx, tenantID, projectID)
+}
+
+// TestDeleteProject_StaleDeleteCannotRemoveAProjectBoundAfterItsFenceWasTakenOver:
+// delete A stalls past its pend, its fence ages out, delete B takes the fence
+// over, fails, settles the record in place and releases the fence, and a bind
+// lands. A then resumes: its delete is refused and the bound project stands.
+func TestDeleteProject_StaleDeleteCannotRemoveAProjectBoundAfterItsFenceWasTakenOver(t *testing.T) {
+	ctx := context.Background()
+	inner, ok := orchestration.NewMemoryTaskKV().(qrdbsdk.AtomicKVStore)
+	if !ok {
+		t.Fatal("the memory KV takes no guarded writes")
+	}
+	projects := orchestration.NewProjectStore(inner)
+	rig := newSDLCServiceRig(t)
+
+	paused := &pausedDeleteStore{ProjectStore: projects, entered: make(chan struct{}), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseA := func() { releaseOnce.Do(func() { close(paused.release) }) }
+	t.Cleanup(releaseA)
+	svcA := NewProjectService(paused)
+	svcA.(*projectServiceImpl).SetBindingReader(rig.store)
+	svcA.(*projectServiceImpl).fenceRenewTicks = make(chan time.Time)
+	resp, err := svcA.CreateProject(ctx, &CreateProjectRequest{TenantID: sdlcTestTenant, Name: "stale-delete"})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projectID := resp.Project.ID
+
+	errA := make(chan error, 1)
+	go func() {
+		_, err := svcA.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID})
+		errA <- err
+	}()
+	<-paused.entered
+
+	ageSDLCRecord(t, rig, "sdlc_delete_fence", projectID, sdlc.DeleteFenceTTL+time.Second)
+	svcB := NewProjectService(&failingDeleteStore{ProjectStore: projects})
+	svcB.(*projectServiceImpl).SetBindingReader(rig.store)
+	if _, err := svcB.DeleteProject(ctx, &DeleteProjectRequest{TenantID: sdlcTestTenant, ProjectID: projectID}); err == nil {
+		t.Fatal("delete B succeeded with its record delete failing")
+	}
+	if fenced, err := rig.store.ProjectDeleteFenced(ctx, sdlcTestTenant, projectID); err != nil || fenced {
+		t.Fatalf("after delete B: fenced=%v err=%v, want B released the fence after settling", fenced, err)
+	}
+
+	record := sdlcTestProjectRecord()
+	record.ID = projectID
+	rig.projects.projects[projectID] = record
+	binding := rig.binding()
+	binding.ProjectID = projectID
+	if _, err := rig.svc.Bind(ctx, sdlcTestTenant, binding, BindOptions{}); err != nil {
+		t.Fatalf("Bind after delete B: %v", err)
+	}
+
+	releaseA()
+	if err := <-errA; err == nil {
+		t.Fatal("the stale delete was not refused")
+	}
+	if _, err := projects.Get(ctx, sdlcTestTenant, projectID); err != nil {
+		t.Fatalf("the bound project did not survive the stale delete: %v", err)
+	}
+	if _, err := rig.store.GetBinding(ctx, sdlcTestTenant, projectID); err != nil {
+		t.Fatalf("binding after the stale delete: %v", err)
+	}
+}
