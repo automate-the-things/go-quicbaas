@@ -96,6 +96,7 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 		config.BackendTypeGCPKMS,
 		config.BackendTypeAzureKV,
 		config.BackendTypeVault,
+		config.BackendTypePKCS11,
 	}
 
 	for _, bt := range unverified {
@@ -110,7 +111,7 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 
 	t.Run("supported list", func(t *testing.T) {
 		assert.True(t, pssBackendSupported(config.BackendTypeSoftware))
-		assert.True(t, pssBackendSupported(config.BackendTypePKCS11))
+		assert.False(t, pssBackendSupported(config.BackendTypePKCS11))
 		for _, bt := range unverified {
 			assert.False(t, pssBackendSupported(bt), string(bt))
 		}
