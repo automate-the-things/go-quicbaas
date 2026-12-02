@@ -32,15 +32,18 @@ import (
 )
 
 const (
-	// clusterContainersEnv names the voting node containers, space-separated.
-	// The Makefile's integration-test-cluster recipe exports it.
+	// clusterContainersEnv names every joined node container, space-separated;
+	// the crash test SIGKILLs all of them. The Makefile's
+	// integration-test-cluster recipe exports it.
 	clusterContainersEnv = "QUICBAAS_CLUSTER_CONTAINERS"
 
 	sigkillClusterEntityType = "sigkill_cluster_durability"
 	sigkillClusterWrites     = 200
-	sigkillClusterVoters     = 3
-	sigkillDockerTimeout     = 2 * time.Minute
-	sigkillRecoveryTimeout   = 3 * time.Minute
+	// sigkillClusterVoters is the least number of joined node containers the
+	// crash test kills: the three bootstrap voters, plus every node that joined.
+	sigkillClusterVoters   = 3
+	sigkillDockerTimeout   = 2 * time.Minute
+	sigkillRecoveryTimeout = 3 * time.Minute
 )
 
 // dialClusterNode opens a lazy gRPC connection to endpoint, so it can be
@@ -85,14 +88,14 @@ func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient
 }
 
 // TestSIGKILLAllVotersAcknowledgedWritesSurvive writes through the cluster,
-// SIGKILLs all three voting node containers at once, starts them again and
-// checks that every write the cluster acknowledged is readable on each node.
+// checks that every cluster member is one of the named containers, SIGKILLs
+// every joined node container at once, starts them again and checks that every write the cluster acknowledged is readable on each node.
 func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	containers := strings.Fields(os.Getenv(clusterContainersEnv))
 	if len(containers) == 0 {
 		t.Skip(clusterContainersEnv + " not set: the voting node containers to SIGKILL are unknown")
 	}
-	require.Len(t, containers, sigkillClusterVoters, "%s must name the %d voting node containers", clusterContainersEnv, sigkillClusterVoters)
+	require.GreaterOrEqual(t, len(containers), sigkillClusterVoters, "%s must name every joined node container", clusterContainersEnv)
 
 	clients := containerGRPCClients(t, containers)
 
@@ -100,6 +103,16 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	// that returns nil is a write the cluster acknowledged.
 	pollUntil(t, clusterSettleTimeout, "cluster has a leader before the writes",
 		func(ctx context.Context) (bool, error) { return grpcClusterHasLeader(clients[0])(ctx) == nil, nil })
+	// Every cluster member must be a container this test crashes: a member it
+	// leaves running keeps a live copy and would mask lost writes on the others.
+	pollUntil(t, clusterSettleTimeout, "every cluster member is a named container",
+		func(ctx context.Context) (bool, error) {
+			resp, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			if err != nil {
+				return false, err
+			}
+			return len(resp.Nodes) == len(containers), nil
+		})
 
 	base := uint64(time.Now().UnixNano())
 	acked := make([]*pb.PutRequest, 0, sigkillClusterWrites)
