@@ -63,6 +63,32 @@ func TestTokenEndpoint_ClientStoreOutageIsServerError(t *testing.T) {
 	assertOAuthCodes(t, clientAuthPaths(p, "app_t1_any", "sk_guess"), ErrOAuthServerError)
 }
 
+// secondReadOutageAppStorage lets client authentication succeed and then
+// fails every GetApp with a storage outage, so the read after client
+// authentication is the one that fails.
+type secondReadOutageAppStorage struct{ AppStorage }
+
+func (secondReadOutageAppStorage) ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error) {
+	return true, nil
+}
+
+func (secondReadOutageAppStorage) GetApp(ctx context.Context, clientID string) (*Application, error) {
+	return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "mock.get"}
+}
+
+// TestTokenEndpoint_PostAuthClientReadOutageIsServerError: a storage outage on
+// the client read after client authentication is server_error, not
+// invalid_client, so valid credentials are never reported as invalid.
+func TestTokenEndpoint_PostAuthClientReadOutageIsServerError(t *testing.T) {
+	ctx := context.Background()
+	p := &OIDCProvider{appStorage: secondReadOutageAppStorage{}}
+	errs := map[string]error{}
+	_, errs["authorization_code"] = p.handleAuthorizationCodeGrant(ctx, &TokenRequest{ClientID: "app_t1_any", ClientSecret: "sk_ok", Code: "code", RedirectURI: "https://app.example/cb"})
+	_, errs["refresh_token"] = p.handleRefreshTokenGrant(ctx, &TokenRequest{ClientID: "app_t1_any", ClientSecret: "sk_ok", RefreshToken: "rt"})
+	errs["requireGrantType"] = p.requireGrantType(ctx, "app_t1_any", GrantTypeRefreshToken)
+	assertOAuthCodes(t, errs, ErrOAuthServerError)
+}
+
 func TestTokenEndpoint_ClientStoreUnknownClientStaysInvalidClient(t *testing.T) {
 	p := &OIDCProvider{appStorage: NewBackendStorage(newMockKVStore())}
 	assertOAuthCodes(t, clientAuthPaths(p, "app_t1_absent", "sk_guess"), ErrOAuthInvalidClient)
