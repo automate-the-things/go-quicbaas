@@ -1,7 +1,7 @@
 # QuicBaaS Cluster Integration Test Configuration
 # Minimal config for 3-node Raft cluster tests.
 # Auth and mTLS are disabled so tests can hit the KV API directly
-# without bearer tokens or certificate material.
+# without bearer tokens; the suite still logs in as the fixture admin bound under auth.
 
 logging:
   level: info
@@ -36,10 +36,13 @@ server:
 security:
   tls_enabled: false
 
-# Auth disabled: tests hit KV API without bearer tokens.
+# Auth disabled: tests hit KV API without bearer tokens, but may log in as the fixture admin.
 auth:
   enabled: false
   bootstrap_admin: false
+  # Each node binds the fixture admin certificate (cluster-certs, mounted at
+  # /etc/quicbaas/certs) to the system admin, so the suite can log in as it.
+  bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
 
 # Raft: mTLS enabled (quicraft requires it for multi-node QUIC transport).
 # Per-node node_id, raft_address, join_addresses, and TLS cert paths are
