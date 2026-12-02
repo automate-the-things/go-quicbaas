@@ -2736,6 +2736,35 @@ func TestAMQPHandler_QueueRedeclareIncompatibleFlags(t *testing.T) {
 	wantCode("other connection's redeclare of an exclusive queue", declareFlags(b, freshB(), "mine", 0), ResourceLocked)
 }
 
+// TestAMQPHandler_ConsumerTagReuseOnChannelRefused: a Basic.Consume that
+// reuses a consumer tag already active on the channel is refused with
+// NOT_ALLOWED.
+func TestAMQPHandler_ConsumerTagReuseOnChannelRefused(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	s, _ := q.newState()
+	q.declare(s, "a")
+	q.declare(s, "b")
+	q.consume(s, "a", "t")
+
+	args := &bytes.Buffer{}
+	_ = binary.Write(args, binary.BigEndian, uint16(0))
+	writeShortString(args, "b")
+	writeShortString(args, "t")
+	args.WriteByte(0x02) // no-ack
+	writeTable(args, nil)
+	frames := q.call(s, ClassBasic, MethodBasicConsume, args.Bytes())
+	if len(frames) != 1 {
+		t.Fatalf("Basic.Consume with a reused tag: got %d frames, want one Channel.Close", len(frames))
+	}
+	p := frames[0].Payload
+	if len(p) < 6 ||
+		binary.BigEndian.Uint16(p[0:2]) != ClassChannel ||
+		binary.BigEndian.Uint16(p[2:4]) != MethodChannelClose ||
+		binary.BigEndian.Uint16(p[4:6]) != NotAllowed {
+		t.Errorf("Basic.Consume with a reused tag: reply is not Channel.Close NOT_ALLOWED (payload % x)", p)
+	}
+}
+
 func TestWriteTable_Int32Value(t *testing.T) {
 	buf := &bytes.Buffer{}
 	table := map[string]interface{}{

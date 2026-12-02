@@ -1003,6 +1003,76 @@ func TestAMQPHandler_AutoDeleteQueueDeletedWhenConsumerDisconnects(t *testing.T)
 	}
 }
 
+// TestAMQPHandler_SameConsumerTagOnTwoChannels: consumer tags are scoped to
+// a channel, so the same tag on two channels names two consumers; each gets
+// its own queue's messages and cancelling one leaves the other.
+func TestAMQPHandler_SameConsumerTagOnTwoChannels(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	conn, _ := startAMQPTestConn(t, handler, "two-ch")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := conn.Write(ctx, websocket.MessageBinary, buildChannelOpenFrame(2)); err != nil {
+		t.Fatalf("Write Channel.Open failed: %v", err)
+	}
+	if class, method := readFirstAMQPMethod(t, ctx, handler, conn); class != ClassChannel || method != MethodChannelOpenOk {
+		t.Fatalf("Channel.Open reply is %d.%d, not Open-Ok", class, method)
+	}
+	for ch, queue := range map[uint16]string{1: "q1", 2: "q2"} {
+		if err := conn.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(ch, queue, false, false, false)); err != nil {
+			t.Fatalf("Write Queue.Declare failed: %v", err)
+		}
+		if class, method := readFirstAMQPMethod(t, ctx, handler, conn); class != ClassQueue || method != MethodQueueDeclareOk {
+			t.Fatalf("Queue.Declare %s reply is %d.%d, not Declare-Ok", queue, class, method)
+		}
+	}
+	for ch, queue := range map[uint16]string{1: "q1", 2: "q2"} {
+		if err := conn.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(ch, queue, "c", true)); err != nil {
+			t.Fatalf("Write Basic.Consume failed: %v", err)
+		}
+		if class, method := readFirstAMQPMethod(t, ctx, handler, conn); class != ClassBasic || method != MethodBasicConsumeOk {
+			t.Fatalf("Basic.Consume %s reply is %d.%d, not Consume-Ok", queue, class, method)
+		}
+	}
+
+	_ = handler.Hub().Publish("q1", []byte("m1"), 0, false)
+	_ = handler.Hub().Publish("q2", []byte("m2"), 0, false)
+	bodies := readAMQPBodies(t, ctx, handler, conn, 2)
+	if !(bodies[0] == "m1" && bodies[1] == "m2") && !(bodies[0] == "m2" && bodies[1] == "m1") {
+		t.Fatalf("deliveries = %q, want m1 and m2", bodies)
+	}
+
+	cancelArgs := &bytes.Buffer{}
+	writeShortString(cancelArgs, "c")
+	cancelArgs.WriteByte(0)
+	if err := conn.Write(ctx, websocket.MessageBinary, buildAMQPMethodFrame(1, ClassBasic, MethodBasicCancel, cancelArgs.Bytes())); err != nil {
+		t.Fatalf("Write Basic.Cancel failed: %v", err)
+	}
+	if class, method := readFirstAMQPMethod(t, ctx, handler, conn); class != ClassBasic || method != MethodBasicCancelOk {
+		t.Fatalf("Basic.Cancel reply is %d.%d, not Cancel-Ok", class, method)
+	}
+
+	_ = handler.Hub().Publish("q2", []byte("m3"), 0, false)
+	if bodies := readAMQPBodies(t, ctx, handler, conn, 1); bodies[0] != "m3" {
+		t.Fatalf("delivery after cancelling channel 1's consumer = %q, want m3", bodies[0])
+	}
+	_ = handler.Hub().Publish("q1", []byte("m4"), 0, false)
+	var messages, consumers int
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		handler.queuesMu.Lock()
+		if q := handler.queues["q1"]; q != nil {
+			messages, consumers = len(q.messages), len(q.consumers)
+		}
+		handler.queuesMu.Unlock()
+		if (messages == 1 && consumers == 0) || time.Now().After(deadline) {
+			break
+		}
+	}
+	if messages != 1 || consumers != 0 {
+		t.Errorf("q1 after cancel: %d messages, %d consumers; want 1 stored message and no consumer", messages, consumers)
+	}
+}
+
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	handlerDone := make(chan error, 1)
