@@ -17,7 +17,10 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	"math"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -372,4 +375,86 @@ func TestBatchGet_ReadFailureIsAnErrorNotNotFound(t *testing.T) {
 	})
 	require.Error(t, err, "a read failure must fail the call")
 	assert.Nil(t, resp, "a read failure must never be reported as Found:false")
+}
+
+// deadlineTransport records whether each read carries a deadline and, when
+// block is set, waits for the read's context to end, as a slow storage read.
+type deadlineTransport struct {
+	*authorizingTransport
+	block       bool
+	calls       atomic.Int32
+	sawDeadline atomic.Bool
+}
+
+func (t *deadlineTransport) Get(ctx context.Context, key string, opts ...transport.ReadOption) ([]byte, error) {
+	t.calls.Add(1)
+	_, ok := ctx.Deadline()
+	t.sawDeadline.Store(ok)
+	if t.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return t.authorizingTransport.Get(ctx, key, opts...)
+}
+
+func newDeadlineService(t *testing.T, tr *deadlineTransport) QuicBaaS {
+	t.Helper()
+	client, err := qrdbsdk.NewClient(tr)
+	require.NoError(t, err)
+	svc := createTestService(t, withQRDBClientProvider(&svcBoostMockQRDBProvider{
+		client:    client,
+		transport: tr.svcBoostMockTransport,
+	}))
+	t.Cleanup(func() { require.NoError(t, svc.Close()) })
+	return svc
+}
+
+func TestBatchGet_PerItemReadTimeout(t *testing.T) {
+	t.Run("item timeout bounds a slow read", func(t *testing.T) {
+		tr := &deadlineTransport{authorizingTransport: newAuthorizingTransport(permKVGet), block: true}
+		svc := newDeadlineService(t, tr)
+		ctx, cancel := context.WithTimeout(tenantctx.WithSystem(context.Background()), 10*time.Second)
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := svc.BatchGet(ctx, &BatchGetRequest{Requests: []*GetRequest{{EntityType: "user", ID: 1, TimeoutMs: 50}}})
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			require.Error(t, err, "a read past its item timeout fails the batch")
+		case <-time.After(2 * time.Second):
+			t.Fatal("BatchGet ignored the 50 ms item timeout")
+		}
+	})
+
+	t.Run("unset timeout still bounds the read", func(t *testing.T) {
+		tr := &deadlineTransport{authorizingTransport: newAuthorizingTransport(permKVGet)}
+		tr.data["user:1"] = []byte("one")
+		svc := newDeadlineService(t, tr)
+
+		resp, err := svc.BatchGet(tenantctx.WithSystem(context.Background()), &BatchGetRequest{
+			Requests: []*GetRequest{{EntityType: "user", ID: 1}},
+		})
+		require.NoError(t, err)
+		require.Len(t, resp.Responses, 1)
+		assert.True(t, resp.Responses[0].Found)
+		assert.True(t, tr.sawDeadline.Load(), "the read carries the default five-second timeout")
+	})
+
+	t.Run("overflowing timeout is invalid before any read", func(t *testing.T) {
+		tr := &deadlineTransport{authorizingTransport: newAuthorizingTransport(permKVGet), block: true}
+		svc := newDeadlineService(t, tr)
+		ctx, cancel := context.WithTimeout(tenantctx.WithSystem(context.Background()), 2*time.Second)
+		defer cancel()
+
+		_, err := svc.BatchGet(ctx, &BatchGetRequest{
+			Requests: []*GetRequest{{EntityType: "user", ID: 1, TimeoutMs: math.MaxUint64}},
+		})
+		var qbErr *errors.QBError
+		require.True(t, stderrors.As(err, &qbErr), "err = %v, want a QBError", err)
+		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+		assert.Zero(t, tr.calls.Load(), "no read runs before the batch is validated")
+	})
 }
