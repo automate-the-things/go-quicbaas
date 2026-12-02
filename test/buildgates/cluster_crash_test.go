@@ -65,3 +65,49 @@ func TestClusterCrashTargetNamesEveryJoinedNode(t *testing.T) {
 		}
 	}
 }
+
+// TestClusterCrashTargetProvisionsAndPassesTheCA checks that the cluster target
+// generates the fixture certificates before the nodes start and hands their
+// CA to the host-side tests, so the crash test can verify the nodes.
+func TestClusterCrashTargetProvisionsAndPassesTheCA(t *testing.T) {
+	recipe := clusterRecipe(t)
+	for _, order := range [][2]string{
+		{"$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs", "up -d quicbaas-node1 quicbaas-node2 quicbaas-node3"},
+		{`QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"`, "$(GOTEST) -v -tags integration"},
+	} {
+		first, then := strings.Index(recipe, order[0]), strings.Index(recipe, order[1])
+		switch {
+		case first < 0:
+			t.Errorf("%s lacks %q", clusterCrashTarget, order[0])
+		case then < 0:
+			t.Errorf("%s lacks %q", clusterCrashTarget, order[1])
+		case first > then:
+			t.Errorf("%s runs %q after %q", clusterCrashTarget, order[0], order[1])
+		}
+	}
+}
+
+// TestClusterComposeNodesServeFixtureCertificates checks that every cluster
+// node serves its fixture certificate, which the fixture CA verifies, rather
+// than an auto-provisioned one.
+func TestClusterComposeNodesServeFixtureCertificates(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot, "test", "integration", "docker-compose.cluster.yml"))
+	if err != nil {
+		t.Fatalf("read cluster compose file: %v", err)
+	}
+	text := string(data)
+	for _, n := range []string{"1", "2", "3", "4"} {
+		for _, line := range []string{
+			"QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node" + n + ".crt",
+			"QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node" + n + ".key",
+		} {
+			if !strings.Contains(text, line) {
+				t.Errorf("cluster compose file lacks %s", line)
+			}
+		}
+	}
+	const caLine = "QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt"
+	if got := strings.Count(text, caLine); got != 4 {
+		t.Errorf("cluster compose file sets %s %d times, want 4", caLine, got)
+	}
+}
