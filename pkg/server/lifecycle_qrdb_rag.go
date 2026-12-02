@@ -17,6 +17,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
@@ -223,6 +226,214 @@ func (l *qrdbRAGDocLocks) lock(namespace, docID string) (unlock func()) {
 		}
 		l.mu.Unlock()
 	}
+}
+
+// qrdbRAGLeaseKV is the guarded part of go-qrdb's KV (qrdbservice.KVServicer)
+// a document lease needs. Its writes are decided by the store (inside the
+// Raft state machine on a clustered node), so every node sees one holder.
+type qrdbRAGLeaseKV interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+}
+
+// qrdbRAGLeaseKVFunc resolves the lease store for a request: the same
+// (tenant, database) keyspace the document's records are in.
+type qrdbRAGLeaseKVFunc func(ctx context.Context) (qrdbRAGLeaseKV, error)
+
+// qrdbRAGBindingLeaseKV resolves the lease store through the node's RAG
+// binding, as the chunk and metadata records are.
+func qrdbRAGBindingLeaseKV(binding *qrdbservice.RAGBinding) qrdbRAGLeaseKVFunc {
+	return func(ctx context.Context) (qrdbRAGLeaseKV, error) {
+		kv, err := binding.KV(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return kv, nil
+	}
+}
+
+const (
+	// qrdbRAGLeaseTTL is how long a document lease lasts unless renewed; the
+	// holder renews it every third of it.
+	qrdbRAGLeaseTTL = 30 * time.Second
+	// qrdbRAGLeaseWait bounds how long a mutation waits for another node's
+	// mutation of the same document.
+	qrdbRAGLeaseWait = 2 * time.Minute
+)
+
+// qrdbRAGDocBusyError reports a document another mutation held for longer
+// than the lease wait.
+type qrdbRAGDocBusyError struct{ Namespace, DocumentID string }
+
+func (e *qrdbRAGDocBusyError) Error() string {
+	return fmt.Sprintf("rag document %q in namespace %q is being changed by another request; retry", e.DocumentID, e.Namespace)
+}
+
+// errQRDBRAGLeaseLost cancels a mutation whose document lease another holder
+// took over: it must stop writing.
+var errQRDBRAGLeaseLost = errors.New("rag document lease lost")
+
+// qrdbRAGLeaseRecord is the stored lease: who holds it and until when.
+type qrdbRAGLeaseRecord struct {
+	Holder  string `json:"holder"`
+	Expires int64  `json:"expires"` // unix nanoseconds
+}
+
+// qrdbRAGDocLeases serializes the mutations (ingest, delete) of one document
+// across every node that shares its storage. A delete and an ingest each read
+// the stored chunk count and then write several keys and vectors; a per-node
+// mutex cannot keep another node's mutation of the same document out of that
+// window. The lease is one key in the document's keyspace, created with
+// PutIfAbsent, renewed with CompareAndSwap while the mutation runs, taken over
+// with CompareAndSwap only once expired, and released with CompareAndDelete.
+// The mutation runs under a context the lease cancels when a renewal finds
+// another holder, so a holder that lost its lease stops writing.
+type qrdbRAGDocLeases struct {
+	kv   qrdbRAGLeaseKVFunc
+	ttl  time.Duration
+	wait time.Duration
+	now  func() time.Time
+}
+
+func qrdbRAGLeaseKey(namespace, docID string) string {
+	return "raglease:" + namespace + ":" + docID
+}
+
+// acquire waits for the document's lease and returns the context the
+// mutation must run under and the release. A nil lease store (no shared
+// storage) serializes nothing beyond the node's own locks.
+func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string) (context.Context, func(), error) {
+	if l == nil || l.kv == nil {
+		return ctx, func() {}, nil
+	}
+	kv, err := l.kv(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := l.now
+	if now == nil {
+		now = time.Now
+	}
+	ttl, wait := l.ttl, l.wait
+	if ttl <= 0 {
+		ttl = qrdbRAGLeaseTTL
+	}
+	if wait <= 0 {
+		wait = qrdbRAGLeaseWait
+	}
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return nil, nil, fmt.Errorf("rag document lease holder: %w", err)
+	}
+	holder := hex.EncodeToString(raw[:])
+	encode := func() ([]byte, error) {
+		return json.Marshal(qrdbRAGLeaseRecord{Holder: holder, Expires: now().Add(ttl).UnixNano()})
+	}
+	key := qrdbRAGLeaseKey(namespace, docID)
+	deadline := now().Add(wait)
+	backoff := 5 * time.Millisecond
+
+	var held []byte
+	for held == nil {
+		rec, err := encode()
+		if err != nil {
+			return nil, nil, err
+		}
+		stored, err := kv.PutIfAbsent(ctx, key, rec)
+		if err != nil {
+			return nil, nil, fmt.Errorf("rag document lease: %w", err)
+		}
+		if stored {
+			held = rec
+			break
+		}
+		cur, err := kv.Get(ctx, key)
+		var nf *qrdbservice.KeyNotFoundError
+		switch {
+		case errors.As(err, &nf) || (err == nil && cur == nil):
+			continue // released between the two calls
+		case err != nil:
+			return nil, nil, fmt.Errorf("rag document lease: %w", err)
+		}
+		var other qrdbRAGLeaseRecord
+		if err := json.Unmarshal(cur, &other); err != nil {
+			return nil, nil, fmt.Errorf("rag document lease: decode: %w", err)
+		}
+		if other.Holder == holder {
+			held = cur // an earlier PutIfAbsent of ours whose outcome was lost
+			break
+		}
+		if now().UnixNano() > other.Expires {
+			swapped, err := kv.CompareAndSwap(ctx, key, cur, rec)
+			if err != nil {
+				return nil, nil, fmt.Errorf("rag document lease: %w", err)
+			}
+			if swapped {
+				held = rec
+			}
+			continue
+		}
+		if now().After(deadline) {
+			return nil, nil, &qrdbRAGDocBusyError{Namespace: namespace, DocumentID: docID}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, 200*time.Millisecond)
+	}
+
+	opCtx, cancel := context.WithCancelCause(ctx)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	// Only the renewer writes held until release has waited for it to stop.
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(ttl / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-opCtx.Done():
+				return
+			case <-ticker.C:
+			}
+			next, err := encode()
+			if err != nil {
+				continue
+			}
+			swapped, err := kv.CompareAndSwap(context.WithoutCancel(ctx), key, held, next)
+			if swapped {
+				held = next
+			}
+			if err == nil && !swapped {
+				cancel(errQRDBRAGLeaseLost)
+				return
+			}
+		}
+	}()
+	release := func() {
+		close(stop)
+		<-done
+		cancel(nil)
+		// A failed release leaves the lease to expire; the mutation's own
+		// outcome is already decided.
+		_, _ = kv.CompareAndDelete(context.WithoutCancel(ctx), key, held)
+	}
+	return opCtx, release, nil
+}
+
+// qrdbRAGLeaseErr reports why a mutation's context ended: a lost lease by
+// name, otherwise err.
+func qrdbRAGLeaseErr(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); errors.Is(cause, errQRDBRAGLeaseLost) {
+		return cause
+	}
+	return err
 }
 
 // qrdbRAGVectorDeleter removes a document's chunk vectors. A vector that is
