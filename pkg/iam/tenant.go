@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -480,19 +481,8 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 			if len(users) == 0 {
 				break
 			}
-			for _, u := range users {
-				// Revoke the user's WebAuthn credentials first, for the same
-				// reason IdentityStore.DeleteUser does: the credential store
-				// is keyed by (tenant, email), so once the user record is
-				// gone the address that names its credentials is gone too.
-				if m.webauthnCredentials != nil && u.Email != "" {
-					if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
-						return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
-					}
-				}
-				if delErr := m.userStorage.DeleteUser(ctx, id, u.ID); delErr != nil {
-					return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
-				}
+			if err := m.deprovisionTenantUsers(ctx, id, users); err != nil {
+				return err
 			}
 			// DeleteUser removes the listed records, so the next page reads
 			// the new head of the list (Offset stays 0). A page shorter than
@@ -533,6 +523,67 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 		}
 	}
 
+	return nil
+}
+
+// tenantUserDeprovisionWorkers bounds how many users of one listing page are
+// deprovisioned at once. Each deprovision is a chain of replicated writes, so
+// running a few at a time lets the consensus layer batch them instead of
+// paying one commit round per write for every user of the tenant in turn.
+const tenantUserDeprovisionWorkers = 8
+
+// deprovisionTenantUsers revokes each listed user's WebAuthn credentials and
+// deletes the user, a bounded number of users at a time. It is fail-closed:
+// once any user fails, no further user is started, and the first error is
+// returned after the in-flight ones finish.
+func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id string, users []*User) error {
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	failed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr != nil
+	}
+	sem := make(chan struct{}, tenantUserDeprovisionWorkers)
+	for _, u := range users {
+		if failed() {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(u *User) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := m.deprovisionTenantUser(ctx, id, u); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
+		}(u)
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// deprovisionTenantUser revokes one user's WebAuthn credentials and deletes
+// the user. The credentials go first, for the same reason
+// IdentityStore.DeleteUser revokes them first: the credential store is keyed
+// by (tenant, email), so once the user record is gone the address that names
+// its credentials is gone too.
+func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User) error {
+	if m.webauthnCredentials != nil && u.Email != "" {
+		if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
+			return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
+		}
+	}
+	if delErr := m.userStorage.DeleteUser(ctx, id, u.ID); delErr != nil {
+		return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
+	}
 	return nil
 }
 
