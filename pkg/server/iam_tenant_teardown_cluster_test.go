@@ -109,6 +109,7 @@ func TestTenantTeardown_NextTenantProvisionsWithinBound(t *testing.T) {
 	}{
 		{name: "small", users: 8, round: 3},
 		{name: "seeded", users: 64, round: 3},
+		{name: "large", users: 1000, round: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,8 +120,12 @@ func TestTenantTeardown_NextTenantProvisionsWithinBound(t *testing.T) {
 
 				pctx, pcancel := context.WithTimeout(context.Background(), 30*time.Second)
 				f.provision(pctx, t, a)
-				f.seedUsers(pctx, t, a, tc.users)
 				pcancel()
+				// Seeding builds the tenant's keyspace; it is set-up, not a
+				// bounded step under test.
+				sctx, scancel := context.WithTimeout(context.Background(), 10*time.Minute)
+				f.seedUsers(sctx, t, a, tc.users)
+				scancel()
 
 				dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
 				start := time.Now()
