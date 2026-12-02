@@ -74,6 +74,61 @@ func createTestEntry(key string) *CatalogEntry {
 	return entry
 }
 
+// TestManager_PutWaitsForInFlightUpdate checks that a Put cannot land
+// between an Update's read and write, where the Update's stale entry would
+// overwrite the replacement.
+func TestManager_PutWaitsForInFlightUpdate(t *testing.T) {
+	manager, cleanup := setupTestManager(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	const key = "ns1:put-waits-for-update.txt"
+	if err := manager.Put(ctx, createTestEntry(key)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- manager.Update(ctx, key, func(e *CatalogEntry) error {
+			close(entered)
+			<-release
+			e.LastAccessAt = time.Now().UnixNano()
+			return nil
+		})
+	}()
+	<-entered
+
+	replacement := createTestEntry(key)
+	replacement.PrimaryStore.ObjectRef = "bucket/replacement/" + key
+	putDone := make(chan error, 1)
+	go func() { putDone <- manager.Put(ctx, replacement) }()
+
+	select {
+	case err := <-putDone:
+		close(release)
+		t.Fatalf("Put returned (%v) while an Update was in flight", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+
+	if err := <-updateDone; err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if err := <-putDone; err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	got, err := manager.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PrimaryStore.ObjectRef != replacement.PrimaryStore.ObjectRef {
+		t.Fatalf("ObjectRef = %q, want the Put's %q", got.PrimaryStore.ObjectRef, replacement.PrimaryStore.ObjectRef)
+	}
+}
+
 func TestNewCatalogManager(t *testing.T) {
 	t.Run("with valid config", func(t *testing.T) {
 		manager, cleanup := setupTestManager(t)

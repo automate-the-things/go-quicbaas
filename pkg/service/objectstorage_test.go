@@ -1154,6 +1154,60 @@ func TestGetObject_Success(t *testing.T) {
 	assert.Equal(t, "text/plain", resp.ContentType)
 }
 
+// TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry checks that
+// the asynchronous access-time update after a GetObject cannot write back a
+// stale catalog entry over the one a following PutObject stored. The mock
+// catalog's access-time update is a slow read-modify-write, so without the
+// key lock a racing PutObject lands between its read and its write.
+func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		svc, catalogMgr, _, _ := createObjstoreTestService(t)
+		catalogMgr.updateAccessTimeFn = func(_ context.Context, key string) error {
+			catalogMgr.mu.RLock()
+			cur, ok := catalogMgr.entries[key]
+			var snapshot catalog.CatalogEntry
+			if ok {
+				snapshot = *cur
+			}
+			catalogMgr.mu.RUnlock()
+			if !ok {
+				return errors.New("not found")
+			}
+			time.Sleep(5 * time.Millisecond)
+			snapshot.LastAccessAt = time.Now().UnixNano()
+			catalogMgr.mu.Lock()
+			catalogMgr.entries[key] = &snapshot
+			catalogMgr.mu.Unlock()
+			return nil
+		}
+		ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+		const key = "test:overwritten"
+
+		_, err := svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v1"), TenantID: "tenant1"})
+		require.NoError(t, err)
+		_, err = svc.GetObject(ctx, &GetObjectRequest{Key: key})
+		require.NoError(t, err)
+		_, err = svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v2"), TenantID: "tenant1"})
+		require.NoError(t, err)
+
+		catalogMgr.mu.RLock()
+		v2Ref := catalogMgr.entries[key].PrimaryStore.ObjectRef
+		catalogMgr.mu.RUnlock()
+
+		// Let any in-flight access-time update finish.
+		time.Sleep(20 * time.Millisecond)
+		require.Eventually(t, func() bool {
+			resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: key})
+			if err != nil || !bytes.Equal(resp.Value, []byte("v2")) {
+				return false
+			}
+			catalogMgr.mu.RLock()
+			defer catalogMgr.mu.RUnlock()
+			return catalogMgr.entries[key].PrimaryStore.ObjectRef == v2Ref
+		}, 2*time.Second, 10*time.Millisecond, "iteration %d", i)
+	}
+}
+
 func TestGetObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())
