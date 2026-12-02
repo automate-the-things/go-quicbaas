@@ -133,6 +133,9 @@ else
 	echo "prebuild of $# test binaries failed (exit $build_rc) after ${build_seconds}s" | tee -a "$log"
 	overall=1
 fi
+# QUICBAAS_PREBUILD_ONLY=1: the Makefile's background pre-build fills the
+# shared build cache while the cluster starts and runs no package (#3002).
+if [ "${QUICBAAS_PREBUILD_ONLY:-}" = 1 ]; then exit "$build_rc"; fi
 
 remaining=$#
 for pkg in "$@"; do

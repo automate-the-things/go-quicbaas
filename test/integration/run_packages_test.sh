@@ -8,7 +8,8 @@
 # their own go test -timeout, and no package's go test is given -failfast.
 # The untimed pre-build runs once, before the first package, over every
 # package with -exec /bin/true; it logs the binaries it built, and when it
-# fails the run exits 1 but every package still runs.
+# fails the run exits 1 but every package still runs. With
+# QUICBAAS_PREBUILD_ONLY=1 only the pre-build runs, and its exit is the run's.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -220,6 +221,19 @@ if grep -q -- '-failfast' "$tmp/ran.args"; then
 	fail "no failfast: go test ran with -failfast: '$(cat "$tmp/ran.args")'"
 fi
 [ "$(calls)" = 2 ] || fail "no failfast: $(calls) go test calls, want 2"
+
+# (xv) QUICBAAS_PREBUILD_ONLY=1 runs the pre-build only: no package runs and
+# the exit status is the pre-build's.
+for want in 0 3; do
+	rm -f "$tmp/ran.prebuild"
+	: >"$tmp/ran"
+	status=0
+	PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" STUB_GO_PREBUILD_EXIT=$want QUICBAAS_PREBUILD_ONLY=1 \
+		sh "$script" "$tmp/log" "integration" "" example/a example/b >"$tmp/out" 2>&1 || status=$?
+	[ "$status" = "$want" ] || fail "prebuild only: exit $status, want $want"
+	[ -s "$tmp/ran.prebuild" ] || fail "prebuild only (exit $want): no pre-build ran"
+	[ ! -s "$tmp/ran" ] || fail "prebuild only (exit $want): ran '$(ran)'"
+done
 
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
