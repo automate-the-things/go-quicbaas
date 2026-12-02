@@ -58,8 +58,7 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.Name == "" {
@@ -88,8 +87,7 @@ func (s *FederationServer) GetProvider(ctx context.Context, req *iampb.GetProvid
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.ProviderId == "" {
@@ -116,8 +114,7 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.ProviderId == "" {
@@ -177,8 +174,7 @@ func (s *FederationServer) DeleteProvider(ctx context.Context, req *iampb.Delete
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.ProviderId == "" {
@@ -199,8 +195,7 @@ func (s *FederationServer) ListProviders(ctx context.Context, req *iampb.ListPro
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 
@@ -331,8 +326,7 @@ func (s *FederationServer) LinkAccount(ctx context.Context, req *iampb.LinkAccou
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.ProviderId == "" {
@@ -367,8 +361,7 @@ func (s *FederationServer) UnlinkAccount(ctx context.Context, req *iampb.UnlinkA
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 	if req.ProviderId == "" {
@@ -399,8 +392,7 @@ func (s *FederationServer) GetUserLinks(ctx context.Context, req *iampb.GetUserL
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	ctx, err := requireAdminTarget(ctx, "grpc.Federation", req.TenantId)
-	if err != nil {
+	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
 		return nil, err
 	}
 
