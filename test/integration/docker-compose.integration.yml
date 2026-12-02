@@ -253,9 +253,14 @@ services:
       - MINIO_ENDPOINT=minio:9000
       - MINIO_ACCESS_KEY=minioadmin
       - MINIO_SECRET_KEY=minioadmin
+
+      # Go build cache on a named volume, shared with the prebuild-only run (#3002)
+      - GOCACHE=/go-build-cache
     volumes:
       # Project source is baked into the image at /workspace/go-quicbaas (no host bind needed)
       - integration-test-results:/test-results
+      # Go build cache the prebuild-only run fills while the cluster starts
+      - integration-gocache:/go-build-cache
       # Mount Docker socket for container management in tests
       - /var/run/docker.sock:/var/run/docker.sock
       # Shared Unix socket directory for gRPC-over-Unix-socket testing
@@ -289,7 +294,7 @@ services:
       bash -c "
         set -o pipefail;
         echo 'Waiting for cluster to be fully operational...' &&
-        /usr/local/bin/health_check.sh &&
+        { [ \"$${QUICBAAS_PREBUILD_ONLY:-}\" = 1 ] || /usr/local/bin/health_check.sh; } &&
         echo 'Cluster is ready.' &&
         echo '' &&
         echo 'Using pre-built CLI binary: /workspace/go-quicbaas/bin/quicbaas' &&
@@ -321,12 +326,14 @@ services:
           echo '' &&
           BASE_PKGS=$$(go list -tags \"$$BASE_TAGS\" $$ALL_PKG_ROOT $$CMD_E2E_PKGS | grep -vE \"$$OLLAMA_PKGS_RE\" | grep -vE \"$$SEAL_LANE_PKGS_RE\") &&
           BASE_PKGS=$$(printf '%s\\n' $$BASE_PKGS | sh test/integration/shard_packages.sh \"$${QUICBAAS_TEST_SHARD:-}\") &&
+          SHARD_FLAGS=$$(sh test/integration/shard_packages.sh --flags \"$${QUICBAAS_TEST_SHARD:-}\") &&
           echo \"Shard: $${QUICBAAS_TEST_SHARD:-all}\" &&
-          sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" '' $$BASE_PKGS;
+          echo \"Shard flags: $$SHARD_FLAGS\" &&
+          sh test/integration/run_packages.sh /test-results/integration-test.log \"$$BASE_TAGS\" \"$$SHARD_FLAGS\" $$BASE_PKGS;
           OVERALL_EXIT=$$?;
-          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest' ]; then
+          if [ -n \"$${QUICBAAS_TEST_SHARD:-}\" ] && [ \"$${QUICBAAS_TEST_SHARD:-}\" != 'rest1' ]; then
             echo '' &&
-            echo 'Ollama phases run in the rest shard only.';
+            echo 'Ollama phases run in the rest1 shard only.';
           elif [ \"$$QUICBAAS_TEST_OLLAMA\" = '1' ] || [ \"$$QUICBAAS_TEST_OLLAMA\" = 'true' ]; then
             echo '' &&
             echo 'Phase 2: ollama-dependent packages (serialized, one inference at a time)...' &&
@@ -1103,6 +1110,10 @@ volumes:
 
   # Test results volume
   integration-test-results:
+    driver: local
+
+  # The build cache the prebuild-only run fills while the cluster starts
+  integration-gocache:
     driver: local
 
   # Shared Unix socket directory
