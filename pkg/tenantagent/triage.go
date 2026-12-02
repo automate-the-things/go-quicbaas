@@ -313,7 +313,7 @@ func triageItem(task *orchestration.Task, byID map[string]*orchestration.Task) (
 		default:
 			item.Disposition = DispositionHeld
 		}
-	case orchestration.TaskStatusClaimed:
+	case orchestration.TaskStatusClaimed, orchestration.TaskStatusInProgress:
 		item.Disposition = DispositionInProgress
 	case orchestration.TaskStatusPending:
 		for _, dep := range task.Dependencies {

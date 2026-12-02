@@ -187,6 +187,49 @@ func TestTriage_WithoutAPlan(t *testing.T) {
 	}
 }
 
+// TestTriage_DispatchedTaskStaysInProgress: a task the engine dispatched
+// moves pending -> in_progress, and triage still reports it as in progress
+// rather than dropping it.
+func TestTriage_DispatchedTaskStaysInProgress(t *testing.T) {
+	t.Parallel()
+
+	const tenant = "tenant-dispatch"
+	f := newPlanFixture(t, tenant)
+	f.appoint(t, tenant, "tenant-agent-dispatch")
+	addProject(t, f.projects, tenant, "go-quicbaas")
+	tasks := orchestration.NewInMemoryTaskStore()
+	addRankedTask(t, tasks, tenant, "d-running", "go-quicbaas", 0)
+	ctx := orchestration.ContextWithTenant(context.Background(), tenant)
+	task, err := tasks.GetTask(ctx, tenant, "d-running")
+	if err != nil {
+		t.Fatalf("GetTask() error = %v", err)
+	}
+	task.AutoSpawn = true
+	if err := tasks.UpdateTask(ctx, task); err != nil {
+		t.Fatalf("UpdateTask() error = %v", err)
+	}
+	claim, err := orchestration.ClaimTaskSpawn(ctx, tasks, task, "job-1", 1)
+	if err != nil || !claim.Claimed {
+		t.Fatalf("ClaimTaskSpawn() = %+v, %v; want a claim", claim, err)
+	}
+
+	triager := f.newTriager(t, f.planner, tasks)
+	triage, err := triager.Triage(context.Background(), tenant)
+	if err != nil {
+		t.Fatalf("Triage() error = %v", err)
+	}
+	if len(triage.Items) != 1 {
+		t.Fatalf("Items = %+v, want the dispatched task", triage.Items)
+	}
+	item := triage.Items[0]
+	if item.TaskID != "d-running" || item.Status != "in_progress" || item.Disposition != tenantagent.DispositionInProgress {
+		t.Fatalf("item = %+v, want d-running in_progress and in progress", item)
+	}
+	if got := triage.Counts[tenantagent.DispositionInProgress]; got != 1 {
+		t.Fatalf("Counts = %v, want one in progress", triage.Counts)
+	}
+}
+
 func TestTriage_DependencyNotListed(t *testing.T) {
 	t.Parallel()
 
