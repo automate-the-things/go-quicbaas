@@ -11,9 +11,11 @@
  *   4. Writing a point (value 42.5, tags {"e2e":"<ts>"}) shows
  *      "Data point written.", closes the dialog and lists the metric (or the
  *      server's refusal in the dialog).
- *   5. "Query <metric>" shows either the results table with a 42.5 value or
- *      "No data points found for the given criteria."; with results, an
+ *   5. The daemon returns the 42.5 point with its tags for a window covering
+ *      the write (bounded polling); "Query <metric>" then shows it, and an
  *      unmatched search shows "No points match the search.".
+ *   5b. Querying a metric that was never written shows
+ *      "No data points found for the given criteria.".
  *   6. Delete asks for confirmation, shows the deleted toast and removes the row.
  *
  * Verified selectors (src/views/data/TimeSeriesView.svelte):
@@ -199,19 +201,31 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await expect(metricRow(page)).toBeVisible();
   });
 
-  test('5. Querying the metric shows its points (or no data) and the search no-match text', async ({ page }) => {
+  test('5. Querying the metric returns the written point and shows the search no-match text', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     if (refused) return;
+
+    // Test 4 wrote 42.5 with TAGS; the daemon must return that point for a
+    // window covering the write. Bounded polling absorbs the write's latency.
+    const start = new Date(TS - 10 * 60_000).toISOString();
+    const end = new Date(Date.now() + 10 * 60_000).toISOString();
+    await expect.poll(async () => {
+      const resp = await authFetch(`${serverBase()}/api/v1/timeseries/query`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ metric: METRIC, start_time: start, end_time: end }),
+      });
+      if (!resp.ok) return `POST timeseries/query: ${resp.status}`;
+      const body = (await resp.json()) as { points?: { value: number; tags?: Record<string, string> }[] | null };
+      return (body.points ?? []).some((p) => p.value === 42.5 && p.tags?.e2e === String(TS));
+    }, { timeout: 15_000, message: `the daemon returns the 42.5 point of ${METRIC} with tags ${TAGS}` }).toBe(true);
+
     await gotoTimeSeries(page);
     await page.getByRole('button', { name: `Query ${METRIC}`, exact: true }).click();
 
     const heading = page.locator('h2', { hasText: `Results for "${METRIC}"` });
-    const noData = queryCard(page).locator('.alert.alert-error', { hasText: 'No data points found for the given criteria.' });
-    await expect(heading.or(noData).first()).toBeVisible();
-    if (await noData.isVisible()) {
-      test.info().annotations.push({ type: 'query', description: 'The query answered "No data points found for the given criteria."' });
-      return;
-    }
+    await expect(heading).toBeVisible();
+    await expect(page.getByRole('cell', { name: TAGS, exact: true }).first()).toBeVisible();
     await expect(heading).toContainText('points');
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
     test.info().annotations.push({ type: 'query', description: `The query answered: ${await heading.innerText()}` });
@@ -222,6 +236,17 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await expect(page.getByTestId('data-table-no-match')).toContainText('No points match the search.');
     await search.fill('');
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
+  });
+
+  test('5b. Querying a metric that was never written shows no data', async ({ page }) => {
+    if (await probeMetrics()) { await assertGatedState(page); return; }
+    await gotoTimeSeries(page);
+    const card = queryCard(page);
+    await card.getByPlaceholder('cpu.usage').fill(`e2e_ts_unwritten_${TS}`);
+    await card.getByRole('button', { name: 'Query', exact: true }).click();
+    await expect(
+      card.locator('.alert.alert-error', { hasText: 'No data points found for the given criteria.' }),
+    ).toBeVisible();
   });
 
   test('6. Delete asks for confirmation, shows the deleted toast and removes the row', async ({ page }) => {
