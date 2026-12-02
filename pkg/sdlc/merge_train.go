@@ -216,6 +216,11 @@ const (
 	// trusts signed. The factory never rewrites a pushed branch to re-sign
 	// it, so the change waits for a person rather than for another train.
 	TrainEjectUnsigned TrainEjectReason = "unsigned"
+
+	// TrainEjectAttribution is a change carrying a commit whose message has
+	// an AI attribution trailer. The factory never rewrites a pushed branch
+	// to remove it, so the change waits for a person.
+	TrainEjectAttribution TrainEjectReason = "attribution"
 )
 
 // TrainEjection is the account of one ejection, for the worker who owns the
@@ -767,6 +772,8 @@ var trainEjectNextSteps = map[TrainEjectReason]string{
 	TrainEjectUnsigned: "The change is held for a person: its commit must be signed by a key the project trusts, " +
 		"or the key that signed it recorded in the project's signing history. It rejoins the queue once it is " +
 		"readmitted.",
+	TrainEjectAttribution: "The change is held for a person: its commit must be replaced by one whose message carries no " +
+		"attribution trailer. It rejoins the queue once it is readmitted.",
 }
 
 // trainEjectNextStep is the closing line of an ejection comment.
@@ -875,4 +882,6 @@ var trainEjectDescriptions = map[TrainEjectReason]string{
 		"requested changes on it",
 	TrainEjectUnsigned: "the change carries a commit no key this project trusts signed, and the factory never " +
 		"rewrites a pushed branch to re-sign it",
+	TrainEjectAttribution: "the change carries a commit whose message has an AI attribution trailer, and the factory " +
+		"never rewrites a pushed branch to remove it",
 }

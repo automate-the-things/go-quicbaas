@@ -151,11 +151,18 @@ func (b *containerTrainBuilder) Add(car TrainCar) (string, *TrainEjection, error
 // identically, for ever (go-luks2 PR #210, 2026-09-25). Checked here, the one
 // change that carries an untrusted commit is ejected with the commit named and
 // the rest of the train rides on.
+//
+// Attribution trailers are judged per car for the same reason: the push
+// refuses a commit whose message carries one, so a car that brings one is
+// ejected here, named, and the rest of the train rides on.
 func (b *containerTrainBuilder) verifyCar(car TrainCar) (*TrainEjection, error) {
 	err := b.publisher.verifyRange(b.workDir, "HEAD.."+car.HeadSHA)
 	var unsigned *UnsignedCommitError
 	if !errors.As(err, &unsigned) {
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
+		return b.verifyCarTrailers(car)
 	}
 	detail := "Commit `" + shortSHA(unsigned.Commit) + "` is not signed by a key this project trusts for it (git signature status " +
 		strconv.Quote(unsigned.Status)
@@ -163,6 +170,19 @@ func (b *containerTrainBuilder) verifyCar(car TrainCar) (*TrainEjection, error) 
 		detail += ", signer `" + unsigned.Signer + "`"
 	}
 	return &TrainEjection{Reason: TrainEjectUnsigned, Detail: detail + ")."}, nil
+}
+
+// verifyCarTrailers ejects a car bringing a commit whose message carries an AI
+// attribution trailer.
+func (b *containerTrainBuilder) verifyCarTrailers(car TrainCar) (*TrainEjection, error) {
+	err := b.publisher.verifyTrailersRange(b.workDir, "HEAD.."+car.HeadSHA)
+	var attributed *AttributionTrailerError
+	if !errors.As(err, &attributed) {
+		return nil, err
+	}
+	return &TrainEjection{Reason: TrainEjectAttribution,
+		Detail: "Commit `" + shortSHA(attributed.Commit) + "` carries an AI attribution trailer in its message (" +
+			strconv.Quote(attributed.Line) + ")."}, nil
 }
 
 // abortConflict names the conflicted files, aborts the merge so the train is

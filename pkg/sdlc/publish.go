@@ -405,8 +405,13 @@ var generatedFooter = regexp.MustCompile(
 // VerifySigned, ending at the ref being pushed, and runs whether or not the
 // project signs its commits. An empty range passes.
 func (p *publisher) VerifyTrailers(plan publishPlan) error {
-	result, err := p.git(publishPlan{WorkDir: plan.WorkDir},
-		"log", verifyTrailersFormat, gitRemote+"/"+plan.Base+".."+pushSource(plan))
+	return p.verifyTrailersRange(plan.WorkDir, gitRemote+"/"+plan.Base+".."+pushSource(plan))
+}
+
+// verifyTrailersRange refuses the first commit in rangeSpec whose message
+// carries an AI attribution trailer, with *AttributionTrailerError.
+func (p *publisher) verifyTrailersRange(workDir, rangeSpec string) error {
+	result, err := p.git(publishPlan{WorkDir: workDir}, "log", verifyTrailersFormat, rangeSpec)
 	if err != nil {
 		return err
 	}
