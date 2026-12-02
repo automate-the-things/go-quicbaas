@@ -16,12 +16,14 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -167,18 +169,82 @@ func (s *Server) grpcAuthorizationInterceptors() (ggrpc.UnaryServerInterceptor, 
 // gate: the embedded node's composed RBAC+ABAC authorizer recorded by
 // nodeAuthorizerCapture, resolved per call because the node is built later
 // than the gate. It is asked with the full qrdbsdk.Identity, so a token's
-// verified scp reaches go-qrdb as ScopePermissions. Before the node is built
-// it fails closed with QRDBNodeClientUnavailableError.
+// verified scp reaches go-qrdb as ScopePermissions, and, for a user token,
+// with the user record's stored attributes, so ABAC policies selected by
+// user_attrs apply as they do on REST. Before the node is built it fails
+// closed with QRDBNodeClientUnavailableError, and a user record it cannot read
+// fails closed with GRPCUserAttributesUnavailableError.
 type qrdbGRPCRBACAuthorizer struct{ server *Server }
 
 var _ grpcapi.GRPCRBACAuthorizer = (*qrdbGRPCRBACAuthorizer)(nil)
 
 // Authorize asks the embedded node's composed authorizer whether identity may
-// perform action on resource, in the tenant bound to ctx.
+// perform action on resource, in the tenant bound to ctx, with the caller's
+// stored user attributes.
 func (a *qrdbGRPCRBACAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
 	authz := a.server.capturedNodeAuthorizer()
 	if authz == nil {
 		return &QRDBNodeClientUnavailableError{}
 	}
+	identity, err := a.server.withStoredUserAttributes(ctx, identity)
+	if err != nil {
+		return err
+	}
 	return authz.Authorize(ctx, identity, resource, action)
+}
+
+// GRPCUserAttributesUnavailableError reports that the gRPC gate could not read
+// the caller's user record to give go-qrdb its stored attributes. The call is
+// refused; it is not a denial, so the gate answers Unavailable.
+type GRPCUserAttributesUnavailableError struct {
+	Cause error
+}
+
+func (e *GRPCUserAttributesUnavailableError) Error() string {
+	if e.Cause == nil {
+		return "grpc authz: user attributes unavailable"
+	}
+	return "grpc authz: user attributes unavailable: " + e.Cause.Error()
+}
+
+func (e *GRPCUserAttributesUnavailableError) Unwrap() error { return e.Cause }
+
+var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
+
+// withStoredUserAttributes returns identity with the stored attributes of the
+// user its token uid names. go-qrdb's middleware loads the user record for
+// REST; this gate bypasses that middleware, so the record's attributes are
+// loaded here and ABAC policies selected by user attributes apply alike. An
+// identity with no uid (a service or app token) is returned as is. A lookup
+// that fails refuses the call. The caller's identity is never mutated, and
+// nothing but Attributes is set.
+func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
+	if identity == nil {
+		return identity, nil
+	}
+	uid := auth.SubjectFromIdentity(identity).UserID
+	if uid == 0 {
+		return identity, nil
+	}
+	accessor, ok := s.quicBaaSService.(identityStoreAccessor)
+	if !ok {
+		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
+	}
+	store, err := accessor.GetIdentityStore(ctx)
+	if err != nil {
+		return nil, &GRPCUserAttributesUnavailableError{Cause: err}
+	}
+	if store == nil {
+		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
+	}
+	user, err := store.GetUser(ctx, identity.TenantID, uid)
+	if err != nil {
+		return nil, &GRPCUserAttributesUnavailableError{Cause: err}
+	}
+	if user == nil {
+		return nil, &GRPCUserAttributesUnavailableError{Cause: errGRPCIdentityStoreUnavailable}
+	}
+	cp := *identity
+	cp.Attributes = maps.Clone(user.Attributes)
+	return &cp, nil
 }
