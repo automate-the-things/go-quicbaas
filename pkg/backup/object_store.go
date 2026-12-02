@@ -26,6 +26,10 @@ import (
 // ObjectStore is the backup store the manager writes through. Production
 // stores are provided by go-qrdb's object-storage engine (see
 // NewStorageBackend); keys are object keys verbatim.
+//
+// The go-qrdb store checks the context before each storage call, and Put
+// checks it again after reading its input. The pinned engine's calls take no
+// context, so a call already in progress runs to completion.
 type ObjectStore interface {
 	PutWithContext(ctx context.Context, key string, data io.Reader) error
 	GetWithContext(ctx context.Context, key string) (io.ReadCloser, error)
@@ -51,6 +55,11 @@ func (s *qrdbObjectStore) PutWithContext(ctx context.Context, key string, data i
 	b, err := io.ReadAll(data)
 	if err != nil {
 		return api.NewReadError("backup.ObjectStore.Put", "data", err)
+	}
+	// The read may outlast the caller's deadline or cancellation: do not
+	// start the write then.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return s.store.Set([]byte(key), b)
 }
