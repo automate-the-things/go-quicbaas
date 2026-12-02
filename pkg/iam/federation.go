@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1326,6 +1327,11 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	}
 
 	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
+		// The user was provisioned for this link only; a refused link removes
+		// it, so a retry through the current provider can provision it again.
+		if rbErr := m.identityStore.DeleteUser(ctx, state.TenantID, user.ID); rbErr != nil {
+			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to remove the user provisioned for a refused link", rbErr))
+		}
 		return nil, err
 	}
 
