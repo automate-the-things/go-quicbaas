@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // A JIT login whose link write is refused because the provider changed while
@@ -87,4 +89,48 @@ func TestJITRefusedAtLinkWrite_RemovesUserAndRetrySucceeds(t *testing.T) {
 			require.Equal(t, user.ID, link.UserID)
 		})
 	}
+}
+
+// TestJITUserIndexWriteFails_RollbackLeavesNoLinkAndRetrySucceeds pins that a
+// JIT login whose link write fails at its last step (the user index, after
+// the record and the external index are written) leaves neither the user nor
+// the link behind, so the next login provisions and links again.
+func TestJITUserIndexWriteFails_RollbackLeavesNoLinkAndRetrySucceeds(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	fail.failOn("Put", keyPrefixLinkUserIdx)
+	providers := NewMemoryProviderStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, store)
+
+	provider := createTestProvider("acme", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit"
+	provider.AutoProvision = true
+	provider.AllowLinking = false
+	loaded := persistTestProvider(t, providers, provider)
+
+	claims := map[string]interface{}{
+		"sub":            "jit-user",
+		"email":          "jit@example.com",
+		"email_verified": true,
+	}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "acme"}
+
+	_, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.Error(t, err, "a failed user-index write refuses the login")
+
+	_, err = store.GetLinkByExternal(ctx, loaded.ID, "jit-user")
+	require.Error(t, err)
+	require.True(t, dberrors.IsNotFound(err), "the failed write leaves no link: %v", err)
+	_, err = identityStore.GetUserByEmail(ctx, "acme", "jit@example.com")
+	require.Error(t, err, "the failed login leaves no provisioned user")
+
+	fail.failOn("", "")
+	res, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.NoError(t, err, "the retry logs in")
+	require.NotNil(t, res)
+	user, err := identityStore.GetUserByEmail(ctx, "acme", "jit@example.com")
+	require.NoError(t, err)
+	link, err := manager.linkByExternal(ctx, loaded, "jit-user")
+	require.NoError(t, err)
+	require.Equal(t, user.ID, link.UserID)
 }
