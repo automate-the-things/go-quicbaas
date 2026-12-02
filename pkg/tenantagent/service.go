@@ -131,6 +131,13 @@ type AppointRequest struct {
 // principal is refused (*orchestration.TenantAgentExistsError) before anything
 // is enrolled, while re-appointing the standing principal converges it and
 // rebinds the Agent ref.
+//
+// Appoint claims the tenant's one record first, through the store's guarded
+// create, which decides between concurrent callers on any node, and enrolls
+// only under that claim. A failed enrollment releases only the record this
+// call wrote; Appoint never revokes a principal it did not exclusively
+// create. Between the claim and the enrollment the record names a principal
+// that is not yet enrolled.
 func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointRequest) (*orchestration.TenantAgent, error) {
 	ctx, tenant, err := s.scope(ctx, tenantID)
 	if err != nil {
@@ -146,40 +153,67 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 		return nil, err
 	}
 
-	reappoint := false
-	held, err := s.store.GetTenantAgent(ctx, tenant)
-	switch {
-	case err == nil:
-		if held.Principal != strings.TrimSpace(req.Certificate.Subject.CommonName) {
-			return nil, &orchestration.TenantAgentExistsError{TenantID: tenant, Principal: held.Principal}
+	principal := strings.TrimSpace(req.Certificate.Subject.CommonName)
+	for range maxAppointAttempts {
+		record := &orchestration.TenantAgent{
+			Agent:        req.Agent,
+			Principal:    principal,
+			SigningKeyID: SigningKeyFor(tenant),
 		}
-		reappoint = true
-	case !errors.Is(err, orchestration.ErrTenantAgentUnknown):
-		return nil, err
-	}
-
-	user, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate)
-	if err != nil {
-		return nil, err
-	}
-	record := &orchestration.TenantAgent{
-		Agent:        req.Agent,
-		Principal:    user.Username,
-		SigningKeyID: SigningKeyFor(tenant),
-	}
-	if reappoint {
-		// The principal was already the standing one, so a failed update
-		// leaves it as it was and nothing is revoked.
-		if err := s.store.UpdateTenantAgent(ctx, tenant, record); err != nil {
+		err := s.store.CreateTenantAgent(ctx, tenant, record)
+		if err == nil {
+			// This call owns the claim, so it alone may undo it.
+			user, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate)
+			if err != nil {
+				return nil, errors.Join(err, s.store.ReleaseTenantAgent(ctx, tenant, record))
+			}
+			if user.Username != principal {
+				mismatch := fmt.Errorf("tenant agent: enrolled principal %q is not the claimed principal %q", user.Username, principal)
+				return nil, errors.Join(mismatch, s.store.ReleaseTenantAgent(ctx, tenant, record))
+			}
+			return s.store.GetTenantAgent(ctx, tenant)
+		}
+		if !errors.Is(err, orchestration.ErrTenantAgentExists) {
+			// Nothing was enrolled, so nothing is revoked.
 			return nil, err
 		}
-	} else if err := s.store.CreateTenantAgent(ctx, tenant, record); err != nil {
-		// Revoke the fresh principal so a lost race or failed write never
-		// leaves one standing without an appointment.
-		return nil, errors.Join(err, s.identity.RevokeTenantAgentIdentity(ctx, tenant, user.Username))
+
+		held, err := s.store.GetTenantAgent(ctx, tenant)
+		switch {
+		case errors.Is(err, orchestration.ErrTenantAgentUnknown):
+			// Released or retired since the create: claim again.
+			continue
+		case err != nil:
+			return nil, err
+		case held.Principal != principal:
+			return nil, &orchestration.TenantAgentExistsError{TenantID: tenant, Principal: held.Principal}
+		}
+
+		// Re-appointment of the standing principal. A failure leaves it as it
+		// was, and nothing is revoked: the principal is not this call's own.
+		if _, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate); err != nil {
+			return nil, err
+		}
+		err = s.store.UpdateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
+			Agent:        req.Agent,
+			Principal:    principal,
+			SigningKeyID: SigningKeyFor(tenant),
+		})
+		switch {
+		case errors.Is(err, orchestration.ErrTenantAgentUnknown):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		return s.store.GetTenantAgent(ctx, tenant)
 	}
-	return s.store.GetTenantAgent(ctx, tenant)
+	// The appointment kept changing under the call.
+	return nil, &orchestration.TenantAgentExistsError{TenantID: tenant}
 }
+
+// maxAppointAttempts bounds Appoint's claim loop: each further attempt
+// follows an appointment that was released or retired under the call.
+const maxAppointAttempts = 3
 
 // requireLead refuses ref unless it names an Agent declaring the lead role,
 // or a pool every member of which does: a pool fails over to any member, so
