@@ -824,6 +824,19 @@ func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledB
 
 // ProcessDeletion executes a deletion request after grace period.
 func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*DeletionSummary, error) {
+	return m.processDeletion(ctx, deletionID, time.Now(), false)
+}
+
+// abandonedDeletionAfter is how long a request may stay processing before it
+// counts as abandoned by the server that claimed it. One sweep pass is
+// bounded well below it, so the sweep claims such a request again and
+// re-runs the erasure.
+const abandonedDeletionAfter = time.Hour
+
+// processDeletion claims and runs a deletion at now. With reclaim false it
+// claims a pending request whose grace period is over; with reclaim true it
+// claims a request abandoned in processing and resumes its erasure.
+func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, now time.Time, reclaim bool) (*DeletionSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -832,28 +845,40 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 		return nil, api.NewOperationFailedError("get deletion request", err)
 	}
 
-	if request.Status != DeletionStatusPending {
-		return nil, api.NewInvalidInputError("deletion request is not in pending status")
+	claimable := func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusPending
+	}
+	if reclaim {
+		claimable = func(c *DataDeletionRequest) bool {
+			return c.Status == DeletionStatusProcessing && c.StartedAt != nil && now.Sub(*c.StartedAt) > abandonedDeletionAfter
+		}
+		if !claimable(request) {
+			return nil, api.NewInvalidInputError("deletion request is not an abandoned processing request")
+		}
+	} else {
+		if request.Status != DeletionStatusPending {
+			return nil, api.NewInvalidInputError("deletion request is not in pending status")
+		}
+
+		// Check grace period
+		if request.GracePeriodEndsAt != nil && now.Before(*request.GracePeriodEndsAt) {
+			return nil, ErrGracePeriodActive
+		}
 	}
 
-	// Check grace period
-	if request.GracePeriodEndsAt != nil && time.Now().Before(*request.GracePeriodEndsAt) {
-		return nil, ErrGracePeriodActive
-	}
-
-	// Claim the request: the write lands only while it is still pending, so a
-	// cancel or another server's claim that came first wins.
-	now := time.Now()
+	// Claim the request: the write lands only while it is still claimable,
+	// so a cancel or another server's claim that came first wins.
 	claimedAt := now
 	request.Status = DeletionStatusProcessing
-	request.StartedAt = &now
-	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
-		return c.Status == DeletionStatusPending
-	})
+	request.StartedAt = &claimedAt
+	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, claimable)
 	if err != nil {
 		return nil, api.NewOperationFailedError("update deletion status", err)
 	}
 	if !claimed {
+		if reclaim {
+			return nil, api.NewInvalidInputError("deletion request is not an abandoned processing request")
+		}
 		return nil, api.NewInvalidInputError("deletion request is not in pending status")
 	}
 	// The final status is written only over this server's own claim.
@@ -862,7 +887,7 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 	}
 
 	// Execute deletion
-	summary, err := m.deleteUserData(ctx, request)
+	summary, err := m.deleteUserData(ctx, request, reclaim)
 	if err != nil {
 		// Mark as failed
 		request.Status = DeletionStatusFailed
@@ -903,7 +928,9 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 // pass. Processed is the number of requests erased and marked completed;
 // Failed is the number of expired requests the pass could not finish. A
 // request still pending after a failure is retried by the next pass; one the
-// erasure marked failed is not re-run.
+// erasure marked failed is not re-run. A request abandoned in processing
+// (its final status write failed or its server stopped) is reclaimed by a
+// later pass and counted here like a pending one.
 type ExpiredDeletionReport struct {
 	Processed int
 	Failed    int
@@ -915,44 +942,75 @@ type ExpiredDeletionReport struct {
 // other failure is counted, audited as data_deletion.failed when an audit
 // logger is configured, and the pass continues with the next request. A
 // listing error is returned before any request is processed; a cancelled
-// context ends the pass with the counts so far.
+// context ends the pass with the counts so far. A request processing for
+// longer than abandonedDeletionAfter is reclaimed and its erasure re-run.
 func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time) (ExpiredDeletionReport, error) {
 	var report ExpiredDeletionReport
 
 	// ProcessDeletion takes m.mu for each request, so the listing runs
 	// without it.
-	requests, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+	pending, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
 		Status: DeletionStatusPending,
 	})
 	if err != nil {
 		return report, api.NewOperationFailedError("list pending deletion requests", err)
 	}
+	processing, err := m.deps.DeletionStorage.ListDeletionRequests(ctx, ListDeletionRequestsOptions{
+		Status: DeletionStatusProcessing,
+	})
+	if err != nil {
+		return report, api.NewOperationFailedError("list processing deletion requests", err)
+	}
 
-	for _, request := range requests {
+	err = m.processListedDeletions(ctx, now, pending, processing, &report)
+	return report, err
+}
+
+// processListedDeletions runs the expired pending requests and reclaims the
+// abandoned processing ones, adding each outcome to report.
+func (m *GDPRManager) processListedDeletions(ctx context.Context, now time.Time, pending, processing []*DataDeletionRequest, report *ExpiredDeletionReport) error {
+	for _, request := range pending {
 		if request.Status != DeletionStatusPending || request.GracePeriodEndsAt == nil || now.Before(*request.GracePeriodEndsAt) {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return report, err
+			return err
 		}
-
-		if _, err := m.ProcessDeletion(ctx, request.ID); err != nil {
-			if IsGracePeriodActive(err) || m.deletionNoLongerPending(ctx, request.ID) {
-				continue
-			}
-			report.Failed++
-			if m.deps.AuditLogger != nil {
-				_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.failed", map[string]interface{}{
-					"deletion_id":     request.ID,
-					"subject_user_id": strconv.FormatUint(request.UserID, 10),
-				})
-			}
-			continue
-		}
-		report.Processed++
+		_, err := m.ProcessDeletion(ctx, request.ID)
+		m.countDeletionOutcome(ctx, request, err, report)
 	}
 
-	return report, nil
+	for _, request := range processing {
+		if request.Status != DeletionStatusProcessing || request.StartedAt == nil || !request.StartedAt.Before(now.Add(-abandonedDeletionAfter)) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err := m.processDeletion(ctx, request.ID, now, true)
+		m.countDeletionOutcome(ctx, request, err, report)
+	}
+	return nil
+}
+
+// countDeletionOutcome adds one processed request to report: a success is
+// Processed; a request now inside its grace window, cancelled or completed
+// elsewhere is skipped; any other failure is Failed and audited.
+func (m *GDPRManager) countDeletionOutcome(ctx context.Context, request *DataDeletionRequest, err error, report *ExpiredDeletionReport) {
+	if err == nil {
+		report.Processed++
+		return
+	}
+	if IsGracePeriodActive(err) || m.deletionNoLongerPending(ctx, request.ID) {
+		return
+	}
+	report.Failed++
+	if m.deps.AuditLogger != nil {
+		_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.failed", map[string]interface{}{
+			"deletion_id":     request.ID,
+			"subject_user_id": strconv.FormatUint(request.UserID, 10),
+		})
+	}
 }
 
 // deletionNoLongerPending reports whether another caller cancelled or
@@ -1067,7 +1125,7 @@ func deletionCredentialsInScope(shouldDelete func(string) bool) bool {
 }
 
 // deleteUserData performs the actual data deletion.
-func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionRequest) (*DeletionSummary, error) {
+func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionRequest, resumed bool) (*DeletionSummary, error) {
 	summary := &DeletionSummary{
 		AdditionalData: make(map[string]int),
 	}
@@ -1116,10 +1174,13 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// stated intent to retain.
 	if deletionCredentialsInScope(shouldDelete) && m.deps.WebAuthnCredentials != nil {
 		user, err := m.deps.UserStorage.GetUser(ctx, request.TenantID, request.UserID)
-		if err != nil {
+		// A resumed erasure whose profile is already gone has erased the
+		// credentials too: they go before the profile.
+		alreadyErased := resumed && dberrors.IsNotFound(err)
+		if err != nil && !alreadyErased {
 			return nil, api.NewOperationFailedError("resolve user for credential erasure", err)
 		}
-		if user != nil && user.Email != "" {
+		if !alreadyErased && user != nil && user.Email != "" {
 			deleted, dErr := m.deps.WebAuthnCredentials.DeleteCredentials(ctx, request.TenantID, user.Email)
 			if dErr != nil {
 				return nil, api.NewOperationFailedError("delete webauthn credentials", dErr)
@@ -1146,7 +1207,7 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete user profile (last step)
 	if shouldDelete("profile") {
-		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil {
+		if err := m.deps.UserStorage.DeleteUser(ctx, request.TenantID, request.UserID); err != nil && !(resumed && dberrors.IsNotFound(err)) {
 			return nil, api.NewOperationFailedError("delete user profile", err)
 		}
 		summary.ProfileDeleted = true
