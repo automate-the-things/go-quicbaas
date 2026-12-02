@@ -324,6 +324,70 @@ func TestAppoint_OnePerTenant(t *testing.T) {
 	}
 }
 
+// rendezvousCreateStore holds every CreateTenantAgent until release is closed
+// (or 5 s pass), announcing each arrival on arrived first, so two concurrent
+// appointments meet at the create.
+type rendezvousCreateStore struct {
+	orchestration.TenantAgentStore
+	arrived chan struct{}
+	release chan struct{}
+}
+
+func (s *rendezvousCreateStore) CreateTenantAgent(ctx context.Context, tenantID string, agent *orchestration.TenantAgent) error {
+	s.arrived <- struct{}{}
+	select {
+	case <-s.release:
+	case <-time.After(5 * time.Second):
+	}
+	return s.TenantAgentStore.CreateTenantAgent(ctx, tenantID, agent)
+}
+
+func TestAppoint_ConcurrentSameCertificateKeepsThePrincipal(t *testing.T) {
+	t.Parallel()
+
+	const tenant = "tenant-a"
+	f := newFixture(t, tenant)
+	store := &rendezvousCreateStore{
+		TenantAgentStore: f.store,
+		arrived:          make(chan struct{}, 8),
+		release:          make(chan struct{}),
+	}
+	svc := f.newService(t, store)
+	ctx := context.Background()
+	cert := newCert(t, "tenant-agent-a")
+
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert})
+			errs <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-store.arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the two appointments never met at the create")
+		}
+	}
+	close(store.release)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Errorf("Appoint() error = %v", err)
+		}
+	}
+
+	if !f.userExists(t, tenant, "tenant-agent-a") {
+		t.Errorf("the appointed principal was revoked")
+	}
+	if held, err := f.svc.Get(ctx, tenant); err != nil || held.Principal != "tenant-agent-a" {
+		t.Errorf("Get() = %+v, %v; want principal tenant-agent-a", held, err)
+	}
+	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); err != nil {
+		t.Errorf("Sign() error = %v", err)
+	}
+}
+
 func TestAppoint_RefusesBadInput(t *testing.T) {
 	t.Parallel()
 
