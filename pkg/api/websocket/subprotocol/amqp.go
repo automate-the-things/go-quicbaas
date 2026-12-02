@@ -362,6 +362,9 @@ type amqpBinding struct {
 type amqpUnackedMessage struct {
 	deliveryTag uint64
 	queue       string
+	// payload is kept until Basic.Ack, so that a failed write or a closed
+	// channel or connection can give the message back to its queue.
+	payload []byte
 }
 
 // amqpConsumer represents a message consumer.
@@ -683,15 +686,37 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 	deliveryChan := make(chan amqpDelivery, 100)
 	clientState.deliveries = deliveryChan
 
+	// The delivery goroutine closes deliveryDone when it returns.
+	deliveryCtx, cancelDelivery := context.WithCancel(ctx)
+	deliveryDone := make(chan struct{})
+
 	// Register cleanup on connection close
 	defer func() {
 		h.clientsMu.Lock()
 		delete(h.clients, session.ID)
 		h.clientsMu.Unlock()
 
-		// Stop dispatching to this connection, then put back the messages
-		// it was handed but never sent, in their order.
+		// Stop the delivery goroutine and wait for it, so nothing more is
+		// written or recorded as unacknowledged.
+		cancelDelivery()
+		<-deliveryDone
+
+		// Stop dispatching to this connection, then take back what it
+		// holds: per queue, the unacknowledged deliveries in tag order,
+		// then the ones it was handed but never sent, then what was stored.
 		h.removeSessionConsumers(session.ID)
+		clientState.mu.Lock()
+		channelNumbers := make([]uint16, 0, len(clientState.channels))
+		for n := range clientState.channels {
+			channelNumbers = append(channelNumbers, n)
+		}
+		slices.Sort(channelNumbers)
+		var unacked []amqpUnackedMessage
+		for _, n := range channelNumbers {
+			unacked = append(unacked, takeUnackedLocked(clientState.channels[n])...)
+		}
+		clientState.mu.Unlock()
+
 		var undelivered []amqpDelivery
 	drain:
 		for {
@@ -705,6 +730,7 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 		for i := len(undelivered) - 1; i >= 0; i-- {
 			h.requeue(undelivered[i].queue, undelivered[i].payload)
 		}
+		h.requeueUnacked(unacked)
 	}()
 
 	// Store client state
@@ -713,10 +739,10 @@ func (h *AMQPHandler) HandleConnection(ctx context.Context, conn *websocket.Conn
 	h.clientsMu.Unlock()
 
 	// Start message delivery goroutine
-	deliveryCtx, cancelDelivery := context.WithCancel(ctx)
-	defer cancelDelivery()
-
-	go h.deliverMessages(deliveryCtx, conn, clientState, deliveryChan)
+	go func() {
+		defer close(deliveryDone)
+		h.deliverMessages(deliveryCtx, conn, clientState, deliveryChan)
+	}()
 
 	// Read protocol header first
 	_, headerData, err := conn.Read(ctx)
@@ -795,39 +821,86 @@ type amqpDelivery struct {
 
 // deliverMessages handles outbound message delivery to the client.
 func (h *AMQPHandler) deliverMessages(ctx context.Context, conn *websocket.Conn, state *amqpClientState, deliveryChan <-chan amqpDelivery) {
-	var deliveryTag uint64
-
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case delivery := <-deliveryChan:
 
-			state.mu.RLock()
+			state.mu.Lock()
 			consumer, found := state.consumers[delivery.consumerTag]
-			frameMax := state.frameMax
-			state.mu.RUnlock()
-
-			if !found || consumer.queueName != delivery.queue {
-				// The consumer was cancelled after the registry handed
-				// it this message: give the message back to the queue.
+			var ch *amqpChannelState
+			if found {
+				ch = state.channels[consumer.channel]
+			}
+			if !found || consumer.queueName != delivery.queue || ch == nil {
+				state.mu.Unlock()
+				// The consumer was cancelled, or its channel closed, after
+				// the registry handed it this message: give the message
+				// back to the queue.
 				h.requeue(delivery.queue, delivery.payload)
 				h.drainFor(state.deliveries)
 				continue
 			}
-
-			deliveryTag++
+			// Delivery tags are per channel. Until Basic.Ack the channel
+			// keeps the message, so it can be requeued.
+			ch.nextDeliveryTag++
+			tag := ch.nextDeliveryTag
+			if !consumer.noAck {
+				ch.unackedMessages[tag] = &amqpUnackedMessage{deliveryTag: tag, queue: delivery.queue, payload: delivery.payload}
+			}
+			frameMax := state.frameMax
+			state.mu.Unlock()
 
 			// Build Basic.Deliver frame
-			deliverFrame := h.buildBasicDeliver(consumer.channel, consumer.consumerTag, deliveryTag, delivery.queue, delivery.payload, frameMax)
+			deliverFrame := h.buildBasicDeliver(consumer.channel, consumer.consumerTag, tag, delivery.queue, delivery.payload, frameMax)
 
 			if err := conn.Write(ctx, websocket.MessageBinary, deliverFrame); err != nil {
+				// The message did not reach the client: give it back,
+				// unless a channel close has already taken it.
+				giveBack := consumer.noAck
+				if !consumer.noAck {
+					state.mu.Lock()
+					if _, ok := ch.unackedMessages[tag]; ok {
+						delete(ch.unackedMessages, tag)
+						giveBack = true
+					}
+					state.mu.Unlock()
+				}
+				if giveBack {
+					h.requeue(delivery.queue, delivery.payload)
+				}
 				return
 			}
 			h.messagesSent.Add(1)
 			// The buffer has room again: resume queues holding a backlog.
 			h.drainFor(state.deliveries)
 		}
+	}
+}
+
+// takeUnackedLocked removes and returns a channel's unacknowledged
+// deliveries in delivery-tag order. The caller holds state.mu.
+func takeUnackedLocked(ch *amqpChannelState) []amqpUnackedMessage {
+	tags := make([]uint64, 0, len(ch.unackedMessages))
+	for tag := range ch.unackedMessages {
+		tags = append(tags, tag)
+	}
+	slices.Sort(tags)
+	items := make([]amqpUnackedMessage, 0, len(tags))
+	for _, tag := range tags {
+		items = append(items, *ch.unackedMessages[tag])
+		delete(ch.unackedMessages, tag)
+	}
+	return items
+}
+
+// requeueUnacked gives unacknowledged deliveries back to their queues. It
+// requeues them in reverse, so each queue gets them back at its front in
+// delivery-tag order. The caller must not hold state.mu or h.queuesMu.
+func (h *AMQPHandler) requeueUnacked(items []amqpUnackedMessage) {
+	for i := len(items) - 1; i >= 0; i-- {
+		h.requeue(items[i].queue, items[i].payload)
 	}
 }
 
@@ -1185,8 +1258,26 @@ func (h *AMQPHandler) handleChannelFlow(ctx context.Context, frame *AMQPFrame, a
 func (h *AMQPHandler) handleChannelClose(ctx context.Context, frame *AMQPFrame, args []byte, session *ws.Session, state *amqpClientState) ([]byte, error) {
 	// Parse: reply-code (short), reply-text (shortstring), class-id (short), method-id (short)
 	state.mu.Lock()
+	var unacked []amqpUnackedMessage
+	if ch := state.channels[frame.Channel]; ch != nil {
+		unacked = takeUnackedLocked(ch)
+	}
 	delete(state.channels, frame.Channel)
+	// The channel's consumers go with it, so that what it gives back is
+	// not dispatched to them again.
+	var closed []amqpConsumer
+	for consumerTag, consumer := range state.consumers {
+		if consumer.channel == frame.Channel {
+			closed = append(closed, consumer)
+			delete(state.consumers, consumerTag)
+		}
+	}
 	state.mu.Unlock()
+
+	for _, consumer := range closed {
+		h.removeQueueConsumer(consumer.queueName, session.ID, consumer.consumerTag)
+	}
+	h.requeueUnacked(unacked)
 
 	// Send Channel.Close-Ok (no fields)
 	return h.buildMethodFrame(frame.Channel, ClassChannel, MethodChannelCloseOk, nil), nil
@@ -2123,6 +2214,7 @@ func (h *AMQPHandler) handleBasicGet(ctx context.Context, frame *AMQPFrame, args
 				ch.unackedMessages[ch.nextDeliveryTag] = &amqpUnackedMessage{
 					deliveryTag: ch.nextDeliveryTag,
 					queue:       queueName,
+					payload:     message,
 				}
 			}
 		}
