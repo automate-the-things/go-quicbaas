@@ -116,7 +116,9 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 // instance Deploy launched holds no slot, so the first switch halts it; a
 // slot instance that was active stays up for the next rollout to fill. A
 // failed grant leaves the previous instance active, its grants restored as
-// Replace restores them.
+// Replace restores them; the deployed instance a failed first switch halted
+// is relaunched, and only if that relaunch fails is the service settled
+// halted.
 func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot string) error {
 	cur, prior, err := p.slotClaim(ctx, "switch", tenant, name, epoch)
 	if err != nil {
@@ -129,6 +131,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	if !ok {
 		return p.slotSettle(ctx, "switch", cur, prior, ErrTransition, fmt.Errorf("slot %s holds no release", slot), nil)
 	}
+	// deployed is the instance Deploy launched, once the first switch has
+	// halted it.
+	var deployed *Service
 	if cur.svc.Slot == "" && prior == StateRunning {
 		running := cur.svc
 		if err := p.held(ctx, "switch", &cur, func(c context.Context) error { return p.launcher.Halt(c, running) }); err != nil {
@@ -137,6 +142,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 			}
 			return p.slotSettle(ctx, "switch", cur, prior, ErrLaunch, fmt.Errorf("halt the deployed instance: %w", err), nil)
 		}
+		deployed = running
 	}
 	held := cur.svc.Grants
 	cleanup := cur.svc.Cleanup
@@ -145,7 +151,20 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		return err
 	}
 	if err != nil {
-		return p.slotSettle(ctx, "switch", last, prior, ErrGrant, err, func(next *Service) {
+		// The switch did not commit: bring back the deployed instance the
+		// first switch halted.
+		var relaunchErr error
+		if deployed != nil {
+			relaunchErr = p.held(ctx, "switch", &last, func(c context.Context) error { return p.launcher.Launch(c, deployed) })
+			if lostClaim(relaunchErr) {
+				return relaunchErr
+			}
+		}
+		cause := err
+		if relaunchErr != nil {
+			cause = errors.Join(err, fmt.Errorf("relaunch the deployed instance: %w", relaunchErr))
+		}
+		return p.slotSettle(ctx, "switch", last, prior, ErrGrant, cause, func(next *Service) {
 			next.Grants = make(map[GrantKind]string, len(held)+len(grants))
 			for k, ref := range held {
 				next.Grants[k] = ref
@@ -154,8 +173,9 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 				next.Grants[k] = ref
 			}
 			next.Cleanup = cleanup || incomplete
-			if next.Slot == "" {
-				// The deployed instance was halted for the switch.
+			if next.Slot == "" && (deployed == nil || relaunchErr != nil) {
+				// The deployed instance was halted for the switch and
+				// could not be relaunched.
 				next.State = StateHalted
 			}
 		})
