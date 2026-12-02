@@ -3682,13 +3682,13 @@ tag_pass_packages = pkgs=$$(CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOCMD) r
 unit-pass-sdk: test-sdk-go ## CI unit-passes leg: the Go SDK unit tests
 
 unit-pass-minimal: ## CI unit-passes leg: the minimal tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(MINIMAL_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -tags '$(MINIMAL_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $$pkgs; fi
+	@$(call tag_pass_packages,$(MINIMAL_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs; fi
 
 unit-pass-standard: ## CI unit-passes leg: the standard tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(STANDARD_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -tags '$(STANDARD_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $$pkgs; fi
+	@$(call tag_pass_packages,$(STANDARD_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs; fi
 
 unit-pass-lean: ## CI unit-passes leg: the lean tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(LEAN_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -tags '$(LEAN_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT) $$pkgs; fi
+	@$(call tag_pass_packages,$(LEAN_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs; fi
 
 unit-pass-tooling: $(TEST_CHECKS) ## CI unit-passes leg: the TEST_CHECKS validations, the tooling tests and the worker image package tests
 	@$(MAKE) --no-print-directory test-tooling test-software-factory-worker
