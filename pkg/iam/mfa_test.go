@@ -734,6 +734,52 @@ func TestCompleteEnrollment(t *testing.T) {
 	}
 }
 
+// TestCompleteEnrollment_RepeatedWrongCodesReachTheLimit submits wrong codes
+// one after another, with no counter seeded by hand, and checks that each one
+// counts an attempt and that the limit, once reached, ends the enrollment even
+// for a valid code.
+func TestCompleteEnrollment_RepeatedWrongCodesReachTheLimit(t *testing.T) {
+	ctx := context.Background()
+	m, err := NewMFAManager()
+	require.NoError(t, err)
+
+	resp, err := m.BeginEnrollment(ctx, 123, "tenant-123", MFAMethodTOTP)
+	require.NoError(t, err)
+
+	stored, err := m.storage.GetEnrollment(ctx, resp.EnrollmentID)
+	require.NoError(t, err)
+	maxAttempts := stored.MaxAttempts
+	require.Greater(t, maxAttempts, 1)
+
+	valid := generateValidTOTPCode(t, resp.Secret, m.config)
+	require.NotEmpty(t, valid)
+	last := valid[len(valid)-1]
+	wrongDigit := byte('0')
+	if last == '0' {
+		wrongDigit = '1'
+	}
+	wrong := valid[:len(valid)-1] + string(wrongDigit)
+	require.NotEqual(t, valid, wrong)
+
+	for i := 0; i < maxAttempts; i++ {
+		err := m.CompleteEnrollment(ctx, 123, "tenant-123", resp.EnrollmentID, wrong)
+		assert.ErrorIs(t, err, ErrMFACodeInvalid, "wrong code %d", i+1)
+
+		enrollment, err := m.storage.GetEnrollment(ctx, resp.EnrollmentID)
+		require.NoError(t, err)
+		assert.Equal(t, i+1, enrollment.Attempts, "wrong code %d counts an attempt", i+1)
+	}
+
+	err = m.CompleteEnrollment(ctx, 123, "tenant-123", resp.EnrollmentID, valid)
+	assert.ErrorIs(t, err, ErrMFAMaxAttemptsExceeded, "a valid code after the limit is refused")
+
+	_, err = m.storage.GetEnrollment(ctx, resp.EnrollmentID)
+	assert.ErrorIs(t, err, ErrMFAEnrollmentNotFound, "the enrollment is deleted at the limit")
+
+	_, err = m.storage.GetSecret(ctx, 123, "tenant-123")
+	assert.Error(t, err, "no secret is saved once the limit is reached")
+}
+
 // TestCancelEnrollment tests canceling MFA enrollment
 func TestCancelEnrollment(t *testing.T) {
 	tests := []struct {
