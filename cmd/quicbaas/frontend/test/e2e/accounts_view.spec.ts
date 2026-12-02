@@ -19,7 +19,9 @@
  *     scope becomes its default (badge shown, its Set default disabled) and
  *     the second does not. Refusal (no credential store): the dialog's error
  *     is non-empty, a `refused` annotation is recorded and the row tests
- *     return early.
+ *     return early. A refusal counts only when the daemon answered the
+ *     POST /api/v1/agent-accounts non-2xx and the dialog shows its error
+ *     message (fixtures/refusal.ts); a created account needs a 2xx answer.
  *  4. Search — the name narrows the count to "1 of N accounts"; an unknown
  *     name shows the no-match panel.
  *  5. Set default — switches the project default to the second account and
@@ -63,6 +65,7 @@
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -150,7 +153,9 @@ async function createInDialog(page: Page, name: string): Promise<'created' | str
   await dialog.locator('#acct-project').selectOption(projectID);
   await dialog.locator('#acct-refresh-policy').selectOption('static_token');
   await dialog.locator('#acct-access-token').fill(PLACEHOLDER_TOKEN);
+  const answer = page.waitForResponse(respondsTo('POST', '/api/v1/agent-accounts'));
   await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  const resp = await answer;
 
   const errorLine = dialog.locator('p.text-error');
   let outcome = 'pending';
@@ -161,8 +166,13 @@ async function createInDialog(page: Page, name: string): Promise<'created' | str
     return 'pending';
   }, { timeout: 15_000 }).not.toBe('pending');
 
-  if (outcome === 'created') return 'created';
-  return ((await errorLine.textContent()) ?? '').trim();
+  if (outcome === 'created') {
+    expectDaemonSuccess(resp);
+    return 'created';
+  }
+  // A refusal counts only when the daemon answered the create non-2xx and
+  // the dialog shows its error message (fixtures/refusal.ts).
+  return expectDaemonRefusal(resp, errorLine);
 }
 
 function recordRefusal(message: string): void {

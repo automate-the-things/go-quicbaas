@@ -10,7 +10,9 @@
  *   3. The Create namespace dialog rejects an empty name and a zero dimension.
  *   4. Creating a namespace (dim 4, euclidean) closes the dialog, shows the
  *      created toast and lists a card with "dim 4" and "euclidean" (or the
- *      server's refusal in the dialog).
+ *      server's refusal in the dialog). The refusal counts only when the
+ *      daemon answered POST /api/v1/vector/namespaces non-2xx and the dialog
+ *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
  *   5. Clicking the card selects it into the search panel's Namespace select.
  *   6. Searching with an empty query shows "Enter a search query."; a real
  *      query shows one outcome: "No results.", the "Results (" divider or
@@ -41,6 +43,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -175,19 +178,23 @@ test.describe.serial('Data > Vectors — create, select, search and delete a nam
     await dialog.getByPlaceholder('my-collection').fill(NAME);
     await dialog.locator('input[type="number"]').fill('4');
     await dialog.locator('select').selectOption('euclidean');
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/vector/namespaces'));
     await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    const resp = await answer;
 
     const failure = dialog.locator('.alert.alert-error');
     const created = page.getByText(`Namespace "${NAME}" created.`, { exact: true });
     await expect(failure.or(created).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the create: ${await failure.innerText()}`,
+        description: `The server refused the create: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     const card = namespaceCard(page);
     await expect(card).toBeVisible();

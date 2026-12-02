@@ -21,6 +21,10 @@
  *  6. Publish — the toast `Published to "<name>".` and the "Recently Published"
  *     card list the channel and payload; a "Publish failed:" refusal is
  *     asserted in the dialog and annotated `refused`.
+ *     Both refusals count only when the daemon answered the request the
+ *     click sent (POST /api/v1/messaging/channels, POST
+ *     /api/v1/messaging/publish/{channel}) non-2xx and the dialog shows its
+ *     error message (fixtures/refusal.ts); success needs a 2xx answer.
  *  7. Delete — the confirmation dialog, then the row is gone.
  *
  * Verified selectors (cmd/quicbaas/frontend/src/views/async/MessagingView.svelte):
@@ -49,6 +53,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -166,18 +171,22 @@ test.describe.serial('Async > Messaging — create, publish to and delete a chan
     await dialog.getByPlaceholder('e.g. orders').fill(NAME);
     await dialog.locator('input[type="number"]').fill('16');
     await dialog.locator('input[type="checkbox"]').uncheck();
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/messaging/channels'));
     await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    const resp = await answer;
 
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create channel:' });
     await expect(failure.or(page.getByText(`Channel "${NAME}" created.`)).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the create: ${await failure.innerText()}`,
+        description: `The server refused the create: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     const row = channelRow(page);
     await expect(row).toBeVisible();
@@ -212,18 +221,22 @@ test.describe.serial('Async > Messaging — create, publish to and delete a chan
     await gotoMessaging(page);
     const dialog = await openPublishDialog(page);
     await dialog.locator('textarea').fill(PAYLOAD);
+    const answer = page.waitForResponse(respondsTo('POST', `/api/v1/messaging/publish/${encodeURIComponent(NAME)}`));
     await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
+    const resp = await answer;
 
     const published = page.getByText(`Published to "${NAME}".`);
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Publish failed:' });
     await expect(published.or(failure).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure);
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the publish: ${await failure.innerText()}`,
+        description: `The server refused the publish: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     const card = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Recently Published' }) });
     await expect(card).toBeVisible();

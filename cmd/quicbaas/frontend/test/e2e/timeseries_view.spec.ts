@@ -10,7 +10,9 @@
  *      and tags that are not a JSON object.
  *   4. Writing a point (value 42.5, tags {"e2e":"<ts>"}) shows
  *      "Data point written.", closes the dialog and lists the metric (or the
- *      server's refusal in the dialog).
+ *      server's refusal in the dialog). The refusal counts only when the
+ *      daemon answered POST /api/v1/timeseries/write non-2xx and the dialog
+ *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
  *   5. "Query <metric>" shows either the results table with a 42.5 value or
  *      "No data points found for the given criteria."; with results, an
  *      unmatched search shows "No points match the search.".
@@ -41,6 +43,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -182,19 +185,23 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await dialog.getByPlaceholder('cpu.usage').fill(METRIC);
     await dialog.getByPlaceholder('42.5').fill('42.5');
     await dialog.getByPlaceholder('e.g. {"host":"web-01"}').fill(TAGS);
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/write'));
     await dialog.getByRole('button', { name: 'Write', exact: true }).click();
+    const resp = await answer;
 
     const failure = dialog.locator('.alert.alert-error');
     const written = page.getByText('Data point written.', { exact: true });
     await expect(failure.or(written).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the write: ${await failure.innerText()}`,
+        description: `The server refused the write: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     await expect(metricRow(page)).toBeVisible();
   });

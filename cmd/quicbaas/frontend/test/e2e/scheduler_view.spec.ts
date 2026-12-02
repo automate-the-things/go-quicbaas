@@ -14,7 +14,10 @@
  *     handler, cron without a schedule, payload that is not JSON.
  *  3. Create — a cron job; the dialog closes and the row shows a non-empty
  *     status badge. A "Failed to create job:" refusal is asserted in the
- *     dialog and annotated `refused`; the row tests return.
+ *     dialog and annotated `refused`; the row tests return. The refusal
+ *     counts only when the daemon answered POST /api/v1/scheduler/jobs
+ *     non-2xx and the dialog shows its error message (fixtures/refusal.ts);
+ *     success needs a 2xx answer.
  *  4. Search — "Search scheduled jobs" narrows to the row; an unmatched string
  *     shows "No jobs match the search.".
  *  5. Pause / Resume — the toasts and the button's name flip.
@@ -53,6 +56,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -189,18 +193,22 @@ test.describe.serial('Async > Scheduler — create, pause, run and delete a sche
     await dialog.getByPlaceholder('0 0 * * *').fill(SCHEDULE);
     await dialog.getByPlaceholder('e.g. cleanup.run').fill(HANDLER);
     await dialog.locator('textarea').fill('');
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/scheduler/jobs'));
     await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+    const resp = await answer;
 
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create job:' });
     await expect(failure.or(page.getByText(`Job "${NAME}" created.`)).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the create: ${await failure.innerText()}`,
+        description: `The server refused the create: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     const row = jobRow(page);
     await expect(row).toBeVisible();
