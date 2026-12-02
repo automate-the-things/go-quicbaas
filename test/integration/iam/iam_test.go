@@ -25,9 +25,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,6 +347,16 @@ func isRetryableError(statusCode int, body string) bool {
 
 // doHTTPRequest performs an HTTP request and returns the response.
 func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*http.Response, error) {
+	req, err := tc.newHTTPRequest(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	return tc.client.Do(req)
+}
+
+// newHTTPRequest builds the request doHTTPRequest sends, bearer included; an
+// error from it means nothing was sent.
+func (tc *testCluster) newHTTPRequest(method, path string, body interface{}) (*http.Request, error) {
 	var reqBody io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -373,7 +385,7 @@ func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*ht
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	return tc.client.Do(req)
+	return req, nil
 }
 
 // getJSON performs a GET request and unmarshals the JSON response.
@@ -462,7 +474,7 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 // postJSON performs a POST request with JSON body.
 // Includes retry logic for transient Raft errors.
 // A 204 No Content is success with nothing to decode; target is left untouched.
-// A tenant create whose previous attempt got no response and whose retry
+// A tenant create whose previous attempt was sent and got no response and whose retry
 // answers 409 counts as created only when confirmTenantCreated confirms the
 // tenant's creation finished (and fills target); otherwise the failure is returned.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
@@ -477,11 +489,26 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 			backoff.wait()
 		}
 
-		resp, err := tc.doHTTPRequest(http.MethodPost, path, body)
+		req, err := tc.newHTTPRequest(http.MethodPost, path, body)
+		if err != nil {
+			// Never sent: the server cannot have acted on it, so whatever
+			// an earlier attempt left ambiguous stays as it was.
+			lastErr = err
+			continue
+		}
+		var sent atomic.Bool
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			WroteHeaders: func() { sent.Store(true) },
+		}))
+		resp, err := tc.client.Do(req)
 		if err != nil {
 			lastErr = err
-			transportErr = err
-			prevNoResponse = true
+			// Only a request that reached the server can have been
+			// completed unseen; a dial or TLS failure did not.
+			if sent.Load() {
+				transportErr = err
+				prevNoResponse = true
+			}
 			continue
 		}
 		afterNoResponse := prevNoResponse
