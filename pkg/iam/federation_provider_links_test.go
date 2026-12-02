@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -580,4 +581,80 @@ func TestDeleteProvider_LegacyProviderIsDeleted(t *testing.T) {
 			assert.False(t, stored.DeletePending, "a refused delete clears its marker")
 		})
 	}
+}
+
+// blockingCreateLinkStore holds each CreateLink until release is closed,
+// after signalling entered.
+type blockingCreateLinkStore struct {
+	FederationStorage
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCreateLinkStore) CreateLink(ctx context.Context, link *FederatedIdentity) error {
+	close(b.entered)
+	<-b.release
+	return b.FederationStorage.CreateLink(ctx, link)
+}
+
+// countingRemovalLinkStore counts provider-wide link removals.
+type countingRemovalLinkStore struct {
+	*MemoryFederationStorage
+	removals atomic.Int32
+}
+
+func (c *countingRemovalLinkStore) DeleteLinksForProvider(ctx context.Context, tenantID, providerID string) ([]*FederatedIdentity, error) {
+	c.removals.Add(1)
+	return c.MemoryFederationStorage.DeleteLinksForProvider(ctx, tenantID, providerID)
+}
+
+// TestDeleteProvider_LinkWrittenAfterCheckIsNotRemovedWithoutGrant pins
+// that a delete without roles:assign removes no account links: a link
+// writer on another server that passed its provider check before the
+// deletion marker and commits after the delete's link check keeps its link
+// (stamped with the deleted incarnation, it never resolves), and the
+// ungranted caller never removes it.
+func TestDeleteProvider_LinkWrittenAfterCheckIsNotRemovedWithoutGrant(t *testing.T) {
+	shared := NewMemoryFederationStorage()
+	providers := NewMemoryProviderStorage()
+	newManager := func(links FederationStorage) *DefaultFederationManager {
+		manager, err := NewFederationManager(
+			WithProviderStorage(providers),
+			WithLinkStorage(links),
+			WithStateStorage(NewMemoryStateStorage()),
+			WithFederationIdentityStore(NewIdentityStore(IdentityStoreOptions{
+				UserStorage: newMockUserStorage(),
+				RoleStorage: newMockRoleStorage(),
+			})),
+			WithFederationAuditLogger(newFederationTestAuditLogger()),
+		)
+		require.NoError(t, err)
+		return manager
+	}
+	blocking := &blockingCreateLinkStore{FederationStorage: shared, entered: make(chan struct{}), release: make(chan struct{})}
+	counting := &countingRemovalLinkStore{MemoryFederationStorage: shared}
+	writer := newManager(blocking)
+	deleter := newManager(counting)
+
+	ctx := context.Background()
+	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-race")))
+	provider, err := providers.GetProvider(ctx, "tenant1", "prov-race")
+	require.NoError(t, err)
+
+	link := testLink("tenant1", 801, "link-race", "prov-race", "ext-race")
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- writer.createLinkForCurrentProvider(ctx, "tenant1", provider, "iam.federation.link", link)
+	}()
+	<-blocking.entered
+
+	require.NoError(t, deleter.DeleteProvider(ctx, "tenant1", "prov-race"),
+		"no link is stored when the ungranted delete checks")
+
+	close(blocking.release)
+	require.NoError(t, <-writeDone)
+
+	assert.Zero(t, counting.removals.Load(), "an ungranted delete removes no links")
+	_, err = shared.GetLink(ctx, "link-race")
+	assert.NoError(t, err, "the writer's link is not removed by a caller without roles:assign")
 }
