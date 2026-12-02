@@ -66,3 +66,34 @@ func TestTenantCatalog_SelfRegisteredBarrierTenantReadByItsAdmin(t *testing.T) {
 		require.Equal(t, id, got.ID)
 	})
 }
+
+func TestTenantCatalog_DeletedTenantLeavesNoCatalogRecord(t *testing.T) {
+	cases := []struct {
+		name string
+		ctx  func(id string) context.Context
+	}{
+		{"deleted from its own tenant context", func(id string) context.Context {
+			return tenantctx.WithTenant(context.Background(), id)
+		}},
+		{"deleted from the system context", func(string) context.Context {
+			return tenantctx.WithSystem(context.Background())
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "tenant-delete-barrier"
+			r := newFakeStoreResolver(kvstore.NewMemory())
+			r.barrierTenant(id)
+			bs := iam.NewBackendStorage(newTenantRoutingKVStore(r))
+			tm := iam.NewDefaultTenantManager(bs)
+
+			_, err := tm.CreateTenant(context.Background(), iam.CreateTenantOptions{ID: id, Name: "Delete Co"})
+			require.NoError(t, err)
+
+			require.NoError(t, bs.DeleteTenant(tc.ctx(id), id), "the tenant record is found and deleted")
+
+			_, err = tm.GetTenant(tenantctx.WithSystem(context.Background()), id)
+			require.Error(t, err, "no tenant record is left in the catalog")
+		})
+	}
+}
