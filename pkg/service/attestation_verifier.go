@@ -907,7 +907,7 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
 
-	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, result)
+	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, launchPCRsFromReset(host), result)
 	if err != nil {
 		return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
 	}
@@ -1016,7 +1016,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -1054,8 +1054,75 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
 	}
+	// A launch register the measurement log replays from reset is judged by
+	// the launch-log check, not by a fixed cumulative digest. A reference
+	// that names only such registers keeps the full comparison.
+	if len(exclude) > 0 {
+		boot := make(map[int][][]byte, len(reference))
+		for idx, value := range reference {
+			if !exclude[idx] {
+				boot[idx] = value
+			}
+		}
+		if len(boot) > 0 {
+			quoted := make(map[int][]byte, len(proven))
+			for idx, value := range proven {
+				if !exclude[idx] {
+					quoted[idx] = value
+				}
+			}
+			proven, reference = quoted, boot
+		}
+	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
+}
+
+// launchPCRsFromReset returns the launch registers the evidence's measurement
+// log covers from the reset value: those with no log entry in the quoted bank,
+// or whose first entry is a launch or an anchor at the all-zero value. The
+// launch-log check replays such a register from reset and refuses a quote it
+// does not reproduce, so its value is judged entry by entry instead of
+// against one fixed cumulative digest. A register re-anchored at a non-zero
+// value is not returned: its anchor is not authenticated, so the baseline
+// still judges it. Without a launch log it returns nil.
+func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
+	if host == nil || host.LaunchLog == nil {
+		return nil
+	}
+	var fromReset map[int]bool
+	for _, pcr := range host.LaunchPCRs {
+		idx := int(pcr)
+		var first *orchestration.MeasurementLogEntry
+		for i := range host.LaunchLog {
+			if e := &host.LaunchLog[i]; e.PCR == idx && e.Bank == host.PCRBank {
+				first = e
+				break
+			}
+		}
+		if first != nil && first.Kind != orchestration.MeasurementLogLaunch &&
+			(first.Kind != orchestration.MeasurementLogAnchor || !allZero(first.Base)) {
+			continue
+		}
+		if fromReset == nil {
+			fromReset = make(map[int]bool)
+		}
+		fromReset[idx] = true
+	}
+	return fromReset
+}
+
+// allZero reports whether b is non-empty and every byte is zero.
+func allZero(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that
