@@ -2175,6 +2175,75 @@ func TestObjectStorage_ArchiveOnlyBackend(t *testing.T) {
 		require.NoError(t, err, "the primary copy stays readable")
 		assert.Equal(t, []byte("archive data"), got.Value)
 	})
+
+	t.Run("restore to archive-only is refused", func(t *testing.T) {
+		svc, catalogMgr, fake, ctx := setup(t)
+		putLocal(t, svc, ctx, "test:archrestore")
+
+		_, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+			Key:         "test:archrestore",
+			TargetStore: "arch",
+			TenantID:    "tenant1",
+		})
+		require.NoError(t, err)
+		require.Len(t, fake.recorded(), 1)
+
+		resp, err := svc.RestoreObject(ctx, &RestoreObjectRequest{
+			Key:           "test:archrestore",
+			TargetBackend: "arch",
+			TenantID:      "tenant1",
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Len(t, fake.recorded(), 1, "nothing more is written to the archive")
+
+		entry, err := catalogMgr.Get(ctx, "test:archrestore")
+		require.NoError(t, err)
+		assert.Equal(t, "local", entry.PrimaryStore.Store)
+		assert.Equal(t, catalog.StatusArchived, entry.Status)
+	})
+
+	t.Run("restore keeps archived status when replication fails", func(t *testing.T) {
+		svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+		fake := &svcRecordingArchiver{}
+		backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", fake), &catalog.BackendConfig{
+			Type:    "glacier",
+			Enabled: true,
+			Tier:    catalog.TierCold,
+		})
+		failing := newObjstoreMockStorage()
+		failing.putWithContextFn = func(ctx context.Context, key string, reader io.Reader) error {
+			return errors.New("disk full")
+		}
+		backendMgr.AddBackend("failing", failing, &catalog.BackendConfig{
+			Type:    "local",
+			Enabled: true,
+			Tier:    catalog.TierHot,
+		})
+		ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+		putLocal(t, svc, ctx, "test:archfail")
+
+		_, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+			Key:         "test:archfail",
+			TargetStore: "arch",
+			TenantID:    "tenant1",
+		})
+		require.NoError(t, err)
+
+		resp, err := svc.RestoreObject(ctx, &RestoreObjectRequest{
+			Key:           "test:archfail",
+			TargetBackend: "failing",
+			TenantID:      "tenant1",
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Contains(t, err.Error(), "disk full")
+
+		entry, err := catalogMgr.Get(ctx, "test:archfail")
+		require.NoError(t, err)
+		assert.Equal(t, "local", entry.PrimaryStore.Store)
+		assert.Equal(t, catalog.StatusArchived, entry.Status)
+	})
 }
 
 func TestArchiveObject_NotFound(t *testing.T) {

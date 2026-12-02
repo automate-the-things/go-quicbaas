@@ -1525,6 +1525,19 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		return nil, api.NewNoTargetSpecifiedError("objectstorage.RestoreObject", "target backend")
 	}
 
+	// An archive-only backend can never be read back, so it can never be
+	// the restored primary.
+	restoreBackend, err := s.backendMgr.GetBackend(targetBackend)
+	if err != nil {
+		return nil, err
+	}
+	if config.IsArchiveOnly(restoreBackend) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "archive_only").Inc()
+		}
+		return nil, api.NewUnsupportedOperationError("objectstorage.RestoreObject", "restore to an archive-only backend", targetBackend)
+	}
+
 	// Replicate from archive to target
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
@@ -1533,9 +1546,19 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		Synchronous: true,
 	}
 
-	_, err = s.ReplicateObject(ctx, replicateReq)
+	resp, err := s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
 		return nil, err
+	}
+	if resp == nil || resp.Results[targetBackend] == nil || !resp.Results[targetBackend].Success {
+		cause := fmt.Errorf("replication to %s did not succeed", targetBackend)
+		if resp != nil && resp.Results[targetBackend] != nil && resp.Results[targetBackend].Error != "" {
+			cause = fmt.Errorf("replication to %s failed: %s", targetBackend, resp.Results[targetBackend].Error)
+		}
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("restore_object", "replication_failed").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.RestoreObject", "restore replica", cause)
 	}
 
 	// Set restored location as primary
