@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -67,7 +68,7 @@ func (c *client) images() (*ImagesClient, error) {
 			TLSClientConfig:   tlsCfg,
 			ForceAttemptHTTP2: true,
 		}
-		hc := &http.Client{Transport: tr}
+		hc := &http.Client{Transport: closedGuardTransport{next: tr, closed: &c.imagesClosed}}
 		ic, err := images.NewClient(base, images.WithHTTPClient(hc))
 		if err != nil {
 			c.imagesErr = err
@@ -76,7 +77,28 @@ func (c *client) images() (*ImagesClient, error) {
 		c.imagesClient = ic
 		c.imagesTransport = tr
 	})
+	if c.imagesClosed.Load() {
+		return nil, errImagesClientClosed()
+	}
 	return c.imagesClient, c.imagesErr
+}
+
+// closedGuardTransport fails every request once closed is set, so an
+// *ImagesClient obtained before Client.Close opens no new connection.
+type closedGuardTransport struct {
+	next   http.RoundTripper
+	closed *atomic.Bool
+}
+
+// RoundTrip implements http.RoundTripper.
+func (g closedGuardTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if g.closed.Load() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errImagesClientClosed()
+	}
+	return g.next.RoundTrip(req)
 }
 
 // errImagesClientClosed is the error Images returns after Client.Close.

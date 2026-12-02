@@ -146,6 +146,37 @@ func TestCompute_Images_AfterCloseFails(t *testing.T) {
 	require.Nil(t, ic)
 }
 
+func TestCompute_Images_InitializedThenCloseFails(t *testing.T) {
+	srv := httptest.NewUnstartedServer(&registryRecorder{})
+	var opened atomic.Int32
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
+	require.NoError(t, err)
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	require.NoError(t, ic.Ping(context.Background()))
+	before := opened.Load()
+	require.NotZero(t, before)
+
+	require.NoError(t, c.Close())
+
+	again, err := c.Compute().Images()
+	require.Error(t, err)
+	require.Nil(t, again)
+
+	require.Error(t, ic.Ping(context.Background()), "a client obtained before Close still reached the registry")
+	// Give a stray dial time to show up before checking it did not happen.
+	time.Sleep(50 * time.Millisecond)
+	require.Equal(t, before, opened.Load(), "a client obtained before Close opened a new connection")
+}
+
 // newTestClientCert generates an ECDSA P-256 CA and a client leaf it signs.
 func newTestClientCert(t *testing.T, cn string) (*x509.CertPool, tls.Certificate) {
 	t.Helper()

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/spend"
 
@@ -1770,6 +1771,10 @@ type client struct {
 	imagesOnce   sync.Once
 	imagesClient *ImagesClient
 	imagesErr    error
+	// imagesClosed is set by Close. images() then fails, and the transport
+	// guard makes an *ImagesClient obtained before Close fail every request
+	// instead of opening a new connection.
+	imagesClosed atomic.Bool
 	// imagesTransport is the transport images() built; Close closes its
 	// idle connections.
 	imagesTransport *http.Transport
@@ -2090,7 +2095,9 @@ func (c *client) Close() error {
 	// The image-registry client owns its own HTTP transport. As with qrdb,
 	// running the Once waits for an initialization in progress and makes
 	// any later Images() call fail; then the transport's idle connections
-	// are closed.
+	// are closed. Setting imagesClosed first disables a client that was
+	// already built.
+	c.imagesClosed.Store(true)
 	c.imagesOnce.Do(func() {
 		c.imagesErr = errImagesClientClosed()
 	})
