@@ -82,19 +82,29 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		}
 
 		for _, tc := range m.set {
+			// allow_linking also asks federation_linking:manage, ahead of
+			// roles:assign; the denied caller is refused at that first ask.
+			linking := tc.name == "allow_linking"
+			denied := []string{"tenants:create", "roles:assign"}
+			granted := []string{"tenants:create", "roles:assign"}
+			if linking {
+				denied = []string{"tenants:create", "federation_linking:manage"}
+				granted = []string{"tenants:create", "federation_linking:manage", "roles:assign"}
+			}
+
 			t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
 				authz, called, err := run(t, []string{"tenants:create"}, tc.req)
 				require.Error(t, err)
 				assert.Equal(t, codes.PermissionDenied, status.Code(err))
-				assert.False(t, called, "handler must not run without roles:assign")
-				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
+				assert.False(t, called, "handler must not run without the settings grants")
+				assert.Equal(t, denied, authz.asked)
 			})
 
 			t.Run(m.method+"/tenants:create and roles:assign, "+tc.name, func(t *testing.T) {
-				authz, called, err := run(t, []string{"tenants:create", "roles:assign"}, tc.req)
+				authz, called, err := run(t, granted, tc.req)
 				require.NoError(t, err)
 				assert.True(t, called)
-				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
+				assert.Equal(t, granted, authz.asked)
 			})
 		}
 
