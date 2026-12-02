@@ -23,6 +23,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -498,7 +499,10 @@ func (h *AMQPHandler) queueLocked(channel uint16, name string, classID, methodID
 // subscribing the broker client to it when it does not exist. A new
 // exclusive queue belongs to sessionID; an existing queue exclusive to
 // another session returns errAMQPQueueLocked.
-func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, autoDelete bool) (*amqpQueueState, error) {
+//
+// Queue.Declare passes validate true, which checks the flags against an
+// existing queue; Basic.Consume passes false and only looks it up.
+func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, autoDelete, validate bool) (*amqpQueueState, error) {
 	h.declareMu.Lock()
 	defer h.declareMu.Unlock()
 
@@ -508,6 +512,18 @@ func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, a
 	if queue != nil {
 		if queue.lockedFor(sessionID) {
 			return nil, errAMQPQueueLocked
+		}
+		if validate {
+			// durable, exclusive and autoDelete are set once at creation
+			// under declareMu, which is held here.
+			switch {
+			case durable != queue.durable:
+				return nil, &amqpInequivalentArgError{arg: "durable", received: durable, current: queue.durable}
+			case exclusive != queue.exclusive:
+				return nil, &amqpInequivalentArgError{arg: "exclusive", received: exclusive, current: queue.exclusive}
+			case autoDelete != queue.autoDelete:
+				return nil, &amqpInequivalentArgError{arg: "auto_delete", received: autoDelete, current: queue.autoDelete}
+			}
 		}
 		return queue, nil
 	}
@@ -535,6 +551,18 @@ func (h *AMQPHandler) declareQueue(sessionID, name string, durable, exclusive, a
 		return nil, err
 	}
 	return queue, nil
+}
+
+// amqpInequivalentArgError is a Queue.Declare whose durable, exclusive or
+// auto_delete flag differs from the existing queue's.
+type amqpInequivalentArgError struct {
+	arg               string
+	received, current bool
+}
+
+func (e *amqpInequivalentArgError) Error() string {
+	return "inequivalent arg '" + e.arg + "': received '" + strconv.FormatBool(e.received) +
+		"' but current is '" + strconv.FormatBool(e.current) + "'"
 }
 
 // deleteQueue removes name from the registry and unsubscribes the broker
@@ -1598,9 +1626,16 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 	// pointer to it.
 	var queue *amqpQueueState
 	if !passive {
-		declared, err := h.declareQueue(session.ID, queueName, durable, exclusive, autoDelete)
+		declared, err := h.declareQueue(session.ID, queueName, durable, exclusive, autoDelete, true)
 		if errors.Is(err, errAMQPQueueLocked) {
 			return h.queueLocked(frame.Channel, queueName, ClassQueue, MethodQueueDeclare), nil
+		}
+		var ineq *amqpInequivalentArgError
+		if errors.As(err, &ineq) {
+			return h.buildChannelClose(frame.Channel, PreconditionFailed,
+				"PRECONDITION_FAILED - inequivalent arg '"+ineq.arg+"' for queue '"+queueName+"': received '"+
+					strconv.FormatBool(ineq.received)+"' but current is '"+strconv.FormatBool(ineq.current)+"'",
+				ClassQueue, MethodQueueDeclare), nil
 		}
 		if err != nil {
 			return nil, err
@@ -1995,7 +2030,7 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 	noWait := (flags & 0x08) != 0
 
 	// Consuming a queue that was not declared creates it.
-	if _, err := h.declareQueue(session.ID, queueName, false, false, false); err != nil {
+	if _, err := h.declareQueue(session.ID, queueName, false, false, false, false); err != nil {
 		if errors.Is(err, errAMQPQueueLocked) {
 			return h.queueLocked(frame.Channel, queueName, ClassBasic, MethodBasicConsume), nil
 		}
