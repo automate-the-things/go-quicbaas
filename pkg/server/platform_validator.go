@@ -21,11 +21,15 @@ import (
 	"sync"
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth/liveness"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -167,10 +171,36 @@ func (a *platformBearerAuthenticator) authenticateAuthorization(ctx context.Cont
 // timeout or a liveness backend failure). The request is still refused, but
 // as unavailable so the caller retries, not as a bad credential.
 func platformBearerStoreUnavailable(err error) bool {
+	var liveness *platformtoken.LivenessCheckError
+	if errors.As(err, &liveness) && !livenessCauseIsNotFound(liveness.Cause) {
+		return true
+	}
 	var refresh *iam.SigningKeyRefreshTimeoutError
 	var unknownKID *iam.UnknownKIDRefreshTimeoutError
-	var liveness *platformtoken.LivenessCheckError
-	return errors.As(err, &refresh) || errors.As(err, &unknownKID) || errors.As(err, &liveness)
+	return errors.As(err, &refresh) || errors.As(err, &unknownKID)
+}
+
+// livenessCauseIsNotFound reports whether a liveness check failed because
+// the token's tenant, user or record no longer exists (or the tenant is
+// deleted or sealed). Such a bearer is refused as unauthenticated rather
+// than reported as a store outage.
+func livenessCauseIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return true
+	}
+	if errors.Is(err, qrdbtenant.ErrTenantNotFound) || errors.Is(err, qrdbtenant.ErrTenantSealed) ||
+		errors.Is(err, qrdbseal.ErrTenantNotFound) || errors.Is(err, qrdbseal.ErrTenantSealed) {
+		return true
+	}
+	var tenantNotFound *iam.TenantNotFoundError
+	var tenantDeleted *qrdbtenant.TenantDeletedError
+	var dekNotFound *qrdbseal.TenantDEKNotFoundError
+	var registryNotFound *qrdbservice.TenantNotFoundError
+	return errors.As(err, &tenantNotFound) || errors.As(err, &tenantDeleted) ||
+		errors.As(err, &dekNotFound) || errors.As(err, &registryNotFound)
 }
 
 func (a *platformBearerAuthenticator) resolveValidator(ctx context.Context) (*platformtoken.Validator, error) {

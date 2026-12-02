@@ -37,9 +37,13 @@ import (
 	"strings"
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -356,7 +360,33 @@ func (s *Server) logBearerRefusal(r *http.Request, err error) {
 // unavailable so the caller retries, not as a bad credential.
 func bearerCheckStoreUnavailable(err error) bool {
 	var liveness *platformtoken.LivenessCheckError
+	if errors.As(err, &liveness) && !livenessCauseIsNotFound(liveness.Cause) {
+		return true
+	}
 	var keyRefresh *iam.SigningKeyRefreshTimeoutError
 	var kidRefresh *iam.UnknownKIDRefreshTimeoutError
-	return errors.As(err, &liveness) || errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
+	return errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
+}
+
+// livenessCauseIsNotFound reports whether a liveness check failed because
+// the token's tenant, user or record no longer exists (or the tenant is
+// deleted or sealed). Such a bearer is refused as unauthenticated rather
+// than reported as a store outage.
+func livenessCauseIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return true
+	}
+	if errors.Is(err, qrdbtenant.ErrTenantNotFound) || errors.Is(err, qrdbtenant.ErrTenantSealed) ||
+		errors.Is(err, qrdbseal.ErrTenantNotFound) || errors.Is(err, qrdbseal.ErrTenantSealed) {
+		return true
+	}
+	var tenantNotFound *iam.TenantNotFoundError
+	var tenantDeleted *qrdbtenant.TenantDeletedError
+	var dekNotFound *qrdbseal.TenantDEKNotFoundError
+	var registryNotFound *qrdbservice.TenantNotFoundError
+	return errors.As(err, &tenantNotFound) || errors.As(err, &tenantDeleted) ||
+		errors.As(err, &dekNotFound) || errors.As(err, &registryNotFound)
 }
