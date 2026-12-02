@@ -67,20 +67,17 @@ func assignmentWithinTenant(a *AdminAssignment, tenant string) bool {
 // entry is caller. The refusal names the first offending tenant, or the
 // system tenant when ids is empty.
 func checkAssignmentTenantIDs(op, caller string, ids []string) error {
-	target := ""
 	if len(ids) == 0 {
-		target = tenantctx.SystemTenantID
+		return assignmentCrossTenant(op, caller, tenantctx.SystemTenantID)
 	}
+	// Every entry must name the caller's tenant; the first that does not,
+	// an empty ID included, refuses the whole set.
 	for _, tid := range ids {
 		if tid != caller {
-			target = tid
-			break
+			return assignmentCrossTenant(op, caller, tid)
 		}
 	}
-	if target == "" {
-		return nil
-	}
-	return assignmentCrossTenant(op, caller, target)
+	return nil
 }
 
 func assignmentCrossTenant(op, caller, target string) error {
