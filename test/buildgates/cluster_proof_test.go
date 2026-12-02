@@ -166,6 +166,87 @@ func TestClusterFailoverTargetStopsTheLeader(t *testing.T) {
 	}
 }
 
+// TestClusterFailoverTargetLogsInAsTheFixtureAdmin checks that the deployment
+// proof logs in as the fixture admin the cluster nodes bind, before its first
+// phase runs.
+func TestClusterFailoverTargetLogsInAsTheFixtureAdmin(t *testing.T) {
+	const target = "integration-test-cluster-failover:"
+	makefile := readRepoFile(t, "Makefile")
+	start := strings.Index(makefile, "\n"+target)
+	if start < 0 {
+		t.Fatalf("Makefile has no %s target", target)
+	}
+	recipe := makefile[start+1+len(target):]
+	if end := strings.Index(recipe, "\n\n"); end >= 0 {
+		recipe = recipe[:end]
+	}
+
+	formation := strings.Index(recipe, "-run '^TestDeploymentProof_OneBuildFormsAndServes$$'")
+	if formation < 0 {
+		t.Fatalf("%s recipe does not run TestDeploymentProof_OneBuildFormsAndServes", target)
+	}
+	for _, export := range []string{
+		`export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt";`,
+		`export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key";`,
+		`export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt";`,
+	} {
+		i := strings.Index(recipe, export)
+		if i < 0 {
+			t.Errorf("%s recipe lacks %s", target, export)
+			continue
+		}
+		if i > formation {
+			t.Errorf("%s recipe runs the formation phase before %s", target, export)
+		}
+	}
+}
+
+// TestClusterConfigBindsTheFixtureAdmin checks that every cluster node binds
+// the fixture admin certificate to the system admin.
+func TestClusterConfigBindsTheFixtureAdmin(t *testing.T) {
+	var config map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "quicbaas-cluster.yaml")), &config); err != nil {
+		t.Fatalf("parse quicbaas-cluster.yaml: %v", err)
+	}
+	auth, ok := config["auth"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no auth block")
+	}
+	const want = "/etc/quicbaas/certs/admin.crt"
+	if got := auth["bootstrap_admin_piv_cert_path"]; got != want {
+		t.Errorf("auth.bootstrap_admin_piv_cert_path = %v, want %s", got, want)
+	}
+}
+
+// TestClusterProofKeepsTheTenantForTheNextPhase checks that the formation
+// phase keeps its tenant and hands its tenant operator to the leader-stop
+// phase, which runs as another go test process.
+func TestClusterProofKeepsTheTenantForTheNextPhase(t *testing.T) {
+	mainTest := readRepoFile(t, "test", "integration", "cluster", "main_test.go")
+	keep := strings.Index(mainTest, "keepDataPlaneTenants")
+	if keep < 0 {
+		t.Fatalf("cluster main_test.go has no keepDataPlaneTenants")
+	}
+	release := strings.Index(mainTest, "helpers.ReleaseDataPlaneTenants()")
+	if release < 0 {
+		t.Fatalf("cluster main_test.go does not call helpers.ReleaseDataPlaneTenants()")
+	}
+	if keep > release {
+		t.Errorf("cluster main_test.go releases the tenants before it checks keepDataPlaneTenants")
+	}
+
+	proof := readRepoFile(t, "test", "integration", "cluster", "deployment_proof_test.go")
+	for _, s := range []string{
+		"keepDataPlaneTenants = true",
+		"helpers.ExportTenantOperator(",
+		"helpers.AdoptTenantOperator(",
+	} {
+		if !strings.Contains(proof, s) {
+			t.Errorf("deployment_proof_test.go lacks %s", s)
+		}
+	}
+}
+
 // TestClusterComposeNodesServeFixtureCertificates checks that every cluster
 // node serves REST with its fixture certificate, so the host test trusts it
 // through the fixture CA.
