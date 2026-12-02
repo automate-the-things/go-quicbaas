@@ -16,9 +16,13 @@ package rollout
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
 
 // appraisal is an Appraiser that answers err.
@@ -136,6 +140,131 @@ func TestPlaneRoller_AStaleEpochIsFenced(t *testing.T) {
 	if _, filled := after.Slots[string(SlotB)]; filled || after.Slot != before.Slot || after.Epoch != before.Epoch ||
 		after.Revision != before.Revision {
 		t.Fatalf("service = %+v, want it unchanged from %+v", after, before)
+	}
+}
+
+// blockingName is the stub name grant; once armed, its Grant blocks until
+// release is closed, so a switch holds its claim on the service.
+type blockingName struct {
+	stub    serviceplanetest.Grant
+	armed   atomic.Bool
+	once    sync.Once
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *blockingName) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
+	if g.armed.Load() {
+		g.once.Do(func() { close(g.entered) })
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return g.stub.Grant(ctx, m, prior)
+}
+
+func (g *blockingName) Kind() serviceplane.GrantKind { return g.stub.Kind() }
+
+func (g *blockingName) Revoke(ctx context.Context, m *serviceplane.Manifest, ref string) error {
+	return g.stub.Revoke(ctx, m, ref)
+}
+
+func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	name := &blockingName{
+		stub:    serviceplanetest.Grant{GrantKind: serviceplane.GrantName},
+		entered: make(chan struct{}), release: make(chan struct{}),
+	}
+	for i, g := range w.rt.Grants {
+		if g.Kind() == serviceplane.GrantName {
+			w.rt.Grants[i] = name
+		}
+	}
+	plane := w.rt.Plane(t)
+	if _, err := plane.Deploy(ctx, "acme", w.rt.Sign(t, "acme", "web")); err != nil {
+		t.Fatal(err)
+	}
+	c1 := &Controller{
+		ID: "node-1", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
+		Strategy: NewPlaneStrategy(plane, appraisal{}),
+	}
+	plane.SetRoller(PlaneRoller{Controller: c1})
+
+	// The old leader's switch blocks in the name grant, holding the claim.
+	name.armed.Store(true)
+	first := make(chan error, 1)
+	go func() {
+		_, err := plane.Redeploy(ctx, "acme", w.release(t, "acme", "2.0.0", serviceplane.ReleaseService))
+		first <- err
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(name.release)
+		}
+		<-first
+	}()
+	select {
+	case <-name.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch never reached the name grant")
+	}
+	held, err := c1.Slots(ctx, "acme", "web")
+	if err != nil || held.Rollout == nil {
+		t.Fatalf("Slots = %+v, %v; want the rollout c1 claimed", held, err)
+	}
+	claimed := held.Rollout.Epoch
+
+	// A new leader takes the rollout over while the switch still runs.
+	c2 := &Controller{
+		ID: "node-2", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
+		Strategy: NewPlaneStrategy(plane, appraisal{}), RetryWait: 10 * time.Millisecond,
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := c2.Resume(ctx, "acme", "web")
+		second <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s, err := c2.Slots(ctx, "acme", "web")
+		if err == nil && s.Rollout != nil && s.Rollout.Epoch > claimed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("c2 never took the rollout over: %+v, %v", s, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Let c2 meet the live claim, then let the old switch settle.
+	time.Sleep(50 * time.Millisecond)
+	close(name.release)
+	released = true
+
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("Resume = %v, want the rollout finished", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Resume never returned")
+	}
+	slots, err := c2.Slots(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots.Rollout == nil || slots.Rollout.Phase != PhaseDone || slots.Active != SlotA {
+		t.Fatalf("slots = %+v (rollout %+v), want the rollout done on slot a", slots, slots.Rollout)
+	}
+	svc, err := plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.State != serviceplane.StateRunning || svc.Slot != "a" {
+		t.Fatalf("service = %s on slot %q, want running on slot a", svc.State, svc.Slot)
 	}
 }
 

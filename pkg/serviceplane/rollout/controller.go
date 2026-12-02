@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -54,6 +55,13 @@ type Controller struct {
 	Verifier serviceplane.Keyring
 	// Strategy plans and drives each rollout.
 	Strategy Strategy
+	// RetryWait is the wait between tries of a step while another claim
+	// holds the service; zero is one second.
+	RetryWait time.Duration
+	// RetryFor bounds how long a step is retried while another claim holds
+	// the service; zero is serviceplane.DefaultStaleClaim, after which plane
+	// recovery halts an abandoned claim.
+	RetryFor time.Duration
 }
 
 func (c *Controller) check() error {
@@ -250,7 +258,15 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 		if err := c.leader(); err != nil {
 			return slots, err
 		}
-		next, stepErr := c.Strategy.Step(ctx, ro)
+		// A step refused because another claim still holds the service (a
+		// takeover during the old leader's switch) is retried until that
+		// claim settles, so the rollout record ends where the service did.
+		var next Phase
+		stepErr := c.retry(ctx, func() error {
+			var err error
+			next, err = c.Strategy.Step(ctx, ro)
+			return err
+		})
 		if stepErr != nil {
 			sentinel := ErrRolledBack
 			ro.Reason = stepErr.Error()
@@ -272,7 +288,7 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 			// Rollback sees the phase that failed: what it undoes depends
 			// on it (a failed switch points the name back). The terminal
 			// phase is set after.
-			if rbErr := c.Strategy.Rollback(ctx, ro); rbErr != nil {
+			if rbErr := c.retry(ctx, func() error { return c.Strategy.Rollback(ctx, ro) }); rbErr != nil {
 				sentinel = ErrRollback
 				ro.Phase = PhaseFailed
 				ro.Reason += "; rollback: " + rbErr.Error()
@@ -298,6 +314,43 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 		}
 	}
 	return slots, nil
+}
+
+// claimHeld reports whether err refuses a step only because another claim
+// still holds the service.
+func claimHeld(err error) bool {
+	var te *serviceplane.TransitionError
+	return errors.As(err, &te) && te.State == serviceplane.StateTransitioning
+}
+
+// retry runs op, and runs it again after RetryWait while it is refused
+// because another claim holds the service, until RetryFor has passed. It
+// stops when ctx ends or this controller stops leading, and answers op's
+// last error.
+func (c *Controller) retry(ctx context.Context, op func() error) error {
+	wait, bound := c.RetryWait, c.RetryFor
+	if wait <= 0 {
+		wait = time.Second
+	}
+	if bound <= 0 {
+		bound = serviceplane.DefaultStaleClaim
+	}
+	start := time.Now()
+	err := op()
+	for claimHeld(err) && time.Since(start) < bound {
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		if lerr := c.leader(); lerr != nil {
+			return lerr
+		}
+		err = op()
+	}
+	return err
 }
 
 func (c *Controller) load(ctx context.Context, tenant, service string) (*Slots, []byte, error) {
