@@ -1106,6 +1106,13 @@ func TestAMQPHandler_HandleBasicReject(t *testing.T) {
 		if err != nil {
 			t.Fatalf("handleBasicReject() error = %v", err)
 		}
+
+		state.mu.RLock()
+		unacked := len(state.channels[1].unackedMessages)
+		state.mu.RUnlock()
+		if unacked != 0 {
+			t.Errorf("Expected 0 unacked messages, got %d", unacked)
+		}
 	})
 
 	t.Run("args too short", func(t *testing.T) {
@@ -1117,6 +1124,69 @@ func TestAMQPHandler_HandleBasicReject(t *testing.T) {
 			t.Error("Expected error for args too short")
 		}
 	})
+}
+
+// TestAMQPHandler_RejectRequeueRedelivers: Basic.Reject with requeue set
+// puts the message back on its queue, for Basic.Get and for a consumer;
+// without requeue the message is dropped.
+func TestAMQPHandler_RejectRequeueRedelivers(t *testing.T) {
+	q := newAMQPQueueTest(t)
+	s, _ := q.newState()
+	q.declare(s, "rj")
+	q.publish(s, "rj", []byte("m1"))
+
+	getAck := func(state *amqpClientState, queue string) uint64 {
+		t.Helper()
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, queue)
+		args.WriteByte(0x00) // acknowledged
+		frames := q.call(state, ClassBasic, MethodBasicGet, args.Bytes())
+		if len(frames) == 0 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodBasicGetOk {
+			t.Fatalf("Basic.Get %q: want Get-Ok", queue)
+		}
+		return binary.BigEndian.Uint64(frames[0].Payload[4:12])
+	}
+	reject := func(state *amqpClientState, tag uint64, requeue bool) {
+		t.Helper()
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, tag)
+		if requeue {
+			args.WriteByte(0x01)
+		} else {
+			args.WriteByte(0x00)
+		}
+		if frames := q.call(state, ClassBasic, MethodBasicReject, args.Bytes()); len(frames) != 0 {
+			t.Fatalf("Basic.Reject: got %d frames, want none", len(frames))
+		}
+	}
+
+	reject(s, getAck(s, "rj"), true)
+	if body, ok := q.get(s, "rj"); !ok || string(body) != "m1" {
+		t.Errorf("requeued message lost: Basic.Get = %q, %v; want %q", body, ok, "m1")
+	}
+
+	q.publish(s, "rj", []byte("m2"))
+	reject(s, getAck(s, "rj"), false)
+	if body, ok := q.get(s, "rj"); ok {
+		t.Errorf("message rejected without requeue came back: %q", body)
+	}
+	s.mu.RLock()
+	unacked := len(s.channels[1].unackedMessages)
+	s.mu.RUnlock()
+	if unacked != 0 {
+		t.Errorf("%d unacked messages after Basic.Reject, want 0", unacked)
+	}
+
+	q.publish(s, "rj", []byte("m3"))
+	tag := getAck(s, "rj")
+	c, deliveries := q.newState()
+	q.consume(c, "rj", "c1")
+	reject(s, tag, true)
+	got := receiveAMQPDeliveries(t, 1, deliveries)
+	if d := got[0][0]; string(d.payload) != "m3" {
+		t.Errorf("consumer got %q after requeue, want %q", d.payload, "m3")
+	}
 }
 
 func TestAMQPHandler_HandleBasicRecoverAsync(t *testing.T) {
