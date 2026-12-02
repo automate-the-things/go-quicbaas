@@ -531,6 +531,47 @@ func TestClient_Sign_PSSFields(t *testing.T) {
 	}
 }
 
+func TestClient_Sign_RejectsUnknownMGF1Hash(t *testing.T) {
+	calls := 0
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			calls++
+			return &SignResponse{Signature: []byte("sig"), KeyVersion: 1}, nil
+		},
+	}
+	client := NewClient(mockT)
+
+	_, err := client.Sign(context.Background(), &SignRequest{
+		KeyID:    "k",
+		Data:     []byte("d"),
+		HashAlg:  HashSHA256,
+		Padding:  svc.SignaturePaddingPSS,
+		MGF1Hash: ptrHashAlg(HashAlgorithm(999)),
+	})
+	if err == nil {
+		t.Fatal("expected an error for an unknown MGF1 hash")
+	}
+	if !errors.IsInvalidInput(err) {
+		t.Errorf("expected an invalid-input error, got %v", err)
+	}
+	if calls != 0 {
+		t.Errorf("transport called %d times, want 0", calls)
+	}
+
+	if _, err := client.Sign(context.Background(), &SignRequest{
+		KeyID:    "k",
+		Data:     []byte("d"),
+		HashAlg:  HashSHA256,
+		Padding:  svc.SignaturePaddingPSS,
+		MGF1Hash: ptrHashAlg(HashSHA384),
+	}); err != nil {
+		t.Fatalf("Sign with MGF1 SHA-384: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("transport called %d times, want 1", calls)
+	}
+}
+
 func ptrHashAlg(h HashAlgorithm) *HashAlgorithm { return &h }
 
 func TestClient_Verify_Validation(t *testing.T) {

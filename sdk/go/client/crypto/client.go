@@ -957,6 +957,16 @@ func validateSignRequest(req *SignRequest) error {
 			WithContext("hash_algorithm", int(req.HashAlg))
 	}
 
+	if req.MGF1Hash != nil {
+		switch *req.MGF1Hash {
+		case HashSHA256, HashSHA384, HashSHA512:
+			// Valid MGF1 hash algorithms
+		default:
+			return errors.NewInvalidInput("crypto.Sign", "invalid MGF1 hash algorithm").
+				WithContext("mgf1_hash", int(*req.MGF1Hash))
+		}
+	}
+
 	return nil
 }
 
