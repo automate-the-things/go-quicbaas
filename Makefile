@@ -1446,6 +1446,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # down through the integration compose file.
 check-ci-image-cache: ## Prove ci-image-cache.sh's registry cache path against stub docker
 	@bash scripts/ci-image-cache_test.sh
+	@bash scripts/ci-toolchain-ghcr_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 
