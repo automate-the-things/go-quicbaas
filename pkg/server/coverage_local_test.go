@@ -52,14 +52,6 @@ import (
 // errors.go — error types exercised by transport-tagged suites elsewhere
 // =============================================================================
 
-// newDetachedShardedClient returns a ShardedClient with no embedded node
-// client attached, for tests that exercise server wiring without a node.
-// It lives in this untagged file so that every tag set that compiles its
-// callers (this file and sharded_client_node_test.go) also compiles it.
-func newDetachedShardedClient() *ShardedClient {
-	return &ShardedClient{}
-}
-
 func TestFirstBootBootstrapError_ErrorAndUnwrap(t *testing.T) {
 	cause := errors.New("kv write failed")
 	err := &FirstBootBootstrapError{Op: "persist-admin", Cause: cause}
@@ -162,7 +154,7 @@ func TestServer_QRDBSealSOPINInterceptor_NoPINBackendLeavesSealUngated(t *testin
 
 func TestServer_BuildBarrierCeremonyServices_Local_NonNilClient(t *testing.T) {
 	srv := withTempServer(t)
-	srv.qrdbClient = newDetachedShardedClient()
+	srv.qrdbClient = NewShardedClient(nil)
 	t.Cleanup(func() { _ = srv.qrdbClient.Close() })
 
 	barrier, ceremony := srv.buildBarrierCeremonyServices()
@@ -587,7 +579,7 @@ func TestServer_Start_Local_NonEmbeddedBlocksUntilShutdown(t *testing.T) {
 // facades are constructed against a nil transport rather than crashing.
 func TestServer_BuildBarrierCeremonyServices_Local_ForShardErrorFallsBackToNil(t *testing.T) {
 	srv := withTempServer(t)
-	sc := newDetachedShardedClient()
+	sc := NewShardedClient(nil)
 	require.NoError(t, sc.Close(), "close so ForShard returns ShardedClientClosedError")
 	srv.qrdbClient = sc
 
@@ -613,7 +605,7 @@ func TestServer_GetKVStore_Local_PanicsWhenShardLookupFails(t *testing.T) {
 	srv := withTempServer(t)
 	// A closed sharded client makes ForShard return ShardedClientClosedError,
 	// which GetKVStore wraps in a ShardClientError panic.
-	sc := newDetachedShardedClient()
+	sc := NewShardedClient(nil)
 	require.NoError(t, sc.Close())
 	srv.qrdbClient = sc
 
@@ -624,7 +616,7 @@ func TestServer_GetKVStore_Local_PanicsWhenShardLookupFails(t *testing.T) {
 func TestServer_GetKVStore_Local_ReturnsStoreForEmbeddedShard(t *testing.T) {
 	srv := withTempServer(t)
 	// Use a real qrdb node to back the ShardedClient so ForShard succeeds.
-	// Phase E: the bare newDetachedShardedClient() path no longer provides a
+	// Phase E: the bare NewShardedClient(nil) path no longer provides a
 	// working embedded transport — the qrdb node is always required.
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
