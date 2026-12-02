@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha1" // #nosec G505 -- git's object ids are SHA-1.
 	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
@@ -305,6 +306,106 @@ func (s *Scratch) CommitFile(ctx context.Context, branch, path, content, message
 		return "", err
 	}
 	return answer.Commit.SHA, nil
+}
+
+// Identity is the author and committer recorded on a commit built by
+// CommitFileSigned.
+type Identity struct {
+	Name  string
+	Email string
+}
+
+// CommitSigner signs a raw git commit object. It returns the object with
+// its gpgsig header in place and the armored signature on its own.
+type CommitSigner func(payload []byte) (signed, armored []byte, err error)
+
+// SignedCommitMismatchError reports that GitHub stored a commit whose id
+// is not the id of the signed object built locally, so the signature
+// GitHub holds does not cover the commit it would publish.
+type SignedCommitMismatchError struct {
+	Want string
+	Got  string
+}
+
+func (e *SignedCommitMismatchError) Error() string {
+	return "githubitest: GitHub created commit " + e.Got + ", but the signed commit object is " + e.Want
+}
+
+// CommitFileSigned commits one file on branch as a signed commit. The
+// contents API cannot carry a signature, so the commit is built through
+// the Git Data API: a tree on top of the branch head's tree, a commit
+// object signed by sign, and a fast-forward of the branch to it. The
+// branch is moved only when GitHub's commit id equals the id of the
+// signed object built locally; otherwise a *SignedCommitMismatchError is
+// returned and the branch is left where it was.
+func (s *Scratch) CommitFileSigned(ctx context.Context, branch, path, content, message string, who Identity, sign CommitSigner) (string, error) {
+	parent, err := s.BranchHead(ctx, branch)
+	if err != nil {
+		return "", err
+	}
+	var parentCommit struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := s.do(ctx, s.env.Token, http.MethodGet, s.repoPath("/git/commits/"+url.PathEscape(parent)), nil, &parentCommit); err != nil {
+		return "", err
+	}
+	treeBody := map[string]any{
+		"base_tree": parentCommit.Tree.SHA,
+		"tree": []map[string]string{{
+			"path":    path,
+			"mode":    "100644",
+			"type":    "blob",
+			"content": content,
+		}},
+	}
+	var tree struct {
+		SHA string `json:"sha"`
+	}
+	if err := s.do(ctx, s.env.Token, http.MethodPost, s.repoPath("/git/trees"), treeBody, &tree); err != nil {
+		return "", err
+	}
+
+	if !strings.HasSuffix(message, "\n") {
+		message += "\n"
+	}
+	when := time.Now().UTC().Truncate(time.Second)
+	stamp := strconv.FormatInt(when.Unix(), 10) + " +0000"
+	person := who.Name + " <" + who.Email + "> " + stamp
+	payload := []byte("tree " + tree.SHA + "\nparent " + parent + "\nauthor " + person + "\ncommitter " + person + "\n\n" + message)
+	signed, armored, err := sign(payload)
+	if err != nil {
+		return "", err
+	}
+	header := []byte("commit " + strconv.Itoa(len(signed)) + "\x00")
+	sum := sha1.Sum(append(header, signed...)) // #nosec G401 -- git's object ids are SHA-1.
+	want := hex.EncodeToString(sum[:])
+
+	date := when.Format(time.RFC3339)
+	signature := map[string]string{"name": who.Name, "email": who.Email, "date": date}
+	commitBody := map[string]any{
+		"message":   message,
+		"tree":      tree.SHA,
+		"parents":   []string{parent},
+		"author":    signature,
+		"committer": signature,
+		"signature": string(armored),
+	}
+	var created struct {
+		SHA string `json:"sha"`
+	}
+	if err := s.do(ctx, s.env.Token, http.MethodPost, s.repoPath("/git/commits"), commitBody, &created); err != nil {
+		return "", err
+	}
+	if created.SHA != want {
+		return "", &SignedCommitMismatchError{Want: want, Got: created.SHA}
+	}
+	refBody := map[string]any{"sha": want, "force": false}
+	if err := s.do(ctx, s.env.Token, http.MethodPatch, s.repoPath("/git/refs/heads/"+escapePath(branch)), refBody, nil); err != nil {
+		return "", err
+	}
+	return want, nil
 }
 
 // InstallQueueCI commits the embedded queue workflow to base and returns
