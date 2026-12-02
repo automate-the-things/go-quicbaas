@@ -10,3 +10,6 @@
   concurrent writers cannot roll a manifest back.
 - Measured container launch (#1685): a launch log that records a launch
   register in a PCR bank other than the quoted one is refused as forged.
+- Measured container launch (#1685): after a manifest-signer rotation, a
+  higher-version cluster manifest from the newly endorsed signer replaces the
+  stored one; the stored version still orders writes against rollback.
