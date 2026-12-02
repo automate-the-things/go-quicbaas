@@ -1226,15 +1226,16 @@ func (kb *XKMSBackend) Sign(ctx context.Context, keyID string, digest []byte, al
 }
 
 // pssBackendSupported reports whether a backend type is verified to honor
-// both the RSA-PSS padding and the requested salt length: software and
-// PKCS#11. Other backends at the pinned go-xkms drop the padding (TPM2, GCP
+// both the RSA-PSS padding and the requested salt length. Only the software
+// backend is. PKCS#11 stays refused until a signature-verifying PKCS#11 test
+// exists. Other backends at the pinned go-xkms drop the padding (TPM2, GCP
 // KMS) or the salt length (AWS KMS, Azure Key Vault, Vault), or are not
 // verified, so they are refused rather than returning a signature the caller
 // did not ask for. Widening this list waits for a go-xkms change plus a
 // per-backend verification test.
 func pssBackendSupported(bt config.BackendType) bool {
 	switch bt {
-	case config.BackendTypeSoftware, config.BackendTypePKCS11:
+	case config.BackendTypeSoftware:
 		return true
 	default:
 		return false
