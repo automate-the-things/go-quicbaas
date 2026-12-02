@@ -902,6 +902,17 @@ func (s *SDLCService) checkSecrets(ctx context.Context, tenantID string, binding
 			Reason:    "the secret named by " + binding.Forge.WebhookSecretRef + " resolved empty",
 		}
 	}
+	// The signing secret is an HMAC key on Gitea and GitHub, and the forge
+	// layer refuses one below the floor only when the webhook is provisioned,
+	// after the binding is already active. GitLab's is a plain token.
+	hmacKeyed := binding.Forge.Type == sdlc.ForgeGitea || binding.Forge.Type == sdlc.ForgeGitHub
+	if hmacKeyed && len(secret) < sdlc.MinWebhookSecretBytes {
+		floor := sdlc.MinWebhookSecretBytes
+		return &sdlc.InvalidInputError{
+			Field:   "forge.webhook_secret_ref",
+			Message: "the webhook signing secret is shorter than " + strconv.Itoa(floor) + " bytes, the " + strconv.Itoa(floor*8) + "-bit HMAC key floor",
+		}
+	}
 	return nil
 }
 
