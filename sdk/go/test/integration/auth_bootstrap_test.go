@@ -17,7 +17,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -28,7 +27,6 @@ import (
 	"sync"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
@@ -139,11 +137,8 @@ var (
 //     composed node as part of its own session-login plane.)
 //  2. POST /oauth2/register (RFC 7591 Dynamic Client Registration) with that
 //     bearer to mint a confidential client allowed the client_credentials
-//     grant. Registration grants the client no permissions.
-//  3. PUT /api/v1/tenants/system/apps/{client_id} with the same bearer to
-//     grant the app the data-plane scopes as the admin (the grantor gate
-//     checks the admin holds every scope it grants).
-//  4. POST /oauth2/token (public) with grant_type=client_credentials and the
+//     grant.
+//  3. POST /oauth2/token (public) with grant_type=client_credentials and the
 //     required data-plane scopes to mint the suite's Bearer access token.
 //
 // Every HTTPS client pins the integration CA fixture (see newHTTPClient).
@@ -164,17 +159,6 @@ func doAcquirePlatformToken(ctx context.Context) (string, error) {
 	}
 	clientID, clientSecret, err := registerBootstrapClient(ctx, initialAccessToken)
 	if err != nil {
-		return "", err
-	}
-	if err := ensureBootstrapGrantorRole(ctx, initialAccessToken); err != nil {
-		return "", err
-	}
-	// Bearer roles are captured at login: a fresh login carries the grantor role.
-	grantorToken, err := adminPIVToken(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := grantBootstrapScopes(ctx, grantorToken, clientID); err != nil {
 		return "", err
 	}
 	return clientCredentialsToken(ctx, clientID, clientSecret)
@@ -287,113 +271,6 @@ func registerBootstrapClient(ctx context.Context, initialAccessToken string) (cl
 		return "", "", &qberrors.MessageError{Message: "DCR returned empty client credentials: " + string(respBody)}
 	}
 	return dcr.ClientID, dcr.ClientSecret, nil
-}
-
-// bootstrapGrantorRoleID is the test-only system-tenant role that lets the
-// bootstrap admin grant the data-plane scopes to the DCR client.
-const bootstrapGrantorRoleID = "sdk-it-bootstrap-grantor"
-
-// ensureBootstrapGrantorRole is test setup for the scope grant: the grantor
-// gate lets a caller grant only scopes it holds, so it creates the test-only
-// role bootstrapGrantorRoleID in the system tenant with dataPlaneScopes
-// (reusing it on 409) and binds it to the admin named by adminToken's sub
-// claim (a 409 on the binding is fine). The fixture admin's product roles are
-// not changed. The role and binding persist for the rest of the suite process
-// (and across runs against the same cluster); a fresh admin login afterwards
-// carries the role.
-func ensureBootstrapGrantorRole(ctx context.Context, adminToken string) error {
-	userID, err := bootstrapTokenSubject(adminToken)
-	if err != nil {
-		return err
-	}
-	systemPath := GetRESTAddress() + "/api/v1/tenants/" + qrdbsdk.SystemTenantID
-	if err := bootstrapPostJSON(ctx, adminToken, systemPath+"/roles", "create bootstrap grantor role",
-		map[string]interface{}{"id": bootstrapGrantorRoleID, "name": bootstrapGrantorRoleID, "permissions": dataPlaneScopes}); err != nil {
-		return err
-	}
-	return bootstrapPostJSON(ctx, adminToken, systemPath+"/users/"+url.PathEscape(userID)+"/roles", "bind bootstrap grantor role",
-		map[string]interface{}{"role_id": bootstrapGrantorRoleID})
-}
-
-// bootstrapPostJSON POSTs payload with the bearer and accepts any 2xx or a
-// 409 (the object already exists).
-func bootstrapPostJSON(ctx context.Context, bearer, target, what string, payload interface{}) error {
-	body, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return &qberrors.WrappedMessageError{Message: "build " + what + " request", Cause: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
-
-	resp, err := newHTTPClient(15 * time.Second).Do(req)
-	if err != nil {
-		return &qberrors.WrappedMessageError{Message: what + " request failed", Cause: err}
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != http.StatusConflict {
-		return &qberrors.MessageError{
-			Message: what + " failed with status " + strconv.Itoa(resp.StatusCode) + ": " + string(respBody),
-		}
-	}
-	return nil
-}
-
-// bootstrapTokenSubject returns the sub claim (the decimal user ID) of a JWT.
-func bootstrapTokenSubject(token string) (string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return "", &qberrors.MessageError{Message: "admin token is not a JWT"}
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return "", &qberrors.WrappedMessageError{Message: "decode admin token payload", Cause: err}
-	}
-	var claims struct {
-		Sub string `json:"sub"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return "", &qberrors.WrappedMessageError{Message: "unmarshal admin token claims", Cause: err}
-	}
-	if claims.Sub == "" {
-		return "", &qberrors.MessageError{Message: "admin token has no sub claim"}
-	}
-	return claims.Sub, nil
-}
-
-// grantBootstrapScopes grants the registered client the data-plane scopes
-// through the admin app-update route, presenting a fresh admin bearer that
-// carries the test-only grantor role (see ensureBootstrapGrantorRole).
-// DCR registers the client in the caller's tenant, which for the PIV system
-// admin is the system tenant. The token endpoint refuses ungranted scopes, so
-// this must run before clientCredentialsToken.
-func grantBootstrapScopes(ctx context.Context, initialAccessToken, clientID string) error {
-	body, _ := json.Marshal(map[string]interface{}{"scopes": dataPlaneScopes})
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
-		GetRESTAddress()+"/api/v1/tenants/"+qrdbsdk.SystemTenantID+"/apps/"+url.PathEscape(clientID),
-		bytes.NewReader(body))
-	if err != nil {
-		return &qberrors.WrappedMessageError{Message: "build app scope grant request", Cause: err}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+initialAccessToken)
-
-	resp, err := newHTTPClient(15 * time.Second).Do(req)
-	if err != nil {
-		return &qberrors.WrappedMessageError{Message: "app scope grant request failed", Cause: err}
-	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return &qberrors.MessageError{
-			Message: "app scope grant failed with status " + strconv.Itoa(resp.StatusCode) + ": " + string(respBody),
-		}
-	}
-	return nil
 }
 
 // clientCredentialsToken exchanges the bootstrap client credentials for a
