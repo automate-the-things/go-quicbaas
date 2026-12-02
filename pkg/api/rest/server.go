@@ -913,19 +913,15 @@ func (s *Server) HandleOCIRegistry(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// registerOCIRegistryRoutes mounts HandleOCIRegistry at the root /v2 with
-// the methods the OCI distribution spec uses. It lists them explicitly
-// rather than using Handle, which would admit every method (CONNECT and
-// TRACE included).
+// registerOCIRegistryRoutes mounts the GroupOCIRegistry specs
+// (ociRegistryRouteSpecs) at the router root, once. The node's unified HTTP
+// surface registers the same specs through ModuleRoutes, so both serve one
+// table. The specs list the OCI distribution methods explicitly rather than
+// using Handle, which would admit every method (CONNECT and TRACE included).
 func registerOCIRegistryRoutes(s *Server, root chi.Router) {
-	root.Get("/v2", s.HandleOCIRegistry)
-	root.Head("/v2", s.HandleOCIRegistry)
-	root.Get("/v2/*", s.HandleOCIRegistry)
-	root.Head("/v2/*", s.HandleOCIRegistry)
-	root.Post("/v2/*", s.HandleOCIRegistry)
-	root.Put("/v2/*", s.HandleOCIRegistry)
-	root.Patch("/v2/*", s.HandleOCIRegistry)
-	root.Delete("/v2/*", s.HandleOCIRegistry)
+	for _, spec := range ociRegistryRouteSpecs() {
+		root.MethodFunc(spec.Method, spec.Pattern, spec.Handler(s))
+	}
 }
 
 // SetHookTaskStore sets the task store used by Claude Code hook handlers.
