@@ -152,3 +152,57 @@ func TestTurnAdmission_LiveStaleAbandoned(t *testing.T) {
 		t.Fatalf("acquire over a store without compare-and-swap = %v, want *ConsumptionUnguardedError", err)
 	}
 }
+
+func TestTurnAdmission_UnrecordedNeverAgesOut(t *testing.T) {
+	ctx := context.Background()
+	store, ok := NewConsumptionLedger(NewMemoryTaskKV()).(turnAdmissionStore)
+	if !ok {
+		t.Fatal("the KV ledger keeps no turn admissions")
+	}
+	const tenant, account, session = "tenant-a", "acct-1", "sess-1"
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	held, err := store.AcquireTurnAdmission(ctx, tenant, account, session, "h1", now)
+	if err != nil {
+		t.Fatalf("h1 acquire: %v", err)
+	}
+	marked, err := store.MarkTurnAdmissionUnrecorded(ctx, tenant, account, session, held)
+	if err != nil {
+		t.Fatalf("mark unrecorded: %v", err)
+	}
+
+	// Long past the abandon age, the unrecorded record still blocks.
+	late := decodeAdmissionForTest(t, marked).ExpiresAt.Add(turnAdmissionAbandonAfter + time.Second)
+	if n, err := store.StaleTurnAdmissions(ctx, tenant, account, late); err != nil || n != 1 {
+		t.Fatalf("stale with an aged unrecorded record = %d, %v; want 1", n, err)
+	}
+	if _, err := store.AcquireTurnAdmission(ctx, tenant, account, session, "h2", late); !stderrors.Is(err, errTurnAdmissionUnrecorded) {
+		t.Fatalf("acquire on an aged unrecorded record = %v, want unrecorded", err)
+	}
+	ledger, ok := store.(*kvConsumptionLedger)
+	if !ok {
+		t.Fatalf("admission store is %T, want *kvConsumptionLedger", store)
+	}
+	key, err := ledger.turnAdmissionKey(tenant, account, session)
+	if err != nil {
+		t.Fatalf("admission key: %v", err)
+	}
+	raw, err := ledger.kv.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the stored admission: %v", err)
+	}
+	if rec := decodeAdmissionForTest(t, raw); rec.Holder != "h1" || !rec.Unrecorded {
+		t.Fatalf("stored admission = holder %q unrecorded %v, want h1's unrecorded record", rec.Holder, rec.Unrecorded)
+	}
+
+	// Only the holder's release frees it.
+	if err := store.ReleaseTurnAdmission(ctx, tenant, account, session, marked); err != nil {
+		t.Fatalf("release of the unrecorded record: %v", err)
+	}
+	if n, err := store.StaleTurnAdmissions(ctx, tenant, account, late); err != nil || n != 0 {
+		t.Fatalf("stale after release = %d, %v; want 0", n, err)
+	}
+	if _, err := store.AcquireTurnAdmission(ctx, tenant, account, session, "h2", late); err != nil {
+		t.Fatalf("acquire after release: %v", err)
+	}
+}

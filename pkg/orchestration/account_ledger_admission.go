@@ -111,7 +111,9 @@ func decodeTurnAdmission(key string, raw []byte) (turnAdmission, error) {
 // returns its stored bytes. A live record of another turn is
 // errTurnAdmissionBusy; an unrecorded or expired one is
 // errTurnAdmissionUnrecorded; one expired for longer than
-// turnAdmissionAbandonAfter is reclaimed.
+// turnAdmissionAbandonAfter is reclaimed, unless it is marked unrecorded. An
+// unrecorded admission is never reclaimed by age: only its holder releases
+// it, after the turn's consumption is recorded.
 func (l *kvConsumptionLedger) AcquireTurnAdmission(ctx context.Context, tenantID, accountID, sessionID, holder string, now time.Time) ([]byte, error) {
 	// Renewal and the unrecorded mark swap the record: a store without
 	// compare-and-swap could admit a turn it can never keep.
@@ -146,7 +148,7 @@ func (l *kvConsumptionLedger) AcquireTurnAdmission(ctx context.Context, tenantID
 			return nil, err
 		}
 		switch {
-		case now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)):
+		case !held.Unrecorded && now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)):
 			removed, err := l.deleter.CompareAndDelete(ctx, key, raw)
 			if err != nil {
 				return nil, fmt.Errorf("reclaim turn admission %s: %w", key, err)
@@ -231,7 +233,9 @@ func (l *kvConsumptionLedger) ReleaseTurnAdmission(ctx context.Context, tenantID
 
 // StaleTurnAdmissions counts the account's records that are unrecorded or
 // expired. A record expired for longer than turnAdmissionAbandonAfter is not
-// counted: the next acquire of its session reclaims it.
+// counted, since the next acquire of its session reclaims it, unless it is
+// marked unrecorded: an unrecorded record is never reclaimed by age and is
+// counted until its holder releases it, after the consumption is recorded.
 func (l *kvConsumptionLedger) StaleTurnAdmissions(ctx context.Context, tenantID, accountID string, now time.Time) (int, error) {
 	if l.kv == nil {
 		return 0, &ConsumptionInvalidError{Field: "store", Message: "kv store must not be nil"}
@@ -246,7 +250,7 @@ func (l *kvConsumptionLedger) StaleTurnAdmissions(ctx context.Context, tenantID,
 		if err != nil {
 			return err
 		}
-		if now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)) {
+		if !held.Unrecorded && now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)) {
 			return nil
 		}
 		if held.Unrecorded || now.After(held.ExpiresAt) {
