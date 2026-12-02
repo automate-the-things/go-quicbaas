@@ -101,6 +101,14 @@ type TenantPromptSeeder interface {
 	SeedTenant(ctx context.Context, tenantID string) error
 }
 
+// TenantPromptPurger is an optional interface the prompt seeder may
+// implement. DeleteTenant uses it to remove the tenant's prompt records
+// before the DEK and engine teardown.
+type TenantPromptPurger interface {
+	// PurgeTenant deletes tenantID's tenant-wide prompt records.
+	PurgeTenant(ctx context.Context, tenantID string) error
+}
+
 // Tenant ID validation constraints.
 const (
 	TenantIDMinLength = 3
@@ -500,6 +508,14 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 			if len(users) < userPage {
 				break
 			}
+		}
+	}
+
+	// Remove the tenant's prompt records before the DEK so the tenant's store
+	// still resolves; the engine reclaim would delete them one key per proposal.
+	if purger, ok := m.promptSeeder.(TenantPromptPurger); ok {
+		if err := purger.PurgeTenant(ctx, id); err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to purge tenant prompts")
 		}
 	}
 
