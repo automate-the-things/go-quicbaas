@@ -59,6 +59,7 @@ func TenantAgentGrant() []string {
 var tenantAgentRole = agentRole{
 	name:        TenantAgentRoleName,
 	description: "Tenant Agent: the tenant's standing coordinating principal; reads its own tenant only.",
+	mayConverge: assertIsTenantAgentIdentity,
 }
 
 // EnrollTenantAgentIdentity converges the go-qrdb certificate principal of
@@ -68,7 +69,12 @@ var tenantAgentRole = agentRole{
 //
 // It refuses (*NotATenantAgentIdentityError) and writes nothing when a record
 // with that username already exists holding any other role or auth method,
-// so it can never promote a session, fleet runtime or human principal.
+// so it can never promote a session, fleet runtime or human principal. The
+// refusal holds on every convergence path, not only the first lookup: a record
+// created under the username concurrently, found by the shared path's re-read
+// or by its create-conflict recovery, is checked the same way before it is
+// changed. A record deleted and re-created between that read and the write has
+// a new ID, so the by-ID update fails rather than changing the new record.
 func (s *IdentityStore) EnrollTenantAgentIdentity(ctx context.Context, tenantID string, cert *x509.Certificate) (*User, error) {
 	if err := validateTenantID(tenantID); err != nil {
 		return nil, err

@@ -235,6 +235,13 @@ type agentRole struct {
 	// description is the operator-facing label written when the role is
 	// created.
 	description string
+
+	// mayConverge, when set, is checked against a record found under the
+	// username on ANY convergence path (the re-read and the create-conflict
+	// recovery alike) before that record is changed; an error refuses the
+	// enrollment and leaves the record as it was. It is nil for roles that
+	// converge any record of their own kind.
+	mayConverge func(existing *User, roleID string) error
 }
 
 var (
@@ -334,7 +341,7 @@ func (s *IdentityStore) enrollFleetNodeCertIdentity(
 	if err != nil {
 		return nil, err
 	}
-	return s.ensureFleetNodeCertUser(ctx, tenantID, roleID, opts)
+	return s.ensureFleetNodeCertUser(ctx, tenantID, roleID, role, opts)
 }
 
 // RevokeAgentSessionIdentity removes the principal EnrollAgentSessionIdentity
@@ -484,6 +491,7 @@ func (s *IdentityStore) ensureAgentRole(
 func (s *IdentityStore) ensureFleetNodeCertUser(
 	ctx context.Context,
 	tenantID, roleID string,
+	role agentRole,
 	opts FleetNodeCertIdentityOptions,
 ) (*User, error) {
 	displayName := strings.TrimSpace(opts.DisplayName)
@@ -502,7 +510,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 		return nil, err
 	}
 	if err == nil && existing != nil {
-		return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding)
+		return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, role, binding)
 	}
 
 	user := &User{
@@ -523,7 +531,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 		// Lost a race with a concurrent registration of the same daemon: the
 		// record now exists and is this identity's own, so converge onto it.
 		if isAlreadyExistsError(createErr) {
-			return s.convergeExistingFleetNodeCertUser(ctx, tenantID, roleID, displayName, binding, opts)
+			return s.convergeExistingFleetNodeCertUser(ctx, tenantID, roleID, displayName, role, binding, opts)
 		}
 		return nil, createErr
 	}
@@ -535,6 +543,7 @@ func (s *IdentityStore) ensureFleetNodeCertUser(
 func (s *IdentityStore) convergeExistingFleetNodeCertUser(
 	ctx context.Context,
 	tenantID, roleID, displayName string,
+	role agentRole,
 	binding qrdbsdk.CertBinding,
 	opts FleetNodeCertIdentityOptions,
 ) (*User, error) {
@@ -542,7 +551,7 @@ func (s *IdentityStore) convergeExistingFleetNodeCertUser(
 	if err != nil {
 		return nil, err
 	}
-	return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, binding)
+	return s.convergeFleetNodeCertUser(ctx, existing, displayName, roleID, role, binding)
 }
 
 // convergeFleetNodeCertUser brings an existing record to the state this enrollment
@@ -556,8 +565,14 @@ func (s *IdentityStore) convergeFleetNodeCertUser(
 	ctx context.Context,
 	existing *User,
 	displayName, roleID string,
+	role agentRole,
 	binding qrdbsdk.CertBinding,
 ) (*User, error) {
+	if role.mayConverge != nil {
+		if err := role.mayConverge(existing, roleID); err != nil {
+			return nil, err
+		}
+	}
 	if err := assertFleetNodeIdentityMayBeConverged(existing); err != nil {
 		return nil, err
 	}
