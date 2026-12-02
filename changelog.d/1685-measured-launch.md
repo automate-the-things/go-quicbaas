@@ -8,3 +8,5 @@
   provenance and cluster manifests are verified with the algorithm they were
   signed with; and cluster manifest updates are compare-and-swap, so
   concurrent writers cannot roll a manifest back.
+- Measured container launch (#1685): a launch log that records a launch
+  register in a PCR bank other than the quoted one is refused as forged.

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"strings"
 	"testing"
 
@@ -71,6 +72,23 @@ func TestAppraiseLaunchLog(t *testing.T) {
 		ev := launchLogEvidence(t, zero)
 		if failure := appraiseLaunchLog(ev); failure == nil {
 			t.Fatal("a log whose chain does not verify must fail")
+		}
+	})
+
+	t.Run("LaunchRegisterInAnotherBankIsForged", func(t *testing.T) {
+		// A launch logged in a bank the AK did not quote replays nothing in
+		// the quoted bank, so it would pass unseen.
+		ev := launchLogEvidence(t, zero)
+		ev.LaunchLog = append(ev.LaunchLog, orchestration.MeasurementLogEntry{
+			Sequence: 1, Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha512.Size384), PCR: 16, Bank: "sha384",
+		})
+		ev.LaunchLog = chainedLog(t, ev.LaunchLog)
+		failure := appraiseLaunchLog(ev)
+		if failure == nil || failure.Check != AppraisalCheckLaunchLog || failure.Outcome != string(AppraisalForged) {
+			t.Fatalf("expected a forged launch-log failure, got %+v", failure)
+		}
+		if !strings.Contains(failure.Reason, "sha384") {
+			t.Fatalf("reason %q must name the logged bank", failure.Reason)
 		}
 	})
 }
