@@ -99,8 +99,10 @@ func TestOIDCRotationLock_ExpiredLeaseTakeoverHasOneWinner(t *testing.T) {
 	lock := newOIDCRotationLock(kv, kv)
 
 	aErr, bErr := make(chan error, 1), make(chan error, 1)
+	aUnlock := make(chan func(), 1)
 	go func() {
-		_, _, err := lock(ctx, "", cn)
+		_, unlockA, err := lock(ctx, "", cn)
+		aUnlock <- unlockA
 		aErr <- err
 		close(aDone)
 	}()
@@ -111,6 +113,7 @@ func TestOIDCRotationLock_ExpiredLeaseTakeoverHasOneWinner(t *testing.T) {
 	}()
 
 	require.NoError(t, <-aErr)
+	t.Cleanup(<-aUnlock)
 	require.ErrorAs(t, <-bErr, new(*OIDCRotationBusyError))
 	held, err := inner.Get(ctx, key)
 	require.NoError(t, err)
