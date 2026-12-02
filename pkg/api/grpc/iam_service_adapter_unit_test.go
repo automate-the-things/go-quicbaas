@@ -681,6 +681,22 @@ func (m *adapter91MockDeletionStorage) UpdateDeletionRequest(ctx context.Context
 	return nil
 }
 
+func (m *adapter91MockDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *iam.DataDeletionRequest, cond func(current *iam.DataDeletionRequest) bool) (bool, error) {
+	current, err := m.GetDeletionRequest(ctx, req.ID)
+	if err != nil {
+		return false, err
+	}
+	if !cond(current) {
+		return false, nil
+	}
+	if m.updateFunc != nil {
+		if err := m.updateFunc(ctx, req); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func (m *adapter91MockDeletionStorage) ListDeletionRequests(ctx context.Context, opts iam.ListDeletionRequestsOptions) ([]*iam.DataDeletionRequest, error) {
 	if m.listFunc != nil {
 		return m.listFunc(ctx, opts)

@@ -97,6 +97,12 @@ type DeletionStorage interface {
 	// UpdateDeletionRequest updates an existing deletion request.
 	UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error
 
+	// UpdateDeletionRequestIf writes req only when cond holds for the stored
+	// request and nothing changed that request between the read cond saw and
+	// the write. It reports whether it wrote. A missing request is a
+	// not-found error.
+	UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error)
+
 	// ListDeletionRequests retrieves deletion requests matching the filter.
 	ListDeletionRequests(ctx context.Context, opts ListDeletionRequestsOptions) ([]*DataDeletionRequest, error)
 }
@@ -795,8 +801,14 @@ func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledB
 	request.CancelledAt = &now
 	request.CancelledBy = cancelledBy
 
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
+	written, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusPending
+	})
+	if err != nil {
 		return api.NewOperationFailedError("cancel deletion", err)
+	}
+	if !written {
+		return ErrDeletionInProgress
 	}
 
 	// Audit log (optional)
@@ -829,12 +841,24 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 		return nil, ErrGracePeriodActive
 	}
 
-	// Update status to processing
+	// Claim the request: the write lands only while it is still pending, so a
+	// cancel or another server's claim that came first wins.
 	now := time.Now()
+	claimedAt := now
 	request.Status = DeletionStatusProcessing
 	request.StartedAt = &now
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
+	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusPending
+	})
+	if err != nil {
 		return nil, api.NewOperationFailedError("update deletion status", err)
+	}
+	if !claimed {
+		return nil, api.NewInvalidInputError("deletion request is not in pending status")
+	}
+	// The final status is written only over this server's own claim.
+	stillClaimed := func(c *DataDeletionRequest) bool {
+		return c.Status == DeletionStatusProcessing && c.StartedAt != nil && c.StartedAt.Equal(claimedAt)
 	}
 
 	// Execute deletion
@@ -845,7 +869,7 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 		request.ErrorMessage = err.Error()
 		completedAt := time.Now()
 		request.CompletedAt = &completedAt
-		_ = m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request)
+		_, _ = m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, stillClaimed)
 		return nil, api.NewOperationFailedError("delete user data", err)
 	}
 
@@ -855,8 +879,12 @@ func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*
 	request.CompletedAt = &completedAt
 	request.DeletedDataSummary = summary
 
-	if err := m.deps.DeletionStorage.UpdateDeletionRequest(ctx, request); err != nil {
+	written, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, stillClaimed)
+	if err != nil {
 		return nil, api.NewOperationFailedError("update deletion completion", err)
+	}
+	if !written {
+		return nil, api.NewOperationFailedError("update deletion completion", ErrDeletionInProgress)
 	}
 
 	// Audit log (optional)

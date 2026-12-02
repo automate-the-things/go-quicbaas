@@ -42,15 +42,29 @@ func (s *flakyDeletionStorage) armUpdateFailure(id string, times int) {
 	s.failLeft = times
 }
 
-func (s *flakyDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error {
+// injectedFailure reports and consumes an armed write failure for req.
+func (s *flakyDeletionStorage) injectedFailure(req *DataDeletionRequest) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if req.ID == s.failID && s.failLeft > 0 {
 		s.failLeft--
-		s.mu.Unlock()
 		return errors.New("injected update failure")
 	}
-	s.mu.Unlock()
+	return nil
+}
+
+func (s *flakyDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *DataDeletionRequest) error {
+	if err := s.injectedFailure(req); err != nil {
+		return err
+	}
 	return s.DeletionStorage.UpdateDeletionRequest(ctx, req)
+}
+
+func (s *flakyDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error) {
+	if err := s.injectedFailure(req); err != nil {
+		return false, err
+	}
+	return s.DeletionStorage.UpdateDeletionRequestIf(ctx, req, cond)
 }
 
 func (s *flakyDeletionStorage) ListDeletionRequests(ctx context.Context, opts ListDeletionRequestsOptions) ([]*DataDeletionRequest, error) {
@@ -103,6 +117,13 @@ func (s *interleavingDeletionStorage) UpdateDeletionRequest(ctx context.Context,
 		hook()
 	}
 	return s.DeletionStorage.UpdateDeletionRequest(ctx, req)
+}
+
+func (s *interleavingDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error) {
+	if hook := s.takeHook(req); hook != nil {
+		hook()
+	}
+	return s.DeletionStorage.UpdateDeletionRequestIf(ctx, req, cond)
 }
 
 // newSharedGDPRManagers builds two managers, as on two servers, over the same

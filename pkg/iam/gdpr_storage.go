@@ -572,6 +572,23 @@ func (m *MemoryDeletionStorage) UpdateDeletionRequest(ctx context.Context, req *
 	return nil
 }
 
+// UpdateDeletionRequestIf writes req only when cond holds for the stored
+// request; the check and the write run under one lock.
+func (m *MemoryDeletionStorage) UpdateDeletionRequestIf(ctx context.Context, req *DataDeletionRequest, cond func(current *DataDeletionRequest) bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current, exists := m.deletions[req.ID]
+	if !exists {
+		return false, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.deletion.update"}
+	}
+	if !cond(copyDataDeletionRequest(current)) {
+		return false, nil
+	}
+	m.deletions[req.ID] = copyDataDeletionRequest(req)
+	return true, nil
+}
+
 // ListDeletionRequests retrieves deletion requests matching the filter.
 func (m *MemoryDeletionStorage) ListDeletionRequests(ctx context.Context, opts ListDeletionRequestsOptions) ([]*DataDeletionRequest, error) {
 	m.mu.RLock()
