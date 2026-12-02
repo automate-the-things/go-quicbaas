@@ -17,10 +17,12 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cockroachdb/pebble"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -35,6 +37,14 @@ import (
 // newObjectStorageService builds the object-storage service over a
 // Pebble catalog and one go-objstore memory backend.
 func newObjectStorageService(t *testing.T) service.ObjectStorageService {
+	t.Helper()
+	objects, _ := newObjectStorageServiceWithCatalog(t)
+	return objects
+}
+
+// newObjectStorageServiceWithCatalog is newObjectStorageService that also
+// returns the service's Pebble catalog storage.
+func newObjectStorageServiceWithCatalog(t *testing.T) (service.ObjectStorageService, catalog.PebbleStorage) {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "warn", Format: "json", Output: "stdout", Component: "ociregistry-objstore"})
 	require.NoError(t, err)
@@ -66,7 +76,45 @@ func newObjectStorageService(t *testing.T) service.ObjectStorageService {
 		assert.NoError(t, backendManager.Close())
 		assert.NoError(t, catalogManager.Close())
 	})
-	return objects
+	return objects, catalogStorage
+}
+
+// TestObjectStorage_ListReferrersUnreadableCatalogEntry checks, on the
+// real object-storage service, that a referrer whose catalog record
+// cannot be decoded fails the referrers listing instead of dropping out
+// of it.
+func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
+	ctx := context.Background()
+	objects, cat := newObjectStorageServiceWithCatalog(t)
+	storage, err := NewObjectStorage(objects, nil)
+	require.NoError(t, err)
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+
+	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","layers":[]}`)
+	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	require.NoError(t, err)
+	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
+		`"layers":[],"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":` + strconv.Itoa(len(image)) + `}}`)
+	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	require.NoError(t, err)
+	got, err := reg.ListReferrers(ctx, "apps/web", subject, "")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	resp, err := objects.ListObjects(tenantctx.WithTenant(ctx, tenantctx.SystemTenantID), &service.ListObjectsRequest{
+		Prefix: objectKey(entityTypeManifest, storage.manifestKey("apps/web:"+sigDigest)),
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Objects, 1)
+	k, err := catalog.ParseKey(resp.Objects[0].Key)
+	require.NoError(t, err, "catalog key %q", resp.Objects[0].Key)
+	require.NoError(t, cat.DB().Set(k.CatalogKey(), []byte("not json{"), pebble.Sync))
+
+	if got, err := reg.ListReferrers(ctx, "apps/web", subject, ""); err == nil {
+		t.Errorf("ListReferrers with an unreadable catalog entry = %+v, want an error", got)
+	}
 }
 
 // newObjectStoreRegistry is a Registry whose storage is the
