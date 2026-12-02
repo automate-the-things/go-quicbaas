@@ -48,7 +48,21 @@
  *  DELETE /api/v1/objects/{key}    (cleanup, key URL-encoded)
  */
 
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Response } from '@playwright/test';
+
+/**
+ * refusalText is the error text the daemon sent with a refused upload: the
+ * JSON body's `error` or `message`, else the status text. The SDK shows the
+ * same text, so the dialog must contain it.
+ */
+async function refusalText(resp: Response): Promise<string> {
+  try {
+    const body = (await resp.json()) as { error?: string; message?: string };
+    return body.error ?? body.message ?? resp.statusText();
+  } catch {
+    return resp.statusText();
+  }
+}
 import { serverBase, authFetch } from './fixtures/_http.ts';
 
 test.use({ ignoreHTTPSErrors: true });
@@ -177,12 +191,27 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const dialog = await openUploadDialog(page);
     await dialog.locator('input[type="file"]').setInputFiles(FILE);
     await dialog.getByPlaceholder('path/to/file.txt').fill(KEY);
+    // Observe the upload itself: an error is a refusal only when the daemon
+    // answered the PUT with a failure. A client exception (no PUT sent) or an
+    // error after a successful PUT fails the test.
+    const put = page.waitForResponse(
+      (r) => r.request().method() === 'PUT'
+        && r.url().includes(`/api/v1/objects/${encodeURIComponent(KEY)}`),
+      { timeout: 15_000 },
+    ).catch(() => null);
     await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
 
     const uploaded = page.getByText(`Object "${KEY}" uploaded.`);
     const failure = dialog.locator('.alert.alert-error');
     await expect(uploaded.or(failure).first()).toBeVisible();
+    const resp = await put;
+    expect(resp, 'the upload sent PUT /api/v1/objects/{key} to the daemon').not.toBeNull();
     if (await failure.isVisible()) {
+      expect(
+        resp!.ok(),
+        `the daemon accepted the upload (${resp!.status()}) but the dialog shows: ${await failure.innerText()}`,
+      ).toBe(false);
+      await expect(failure).toContainText(await refusalText(resp!));
       refused = true;
       test.info().annotations.push({
         type: 'refused',
@@ -190,6 +219,7 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
       });
       return;
     }
+    expect(resp!.ok(), `PUT /api/v1/objects/{key}: ${resp!.status()}`).toBe(true);
     await expect(dialog).toBeHidden();
     await expect(objectRow(page)).toBeVisible();
   });
