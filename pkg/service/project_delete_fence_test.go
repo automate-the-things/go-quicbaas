@@ -269,6 +269,143 @@ func TestDeleteProject_UnsettledTombstoneIsReportedAndALateBindWithdraws(t *test
 	rig.assertUnbound(t)
 }
 
+// failBindingKV fails every read and guarded write of a binding slot while
+// fail is set.
+type failBindingKV struct {
+	qrdbsdk.AtomicKVStore
+	fail atomic.Bool
+}
+
+func (k *failBindingKV) failing(key string) bool {
+	return k.fail.Load() && strings.HasPrefix(key, "sdlc_binding/")
+}
+
+func (k *failBindingKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if k.failing(key) {
+		return nil, errors.New("binding store unavailable")
+	}
+	return k.AtomicKVStore.Get(ctx, key)
+}
+
+func (k *failBindingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if k.failing(key) {
+		return false, errors.New("binding store unavailable")
+	}
+	return k.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (k *failBindingKV) CompareAndSwap(ctx context.Context, key string, old, value []byte) (bool, error) {
+	if k.failing(key) {
+		return false, errors.New("binding store unavailable")
+	}
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, old, value)
+}
+
+// TestDeleteProject_UnsettledBindWriteCannotLandAfterTheDelete: a bind whose
+// write has an unknown outcome and whose settlement fails abandons the write;
+// a delete once the store recovers seals the slot, so the held write can no
+// longer land on the deleted project (go-quicbaas#1303).
+func TestDeleteProject_UnsettledBindWriteCannotLandAfterTheDelete(t *testing.T) {
+	rig := newBindDeleteRig(t)
+	ctx := context.Background()
+	failing := &failBindingKV{}
+	delayed := installDelayedBindWrite(t, rig.sdlc, func() { failing.fail.Store(true) })
+	rig.sdlc.resolver.mu.Lock()
+	inner, ok := rig.sdlc.resolver.stores[sdlcTestTenant].(qrdbsdk.AtomicKVStore)
+	if !ok {
+		rig.sdlc.resolver.mu.Unlock()
+		t.Fatal("the rig's tenant store takes no guarded writes")
+	}
+	failing.AtomicKVStore = inner
+	rig.sdlc.resolver.stores[sdlcTestTenant] = failing
+	rig.sdlc.resolver.mu.Unlock()
+
+	var withdraw *sdlc.BindWithdrawError
+	if err := rig.bind(ctx); !errors.As(err, &withdraw) {
+		t.Fatalf("Bind with an unsettleable write = %v, want *sdlc.BindWithdrawError", err)
+	}
+	failing.fail.Store(false)
+	if err := rig.delete(); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	if delayed.commit(t) {
+		t.Fatal("the abandoned binding write applied after the delete")
+	}
+	if _, err := rig.sdlc.store.GetBinding(ctx, sdlcTestTenant, rig.projectID); !errors.Is(err, sdlc.ErrNotFound) {
+		t.Fatalf("binding after the delete = %v, want sdlc.ErrNotFound", err)
+	}
+}
+
+// fenceReadHookKV runs hook once, after the first read of a delete fence.
+type fenceReadHookKV struct {
+	qrdbsdk.AtomicKVStore
+	ran  atomic.Bool
+	hook func()
+}
+
+func (k *fenceReadHookKV) Get(ctx context.Context, key string) ([]byte, error) {
+	val, err := k.AtomicKVStore.Get(ctx, key)
+	if strings.HasPrefix(key, "sdlc_delete_fence/") && k.ran.CompareAndSwap(false, true) {
+		k.hook()
+	}
+	return val, err
+}
+
+func hookAfterFenceRead(t *testing.T, rig *sdlcServiceRig, hook func()) {
+	t.Helper()
+	// Resolve once so the tenant store exists to be wrapped.
+	if _, err := rig.store.ProjectDeleteFenced(context.Background(), sdlcTestTenant, sdlcTestProject); err != nil {
+		t.Fatal(err)
+	}
+	rig.resolver.mu.Lock()
+	defer rig.resolver.mu.Unlock()
+	inner, ok := rig.resolver.stores[sdlcTestTenant].(qrdbsdk.AtomicKVStore)
+	if !ok {
+		t.Fatal("the rig's tenant store takes no guarded writes")
+	}
+	rig.resolver.stores[sdlcTestTenant] = &fenceReadHookKV{AtomicKVStore: inner, hook: hook}
+}
+
+// TestSDLCService_BindFencedBeforeItsWriteIsRefusedUnwritten: a delete that
+// fences after the bind's pre-check but before its write refuses the write
+// itself; a rebind keeps the prior binding and its route.
+func TestSDLCService_BindFencedBeforeItsWriteIsRefusedUnwritten(t *testing.T) {
+	t.Run("bind", func(t *testing.T) {
+		rig := newSDLCServiceRig(t)
+		hookAfterFenceRead(t, rig, fenceRigProject(t, rig))
+		_, err := rig.svc.Bind(context.Background(), sdlcTestTenant, rig.binding(), BindOptions{})
+		assertProjectDeleting(t, err)
+		assertNoBindingOrRoute(t, rig, sdlcTestProject)
+	})
+	t.Run("rebind", func(t *testing.T) {
+		rig := newSDLCServiceRig(t)
+		ctx := context.Background()
+		if _, err := rig.svc.Bind(ctx, sdlcTestTenant, rig.binding(), BindOptions{}); err != nil {
+			t.Fatalf("Bind: %v", err)
+		}
+		original, err := rig.store.GetBinding(ctx, sdlcTestTenant, sdlcTestProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hookAfterFenceRead(t, rig, fenceRigProject(t, rig))
+		rebind := rig.binding()
+		rebind.MaxReviewRounds = original.MaxReviewRounds + 2
+		_, err = rig.svc.Bind(ctx, sdlcTestTenant, rebind, BindOptions{})
+		assertProjectDeleting(t, err)
+
+		got, err := rig.store.GetBinding(ctx, sdlcTestTenant, sdlcTestProject)
+		if err != nil {
+			t.Fatalf("binding after the refused rebind: %v", err)
+		}
+		if got.WriteToken != original.WriteToken || got.MaxReviewRounds != original.MaxReviewRounds {
+			t.Fatalf("binding after the refused rebind = %+v, want the prior record", got)
+		}
+		if _, err := rig.svc.Routes().Tenant(ctx, sdlcTestProject); err != nil {
+			t.Fatalf("the refused rebind dropped the prior binding's route: %v", err)
+		}
+	})
+}
+
 // TestDeleteProject_SecondDeleteRefusedWhileFirstInFlight: a second delete
 // is refused with *sdlc.DeleteInProgressError while the first's fence is
 // live, and the first completes.
