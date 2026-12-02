@@ -38,9 +38,9 @@ function lastCall(): { url: string; method: string; body: unknown } {
 }
 
 describe('RestBackupsClient', () => {
-  it('offers no create, so no request can report an empty backup as made', () => {
+  it('offers create, and building the client sends no request', () => {
     const client = new RestClient('http://localhost');
-    expect('create' in client.backups).toBe(false);
+    expect(typeof client.backups.create).toBe('function');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
