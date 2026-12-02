@@ -89,6 +89,7 @@ func (m *testMockSecretsEncryptor) Encrypt(ctx context.Context, keyIdentifier st
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
+	// Random-nonce GCM (FIPS 140-approved): output is nonce(12) || ciphertext || tag
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}
@@ -137,6 +138,7 @@ func (m *testMockSecretsEncryptor) Decrypt(ctx context.Context, blob *interfaces
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
+	// Random-nonce GCM (FIPS 140-approved) reads the nonce from the front
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}

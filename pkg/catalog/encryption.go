@@ -516,6 +516,9 @@ func (m *encryptionManager) encryptAES128GCM(plaintext, key []byte) ([]byte, []b
 		return nil, nil, NewEncryptionError("create cipher", err)
 	}
 
+	// The random-nonce construction is the FIPS 140-approved one: the module
+	// draws the nonce itself and prefixes it to the output. Splitting it off
+	// keeps the stored (ciphertext, nonce) format unchanged.
 	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, nil, NewEncryptionError("create GCM", err)

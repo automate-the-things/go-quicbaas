@@ -319,6 +319,9 @@ func encryptAEAD(key []byte, plaintext, aad []byte, algorithm string) (nonce, ci
 
 // encryptAES128GCMAEAD performs AES-128-GCM encryption using raw crypto primitives.
 // The xkms aesgcm package only supports AES-256, so AES-128 uses standard library.
+// It uses the random-nonce GCM construction, the FIPS 140-approved one (the
+// module refuses a caller-supplied nonce in FIPS 140-only mode); the returned
+// 12-byte nonce, ciphertext and 16-byte tag are the same format as before.
 func encryptAES128GCMAEAD(key []byte, plaintext, aad []byte) (nonce, ciphertext, tag []byte, err error) {
 	block, blockErr := aes.NewCipher(key)
 	if blockErr != nil {
@@ -422,6 +425,9 @@ func decryptAEAD(key []byte, nonce, ciphertext, tag, aad []byte, algorithm strin
 
 // decryptAES128GCMAEAD performs AES-128-GCM decryption using raw crypto primitives.
 // The xkms aesgcm package only supports AES-256, so AES-128 uses standard library.
+// It uses the random-nonce GCM construction, the FIPS 140-approved one, which
+// reads the nonce from the front of nonce || ciphertext || tag; the format is
+// unchanged, so ciphertext written before FIPS 140-only support still opens.
 func decryptAES128GCMAEAD(key []byte, nonce, ciphertext, tag, aad []byte) ([]byte, error) {
 	block, blockErr := aes.NewCipher(key)
 	if blockErr != nil {
