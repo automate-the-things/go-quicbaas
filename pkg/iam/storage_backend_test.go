@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 // mockKVStore implements interfaces.KVStore for testing.
 type mockKVStore struct {
+	mu   sync.Mutex
 	data map[string][]byte
 }
 
@@ -30,6 +32,8 @@ func newMockKVStore() interfaces.KVStore {
 }
 
 func (m *mockKVStore) Put(_ context.Context, key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	valueCopy := make([]byte, len(value))
 	copy(valueCopy, value)
 	m.data[key] = valueCopy
@@ -37,6 +41,8 @@ func (m *mockKVStore) Put(_ context.Context, key string, value []byte) error {
 }
 
 func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	value, ok := m.data[key]
 	if !ok {
 		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "mock.get"}
@@ -47,22 +53,36 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 func (m *mockKVStore) Delete(_ context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.data, key)
 	return nil
 }
 
 func (m *mockKVStore) Scan(_ context.Context, prefix string, fn func(key string, value []byte) error) error {
+	type entry struct {
+		key   string
+		value []byte
+	}
+	m.mu.Lock()
+	var matches []entry
 	for k, v := range m.data {
 		if strings.HasPrefix(k, prefix) {
-			if err := fn(k, v); err != nil {
-				return err
-			}
+			matches = append(matches, entry{key: k, value: v})
+		}
+	}
+	m.mu.Unlock()
+	for _, e := range matches {
+		if err := fn(e.key, e.value); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
 func (m *mockKVStore) List(_ context.Context, prefix string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var keys []string
 	for k := range m.data {
 		if strings.HasPrefix(k, prefix) {
@@ -73,6 +93,8 @@ func (m *mockKVStore) List(_ context.Context, prefix string) ([]string, error) {
 }
 
 func (m *mockKVStore) Exists(_ context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	_, ok := m.data[key]
 	return ok, nil
 }
