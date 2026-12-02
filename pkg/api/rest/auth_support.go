@@ -32,12 +32,15 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -264,6 +267,9 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		// reason. The browser only sees "401"; without this line a session
 		// that dies on one endpoint cannot be traced to that endpoint.
 		s.logBearerRefusal(r, err)
+		if bearerCheckStoreUnavailable(err) {
+			return nil, &qrdbmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if ac.TenantID == "" {
@@ -342,4 +348,15 @@ func (s *Server) logBearerRefusal(r *http.Request, err error) {
 		"path", r.URL.Path,
 		"request_id", GetRequestID(r.Context()),
 		"error", err.Error())
+}
+
+// bearerCheckStoreUnavailable reports whether err means the token could not
+// be checked because the store did not answer (a liveness lookup or a
+// signing-key refresh failed). The request is still refused, but as
+// unavailable so the caller retries, not as a bad credential.
+func bearerCheckStoreUnavailable(err error) bool {
+	var liveness *platformtoken.LivenessCheckError
+	var keyRefresh *iam.SigningKeyRefreshTimeoutError
+	var kidRefresh *iam.UnknownKIDRefreshTimeoutError
+	return errors.As(err, &liveness) || errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
 }
