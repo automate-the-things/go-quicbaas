@@ -15,11 +15,15 @@ package iam
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // hookedLinkStore is an in-memory link store that runs beforeCreate once,
@@ -107,4 +111,91 @@ func TestFederationManager_LinkForDeletedProviderIncarnationNeverResolves(t *tes
 		require.NoError(t, err)
 		assert.Equal(t, "l-3", link.ID)
 	})
+
+	t.Run("legacy link keeps its subject", func(t *testing.T) {
+		err := mgrB.createLinkForCurrentProvider(ctx, "acme", p2, "test", &FederatedIdentity{
+			ID: "l-5", UserID: 11, TenantID: "acme", ProviderID: "p", ExternalID: "ext-3", Created: nowB, Updated: nowB,
+		})
+		require.Error(t, err, "an unstamped link may be current and is not replaced")
+		link, err := mgrB.linkByExternal(ctx, p2, "ext-3")
+		require.NoError(t, err)
+		assert.Equal(t, "l-3", link.ID)
+	})
+
+	t.Run("same subject under the replacement", func(t *testing.T) {
+		require.NoError(t, mgrB.createLinkForCurrentProvider(ctx, "acme", p2, "test", &FederatedIdentity{
+			ID: "l-4", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+		}), "the stale link of the deleted provider does not hold the subject")
+		link, err := mgrB.linkByExternal(ctx, p2, "ext-1")
+		require.NoError(t, err)
+		assert.Equal(t, "l-4", link.ID)
+		assert.Equal(t, uint64(10), link.UserID)
+
+		_, err = links.GetLink(ctx, "l-1")
+		assert.ErrorIs(t, err, ErrLinkNotFound, "the stale link is removed")
+		userLinks, err := links.GetLinksByUser(ctx, 7)
+		require.NoError(t, err)
+		assert.Empty(t, userLinks)
+	})
+}
+
+// The backend store releases the subject of a stale-incarnation link the
+// same way: the current link replaces it.
+func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	links := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowB := nowA.Add(time.Minute)
+	providers := NewMemoryProviderStorage()
+	mgr := newIncarnationTestManager(t, providers, links, nowB)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-old", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created.Add(-time.Hour), Created: nowA, Updated: nowA,
+	}))
+	require.NoError(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", &FederatedIdentity{
+		ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+	}))
+	link, err := mgr.linkByExternal(ctx, cur, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10), link.UserID)
+}
+
+// A user's link of a deleted incarnation of the provider does not count as a
+// link to the current provider, so LinkAccount links the user again.
+func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-link"
+	provider.UserInfoURL = srv.URL
+	provider.ApplyDefaults()
+	loaded := persistTestProvider(t, providers, provider)
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-link", Email: "u@example.com", Username: "ulink"})
+	require.NoError(t, err)
+
+	now := time.Now()
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-old", UserID: user.ID, TenantID: "tenant1", ProviderID: loaded.ID, ExternalID: "ext-old",
+		ProviderCreated: loaded.Created.Add(-time.Hour), Created: now, Updated: now,
+	}))
+
+	require.NoError(t, manager.LinkAccount(ctx, user.ID, "tenant1", loaded.ID, "ext-token"))
+	link, err := manager.linkByExternal(ctx, loaded, "ext-abc")
+	require.NoError(t, err)
+	assert.Equal(t, user.ID, link.UserID)
 }
