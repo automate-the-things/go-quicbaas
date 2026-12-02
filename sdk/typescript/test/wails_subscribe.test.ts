@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { SessionEventEnvelope, SubscribeSessionEventsRequest } from '../src/types.js';
 import { WailsClient } from '../src/wails.js';
+import { ConnectionError } from '../src/errors.js';
 
 // ---------------------------------------------------------------------------
 // Window / Wails stub setup
@@ -187,7 +188,8 @@ describe('WailsOrchestratorClient.subscribeSession', () => {
     // Use an object wrapper to avoid TypeScript narrowing busCallback to null
     // across the async boundary.
     const captured: { cb: EventCallback | null } = { cb: null };
-    stub.runtime.EventsOn.mockImplementation((_topic: string, cb: EventCallback) => {
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      if (topic !== 'session-event:sess-push') return () => {};
       captured.cb = cb;
       return () => { captured.cb = null; };
     });
@@ -235,6 +237,219 @@ describe('WailsOrchestratorClient.subscribeSession', () => {
     // The unsub function must eventually be called when the generator exits.
     await new Promise((r) => setTimeout(r, 0));
     expect(unsubCalled).toBe(true);
+  });
+
+  it('rejects after the queued events when the binding emits the stream error topic', async () => {
+    stub.go.main.SessionBinding.Subscribe.mockResolvedValue([]);
+
+    const listeners = new Map<string, EventCallback>();
+    const unsubscribed: string[] = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => { unsubscribed.push(topic); };
+    });
+
+    const req: SubscribeSessionEventsRequest = { session_id: 'sess-broken', follow: true };
+    const received: SessionEventEnvelope[] = [];
+    // The consumer is written the way sessionStore is: for await with a catch.
+    const consumed = (async () => {
+      try {
+        for await (const ev of client.orchestrator.subscribeSession(req)) {
+          received.push(ev);
+        }
+        return null;
+      } catch (err: unknown) {
+        return err;
+      }
+    })();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(listeners.has('session-event:sess-broken:error')).toBe(true);
+    listeners.get('session-event:sess-broken')?.({
+      session_id: 'sess-broken',
+      sequence: 4,
+      payload_json: { kind: 'output' },
+      timestamp: new Date().toISOString(),
+    });
+    listeners.get('session-event:sess-broken:error')?.({
+      session_id: 'sess-broken',
+      error: 'stream reset by peer',
+    });
+
+    const err = await consumed;
+    expect(err).toBeInstanceOf(ConnectionError);
+    expect((err as Error).message).toContain('stream reset by peer');
+    expect(received.map((e) => e.sequence)).toEqual([4]);
+    expect(unsubscribed.sort()).toEqual([
+      'session-event:sess-broken',
+      'session-event:sess-broken:error',
+    ]);
+  });
+
+  it('rejects with a generic message when the error event carries no text', async () => {
+    stub.go.main.SessionBinding.Subscribe.mockResolvedValue([]);
+    const listeners = new Map<string, EventCallback>();
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => {};
+    });
+
+    const iter = client.orchestrator.subscribeSession({ session_id: 's2', follow: true })[Symbol.asyncIterator]();
+    const next = iter.next();
+    await new Promise((r) => setTimeout(r, 0));
+    listeners.get('session-event:s2:error')?.();
+
+    await expect(next).rejects.toThrow('the session event stream failed');
+  });
+
+  it('rejects when the stream fails before SessionBinding.Subscribe returns', async () => {
+    const listeners = new Map<string, EventCallback>();
+    const unsubscribed: string[] = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.SessionBinding.Subscribe.mockImplementation(() => {
+      // The Go binding starts forwarding before Subscribe returns, so it can
+      // emit the single error event first.
+      listeners.get('session-event:sess-early:error')?.({
+        session_id: 'sess-early',
+        error: 'stream reset at start',
+      });
+      return Promise.resolve([]);
+    });
+
+    const consumed = (async () => {
+      try {
+        await collectAll(client.orchestrator.subscribeSession({ session_id: 'sess-early', follow: true }));
+        return null;
+      } catch (err: unknown) {
+        return err;
+      }
+    })();
+    const err = await Promise.race([
+      consumed,
+      new Promise((r) => setTimeout(() => r('timed out'), 200)),
+    ]);
+
+    expect(err).toBeInstanceOf(ConnectionError);
+    expect((err as Error).message).toContain('stream reset at start');
+    expect(unsubscribed.sort()).toEqual([
+      'session-event:sess-early',
+      'session-event:sess-early:error',
+    ]);
+  });
+
+  it('rejects with the Subscribe error and unregisters both listeners', async () => {
+    const unsubscribed: string[] = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string) => {
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.SessionBinding.Subscribe.mockRejectedValue(new Error('session not found'));
+
+    await expect(
+      collectAll(client.orchestrator.subscribeSession({ session_id: 'sess-gone', follow: true })),
+    ).rejects.toThrow('session not found');
+    expect(unsubscribed.sort()).toEqual([
+      'session-event:sess-gone',
+      'session-event:sess-gone:error',
+    ]);
+  });
+});
+
+describe('WailsOrchestratorClient.subscribeJobEvents', () => {
+  let stub: WailsWindowStub;
+  let client: WailsClient;
+  let listeners: Map<string, EventCallback>;
+  let unsubscribed: string[];
+
+  beforeEach(() => {
+    stub = makeWailsStub();
+    listeners = new Map();
+    unsubscribed = [];
+    stub.runtime.EventsOn.mockImplementation((topic: string, cb: EventCallback) => {
+      listeners.set(topic, cb);
+      return () => { unsubscribed.push(topic); };
+    });
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'window', { value: stub, writable: true, configurable: true });
+    client = new WailsClient();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'window', { value: undefined, writable: true, configurable: true });
+    vi.clearAllMocks();
+  });
+
+  it('delivers events emitted on the job topic to onEvent', () => {
+    const onEvent = vi.fn();
+    const onError = vi.fn();
+    const cleanup = client.orchestrator.subscribeJobEvents('acme', 'job-1', onEvent, onError);
+
+    listeners.get('job-event:job-1')?.({ job_id: 'job-1', type: 'state', state: 'running' });
+
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onEvent.mock.calls[0][0]).toMatchObject({ job_id: 'job-1', state: 'running' });
+    expect(onError).not.toHaveBeenCalled();
+    cleanup();
+  });
+
+  it('calls onError once and unregisters both listeners on the job error topic', () => {
+    const onError = vi.fn();
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+
+    const fireError = listeners.get('job-event:job-1:error');
+    expect(fireError).toBeDefined();
+    fireError?.({ job_id: 'job-1', error: 'stream reset' });
+    fireError?.({ job_id: 'job-1', error: 'stream reset' });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
+  });
+
+  it('registers both listeners before the binding subscription starts', () => {
+    const onError = vi.fn();
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn(() => {
+      expect(listeners.has('job-event:job-1')).toBe(true);
+      expect(listeners.has('job-event:job-1:error')).toBe(true);
+      // The Go side can fail the stream before the call returns.
+      listeners.get('job-event:job-1:error')?.({ job_id: 'job-1', error: 'immediate' });
+      return Promise.resolve();
+    });
+
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+
+    expect(stub.go.main.OrchestratorBinding.SubscribeJobEvents).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls onError once and unregisters when the binding call rejects', async () => {
+    const onError = vi.fn();
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn().mockRejectedValue(new Error('not connected'));
+
+    client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
+  });
+
+  it('does not call onError after the caller cleaned up', async () => {
+    const onError = vi.fn();
+    let rejectSubscribe: (err: Error) => void = () => {};
+    stub.go.main.OrchestratorBinding.SubscribeJobEvents = vi.fn(
+      () => new Promise<void>((_, reject) => { rejectSubscribe = reject; }),
+    );
+
+    const cleanup = client.orchestrator.subscribeJobEvents('acme', 'job-1', vi.fn(), onError);
+    const fireError = listeners.get('job-event:job-1:error');
+    cleanup();
+    fireError?.({ job_id: 'job-1', error: 'late' });
+    rejectSubscribe(new Error('late'));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(unsubscribed.sort()).toEqual(['job-event:job-1', 'job-event:job-1:error']);
   });
 });
 
