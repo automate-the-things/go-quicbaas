@@ -291,7 +291,7 @@ func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
 		} {
 			links := &foreignLinkStore{MemoryFederationStorage: NewMemoryFederationStorage(), foreign: foreign}
 			manager, _, _ := newKeyTestManager(t, NewMemoryProviderStorage(), links)
-			got, err := manager.linkByExternal(ctx, "p1", "ext-1")
+			got, err := manager.linkByExternal(ctx, &ExternalProvider{ID: "p1"}, "ext-1")
 			assert.ErrorIs(t, err, ErrLinkNotFound, "link %s", foreign.ID)
 			assert.Nil(t, got)
 		}

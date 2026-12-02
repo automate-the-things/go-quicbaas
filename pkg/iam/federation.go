@@ -158,7 +158,9 @@ type DefaultFederationManager struct {
 	// write; DeleteProvider holds it exclusively. A write that passed its
 	// check therefore lands before the delete, which removes it, and a
 	// write that checks after the delete finds the provider gone or
-	// re-registered and is refused. The lock is in process only.
+	// re-registered and is refused. The lock orders writes on this manager
+	// only; across managers sharing storage, each link carries the Created
+	// time of the provider it was made for and resolves only under it.
 	providerLinkMu sync.RWMutex
 }
 
@@ -790,7 +792,7 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	}
 
 	// Check if external ID is already linked
-	existingByExternal, err := m.linkByExternal(ctx, providerID, externalID)
+	existingByExternal, err := m.linkByExternal(ctx, provider, externalID)
 	if err == nil && existingByExternal != nil {
 		if existingByExternal.UserID == userID {
 			return ErrFederatedIdentityAlreadyLinked
@@ -1233,7 +1235,7 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 	now := m.now()
 
 	// Try to find existing identity link
-	identity, err := m.linkByExternal(ctx, provider.ID, externalID)
+	identity, err := m.linkByExternal(ctx, provider, externalID)
 	if err == nil && identity != nil {
 		// User is already linked
 		user, err := m.identityStore.GetUser(ctx, state.TenantID, identity.UserID)
@@ -1333,13 +1335,19 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 // linkByExternal resolves the link of (providerID, externalID) and returns it
 // only when the link names that provider and external ID. A link of any other
 // pair is treated as no link and reports ErrLinkNotFound, so a lookup can
-// never resolve a login or a link request through another provider.
-func (m *DefaultFederationManager) linkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
-	link, err := m.linkStorage.GetLinkByExternal(ctx, providerID, externalID)
+// never resolve a login or a link request through another provider. A link
+// stamped with another incarnation of the provider (another Created time) is
+// treated the same, so a link written for a deleted provider never resolves
+// under one registered again with its ID; an unstamped link is accepted.
+func (m *DefaultFederationManager) linkByExternal(ctx context.Context, provider *ExternalProvider, externalID string) (*FederatedIdentity, error) {
+	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	if err != nil {
 		return nil, err
 	}
-	if link == nil || link.ProviderID != providerID || link.ExternalID != externalID {
+	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID {
+		return nil, ErrLinkNotFound
+	}
+	if !link.ProviderCreated.IsZero() && !link.ProviderCreated.Equal(provider.Created) {
 		return nil, ErrLinkNotFound
 	}
 	return link, nil
@@ -1387,14 +1395,18 @@ func (m *DefaultFederationManager) confirmProviderCurrent(ctx context.Context, t
 
 // createLinkForCurrentProvider makes the final provider check and writes the
 // link as one step against DeleteProvider: both run under providerLinkMu
-// held shared, so a delete and re-registration of the provider ID cannot
-// fall between them. A refused check returns its error unwrapped.
+// held shared, so a delete and re-registration of the provider ID on this
+// manager cannot fall between them. The link is stamped with the provider's
+// Created time, so a link that another manager's delete and re-registration
+// overtook never resolves under the new provider. A refused check returns
+// its error unwrapped.
 func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Context, tenantID string, provider *ExternalProvider, op string, identity *FederatedIdentity) error {
 	m.providerLinkMu.RLock()
 	defer m.providerLinkMu.RUnlock()
 	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
 		return err
 	}
+	identity.ProviderCreated = provider.Created
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
 	}

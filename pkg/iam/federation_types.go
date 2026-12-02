@@ -701,6 +701,10 @@ type FederatedIdentity struct {
 	// ProviderID is the external provider ID.
 	ProviderID string `json:"provider_id"`
 
+	// ProviderCreated is the Created time of the provider the link was made
+	// for. It is zero on a link made before this field existed.
+	ProviderCreated time.Time `json:"provider_created,omitempty"`
+
 	// ExternalID is the user's ID at the external provider.
 	ExternalID string `json:"external_id"`
 
