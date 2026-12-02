@@ -257,3 +257,122 @@ func TestPromptSession_AdmissionStoreFaultRefusesTheTurnUncharged(t *testing.T) 
 		t.Errorf("backend ran %d turns, want 0 — a turn that cannot be admitted must not run", got)
 	}
 }
+
+// gatedAdmissionLedger holds its first AcquireTurnAdmission at a gate: the
+// node has finished its first pending flush and is about to acquire.
+type gatedAdmissionLedger struct {
+	ConsumptionLedger
+	pendingConsumptionStore
+	turnAdmissionStore
+	reached chan struct{}
+	gate    chan struct{}
+	first   atomic.Bool
+}
+
+func (l *gatedAdmissionLedger) AcquireTurnAdmission(ctx context.Context, tenantID, accountID, sessionID, holder string, _ time.Time) ([]byte, error) {
+	if l.first.CompareAndSwap(false, true) {
+		l.reached <- struct{}{}
+		<-l.gate
+	}
+	return l.turnAdmissionStore.AcquireTurnAdmission(ctx, tenantID, accountID, sessionID, holder, time.Now().UTC())
+}
+
+// A node that finished its pending flush while another node's turn ran, and
+// acquires the session only after that turn released its admission (marker
+// stored, ledger write failed), must count that turn before its spend check:
+// it acquires without waiting, so only a recheck after the acquisition sees
+// the other turn's consumption.
+func TestPromptSession_ATurnReleasedBeforeAnotherNodeAcquiresIsCountedOnThatNode(t *testing.T) {
+	harness := newTurnSpendHarness(t, true)
+	shared := harness.ledger.(pendingConsumptionStore)
+	ledgerA := &markFailingLedger{
+		sharedFlakyLedger:  &sharedFlakyLedger{flakyLedger: &flakyLedger{ConsumptionLedger: harness.ledger}, shared: shared},
+		turnAdmissionStore: harness.ledger.(turnAdmissionStore),
+	}
+	harness.service.SetConsumptionLedger(ledgerA)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	sessionID := harness.spawn(t, ctx)
+	// 950 of 1000 spent: node a's turn is admitted, and its 150 tokens cross the cap.
+	harness.spendAccount1(t, 950)
+
+	nodeB := newTurnSpendNodeB(t, harness, NewAgentStore(harness.kv), sessionID)
+	gated := &gatedAdmissionLedger{
+		ConsumptionLedger:       harness.ledger,
+		pendingConsumptionStore: shared,
+		turnAdmissionStore:      harness.ledger.(turnAdmissionStore),
+		reached:                 make(chan struct{}, 1),
+		gate:                    make(chan struct{}),
+	}
+	nodeB.SetConsumptionLedger(gated)
+	t.Cleanup(func() {
+		harness.service.pendingLedger.stopDrainer()
+		nodeB.pendingLedger.stopDrainer()
+	})
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var turns atomic.Int32
+	harness.backend.beforePrompt = func() {
+		if turns.Add(1) == 1 {
+			entered <- struct{}{}
+			<-release
+		}
+	}
+
+	// Node a's ledger write fails; its pending marker is stored.
+	ledgerA.failing.Store(true)
+	first := make(chan error, 1)
+	go func() { first <- harness.prompt(ctx, sessionID) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("node a's turn never reached the backend")
+	}
+
+	second := make(chan error, 1)
+	go func() {
+		_, err := nodeB.PromptSession(ctx, &PromptSessionRequest{
+			SessionID: sessionID, Backend: "usage", ProjectID: "proj-1", Prompt: "do the thing",
+		})
+		second <- err
+	}()
+	select {
+	case <-gated.reached:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("node b's turn never reached its admission")
+	}
+
+	close(release)
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("node a's turn = %v, want it admitted under the cap", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("node a's turn never returned")
+	}
+	// Node a's entry is on the shared pending list, not in the ledger, and
+	// its admission is released: node b acquires without waiting.
+	close(gated.gate)
+
+	select {
+	case err := <-second:
+		var exhausted *AccountQuotaExhaustedError
+		if !stderrors.As(err, &exhausted) {
+			t.Fatalf("node b's turn = %v, want an *AccountQuotaExhaustedError: node a's turn spent the account before node b acquired", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("node b's turn never returned")
+	}
+	if got := turns.Load(); got != 1 {
+		t.Errorf("backend ran %d turns, want 1: the refused turn must not run", got)
+	}
+	marked, err := shared.PendingFor(ctx, "tenant-a", "acct-1")
+	if err != nil {
+		t.Fatalf("PendingFor: %v", err)
+	}
+	if len(marked) != 0 {
+		t.Errorf("shared pending entries = %d, want 0: node b's retry stores node a's entry", len(marked))
+	}
+}
