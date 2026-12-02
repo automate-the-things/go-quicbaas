@@ -126,7 +126,7 @@ func TestQRDBBackupServicerProxy_DelegatesToResolvedServicer(t *testing.T) {
 		verify:   &qrdbservice.VerifyResult{Valid: true, ChecksumMatch: true},
 		deleteEr: errors.New("delete refused"),
 	}
-	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}, list: []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{1: {}, 2: {}}}}}
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-durable"}, list: []*backup.Backup{{ID: "bk-1", Shards: map[uint64]*backup.ShardSnapshot{1: {}, 2: {}}}}, verify: &backup.VerificationResult{Valid: true, ChecksumValid: true}}
 	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
 	ctx := context.Background()
 
@@ -677,6 +677,68 @@ func TestQRDBBackupServicerProxy_RestoreRefusesTargetsOutsideBackup(t *testing.T
 	assert.Equal(t, []uint64{5}, targetErr.Missing)
 	assert.Equal(t, []uint64{0, 1}, targetErr.Have)
 	assert.Empty(t, durable.restores, "a refused restore must never reach the durable manager")
+}
+
+// With ValidateFirst set, a backup that fails verification is never
+// restored, so no shard is written.
+func TestQRDBBackupServicerProxy_RestoreValidateFirstVerifiesBeforeWriting(t *testing.T) {
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1", Checksum: "c1", Shards: map[uint64]*backup.ShardSnapshot{0: {}}}}}
+	p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+	ctx := context.Background()
+	opts := qrdbservice.RestoreOptions{BackupID: "bk-1", ValidateFirst: true}
+
+	// A checksum failure answers a checksum mismatch.
+	durable.verify = &backup.VerificationResult{Valid: false, ChecksumValid: false, Errors: []string{"shard 0 checksum mismatch"}}
+	res, err := p.RestoreBackup(ctx, opts)
+	assert.Nil(t, res)
+	var mismatch *qrdbservice.BackupChecksumMismatchError
+	require.True(t, errors.As(err, &mismatch), "checksum failure: got %v", err)
+	assert.Equal(t, "c1", mismatch.Expected)
+	assert.Equal(t, []string{"bk-1"}, durable.verifies)
+	assert.Empty(t, durable.restores, "an invalid backup must never reach the manager's restore")
+
+	// Any other verification failure answers a restore error naming the backup.
+	durable.verify = &backup.VerificationResult{Valid: false, ChecksumValid: true, Errors: []string{"decode error: bad"}}
+	res, err = p.RestoreBackup(ctx, opts)
+	assert.Nil(t, res)
+	var restoreErr *qrdbservice.BackupRestoreError
+	require.True(t, errors.As(err, &restoreErr), "invalid backup: got %v", err)
+	assert.Equal(t, "bk-1", restoreErr.BackupID)
+	assert.Contains(t, err.Error(), "decode error: bad")
+	assert.Empty(t, durable.restores, "an invalid backup must never reach the manager's restore")
+
+	// A verification that cannot run refuses the restore too.
+	verifyErr := errors.New("verify read failed")
+	durable.verifyErr = verifyErr
+	res, err = p.RestoreBackup(ctx, opts)
+	assert.Nil(t, res)
+	assert.ErrorIs(t, err, verifyErr)
+	restoreErr = nil
+	require.True(t, errors.As(err, &restoreErr), "verify error: got %v", err)
+	assert.Empty(t, durable.restores, "a backup that could not be verified must never be restored")
+	durable.verifyErr = nil
+
+	// No verification result is not a valid backup.
+	durable.verify = nil
+	res, err = p.RestoreBackup(ctx, opts)
+	assert.Nil(t, res)
+	require.Error(t, err)
+	assert.Empty(t, durable.restores, "a backup without a verification result must never be restored")
+
+	// A valid backup is restored.
+	durable.verify = &backup.VerificationResult{Valid: true, ChecksumValid: true}
+	res, err = p.RestoreBackup(ctx, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.ShardsRestored)
+	assert.Equal(t, []string{"bk-1"}, durable.restores)
+	assert.Len(t, durable.verifies, 5)
+
+	// Without ValidateFirst the restore does not verify first.
+	opts.ValidateFirst = false
+	_, err = p.RestoreBackup(ctx, opts)
+	require.NoError(t, err)
+	assert.Len(t, durable.verifies, 5, "a restore without ValidateFirst does not verify first")
+	assert.Len(t, durable.restores, 2)
 }
 
 func TestQRDBBackupServicerProxy_ListUsesDurableManager(t *testing.T) {
