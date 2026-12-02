@@ -129,8 +129,13 @@ func (s *Store) GetBinding(ctx context.Context, tenantID, projectID string) (*Pr
 // write. binding.WriteToken is left set only then: a write the backend
 // rejected (a compare-and-swap that did not apply) cannot land, so a context
 // error after that rejection, or a failed read on a retry round, returns with
-// an empty WriteToken and nothing to settle. Every other error returns a nil
-// record. A caller whose write
+// an empty WriteToken and nothing to settle.
+//
+// The project's delete fence is read after the slot and before the swap, so
+// a write that read the slot after a delete sealed it (SealBindingSlot) is
+// refused with *ProjectDeletingError, the record it would have replaced and
+// no token: nothing was written. Every other error returns a nil record. A
+// caller whose write
 // returned an error must settle it with SettleBindingWrite before treating
 // the binding as absent, because the write may still commit later.
 func (s *Store) PutBinding(ctx context.Context, tenantID string, binding *ProjectBinding) (*ProjectBinding, error) {
@@ -167,6 +172,17 @@ func (s *Store) PutBinding(ctx context.Context, tenantID string, binding *Projec
 			binding.Epoch = held.Epoch
 			prior = held
 			prior.ID = binding.ID
+		}
+		// The delete fence is read after the slot: a delete fences, then
+		// seals the slot, so a write whose slot read came after the seal
+		// sees the fence here, and one whose read came before it fails its
+		// swap.
+		fence, _, err := loadRecord[deleteFence](ctx, "PutBinding", store, deleteFenceKey(binding.ProjectID))
+		if err != nil {
+			return nil, err
+		}
+		if fenceHolds(fence, binding.ProjectID, s.now()) {
+			return prior, &ProjectDeletingError{TenantID: tenantID, ProjectID: binding.ProjectID}
 		}
 		binding.WriteToken = token
 		applied, err := storeRecord(ctx, "PutBinding", store, key, raw, binding)

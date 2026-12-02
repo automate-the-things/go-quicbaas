@@ -412,6 +412,18 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	binding.WriteToken = ""
 	prior, err := s.store.PutBinding(ctx, tenantID, binding)
 	if err != nil {
+		var deleting *sdlc.ProjectDeletingError
+		if errors.As(err, &deleting) {
+			// A delete fenced after the pre-check and before the write:
+			// nothing was written, but this bind's route (a fresh bind) or
+			// its retired delivery (a rebind) is put back.
+			detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), bindWithdrawTimeout)
+			defer cancel()
+			if undoErr := s.undoBindBehindDelete(detached, tenantID, binding.ProjectID, prior); undoErr != nil {
+				return nil, undoErr
+			}
+			return nil, err
+		}
 		if binding.WriteToken == "" {
 			// No write was attempted.
 			return nil, err
@@ -534,27 +546,42 @@ func (s *SDLCService) withdrawIfDeleting(ctx context.Context, tenantID string, b
 	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), bindWithdrawTimeout)
 	defer cancel()
 	withdrawn, err := s.store.WithdrawBinding(detached, tenantID, projectID, binding.WriteToken, prior)
-	if err == nil && withdrawn && prior == nil {
-		err = s.routes.Forget(detached, projectID, tenantID)
-	}
 	if err != nil {
 		s.logger.Error("sdlc: a bind behind a project delete could not be withdrawn; the binding may stand on a deleted project",
 			"tenant_id", tenantID, "project_id", projectID, "error", err)
 		return &sdlc.BindWithdrawError{TenantID: tenantID, ProjectID: projectID, Cause: err}
 	}
-	// A restored prior binding gets its delivery back: this bind may have
-	// retired it (a rebind to new forge coordinates) before the fence read.
-	if withdrawn && prior != nil {
-		if _, err := s.onboarder.Onboard(detached, tenantID, prior); err != nil {
-			s.logger.Error("sdlc: a restored binding behind a project delete could not be onboarded again; run onboard to restore its delivery",
-				"tenant_id", tenantID, "project_id", projectID, "error", err)
-			return &sdlc.BindWithdrawError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	if withdrawn {
+		if err := s.undoBindBehindDelete(detached, tenantID, projectID, prior); err != nil {
+			return err
 		}
 	}
 	if readErr != nil {
 		return readErr
 	}
 	return &sdlc.ProjectDeletingError{TenantID: tenantID, ProjectID: projectID}
+}
+
+// undoBindBehindDelete puts the rest back once a bind behind a project delete
+// leaves no binding of its own: a fresh bind (prior nil) forgets the route it
+// recorded, and a rebind onboards the prior binding again, because this bind
+// may have retired its delivery (a rebind to new forge coordinates) before
+// the fence read. A failure is logged and returned as *sdlc.BindWithdrawError.
+func (s *SDLCService) undoBindBehindDelete(ctx context.Context, tenantID, projectID string, prior *sdlc.ProjectBinding) error {
+	if prior == nil {
+		if err := s.routes.Forget(ctx, projectID, tenantID); err != nil {
+			s.logger.Error("sdlc: a bind behind a project delete could not be withdrawn; the binding may stand on a deleted project",
+				"tenant_id", tenantID, "project_id", projectID, "error", err)
+			return &sdlc.BindWithdrawError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+		}
+		return nil
+	}
+	if _, err := s.onboarder.Onboard(ctx, tenantID, prior); err != nil {
+		s.logger.Error("sdlc: a restored binding behind a project delete could not be onboarded again; run onboard to restore its delivery",
+			"tenant_id", tenantID, "project_id", projectID, "error", err)
+		return &sdlc.BindWithdrawError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	return nil
 }
 
 // checkReviewerSecrets refuses a binding that names a reviewer profile whose

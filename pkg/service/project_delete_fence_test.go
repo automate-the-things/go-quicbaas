@@ -383,6 +383,9 @@ func TestSDLCService_BindFencedBeforeItsWriteIsRefusedUnwritten(t *testing.T) {
 		if _, err := rig.svc.Bind(ctx, sdlcTestTenant, rig.binding(), BindOptions{}); err != nil {
 			t.Fatalf("Bind: %v", err)
 		}
+		// The route index lives in the package's shared node: the route
+		// of the binding this test leaves standing is removed after it.
+		t.Cleanup(func() { _ = rig.svc.Routes().Forget(context.Background(), sdlcTestProject, sdlcTestTenant) })
 		original, err := rig.store.GetBinding(ctx, sdlcTestTenant, sdlcTestProject)
 		if err != nil {
 			t.Fatal(err)

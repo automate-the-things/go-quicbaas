@@ -106,3 +106,50 @@ func (s *Store) SettleBindingWrite(ctx context.Context, tenantID, projectID, wri
 	}
 	return false, &VersionConflictError{Entity: bindingEntityName, TenantID: tenantID, ID: projectID}
 }
+
+// SealBindingSlot moves projectID's empty binding slot to fresh bytes. A
+// project delete calls it right after placing its fence: the slot then holds
+// bytes no earlier write read, so a binding write still pending from before
+// (an abandoned bind's) can never apply, and every later write reads the
+// fence after loading the slot (PutBinding) and is refused. A slot holding
+// the project's binding is reported as bound, with nothing written; another
+// project's record in the slot is *VersionConflictError.
+func (s *Store) SealBindingSlot(ctx context.Context, tenantID, projectID string) (bound bool, err error) {
+	if err := validateKeySegment("project_id", projectID); err != nil {
+		return false, err
+	}
+	store, err := s.guardedKV(ctx, "SealBindingSlot", tenantID)
+	if err != nil {
+		return false, err
+	}
+	key := bindingKey(projectID)
+	for attempt := 0; attempt < fenceWriteAttempts; attempt++ {
+		held, raw, err := loadRecord[ProjectBinding](ctx, "SealBindingSlot", store, key)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case held != nil && held.ProjectID == projectID:
+			return true, nil
+		case held != nil && held.ProjectID != "":
+			return false, &VersionConflictError{Entity: bindingEntityName, TenantID: tenantID, ID: projectID}
+		}
+		marker, err := newBindingVoid()
+		if err != nil {
+			return false, backendError("SealBindingSlot.token", err)
+		}
+		applied, err := storeRecord(ctx, "SealBindingSlot", store, key, raw, marker)
+		if err != nil {
+			return false, err
+		}
+		if applied {
+			return false, nil
+		}
+		if ctx.Err() != nil {
+			return false, backendError("SealBindingSlot", ctx.Err())
+		}
+		// The slot moved, perhaps because a pending write just committed;
+		// the next round reads it again.
+	}
+	return false, &VersionConflictError{Entity: bindingEntityName, TenantID: tenantID, ID: projectID}
+}
