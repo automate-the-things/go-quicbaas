@@ -205,17 +205,22 @@ func TestMeasurementLogStore_FailedSaveRefusesTheLaunch(t *testing.T) {
 	// The in-memory log still matches the PCR, so evidence replays.
 	replaysTPM(t, rt.log.Entries(), tpm)
 
-	// The stored log is behind the PCR; a restart drops it and anchors anew.
+	// The stored log is behind the PCR; a restart drops it, and the register
+	// is not at reset, so the next launch is refused until the next boot.
 	store.saveErr = nil
-	restarted, _ := newStoredLogRuntime(t, tpm, store)
-	if _, err := restarted.Run(ctx, measuredTestSpec("c")); err != nil {
-		t.Fatalf("Run: %v", err)
+	restarted, restartedBase := newStoredLogRuntime(t, tpm, store)
+	_, err := restarted.Run(ctx, measuredTestSpec("c"))
+	if !errors.Is(err, ErrMeasurementRegisterNotReset) {
+		t.Fatalf("Run = %v, want ErrMeasurementRegisterNotReset", err)
 	}
-	entries := restarted.log.Entries()
-	if len(entries) != 2 || entries[0].Kind != MeasurementLogAnchor {
-		t.Fatalf("a stored log behind the PCR must be dropped: %+v", entries)
+	if n := len(restarted.log.Entries()); n != 0 {
+		t.Fatalf("a refused launch left %d log entries", n)
 	}
-	replaysTPM(t, entries, tpm)
+	if n := len(restartedBase.runSpecs); n != 0 {
+		t.Fatalf("%d containers started after the refused launch, want 0", n)
+	}
+	// The first runtime's log still matches the unchanged PCR.
+	replaysTPM(t, rt.log.Entries(), tpm)
 }
 
 func TestMeasurementLogStore_TamperedLogIsDropped(t *testing.T) {

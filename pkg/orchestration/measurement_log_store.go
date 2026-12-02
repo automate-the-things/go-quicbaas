@@ -30,8 +30,9 @@ type MeasurementLogStore interface {
 // a failed write refuses the launch. The stored log is restored on the
 // first measured launch only if it still replays to the PCR values the TPM
 // holds: a log from an earlier boot (the PCRs were reset) or one left
-// behind by a failed write is dropped, and the log starts again from an
-// anchor read from the TPM.
+// behind by a failed write is dropped. After a reset the log starts again
+// from a zero anchor; a dropped log whose register is not at reset means
+// measured launches are refused until the next boot.
 func WithMeasurementLogStore(store MeasurementLogStore) TPMAttestingOption {
 	return func(r *TPMAttestingRuntime) { r.logStore = store }
 }
@@ -78,7 +79,7 @@ func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 	}
 	if len(entries) > 0 {
 		if reason := r.replaysCurrentPCRs(entries); reason != nil {
-			r.logger.Warnf("measured launch: stored measurement log dropped (%v); the log starts again from the TPM's PCRs", reason)
+			r.logger.Warnf("measured launch: stored measurement log dropped (%v); measured launches are refused until the launch register is at its reset value", reason)
 		} else if !r.log.adopt(entries) {
 			r.logger.Warnf("measured launch: stored measurement log not restored: the node log already holds entries")
 		} else {

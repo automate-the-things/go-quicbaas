@@ -279,25 +279,29 @@ func TestTPMAttestingRuntime_AttestReplaysMeasurementLog(t *testing.T) {
 		}
 	})
 
-	t.Run("RegisterInUseAtStartIsAnchored", func(t *testing.T) {
-		// A node agent that restarts finds the application PCR already
-		// extended: the log anchors at that value and replays from it.
+	t.Run("RegisterNotAtResetIsRefused", func(t *testing.T) {
+		// A node agent that finds the application PCR already extended, with
+		// no stored log that replays to it, refuses the launch before any
+		// extend: the log only anchors at the reset value.
 		tpm := newFakeHostTPM()
 		before := bytes.Repeat([]byte{0x5A}, sha256.Size)
 		tpm.setPCR(uint32(MeasurementPCRDefault), before)
-		rt, _ := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
 			7:                             zero,
 			uint32(MeasurementPCRDefault): expectedExtend(before, measurement),
 		})
-		if _, err := rt.Run(t.Context(), spec); err != nil {
-			t.Fatalf("Run: %v", err)
+		_, err := rt.Run(t.Context(), spec)
+		if !errors.Is(err, ErrMeasurementFailed) || !errors.Is(err, ErrMeasurementRegisterNotReset) {
+			t.Fatalf("Run = %v, want ErrMeasurementFailed and ErrMeasurementRegisterNotReset", err)
 		}
-		evidence, err := rt.Attest(t.Context(), spec, "container-1")
-		if err != nil {
-			t.Fatalf("Attest: %v", err)
+		if got := tpm.pcr(uint32(MeasurementPCRDefault)); !bytes.Equal(got, before) {
+			t.Fatalf("PCR = %x, want it unextended at %x", got, before)
 		}
-		if !bytes.Equal(evidence.MeasurementLog[0].Base, before) {
-			t.Fatalf("anchor base = %x, want %x", evidence.MeasurementLog[0].Base, before)
+		if n := len(rt.log.Entries()); n != 0 {
+			t.Fatalf("a refused launch left %d log entries", n)
+		}
+		if n := len(base.runSpecs); n != 0 {
+			t.Fatalf("%d containers started, want 0", n)
 		}
 	})
 
@@ -424,4 +428,37 @@ func TestReplayMeasurementLog_RefusesAlteredLaunchFields(t *testing.T) {
 			t.Fatalf("expected *MeasurementLogError, got %v", err)
 		}
 	})
+}
+
+// TestReplayMeasurementLog_RefusesANonZeroAnchor: a producer that drops a
+// launch and re-anchors the register at the value after it would hide that
+// launch's record while later launches still replay to the quoted PCR. Only
+// a zero anchor is accepted.
+func TestReplayMeasurementLog_RefusesANonZeroAnchor(t *testing.T) {
+	a := measuredTestSpec("a")
+	b := measuredTestSpec("b")
+	entryA := launchEntry(t, a, measuredTestPolicy(a, ""))
+	entryB := launchEntry(t, b, measuredTestPolicy(b, ""))
+	zero := make([]byte, sha256.Size)
+
+	full := ChainMeasurementLog([]MeasurementLogEntry{
+		{Kind: MeasurementLogAnchor, Base: zero, PCR: MeasurementPCRDefault, Bank: DefaultMeasurementBank},
+		entryA, entryB,
+	})
+	if _, err := ReplayMeasurementLog(full, MeasurementPCRDefault, DefaultMeasurementBank); err != nil {
+		t.Fatalf("a zero-anchored log must replay: %v", err)
+	}
+
+	truncated := ChainMeasurementLog([]MeasurementLogEntry{
+		{Kind: MeasurementLogAnchor, Base: expectedExtend(zero, entryA.Measurement), PCR: MeasurementPCRDefault, Bank: DefaultMeasurementBank},
+		entryB,
+	})
+	var logErr *MeasurementLogError
+	_, err := ReplayMeasurementLog(truncated, MeasurementPCRDefault, DefaultMeasurementBank)
+	if !errors.As(err, &logErr) {
+		t.Fatalf("expected *MeasurementLogError for a non-zero anchor, got %v", err)
+	}
+	if logErr.Sequence != 0 {
+		t.Fatalf("error names sequence %d, want 0", logErr.Sequence)
+	}
 }
