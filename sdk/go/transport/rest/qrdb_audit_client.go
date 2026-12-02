@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 
 	qrdbaudit "github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -40,14 +41,15 @@ func (c *QRDBAuditClient) EmitAudit(context.Context, qrdbtransport.AuditEvent) e
 }
 
 // QueryAudit is GET /v1/audit/events with go-qrdb's query parameters.
+// From and To are sent as RFC 3339 with fractional seconds, so a sub-second
+// range reaches the server unchanged.
 func (c *QRDBAuditClient) QueryAudit(ctx context.Context, f qrdbtransport.AuditFilter) (*qrdbtransport.AuditPage, error) {
-	const layout = "2006-01-02T15:04:05Z"
 	q := url.Values{}
 	if !f.From.IsZero() {
-		q.Set("from", f.From.UTC().Format(layout))
+		q.Set("from", f.From.UTC().Format(time.RFC3339Nano))
 	}
 	if !f.To.IsZero() {
-		q.Set("to", f.To.UTC().Format(layout))
+		q.Set("to", f.To.UTC().Format(time.RFC3339Nano))
 	}
 	for k, v := range map[string]string{
 		"actor":     f.Actor,
