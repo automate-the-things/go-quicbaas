@@ -263,6 +263,8 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		Quotas:   quotas,
 		Created:  now,
 		Updated:  now,
+
+		Provisioning: true,
 	}
 
 	// Engine-side provisioning: create the tenant in the qrdb engine FIRST
@@ -362,6 +364,23 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
 		}
 	}
+
+	// Record the creation complete as its last write. Until this succeeds the
+	// record says the tenant is still being created, so a client that met a
+	// 409 on a retry can tell a running or failed creation from a finished
+	// one; readable roles alone cannot, because the prompt seed after them can
+	// still fail and roll everything back.
+	ready := *tenant
+	ready.Provisioning = false
+	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
+		cleanupCtx := context.WithoutCancel(ctx)
+		var unseed error
+		if m.roleSeeder != nil {
+			unseed = m.roleSeeder.DeleteBuiltInRoles(cleanupCtx, tenantID)
+		}
+		return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(cleanupCtx, tenantID)), dberrors.ErrStorage, "iam.CreateTenant", "failed to record tenant creation complete")
+	}
+	tenant = &ready
 
 	// The tenant now exists and is fully seeded. Observers follow it through
 	// even when the caller has gone, and cannot undo it.

@@ -88,6 +88,13 @@ type Tenant struct {
 
 	// Updated is the last modification timestamp
 	Updated time.Time `json:"updated" yaml:"updated"`
+
+	// Provisioning is set while CreateTenant is still running its steps and
+	// cleared, as the creation's last write, once every step has succeeded.
+	// A record that carries it is a creation in progress, or one whose
+	// rollback failed, and not a usable tenant. Records written before the
+	// field existed read as complete.
+	Provisioning bool `json:"provisioning,omitempty" yaml:"provisioning,omitempty"`
 }
 
 // TenantSettings contains tenant-specific configuration options.

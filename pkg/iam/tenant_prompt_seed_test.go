@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -189,6 +190,145 @@ func TestCreateTenant_RoleSeedFailureAfterCancelRollsBack(t *testing.T) {
 	}
 	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
 		t.Fatal("catalog record survived a failed role seed on a cancelled request")
+	}
+}
+
+// pausingPromptSeeder blocks the prompt seed after the roles exist, so a test
+// can look at the tenant while its creation is still running.
+type pausingPromptSeeder struct {
+	entered chan struct{}
+	release chan error
+}
+
+func (s pausingPromptSeeder) SeedTenant(_ context.Context, _ string) error {
+	s.entered <- struct{}{}
+	return <-s.release
+}
+
+// tenantJSON returns the tenant as the REST GET serves it.
+func tenantJSON(t *testing.T, tenant *Tenant) map[string]interface{} {
+	t.Helper()
+	raw, err := json.Marshal(tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// failingUpdateStorage is a store that cannot record the creation's last write.
+type failingUpdateStorage struct {
+	TenantStorage
+	err error
+}
+
+func (s failingUpdateStorage) UpdateTenant(context.Context, *Tenant) error {
+	return s.err
+}
+
+func TestCreateTenant_InProgressTenantReadsAsProvisioning(t *testing.T) {
+	mgr := newTestTenantManager()
+	roles := &cancelAwareRoleSeeder{roles: map[string]bool{}}
+	mgr.SetRoleSeeder(roles)
+	seeder := pausingPromptSeeder{entered: make(chan struct{}), release: make(chan error, 1)}
+	mgr.SetPromptSeeder(seeder)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+		done <- err
+	}()
+	<-seeder.entered
+
+	if !roles.roles["burnin"] {
+		t.Fatal("built-in roles not seeded before the prompt seed")
+	}
+	got, err := mgr.GetTenant(context.Background(), "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant during creation: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Error("a tenant whose creation is still running reads as complete, so a retried create cannot tell it from a finished one")
+	}
+
+	boom := errors.New("prompt store sealed")
+	seeder.release <- boom
+	err = <-done
+	if !errors.Is(err, boom) {
+		t.Fatalf("CreateTenant error = %v, want %v", err, boom)
+	}
+	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
+		t.Error("tenant still readable after its creation failed")
+	}
+	if roles.roles["burnin"] {
+		t.Error("built-in roles left behind after the creation failed")
+	}
+}
+
+func TestCreateTenant_CompletedTenantClearsProvisioning(t *testing.T) {
+	mgr := newTestTenantManager()
+	roles := &cancelAwareRoleSeeder{roles: map[string]bool{}}
+	mgr.SetRoleSeeder(roles)
+	seeder := pausingPromptSeeder{entered: make(chan struct{}), release: make(chan error, 1)}
+	mgr.SetPromptSeeder(seeder)
+
+	done := make(chan error, 1)
+	created := make(chan *Tenant, 1)
+	go func() {
+		tenant, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+		created <- tenant
+		done <- err
+	}()
+	<-seeder.entered
+
+	got, err := mgr.GetTenant(context.Background(), "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant during creation: %v", err)
+	}
+	if tenantJSON(t, got)["provisioning"] != true {
+		t.Error("a tenant whose creation is still running reads as complete, so a retried create cannot tell it from a finished one")
+	}
+
+	seeder.release <- nil
+	returned := <-created
+	if err := <-done; err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	if returned == nil {
+		t.Fatal("CreateTenant returned no tenant")
+	}
+	if _, ok := tenantJSON(t, returned)["provisioning"]; ok {
+		t.Error("the tenant CreateTenant returned still reads as being created")
+	}
+	got, err = mgr.GetTenant(context.Background(), "burnin")
+	if err != nil {
+		t.Fatalf("GetTenant after creation: %v", err)
+	}
+	if _, ok := tenantJSON(t, got)["provisioning"]; ok {
+		t.Error("a completed tenant still reads as being created")
+	}
+}
+
+func TestCreateTenant_CompletionMarkerFailureRollsBack(t *testing.T) {
+	boom := errors.New("catalog sealed")
+	mgr := NewDefaultTenantManager(failingUpdateStorage{TenantStorage: newMockTenantStorage(), err: boom})
+	order := &seedOrder{}
+	mgr.SetRoleSeeder(orderedRoleSeeder{order: order})
+	mgr.SetPromptSeeder(orderedPromptSeeder{order: order})
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{ID: "burnin", Name: "Burn-in"})
+	if !errors.Is(err, boom) {
+		t.Fatalf("CreateTenant error = %v, want %v: a creation whose completion could not be recorded was reported as created", err, boom)
+	}
+	if _, err := mgr.GetTenant(context.Background(), "burnin"); err == nil {
+		t.Error("tenant still readable after its completion could not be recorded")
+	}
+	want := []string{"roles:burnin", "prompts:burnin", "unroles:burnin"}
+	if !slices.Equal(order.steps, want) {
+		t.Errorf("steps = %v, want %v", order.steps, want)
 	}
 }
 
