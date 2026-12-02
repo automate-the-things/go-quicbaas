@@ -795,6 +795,101 @@ func TestAMQPHandler_BacklogLargerThanDeliveryBuffer(t *testing.T) {
 	}
 }
 
+// consumeThreeAckFirst declares queue u on s1, publishes u1, u2 and u3,
+// consumes them with acknowledgements on and acknowledges only the first.
+func consumeThreeAckFirst(t *testing.T, ctx context.Context, handler *AMQPHandler, s1 *websocket.Conn) {
+	t.Helper()
+	if err := s1.Write(ctx, websocket.MessageBinary, buildQueueDeclareFrame(1, "u", false, false, false)); err != nil {
+		t.Fatalf("Write Queue.Declare failed: %v", err)
+	}
+	if _, _, err := s1.Read(ctx); err != nil {
+		t.Fatalf("Read Queue.Declare-Ok failed: %v", err)
+	}
+	for _, body := range []string{"u1", "u2", "u3"} {
+		handler.Hub().Publish("u", []byte(body), 0, false)
+	}
+	if err := s1.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(1, "u", "c1", false)); err != nil {
+		t.Fatalf("Write Basic.Consume failed: %v", err)
+	}
+	if got := readAMQPBodies(t, ctx, handler, s1, 3); strings.Join(got, ",") != "u1,u2,u3" {
+		t.Fatalf("s1 bodies = %q, want u1, u2, u3", got)
+	}
+	if err := s1.Write(ctx, websocket.MessageBinary, buildBasicAckFrame(1, 1)); err != nil {
+		t.Fatalf("Write Basic.Ack failed: %v", err)
+	}
+}
+
+// expectRequeuedU2U3 consumes queue u on s2 without acknowledgements and
+// expects exactly u2 and u3, in order.
+func expectRequeuedU2U3(t *testing.T, ctx context.Context, handler *AMQPHandler, s2 *websocket.Conn) {
+	t.Helper()
+	if err := s2.Write(ctx, websocket.MessageBinary, buildBasicConsumeFrame(1, "u", "c2", true)); err != nil {
+		t.Fatalf("Write Basic.Consume failed: %v", err)
+	}
+	if got := readAMQPBodies(t, ctx, handler, s2, 2); strings.Join(got, ",") != "u2,u3" {
+		t.Fatalf("s2 bodies = %q, want u2, u3", got)
+	}
+	quiet, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	for {
+		_, data, err := s2.Read(quiet)
+		if err != nil {
+			return
+		}
+		for _, frame := range splitAMQPTestFrames(t, handler, data) {
+			if frame.Type == FrameBody {
+				t.Fatalf("s2 got an extra body %q", frame.Payload)
+			}
+		}
+	}
+}
+
+// TestAMQPHandler_UnackedDeliveriesRequeuedOnClose closes a connection
+// holding two unacknowledged deliveries: another consumer receives them.
+func TestAMQPHandler_UnackedDeliveriesRequeuedOnClose(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s1, s1Done := startAMQPTestConn(t, handler, "s1")
+	consumeThreeAckFirst(t, ctx, handler, s1)
+	closeAndAwaitHandler(t, s1, s1Done)
+
+	s2, _ := startAMQPTestConn(t, handler, "s2")
+	expectRequeuedU2U3(t, ctx, handler, s2)
+}
+
+// TestAMQPHandler_UnackedDeliveriesRequeuedOnChannelClose closes the channel
+// holding two unacknowledged deliveries: another consumer receives them.
+func TestAMQPHandler_UnackedDeliveriesRequeuedOnChannelClose(t *testing.T) {
+	handler := NewAMQPHandler(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	s1, _ := startAMQPTestConn(t, handler, "s1")
+	consumeThreeAckFirst(t, ctx, handler, s1)
+	if err := s1.Write(ctx, websocket.MessageBinary, buildChannelCloseFrame(1)); err != nil {
+		t.Fatalf("Write Channel.Close failed: %v", err)
+	}
+	// Consume-Ok may still be unread, so read until Channel.Close-Ok.
+	for closed := false; !closed; {
+		_, data, err := s1.Read(ctx)
+		if err != nil {
+			t.Fatalf("Read Channel.Close-Ok failed: %v", err)
+		}
+		for _, frame := range splitAMQPTestFrames(t, handler, data) {
+			if frame.Type == FrameMethod && len(frame.Payload) >= 4 &&
+				binary.BigEndian.Uint16(frame.Payload[0:2]) == ClassChannel &&
+				binary.BigEndian.Uint16(frame.Payload[2:4]) == MethodChannelCloseOk {
+				closed = true
+			}
+		}
+	}
+
+	s2, _ := startAMQPTestConn(t, handler, "s2")
+	expectRequeuedU2U3(t, ctx, handler, s2)
+}
+
 func TestAMQPHandler_HandleConnection_ProtocolHeader(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	handlerDone := make(chan error, 1)
