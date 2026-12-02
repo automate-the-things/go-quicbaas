@@ -298,9 +298,15 @@ func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 		if nonGatingJobs[name] {
 			continue
 		}
-		if tiers[name] != "code" {
+		// Integration is the full tier (TestIntegrationRunsOnTheFullTierOnly);
+		// every other job here is gated as `code`.
+		want := "code"
+		if name == "integration" {
+			want = "full"
+		}
+		if tiers[name] != want {
 			t.Errorf("job %q skips on a docs-only pull request, so its check line "+
-				"in %s must be `code`, not %q", name, gateJobName, tiers[name])
+				"in %s must be `%s`, not %q", name, gateJobName, want, tiers[name])
 		}
 	}
 }
