@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -459,16 +460,17 @@ func retryUnavailable(ctx context.Context, op func() error) error {
 }
 
 // CreatedOnRetry reports whether a create's 409 Conflict may be the caller's
-// own resource, and returns that resource's id. A create whose earlier attempt
-// failed on the client (a timeout, a dropped connection) may still have
-// succeeded on the server, so the retry's 409 can name the resource that
-// earlier attempt made. It returns the id and true only for a retry
-// (attempt > 0) answered 409 whose request body names a non-empty string
+// own resource, and returns that resource's id. Only a retry whose previous
+// attempt got no HTTP response at all (a client timeout, a dropped connection)
+// may have been completed by the server unseen, so only that retry's 409 can
+// name the resource the earlier attempt made. An attempt that got any answer,
+// a 500 included, failed and its failure stands. It returns the id and true
+// only for a retry (attempt > 0) after an attempt with no response
+// (prevNoResponse), answered 409, whose request body names a non-empty string
 // "id"; the caller must still confirm the resource by reading it back before
-// treating the create as done. A first attempt's 409 is a real conflict and
-// every other status is not a conflict: both return "", false.
-func CreatedOnRetry(attempt, status int, body interface{}) (string, bool) {
-	if attempt <= 0 || status != http.StatusConflict {
+// treating the create as done. Every other case returns "", false.
+func CreatedOnRetry(attempt, status int, prevNoResponse bool, body interface{}) (string, bool) {
+	if !prevNoResponse || attempt <= 0 || status != http.StatusConflict {
 		return "", false
 	}
 	var id string
@@ -482,6 +484,48 @@ func CreatedOnRetry(attempt, status int, body interface{}) (string, bool) {
 		return "", false
 	}
 	return id, true
+}
+
+// RequestFieldsMatch reports whether got holds every field of the request req.
+// A resource found on a retry counts as the caller's only if it holds what the
+// caller asked for. req is normalized through JSON (so map[string]string,
+// []string and numbers compare like decoded JSON); an empty or unencodable
+// request matches nothing. Nested objects match when every requested key
+// matches (extra keys in got, such as server defaults, are fine); any other
+// value must be deeply equal.
+func RequestFieldsMatch(req interface{}, got map[string]interface{}) bool {
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return false
+	}
+	var want map[string]interface{}
+	if err := json.Unmarshal(raw, &want); err != nil || len(want) == 0 {
+		return false
+	}
+	return subsetMatch(want, got)
+}
+
+// subsetMatch reports whether every key of want is in got with a matching
+// value, recursing into nested objects.
+func subsetMatch(want, got map[string]interface{}) bool {
+	for k, wv := range want {
+		gv, ok := got[k]
+		if !ok {
+			return false
+		}
+		wm, wIsMap := wv.(map[string]interface{})
+		gm, gIsMap := gv.(map[string]interface{})
+		if wIsMap && gIsMap {
+			if !subsetMatch(wm, gm) {
+				return false
+			}
+			continue
+		}
+		if !reflect.DeepEqual(wv, gv) {
+			return false
+		}
+	}
+	return true
 }
 
 // getJSON GETs rawURL with bearer and returns the response body, or an
