@@ -151,6 +151,42 @@ func TestXKMSBackend_DeletingAnUncachedEncodedLegacyKeyReleasesItsRecord(t *test
 	require.Error(t, err)
 }
 
+// A failed delete of an owned key is never retried under the legacy
+// symmetric type: a native key stored there under the same name is another
+// writer's, so it survives, the delete reports the failure and the owned key
+// keeps its ownership record.
+func TestXKMSBackend_AFailedDeleteNeverFallsBackToAnUnownedLegacyKey(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	const name = "owned-key"
+	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{CN: name, SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM})
+	require.NoError(t, err)
+	// An unrelated native key under the legacy type and the same name.
+	seedLegacySymmetricKey(t, backend, name, 1, []byte("another writer's data"))
+
+	orig := xkmsDeleteKey
+	t.Cleanup(func() { xkmsDeleteKey = orig })
+	xkmsDeleteKey = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
+		if attrs.KeyType != legacySymmetricKeyType {
+			return fmt.Errorf("remove key file: %w", os.ErrPermission)
+		}
+		return orig(ctx, attrs)
+	}
+
+	err = backend.DeleteKey(ctx, name)
+	require.Error(t, err, "the owned key's failed delete must be reported")
+
+	xkmsDeleteKey = orig
+	_, err = dbxkms.Encrypt(ctx, "software:encryption:aes256-gcm:"+name, []byte("probe"), &xkmssdk.EncryptOptions{})
+	require.NoError(t, err, "the unowned legacy-type key must not be deleted")
+	_, err = backend.GetKeyMetadata(ctx, name)
+	require.NoError(t, err, "the owned key keeps its ownership record")
+}
+
 // A key stored before the upgrade, and the data it encrypted, stay usable
 // after it: the backend finds the key under its old type, decrypts what it
 // encrypted, encrypts new data with it and deletes it.

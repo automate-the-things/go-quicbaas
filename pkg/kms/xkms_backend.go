@@ -1012,10 +1012,14 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// Delete from go-xkms using attributes.
 	// go-xkms resolves the backend from attrs.Backend and falls back to its
 	// default backend, not to StoreType; delete from this backend.
-	// A symmetric key stored under the legacy type is deleted there.
+	// attrs is the one identity whose ownership verified (ownedXKMSKeyAttrs
+	// resolves an owned key stored under the legacy symmetric type), and only
+	// it is deleted: a failure is never retried under the other type, whose
+	// key may be another writer's.
+	attrs = kb.literalSymmetricKeyAttrs(ctx, attrs)
 	del := *attrs
 	del.Backend = string(kb.backendType)
-	if err := kb.deleteSymmetricAware(ctx, &del); err != nil {
+	if err := xkmsDeleteKey(ctx, &del); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,
@@ -1053,22 +1057,32 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	return nil
 }
 
-// deleteSymmetricAware deletes the key attrs names and, when attrs is a
-// symmetric key under symmetricKeyType that could not be deleted, the same
-// key under legacySymmetricKeyType. go-xkms's not-found error is not one this
-// package can match, so any failure tries the legacy type; when that fails
-// too, the first error is returned.
-func (kb *XKMSBackend) deleteSymmetricAware(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	err := xkms.DeleteKey(ctx, attrs)
-	if err == nil || attrs.KeyType != symmetricKeyType {
-		return err
+// xkmsDeleteKey is pkg/xkms's key delete; tests replace it to inject the
+// storage faults go-xkms returns.
+var xkmsDeleteKey = xkms.DeleteKey
+
+// literalSymmetricKeyAttrs resolves the type a literal (unencoded) symmetric
+// key name is stored under. A literal name carries no ownership record, so
+// ownedXKMSKeyAttrs vouches for its current type whether or not material is
+// stored there; when the current type confirms no material and the legacy
+// type holds the key, the legacy identity is the key to delete. Encoded
+// names, and any lookup that does not confirm absence, keep attrs.
+func (kb *XKMSBackend) literalSymmetricKeyAttrs(ctx context.Context, attrs *kctypes.KeyAttributes) *kctypes.KeyAttributes {
+	if attrs.KeyType != symmetricKeyType {
+		return attrs
+	}
+	if _, encoded := decodeXKMSKeyName(attrs.CN); encoded {
+		return attrs
+	}
+	if _, err := xkms.GetSymmetricKey(ctx, kb.xkmsKeyIdentity(attrs)); err == nil || !isXKMSMaterialAbsent(err) {
+		return attrs
 	}
 	legacy := *attrs
 	legacy.KeyType = legacySymmetricKeyType
-	if legacyErr := xkms.DeleteKey(ctx, &legacy); legacyErr == nil {
-		return nil
+	if _, err := xkms.GetSymmetricKey(ctx, kb.xkmsKeyIdentity(&legacy)); err != nil {
+		return attrs
 	}
-	return err
+	return &legacy
 }
 
 // releaseStaleXKMSKeyRecords drops the ownership records of keyID's encoded
