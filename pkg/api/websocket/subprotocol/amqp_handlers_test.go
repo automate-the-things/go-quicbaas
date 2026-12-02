@@ -2500,7 +2500,10 @@ func TestAMQPHandler_ExclusiveQueueLockedToOwner(t *testing.T) {
 	if body, ok := a.get(sa, "x"); !ok || string(body) != "m1" {
 		t.Fatalf("owner Basic.Get = %q, %v; want %q", body, ok, "m1")
 	}
-	a.declare(sa, "x")
+	frames = a.call(sa, ClassQueue, MethodQueueDeclare, queueArgs("x", 0x04, true))
+	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+		t.Fatalf("owner exclusive Queue.Declare again: got %d frames, want Declare-Ok", len(frames))
+	}
 	a.consume(sa, "x", "c")
 	frames = a.call(sa, ClassQueue, MethodQueueDelete, queueArgs("x", 0, false))
 	if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeleteOk {
@@ -2669,6 +2672,68 @@ func TestAMQPHandler_AutoDeleteQueueDeletedWithLastConsumer(t *testing.T) {
 	if q.h.lookupQueue("keep") == nil {
 		t.Error("plain queue keep was deleted when its consumer was cancelled")
 	}
+}
+
+// TestAMQPHandler_QueueRedeclareIncompatibleFlags: a Queue.Declare of an
+// existing queue whose durable, exclusive or auto-delete flag differs is
+// refused with PRECONDITION_FAILED and leaves the queue unchanged; a
+// passive declare and Basic.Consume only look the queue up.
+func TestAMQPHandler_QueueRedeclareIncompatibleFlags(t *testing.T) {
+	a := newAMQPQueueTest(t)
+	b := &amqpQueueTest{t: t, h: a.h, session: newGrantedSession("other", "amqp", nil)}
+	sa, _ := a.newState()
+	sb, _ := b.newState()
+
+	declareFlags := func(qt *amqpQueueTest, state *amqpClientState, name string, flags byte) []*AMQPFrame {
+		t.Helper()
+		args := &bytes.Buffer{}
+		_ = binary.Write(args, binary.BigEndian, uint16(0))
+		writeShortString(args, name)
+		args.WriteByte(flags)
+		writeTable(args, nil)
+		return qt.call(state, ClassQueue, MethodQueueDeclare, args.Bytes())
+	}
+	wantCode := func(what string, frames []*AMQPFrame, code uint16) {
+		t.Helper()
+		if len(frames) != 1 {
+			t.Errorf("%s: got %d frames, want one Channel.Close", what, len(frames))
+			return
+		}
+		p := frames[0].Payload
+		if len(p) < 6 ||
+			binary.BigEndian.Uint16(p[0:2]) != ClassChannel ||
+			binary.BigEndian.Uint16(p[2:4]) != MethodChannelClose ||
+			binary.BigEndian.Uint16(p[4:6]) != code {
+			t.Errorf("%s: reply is not Channel.Close %d (payload % x)", what, code, p)
+		}
+	}
+	wantOk := func(what string, frames []*AMQPFrame) {
+		t.Helper()
+		if len(frames) != 1 || binary.BigEndian.Uint16(frames[0].Payload[2:4]) != MethodQueueDeclareOk {
+			t.Errorf("%s: got %d frames, want one Declare-Ok", what, len(frames))
+		}
+	}
+	freshA := func() *amqpClientState { s, _ := a.newState(); return s }
+	freshB := func() *amqpClientState { s, _ := b.newState(); return s }
+
+	wantOk("declare shared", declareFlags(a, sa, "shared", 0))
+	wantCode("exclusive redeclare", declareFlags(b, sb, "shared", 0x04), PreconditionFailed)
+	a.h.queuesMu.Lock()
+	if q := a.h.queues["shared"]; q == nil || q.exclusive || q.owner != "" {
+		t.Errorf("an exclusive redeclare changed queue shared: %+v", q)
+	}
+	a.h.queuesMu.Unlock()
+	wantCode("durable redeclare", declareFlags(a, freshA(), "shared", 0x02), PreconditionFailed)
+	wantCode("auto-delete redeclare", declareFlags(a, freshA(), "shared", 0x08), PreconditionFailed)
+
+	wantOk("same-flags redeclare", declareFlags(b, freshB(), "shared", 0))
+	wantOk("passive declare with other bits", declareFlags(b, freshB(), "shared", 0x01|0x02))
+
+	wantOk("declare durable", declareFlags(a, freshA(), "dur", 0x02))
+	b.consume(freshB(), "dur", "c")
+
+	wantOk("declare exclusive", declareFlags(a, freshA(), "mine", 0x04))
+	wantCode("other connection's redeclare of an exclusive queue", declareFlags(b, freshB(), "mine", 0), ResourceLocked)
 }
 
 func TestWriteTable_Int32Value(t *testing.T) {
