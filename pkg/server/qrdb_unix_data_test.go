@@ -204,7 +204,8 @@ func TestServer_QRDBServiceOnUnixSocket_RefusesUnboundTenant(t *testing.T) {
 }
 
 // TestQRDBDataRegistryProxy_RefusesOutOfRowServices pins that the registry
-// proxy refuses the watch, lease, lock and vector services: they are outside
+// proxy refuses the watch, lease, lock, vector, table, sequence and privilege
+// services: they are outside
 // the data-services surface, so the Unix socket never serves them, whether or
 // not authorization is on. Time-series is served through the scoped registry
 // holder, which fails closed while there is no node.
@@ -232,6 +233,18 @@ func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	vec, err := p.VectorService("system", "system")
 	require.Nil(t, vec)
 	require.True(t, errors.As(err, &unsupported), "vector: %v", err)
+
+	table, err := p.TableService("system", "system")
+	require.Nil(t, table)
+	require.True(t, errors.As(err, &unsupported), "table: %v", err)
+
+	sequence, err := p.SequenceService("system", "system")
+	require.Nil(t, sequence)
+	require.True(t, errors.As(err, &unsupported), "sequence: %v", err)
+
+	privilege, err := p.PrivilegeService("system", "system")
+	require.Nil(t, privilege)
+	require.True(t, errors.As(err, &unsupported), "privilege: %v", err)
 }
 
 // TestQRDBDataRegistryProxy_ColdCacheBuildsOneRegistry pins that concurrent
