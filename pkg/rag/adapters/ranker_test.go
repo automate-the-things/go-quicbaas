@@ -337,8 +337,8 @@ func TestRankerAdapter_PipelineQueryHonoursHybridWeights(t *testing.T) {
 
 // TestRankerAdapter_PipelineScoresAreSimilarities proves a hybrid query's
 // results report the vector similarity, not the fused RRF score (about
-// 1/60): every score is at least MinScore and never rises down the list,
-// while the fused ranking still decides the order.
+// 1/60): every score is at least MinScore and is the result's own
+// similarity whatever its rank, and the list is ordered by RankScore.
 func TestRankerAdapter_PipelineScoresAreSimilarities(t *testing.T) {
 	docs := []pipeline.Result{
 		{ID: "vector-best", Content: "alpha beta gamma delta", Score: 0.9},
@@ -366,7 +366,7 @@ func TestRankerAdapter_PipelineScoresAreSimilarities(t *testing.T) {
 		for i, r := range resp.Results {
 			assert.GreaterOrEqual(t, r.Score, float32(0.75), "result %d", i)
 			if i > 0 {
-				assert.LessOrEqual(t, r.Score, resp.Results[i-1].Score, "result %d", i)
+				assert.LessOrEqual(t, r.RankScore, resp.Results[i-1].RankScore, "result %d", i)
 			}
 		}
 		return resp.Results
@@ -380,7 +380,8 @@ func TestRankerAdapter_PipelineScoresAreSimilarities(t *testing.T) {
 	keywordLed := query(0.25, 0.75)
 	assert.Equal(t, "keyword-best", keywordLed[0].ID)
 	assert.InDelta(t, 0.8, keywordLed[0].Score, 1e-6)
-	assert.InDelta(t, 0.8, keywordLed[1].Score, 1e-6) // capped at the result above
+	assert.Equal(t, "vector-best", keywordLed[1].ID)
+	assert.InDelta(t, 0.9, keywordLed[1].Score, 1e-6) // its own similarity, ranked second
 }
 
 // TestRankerAdapter_PipelineDefaultMinScoreFiltersVectorScores proves the

@@ -301,26 +301,20 @@ func (p *pipelineImpl) executePipeline(ctx context.Context, query string, opts Q
 	return response, nil
 }
 
-// reportSimilarityScores sets each ranked result's Score to its vector
-// similarity, capped at the score of the result ranked above it. Fused
-// ranking scores (RRF, about 1/60) are on another scale than the 0-1
-// similarity that MinScore filters and the API reports, so the ranker keeps
-// the order and the score stays a similarity: never below MinScore, since
-// every vector result passed it, and never rising down the list. A ranked
-// result with no vector similarity takes the score of the one above it.
+// reportSimilarityScores keeps the ranker's order and its score as RankScore,
+// and sets each ranked result's Score to that result's own vector
+// similarity. Fused ranking scores (RRF, about 1/60) are on another scale
+// than the 0-1 similarity that MinScore filters and the API reports, and a
+// result's similarity never depends on the results ranked around it. A
+// ranked result with no vector similarity reports 0.
 func reportSimilarityScores(ranked, vectorResults []Result) {
 	similarity := make(map[string]float32, len(vectorResults))
 	for _, r := range vectorResults {
 		similarity[r.ID] = r.Score
 	}
 	for i := range ranked {
-		score, ok := similarity[ranked[i].ID]
-		if i > 0 && (!ok || score > ranked[i-1].Score) {
-			score = ranked[i-1].Score
-		}
-		if ok || i > 0 {
-			ranked[i].Score = score
-		}
+		ranked[i].RankScore = ranked[i].Score
+		ranked[i].Score = similarity[ranked[i].ID]
 	}
 }
 
