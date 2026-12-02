@@ -2151,6 +2151,30 @@ func TestObjectStorage_ArchiveOnlyBackend(t *testing.T) {
 		assert.True(t, resp.Success)
 		assert.Len(t, fake.recorded(), 1)
 	})
+
+	t.Run("archive with delete-from-primary to archive-only is refused", func(t *testing.T) {
+		svc, catalogMgr, fake, ctx := setup(t)
+		putLocal(t, svc, ctx, "test:archdel")
+
+		resp, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+			Key:               "test:archdel",
+			TargetStore:       "arch",
+			TenantID:          "tenant1",
+			DeleteFromPrimary: true,
+		})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		assert.Empty(t, fake.recorded(), "nothing is written to the archive")
+
+		entry, err := catalogMgr.Get(ctx, "test:archdel")
+		require.NoError(t, err)
+		assert.Equal(t, catalog.StatusActive, entry.Status)
+		assert.Equal(t, "local", entry.PrimaryStore.Store)
+
+		got, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:archdel", TenantID: "tenant1"})
+		require.NoError(t, err, "the primary copy stays readable")
+		assert.Equal(t, []byte("archive data"), got.Value)
+	})
 }
 
 func TestArchiveObject_NotFound(t *testing.T) {
