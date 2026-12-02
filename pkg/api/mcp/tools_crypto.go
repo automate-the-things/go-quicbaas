@@ -547,14 +547,27 @@ func (r *ToolRegistry) executeCryptoSign(ctx context.Context, args map[string]in
 		return nil, err
 	}
 
+	hashAlg, err := getStrictString(args, "hash_algorithm")
+	if err != nil {
+		return nil, err
+	}
+	padding, err := getStrictString(args, "padding")
+	if err != nil {
+		return nil, err
+	}
+	mgf1Hash, err := getStrictString(args, "mgf1_hash")
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.SignRequest{
 		KeyID:         getString(args, "key_id"),
 		Message:       message,
-		HashAlgorithm: service.HashAlgorithm(getString(args, "hash_algorithm")),
+		HashAlgorithm: service.HashAlgorithm(hashAlg),
 		PreHashed:     getBool(args, "pre_hashed"),
-		Padding:       service.SignaturePadding(getString(args, "padding")),
+		Padding:       service.SignaturePadding(padding),
 		PSSSaltLength: salt,
-		MGF1Hash:      service.HashAlgorithm(getString(args, "mgf1_hash")),
+		MGF1Hash:      service.HashAlgorithm(mgf1Hash),
 	}
 
 	resp, err := cryptoSvc.Sign(ctx, req)

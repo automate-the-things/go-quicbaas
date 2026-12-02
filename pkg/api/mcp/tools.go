@@ -1643,6 +1643,37 @@ func getStrictInt(args map[string]interface{}, key string) (int, error) {
 	}
 }
 
+// StringArgError reports a tool argument that must be a string but is a value
+// of another type. It maps to an invalid-input error.
+type StringArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *StringArgError) Error() string {
+	return "mcp: " + e.Arg + " must be a string"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *StringArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictString reads a string argument without zeroing a value of another
+// type. An absent key or a JSON null returns "". Any other non-string value
+// returns a StringArgError.
+func getStrictString(args map[string]interface{}, key string) (string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", &StringArgError{Arg: key}
+	}
+	return v, nil
+}
+
 // Helper function to extract int argument.
 func getInt(args map[string]interface{}, key string) int {
 	switch v := args[key].(type) {
