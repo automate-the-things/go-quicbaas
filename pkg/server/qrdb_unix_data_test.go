@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -37,7 +39,9 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	unixtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
 
+	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // TestServer_QRDBServiceOnUnixSocket_ServesNodeData proves the qrdb.v1
@@ -193,6 +197,159 @@ type qrdbTenantBoundStream struct {
 // Context returns the tenant-bound context.
 func (s *qrdbTenantBoundStream) Context() context.Context { return s.ctx }
 
+// qrdbTenantTokenAuthorizer maps a bearer token to its tenant ID. It is a
+// stand-in for the platform-token validator: it authenticates each known
+// bearer as its tenant and grants the permission asked for, so the test
+// exercises tenant scoping, not scope decisions.
+type qrdbTenantTokenAuthorizer map[string]string
+
+var _ grpcapi.GRPCValidatorAuthorizer = qrdbTenantTokenAuthorizer(nil)
+
+// Authorize authenticates a known token as its tenant, granting requiredPerm.
+func (a qrdbTenantTokenAuthorizer) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	tenantID, ok := a[token]
+	if !ok {
+		return nil, &platformtoken.InvalidTokenError{Detail: "unknown token"}
+	}
+	return &platformtoken.AuthorizedContext{
+		Subject:  "row1652-" + token,
+		Username: token,
+		TenantID: tenantID,
+		Scopes:   []string{requiredPerm},
+	}, nil
+}
+
+// qrdbUnixAuthedDataServer serves the node's qrdb service on a Unix socket
+// through the server's own gRPC interceptor chain with the authorization gate
+// installed and no tenant injected, creates the named prefix-isolated
+// tenants, and returns a qrdb SDK client connected to it.
+func qrdbUnixAuthedDataServer(t *testing.T, tokens qrdbTenantTokenAuthorizer, tenants ...string) (context.Context, *qrdbsdk.Client) {
+	t.Helper()
+	srv := withTempServer(t)
+	require.NoError(t, srv.initStandaloneQRDBNode(), "initStandaloneQRDBNode")
+	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	srv.dataPlaneBarrierPending.Store(false)
+	for _, id := range tenants {
+		_, err := srv.getQRDBNode().Services().Tenant.CreateTenant(context.Background(), id, id, tenant.IsolationPrefix)
+		require.NoError(t, err, "create tenant %s", id)
+	}
+
+	dir, err := os.MkdirTemp("", "qb1652")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "q.sock")
+	lis, err := net.Listen("unix", sock)
+	require.NoError(t, err)
+	u, st, err := srv.grpcServerInterceptors()
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(u), 2)
+	require.GreaterOrEqual(t, len(st), 2)
+	// This is where grpcServerInterceptors installs the authorization gate
+	// when RequireAuthz is on: after the sealed-window and SO PIN gates,
+	// before the data-tenant guard and the database-scope interceptor.
+	u = slices.Insert(u, len(u)-2, grpcapi.UnaryAuthorizationInterceptor(tokens))
+	st = slices.Insert(st, len(st)-2, grpcapi.StreamAuthorizationInterceptor(tokens))
+	gs := ggrpc.NewServer(ggrpc.ChainUnaryInterceptor(u...), ggrpc.ChainStreamInterceptor(st...))
+	srv.registerQRDBService(gs)
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+
+	tr, err := unixtransport.New(qrdbtransport.WithAddress(sock))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	if err := tr.Connect(ctx); err != nil && !strings.Contains(err.Error(), "health check failed") {
+		t.Fatal(err)
+	}
+	cl, err := qrdbsdk.NewClient(tr)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cl.Close() })
+	return ctx, cl
+}
+
+// TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants proves two
+// authenticated non-system tenants reach their own registry scope through the
+// production Unix chain: identical keys and collection names never read or
+// overwrite the other tenant's records.
+func TestServer_QRDBServiceOnUnixSocket_IsolatesAuthenticatedTenants(t *testing.T) {
+	tokens := qrdbTenantTokenAuthorizer{"tok-acme": "row1652-acme", "tok-globex": "row1652-globex", "tok-notenant": ""}
+	ctx, cl := qrdbUnixAuthedDataServer(t, tokens, "row1652-acme", "row1652-globex")
+	as := func(tok string) context.Context {
+		return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
+	}
+	acme, globex := as("tok-acme"), as("tok-globex")
+	db := tenant.DefaultDatabase
+
+	t.Run("kv", func(t *testing.T) {
+		require.NoError(t, cl.KV().Put(acme, "row1652/iso", []byte("from-acme")))
+		got, err := cl.KV().Get(globex, "row1652/iso")
+		if err == nil {
+			require.NotEqual(t, "from-acme", string(got), "globex read acme's key")
+		}
+		require.NoError(t, cl.KV().Put(globex, "row1652/iso", []byte("from-globex")))
+		got, err = cl.KV().Get(acme, "row1652/iso")
+		require.NoError(t, err)
+		require.Equal(t, "from-acme", string(got), "globex overwrote acme's key")
+		got, err = cl.KV().Get(globex, "row1652/iso")
+		require.NoError(t, err)
+		require.Equal(t, "from-globex", string(got))
+	})
+
+	t.Run("batch", func(t *testing.T) {
+		_, err := cl.Batch().ExecuteBatch(globex, []qrdbtransport.Op{
+			{Type: qrdbtransport.OpPut, Key: []byte("row1652/iso-batch"), Value: []byte("from-globex")},
+		})
+		require.NoError(t, err)
+		got, err := cl.KV().Get(acme, "row1652/iso-batch")
+		if err == nil {
+			require.NotEqual(t, "from-globex", string(got), "acme read globex's batch key")
+		}
+	})
+
+	t.Run("collections", func(t *testing.T) {
+		coll := "row1652iso"
+		_, err := cl.Collections().CreateCollection(acme, qrdbtransport.CreateCollectionRequest{Database: db, Name: coll})
+		require.NoError(t, err, "acme create collection")
+		_, err = cl.Collections().CreateCollection(globex, qrdbtransport.CreateCollectionRequest{Database: db, Name: coll})
+		require.NoError(t, err, "globex create collection of the same name")
+
+		ins, err := cl.Collections().InsertDocument(acme, qrdbtransport.InsertDocumentRequest{
+			Database: db, Collection: coll, Document: map[string]interface{}{"owner": "acme"},
+		})
+		require.NoError(t, err)
+		id := ins.ID
+
+		doc, err := cl.Collections().GetDocument(globex, db, coll, id)
+		if err == nil && doc != nil {
+			require.NotEqual(t, "acme", doc.Document["owner"], "globex read acme's document")
+		}
+		list, err := cl.Collections().ListDocuments(globex, qrdbtransport.ListDocumentsRequest{Database: db, Collection: coll})
+		if err == nil && list != nil {
+			for _, d := range list.Documents {
+				require.NotEqual(t, "acme", d.Document["owner"], "globex listed acme's document")
+			}
+		}
+		_ = cl.Collections().UpdateDocument(globex, qrdbtransport.UpdateDocumentRequest{
+			Database: db, Collection: coll, ID: id, Document: map[string]interface{}{"owner": "globex"},
+		})
+		_ = cl.Collections().DeleteDocument(globex, db, coll, id)
+
+		doc, err = cl.Collections().GetDocument(acme, db, coll, id)
+		require.NoError(t, err)
+		require.NotNil(t, doc)
+		require.Equal(t, "acme", doc.Document["owner"], "globex changed acme's document")
+	})
+
+	t.Run("unauthenticated", func(t *testing.T) {
+		err := cl.KV().Put(as("tok-nobody"), "row1652/iso-anon", []byte("v"))
+		require.Error(t, err)
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "%v", err)
+		err = cl.KV().Put(as("tok-notenant"), "row1652/iso-anon", []byte("v"))
+		require.Error(t, err)
+		require.Equal(t, codes.PermissionDenied, status.Code(err), "%v", err)
+	})
+}
+
 // TestServer_QRDBServiceOnUnixSocket_RefusesUnboundTenant pins that a
 // certless caller with no tenant bound is refused before qrdb's handlers run:
 // they would read the absent tenant as the system tenant.
@@ -205,9 +362,8 @@ func TestServer_QRDBServiceOnUnixSocket_RefusesUnboundTenant(t *testing.T) {
 
 // TestQRDBDataRegistryProxy_RefusesOutOfRowServices pins that the registry
 // proxy refuses the watch, lease, lock, vector, table, sequence and privilege
-// services: they are outside
-// the data-services surface, so the Unix socket never serves them, whether or
-// not authorization is on. Time-series is served through the scoped registry
+// services: they are outside the data-services surface, so the Unix socket
+// never serves them, whether or not authorization is on. Time-series is served through the scoped registry
 // holder, which fails closed while there is no node.
 func TestQRDBDataRegistryProxy_RefusesOutOfRowServices(t *testing.T) {
 	p := newQRDBDataRegistryProxy(&Server{})
