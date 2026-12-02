@@ -324,7 +324,7 @@ var errIncompleteVectorScan = errors.New("vector scan did not return every vecto
 // discarded too. Neither guard sees a write that bypasses this node, such as
 // a direct qrdb client deleting one vector and adding another between two
 // pages, so a scan is accepted only after every vector it keeps is re-read
-// from storage by ID at the version it was listed at, and the namespace count
+// from storage by ID at the version and update time it was listed with, and the namespace count
 // is still the same; a vector gone or changed meanwhile discards the vectors
 // and uses up a pass. The re-read costs one point read per vector, with no
 // vector or metadata payload. With a nil writes only the count checks and the
@@ -451,9 +451,10 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 
 // verifyScannedVectors re-reads every vector of a finished scan from storage,
 // one point read each with no vector or metadata payload. It reports false
-// on the first vector that is gone, cannot be read, or is no longer at the
-// version it was listed at, so the caller scans again; it fails only when
-// ctx ends.
+// on the first vector that is gone, cannot be read, or no longer has the
+// version and update time it was listed with, so the caller scans again; it
+// fails only when ctx ends. The pinned go-qrdb writes every upsert at
+// version 1, so the update time is what shows a re-write.
 func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns string, all []*qrdbtransport.VectorData) (bool, error) {
 	for _, v := range all {
 		if err := ctx.Err(); err != nil {
@@ -466,7 +467,7 @@ func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns
 			}
 			return false, nil
 		}
-		if resp == nil || resp.ID != v.ID || resp.Version != v.Version {
+		if resp == nil || resp.ID != v.ID || resp.Version != v.Version || resp.UpdatedAt != v.UpdatedAt {
 			return false, nil
 		}
 	}
