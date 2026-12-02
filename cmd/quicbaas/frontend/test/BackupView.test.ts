@@ -346,6 +346,56 @@ describe('BackupView', () => {
     });
   });
 
+  it("keeps a running delete's buttons off while another backup verifies", async () => {
+    mockList.mockResolvedValue({ backups: rows(3), total_count: 3 });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let resolveDelete!: (v: unknown) => void;
+    let resolveVerify!: (v: unknown) => void;
+    mockDelete.mockReturnValueOnce(new Promise((r) => { resolveDelete = r; }));
+    mockVerify.mockReturnValueOnce(new Promise((r) => { resolveVerify = r; }));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-0')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('backup-0'));
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Verify' })[1]);
+    await waitFor(() => expect(mockVerify).toHaveBeenCalledWith('backup-1'));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeDisabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeDisabled();
+      expect(screen.getAllByRole('button', { name: 'Verify' })[1]).toBeDisabled();
+    });
+    resolveVerify({ valid: true, checksum_match: true });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Verify' })[1]).toBeEnabled());
+    expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeDisabled();
+    resolveDelete({ success: true });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
+  });
+
+  it('a create that finishes after navigation lists the new backup in the mounted view', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    mockList.mockResolvedValue({
+      backups: [...BACKUPS, { ...BACKUPS[0], backup_id: 'backup-3' }],
+      total_count: 3,
+    });
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => {
+      expect(screen.getByText('backup-3')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+    });
+  });
+
   it('does not restore from an open dialog while a create runs', async () => {
     let resolve!: (v: unknown) => void;
     mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
