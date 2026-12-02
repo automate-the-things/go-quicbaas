@@ -7,10 +7,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/stretchr/testify/require"
@@ -84,6 +87,38 @@ func TestPlatformBearerAuthenticator_StoreStallIsUnavailable(t *testing.T) {
 			mode:     online,
 			liveness: stubLivenessChecker{err: errors.New("tenant: get: service: read failed: quicraft: timeout")},
 			want:     qrdbmw.AuthFailureUnavailable,
+		},
+		{
+			name:     "liveness check on a deleted tenant",
+			keyFunc:  goodKey,
+			mode:     online,
+			liveness: stubLivenessChecker{err: iam.NewTenantNotFoundError("t-gone")},
+			want:     qrdbmw.AuthFailureUnauthenticated,
+		},
+		{
+			name:     "liveness check on a deleted user",
+			keyFunc:  goodKey,
+			mode:     online,
+			liveness: stubLivenessChecker{err: fmt.Errorf("get user: %w", &iam.UserNotFoundError{})},
+			want:     qrdbmw.AuthFailureUnauthenticated,
+		},
+		{
+			name:    "liveness check on a missing record",
+			keyFunc: goodKey,
+			mode:    online,
+			liveness: stubLivenessChecker{err: &dberrors.QBError{
+				Code: dberrors.ErrNotFound,
+				Op:   "users",
+				Err:  errors.New("record not found"),
+			}},
+			want: qrdbmw.AuthFailureUnauthenticated,
+		},
+		{
+			name:     "liveness check on a tenant the store no longer has",
+			keyFunc:  goodKey,
+			mode:     online,
+			liveness: stubLivenessChecker{err: fmt.Errorf("tenant: get: %w", qrdbtenant.ErrTenantNotFound)},
+			want:     qrdbmw.AuthFailureUnauthenticated,
 		},
 		{
 			name: "bad signature",

@@ -13,7 +13,9 @@ import (
 	"time"
 
 	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
@@ -43,6 +45,30 @@ func TestServer_AuthenticateHTTP_StoreStallIsUnavailable(t *testing.T) {
 			name: "liveness check failed",
 			err:  &platformtoken.LivenessCheckError{Cause: errors.New("service: not leader for shard 1, leader unknown")},
 			want: http.StatusServiceUnavailable,
+		},
+		{
+			name: "liveness check on a deleted tenant",
+			err:  &platformtoken.LivenessCheckError{Cause: iam.NewTenantNotFoundError("t-gone")},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name: "liveness check on a deleted user",
+			err:  &platformtoken.LivenessCheckError{Cause: fmt.Errorf("get user: %w", &iam.UserNotFoundError{})},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name: "liveness check on a missing record",
+			err: &platformtoken.LivenessCheckError{Cause: &dberrors.QBError{
+				Code: dberrors.ErrNotFound,
+				Op:   "users",
+				Err:  errors.New("record not found"),
+			}},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name: "liveness check on a tenant the store no longer has",
+			err:  &platformtoken.LivenessCheckError{Cause: fmt.Errorf("tenant: get: %w", qrdbtenant.ErrTenantNotFound)},
+			want: http.StatusUnauthorized,
 		},
 		{
 			name: "signing key refresh timeout",
