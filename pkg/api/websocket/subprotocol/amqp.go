@@ -19,6 +19,7 @@ package subprotocol
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"slices"
@@ -312,6 +313,9 @@ type amqpChannelState struct {
 	// channel until Tx.Commit; Tx.Rollback and channel close discard
 	// them. Guarded by state.mu.
 	txPublishes []amqpPendingPublish
+	// lastQueue is the name of the queue last declared on the channel; an
+	// empty queue field in a later method means it. Guarded by state.mu.
+	lastQueue string
 }
 
 // amqpPendingPublish accumulates one publication's content: Basic.Publish
@@ -580,6 +584,21 @@ func (h *AMQPHandler) channelQueueLocked(ch *amqpChannelState, name string) *amq
 	}
 	delete(ch.queues, name)
 	return nil
+}
+
+// queueNameOrLast returns name, or the channel's last declared queue when
+// name is empty. It returns name unchanged when name is non-empty, the
+// channel is not open, or no queue was declared on it. It takes state.mu.
+func (h *AMQPHandler) queueNameOrLast(state *amqpClientState, channel uint16, name string) string {
+	if name != "" {
+		return name
+	}
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	if ch := state.channels[channel]; ch != nil && ch.lastQueue != "" {
+		return ch.lastQueue
+	}
+	return name
 }
 
 // lookupQueue returns the registry queue name, or nil.
@@ -1558,6 +1577,16 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 	autoDelete := (flags & 0x08) != 0
 	noWait := (flags & 0x10) != 0
 
+	// An empty name asks for a server-generated one; for a passive
+	// declaration it means the channel's last declared queue.
+	if queueName == "" {
+		if passive {
+			queueName = h.queueNameOrLast(state, frame.Channel, "")
+		} else {
+			queueName = "amq.gen-" + rand.Text()
+		}
+	}
+
 	state.mu.RLock()
 	channelOpen := state.channels[frame.Channel] != nil
 	state.mu.RUnlock()
@@ -1600,6 +1629,7 @@ func (h *AMQPHandler) handleQueueDeclare(ctx context.Context, frame *AMQPFrame, 
 		}
 	}
 	ch.queues[queueName] = queue
+	ch.lastQueue = queueName
 	messageCount := uint32(len(queue.messages))
 	consumerCount := uint32(len(queue.consumers))
 	h.queuesMu.Unlock()
@@ -1634,7 +1664,7 @@ func (h *AMQPHandler) handleQueueBind(ctx context.Context, frame *AMQPFrame, arg
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := args[offset : offset+queueNameLen]
+	queueName := []byte(h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen])))
 	offset += queueNameLen
 
 	// Exchange name (shortstring)
@@ -1713,7 +1743,7 @@ func (h *AMQPHandler) handleQueueUnbind(ctx context.Context, frame *AMQPFrame, a
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := args[offset : offset+queueNameLen]
+	queueName := []byte(h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen])))
 	offset += queueNameLen
 
 	// Exchange name (shortstring)
@@ -1783,7 +1813,7 @@ func (h *AMQPHandler) handleQueuePurge(ctx context.Context, frame *AMQPFrame, ar
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := args[offset : offset+queueNameLen]
+	queueName := []byte(h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen])))
 	offset += queueNameLen
 
 	// Flags (1 byte): no-wait
@@ -1840,7 +1870,7 @@ func (h *AMQPHandler) handleQueueDelete(ctx context.Context, frame *AMQPFrame, a
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := string(args[offset : offset+queueNameLen])
+	queueName := h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen]))
 	offset += queueNameLen
 
 	// Flags (1 byte): if-unused, if-empty, no-wait
@@ -1933,7 +1963,7 @@ func (h *AMQPHandler) handleBasicConsume(ctx context.Context, frame *AMQPFrame, 
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := string(args[offset : offset+queueNameLen])
+	queueName := h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen]))
 	offset += queueNameLen
 
 	// Consumer tag (shortstring)
@@ -2366,7 +2396,7 @@ func (h *AMQPHandler) handleBasicGet(ctx context.Context, frame *AMQPFrame, args
 	if len(args) < offset+queueNameLen {
 		return nil, &ErrAMQPProtocolError{Message: "invalid queue name"}
 	}
-	queueName := string(args[offset : offset+queueNameLen])
+	queueName := h.queueNameOrLast(state, frame.Channel, string(args[offset:offset+queueNameLen]))
 	offset += queueNameLen
 
 	// Flags (1 byte): no-ack
