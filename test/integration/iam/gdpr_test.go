@@ -1311,8 +1311,11 @@ func TestGDPR_CancelDeletion_RecordsCallerAndRefusesSecondCancel(t *testing.T) {
 	assert.Equal(t, deletionID, cancelResult.ID)
 	assert.Equal(t, "cancelled", cancelResult.Status)
 	assert.NotNil(t, cancelResult.CancelledAt)
-	assert.Equal(t, result.RequestedBy, cancelResult.CancelledBy,
-		"Cancellation should record the authenticated caller")
+	require.NotEmpty(t, cancelResult.CancelledBy, "Cancellation should record the authenticated caller as an account id")
+	_, err = strconv.ParseUint(cancelResult.CancelledBy, 10, 64)
+	assert.NoError(t, err, "Cancellation should record the authenticated caller as an account id")
+	assert.NotEqual(t, result.RequestedBy, cancelResult.CancelledBy,
+		"the cancel runs as the tenant admin, the request as the system admin (asGDPRCaller), so the recorded canceller differs from the requester")
 	assert.NotEqual(t, userID, cancelResult.CancelledBy,
 		"Cancellation should not record the canceller named in the query")
 
