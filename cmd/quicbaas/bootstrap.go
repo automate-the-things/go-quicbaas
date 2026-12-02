@@ -170,6 +170,19 @@ func (sdkBootstrapClient) BootstrapAuto(ctx context.Context, req *BootstrapAutoR
 	if req.ServerURL == "" {
 		return nil, &BootstrapServerURLRequiredError{}
 	}
+	// auto and noise use Noise: an explicit suite is checked, with its key,
+	// whether or not any Noise key is given. Other verbs ignore the flag.
+	usesNoise := req.Method == string(trustbootstrap.ModeAuto) || req.Method == string(trustbootstrap.ModeNoise)
+	var suite byte
+	if usesNoise {
+		var err error
+		if suite, err = bootstrapNoiseSuiteByte(req.NoiseSuite); err != nil {
+			return nil, err
+		}
+		if err := bootstrapNoiseSuiteKeyCheck(suite, req); err != nil {
+			return nil, err
+		}
+	}
 	cfg := trustbootstrap.Config{
 		Mode:             trustbootstrap.Mode(req.Method),
 		ServerURL:        req.ServerURL,
@@ -179,9 +192,11 @@ func (sdkBootstrapClient) BootstrapAuto(ctx context.Context, req *BootstrapAutoR
 		cfg.DANE = &trustbootstrap.DANEConfig{Hostname: req.Hostname, DNSServer: req.DNSServer}
 	}
 	if req.NoiseStaticKey != "" || req.NoiseP256StaticKey != "" {
-		suite, err := bootstrapNoiseSuiteByte(req.NoiseSuite)
-		if err != nil {
-			return nil, err
+		if !usesNoise {
+			var err error
+			if suite, err = bootstrapNoiseSuiteByte(req.NoiseSuite); err != nil {
+				return nil, err
+			}
 		}
 		cfg.Noise = &trustbootstrap.NoiseConfig{
 			ServerAddr:          req.NoiseAddr,
@@ -225,6 +240,23 @@ func bootstrapNoiseSuiteByte(name string) (byte, error) {
 	default:
 		return 0, &BootstrapInvalidNoiseSuiteError{Got: name}
 	}
+}
+
+// bootstrapNoiseSuiteKeyCheck refuses a pinned suite whose own server key is
+// missing: a pinned suite needs its own server key. The empty suite (0)
+// selects by policy and needs none here.
+func bootstrapNoiseSuiteKeyCheck(suite byte, req *BootstrapAutoRequest) error {
+	switch suite {
+	case trustbootstrap.SuiteP256AESGCM:
+		if req.NoiseP256StaticKey == "" {
+			return &trustbootstrap.SuiteError{Suite: suite, Cause: trustbootstrap.ErrSuiteKeyMissing}
+		}
+	case trustbootstrap.SuiteNoiseNK:
+		if req.NoiseStaticKey == "" {
+			return &trustbootstrap.SuiteError{Suite: suite, Cause: trustbootstrap.ErrSuiteKeyMissing}
+		}
+	}
+	return nil
 }
 
 // =============================================================================
