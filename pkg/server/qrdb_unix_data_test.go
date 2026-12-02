@@ -173,6 +173,49 @@ func TestServer_QRDBEmbeddedData_BatchSharesKeyspaceWithUnix(t *testing.T) {
 	}
 }
 
+// TestServer_QRDBEmbeddedData_GuardedWritesThroughRegistry proves the guarded
+// KV writes of the embedded data client (PutIfAbsent, CompareAndSwap,
+// CompareAndDelete) decide against the node's registry: each outcome is the
+// one a system-bound Unix read of the same key sees.
+func TestServer_QRDBEmbeddedData_GuardedWritesThroughRegistry(t *testing.T) {
+	srv, ctx, unix := qrdbUnixDataServer(t, true)
+	emb, embCtx := qrdbEmbeddedDataClient(t, srv)
+
+	g, ok := emb.KV().(qrdbtransport.GuardedKVClient)
+	require.True(t, ok, "the embedded KV client must carry the guarded write verbs")
+	const key = "row1652/guarded"
+
+	stored, err := g.PutIfAbsent(embCtx, key, []byte("v1"))
+	require.NoError(t, err)
+	require.True(t, stored, "PutIfAbsent of an absent key")
+	stored, err = g.PutIfAbsent(embCtx, key, []byte("v2"))
+	require.NoError(t, err)
+	require.False(t, stored, "PutIfAbsent of a present key")
+	got, err := unix.KV().Get(ctx, key)
+	require.NoError(t, err, "a Unix read of an embedded PutIfAbsent")
+	require.Equal(t, "v1", string(got))
+
+	swapped, err := g.CompareAndSwap(embCtx, key, []byte("wrong"), []byte("v2"))
+	require.NoError(t, err)
+	require.False(t, swapped, "CompareAndSwap with a stale expected value")
+	got, err = unix.KV().Get(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, "v1", string(got), "a refused swap left the value")
+
+	swapped, err = g.CompareAndSwap(embCtx, key, []byte("v1"), []byte("v2"))
+	require.NoError(t, err)
+	require.True(t, swapped, "CompareAndSwap with the stored value")
+	got, err = unix.KV().Get(ctx, key)
+	require.NoError(t, err, "a Unix read of an embedded CompareAndSwap")
+	require.Equal(t, "v2", string(got))
+
+	deleted, err := g.CompareAndDelete(embCtx, key, []byte("v2"))
+	require.NoError(t, err)
+	require.True(t, deleted, "CompareAndDelete with the stored value")
+	got, err = unix.KV().Get(ctx, key)
+	require.Error(t, err, "a Unix read of a key an embedded CompareAndDelete removed returned %q", got)
+}
+
 // qrdbEmbeddedDataClient returns srv's embedded data client and a context
 // with no tenant bound, as the SDK's embedded QRDBData path calls it.
 func qrdbEmbeddedDataClient(t *testing.T, srv *Server) (*qrdbsdk.Client, context.Context) {
