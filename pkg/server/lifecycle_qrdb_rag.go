@@ -61,7 +61,11 @@ func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
 func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBinding) qrdbservice.RAGServicer {
 	vec := qrdbservice.NewScopedVectorStoreAdapter(binding)
 	store := qrdbservice.NewScopedRAGStore(binding)
-	return newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding})
+	// The lease serializes a document's delete and ingest across every node
+	// sharing the tenant's storage; the node lock only spares this node's
+	// callers the round trips.
+	leases := &qrdbRAGDocLeases{kv: qrdbRAGBindingLeaseKV(binding)}
+	return newQRDBRAGServiceOver(emb, vec, store, store, qrdbRAGScopedVectorDeleter{binding: binding}, leases)
 }
 
 // newQRDBRAGServiceOver builds go-qrdb's RAG service from its pipeline
@@ -69,17 +73,18 @@ func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBindin
 // vectors removes the pipeline's chunk vectors. The result wraps go-qrdb's
 // service with a complete delete, and its ingestor removes the chunks a
 // shrinking re-ingest leaves behind.
-func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter) qrdbservice.RAGServicer {
+func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter, leases *qrdbRAGDocLeases) qrdbservice.RAGServicer {
 	locks := &qrdbRAGDocLocks{}
 	return &qrdbRAGService{
 		RAGServicer: qrdbservice.NewRAGService(
-			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, vec, kv, qrdbRAGMaxDocSize), kv: kv, vectors: vectors, locks: locks},
+			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, vec, kv, qrdbRAGMaxDocSize), kv: kv, vectors: vectors, locks: locks, leases: leases},
 			&qrdbRAGRetriever{r: qrdbrag.NewRetriever(emb, vec, kv)},
 			store,
 		),
 		kv:      kv,
 		vectors: vectors,
 		locks:   locks,
+		leases:  leases,
 	}
 }
 
@@ -521,6 +526,7 @@ type qrdbRAGService struct {
 	kv                      qrdbrag.KVStore
 	vectors                 qrdbRAGVectorDeleter
 	locks                   *qrdbRAGDocLocks // shared with the ingestor
+	leases                  *qrdbRAGDocLeases
 	closed                  atomic.Bool
 }
 
@@ -559,6 +565,23 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
 	}
 	defer s.locks.lock(req.Namespace, req.DocumentID)()
+	// The cluster-wide lease keeps another node's ingest or delete of the
+	// document out between reading its chunk count and removing them.
+	opCtx, release, err := s.leases.acquire(ctx, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	defer release()
+	resp, err := s.deleteDocument(opCtx, req)
+	// A lease lost mid-delete fails it, whatever its writes reported.
+	if lost := qrdbRAGLeaseErr(opCtx, nil); lost != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: lost}
+	}
+	return resp, err
+}
+
+// deleteDocument removes the document under the lease's context.
+func (s *qrdbRAGService) deleteDocument(ctx context.Context, req *qrdbservice.DeleteRAGDocumentRequest) (*qrdbservice.DeleteRAGDocumentResponse, error) {
 	count, found, err := qrdbRAGStoredChunkCount(ctx, s.kv, req.Namespace, req.DocumentID)
 	if err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
@@ -595,6 +618,7 @@ type qrdbRAGIngestor struct {
 	kv      qrdbrag.KVStore
 	vectors qrdbRAGVectorDeleter
 	locks   *qrdbRAGDocLocks // shared with the wrapper's DeleteDocument
+	leases  *qrdbRAGDocLeases
 }
 
 var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
@@ -626,6 +650,22 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	// metadata stops the ingest before anything is written. The document's
 	// lock keeps this node's delete of it out until the ingest is done.
 	defer a.locks.lock(req.Namespace, req.DocumentID)()
+	// The cluster-wide lease keeps another node's delete or ingest of the
+	// document out until this one is done.
+	opCtx, release, err := a.leases.acquire(ctx, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
+	}
+	defer release()
+	res, err := a.ingest(opCtx, req, ragReq)
+	if lost := qrdbRAGLeaseErr(opCtx, nil); lost != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, lost)
+	}
+	return res, err
+}
+
+// ingest replaces the document under the lease's context.
+func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDocumentRequest, ragReq *qrdbrag.IngestRequest) (*qrdbservice.RAGIngestResult, error) {
 	oldCount, _, metaErr := qrdbRAGStoredChunkCount(ctx, a.kv, req.Namespace, req.DocumentID)
 	if metaErr != nil {
 		return nil, fmt.Errorf("document %q: %w", req.DocumentID, metaErr)
