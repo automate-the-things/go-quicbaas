@@ -892,6 +892,18 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.logger.WithError(err).Warn("Prompt sets not fully reconciled; affected tenants resolve through to the system set until the next boot")
 	}
 
+	// Finish any tenant creation a stopped process left part-way. Its record
+	// still says it is being created, which refuses every update. Non-fatal:
+	// a tenant that cannot be finished keeps the mark and is retried on the
+	// next boot.
+	resumed, resumeErr := tenantManager.ResumeInterruptedCreations(context.Background())
+	for _, id := range resumed {
+		s.logger.Info("Interrupted tenant creation finished", "tenant", id)
+	}
+	if resumeErr != nil {
+		s.logger.WithError(resumeErr).Warn("Interrupted tenant creations not finished; affected tenants refuse updates until a later boot finishes them or they are deleted")
+	}
+
 	s.logger.Info("IAM components initialized successfully")
 	return components, nil
 }

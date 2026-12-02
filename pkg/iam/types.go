@@ -93,7 +93,9 @@ type Tenant struct {
 	// cleared, as the creation's last write, once every step has succeeded.
 	// A record that carries it is a creation in progress, or one whose
 	// rollback failed, and not a usable tenant. Records written before the
-	// field existed read as complete.
+	// field existed read as complete. A creation a stopped process left
+	// part-way is finished by DefaultTenantManager.ResumeInterruptedCreations
+	// at the next boot.
 	Provisioning bool `json:"provisioning,omitempty" yaml:"provisioning,omitempty"`
 }
 

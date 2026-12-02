@@ -424,6 +424,73 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	return errors.Join(errs...)
 }
 
+// ResumeInterruptedCreations finishes every tenant creation a stopped
+// process left part-way: a record that still carries Provisioning. It
+// redoes the seed steps, which are idempotent, records the creation
+// complete and tells the created observers, as CreateTenant would have.
+// A tenant whose step fails keeps the flag and is reported, not deleted;
+// the next call retries it. Call at boot, before the manager serves
+// requests. It returns the IDs it finished.
+func (m *DefaultTenantManager) ResumeInterruptedCreations(ctx context.Context) ([]string, error) {
+	tenants, err := m.storage.ListTenants(ctx, ListOptions{})
+	if err != nil {
+		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.ResumeInterruptedCreations", "failed to list tenants")
+	}
+	var resumed []string
+	var errs []error
+	for _, tenant := range tenants {
+		if tenant == nil || !tenant.Provisioning {
+			continue
+		}
+		if err := m.resumeCreation(ctx, tenant); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		resumed = append(resumed, tenant.ID)
+	}
+	return resumed, errors.Join(errs...)
+}
+
+// resumeCreation finishes one interrupted creation. A failed step is not
+// undone: the record keeps the flag, so it stays unusable and the next boot
+// retries it.
+func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenant *Tenant) error {
+	const op = "iam.ResumeInterruptedCreations"
+	tenantID := tenant.ID
+	if m.provisioner != nil || m.dekProvisioner != nil {
+		// Those steps are not known to be idempotent, so they are not redone.
+		return &dberrors.QBError{
+			Code:    dberrors.ErrConflict,
+			Op:      op,
+			Err:     &IAMMessageError{Message: "tenant creation was interrupted before its database and key steps could be confirmed: " + tenantID},
+			Context: map[string]interface{}{"tenant_id": tenantID},
+		}
+	}
+	if m.roleSeeder != nil {
+		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant built-in roles: %s", tenantID)
+		}
+	}
+	if m.promptSeeder != nil {
+		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant prompt set: %s", tenantID)
+		}
+	}
+	ready := *tenant
+	ready.Provisioning = false
+	ready.Updated = time.Now()
+	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
+		return dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to record tenant creation complete: %s", tenantID)
+	}
+	if len(m.createdObservers) > 0 {
+		observerCtx := context.WithoutCancel(ctx)
+		for _, observer := range m.createdObservers {
+			observer.TenantCreated(observerCtx, tenantID)
+		}
+	}
+	return nil
+}
+
 // GetTenant retrieves a tenant by ID.
 func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenant, error) {
 	if err := validateTenantIDPattern(id); err != nil {
