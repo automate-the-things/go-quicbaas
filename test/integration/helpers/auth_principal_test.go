@@ -332,3 +332,30 @@ func TestPrincipalTokenSource_LogsInAtTheCalledNode(t *testing.T) {
 	require.Equal(t, 1, fake.enrolls, "the principal is enrolled once per cluster")
 	require.Equal(t, []string{"https://n1:8080", "https://n2:8080"}, logins)
 }
+
+func TestPrincipalGRPCCredentialsAt_LogsInAtTheGivenNode(t *testing.T) {
+	setThreeNodes(t)
+	fake := &fakeEnrollment{expiresIn: 3600}
+	var logins []string
+	login := func(_ context.Context, baseURL string, _, _ []byte) (string, int, error) {
+		logins = append(logins, baseURL)
+		return "bearer@" + baseURL, 3600, nil
+	}
+	registry := newPrincipalRegistry("test", fake.enroll, login)
+
+	ctx := context.Background()
+	creds, err := registry.newGRPCCredentialsAt(ctx, "https://localhost:32769")
+	require.NoError(t, err)
+
+	md, err := creds.GetRequestMetadata(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"authorization": "Bearer bearer@https://localhost:32769"}, md)
+
+	md, err = creds.GetRequestMetadata(ctx)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"authorization": "Bearer bearer@https://localhost:32769"}, md)
+
+	require.Equal(t, 1, fake.enrolls, "the principal is enrolled once per cluster")
+	require.Equal(t, []string{"https://n1:8080", "https://localhost:32769"}, logins,
+		"the first endpoint's login is the enrolment check; every call then reuses the given node's bearer")
+}

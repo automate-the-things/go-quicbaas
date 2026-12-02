@@ -319,6 +319,20 @@ func (r *principalRegistry) newGRPCCredentials(ctx context.Context) (credentials
 	return creds, nil
 }
 
+// newGRPCCredentialsAt is newGRPCCredentials with every bearer logged in at
+// loginURL, for a client that dials a node by an address no listed REST
+// endpoint names, such as a container's published port: the bearer is the
+// one that node issued.
+func (r *principalRegistry) newGRPCCredentialsAt(ctx context.Context, loginURL string) (credentials.PerRPCCredentials, error) {
+	baseURL := GetRESTEndpoints()[0]
+	if _, err := r.bearer(ctx, baseURL); err != nil {
+		return nil, err
+	}
+	return dataplane.NewBearerCredentials(func(ctx context.Context) (string, error) {
+		return r.bearerAt(ctx, baseURL, loginURL)
+	})
+}
+
 // newHTTPClient returns NewHTTPClient's client with every request carrying
 // the principal's bearer.
 func (r *principalRegistry) newHTTPClient(ctx context.Context, timeout time.Duration) (*http.Client, error) {
