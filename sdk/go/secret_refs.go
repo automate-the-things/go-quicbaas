@@ -125,7 +125,8 @@ func (a *sdkSecretsAdapter) wipe() {
 }
 
 // EnsureSecret returns the secret at secretID, generating it with the
-// given length and encoding on first access.
+// given length and encoding on first access. The returned bytes are held
+// so that wipe zeroes them once the value has been resolved.
 func (a *sdkSecretsAdapter) EnsureSecret(ctx context.Context, secretID string, length int, encoding string) ([]byte, error) {
 	resp, err := a.c.Ensure(ctx, &secrets.EnsureSecretRequest{
 		Path:     secretID,
@@ -135,5 +136,6 @@ func (a *sdkSecretsAdapter) EnsureSecret(ctx context.Context, secretID string, l
 	if err != nil {
 		return nil, err
 	}
+	a.held = append(a.held, resp.Data)
 	return resp.Data, nil
 }
