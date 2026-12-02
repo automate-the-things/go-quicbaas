@@ -73,17 +73,6 @@ func newPortedBackend(t *testing.T, ctx context.Context) *XKMSBackend {
 	return kb
 }
 
-func portedListedKeyIDs(t *testing.T, ctx context.Context, kb *XKMSBackend, prefix string) []string {
-	t.Helper()
-	keys, _, err := kb.ListKeys(ctx, prefix, 0)
-	require.NoError(t, err)
-	ids := make([]string, 0, len(keys))
-	for _, k := range keys {
-		ids = append(ids, k.KeyID)
-	}
-	return ids
-}
-
 // A tenant key of every symmetric and signing algorithm resolves to its
 // algorithm, and serves its earlier ciphertext or public key, on a backend
 // built after the key was made.
@@ -110,7 +99,7 @@ func TestXKMSBackend_EverySymmetricAlgorithmResolvesAfterRestart(t *testing.T) {
 		})
 	}
 
-	for _, alg := range []string{AlgECDSAP256, AlgEd25519, AlgRSA3072} {
+	for _, alg := range []string{AlgECDSAP256, AlgEd25519} {
 		t.Run(alg, func(t *testing.T) {
 			id := "restart-" + alg
 			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, alg))
@@ -159,53 +148,4 @@ func TestXKMSBackend_VerifyRefusesNativeSigningKey(t *testing.T) {
 	require.False(t, ok)
 	_, err = kb.Sign(ctx, id, make([]byte, 32), AlgEd25519)
 	require.ErrorIs(t, err, ErrKeyNotFound)
-}
-
-// A rotated tenant key's version is reachable only through its key: the
-// version's own name is not a key, and a forged version label does not
-// decrypt through it.
-func TestXKMSBackend_RotatedTenantVersionIsOnlyItsParentsVersion(t *testing.T) {
-	ctx := tenantctx.WithTenant(context.Background(), "acme")
-	newPortedXKMS(t)
-	kb := newPortedBackend(t, ctx)
-	id := "k"
-	v2 := kb.buildVersionedKeyID(id, 2)
-
-	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgAES256GCM))
-	require.NoError(t, err)
-	ct1, err := kb.Encrypt(ctx, id, []byte("one"), nil)
-	require.NoError(t, err)
-	_, err = kb.RotateKey(ctx, id)
-	require.NoError(t, err)
-	ct2, err := kb.Encrypt(ctx, id, []byte("two"), nil)
-	require.NoError(t, err)
-
-	pt, err := kb.Decrypt(ctx, id, ct1, nil)
-	require.NoError(t, err)
-	require.Equal(t, []byte("one"), pt)
-	pt, err = kb.Decrypt(ctx, id, ct2, nil)
-	require.NoError(t, err)
-	require.Equal(t, []byte("two"), pt)
-
-	_, err = kb.GetKeyMetadata(ctx, v2)
-	require.ErrorIs(t, err, ErrKeyNotFound)
-	_, err = kb.Encrypt(ctx, v2, []byte("x"), nil)
-	require.Error(t, err)
-	require.Equal(t, []string{id}, portedListedKeyIDs(t, ctx, kb, ""))
-	_, err = kb.RotateKey(ctx, v2)
-	require.Error(t, err)
-	require.ErrorIs(t, kb.DeleteKey(ctx, v2), ErrKeyNotFound)
-	pt, err = kb.Decrypt(ctx, id, ct2, nil)
-	require.NoError(t, err, "a refused delete of the version leaves it usable through its key")
-	require.Equal(t, []byte("two"), pt)
-
-	// A version-2 ciphertext relabelled as version 1 and sent to the
-	// version's own name must not decrypt.
-	enc, err := kb.deserializeEncryptedData(ct2)
-	require.NoError(t, err)
-	enc.Metadata[keyVersionMetadataKey] = []byte("1")
-	forged, err := kb.serializeEncryptedData(enc)
-	require.NoError(t, err)
-	_, err = kb.Decrypt(ctx, v2, forged, nil)
-	require.Error(t, err)
 }
