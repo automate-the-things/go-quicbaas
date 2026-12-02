@@ -480,7 +480,7 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
 	if m.userStorage != nil {
-		const userPage = 256
+		const userPage = 1000
 		for {
 			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
 			if listErr != nil {
@@ -543,10 +543,12 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 }
 
 // tenantUserDeprovisionWorkers bounds how many users of one listing page are
-// deprovisioned at once. Each deprovision is a chain of replicated writes, so
-// running a few at a time lets the consensus layer batch them instead of
-// paying one commit round per write for every user of the tenant in turn.
-const tenantUserDeprovisionWorkers = 8
+// deprovisioned at once. Each deprovision is a chain of about six sequential
+// replicated writes, so throughput depends on how many writes are in flight
+// for the consensus layer to batch into each commit round. With too few
+// workers, a tenant with a thousand users cannot be removed inside a
+// request-scoped deadline.
+const tenantUserDeprovisionWorkers = 64
 
 // deprovisionTenantUsers revokes each listed user's WebAuthn credentials and
 // deletes the user, a bounded number of users at a time. It is fail-closed:
