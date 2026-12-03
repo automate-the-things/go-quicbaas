@@ -17,10 +17,10 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
