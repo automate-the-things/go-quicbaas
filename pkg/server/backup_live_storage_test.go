@@ -140,6 +140,54 @@ func TestServerBackup_NoNodeFailsClosed(t *testing.T) {
 	assert.True(t, errors.As(err, &unavailable), "want BackupStoreUnavailableError, got %v", err)
 }
 
+// TestBackupLiveStore_ClientPublicationIsRaceFree reads the live store from
+// a request goroutine while startService publishes the sharded client: under
+// -race, an unsynchronized read of qrdbClient fails this test.
+func TestBackupLiveStore_ClientPublicationIsRaceFree(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.publishQRDBClient(nil)
+
+	// A closed sharded client needs no node: ForShard fails and the live
+	// store answers BackupStoreUnavailableError, as for a nil client.
+	closed := NewShardedClient(nil)
+	require.NoError(t, closed.Close())
+
+	stop := make(chan struct{})
+	readerErr := make(chan error, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				readerErr <- nil
+				return
+			default:
+			}
+			if _, err := srv.backupLiveStore(); err != nil {
+				var unavailable *BackupStoreUnavailableError
+				if !errors.As(err, &unavailable) {
+					readerErr <- err
+					return
+				}
+			}
+		}
+	}()
+
+	for i := 0; i < 500; i++ {
+		if i%2 == 0 {
+			srv.publishQRDBClient(closed)
+		} else {
+			srv.publishQRDBClient(nil)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	require.NoError(t, <-readerErr)
+	require.Nil(t, srv.liveQRDBClient(), "the last publication was nil")
+}
+
 // backupFakeKV is a small in-memory interfaces.KVStore for adapter tests.
 type backupFakeKV struct {
 	mu      sync.Mutex
