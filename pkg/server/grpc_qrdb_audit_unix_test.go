@@ -90,6 +90,8 @@ func TestRegisterQRDBService_ServesAuditQueryOverUnix(t *testing.T) {
 		assert.NotEqual(t, codes.OK, code)
 		assert.NotEqual(t, codes.Unimplemented, code,
 			"the service stays registered while the node sink is absent")
+		assert.Equal(t, codes.Unavailable, code,
+			"an absent node sink is a retryable unavailability")
 		t.Logf("nil-sink status code: %s", code)
 	})
 }
