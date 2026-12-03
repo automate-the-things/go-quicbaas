@@ -38,11 +38,11 @@ var (
 // `CI / CI Gate (pull_request)`.
 const gateJobName = "ci-gate"
 
-// fullTierExpr is the ci-template's (v1.30) full tier: every event but a pull
-// request, a workflow_dispatch only on main, and a pull request labelled
-// ci:full. ci.yml's env.CI_FULL_TIER carries it and ci-gate's FULL_TIER reads
+// fullTierExpr is the ci-template's (v1.67) full tier: every event but a
+// workflow_dispatch off main and ci/deps-bump, and a pull request only when
+// labelled ci:full. ci.yml's env.CI_FULL_TIER carries it and ci-gate's FULL_TIER reads
 // that env value.
-const fullTierExpr = `(github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')) || contains(github.event.pull_request.labels.*.name, 'ci:full')`
+const fullTierExpr = `(github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full'))`
 
 // fullTierIf is the job-level condition a full-tier job starts with (the
 // ci-template's integration job): the full tier, never a draft, and only on
@@ -62,7 +62,7 @@ var (
 // Only publish-images is outside the gate, by the ci-template's design
 // (v1.30): a registry fault must not turn main red, and every consumer falls
 // back to a local build. Integration gates: CI Gate needs every shard of its
-// matrix and checks it as `code`.
+// matrix and checks it as `full` (ci-template v1.67).
 var nonGatingJobs = map[string]bool{
 	"publish-images": true,
 }
@@ -241,18 +241,23 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 	}
 }
 
-// ciGateIf is CI Gate's job-level `if:` (ci-template v1.53).
-const ciGateIf = "${{ (startsWith(github.event_name, 'pull_request') && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// ciGateIf is CI Gate's job-level `if:` (ci-template v1.67; v1.53 plus
+// merge_group, which runs on always() as a pull request does, and v1.67's
+// pull request on !cancelled() when the repository variable CI_MERGE_QUEUE
+// is `true`).
+const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
 //
 // On a pull request (pull_request or pull_request_target) the gate runs on
 // always(): a skipped required check counts as passed, so a failed or
-// cancelled PR run must still post a failing gate. On every other event it
-// runs on !cancelled(): a main run that a newer one superseded posts a
-// skipped gate, not a red one. A schedule run whose guard read main as busy
-// skips the gate, as before.
+// cancelled PR run must still post a failing gate. v1.67: when the
+// repository variable CI_MERGE_QUEUE is `true` the merge queue's merge_group
+// run guards main, so a pull request's gate runs on !cancelled() and a
+// cancelled PR run posts none. On every other event it runs on !cancelled():
+// a main run that a newer one superseded posts a skipped gate, not a red
+// one. A schedule run whose guard read main as busy skips the gate, as before.
 func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 	_, bodies := ciJobs(t, readFile(t, ciWorkflowPath))
 	gate := bodies[gateJobName]
@@ -268,35 +273,52 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		event, verdict string
 		cancelled      bool
 		want           bool
+		mergeQueue     string // vars.CI_MERGE_QUEUE; "" is unset
 	}{
-		{"pull_request", "run", false, true},
-		{"pull_request", "run", true, true},
-		{"pull_request", "busy", false, true},
-		{"pull_request", "busy", true, true},
-		{"pull_request_target", "run", false, true},
-		{"pull_request_target", "run", true, true},
-		{"pull_request_target", "busy", false, true},
-		{"pull_request_target", "busy", true, true},
-		{"push", "run", false, true},
-		{"push", "run", true, false},
-		{"workflow_dispatch", "run", false, true},
-		{"workflow_dispatch", "run", true, false},
-		{"schedule", "run", false, true},
-		{"schedule", "run", true, false},
-		{"schedule", "busy", false, false},
+		{"pull_request", "run", false, true, ""},
+		{"pull_request", "run", true, true, ""},
+		{"pull_request", "busy", false, true, ""},
+		{"pull_request", "busy", true, true, ""},
+		{"pull_request_target", "run", false, true, ""},
+		{"pull_request_target", "run", true, true, ""},
+		{"pull_request_target", "busy", false, true, ""},
+		{"pull_request_target", "busy", true, true, ""},
+		// v1.64: the merge queue waits on the gate, so it runs on always().
+		{"merge_group", "run", false, true, ""},
+		{"merge_group", "run", true, true, ""},
+		{"merge_group", "busy", true, true, ""},
+		{"push", "run", false, true, ""},
+		{"push", "run", true, false, ""},
+		{"workflow_dispatch", "run", false, true, ""},
+		{"workflow_dispatch", "run", true, false, ""},
+		{"schedule", "run", false, true, ""},
+		{"schedule", "run", true, false, ""},
+		{"schedule", "busy", false, false, ""},
+		// v1.67: CI_MERGE_QUEUE `true` puts a pull request on !cancelled();
+		// merge_group keeps always(); any other value changes nothing.
+		{"pull_request", "run", false, true, "true"},
+		{"pull_request", "run", true, false, "true"},
+		{"pull_request", "held", false, true, "true"},
+		{"pull_request_target", "run", true, false, "true"},
+		{"merge_group", "run", true, true, "true"},
+		{"push", "run", true, false, "true"},
+		{"pull_request", "run", true, true, "false"},
 	} {
 		ctx := map[string]any{
 			"github":      map[string]any{"event_name": c.event},
 			"needs":       map[string]any{"preflight": map[string]any{"outputs": map[string]any{"verdict": c.verdict}}},
 			"__cancelled": c.cancelled,
 		}
+		if c.mergeQueue != "" {
+			ctx["vars"] = map[string]any{"CI_MERGE_QUEUE": c.mergeQueue}
+		}
 		v, err := ghEval(ciGateIf, ctx)
 		if err != nil {
-			t.Errorf("%s, verdict %s, cancelled %v: %v", c.event, c.verdict, c.cancelled, err)
+			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: %v", c.event, c.verdict, c.cancelled, c.mergeQueue, err)
 			continue
 		}
 		if got, ok := v.(bool); !ok || got != c.want {
-			t.Errorf("%s, verdict %s, cancelled %v: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, v, c.want)
+			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, c.mergeQueue, v, c.want)
 		}
 	}
 	// The ci-template's check(): only success passes, a skip passes only for
@@ -313,9 +335,34 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		"          if [ \"${SCHEDULE_GUARD}\" = refused ]; then\n",
 		"              *) echo \"FAIL $1 ($2)\"; BAD=1;;\n",
 		"          exit $BAD\n",
+		// v1.70: a held pull request run is the `Report a held run (v1.70)`
+		// step's, which passes only under CI_MERGE_QUEUE `true`; the fail-closed
+		// step runs only when it skipped.
+		"      - name: Report a held run (v1.70)\n        id: held\n        if: ${{ github.event_name == 'pull_request' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' }}\n",
+		"          HOLD_REASON: ${{ needs.preflight.outputs.hold }}\n          MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}\n",
+		"          if [ \"${MERGE_QUEUE}\" = true ]; then\n",
+		"          exit 1\n\n      - name: Fail closed on any non-success\n        if: ${{ steps.held.outcome == 'skipped' }}   # v1.70\n",
 	} {
 		if !strings.Contains(gate, line) {
 			t.Errorf("%s's check differs from the ci-template; it lacks:\n%s", gateJobName, line)
+		}
+	}
+	// v1.67: preflight's hold step, the guard's `held` verdict and the
+	// output CI Gate reads; v1.69: needs-owner is the only hold label.
+	body := readFile(t, ciWorkflowPath)
+	if strings.Contains(gate, "= held ] && [") {
+		t.Errorf("%s's fail-closed step still passes a held verdict; v1.70 moved it to `Report a held run (v1.70)`", gateJobName)
+	}
+	for _, want := range []string{
+		"      - name: Hold a pull request run (v1.67)\n        id: hold\n        if: ${{ github.event_name == 'pull_request' }}\n",
+		"          HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only\n",
+		"          HOLD: ${{ steps.hold.outputs.reason }}   # v1.67\n",
+		"          elif [ \"$EVENT\" = pull_request ] && [ -n \"$HOLD\" ]; then\n            # v1.67: held (the hold step's reason); every job skips and CI Gate passes as HELD.\n            verdict=held\n",
+		"      hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held\n",
+		"      pull-requests: read     # v1.67: the hold step reads the live PR\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ci.yml lacks the ci-template v1.67 held-run text:\n%s", want)
 		}
 	}
 }
@@ -399,6 +446,13 @@ func TestCIIgnoresLabelChanges(t *testing.T) {
 	if !strings.Contains(body, trigger) || !strings.Contains(body, types) {
 		t.Errorf("ci.yml's pull_request trigger is not the ci-template's:%s%s", trigger, types)
 	}
+	// v1.64: the merge queue's trigger, after the pull_request types.
+	const mergeGroup = "\n  merge_group:\n    types: [checks_requested]\n"
+	if i, j := strings.Index(body, types), strings.Index(body, mergeGroup); j < 0 || strings.Count(body, mergeGroup) != 1 {
+		t.Errorf("ci.yml's on: lacks the ci-template's merge_group trigger, once:%s", mergeGroup)
+	} else if i < 0 || j < i {
+		t.Errorf("ci.yml's merge_group trigger is not after the pull_request types")
+	}
 	if regexp.MustCompile(`(?m)^\s*types:.*\blabeled\b`).MatchString(body) {
 		t.Errorf("ci.yml's triggers carry `labeled`; a label change must not start CI")
 	}
@@ -415,13 +469,14 @@ var cancelsInProgress = regexp.MustCompile(`(?m)^\s*cancel-in-progress:\s*true\s
 
 // mainRunKey is the group-key term that gives each main commit of the other
 // workflows its own group, so a literal cancel-in-progress never cancels a
-// main run. ciMainRunKey is ci.yml's ci-template v1.53 form, main-{event}: a
-// newer main run of the same event cancels the older one, while a schedule
-// run keeps schedule-{repository} and a dispatch run keeps
-// main-workflow_dispatch.
+// main run. ci.yml's ci-template v1.61 group gives a push to main its own
+// group, main-push-{sha} (ciMainPushKey), so no push run cancels another; a
+// workflow_dispatch run on main keeps main-{event} (ciMainRunKey), and a
+// schedule run keeps schedule-{repository}.
 const (
-	mainRunKey   = "github.ref == 'refs/heads/main' && github.sha"
-	ciMainRunKey = "github.ref == 'refs/heads/main' && format('main-{0}', github.event_name)"
+	mainRunKey    = "github.ref == 'refs/heads/main' && github.sha"
+	ciMainPushKey = "github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha)"
+	ciMainRunKey  = "github.ref == 'refs/heads/main' && format('main-{0}', github.event_name)"
 )
 
 func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
@@ -431,10 +486,11 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 	const want = "concurrency:\n" +
 		"  group: ${{ github.workflow }}-${{ github.ref }}-${{ " + mainRunKey + " || 'latest' }}\n" +
 		"  cancel-in-progress: true\n"
-	// ci.yml carries the ci-template's canonical block (v1.53): one group per
-	// main event, one per schedule repository, one per other ref.
+	// ci.yml carries the ci-template's canonical block (v1.61): one group per
+	// push to main, one per other main event, one per schedule repository,
+	// one per other ref.
 	const ciWant = "concurrency:\n" +
-		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainRunKey + " || github.ref }}\n" +
+		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainPushKey + " || " + ciMainRunKey + " || github.ref }}\n" +
 		"  cancel-in-progress: true\n"
 	for _, path := range workflowFiles(t) {
 		body := readFile(t, path)
@@ -444,8 +500,9 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 			}
 			if _, rest, ok := strings.Cut(body, "\nconcurrency:\n"); ok {
 				group, _, _ := strings.Cut(rest, "\n")
-				if strings.Contains(group, "github.sha") {
-					t.Errorf("%s's main concurrency group must be per event, not per commit (ci-template v1.53): %s", path, group)
+				push, event := strings.Index(group, ciMainPushKey), strings.Index(group, ciMainRunKey)
+				if push < 0 || event < 0 || push >= event {
+					t.Errorf("%s's main concurrency group must give a push to main main-push-{sha} before main-{event} (ci-template v1.61): %s", path, group)
 				}
 			}
 			continue
@@ -553,8 +610,8 @@ var stageInvocations = []struct {
 	{target: "coverage", invocations: []stageInvocation{
 		{role: "package discovery go list", count: 1, cmd: regexp.MustCompile(`^pkgs=\$\(go list .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?\)`), tags: singleQuotedTags},
 		{role: "coverage go test", count: 1, cmd: regexp.MustCompile(`\bgo test -race .*-coverprofile=`), tags: singleQuotedTags},
-		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^go test -p 2 .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?$`), tags: singleQuotedTags},
-		{role: "tooling go test", count: 1, cmd: regexp.MustCompile(`^go test -p 2 .*\./scripts/\.\.\. \./test/buildgates/\.\.\.$`), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?$`), tags: singleQuotedTags},
+		{role: "tooling go test", count: 1, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./scripts/\.\.\. \./test/buildgates/\.\.\.$`), tags: singleQuotedTags},
 	}},
 	{target: "lint", invocations: []stageInvocation{
 		{role: "go vet integration tree", count: 1, cmd: regexp.MustCompile(`^go vet .*\./test/\.\.\.$`), tags: singleQuotedTags},
@@ -682,8 +739,8 @@ func TestMakeStageTagCheckCatchesALostTagArgument(t *testing.T) {
 	}{
 		{target: "coverage", role: "package discovery go list", from: "$(call go_packages,-tags '$(TEST_TAGS)' $(COVER_PKGS),", to: "$(call go_packages,$(COVER_PKGS),"},
 		{target: "coverage", role: "coverage go test", from: "-timeout=$(RACE_TIMEOUT) -tags '$(TEST_TAGS)' -coverprofile=", to: "-timeout=$(RACE_TIMEOUT) -coverprofile="},
-		{target: "coverage", role: "tag-pass go test", from: "-p 2 -tags '$(MINIMAL_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT)", to: "-p 2 -timeout=$(TAG_PASS_TIMEOUT)"},
-		{target: "coverage", role: "tooling go test", from: "-p 2 -tags '$(TEST_TAGS)' -timeout=10m ./scripts/...", to: "-p 2 -timeout=10m ./scripts/..."},
+		{target: "coverage", role: "tag-pass go test", from: "$(TEST_CPU_FLAGS) -tags '$(MINIMAL_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT)", to: "$(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT)"},
+		{target: "coverage", role: "tooling go test", from: "$(TEST_CPU_FLAGS) -tags '$(TEST_TAGS)' -timeout=10m ./scripts/...", to: "$(TEST_CPU_FLAGS) -timeout=10m ./scripts/..."},
 		{target: "lint", role: "go vet integration tree", from: "vet -tags '$(INTEGRATION_VET_TAGS)' ./test/...", to: "vet ./test/..."},
 		{target: "lint", role: "go vet integration-tagged", from: "vet -tags '$(INTEGRATION_VET_TAGS)' $$scope", to: "vet $$scope"},
 		{target: "lint", role: "go vet hardware unit", from: "vet -tags '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $$unit", to: "vet $$unit"},
@@ -722,12 +779,12 @@ func TestMakeStageTagCheckCatchesALostTagArgument(t *testing.T) {
 }
 
 // scheduleExempt names the workflows that may carry a `schedule:` trigger.
-// automerge.yml is under owner hold and keeps its sweep. worker-image.yml keeps
-// its nightly build and publish of the worker image, an owner exception (owner
+// worker-image.yml keeps its nightly build and publish of the worker image, an
+// owner exception (owner
 // ruling 2026-10-15, go-quicbaas#1385).
 // nightly.yml runs on a daily schedule at 04:05 UTC by the owner order of
 // 2026-11-22, which supersedes the 2026-10-11 rule for that workflow only.
-var scheduleExempt = map[string]bool{"automerge.yml": true, "worker-image.yml": true, "nightly.yml": true}
+var scheduleExempt = map[string]bool{"worker-image.yml": true, "nightly.yml": true}
 
 // TestNoWorkflowRunsOnASchedule pins the owner ruling of 2026-10-11: the
 // coordinator dispatches the nightly full tier, no workflow schedules itself,
