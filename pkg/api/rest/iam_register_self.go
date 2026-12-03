@@ -760,7 +760,8 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		Attestation: attestation,
 	})
 	if err != nil {
-		h.server.handleServiceError(w, r, err)
+		// The session was consumed above: a replay cannot succeed.
+		h.server.handleServiceError(w, r, iam.MarkReplayUnsafe(err))
 		return
 	}
 
