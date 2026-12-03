@@ -103,6 +103,7 @@ if [ "$shard" = --run ]; then
 		names="$names $found"
 	done
 	pattern=''
+	# shellcheck disable=SC2086 # one Test func name per word.
 	for n in $(printf '%s\n' $names | LC_ALL=C sort); do
 		pattern="${pattern:+$pattern|}$n"
 	done
