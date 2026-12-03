@@ -28,9 +28,16 @@ func TestTenantAgentGrant_IsPinned(t *testing.T) {
 	t.Parallel()
 
 	grant := iam.TenantAgentGrant()
-	want := append(iam.AgentSessionGrant(), "agents:read", "sdlc:read", "spend_report:read")
-	if len(want) != 7 {
-		t.Fatalf("the session floor changed size; re-pin this test deliberately: %v", want)
+	want := []string{
+		iam.AgentSessionScopeInference,
+		iam.AgentSessionScopeKVGet,
+		iam.AgentSessionScopeKVList,
+		"agents:read",
+		"sdlc:read",
+		"spend_report:read",
+	}
+	if len(iam.AgentSessionGrant()) != 4 {
+		t.Fatalf("the session floor changed size; re-pin this test deliberately: %v", iam.AgentSessionGrant())
 	}
 	if len(grant) != len(want) {
 		t.Fatalf("grant = %v, want %v", grant, want)
@@ -46,12 +53,18 @@ func TestTenantAgentGrant_IsPinned(t *testing.T) {
 		held[p] = true
 	}
 	for _, p := range iam.AgentSessionGrant() {
+		if p == iam.AgentSessionScopeKVPut {
+			continue
+		}
 		if !held[p] {
-			t.Errorf("grant lacks the session floor entry %q", p)
+			t.Errorf("grant lacks the read-only session floor entry %q", p)
 		}
 	}
+	if held[iam.AgentSessionScopeKVPut] {
+		t.Errorf("grant holds the KV write verb %q", iam.AgentSessionScopeKVPut)
+	}
 
-	extras := grant[len(iam.AgentSessionGrant()):]
+	extras := grant[3:]
 	registered := []string{
 		string(permission.AgentsRead),
 		string(permission.SDLCRead),
@@ -64,7 +77,7 @@ func TestTenantAgentGrant_IsPinned(t *testing.T) {
 	}
 
 	for _, p := range grant {
-		for _, suffix := range []string{":write", ":delete", ":bind", ":unbind", ":issue_create"} {
+		for _, suffix := range []string{":write", ":put", ":delete", ":bind", ":unbind", ":issue_create"} {
 			if strings.HasSuffix(p, suffix) {
 				t.Errorf("grant holds the write verb %q", p)
 			}
