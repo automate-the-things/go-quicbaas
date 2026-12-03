@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -104,7 +105,7 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 
-	resp, err := objects.ListObjects(tenantctx.WithTenant(ctx, tenantctx.SystemTenantID), &service.ListObjectsRequest{
+	resp, err := objects.ListObjects(objectscope.WithRegistryScope(tenantctx.WithTenant(ctx, tenantctx.SystemTenantID)), &service.ListObjectsRequest{
 		Prefix: objectKey(entityTypeManifest, storage.manifestKey("apps/web:"+sigDigest)),
 	})
 	require.NoError(t, err)
@@ -237,7 +238,7 @@ func TestObjectStorage_RegistryRoundTrip(t *testing.T) {
 	assert.ErrorAs(t, err, &BlobNotFoundError{})
 
 	// The blob is an object in the object-storage service.
-	obj, err := objects.GetObject(tenantctx.WithSystem(ctx), &service.GetObjectRequest{Key: objectKey(entityTypeBlob, "registry/blobs/"+normalizeDigest(layerDigest))})
+	obj, err := objects.GetObject(objectscope.WithRegistryScope(tenantctx.WithSystem(ctx)), &service.GetObjectRequest{Key: objectKey(entityTypeBlob, "registry/blobs/"+normalizeDigest(layerDigest))})
 	require.NoError(t, err)
 	assert.Equal(t, layer, obj.Value)
 
@@ -303,6 +304,24 @@ func TestObjectStoreClient_ListPages(t *testing.T) {
 		cursor = next
 	}
 	assert.ElementsMatch(t, []string{"ns/a", "ns/b", "ns/c"}, all)
+}
+
+// TestObjectStoreClient_WritesRegistryScope checks that the registry's
+// objects are owned by the registry scope, so the ordinary object API does
+// not reach them.
+func TestObjectStoreClient_WritesRegistryScope(t *testing.T) {
+	objects, cat := newObjectStorageServiceWithCatalog(t)
+	client, err := NewObjectStoreClient(objects)
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, client.Put(ctx, entityTypeBlob, "ns/blob", []byte("x"), 0))
+
+	entry, err := cat.GetEntry(ctx, objectKey(entityTypeBlob, "ns/blob"))
+	require.NoError(t, err)
+	assert.Equal(t, objectscope.RegistryScope, entry.TenantID)
+
+	_, err = objects.GetObject(tenantctx.WithSystem(ctx), &service.GetObjectRequest{Key: objectKey(entityTypeBlob, "ns/blob")})
+	require.Error(t, err)
 }
 
 // TestObjectPathEscape checks that the escape makes valid object paths,

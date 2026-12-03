@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/metrics"
 )
 
@@ -228,8 +229,15 @@ func (s *objectStorageService) deleteSuperseded(ctx context.Context, key string,
 // PutObject stores an object with specified metadata and policies.
 // tenantMayAccess reports whether a request resolved to reqTenant may see
 // or change an entry owned by entryTenant. An empty request tenant (the
-// system scope) and an unowned entry are visible to everyone.
+// system scope) and an unowned entry are visible to everyone, except that
+// registry-scoped entries are visible to the registry scope alone.
 func tenantMayAccess(reqTenant, entryTenant string) bool {
+	if entryTenant == objectscope.RegistryScope || reqTenant == objectscope.RegistryScope {
+		// Registry objects are visible only to the registry's own client,
+		// not even to the system scope; the registry sees nothing else that
+		// belongs to a tenant.
+		return reqTenant == entryTenant || (reqTenant == objectscope.RegistryScope && entryTenant == "")
+	}
 	return reqTenant == "" || entryTenant == "" || entryTenant == reqTenant
 }
 
@@ -274,7 +282,13 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	}).Debug("putting object")
 
 	// Resolve configuration for tenant/shard
-	cfg, err := s.configResolver.ResolveConfig(req.TenantID, req.ShardID)
+	// The registry scope is not a tenant: it resolves configuration and
+	// quotas like the system scope.
+	cfgTenant := req.TenantID
+	if cfgTenant == objectscope.RegistryScope {
+		cfgTenant = ""
+	}
+	cfg, err := s.configResolver.ResolveConfig(cfgTenant, req.ShardID)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("put_object", "config_error").Inc()
@@ -283,7 +297,7 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 	}
 
 	// Check quotas if tenant is specified
-	if req.TenantID != "" {
+	if cfgTenant != "" {
 		usage, _ := s.catalogMgr.GetTenantUsage(ctx, req.TenantID)
 		if usage == nil {
 			usage = &catalog.TenantUsage{TenantID: req.TenantID}
@@ -499,7 +513,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "forbidden").Inc()
 		}
@@ -637,7 +651,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("delete_object", "forbidden").Inc()
 		}
@@ -735,7 +749,7 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 	}
 
 	// Validate tenant access if specified
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		return &HeadObjectResponse{
 			Key:    req.Key,
 			Exists: false,
@@ -830,7 +844,7 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		}
 
 		// Filter by tenant if specified
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
 			continue
 		}
 
@@ -920,7 +934,7 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		}
 
 		// Filter by tenant if specified
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
 			continue
 		}
 
@@ -1159,7 +1173,7 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("replicate_object", "forbidden").Inc()
 		}
@@ -1414,7 +1428,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("archive_object", "forbidden").Inc()
 		}
@@ -1552,7 +1566,7 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("restore_object", "forbidden").Inc()
 		}
@@ -1670,7 +1684,7 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("verify_object", "forbidden").Inc()
 		}
@@ -1805,7 +1819,7 @@ func (s *objectStorageService) SetObjectPolicy(ctx context.Context, req *SetObje
 
 	err = s.catalogMgr.Update(ctx, req.Key, func(entry *catalog.CatalogEntry) error {
 		// Validate tenant access
-		if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+		if !tenantMayAccess(req.TenantID, entry.TenantID) {
 			return api.NewCrossTenantAccessError("objectstorage.SetObjectPolicy")
 		}
 
@@ -1877,7 +1891,7 @@ func (s *objectStorageService) GetObjectPolicy(ctx context.Context, req *GetObje
 	}
 
 	// Validate tenant access
-	if req.TenantID != "" && entry.TenantID != "" && entry.TenantID != req.TenantID {
+	if !tenantMayAccess(req.TenantID, entry.TenantID) {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object_policy", "forbidden").Inc()
 		}
