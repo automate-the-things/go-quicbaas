@@ -75,6 +75,8 @@ type ToolRegistry struct {
 	// through (go-quicbaas#1631). nil until the CA is wired; the tools then
 	// return a service-unavailable error.
 	caSvc xkmsca.Servicer
+	// caMu guards caSvc: SetCAService may run while tools read it.
+	caMu sync.RWMutex
 
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
@@ -929,6 +931,8 @@ func (r *ToolRegistry) SetTenantBarrierService(svc service.TenantBarrierServicer
 // SetCAService wires the xkms CA servicer behind the xkms.ca.* tools.
 // Passing nil takes them offline (service-unavailable).
 func (r *ToolRegistry) SetCAService(svc xkmsca.Servicer) {
+	r.caMu.Lock()
+	defer r.caMu.Unlock()
 	r.caSvc = svc
 }
 

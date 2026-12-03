@@ -2065,10 +2065,13 @@ func (r *ToolRegistry) handleXKMSFIDO2FinishAuthentication(ctx context.Context, 
 // /api/v1/xkms/ca/* routes, so both transports return the same results
 // (go-quicbaas#1631). It fails closed when the CA is not wired.
 func (r *ToolRegistry) caService() (xkmsca.Servicer, error) {
-	if r.caSvc == nil {
+	r.caMu.RLock()
+	svc := r.caSvc
+	r.caMu.RUnlock()
+	if svc == nil {
 		return nil, api.NewServiceUnavailableError("xkms ca")
 	}
-	return r.caSvc, nil
+	return svc, nil
 }
 
 // caResult runs one CA operation and marshals its response, wrapping a

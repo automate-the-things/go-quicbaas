@@ -23,6 +23,8 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -98,6 +100,38 @@ func TestTrustedCATools_RefuseAnotherTenant(t *testing.T) {
 		"profile": "client", "common_name": "bob", "validity_days": 1, "tenant_id": "tenant-b",
 	})
 	require.Error(t, err)
+}
+
+func TestCAService_SetterRacesWithGetter(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	svc := xkmsca.New(testca.New(t, "mcp-ca-race"), "example.test")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				registry.SetCAService(svc)
+				registry.SetCAService(nil)
+			}
+		}()
+	}
+	var bad atomic.Int64
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				got, err := registry.caService()
+				if (got == nil) == (err == nil) {
+					bad.Add(1)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	assert.Zero(t, bad.Load(), "caService returned (nil, nil) or (svc, err)")
 }
 
 func mustMarshalResult(t *testing.T, v interface{}) interface{} {
