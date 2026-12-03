@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto"
+	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -138,6 +139,55 @@ func TestCryptoSign_PSS_RealSoftwareBackend(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], resp.Signature, opts))
+	})
+}
+
+// TestCryptoSign_ExplicitPKCS1v15_RefusesNonRSAKey proves an explicit
+// PKCS1V15 padding is refused for an ECDSA key, while an omitted padding
+// still signs with it.
+func TestCryptoSign_ExplicitPKCS1v15_RefusesNonRSAKey(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+
+	const keyName = "pkcs1-ecdsa-key"
+	_, err := kmsSvc.GenerateKey(ctx, &GenerateKeyRequest{
+		Name: keyName,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			CN:            keyName,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+		},
+		Usage: []KeyUsage{KeyUsageSign},
+	})
+	require.NoError(t, err)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	message := []byte("sign me")
+
+	t.Run("explicit PKCS1V15 is invalid input", func(t *testing.T) {
+		resp, err := cryptoSvc.Sign(ctx, &SignRequest{
+			KeyID:         keyName,
+			Message:       message,
+			HashAlgorithm: HashAlgSHA256,
+			Padding:       SignaturePaddingPKCS1v15,
+		})
+		require.Error(t, err)
+		require.Nil(t, resp)
+		require.True(t, IsInvalidInput(err), "got %v", err)
+	})
+
+	t.Run("omitted padding still signs", func(t *testing.T) {
+		resp, err := cryptoSvc.Sign(ctx, &SignRequest{
+			KeyID:         keyName,
+			Message:       message,
+			HashAlgorithm: HashAlgSHA256,
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Signature)
 	})
 }
 
