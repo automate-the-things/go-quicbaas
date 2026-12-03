@@ -316,9 +316,11 @@ unset:
   overrides the shared `server.host` for that listener. On the embedded qrdb
   node the REST, gRPC and MCP listeners share one bind host, so their overrides
   must agree: every enabled one of the three must resolve to the same host, or
-  the validator refuses startup (see `ServerConfig.NodeListenHost`). The `quic`
-  and `unix` overrides stay per listener, so those protocols can bind a private
-  interface independently of the others.
+  the validator refuses startup (see `ServerConfig.NodeListenHost`). The node's
+  HTTP/3 (QUIC) listener binds that same host as REST, so it cannot be placed
+  on a different interface from REST; the Unix listener has no bind host and
+  is placed by its socket path (`server.unix.socket`). The `quic` and `unix`
+  `bind_address` keys do not move those listeners.
   Empty (default) = use `server.host` for every listener (current behavior).
   Resolved via `ServerConfig.ResolveBindHost`.
 - **`security.require_mtls`** flips the server TLS client-auth posture from the
