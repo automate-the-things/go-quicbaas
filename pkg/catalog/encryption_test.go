@@ -16,6 +16,7 @@ package catalog
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -814,6 +815,31 @@ func TestAES128GCMEncryption(t *testing.T) {
 	}
 	if string(decrypted) != string(data) {
 		t.Errorf("decrypted data mismatch: got %q, want %q", string(decrypted), string(data))
+	}
+}
+
+// aes128PreFIPSVector is a nonce-prefixed AES-128-GCM ciphertext written by
+// the caller-supplied-nonce construction before FIPS 140-only support (the
+// same vector as pkg/storage/encryption). It must keep decrypting.
+const (
+	aes128PreFIPSKey       = "0123456789abcdef"
+	aes128PreFIPSPlaintext = "hello envelope"
+	aes128PreFIPSSealed    = "0102030405060708090a0b0c" +
+		"a8f54aa34f29b380e7acdb1289ffc5a1bc2a3882f87ae6f2a7ca09ebbe9e"
+)
+
+func TestAES128GCMDecryptsPreFIPSCiphertext(t *testing.T) {
+	sealed, err := hex.DecodeString(aes128PreFIPSSealed)
+	if err != nil {
+		t.Fatalf("decode vector: %v", err)
+	}
+	m := &encryptionManager{}
+	plaintext, err := m.decryptAES128GCM(sealed[12:], []byte(aes128PreFIPSKey), sealed[:12])
+	if err != nil {
+		t.Fatalf("decrypt pre-FIPS ciphertext: %v", err)
+	}
+	if string(plaintext) != aes128PreFIPSPlaintext {
+		t.Errorf("got %q, want %q", plaintext, aes128PreFIPSPlaintext)
 	}
 }
 
