@@ -242,3 +242,24 @@ func (e ErrStorageError) Error() string {
 func (e ErrStorageError) Unwrap() error {
 	return e.Cause
 }
+
+// JobDeleteIncompleteError reports a job delete that failed after the job
+// record itself was deleted. A replay stops at the missing record and cannot
+// finish the cleanup, so the error is replay-unsafe: it must never be
+// answered with a retry.
+type JobDeleteIncompleteError struct {
+	Cause error
+}
+
+func (e *JobDeleteIncompleteError) Error() string {
+	return "job delete incomplete: " + e.Cause.Error()
+}
+
+func (e *JobDeleteIncompleteError) Unwrap() error {
+	return e.Cause
+}
+
+// ReplayUnsafe marks the failure as final: the record is already gone.
+func (e *JobDeleteIncompleteError) ReplayUnsafe() bool {
+	return true
+}
