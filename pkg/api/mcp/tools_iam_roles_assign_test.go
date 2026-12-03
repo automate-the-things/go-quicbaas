@@ -21,6 +21,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	mcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -163,4 +164,86 @@ func TestMCP_UserWriteWithoutRolesSkipsRolesAssign(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, authz.asked)
 	assert.Equal(t, 2, f.writes)
+}
+
+// grantAuthorizer allows exactly the permissions in grants and records what
+// it was asked; a missing grant is go-qrdb's PDP denial.
+type grantAuthorizer struct {
+	grants map[string]bool
+	asked  []string
+}
+
+func (a *grantAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	perm := resource + ":" + action
+	a.asked = append(a.asked, perm)
+	if a.grants[perm] {
+		return nil
+	}
+	return &qrdbsdk.PermissionDeniedError{}
+}
+
+// TestMCP_IAMUserWriteArgumentGrants proves attributes, lifecycle changes and
+// a replacing role list each ask their grant, and a refusal leaves the
+// service uncalled and classifies as permission denied.
+func TestMCP_IAMUserWriteArgumentGrants(t *testing.T) {
+	tests := []struct {
+		name   string
+		grants []string
+		create bool
+		args   map[string]interface{}
+	}{
+		{"update attributes without roles:assign", nil, false,
+			map[string]interface{}{"attributes": map[string]interface{}{"dept": "x"}}},
+		{"update lifecycle active without users:enable", []string{"users:disable"}, false,
+			map[string]interface{}{"lifecycle": "active"}},
+		{"update disabling lifecycle without users:disable", []string{"users:enable"}, false,
+			map[string]interface{}{"lifecycle": "suspended"}},
+		{"update roles without roles:unassign", []string{"roles:assign"}, false,
+			map[string]interface{}{"roles": []interface{}{"admin"}}},
+		{"update empty roles without roles:unassign", []string{"roles:assign"}, false,
+			map[string]interface{}{"roles": []interface{}{}}},
+		{"create attributes without roles:assign", nil, true,
+			map[string]interface{}{"email": "m@acme.test", "attributes": map[string]interface{}{"dept": "x"}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRolesAssignFixture()
+			authz := &grantAuthorizer{grants: map[string]bool{}}
+			for _, g := range tc.grants {
+				authz.grants[g] = true
+			}
+			f.reg.SetRoleAssignmentAuthorizer(resolveTo(authz))
+			tc.args["tenant_id"] = "acme"
+			var err error
+			if tc.create {
+				_, err = f.reg.executeIAMUserCreate(callerContext(), tc.args)
+			} else {
+				tc.args["user_id"] = "1"
+				_, err = f.reg.executeIAMUserUpdate(callerContext(), tc.args)
+			}
+			var denied *RoleAssignmentDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Zero(t, f.writes, "a refused user write reached the service")
+			assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+		})
+	}
+}
+
+// TestMCP_RoleAssignDenialClassification proves a PDP denial is permission
+// denied, not an internal error, and a missing authorizer is not reported as
+// a permission denial.
+func TestMCP_RoleAssignDenialClassification(t *testing.T) {
+	args := func() map[string]interface{} {
+		return map[string]interface{}{"tenant_id": "acme", "user_id": "1", "roles": []interface{}{"admin"}}
+	}
+	f := newRolesAssignFixture()
+	f.reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{}))
+	_, err := f.reg.executeIAMUserUpdate(callerContext(), args())
+	assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+	assert.NotEqual(t, mcptransport.JSONRPCInternalError, toolErrorCode(err))
+
+	f = newRolesAssignFixture()
+	_, err = f.reg.executeIAMUserUpdate(callerContext(), args())
+	require.Error(t, err)
+	assert.NotEqual(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
 }
