@@ -145,6 +145,11 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 		if err != nil {
 			return ctx, validatorGRPCStatus(err)
 		}
+		// Fail closed: a validator that returns no context has bound no
+		// subject, and binding a nil context would dereference it.
+		if authzCtx == nil {
+			return ctx, status.Error(codes.PermissionDenied, "permission denied")
+		}
 		return contextWithAuthorizedSubject(ctx, authzCtx), nil
 	}
 
@@ -156,6 +161,11 @@ func authorizeGRPCRequest(ctx context.Context, fullMethod string, authorizer GRP
 	authzCtx, err := authorizer.Authorize(ctx, token, resource+":"+action, "", "", "")
 	if err != nil {
 		return ctx, validatorGRPCStatus(err)
+	}
+	// Fail closed before the subject is bound or RBAC is asked: an
+	// authorizer that returns no context has authorized no one.
+	if authzCtx == nil {
+		return ctx, status.Error(codes.PermissionDenied, "permission denied")
 	}
 
 	// The token allows it; go-qrdb decides. The authenticated context binds
