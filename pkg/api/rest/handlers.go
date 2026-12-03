@@ -1336,13 +1336,32 @@ func serviceFailureFields(r *http.Request, err error) map[string]interface{} {
 	fields := map[string]interface{}{
 		"component":  "rest-service-error",
 		"request_id": GetRequestID(r.Context()),
-		"path":       r.URL.Path,
+		"path":       failureLogPath(r),
 		"error":      err.Error(),
 	}
 	if details := iam.OperatorDetails(err); len(details) > 0 {
 		fields["operator_detail"] = strings.Join(details, "; ")
 	}
 	return fields
+}
+
+// failureLogPath returns the path a service failure log names: the matched
+// route pattern when chi routed the request, otherwise the request path with
+// the segment after "invites" replaced, so an unspent invite token never
+// reaches the log.
+func failureLogPath(r *http.Request) string {
+	if rctx := chi.RouteContext(r.Context()); rctx != nil {
+		if pattern := rctx.RoutePattern(); pattern != "" {
+			return pattern
+		}
+	}
+	segments := strings.Split(r.URL.Path, "/")
+	for i := 0; i+1 < len(segments); i++ {
+		if segments[i] == "invites" && segments[i+1] != "" {
+			segments[i+1] = "{token}"
+		}
+	}
+	return strings.Join(segments, "/")
 }
 
 // isLeaderLoss reports whether err carries a qrdb leader-loss error: the

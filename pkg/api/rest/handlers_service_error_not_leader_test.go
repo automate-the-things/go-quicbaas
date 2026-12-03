@@ -19,10 +19,13 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/go-chi/chi/v5"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -342,4 +345,47 @@ func TestServiceFailureFields_CarriesEngineCleanupCause(t *testing.T) {
 			t.Errorf("operator_detail = %q, want it to contain %q", detail, want)
 		}
 	}
+}
+
+// TestServiceFailureFields_InviteActivationPathOmitsToken proves the failure
+// log never carries the unspent invite token from the activation path.
+func TestServiceFailureFields_InviteActivationPathOmitsToken(t *testing.T) {
+	const (
+		token   = "tok-unspent-7f3a"
+		pattern = "/api/v1/iam/{tenant_id}/invites/{token}/activate/piv"
+		target  = "/api/v1/iam/t1/invites/" + token + "/activate/piv"
+	)
+	assertNoToken := func(t *testing.T, fields map[string]interface{}) {
+		t.Helper()
+		for k, v := range fields {
+			if strings.Contains(fmt.Sprint(v), token) {
+				t.Errorf("field %q = %q carries the invite token", k, fmt.Sprint(v))
+			}
+		}
+	}
+
+	t.Run("routed", func(t *testing.T) {
+		var fields map[string]interface{}
+		router := chi.NewRouter()
+		router.Post(pattern, func(w http.ResponseWriter, r *http.Request) {
+			fields = serviceFailureFields(r, iam.MarkReplayUnsafe(stderrors.New("activation failed")))
+		})
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, target, nil))
+		if fields == nil {
+			t.Fatal("route handler did not run")
+		}
+		if fields["path"] != pattern {
+			t.Errorf("path = %v, want %q", fields["path"], pattern)
+		}
+		assertNoToken(t, fields)
+	})
+
+	t.Run("unrouted", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodPost, target, nil)
+		fields := serviceFailureFields(r, iam.MarkReplayUnsafe(stderrors.New("activation failed")))
+		if path, _ := fields["path"].(string); !strings.Contains(path, "/invites/{token}/") {
+			t.Errorf("path = %q, want it to contain /invites/{token}/", path)
+		}
+		assertNoToken(t, fields)
+	})
 }
