@@ -48,7 +48,7 @@ func invalidWebAuthnOverrideError(t *testing.T) error {
 // not as Internal, whichever write produced it.
 func TestIAMServer_InvalidWebAuthnOverrideIsInvalidArgument(t *testing.T) {
 	refusal := invalidWebAuthnOverrideError(t)
-	ctx := context.Background()
+	ctx := callerContext("acme")
 
 	t.Run("CreateTenant", func(t *testing.T) {
 		srv, svc := newTestIAMServer(t)
