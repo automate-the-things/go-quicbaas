@@ -252,7 +252,14 @@ func (a *SchedulerAdapter) ListJobs(ctx context.Context, req *ListSchedulerJobsR
 	if ownerType == "" && tenantID != "" {
 		ownerType = SchedulerOwnerTypeTenant
 	}
-	ownerID := tenantID
+	// The tenant is the owner only of a tenant listing: a system or
+	// delegated listing names no OwnerID (storage would prefer it to the
+	// owner type and read the tenant's own namespace) and stays scoped to
+	// the tenant through TargetTenantID and the filter below.
+	ownerID := ""
+	if ownerType == SchedulerOwnerTypeTenant {
+		ownerID = tenantID
+	}
 
 	// Convert request to scheduler.JobQuery
 	query := &scheduler.JobQuery{
