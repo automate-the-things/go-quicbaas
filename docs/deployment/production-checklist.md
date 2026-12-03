@@ -392,8 +392,8 @@ through the leader; it never bootstraps.
 
 ### 3.4 Load Balancer Setup
 
-- [ ] Layer 4 (TCP) load balancer configured for gRPC (`server.grpc.port`, 9091 by default)
-- [ ] Layer 7 (HTTP) load balancer configured for REST (`server.rest.port`, 8081 by default)
+- [ ] Layer 4 (TCP) load balancer configured for gRPC (`server.grpc.port`, 9443 by default; 9091 in the example cluster configuration `configs/raft-3-node/`)
+- [ ] Layer 7 (HTTP) load balancer configured for REST (`server.rest.port`, 8443 by default; 8081 in the example cluster configuration `configs/raft-3-node/`)
 - [ ] Health checks configured for each endpoint
 - [ ] Session affinity disabled (stateless protocols)
 - [ ] Connection draining enabled for graceful shutdown
