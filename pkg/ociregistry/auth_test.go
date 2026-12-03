@@ -21,6 +21,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -838,6 +839,28 @@ func TestSessionManager_InvalidateReachesOtherManagers(t *testing.T) {
 	}
 	if _, ok := b.cache.Load(session.SessionID); ok {
 		t.Error("B kept the revoked session in its cache")
+	}
+}
+
+// TestSessionManager_StoreLeavesCacheEmpty: issuing sessions must not grow
+// the handler's local cache, which nothing consults for authorization.
+func TestSessionManager_StoreLeavesCacheEmpty(t *testing.T) {
+	mgr := NewSessionManager(newMockQuicBaaSClient(), time.Hour)
+	ctx := context.Background()
+	for i := 0; i < 50; i++ {
+		session := &RegistrySession{
+			SessionID:  "issued-" + strconv.Itoa(i),
+			ValidFrom:  time.Now(),
+			ValidUntil: time.Now().Add(time.Hour),
+		}
+		if err := mgr.Store(ctx, session); err != nil {
+			t.Fatalf("Store %d: %v", i, err)
+		}
+	}
+	n := 0
+	mgr.cache.Range(func(_, _ any) bool { n++; return true })
+	if n != 0 {
+		t.Fatalf("cache holds %d sessions after Store, want 0", n)
 	}
 }
 
