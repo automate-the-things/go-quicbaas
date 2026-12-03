@@ -459,6 +459,48 @@ func TestDeleteJob_Success(t *testing.T) {
 	}
 }
 
+// indexDeleteFailKV fails Delete for one key only, so a test can fail the
+// tenant index delete after the job record is gone.
+type indexDeleteFailKV struct {
+	*mockKVStore
+	failKey string
+}
+
+func (k *indexDeleteFailKV) Delete(ctx context.Context, key string) error {
+	if key == k.failKey {
+		return errors.New("storage unavailable")
+	}
+	return k.mockKVStore.Delete(ctx, key)
+}
+
+// TestDeleteJob_IndexDeleteFailureIsReplayUnsafe pins that a failure after
+// the job record was deleted is marked replay-unsafe: a replay would stop at
+// the missing record and never finish the cleanup.
+func TestDeleteJob_IndexDeleteFailureIsReplayUnsafe(t *testing.T) {
+	ctx := context.Background()
+	kv := &indexDeleteFailKV{mockKVStore: newMockKVStore()}
+	storage := NewStorage(kv)
+
+	job := createTestJob("tenant-delete", scheduler.OwnerTypeTenant, "acme")
+	if err := storage.CreateJob(ctx, job); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	kv.failKey = keyForTenantJobIndex(job.ID, "acme")
+
+	err := storage.DeleteJob(ctx, job.ID, "acme")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var m interface{ ReplayUnsafe() bool }
+	if !errors.As(err, &m) || !m.ReplayUnsafe() {
+		t.Fatalf("err = %v, want a replay-unsafe error", err)
+	}
+	var storageErr *scheduler.ErrStorageError
+	if !errors.As(err, &storageErr) {
+		t.Fatalf("err = %v, want it to wrap a storage error", err)
+	}
+}
+
 func TestListJobs_Empty(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore()
