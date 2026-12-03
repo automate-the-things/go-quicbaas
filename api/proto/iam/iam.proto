@@ -281,7 +281,7 @@ service FederationService {
 
   // Account linking
   rpc LinkAccount(LinkAccountRequest) returns (LinkAccountResponse) {
-      option (qrdb.v1.permission) = "users:update";
+      option (qrdb.v1.permission) = "tenants:create";
   }
   rpc UnlinkAccount(UnlinkAccountRequest) returns (UnlinkAccountResponse) {
       option (qrdb.v1.permission) = "users:update";

@@ -46,6 +46,12 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 			t.Errorf("route %q is not permission-gated (auth %v)", key, perm.auth)
 			continue
 		}
+		if want, kept := tenantAdminUserRoutes[key]; kept {
+			if got := perm.resource + ":" + perm.action; got != want {
+				t.Errorf("route %q keeps main's tenant-admin grant %s, got %s", key, want, got)
+			}
+			continue
+		}
 		if perm.resource != "users" && perm.resource != "roles" {
 			t.Errorf("route %q operates on a user but is gated %s:%s; "+
 				"a tenant permission must not reach a user's data or credentials",
@@ -55,6 +61,14 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 	if seen == 0 {
 		t.Fatalf("no frozen route under %s; the test asserts nothing", tenantUsersPrefix)
 	}
+}
+
+// tenantAdminUserRoutes are the user routes that keep main's tenant-admin
+// grant until the owner names a narrower one (owner ruling 361c): each one
+// administers a credential or bulk personal data, which a users:* profile
+// editor or reader must not reach.
+var tenantAdminUserRoutes = map[string]string{
+	"POST " + tenantUsersPrefix + "{user_id}/links/": "tenants:create",
 }
 
 // TestTenantUserPermissionsMatchOtherTransports pins each user-subtree route
@@ -85,7 +99,7 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 		"DELETE " + user + "/sessions/": perm("users", "update"),
 
 		// FederationService LinkAccount / GetUserLinks / UnlinkAccount.
-		"POST " + user + "/links/":                perm("users", "update"),
+		"POST " + user + "/links/":                perm("tenants", "create"),
 		"GET " + user + "/links/":                 perm("users", "read"),
 		"DELETE " + user + "/links/{provider_id}": perm("users", "update"),
 
