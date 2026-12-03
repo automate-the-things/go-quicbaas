@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -29,8 +30,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -62,12 +65,223 @@ func TestQRDBGRPCRBACAuthorizer_DelegatesToQRDB(t *testing.T) {
 		"the denial is go-qrdb's typed denial, which the gate maps to PermissionDenied: %v", err)
 }
 
-// TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer runs the gate the
-// server builds under RequireAuthz on a mapped method, on a Server with no
-// qrdb node: an unaccepted token is refused before go-qrdb is asked, and no
-// call reaches the handler.
+// identityStoreService is a quicBaaSService that exposes an IAM identity store
+// and nothing else.
+type identityStoreService struct {
+	service.QuicBaaS
+	store *iam.IdentityStore
+	err   error
+}
+
+func (s *identityStoreService) GetIdentityStore(context.Context) (*iam.IdentityStore, error) {
+	return s.store, s.err
+}
+
+// noIdentityStoreService is a quicBaaSService with no identity store accessor.
+type noIdentityStoreService struct{ service.QuicBaaS }
+
+// attributeDenyFixture is an ABAC test server whose tenant "acme" holds alice
+// (department finance) and bob (department eng), each granted kv, and a deny
+// policy that selects the finance department by user attribute.
+type attributeDenyFixture struct {
+	s              *Server
+	aliceID, bobID uint64
+}
+
+func newAttributeDenyFixture(t *testing.T) attributeDenyFixture {
+	t.Helper()
+	const tenant = "acme"
+	s, node := newABACTestServer(t, true)
+
+	mem := iam.NewMemoryStorage()
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+	s.quicBaaSService = &identityStoreService{store: store}
+	create := func(name, department string) uint64 {
+		u, err := store.CreateUser(context.Background(), tenant, iam.CreateUserOptions{
+			Username:   name,
+			Name:       name,
+			Email:      name + "@example.test",
+			Attributes: map[string]string{"department": department},
+			Lifecycle:  iam.LifecycleActive,
+		})
+		require.NoError(t, err)
+		require.NotZero(t, u.ID)
+		return u.ID
+	}
+	f := attributeDenyFixture{s: s, aliceID: create("alice", "finance"), bobID: create("bob", "eng")}
+
+	deny := &iam.Policy{
+		APIVersion: "abac.qrdb.io/v1",
+		Kind:       "Policy",
+		Metadata:   iam.PolicyMetadata{Name: "deny-finance", Tenant: tenant},
+		Spec: iam.PolicySpec{
+			Subjects: iam.SubjectSelector{Match: map[string]interface{}{"user_attrs.department": "finance"}},
+			Rules: []iam.Rule{{
+				Name:      "deny-finance-kv",
+				Effect:    iam.EffectDeny,
+				Actions:   []string{"*"},
+				Resources: []string{"kv", "kv/**"},
+			}},
+		},
+	}
+	var policies []*qrdbsdk.ABACPolicy
+	for _, p := range []*iam.Policy{
+		abacTestPolicy("grant-alice", tenant, "alice", "kv/**", iam.EffectAllow),
+		abacTestPolicy("grant-bob", tenant, "bob", "kv/**", iam.EffectAllow),
+		deny,
+	} {
+		ap, err := policyToABAC(p)
+		require.NoError(t, err)
+		policies = append(policies, ap)
+	}
+	require.NoError(t, node.ABACPolicyReloader().Reload(policies))
+	return f
+}
+
+func isQRDBDenial(err error) bool {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	return errors.As(err, &rbacDenied) || errors.As(err, &abacDenied)
+}
+
+// TestQRDBGRPCRBACAuthorizer_AttributeSelectedDenyApplies: go-qrdb's ABAC
+// decorator sees the caller's stored user attributes, so a deny selected by
+// user_attrs applies on the gRPC gate as it does on REST.
+func TestQRDBGRPCRBACAuthorizer_AttributeSelectedDenyApplies(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	rbac := &qrdbGRPCRBACAuthorizer{server: f.s}
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+
+	alice := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: "acme"}, f.aliceID)
+	err := rbac.Authorize(ctx, alice, "kv/orders", "read")
+	require.Error(t, err, "the finance department deny applies to alice")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+	assert.Nil(t, alice.Attributes, "the caller's identity is not mutated")
+
+	bob := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, f.bobID)
+	require.NoError(t, rbac.Authorize(ctx, bob, "kv/orders", "read"), "bob is not in finance")
+	assert.Nil(t, bob.Attributes, "the caller's identity is not mutated")
+}
+
+// TestQRDBGRPCRBACAuthorizer_UserLookupFailsClosed: a user token whose record
+// cannot be read is refused with an error that is not a denial, which the gate
+// maps to Unavailable.
+func TestQRDBGRPCRBACAuthorizer_UserLookupFailsClosed(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	rbac := &qrdbGRPCRBACAuthorizer{server: f.s}
+
+	t.Run("unknown user", func(t *testing.T) {
+		identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: "acme"}, f.aliceID+f.bobID+1)
+		err := rbac.Authorize(ctx, identity, "kv/orders", "read")
+		require.Error(t, err)
+		assert.False(t, isQRDBDenial(err), "a failed lookup is not a denial: %v", err)
+	})
+
+	t.Run("store error", func(t *testing.T) {
+		f.s.quicBaaSService = &identityStoreService{err: errors.New("identity store sealed")}
+		identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, f.bobID)
+		err := rbac.Authorize(ctx, identity, "kv/orders", "read")
+		require.Error(t, err)
+		assert.False(t, isQRDBDenial(err), "a failed lookup is not a denial: %v", err)
+	})
+
+	t.Run("nil store", func(t *testing.T) {
+		f.s.quicBaaSService = &identityStoreService{}
+		identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, f.bobID)
+		err := rbac.Authorize(ctx, identity, "kv/orders", "read")
+		require.Error(t, err)
+		assert.False(t, isQRDBDenial(err), "a failed lookup is not a denial: %v", err)
+	})
+
+	t.Run("no identity store accessor", func(t *testing.T) {
+		f.s.quicBaaSService = &noIdentityStoreService{}
+		identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, f.bobID)
+		err := rbac.Authorize(ctx, identity, "kv/orders", "read")
+		require.Error(t, err)
+		assert.False(t, isQRDBDenial(err), "a failed lookup is not a denial: %v", err)
+	})
+}
+
+// TestQRDBGRPCRBACAuthorizer_ServiceTokenSkipsUserLookup: an identity with no
+// user (a service or app token, or an unmarked identity) is asked without
+// reading any identity store.
+func TestQRDBGRPCRBACAuthorizer_ServiceTokenSkipsUserLookup(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	f.s.quicBaaSService = &noIdentityStoreService{}
+	rbac := &qrdbGRPCRBACAuthorizer{server: f.s}
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+
+	require.NoError(t, rbac.Authorize(ctx,
+		auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, 0), "kv/orders", "read"),
+		"a token with no uid is asked as is")
+	require.NoError(t, rbac.Authorize(ctx,
+		&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, "kv/orders", "read"),
+		"an unmarked identity is asked as is")
+}
+
+// uidTokenValidator approves "tok-<user>" for kv:put and returns that user's
+// verified uid and kv:put scope.
+type uidTokenValidator struct{ uids map[string]uint64 }
+
+var _ grpcapi.GRPCValidatorAuthorizer = (*uidTokenValidator)(nil)
+
+func (v *uidTokenValidator) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	user, ok := strings.CutPrefix(token, "tok-")
+	uid, known := v.uids[user]
+	if !ok || !known || requiredPerm != "kv:put" {
+		return nil, errors.New("uidTokenValidator: token refused")
+	}
+	return &platformtoken.AuthorizedContext{Subject: user, TenantID: "acme", UserID: uid, Scopes: []string{"kv:put"}}, nil
+}
+
+// TestGRPCGate_AttributeSelectedDenyWithRealAuthorizer: through the gRPC gate
+// and go-qrdb's real authorizer, a deny selected by the caller's stored user
+// attributes refuses the call, and a caller it does not select is allowed.
+func TestGRPCGate_AttributeSelectedDenyWithRealAuthorizer(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	unary := grpcapi.UnaryAuthorizationInterceptor(
+		&uidTokenValidator{uids: map[string]uint64{"alice": f.aliceID, "bob": f.bobID}},
+		grpcapi.WithRBACAuthorizer(&qrdbGRPCRBACAuthorizer{server: f.s}))
+	call := func(user string) (bool, error) {
+		ctx := metadata.NewIncomingContext(context.Background(),
+			metadata.New(map[string]string{"authorization": "Bearer tok-" + user}))
+		reached := false
+		_, err := unary(ctx, nil, &ggrpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
+			func(context.Context, interface{}) (interface{}, error) {
+				reached = true
+				return "ok", nil
+			})
+		return reached, err
+	}
+
+	reached, err := call("alice")
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, reached, "the handler is not reached")
+
+	reached, err = call("bob")
+	require.NoError(t, err)
+	assert.True(t, reached, "the handler is reached")
+}
+
+// TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer runs the unary and
+// stream gates the server builds under RequireAuthz, on a Server with no qrdb
+// node, with a token the real validator accepts. The validator alone would let
+// the call through, so the call is refused with Unavailable, and the handler is
+// not reached, only when go-qrdb's authorizer is installed and fails closed.
 func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
-	provider := newTestOIDCProvider(t)
+	const role = "writer-role"
+	provider, users := newTestOIDCProviderWithResolver(t, &fixedPermissionResolver{
+		client: newScopeResolvingRBAC(t, map[string][]qrdbsdk.Permission{role: {"kv:put", "watch:watch"}}),
+	})
+	seedSessionUser(t, users, "acme", "writer", []string{role})
+	token, _, err := issueSessionTokenForTest(t, provider, "acme", "writer")
+	require.NoError(t, err)
+	scp := scpClaimOf(t, provider, token)
+	require.Contains(t, scp, "kv:put")
+	require.Contains(t, scp, "watch:watch")
+
 	s := &Server{
 		logger:          newGRPCAuthzTestLogger(t),
 		config:          &config.Config{Security: config.SecurityConfig{RequireAuthz: true}},
@@ -79,17 +293,55 @@ func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
 	require.NotNil(t, stream)
 
 	ctx := metadata.NewIncomingContext(context.Background(),
-		metadata.New(map[string]string{"authorization": "Bearer tok-test"}))
+		metadata.New(map[string]string{"authorization": "Bearer " + token}))
+	putInfo := &ggrpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"}
+
+	// The token is accepted: the validator's gate with no go-qrdb authorizer
+	// reaches the handler, so a refusal below comes from the authorizer.
+	validator, err := s.buildPlatformValidator(context.Background())
+	require.NoError(t, err)
 	reached := false
-	_, err = unary(ctx, nil, &ggrpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
+	_, err = grpcapi.UnaryAuthorizationInterceptor(validator)(ctx, nil, putInfo,
 		func(context.Context, interface{}) (interface{}, error) {
 			reached = true
 			return "ok", nil
 		})
-	require.Error(t, err)
-	assert.False(t, reached, "the handler is not reached")
-	assert.Contains(t, []codes.Code{codes.Unauthenticated, codes.Unavailable}, status.Code(err))
+	require.NoError(t, err, "the minted token is accepted by the validator")
+	require.True(t, reached, "the validator alone reaches the handler")
+
+	t.Run("unary", func(t *testing.T) {
+		reached := false
+		_, err := unary(ctx, nil, putInfo,
+			func(context.Context, interface{}) (interface{}, error) {
+				reached = true
+				return "ok", nil
+			})
+		require.Error(t, err)
+		assert.Equal(t, codes.Unavailable, status.Code(err))
+		assert.False(t, reached, "the handler is not reached")
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		reached := false
+		err := stream(nil, &ctxServerStream{ctx: ctx},
+			&ggrpc.StreamServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Watch", IsServerStream: true},
+			func(interface{}, ggrpc.ServerStream) error {
+				reached = true
+				return nil
+			})
+		require.Error(t, err)
+		assert.Equal(t, codes.Unavailable, status.Code(err))
+		assert.False(t, reached, "the handler is not reached")
+	})
 }
+
+// ctxServerStream is a ggrpc.ServerStream that only carries a context.
+type ctxServerStream struct {
+	ggrpc.ServerStream
+	ctx context.Context
+}
+
+func (s *ctxServerStream) Context() context.Context { return s.ctx }
 
 // scopedTokenValidator stands in for the platform-token Validator: it
 // approves a roleless client-credentials app token ("tok-app") for kv:put and
