@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -492,29 +491,10 @@ const (
 // 8243), or the attributes ABAC decides on. An update that enables or
 // disables the account needs users:enable or users:disable, as gRPC and the
 // approve and reject routes ask. The decision is go-qrdb's RBAC authorizer's,
-// the one the route permissions use. It fails closed: with no authorizer
-// wired, the request is refused.
+// the one the route permissions use. It fails closed: no authorizer, or an
+// unavailable one, answers 503; no identity answers 401; a denial answers 403.
 func (h *IAMHandler) authorizeUserWrite(w http.ResponseWriter, r *http.Request, tenantID, resource, action string) bool {
-	identity := qrdbsdk.IdentityFromContext(r.Context())
-	if identity == nil {
-		RespondError(w, r, http.StatusUnauthorized, &UnauthorizedError{Message: "authentication required"})
-		return false
-	}
-	authz := h.server.barrierScopeAuthorizer()
-	if authz == nil {
-		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
-			Reason: resource + ":" + action + " cannot be checked: no authorizer is configured",
-		})
-		return false
-	}
-	ctx := qrdbsdk.ContextWithTenant(r.Context(), tenantID)
-	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
-		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
-			Reason: resource + ":" + action + " is required for this user change",
-		})
-		return false
-	}
-	return true
+	return h.server.authorizePermissionInTenant(w, r, tenantID, resource, action)
 }
 
 // DeleteUser handles DELETE /api/v1/tenants/{tenant_id}/users/{user_id} - Delete a user.
