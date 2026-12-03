@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -255,9 +256,14 @@ func (h *iamHandler) handleRecordAuditEvent(ctx context.Context, client iampb.Au
 		return nil, errors.NewInvalidInput("handleRecordAuditEvent", "event is required")
 	}
 
+	pbEvent, err := convertSDKAuditEventToProto(wire.Event)
+	if err != nil {
+		return nil, err
+	}
+
 	pbReq := &iampb.RecordAuditEventRequest{
 		TenantId: wire.Event.TenantID,
-		Event:    convertSDKAuditEventToProto(wire.Event),
+		Event:    pbEvent,
 		Async:    wire.Async,
 	}
 
@@ -272,9 +278,13 @@ func (h *iamHandler) handleRecordAuditEvent(ctx context.Context, client iampb.Au
 // convertSDKAuditEventToProto converts an SDK AuditEvent to a proto
 // AuditEvent — the reverse of convertProtoAuditEventToSDK above, used by
 // the Record/RecordAsync remote-write path.
-func convertSDKAuditEventToProto(e *iam.AuditEvent) *iampb.AuditEvent {
+//
+// The proto carries Details as map<string,string>. A non-string value
+// cannot travel, so the conversion refuses it (naming the key) rather than
+// recording an event that silently lost part of its details.
+func convertSDKAuditEventToProto(e *iam.AuditEvent) (*iampb.AuditEvent, error) {
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 
 	pb := &iampb.AuditEvent{
@@ -298,16 +308,19 @@ func convertSDKAuditEventToProto(e *iam.AuditEvent) *iampb.AuditEvent {
 	if len(e.Details) > 0 {
 		details := make(map[string]string, len(e.Details))
 		for k, v := range e.Details {
-			if s, ok := v.(string); ok {
-				details[k] = s
+			s, ok := v.(string)
+			if !ok {
+				return nil, errors.NewInvalidInput("convertSDKAuditEventToProto",
+					fmt.Sprintf("audit detail %q has a %T value; the gRPC transport carries only string details", k, v))
 			}
+			details[k] = s
 		}
 		pb.Details = details
 	}
 	if !e.Timestamp.IsZero() {
 		pb.Timestamp = timestamppb.New(e.Timestamp)
 	}
-	return pb
+	return pb, nil
 }
 
 // convertProtoSessionToSDK converts a protobuf Session to SDK Session.
