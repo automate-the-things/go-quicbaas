@@ -1,4 +1,4 @@
-import type { AuthClient, BarrierClient, CeremonyClient, Client, ClusterClient, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, OrchestratorClient, SecretsClient, SSHKeysClient, SSHClient, TenantBarrierClient, TimeSeriesClient, VectorsClient } from './interfaces.js';
+import type { AuthClient, BarrierClient, CeremonyClient, Client, BackupClient, ClusterClient, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, OrchestratorClient, SecretsClient, SSHKeysClient, SSHClient, TenantBarrierClient, TimeSeriesClient, VectorsClient } from './interfaces.js';
 import type { AgentsClient } from './agents.js';
 import type { CAClient } from './ca.js';
 import type { CryptoClient } from './crypto.js';
@@ -43,6 +43,7 @@ export declare class WailsClient implements Client {
     readonly tenantBarrier: TenantBarrierClient;
     readonly ceremony: CeremonyClient;
     readonly cluster: ClusterClient;
+    readonly backups: BackupClient;
     readonly seal: import("./interfaces.js").SealClient;
     /**
      * sshKeys is the legacy backward-compat accessor.
