@@ -27,6 +27,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
 )
 
@@ -36,6 +37,16 @@ func tenantSeedChain(leaf error) error {
 	quota := qberrors.Wrapf(leaf, qberrors.ErrStorage, "iam.CheckQuota", "failed to get quota")
 	seed := &qrdbadapter.RoleSeedError{Role: "admin", TenantID: "t1", Cause: quota}
 	return qberrors.Wrapf(stderrors.Join(seed, nil), qberrors.ErrInternal,
+		"iam.CreateTenant", "failed to seed tenant built-in roles")
+}
+
+// tenantSeedRollbackChain is tenantSeedChain whose rollback failed with a
+// leader loss of its own, as CreateTenant joins them.
+func tenantSeedRollbackChain() error {
+	quota := qberrors.Wrapf(&qrdbservice.NotLeaderError{ShardID: 1}, qberrors.ErrStorage, "iam.CheckQuota", "failed to get quota")
+	seed := &qrdbadapter.RoleSeedError{Role: "admin", TenantID: "t1", Cause: quota}
+	rollback := &iam.TenantRollbackError{TenantID: "t1", Err: &qrdbservice.NotLeaderError{ShardID: 1}}
+	return qberrors.Wrapf(stderrors.Join(seed, rollback), qberrors.ErrInternal,
 		"iam.CreateTenant", "failed to seed tenant built-in roles")
 }
 
@@ -58,6 +69,27 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			wantRetry:  true,
 			wantCode:   qberrors.ErrLeaderNotAvailable.String(),
 			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader"},
+		},
+		{
+			name:       "a2_rollback_failed_stays_500",
+			err:        tenantSeedRollbackChain(),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader"},
+		},
+		{
+			name: "a3_user_rollback_failed_not_503",
+			err: qberrors.Wrapf(&iam.UserRollbackError{
+				TenantID: "t1",
+				UserID:   7,
+				Cause:    &qrdbservice.NotLeaderError{ShardID: 1},
+				Rollback: stderrors.New("delete failed"),
+			}, qberrors.ErrInternal, "iam.CreateUser", "x"),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "not leader", "delete failed"},
 		},
 		{
 			name:       "b_transport_not_leader_in_internal_chain",

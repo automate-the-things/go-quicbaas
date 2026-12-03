@@ -345,7 +345,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
 		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return nil, dberrors.Wrapf(errors.Join(err, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			return nil, dberrors.Wrapf(errors.Join(err, tenantRollbackFailed(tenantID, m.rollbackCreate(ctx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -361,7 +361,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if m.roleSeeder != nil {
 				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
 			}
-			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+			return nil, dberrors.Wrapf(errors.Join(err, tenantRollbackFailed(tenantID, errors.Join(unseed, m.rollbackCreate(ctx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
 		}
 	}
 
@@ -394,6 +394,34 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 		errs = append(errs, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
 	}
 	return errors.Join(errs...)
+}
+
+// TenantRollbackError reports that undoing a failed tenant creation itself
+// failed, so the tenant's record or engine state may survive. A caller must
+// treat it as terminal: replaying the creation can meet the leftover tenant.
+// Unwrap returns the rollback failure.
+type TenantRollbackError struct {
+	TenantID string
+	Err      error
+}
+
+// Error implements error.
+func (e *TenantRollbackError) Error() string {
+	return "rollback of tenant " + e.TenantID + " failed: " + e.Err.Error()
+}
+
+// Unwrap returns the rollback failure.
+func (e *TenantRollbackError) Unwrap() error {
+	return e.Err
+}
+
+// tenantRollbackFailed returns nil for a clean rollback, else the rollback
+// failure as a *TenantRollbackError.
+func tenantRollbackFailed(tenantID string, rollback error) error {
+	if rollback == nil {
+		return nil
+	}
+	return &TenantRollbackError{TenantID: tenantID, Err: rollback}
 }
 
 // GetTenant retrieves a tenant by ID.

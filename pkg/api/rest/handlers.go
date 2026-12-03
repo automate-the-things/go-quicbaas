@@ -1339,6 +1339,17 @@ func (s *Server) logServiceFailure(r *http.Request, err error) {
 // *transport.NotLeaderError. They are distinct types, so both are matched;
 // the match is by type only, never by the error text.
 func isLeaderLoss(err error) bool {
+	// A failed rollback may leave the created record behind, so a replay
+	// would conflict: the error stays terminal even when leader loss caused
+	// it or the rollback itself.
+	var tenantRollbackErr *iam.TenantRollbackError
+	if stderrors.As(err, &tenantRollbackErr) {
+		return false
+	}
+	var userRollbackErr *iam.UserRollbackError
+	if stderrors.As(err, &userRollbackErr) {
+		return false
+	}
 	var transportErr *qrdbtransport.NotLeaderError
 	if stderrors.As(err, &transportErr) {
 		return true
