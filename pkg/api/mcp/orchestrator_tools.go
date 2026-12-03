@@ -2452,7 +2452,7 @@ func (r *ToolRegistry) executeOrchestratorGetJobStatus(ctx context.Context, args
 		status["source"] = jobStatus.Source
 	}
 
-	return marshalResult(status)
+	return marshalEntityResult(status)
 }
 
 // executeOrchestratorTaskBlock handles the quicbaas_orchestrator_task_block tool.

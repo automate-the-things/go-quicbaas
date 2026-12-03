@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -121,6 +122,23 @@ func TestOrchestratorStartJob_NegativePollIntervalRefused(t *testing.T) {
 	jobs, listErr := svc.ListJobs(orchestration.ContextWithTenant(context.Background(), "t1"), "t1", nil)
 	require.NoError(t, listErr)
 	assert.Empty(t, jobs, "no job may start")
+}
+
+// TestOrchestratorGetJobStatus_ExactNumbers checks that get_job_status
+// returns a Unix-nanosecond heartbeat exactly; a float64 round trip loses
+// its low digits.
+func TestOrchestratorGetJobStatus_ExactNumbers(t *testing.T) {
+	const heartbeat int64 = 1764780000123456789
+	svc := &fleetMockAgentService{}
+	svc.getJobStatusFn = func(_ context.Context, _, jobID string) (*orchestration.JobStatus, error) {
+		return &orchestration.JobStatus{JobID: jobID, HeartbeatAt: heartbeat}, nil
+	}
+	result, err := newFleetRegistry(t, svc).executeAgentTool(tenantctx.WithTenant(context.Background(), "t1"),
+		"quicbaas_orchestrator_get_job_status", map[string]interface{}{"job_id": "job-1"})
+	require.NoError(t, err)
+	decoded, ok := result.(map[string]interface{})
+	require.True(t, ok, "tool result is %T, want a JSON object", result)
+	assert.Equal(t, "1764780000123456789", fmt.Sprint(decoded["heartbeat_at"]))
 }
 
 // =============================================================================
