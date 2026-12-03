@@ -595,21 +595,15 @@ func (m *SessionManager) Get(ctx context.Context, sessionID string) (*RegistrySe
 		return nil, InvalidSessionError{Reason: "session ID is empty"}
 	}
 
-	// Check cache first
-	if cached, ok := m.cache.Load(sessionID); ok {
-		if session, isSession := cached.(*RegistrySession); isSession && session.IsValid() {
-			return session, nil
-		}
-		// Remove expired session from cache
-		m.cache.Delete(sessionID)
-	}
-
-	// Fetch from QuicBaaS
+	// The shared store is authoritative: a session invalidated through any
+	// manager must stop working here at once, so the cache is never used to
+	// answer.
 	data, found, err := m.quicBaaS.Get(ctx, sessionEntityType, sessionID)
 	if err != nil {
 		return nil, ErrStorageError{Operation: "get_session", Key: sessionID, Cause: err}
 	}
 	if !found {
+		m.cache.Delete(sessionID)
 		return nil, SessionNotFoundError{SessionID: sessionID}
 	}
 
