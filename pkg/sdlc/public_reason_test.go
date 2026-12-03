@@ -262,12 +262,31 @@ func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 	}
 	withheld := len(failed[0].Message) + len(failed[0].Details)
 	for _, want := range []string{
-		"- `make test` exited 2; " + fmt.Sprint(withheld) + " bytes of output withheld from publication",
-		"- `go 'vet'` failed; 7 bytes",
+		"- `make` exited 2; " + fmt.Sprint(withheld) + " bytes of output withheld from publication",
+		"- `go` failed; 7 bytes",
 		"`" + auditVerification + "` audit record of job job-7.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// TestPublicCheckSummary_PublishesTheProgramNameOnly: a verification command
+// can carry a secret assignment, a private path and an internal endpoint. The
+// park comment names the program's base name and none of them.
+func TestPublicCheckSummary_PublishesTheProgramNameOnly(t *testing.T) {
+	failed := []orchestration.ValidationResult{{
+		Name:     "TOKEN=secret /private/path/run --endpoint https://internal.example",
+		ExitCode: 1,
+	}}
+	got := publicVerificationSummary("job-7", failed, publicOutputLimit)
+	if !strings.Contains(got, "- `run` exited 1") {
+		t.Errorf("the comment does not name the program:\n%s", got)
+	}
+	for _, private := range []string{"TOKEN", "secret", "/private/path", "internal.example", "--endpoint"} {
+		if strings.Contains(got, private) {
+			t.Errorf("the comment publishes %q:\n%s", private, got)
 		}
 	}
 }
@@ -288,7 +307,7 @@ func TestPublicVerificationSummary_KeepsThePointerWithinItsBudget(t *testing.T) 
 	if !strings.Contains(got, "audit record of job job-7.") {
 		t.Errorf("the summary dropped the pointer to the output:\n%s", got)
 	}
-	if !strings.Contains(got, "more failed check(s)") || !strings.Contains(got, "- `make check-0` exited 1") {
+	if !strings.Contains(got, "more failed check(s)") || !strings.Contains(got, "- `make` exited 1") {
 		t.Errorf("the summary neither lists the first check nor counts the rest:\n%s", got)
 	}
 	if publicVerificationSummary("job-7", failed, 10) != "" {

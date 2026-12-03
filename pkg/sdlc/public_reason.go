@@ -235,8 +235,10 @@ func publicOutput(raw string) string {
 
 // publicCheckSummary is the publishable account of one failed check.
 type publicCheckSummary struct {
-	// Command is the verification command as the binding configures it.
-	Command string
+	// Program is the verification command's program base name (checkProgram),
+	// never the full command: its arguments, environment assignments and
+	// paths can name private values.
+	Program string
 	// ExitCode is the status the command exited with; zero for a command
 	// that failed without running to an exit status.
 	ExitCode int
@@ -248,7 +250,7 @@ type publicCheckSummary struct {
 // not supply. Message and Details are read for their length only.
 func newPublicCheckSummary(result orchestration.ValidationResult) publicCheckSummary {
 	return publicCheckSummary{
-		Command:       result.Name,
+		Program:       checkProgram(result.Name),
 		ExitCode:      result.ExitCode,
 		WithheldBytes: len(result.Message) + len(result.Details),
 	}
@@ -263,7 +265,7 @@ func (s publicCheckSummary) String() string {
 	if s.ExitCode != 0 {
 		verdict = "exited " + strconv.Itoa(s.ExitCode)
 	}
-	return "- `" + strings.ReplaceAll(s.Command, "`", "'") + "` " + verdict +
+	return "- `" + strings.ReplaceAll(s.Program, "`", "'") + "` " + verdict +
 		"; " + strconv.Itoa(s.WithheldBytes) + " bytes of output withheld from publication"
 }
 
