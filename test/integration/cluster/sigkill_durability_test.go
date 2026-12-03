@@ -150,6 +150,38 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 			return len(resp.Nodes) == len(containers), nil
 		})
 
+	// The containers to SIGKILL must be exactly the voting replicas: each
+	// container names its own replica ID (Health reports the local node),
+	// and that set must equal the cluster's member set.
+	pollUntil(t, clusterSettleTimeout, "the named containers are exactly the voting replicas",
+		func(ctx context.Context) (bool, error) {
+			resp, err := clients[0].ClusterStatus(ctx, &pb.ClusterStatusRequest{})
+			if err != nil {
+				return false, err
+			}
+			voters := make(map[uint64]bool, len(resp.Nodes))
+			for _, node := range resp.Nodes {
+				voters[node.GetNodeId()] = true
+			}
+			named := make(map[uint64]string, len(clients))
+			for i, client := range clients {
+				health, err := client.Health(ctx, &pb.HealthRequest{})
+				if err != nil {
+					return false, err
+				}
+				id := health.GetNodeId()
+				if prev, dup := named[id]; dup {
+					return false, fmt.Errorf("containers %s and %s both report replica %d", prev, containers[i], id)
+				}
+				named[id] = containers[i]
+				if !voters[id] {
+					t.Logf("container %s reports replica %d, not a voting member %v", containers[i], id, resp.Nodes)
+					return false, nil
+				}
+			}
+			return len(named) == len(voters), nil
+		})
+
 	base := uint64(time.Now().UnixNano())
 	acked := make([]*pb.PutRequest, 0, sigkillClusterWrites)
 	for i := 0; i < sigkillClusterWrites; i++ {
