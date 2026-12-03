@@ -82,6 +82,24 @@ func TestUpdateJob_TenantCannotEditGraceJob(t *testing.T) {
 	assert.Equal(t, "renamed-grace", renamed.Job.Name)
 }
 
+// TestUpdateJob_TenantCannotEmptyGraceJobPayload checks that a set but empty
+// payload is an edit of the grace job's payload, refused like any other.
+func TestUpdateJob_TenantCannotEmptyGraceJobPayload(t *testing.T) {
+	adapter, jobID := newGraceEditFixture(t)
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	before, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+	require.NoError(t, err)
+	require.NotEmpty(t, before.Job.Payload)
+
+	_, err = adapter.UpdateJob(ctx, &UpdateSchedulerJobRequest{JobID: jobID, Payload: []byte{}})
+	assert.Error(t, err, "a tenant edit emptying the grace job's payload is refused")
+
+	after, err := adapter.GetJob(ctx, &GetSchedulerJobRequest{JobID: jobID})
+	require.NoError(t, err)
+	assert.Equal(t, string(before.Job.Payload), string(after.Job.Payload))
+}
+
 // TestTriggerJob_TenantCannotRunGraceJobEarly checks that a tenant cannot
 // run its grace job before the deadline the KMS service set, which would get
 // around UpdateJob's refusal to change that job's run time.

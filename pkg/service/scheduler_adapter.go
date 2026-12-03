@@ -172,7 +172,7 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	// A service-managed job filed in the tenant's namespace (the KMS grace
 	// job) also keeps the run time the service gave it; the tenant may still
 	// edit its name, labels and the like.
-	if req.Handler != "" || len(req.Payload) > 0 || (tenantID != "" && !req.ExecuteAt.IsZero()) {
+	if req.Handler != "" || req.Payload != nil || (tenantID != "" && !req.ExecuteAt.IsZero()) {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
