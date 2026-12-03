@@ -1242,13 +1242,39 @@ func pssBackendSupported(bt config.BackendType) bool {
 	}
 }
 
+// pssSaltLengthAuto is the wire salt length that lets the signer choose; it
+// matches service.PSSSaltLengthAuto (pkg/kms does not import pkg/service).
+const pssSaltLengthAuto = -1
+
+// pssSaltLengthOption maps a wire salt length to the rsa.PSSOptions value:
+// 0 is rsa.PSSSaltLengthEqualsHash, pssSaltLengthAuto is
+// rsa.PSSSaltLengthAuto, a positive value is kept and any other negative
+// value is refused with ErrPSSSaltLength.
+func pssSaltLengthOption(saltLength int) (int, error) {
+	switch {
+	case saltLength == 0:
+		return rsa.PSSSaltLengthEqualsHash, nil
+	case saltLength == pssSaltLengthAuto:
+		return rsa.PSSSaltLengthAuto, nil
+	case saltLength > 0:
+		return saltLength, nil
+	default:
+		return 0, fmt.Errorf("%w: %d", ErrPSSSaltLength, saltLength)
+	}
+}
+
 // SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
-// A saltLength of 0 means the salt length equals the hash length. Non-RSA
-// keys, and backends pssBackendSupported does not list, are refused with
-// ErrPSSNotSupported.
+// A saltLength of 0 means the salt length equals the hash length, -1 lets the
+// signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
+// refused with ErrPSSSaltLength. Non-RSA keys, and backends
+// pssBackendSupported does not list, are refused with ErrPSSNotSupported.
 func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error) {
 	if !pssBackendSupported(kb.backendType) {
 		return nil, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
+	}
+	salt, err := pssSaltLengthOption(saltLength)
+	if err != nil {
+		return nil, err
 	}
 
 	if !kb.IsAvailable(ctx) {
@@ -1272,11 +1298,6 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 
 	if _, ok := signer.Public().(*rsa.PublicKey); !ok {
 		return nil, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
-	}
-
-	salt := saltLength
-	if salt == 0 {
-		salt = rsa.PSSSaltLengthEqualsHash
 	}
 
 	sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: salt, Hash: hash})

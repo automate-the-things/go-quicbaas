@@ -1395,8 +1395,8 @@ func validateSignPadding(req *SignRequest) error {
 		if _, ok := pssCryptoHash(hashAlg); !ok {
 			return invalid("PSS padding requires hash SHA256, SHA384 or SHA512, got " + string(hashAlg))
 		}
-		if req.PSSSaltLength < 0 {
-			return invalid("pss_salt_length must not be negative")
+		if req.PSSSaltLength < 0 && req.PSSSaltLength != PSSSaltLengthAuto {
+			return invalid("pss_salt_length must be 0, positive or -1 (automatic)")
 		}
 		if req.MGF1Hash != "" && req.MGF1Hash != hashAlg {
 			return invalid("mgf1_hash must equal the signing hash")

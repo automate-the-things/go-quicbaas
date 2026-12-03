@@ -1171,7 +1171,8 @@ type PSSBackend interface {
 }
 
 // SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
-// A saltLength of 0 means the salt length equals the hash length.
+// A saltLength of 0 means the salt length equals the hash length and -1 lets
+// the signer choose (rsa.PSSSaltLengthAuto).
 func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error) {
 	if keyID == "" {
 		return nil, &errors.QBError{
