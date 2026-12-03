@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
@@ -189,6 +190,19 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 			wantRetry:  false,
 			inBody:     []string{"dedicated_wal"},
+			notInBody:  []string{"node-b", "rollback"},
+		},
+		{
+			name: "a11_user_rollback_under_not_found_keeps_404_body",
+			err: api.NewOperationFailedError("create user", &iam.UserRollbackError{
+				TenantID: "t1",
+				UserID:   7,
+				Cause:    qberrors.New(qberrors.ErrNotFound, "iam.UpdateUser", "user not found"),
+				Rollback: stderrors.New("delete refused by peer node-b"),
+			}),
+			wantStatus: http.StatusNotFound,
+			wantRetry:  false,
+			inBody:     []string{"user not found"},
 			notInBody:  []string{"node-b", "rollback"},
 		},
 		{

@@ -60,9 +60,17 @@ type UserRollbackError struct {
 	Rollback error
 }
 
-// Error implements the error interface.
+// Error implements the error interface. It is the cause's text only: the
+// rollback failure is operator detail (OperatorDetail) and never part of a
+// public message.
 func (e *UserRollbackError) Error() string {
-	return e.Cause.Error() + "; rollback of user " + strconv.FormatUint(e.UserID, 10) + " failed: " + e.Rollback.Error()
+	return e.Cause.Error()
+}
+
+// OperatorDetail names the user, its tenant and the rollback failure for the
+// server log.
+func (e *UserRollbackError) OperatorDetail() string {
+	return "rollback of user " + strconv.FormatUint(e.UserID, 10) + " in tenant " + e.TenantID + " failed: " + e.Rollback.Error()
 }
 
 // Unwrap returns the error that failed the create.

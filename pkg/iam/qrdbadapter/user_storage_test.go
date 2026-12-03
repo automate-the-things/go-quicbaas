@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -962,6 +963,33 @@ func TestCreateUser_FailedCompensationIsReplayUnsafe(t *testing.T) {
 	}
 	if !iam.IsReplayUnsafe(err) {
 		t.Errorf("err = %v is not replay-unsafe", err)
+	}
+}
+
+// TestCreateUser_FailedCompensationKeepsPublicReason pins that a create whose
+// compensation failed reads as the failure the caller asked about, while the
+// deletion failure is carried as operator detail only.
+func TestCreateUser_FailedCompensationKeepsPublicReason(t *testing.T) {
+	deleteErr := errors.New("delete refused by peer node-b")
+	fake := newFakeUserServicer()
+	svc := &failAfterCreateServicer{fakeUserServicer: fake, failUpdate: errInjected, failDelete: deleteErr}
+	store := newTestUserStorage(t, svc)
+
+	err := store.CreateUser(context.Background(), newTestUser())
+	var rollbackErr *iam.UserRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Fatalf("err = %v, want an *iam.UserRollbackError", err)
+	}
+	// The cause is the follow-up failure under its operation prefix; the
+	// public text is exactly that, with nothing of the deletion failure.
+	if err.Error() != rollbackErr.Cause.Error() || !strings.Contains(err.Error(), errInjected.Error()) {
+		t.Errorf("err = %q, want exactly the follow-up failure %q", err.Error(), rollbackErr.Cause.Error())
+	}
+	if strings.Contains(err.Error(), deleteErr.Error()) {
+		t.Errorf("err = %q discloses the deletion failure", err.Error())
+	}
+	if detail := rollbackErr.OperatorDetail(); !strings.Contains(detail, deleteErr.Error()) {
+		t.Errorf("OperatorDetail = %q, want it to contain %q", detail, deleteErr.Error())
 	}
 }
 
