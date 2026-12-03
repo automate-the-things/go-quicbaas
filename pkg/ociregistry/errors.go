@@ -143,6 +143,21 @@ type ErrStorageError struct {
 	Cause     error
 }
 
+// ObjectBytesMissingError is returned when the object store's catalog
+// still holds an entry for (EntityType, Key) but the backend no longer
+// has its bytes: the object was not deleted, its content is lost.
+type ObjectBytesMissingError struct {
+	EntityType string
+	Key        string
+	Cause      error
+}
+
+func (e ObjectBytesMissingError) Error() string {
+	return fmt.Sprintf("registry: %s %q has a catalog entry but its bytes are missing from the backend: %v", e.EntityType, e.Key, e.Cause)
+}
+
+func (e ObjectBytesMissingError) Unwrap() error { return e.Cause }
+
 func (e ErrStorageError) Error() string {
 	if e.Key != "" && e.Cause != nil {
 		return fmt.Sprintf("registry: storage error during %s for %s: %v", e.Operation, e.Key, e.Cause)

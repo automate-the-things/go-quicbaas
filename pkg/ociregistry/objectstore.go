@@ -197,14 +197,31 @@ func (c *ObjectStoreClient) Put(ctx context.Context, entityType, key string, val
 	return err
 }
 
+// isBackendKeyMiss reports whether err is the backend missing the key of
+// an object whose catalog entry was read: the object store reads the
+// catalog and the backend under one key lock, so this is lost bytes
+// behind a live entry, not a concurrent delete.
+func isBackendKeyMiss(err error) bool {
+	var withCause *api.NotFoundWithCauseError
+	if errors.As(err, &withCause) {
+		return false
+	}
+	var knf *api.StorageKeyNotFoundError
+	return errors.As(err, &knf)
+}
+
 // Get returns the value under (entityType, key); found is false when
-// there is none, including when the backend no longer has the key.
+// the catalog has no entry for it. A catalog entry whose bytes the
+// backend no longer has is an ObjectBytesMissingError, not absence.
 func (c *ObjectStoreClient) Get(ctx context.Context, entityType, key string) ([]byte, bool, error) {
 	resp, err := c.objects.GetObject(c.ctx(ctx), &service.GetObjectRequest{
 		Key:             objectKey(entityType, key),
 		IncludeMetadata: true,
 	})
 	if err != nil {
+		if isBackendKeyMiss(err) {
+			return nil, false, ObjectBytesMissingError{EntityType: entityType, Key: key, Cause: err}
+		}
 		if isObjectNotFound(err) {
 			return nil, false, nil
 		}

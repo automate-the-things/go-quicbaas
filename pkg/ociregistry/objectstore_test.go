@@ -118,6 +118,62 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	}
 }
 
+// bytesMissingObjectStore is the real object-storage service, except
+// that reading missKey fails as the service does when the catalog entry
+// is live but the backend no longer has the bytes.
+type bytesMissingObjectStore struct {
+	service.ObjectStorageService
+	missKey string
+}
+
+func (s *bytesMissingObjectStore) GetObject(ctx context.Context, req *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+	if s.missKey != "" && req.Key == s.missKey {
+		return nil, api.NewStorageOperationError("objectstorage.GetObject", "read from backend",
+			api.NewStorageKeyNotFoundError("MemoryStorage.Get", req.Key))
+	}
+	return s.ObjectStorageService.GetObject(ctx, req)
+}
+
+// TestObjectStorage_ListReferrersBytesMissing checks that a referrer
+// whose catalog entry is live but whose bytes are gone fails the strict
+// referrers listing instead of dropping out of it, while a non-strict
+// listing skips it.
+func TestObjectStorage_ListReferrersBytesMissing(t *testing.T) {
+	ctx := context.Background()
+	objects, _ := newObjectStorageServiceWithCatalog(t)
+	store := &bytesMissingObjectStore{ObjectStorageService: objects}
+	storage, err := NewObjectStorage(store, nil)
+	require.NoError(t, err)
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+
+	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","layers":[]}`)
+	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	require.NoError(t, err)
+	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
+		`"layers":[],"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":` + strconv.Itoa(len(image)) + `}}`)
+	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	require.NoError(t, err)
+	got, err := reg.ListReferrers(ctx, "apps/web", subject, "")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	store.missKey = objectKey(entityTypeManifest, storage.manifestKey("apps/web:"+sigDigest))
+
+	if got, err := reg.ListReferrers(ctx, "apps/web", subject, ""); err == nil {
+		t.Errorf("ListReferrers with a referrer's bytes missing = %+v, want an error", got)
+	}
+	res, err := storage.ListManifests(ctx, ListOptions{Repository: "apps/web", Strict: false})
+	require.NoError(t, err)
+	refs := make([]string, 0, len(res.Manifests))
+	for _, m := range res.Manifests {
+		refs = append(refs, m.Reference)
+	}
+	assert.Contains(t, refs, "apps/web:v1")
+	assert.NotContains(t, refs, "apps/web:"+sigDigest)
+}
+
 // newObjectStoreRegistry is a Registry whose storage is the
 // object-storage service.
 func newObjectStoreRegistry(t *testing.T) (*Registry, service.ObjectStorageService) {
@@ -315,7 +371,11 @@ func TestObjectStoreClient_BackendKeyNotFound(t *testing.T) {
 	client, err := NewObjectStoreClient(failingObjectStore{err: miss})
 	require.NoError(t, err)
 	value, found, err := client.Get(ctx, entityTypeBlob, "k")
-	require.NoError(t, err)
+	var bytesMissing ObjectBytesMissingError
+	assert.ErrorAs(t, err, &bytesMissing)
+	var knf *api.StorageKeyNotFoundError
+	assert.ErrorAs(t, err, &knf)
+	assert.ErrorIs(t, err, knf)
 	assert.False(t, found)
 	assert.Nil(t, value)
 	assert.NoError(t, client.Delete(ctx, entityTypeBlob, "k"))
