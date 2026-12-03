@@ -47,6 +47,34 @@ func TestListJobs_NoOwnerFilterReadsCallerTenant(t *testing.T) {
 	assert.False(t, called, "the store is not read")
 }
 
+// TestListJobs_SystemAndDelegatedListingsNameNoOwner: a tenant caller that
+// names the system or delegated owner type reads that namespace, not its
+// own tenant jobs, and stays scoped to its own tenant.
+func TestListJobs_SystemAndDelegatedListingsNameNoOwner(t *testing.T) {
+	for _, ownerType := range []SchedulerOwnerType{SchedulerOwnerTypeSystem, SchedulerOwnerTypeDelegated} {
+		var recorded *scheduler.JobQuery
+		engine := &covMockSchedulerEngine{
+			listJobsFn: func(_ context.Context, query *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+				recorded = query
+				return []*scheduler.Job{
+					{ID: 1, OwnerType: scheduler.OwnerType(ownerType), TargetTenantID: "acme"},
+					{ID: 2, OwnerType: scheduler.OwnerType(ownerType), TargetTenantID: "other"},
+				}, "", nil
+			},
+		}
+		adapter := NewSchedulerAdapter(engine)
+
+		resp, err := adapter.ListJobs(tenantctx.WithTenant(context.Background(), "acme"),
+			&ListSchedulerJobsRequest{OwnerType: ownerType})
+		require.NoError(t, err, ownerType)
+		require.NotNil(t, recorded, ownerType)
+		assert.Equal(t, scheduler.OwnerType(ownerType), recorded.OwnerType, ownerType)
+		assert.Equal(t, "", recorded.OwnerID, "%s: the tenant is not named as owner", ownerType)
+		assert.Equal(t, "acme", recorded.TargetTenantID, "%s: the listing stays scoped to the caller", ownerType)
+		require.Len(t, resp.Jobs, 1, "%s: another tenant's job is filtered out", ownerType)
+	}
+}
+
 // A tenant's key-rotation grace job is listed for that tenant, without an
 // owner filter, and not for another tenant.
 func TestListJobs_RotatedKeyGraceJobListedForItsTenant(t *testing.T) {
