@@ -31,8 +31,10 @@ var (
 	releaseWorkflowPath = filepath.Join(workflowsDir, "release.yml")
 
 	// A bind spec naming the socket: `-v /var/run/docker.sock:...`,
-	// `--volume=/run/docker.sock:...`, or a compose/services volume entry.
-	dockerSocketMountRe = regexp.MustCompile(`docker\.sock:`)
+	// `--volume=/run/docker.sock:...`, a compose/services short volume entry,
+	// a `--mount type=bind,src=/var/run/docker.sock,...` (or `source=`,
+	// `--mount=...`) binding, or a compose long-syntax `source: ...docker.sock`.
+	dockerSocketMountRe = regexp.MustCompile(`docker\.sock:|\b(?:src|source)\s*[=:]\s*\S*docker\.sock\b`)
 
 	// The runs-on form ci.yml's publish-images job uses: the forge's
 	// release runner, and ubuntu-latest on github.com, which has none.
@@ -158,6 +160,10 @@ func TestTheReleaseImageCheckCatchesATag(t *testing.T) {
 		"-v /var/run/docker.sock:/var/run/docker.sock \\",
 		"--volume=/run/docker.sock:/var/run/docker.sock",
 		"      - /var/run/docker.sock:/var/run/docker.sock",
+		"--mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \\",
+		"--mount=type=bind,source=/run/docker.sock,target=/var/run/docker.sock",
+		"--mount type=bind,source=/run/docker.sock,target=/var/run/docker.sock",
+		"        source: /var/run/docker.sock",
 	} {
 		if !dockerSocketMountRe.MatchString(line) {
 			t.Errorf("the socket check misses %q", line)
@@ -165,6 +171,7 @@ func TestTheReleaseImageCheckCatchesATag(t *testing.T) {
 	}
 	for _, line := range []string{
 		"for s in /var/run/docker.sock /run/docker.sock; do",
+		"--mount type=volume,src=cache,dst=/root/.cache",
 	} {
 		if dockerSocketMountRe.MatchString(line) {
 			t.Errorf("the socket check flags %q, which mounts nothing", line)
