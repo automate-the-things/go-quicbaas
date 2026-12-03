@@ -229,7 +229,9 @@ func (n *nodeVectorStorage) ScanNamespace(ctx context.Context, namespace string,
 	// read the whole namespace, order it by ID, and cut the page from that.
 	// The first page of a listing (offset 0) re-reads the namespace and
 	// stores a fresh snapshot; its later pages slice that snapshot. The
-	// snapshot is shared, so it is sliced here and never written to.
+	// snapshot is shared, so it is sliced here and never written to. A
+	// listing reads best effort while writes continue; an index rebuild
+	// reads strictly through ScanAllVectors.
 	var all []*qrdbtransport.VectorData
 	var err error
 	if offset <= 0 {
@@ -480,6 +482,70 @@ func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns
 	return true, nil
 }
 
+// listVectorsForListing reads the whole namespace of req ordered by ID for an
+// offset listing. It makes whole cursor passes, as listAllVectors does, and
+// keeps every vector it has seen across them, until one pass's distinct total
+// is known and that many vectors are held. A listing's read is best effort
+// under concurrent writes: it may hold a vector deleted during the read or
+// miss one added after its pass. An index rebuild uses ScanAllVectors, whose
+// listAllVectors accepts only a read no write overlapped.
+func listVectorsForListing(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest) ([]*qrdbtransport.VectorData, error) {
+	seen := make(map[uint64]struct{})
+	var all []*qrdbtransport.VectorData
+	count, distinct := -1, -1
+	for pass := 0; pass < nodeScanMaxPasses; pass++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		info, err := vc.GetNamespaceInfo(ctx, &qrdbtransport.GetNamespaceInfoRequest{Namespace: req.Namespace})
+		if err != nil {
+			return nil, err
+		}
+		count = int(info.VectorCount)
+		page := *req
+		page.Limit = nodeScanPageSize
+		page.Cursor = ""
+		passDistinct := -1
+		for pages := count/nodeScanPageSize + 2; pages > 0; pages-- {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			resp, err := vc.ListVectors(ctx, &page)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range resp.Vectors {
+				if v == nil {
+					continue
+				}
+				if _, dup := seen[v.ID]; dup {
+					continue
+				}
+				seen[v.ID] = struct{}{}
+				all = append(all, v)
+			}
+			if resp.NextCursor == "" {
+				if offset, ok := scanCursorOffset(page.Cursor); ok {
+					passDistinct = offset + len(resp.Vectors)
+				}
+				break
+			}
+			if resp.NextCursor == page.Cursor || len(resp.Vectors) == 0 {
+				break
+			}
+			page.Cursor = resp.NextCursor
+		}
+		if passDistinct >= 0 {
+			distinct = passDistinct
+			if len(seen) >= passDistinct {
+				sort.Slice(all, func(i, j int) bool { return all[i].ID < all[j].ID })
+				return all, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w: namespace %q: read %d of %d distinct vectors (namespace count %d)", errIncompleteVectorScan, req.Namespace, len(seen), distinct, count)
+}
+
 // nodeScanSnapshotTTL bounds how long the offset pages of one listing reuse
 // one read of the namespace, and nodeScanSnapshotMax how many such reads the
 // node keeps.
@@ -510,7 +576,9 @@ type vectorSnapshot struct {
 // offset pages of one listing read the namespace once instead of once per
 // page. A snapshot holds while it is younger than nodeScanSnapshotTTL and
 // the namespace count is unchanged; every write through the node drops the
-// namespace's snapshots. The zero value is ready to use.
+// namespace's snapshots. Snapshots are read best effort for listings; index
+// rebuilds read strictly through listAllVectors. The zero value is ready to
+// use.
 type vectorScanSnapshots struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -534,22 +602,26 @@ func (s *vectorScanSnapshots) clock() time.Time {
 }
 
 // read returns the whole namespace of req ordered by ID, from a snapshot
-// when one still holds and from listAllVectors otherwise. The returned slice
-// is shared and must not be modified.
+// when one still holds and from listVectorsForListing otherwise. The returned
+// slice is shared and must not be modified. The read is best effort under
+// concurrent writes; an index rebuild reads strictly through ScanAllVectors.
 func (s *vectorScanSnapshots) read(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest) ([]*qrdbtransport.VectorData, error) {
 	return s.load(ctx, vc, req, true)
 }
 
 // refresh always re-reads the namespace and replaces its snapshot; a
 // listing calls it for its first page, so no listing starts from a
-// snapshot older than that page.
+// snapshot older than that page. Like read, it reads best effort while
+// writes continue, so a listing stays available during ingestion.
 func (s *vectorScanSnapshots) refresh(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest) ([]*qrdbtransport.VectorData, error) {
 	return s.load(ctx, vc, req, false)
 }
 
 // load reads the namespace snapshot for req. With reuse it serves a cached
 // snapshot whose count still matches and whose age is within the TTL;
-// without it, it always re-reads and stores the result.
+// without it, it always re-reads and stores the result. It reads through
+// listVectorsForListing (best effort), and a read a tracked write overlapped
+// is returned but not stored.
 func (s *vectorScanSnapshots) load(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, reuse bool) ([]*qrdbtransport.VectorData, error) {
 	tenant, err := tenantctx.FromContext(ctx, "vector scan")
 	if err != nil {
@@ -571,7 +643,7 @@ func (s *vectorScanSnapshots) load(ctx context.Context, vc qrdbtransport.VectorC
 	gen := s.gen
 	s.mu.Unlock()
 
-	all, err := listAllVectors(ctx, vc, req, s)
+	all, err := listVectorsForListing(ctx, vc, req)
 	if err != nil {
 		return nil, err
 	}
