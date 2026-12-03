@@ -67,8 +67,9 @@ var iamTenantScopedTools = map[string]struct{}{
 
 	// The self-service session tools act on the caller's own tenant; a
 	// tenant_id naming another is refused here.
-	"quicbaas_iam_session_list":       {},
-	"quicbaas_iam_session_revoke_all": {},
+	"quicbaas_iam_session_list":          {},
+	"quicbaas_iam_session_revoke_all":    {},
+	"quicbaas_iam_session_revoke_others": {},
 }
 
 // scopeIAMTenant applies the REST cross-tenant rule to an IAM tool call: the

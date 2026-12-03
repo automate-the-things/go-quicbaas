@@ -845,7 +845,7 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_session_touch":           {"users", "update"},
 	"quicbaas_iam_session_revoke":          {"user_authfactors", "login"},
 	"quicbaas_iam_session_revoke_all":      {"user_authfactors", "login"},
-	"quicbaas_iam_session_revoke_others":   {"users", "update"},
+	"quicbaas_iam_session_revoke_others":   {"user_authfactors", "login"},
 	"quicbaas_iam_impersonation_start":     {"users", "update"},
 	"quicbaas_iam_impersonation_end":       {"users", "update"},
 	"quicbaas_iam_impersonation_list":      {"users", "read"},
