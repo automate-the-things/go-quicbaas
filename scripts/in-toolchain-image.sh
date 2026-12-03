@@ -39,9 +39,37 @@ if [ -z "$cpus" ]; then
     *) cpus=$(((quota + period - 1) / period)) ;;
   esac
 fi
-case $cpus in
-  "" | 0 | *[!0-9]*) echo "IN_IMAGE_CPUS must be a positive integer: $cpus" >&2; exit 2 ;;
-esac
+# require_cpu_count exits 2 unless $2 is a decimal integer from 1 to 999999
+# with no leading zero: "00" would be a zero CPU quota and -p=00, and a value
+# past the shell's integer range would make the -gt comparisons below fail
+# quietly inside an if, so Docker would still be asked.
+require_cpu_count() {
+  if ! [[ $2 =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo "$1 must be a positive integer from 1 to 999999: $2" >&2
+    exit 2
+  fi
+}
+require_cpu_count IN_IMAGE_CPUS "$cpus"
+# IN_IMAGE_CPUS_MAX (default 8) caps the stage's --cpus, GOMAXPROCS and -p,
+# whatever the job's cgroup or nproc reports: on a 112-CPU runner host with no
+# job quota the stage would otherwise take every CPU, outside the host's CI
+# CPU budget.
+cpus_max=${IN_IMAGE_CPUS_MAX:-8}
+require_cpu_count IN_IMAGE_CPUS_MAX "$cpus_max"
+if [ "$cpus" -gt "$cpus_max" ]; then cpus=$cpus_max; fi
+# CI_CGROUP_PARENT (default ci.slice) is the container's --cgroup-parent, so
+# the runner host's ci.slice bounds every CI container together; without it a
+# container runs in system.slice, outside that bound. Set it empty to pass no
+# --cgroup-parent (a developer host with no ci.slice). A nested or absolute
+# path (ci.slice/builds, /ci/builds for the cgroupfs driver) is accepted; each
+# /-separated component must start with a letter, digit or underscore, so an
+# empty, dot (. or ..) or dash-led component is refused.
+cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
+cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
+if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
+  exit 2
+fi
 # cgroup_memory_limit prints the tightest numeric memory.max from the
 # caller's cgroup v2 path (/proc/self/cgroup's 0:: line) up to the cgroup
 # root, or nothing when every level is unbounded or unreadable. A path that
@@ -117,7 +145,7 @@ args=(
 )
 if [ "$memory" != none ]; then args+=(--memory "$memory" --memory-swap "$memory"); fi
 # The sidecar is then charged to the runner's slice, not the daemon root.
-if [ -n "${CI_CGROUP_PARENT:-}" ]; then args+=(--cgroup-parent "$CI_CGROUP_PARENT"); fi
+if [ -n "$cgroup_parent" ]; then args+=(--cgroup-parent "$cgroup_parent"); fi
 modcache=/tmp/gomodcache
 if [ "$cache" = on ]; then
   vols="${prefix}cache-${class}"
