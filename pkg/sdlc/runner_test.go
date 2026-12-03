@@ -2000,7 +2000,7 @@ func TestRunner_AFailedVerificationRecordsAndEscalatesItsFailingLines(t *testing
 	// The escalation is the structured summary (#213): the command, how it
 	// exited, and where its failing lines are. The lines themselves stay in
 	// the record above.
-	for _, want := range []string{"verification failed after 1 review round(s)", "- `make test` exited 2; ",
+	for _, want := range []string{"verification failed after 1 review round(s)", "- `make` exited 2; ",
 		" bytes of output withheld from publication", "`" + auditVerification + "` audit record of job "} {
 		if !strings.Contains(escalated.Reason, want) {
 			t.Errorf("the escalation lacks %q:\n%s", want, escalated.Reason)
@@ -2203,7 +2203,7 @@ func TestRunner_ThePostedEscalationCarriesNoSubprocessOutput(t *testing.T) {
 		t.Fatalf("park comments = %d, want exactly one", len(parks))
 	}
 	body := parks[0].Body
-	for _, want := range []string{"verification failed after 1 review round(s)", "- `make test` exited 2; ",
+	for _, want := range []string{"verification failed after 1 review round(s)", "- `make` exited 2; ",
 		"`" + auditVerification + "` audit record of job "} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the posted escalation lacks %q:\n%s", want, body)
