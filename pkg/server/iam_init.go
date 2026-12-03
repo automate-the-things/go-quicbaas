@@ -1047,7 +1047,7 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	// incomplete and the next boot retries the whole (idempotent) sequence
 	// rather than leaving a privileged admin who cannot log in. Every remaining
 	// step now shares that ordering — see grantFirstBootSuperAdmin.
-	if err := s.reissueAdminCredentialOnReEntry(ctx, c, deps, adminTenantID, user.ID, result); err != nil {
+	if err := s.reissueAdminCredentialOnReEntry(ctx, c, deps, adminTenantID, user.ID, user.SPKIThumbprint(), result); err != nil {
 		return err
 	}
 	if err := s.enrollFirstBootAdminCert(ctx, c, adminTenantID, user.ID, result); err != nil {
@@ -1396,13 +1396,16 @@ func (e *BootstrapAdminUnusableError) Unwrap() error { return ErrBootstrapAdminU
 // enrollment and delivery steps that follow treat it as this run's issue.
 //
 // It does nothing when there is no CA, when this run created the admin, or
-// when first boot already issued a certificate.
+// when first boot already issued a certificate. The bound certificate's
+// factor is revoked by a strict lookup before the rebind, so an unreadable
+// factor stops the boot with the old binding intact.
 func (s *Server) reissueAdminCredentialOnReEntry(
 	ctx context.Context,
 	c *iamComponents,
 	deps *qrdbsdk.FirstBootDependencies,
 	tenantID string,
 	userID uint64,
+	boundThumbprint string,
 	result *qrdbsdk.FirstBootResult,
 ) error {
 	if deps == nil || deps.CA == nil || result == nil || result.AdminCreated || len(result.AdminCertPEM) > 0 {
@@ -1424,6 +1427,13 @@ func (s *Server) reissueAdminCredentialOnReEntry(
 		return &FirstBootBootstrapError{Op: "parse reissued admin certificate", Cause: err}
 	}
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+	// A reissue over the same key keeps its factor, as the superseded-factor
+	// sweep does; a new key retires the bound one before the rebind.
+	if boundThumbprint != "" && boundThumbprint != thumbprint {
+		if err := c.certLoginFactors.RevokeBoundCertFactor(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, boundThumbprint); err != nil {
+			return &FirstBootBootstrapError{Op: "revoke the bound admin login factor", Cause: err}
+		}
+	}
 	if _, err := c.identityStore.UpdateUser(ctx, tenantID, userID, iam.UpdateUserOptions{
 		SPKICertThumbprint: &thumbprint,
 	}); err != nil {
