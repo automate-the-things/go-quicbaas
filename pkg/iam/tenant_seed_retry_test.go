@@ -184,3 +184,43 @@ func TestSeedWithLeaderRetry_SeedLeaderLossStopsWhenContextEnds(t *testing.T) {
 		t.Errorf("seed calls = %d, want 1", calls)
 	}
 }
+
+// ctxTenantStorage fails DeleteTenant with the context's error once the
+// context has ended, as a storage call on a canceled request would.
+type ctxTenantStorage struct {
+	*mockTenantStorage
+}
+
+func (s ctxTenantStorage) DeleteTenant(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.mockTenantStorage.DeleteTenant(ctx, id)
+}
+
+func TestCreateTenant_SeedLeaderLossCanceledDuringWaitRollsBack(t *testing.T) {
+	mgr, engine, _ := newSeedRetryManager()
+	mgr.storage = ctxTenantStorage{mockTenantStorage: mgr.storage.(*mockTenantStorage)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mgr.seedRetryWait = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+	mgr.SetRoleSeeder(&scriptedSeeder{errs: []error{seedLeaderLoss(&qrdbservice.NotLeaderError{ShardID: 1})}})
+
+	_, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "seedcancel", Name: "Seed cancel"})
+	if err == nil {
+		t.Fatal("CreateTenant error = nil, want the seed failure")
+	}
+	var rbErr *TenantRollbackError
+	if errors.As(err, &rbErr) {
+		t.Errorf("CreateTenant error holds a rollback failure, want a clean rollback: %v", err)
+	}
+	if !engine.deleted {
+		t.Error("engine tenant not deleted, want the rollback")
+	}
+	if _, getErr := mgr.GetTenant(context.Background(), "seedcancel"); getErr == nil {
+		t.Error("tenant record still present, want it rolled back")
+	}
+}

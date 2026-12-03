@@ -199,6 +199,11 @@ const (
 	tenantSeedAttempts  = 5
 	tenantSeedFirstWait = 200 * time.Millisecond
 	tenantSeedMaxWait   = 3 * time.Second
+
+	// tenantRollbackTimeout bounds the rollback of a failed creation, which
+	// outlives the request: a caller that gave up must not strand a
+	// partially provisioned tenant.
+	tenantRollbackTimeout = 30 * time.Second
 )
 
 // seedWithLeaderRetry runs seed and, while it fails with a leader loss that is
@@ -342,7 +347,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// BaaS operator wiring plan-tier limits at tenant creation time).
 		if opts.EngineQuotas != nil {
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
-				rollback := m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rbCtx, cancel := rollbackContext(ctx)
+				defer cancel()
+				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, err, rollback))
 			}
 		}
@@ -351,7 +358,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// WAL features, barrier modes) when provided.
 		if opts.EngineEntitlements != nil {
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
-				rollback := m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rbCtx, cancel := rollbackContext(ctx)
+				defer cancel()
+				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
 				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, err, rollback))
 			}
 		}
@@ -360,9 +369,11 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// Store the tenant in the BaaS-layer IAM storage.
 	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
 		// Roll back the engine-side tenant creation on BaaS storage failure.
+		rbCtx, cancel := rollbackContext(ctx)
+		defer cancel()
 		var rollback error
 		if m.qrdbProvisioner != nil {
-			rollback = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			rollback = m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
 		}
 		return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, rollback)), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
@@ -371,9 +382,11 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if m.provisioner != nil {
 		if err := m.provisioner.ProvisionTenant(ctx, tenantID); err != nil {
 			// Roll back: delete the tenant record since provisioning failed.
-			rollback := []error{m.storage.DeleteTenant(ctx, tenantID)}
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			rollback := []error{m.storage.DeleteTenant(rbCtx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
@@ -383,13 +396,15 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if m.dekProvisioner != nil {
 		if err := m.dekProvisioner.ProvisionDEK(ctx, tenantID); err != nil {
 			// Roll back: deprovision database and delete tenant record.
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
 			var rollback []error
 			if m.provisioner != nil {
-				rollback = append(rollback, m.provisioner.DeprovisionTenant(ctx, tenantID))
+				rollback = append(rollback, m.provisioner.DeprovisionTenant(rbCtx, tenantID))
 			}
-			rollback = append(rollback, m.storage.DeleteTenant(ctx, tenantID))
+			rollback = append(rollback, m.storage.DeleteTenant(rbCtx, tenantID))
 			if m.qrdbProvisioner != nil {
-				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
 			}
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
@@ -405,7 +420,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
 			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
 		}); err != nil {
-			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, m.rollbackCreate(ctx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, m.rollbackCreate(rbCtx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -419,11 +436,13 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		}); err != nil {
 			// The roles seeded above are this creation's own step to undo,
 			// innermost first: the tenant's deletion would not remove them.
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
 			var unseed error
 			if m.roleSeeder != nil {
-				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
+				unseed = m.roleSeeder.DeleteBuiltInRoles(rbCtx, tenantID)
 			}
-			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(unseed, m.rollbackCreate(ctx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(unseed, m.rollbackCreate(rbCtx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
 		}
 	}
 
@@ -443,6 +462,12 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 // seeding step failed, innermost first. Every step is attempted; the failures
 // are returned joined so the caller reports a tenant left partly provisioned
 // instead of hiding it.
+// rollbackContext returns the context a failed creation's rollback runs on:
+// ctx's values without its cancellation, bounded by tenantRollbackTimeout.
+func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), tenantRollbackTimeout)
+}
+
 func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID string) error {
 	var errs []error
 	if m.dekProvisioner != nil {
