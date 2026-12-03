@@ -642,6 +642,11 @@ func (h *IAMHandler) RequestDeletion(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Erasing another user's account takes what deleting that user takes;
+	// a request for one's own account needs nothing more.
+	if requestedBy != userID && !h.server.authorizePermissionInTenant(w, r, tenantID, "tenants", "delete") {
+		return
+	}
 
 	// Request deletion
 	deletionReq, err := manager.RequestDeletion(ctx, tenantID, userID, requestedBy, req.Reason, req.DeleteCategories, req.PreserveCategories, req.GracePeriodDays)
