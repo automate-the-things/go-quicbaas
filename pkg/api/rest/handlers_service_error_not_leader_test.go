@@ -59,6 +59,24 @@ func tenantSeedRetiredChain() error {
 		"iam.CreateTenant", "failed to seed tenant built-in roles")
 }
 
+// provisionRollbackStub mirrors the server's tenant-provisioning rollback
+// error (pkg/api/rest must not import pkg/server): a permanent cause plus a
+// rollback failure, marked replay-unsafe because the rollback left state.
+type provisionRollbackStub struct {
+	cause       error
+	rollbackErr error
+}
+
+func (e *provisionRollbackStub) Error() string {
+	return "tenant provisioning: tenant t1: " + e.cause.Error() + "; rollback failed: " + e.rollbackErr.Error()
+}
+
+func (e *provisionRollbackStub) Unwrap() []error { return []error{e.cause, e.rollbackErr} }
+
+func (e *provisionRollbackStub) ReplayUnsafe() bool { return true }
+
+var _ iam.ReplayUnsafe = (*provisionRollbackStub)(nil)
+
 // TestHandleServiceError_LeaderLoss pins that a qrdb leader election answers
 // 503 retryable wherever it sits in a server-class chain, and that a
 // request-class error keeps its own status (go-quicbaas#3006).
@@ -108,6 +126,17 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			wantRetry:  false,
 			wantCode:   qberrors.ErrInternal.String(),
 			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader", "retired"},
+		},
+		{
+			name: "a5_provision_rollback_leader_loss_stays_500",
+			err: qberrors.Wrapf(&provisionRollbackStub{
+				cause:       stderrors.New("factor store refused the enrollment"),
+				rollbackErr: &qrdbservice.NotLeaderError{ShardID: 1},
+			}, qberrors.ErrInternal, "server.ProvisionTenant", "tenant provisioning failed"),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "factor store", "not leader"},
 		},
 		{
 			name:       "b_transport_not_leader_in_internal_chain",
