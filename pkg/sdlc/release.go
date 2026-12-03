@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // ReleaseKind is the channel a release tag is cut for.
@@ -72,10 +71,6 @@ const releaseAuthorizationPrefix = "release-authorized:"
 
 // consumerCheckMarker opens the comment ReportConsumerCheck posts.
 const consumerCheckMarker = "quicbaas-sdlc:consumer-check"
-
-// consumerCheckDetailLimit bounds the detail quoted in a consumer check
-// report, in bytes.
-const consumerCheckDetailLimit = 4000
 
 var (
 	releaseTagPattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?$`)
@@ -185,7 +180,11 @@ type ConsumerCheckResult struct {
 	SHA      string
 	Consumer string
 	Passed   bool
-	Detail   string
+	// AuditRecord names the audit record where the consumer build's output
+	// is kept. Only this reference is published, never the output itself.
+	AuditRecord string
+	// JobID names the job whose audit record holds the output, when set.
+	JobID string
 }
 
 func consumerCheckMarkerFor(tag, consumer string) string {
@@ -213,47 +212,23 @@ func ReportConsumerCheck(ctx context.Context, forge ForgeBackend, repo RepoRef, 
 	var body strings.Builder
 	body.WriteString(marker + "\n")
 	fmt.Fprintf(&body, "Consumer check %s: %s at %s against %s.\n", verdict, r.Tag, shortSHA(r.SHA), r.Consumer)
-	if detail := strings.TrimSpace(r.Detail); detail != "" {
-		detail = limitBytes(detail, consumerCheckDetailLimit)
-		fence := codeFenceFor(detail)
-		body.WriteString("\n" + fence + "\n" + detail + "\n" + fence + "\n")
+	if !r.Passed {
+		// SUBPROCESS OUTPUT IS NEVER PUBLISHED (#213, ruling 189): the
+		// comment names where the build output is kept, as RunSummary does.
+		where := "The build output is kept internal."
+		if record := strings.TrimSpace(r.AuditRecord); record != "" {
+			where = "The build output is kept in the `" + record + "` audit record"
+			if job := strings.TrimSpace(r.JobID); job != "" {
+				where += " of job `" + job + "`"
+			}
+			where += "."
+		}
+		body.WriteString(publicOutput(where) + "\n")
 	}
 	if _, err := forge.CommentOnIssue(ctx, repo, issue, body.String()); err != nil {
 		return fmt.Errorf("sdlc: report consumer check on #%d: %w", issue, err)
 	}
 	return nil
-}
-
-// limitBytes cuts s to at most n bytes without splitting a UTF-8 sequence.
-func limitBytes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	cut := s[:n]
-	for len(cut) > 0 && !utf8.ValidString(cut) {
-		cut = cut[:len(cut)-1]
-	}
-	return cut
-}
-
-// codeFenceFor returns a backtick fence longer than any backtick run in text,
-// so the text cannot close its own block.
-func codeFenceFor(text string) string {
-	longest, run := 0, 0
-	for _, r := range text {
-		if r == '`' {
-			run++
-			if run > longest {
-				longest = run
-			}
-			continue
-		}
-		run = 0
-	}
-	if longest < 3 {
-		return "```"
-	}
-	return strings.Repeat("`", longest+1)
 }
 
 // ReleaseGate reads what EvaluateReleaseGate decides on from the forge.
