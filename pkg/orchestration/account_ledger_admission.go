@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	qerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -25,12 +26,14 @@ import (
 
 // turnAdmissionKeyspace holds one record per session with a turn between
 // its spend check and the moment its consumption is visible to every node.
+// The record carries what a recovering node needs: the turn's ID, its
+// admission time and, once kept, its consumption entry. Any node reconciles
+// an expired record; nothing is reclaimed by age.
 const turnAdmissionKeyspace = "orch/turnadmit/"
 
-const (
-	turnAdmissionTTL          = 2 * time.Minute // renewed every TTL/3 while the turn runs
-	turnAdmissionAbandonAfter = time.Hour       // an expired record older than this is reclaimed
-)
+const turnAdmissionTTL = 2 * time.Minute // renewed every TTL/3 while the turn runs
+
+const turnAdmissionAbandonAfter = time.Hour // an expired record older than this is reclaimed
 
 // turnAdmissionAcquireAttempts bounds the create/read race of one acquire:
 // a record that vanishes between a lost create and its read is retried.
@@ -44,12 +47,27 @@ var (
 
 // turnAdmission is the record a turn holds in the ledger's store from before
 // its spend check until its consumption is in the ledger or on the shared
-// pending list. Every control-plane node over the store sees it.
+// pending list. Every control-plane node over the store sees it. TurnID and
+// AdmittedAt let any node find the turn's entry in the ledger; Entry, set
+// when the record is kept, lets any node record it.
 type turnAdmission struct {
-	Holder     string    `json:"holder"` // node + "/" + turnID
-	SessionID  string    `json:"session_id"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	Unrecorded bool      `json:"unrecorded,omitempty"`
+	Holder     string            `json:"holder"` // node + "/" + turnID
+	SessionID  string            `json:"session_id"`
+	ExpiresAt  time.Time         `json:"expires_at"`
+	Unrecorded bool              `json:"unrecorded,omitempty"`
+	TurnID     string            `json:"turn_id,omitempty"`
+	AdmittedAt time.Time         `json:"admitted_at,omitempty"`
+	Entry      *ConsumptionEntry `json:"entry,omitempty"`
+}
+
+// turnIDOfHolder is the holder's text after its last "/", or "" when it
+// has none.
+func turnIDOfHolder(holder string) string {
+	i := strings.LastIndex(holder, "/")
+	if i < 0 {
+		return ""
+	}
+	return holder[i+1:]
 }
 
 // turnAdmissionStore serializes a session's turns across control-plane
@@ -58,8 +76,10 @@ type turnAdmissionStore interface {
 	AcquireTurnAdmission(ctx context.Context, tenantID, accountID, sessionID, holder string, now time.Time) ([]byte, error)
 	RenewTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, held []byte, now time.Time) ([]byte, error)
 	MarkTurnAdmissionUnrecorded(ctx context.Context, tenantID, accountID, sessionID string, held []byte) ([]byte, error)
+	KeepTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, held []byte, entry ConsumptionEntry) ([]byte, error)
 	ReleaseTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, held []byte) error
 	StaleTurnAdmissions(ctx context.Context, tenantID, accountID string, now time.Time) (int, error)
+	ReconcileTurnAdmissions(ctx context.Context, tenantID, accountID string, now time.Time) (int, error)
 }
 
 var _ turnAdmissionStore = (*kvConsumptionLedger)(nil)
@@ -110,10 +130,9 @@ func decodeTurnAdmission(key string, raw []byte) (turnAdmission, error) {
 // AcquireTurnAdmission creates the session's admission record for holder and
 // returns its stored bytes. A live record of another turn is
 // errTurnAdmissionBusy; an unrecorded or expired one is
-// errTurnAdmissionUnrecorded; one expired for longer than
-// turnAdmissionAbandonAfter is reclaimed, unless it is marked unrecorded. An
-// unrecorded admission is never reclaimed by age: only its holder releases
-// it, after the turn's consumption is recorded.
+// errTurnAdmissionUnrecorded, however old. Acquire never removes another
+// turn's record: ReconcileTurnAdmissions, which runs before every acquire,
+// deletes one only once its turn's consumption is in the ledger.
 func (l *kvConsumptionLedger) AcquireTurnAdmission(ctx context.Context, tenantID, accountID, sessionID, holder string, now time.Time) ([]byte, error) {
 	// Renewal and the unrecorded mark swap the record: a store without
 	// compare-and-swap could admit a turn it can never keep.
@@ -124,7 +143,13 @@ func (l *kvConsumptionLedger) AcquireTurnAdmission(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	mine, err := json.Marshal(turnAdmission{Holder: holder, SessionID: sessionID, ExpiresAt: now.Add(turnAdmissionTTL).UTC()})
+	mine, err := json.Marshal(turnAdmission{
+		Holder:     holder,
+		SessionID:  sessionID,
+		ExpiresAt:  now.Add(turnAdmissionTTL).UTC(),
+		TurnID:     turnIDOfHolder(holder),
+		AdmittedAt: now.UTC(),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("encode turn admission %s: %w", key, err)
 	}
@@ -186,6 +211,43 @@ func (l *kvConsumptionLedger) MarkTurnAdmissionUnrecorded(ctx context.Context, t
 	return l.swapTurnAdmission(ctx, tenantID, accountID, sessionID, held, func(rec *turnAdmission) {
 		rec.Unrecorded = true
 	})
+}
+
+// KeepTurnAdmission marks the held record unrecorded and stores the turn's
+// consumption entry in it, so any node can record the entry once the record
+// expires. An entry of another turn, session or account is refused.
+func (l *kvConsumptionLedger) KeepTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, held []byte, entry ConsumptionEntry) ([]byte, error) {
+	key, err := l.turnAdmissionKey(tenantID, accountID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := decodeTurnAdmission(key, held)
+	if err != nil {
+		return nil, err
+	}
+	if err := admissionEntryMatches(tenantID, accountID, sessionID, rec.TurnID, entry); err != nil {
+		return nil, err
+	}
+	return l.swapTurnAdmission(ctx, tenantID, accountID, sessionID, held, func(rec *turnAdmission) {
+		rec.Unrecorded = true
+		rec.Entry = &entry
+	})
+}
+
+// admissionEntryMatches refuses an entry that is not the consumption of the
+// admission keyed by tenantID, accountID and sessionID for turnID.
+func admissionEntryMatches(tenantID, accountID, sessionID, turnID string, entry ConsumptionEntry) error {
+	switch {
+	case entry.TenantID != tenantID:
+		return &ConsumptionInvalidError{Field: "tenant_id", Message: "entry is not of the admission's tenant"}
+	case entry.AccountID != accountID:
+		return &ConsumptionInvalidError{Field: "account_id", Message: "entry is not of the admission's account"}
+	case entry.SessionID != sessionID:
+		return &ConsumptionInvalidError{Field: "session_id", Message: "entry is not of the admission's session"}
+	case turnID != "" && entry.EntryID != turnID:
+		return &ConsumptionInvalidError{Field: "entry_id", Message: "entry is not of the admission's turn"}
+	}
+	return nil
 }
 
 func (l *kvConsumptionLedger) swapTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, held []byte, edit func(*turnAdmission)) ([]byte, error) {
@@ -262,4 +324,101 @@ func (l *kvConsumptionLedger) StaleTurnAdmissions(ctx context.Context, tenantID,
 		return 0, fmt.Errorf("scan turn admissions %s: %w", prefix, err)
 	}
 	return stale, nil
+}
+
+// ReconcileTurnAdmissions resolves the account's expired admission records
+// from any node and returns how many stay unresolved. An expired record that
+// carries its entry is resolved by recording the entry, which is idempotent
+// on the entry ID; one without is resolved when its turn's entry is found in
+// the ledger. A resolved record is deleted. A live record is not counted; an
+// unrecorded one not yet expired, and an expired one whose turn is in
+// neither, are. A record that cannot be read fails the call.
+func (l *kvConsumptionLedger) ReconcileTurnAdmissions(ctx context.Context, tenantID, accountID string, now time.Time) (int, error) {
+	if l.kv == nil {
+		return 0, &ConsumptionInvalidError{Field: "store", Message: "kv store must not be nil"}
+	}
+	prefix, err := l.turnAdmissionPrefix(tenantID, accountID)
+	if err != nil {
+		return 0, err
+	}
+	type stored struct {
+		key string
+		raw []byte
+	}
+	var records []stored
+	if err := l.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		records = append(records, stored{key: key, raw: append([]byte(nil), value...)})
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("scan turn admissions %s: %w", prefix, err)
+	}
+	unresolved := 0
+	for _, r := range records {
+		rec, err := decodeTurnAdmission(r.key, r.raw)
+		if err != nil {
+			return 0, err
+		}
+		expired := now.After(rec.ExpiresAt)
+		if !rec.Unrecorded && !expired {
+			continue
+		}
+		if !rec.Unrecorded && now.After(rec.ExpiresAt.Add(turnAdmissionAbandonAfter)) {
+			continue
+		}
+		if !expired {
+			// Its writer may still be retrying the entry.
+			unresolved++
+			continue
+		}
+		recorded, err := l.admissionTurnRecorded(ctx, tenantID, accountID, r.key, rec, now)
+		if err != nil {
+			return 0, err
+		}
+		if !recorded {
+			unresolved++
+			continue
+		}
+		if err := l.turnAdmissionGuard(false, true); err != nil {
+			return 0, err
+		}
+		removed, err := l.deleter.CompareAndDelete(ctx, r.key, r.raw)
+		if err != nil {
+			return 0, fmt.Errorf("delete reconciled turn admission %s: %w", r.key, err)
+		}
+		if !removed {
+			// The record changed since the scan: resolve it next round.
+			unresolved++
+		}
+	}
+	return unresolved, nil
+}
+
+// admissionTurnRecorded reports whether an expired record's turn is in the
+// ledger: its kept entry is recorded now, or, without one, its turn's entry
+// is found on the account's quota plane. A record whose entry does not match
+// its key, or that lacks what the search needs, is not recorded. A ledger
+// read that fails returns the error.
+func (l *kvConsumptionLedger) admissionTurnRecorded(ctx context.Context, tenantID, accountID, key string, rec turnAdmission, now time.Time) (bool, error) {
+	if rec.Entry != nil {
+		sessionKey, err := l.turnAdmissionKey(tenantID, accountID, rec.Entry.SessionID)
+		if err != nil || sessionKey != key || admissionEntryMatches(tenantID, accountID, rec.Entry.SessionID, rec.TurnID, *rec.Entry) != nil {
+			return false, nil
+		}
+		err = l.Record(ctx, *rec.Entry)
+		var conflict *ConsumptionConflictError
+		return err == nil || errors.As(err, &conflict), nil
+	}
+	if rec.TurnID == "" || rec.AdmittedAt.IsZero() || now.Before(rec.AdmittedAt) {
+		return false, nil
+	}
+	found := false
+	plane := consumptionWindowKeyspace + tenantID + keySeparator + accountID + keySeparator
+	if err := l.scanPlane(ctx, plane, rec.AdmittedAt, now.Add(time.Nanosecond), func(entry ConsumptionEntry) {
+		if entry.EntryID == rec.TurnID {
+			found = true
+		}
+	}); err != nil {
+		return false, fmt.Errorf("find turn %s of turn admission %s: %w", rec.TurnID, key, err)
+	}
+	return found, nil
 }

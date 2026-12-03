@@ -358,7 +358,7 @@ func (s *agentServiceImpl) recordLedgerEntryHeld(ctx context.Context, entry Cons
 			// In neither the ledger nor the shared list: the admission
 			// record, kept and marked unrecorded, refuses the account's
 			// turns on every node until a retry lands one of them.
-			hold.keep(ctx)
+			hold.keep(ctx, entry)
 			if !s.pendingLedger.keepUnmarkedIfPending(entry.EntryID, hold) {
 				// A concurrent retry already stored the entry and took
 				// nothing, so this write releases the record it just kept.
@@ -489,18 +489,23 @@ func (s *agentServiceImpl) flushPendingConsumption(ctx context.Context, sessionI
 	return s.refuseUnrecordedAdmissions(ctx, tenantID, sessionID, accountID)
 }
 
-// refuseUnrecordedAdmissions refuses a turn while its account has a turn
-// admission record kept for consumption in neither the ledger nor the shared
-// pending list, or one left expired by a turn that never finished: on any
-// node, that consumption is otherwise invisible to the spend check. A live
-// admission of another session is not counted; concurrent sessions on one
-// account stay concurrent.
+// refuseUnrecordedAdmissions reconciles the account's expired turn
+// admission records first, from whichever node runs it: a record that
+// carries its kept consumption entry has it recorded, and one whose turn's
+// entry is already in the ledger is deleted. It then refuses a turn while
+// any record stays unresolved: one kept for consumption in neither the
+// ledger nor the shared pending list, or one left expired by a turn that
+// never finished and whose consumption is nowhere to be found. On any node,
+// that consumption is otherwise invisible to the spend check. A record that
+// cannot be read refuses the turn as a spend-check fault. A live admission
+// of another session is not counted; concurrent sessions on one account
+// stay concurrent.
 func (s *agentServiceImpl) refuseUnrecordedAdmissions(ctx context.Context, tenantID, sessionID, accountID string) error {
 	store, ok := s.ledger.(turnAdmissionStore)
 	if !ok || accountID == "" {
 		return nil
 	}
-	n, err := store.StaleTurnAdmissions(ctx, tenantID, accountID, time.Now().UTC())
+	n, err := store.ReconcileTurnAdmissions(ctx, tenantID, accountID, time.Now().UTC())
 	if err != nil {
 		return spendCheckFault(ctx, sessionID, accountID, err)
 	}
