@@ -15,8 +15,10 @@ package ociregistry
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestCheckAttestationRestrictions(t *testing.T) {
@@ -87,5 +89,42 @@ func TestCheckAttestationRestrictions(t *testing.T) {
 				t.Fatal("Error() is empty")
 			}
 		})
+	}
+}
+
+// TestLookupSession_EnforcesCurrentRestrictions checks that a session stored
+// by a handler with no restrictions is refused by a handler sharing the same
+// store whose PCR baseline or AIK allowlist the session does not meet.
+func TestLookupSession_EnforcesCurrentRestrictions(t *testing.T) {
+	db := newMockQuicBaaSClient()
+	ctx := context.Background()
+	session := &RegistrySession{
+		SessionID:  "shared-session",
+		ClientID:   "client-1",
+		AIK:        []byte("aik-1"),
+		PCRs:       map[int][]byte{0: make([]byte, 32)},
+		ValidFrom:  time.Now(),
+		ValidUntil: time.Now().Add(time.Hour),
+	}
+	issuer := &RegistryAuthHandler{sessionManager: NewSessionManager(db, time.Hour)}
+	if err := issuer.sessionManager.Store(ctx, session); err != nil {
+		t.Fatalf("Store() = %v", err)
+	}
+	if _, err := issuer.LookupSession(ctx, session.SessionID); err != nil {
+		t.Fatalf("unrestricted LookupSession() = %v, want nil", err)
+	}
+
+	pcrHandler := &RegistryAuthHandler{sessionManager: NewSessionManager(db, time.Hour)}
+	WithRequiredPCRs(map[int][]byte{0: bytes.Repeat([]byte{0x01}, 32)})(pcrHandler)
+	var pcrErr PCRMismatchError
+	if _, err := pcrHandler.LookupSession(ctx, session.SessionID); !errors.As(err, &pcrErr) {
+		t.Fatalf("PCR-restricted LookupSession() = %v, want PCRMismatchError", err)
+	}
+
+	aikHandler := &RegistryAuthHandler{sessionManager: NewSessionManager(db, time.Hour)}
+	WithAllowedAIKs([]string{"other-fingerprint"})(aikHandler)
+	var aikErr AIKNotAllowedError
+	if _, err := aikHandler.LookupSession(ctx, session.SessionID); !errors.As(err, &aikErr) {
+		t.Fatalf("AIK-restricted LookupSession() = %v, want AIKNotAllowedError", err)
 	}
 }

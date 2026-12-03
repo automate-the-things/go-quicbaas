@@ -304,6 +304,27 @@ func NewRegistryAuthHandler(
 }
 
 // Authenticate authenticates a client using attestation evidence from an HTTP request.
+// checkEvidenceRestrictions checks an AIK and verified PCR values against
+// the handler's AIK allowlist and required PCR values, when configured.
+func (h *RegistryAuthHandler) checkEvidenceRestrictions(aik []byte, pcrs map[int][]byte) error {
+	if len(h.allowedAIKs) > 0 {
+		aikFingerprint := computeAIKFingerprint(aik)
+		if _, ok := h.allowedAIKs[aikFingerprint]; !ok {
+			return AIKNotAllowedError{AIK: aikFingerprint}
+		}
+	}
+	for pcrIndex, expectedValue := range h.requiredPCRs {
+		actualValue, ok := pcrs[pcrIndex]
+		if !ok {
+			return PCRMismatchError{PCRIndex: pcrIndex, Expected: expectedValue, Actual: nil}
+		}
+		if !bytesEqual(expectedValue, actualValue) {
+			return PCRMismatchError{PCRIndex: pcrIndex, Expected: expectedValue, Actual: actualValue}
+		}
+	}
+	return nil
+}
+
 func (h *RegistryAuthHandler) Authenticate(ctx context.Context, req *http.Request) (*RegistrySession, error) {
 	if ctx == nil {
 		return nil, NilContextError{Operation: "Authenticate"}
@@ -330,33 +351,9 @@ func (h *RegistryAuthHandler) Authenticate(ctx context.Context, req *http.Reques
 		return nil, InvalidQuoteError{Cause: err}
 	}
 
-	// Check AIK against allowed list if configured
-	if len(h.allowedAIKs) > 0 {
-		aikFingerprint := computeAIKFingerprint(evidence.AIK)
-		if _, ok := h.allowedAIKs[aikFingerprint]; !ok {
-			return nil, AIKNotAllowedError{AIK: aikFingerprint}
-		}
-	}
-
-	// Check PCR values against required values if configured
-	if len(h.requiredPCRs) > 0 {
-		for pcrIndex, expectedValue := range h.requiredPCRs {
-			actualValue, ok := verifiedPCRs[pcrIndex]
-			if !ok {
-				return nil, PCRMismatchError{
-					PCRIndex: pcrIndex,
-					Expected: expectedValue,
-					Actual:   nil,
-				}
-			}
-			if !bytesEqual(expectedValue, actualValue) {
-				return nil, PCRMismatchError{
-					PCRIndex: pcrIndex,
-					Expected: expectedValue,
-					Actual:   actualValue,
-				}
-			}
-		}
+	// Check the AIK allowlist and the required PCR values, if configured
+	if err := h.checkEvidenceRestrictions(evidence.AIK, verifiedPCRs); err != nil {
+		return nil, err
 	}
 
 	// Evaluate access policy
@@ -517,6 +514,11 @@ func (h *RegistryAuthHandler) LookupSession(ctx context.Context, sessionID strin
 		return nil, err
 	}
 	if err := h.ValidateSession(ctx, session); err != nil {
+		return nil, err
+	}
+	// A stored session must still meet this handler's current AIK allowlist
+	// and PCR baseline, which may be stricter than the issuer's.
+	if err := h.checkEvidenceRestrictions(session.AIK, session.PCRs); err != nil {
 		return nil, err
 	}
 	return session, nil
