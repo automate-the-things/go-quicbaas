@@ -513,6 +513,7 @@ func (m *MemoryDeletionStorage) CreateDeletionRequest(ctx context.Context, opts 
 		RequestedAt:        now,
 		DeleteCategories:   make([]string, len(opts.DeleteCategories)),
 		PreserveCategories: make([]string, len(opts.PreserveCategories)),
+		Authorization:      copyDeletionAuthorization(opts.Authorization),
 	}
 
 	// Copy categories
@@ -740,6 +741,7 @@ func copyDataDeletionRequest(req *DataDeletionRequest) *DataDeletionRequest {
 		ErrorMessage:       req.ErrorMessage,
 		DeleteCategories:   make([]string, len(req.DeleteCategories)),
 		PreserveCategories: make([]string, len(req.PreserveCategories)),
+		Authorization:      copyDeletionAuthorization(req.Authorization),
 	}
 
 	copy(result.DeleteCategories, req.DeleteCategories)
@@ -789,6 +791,15 @@ func copyDataDeletionRequest(req *DataDeletionRequest) *DataDeletionRequest {
 	}
 
 	return result
+}
+
+// copyDeletionAuthorization returns a copy of a, or nil.
+func copyDeletionAuthorization(a *DeletionAuthorization) *DeletionAuthorization {
+	if a == nil {
+		return nil
+	}
+	c := *a
+	return &c
 }
 
 // generateConsentID generates a unique consent ID.

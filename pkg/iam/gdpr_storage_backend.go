@@ -555,6 +555,7 @@ func (s *BackendDeletionStorage) CreateDeletionRequest(ctx context.Context, opts
 		RequestedAt:        now,
 		DeleteCategories:   append([]string(nil), opts.DeleteCategories...),
 		PreserveCategories: append([]string(nil), opts.PreserveCategories...),
+		Authorization:      copyDeletionAuthorization(opts.Authorization),
 	}
 	if opts.GracePeriodDays > 0 {
 		gracePeriodEnd := now.Add(time.Duration(opts.GracePeriodDays) * 24 * time.Hour)
