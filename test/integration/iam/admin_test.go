@@ -160,9 +160,11 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
 
-	// A qrdb leader election answers a retryable 503 (go-quicbaas#3006), so
-	// retry a retryable response with the suite's backoff instead of failing
-	// on the first attempt.
+	// A qrdb leader election answers a 503 with code leader_not_available
+	// (go-quicbaas#3006), so retry exactly that response with the suite's
+	// backoff instead of failing on the first attempt. Nothing else is
+	// retried: a timeout 503 (no code) may follow a grant that persisted,
+	// and replaying it would create the assignment twice.
 	backoff := retryBackoff{delay: retryDelay}
 	var lastStatus int
 	var lastBody string
@@ -182,7 +184,7 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 		require.NoError(t, err)
 
 		lastStatus, lastBody = resp.StatusCode, string(respBody)
-		if isRetryableError(resp.StatusCode, lastBody) {
+		if isLeaderNotAvailable(resp.StatusCode, respBody) {
 			continue
 		}
 		if resp.StatusCode != http.StatusCreated {
@@ -198,6 +200,21 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 	require.Failf(t, "assignment creation failed",
 		"still retryable after %d retries: last status %d: %s", maxRetries, lastStatus, lastBody)
 	return AdminAssignmentResponse{}
+}
+
+// isLeaderNotAvailable reports whether a response is the leader-loss 503:
+// status 503 and a body whose code is leader_not_available.
+func isLeaderNotAvailable(status int, body []byte) bool {
+	if status != http.StatusServiceUnavailable {
+		return false
+	}
+	var envelope struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return false
+	}
+	return envelope.Code == "leader_not_available"
 }
 
 // deleteTestAssignment is a helper to delete a test admin assignment.
