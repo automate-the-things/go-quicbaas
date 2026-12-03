@@ -207,7 +207,9 @@ func (c *client) QRDBRebalance() (QRDBRebalanceClient, error) {
 	if rc == nil {
 		return nil, sdkerrors.NewQRDBRebalanceUnsupported("QRDBRebalance")
 	}
-	if c.opts != nil && c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
+	// The bearer rides only a remote gRPC/Unix sub-client: an embedded
+	// servicer is dispatched in process and must never see the platform token.
+	if c.opts != nil && c.opts.embeddedQRDB == nil && c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
 		return &qrdbBearerRebalanceClient{inner: rc, bearer: "Bearer " + c.opts.authToken}, nil
 	}
 	return rc, nil

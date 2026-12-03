@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
@@ -77,5 +78,46 @@ func TestQRDBRebalance_BearerClientForwardsEveryVerb(t *testing.T) {
 
 	for _, verb := range []string{"GetShardStats", "CreateRebalancePlan", "ExecuteRebalance", "GetImbalanceReport"} {
 		assert.Equal(t, []string{"Bearer x"}, fake.seen[verb], verb)
+	}
+}
+
+// mdRecordingRebalanceService records the authorization metadata its
+// context carries, incoming and outgoing.
+type mdRecordingRebalanceService struct {
+	QRDBRebalanceServicer
+	calls int
+	auth  []string
+}
+
+func (s *mdRecordingRebalanceService) GetShardStats(ctx context.Context, shardID uint64) (*qrdbservice.ShardStats, error) {
+	s.calls++
+	if md, ok := metadata.FromIncomingContext(ctx); ok {
+		s.auth = append(s.auth, md.Get("authorization")...)
+	}
+	if md, ok := metadata.FromOutgoingContext(ctx); ok {
+		s.auth = append(s.auth, md.Get("authorization")...)
+	}
+	return &qrdbservice.ShardStats{ShardID: shardID}, nil
+}
+
+// TestQRDBRebalance_EmbeddedNeverCarriesBearer: with WithEmbeddedQRDB and a
+// gRPC outer transport holding a platform token, the in-process Rebalance
+// servicer must never see that token.
+func TestQRDBRebalance_EmbeddedNeverCarriesBearer(t *testing.T) {
+	for _, tt := range []TransportType{TransportGRPC, TransportUnix} {
+		reb := &mdRecordingRebalanceService{}
+		c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Rebalance: reb})
+		require.NoError(t, WithAuthToken("platform-secret")(c.opts))
+		c.opts.transportType = tt
+
+		rc, err := c.QRDBRebalance()
+		require.NoError(t, err, tt)
+		_, isBearer := rc.(*qrdbBearerRebalanceClient)
+		assert.False(t, isBearer, "%v: embedded rebalance client carries a bearer", tt)
+
+		_, err = rc.GetShardStats(context.Background(), 3)
+		require.NoError(t, err, tt)
+		assert.Equal(t, 1, reb.calls, tt)
+		assert.Empty(t, reb.auth, "%v: embedded servicer saw authorization metadata", tt)
 	}
 }
