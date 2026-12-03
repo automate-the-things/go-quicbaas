@@ -889,6 +889,14 @@ func TestCreateUser_ConcurrentDuplicateEmailIsAConflictNotAnInternalError(t *tes
 type failAfterCreateServicer struct {
 	*fakeUserServicer
 	failUpdate error
+	failDelete error
+}
+
+func (f *failAfterCreateServicer) DeleteUser(ctx context.Context, id uint64) error {
+	if f.failDelete != nil {
+		return f.failDelete
+	}
+	return f.fakeUserServicer.DeleteUser(ctx, id)
 }
 
 func (f *failAfterCreateServicer) UpdateUser(ctx context.Context, req *qrdbsdk.UpdateUserRequest) (*qrdbsdk.User, error) {
@@ -926,6 +934,34 @@ func TestCreateUser_CompensatesAFailedFollowUp(t *testing.T) {
 	svc.failUpdate = nil
 	if err := store.CreateUser(ctx, newTestUser()); err != nil {
 		t.Fatalf("a retry after a compensated create must succeed, got %v", err)
+	}
+}
+
+// TestCreateUser_FailedCompensationIsReplayUnsafe proves a create whose
+// compensating delete fails reports it as an *iam.UserRollbackError naming
+// the surviving user, so the failure is terminal and not replayed.
+func TestCreateUser_FailedCompensationIsReplayUnsafe(t *testing.T) {
+	deleteErr := errors.New("delete met a leader election")
+	fake := newFakeUserServicer()
+	svc := &failAfterCreateServicer{fakeUserServicer: fake, failUpdate: errInjected, failDelete: deleteErr}
+	store := newTestUserStorage(t, svc)
+
+	err := store.CreateUser(context.Background(), newTestUser())
+	var rollbackErr *iam.UserRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Fatalf("err = %v, want an *iam.UserRollbackError", err)
+	}
+	if rollbackErr.UserID == 0 {
+		t.Error("UserRollbackError.UserID = 0, want the surviving user's id")
+	}
+	if !errors.Is(err, errInjected) {
+		t.Errorf("err = %v, want the follow-up failure as its cause", err)
+	}
+	if !errors.Is(rollbackErr.Rollback, deleteErr) {
+		t.Errorf("Rollback = %v, want the delete failure", rollbackErr.Rollback)
+	}
+	if !iam.IsReplayUnsafe(err) {
+		t.Errorf("err = %v is not replay-unsafe", err)
 	}
 }
 
