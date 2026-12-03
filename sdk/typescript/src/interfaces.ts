@@ -723,6 +723,7 @@ export interface TimeSeriesClient {
 
   // query queries time-series data for a metric over a time range.
   // Maps to POST /api/v1/timeseries/query
+  // start and end are RFC 3339, sent as start_time and end_time, which the daemon requires.
   query(req: {
     metric: string;
     start?: string;
