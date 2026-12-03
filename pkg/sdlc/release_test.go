@@ -155,7 +155,7 @@ func TestReportConsumerCheck_ReportsAFailureOnce(t *testing.T) {
 	ctx := context.Background()
 	result := ConsumerCheckResult{
 		Tag: "v0.3.8-alpha", SHA: releaseSHA, Consumer: "go-qrdb",
-		Detail: "go build ./...\n" + strings.Repeat("x", 5000),
+		AuditRecord: "sdlc:consumer_check", JobID: "job-7",
 	}
 	if err := ReportConsumerCheck(ctx, forge, testRepoRef, 7, result); err != nil {
 		t.Fatalf("ReportConsumerCheck: %v", err)
@@ -172,13 +172,50 @@ func TestReportConsumerCheck_ReportsAFailureOnce(t *testing.T) {
 	if !strings.HasPrefix(body, marker+"\n") {
 		t.Fatalf("body does not open with the marker:\n%s", body)
 	}
-	for _, want := range []string{"FAILED", "v0.3.8-alpha", shortSHA(releaseSHA), "go-qrdb", "```\ngo build"} {
+	for _, want := range []string{"FAILED", "v0.3.8-alpha", shortSHA(releaseSHA), "go-qrdb", "sdlc:consumer_check", "job-7"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%.300s", want, body)
 		}
 	}
-	if len(body) > consumerCheckDetailLimit+500 {
-		t.Fatalf("body is %d bytes, the detail was not limited", len(body))
+}
+
+func TestReportConsumerCheck_NeverPublishesBuildOutput(t *testing.T) {
+	forge := newFakeForge()
+	result := ConsumerCheckResult{
+		Tag: "v0.3.8-alpha", SHA: releaseSHA, Consumer: "go-qrdb",
+		AuditRecord: "sdlc:consumer_check",
+	}
+	if err := ReportConsumerCheck(context.Background(), forge, testRepoRef, 7, result); err != nil {
+		t.Fatalf("ReportConsumerCheck: %v", err)
+	}
+	comments := forge.commentsOn(7)
+	if len(comments) != 1 {
+		t.Fatalf("comments = %d, want 1", len(comments))
+	}
+	body := comments[0].Body
+	if strings.Contains(body, "```") {
+		t.Fatalf("body fences output:\n%s", body)
+	}
+	if lines := strings.Count(strings.TrimRight(body, "\n"), "\n") + 1; lines > 4 {
+		t.Fatalf("body has %d lines, want at most 4:\n%s", lines, body)
+	}
+	if !strings.Contains(body, "`sdlc:consumer_check` audit record") {
+		t.Fatalf("body does not name the audit record:\n%s", body)
+	}
+}
+
+func TestReportConsumerCheck_WithoutAnAuditRecordSaysTheOutputIsInternal(t *testing.T) {
+	forge := newFakeForge()
+	result := ConsumerCheckResult{Tag: "v0.3.8-alpha", SHA: releaseSHA, Consumer: "go-qrdb"}
+	if err := ReportConsumerCheck(context.Background(), forge, testRepoRef, 7, result); err != nil {
+		t.Fatalf("ReportConsumerCheck: %v", err)
+	}
+	comments := forge.commentsOn(7)
+	if len(comments) != 1 {
+		t.Fatalf("comments = %d, want 1", len(comments))
+	}
+	if body := comments[0].Body; !strings.Contains(body, "kept internal") {
+		t.Fatalf("body does not say the output is kept internal:\n%s", body)
 	}
 }
 
