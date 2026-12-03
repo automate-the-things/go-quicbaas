@@ -50,8 +50,8 @@ func TestAuthorizeGRPCArguments_UserWriteWithRolesRequiresRolesAssign(t *testing
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		})
-		t.Run(tc.name+" with roles:assign is allowed", func(t *testing.T) {
-			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"roles:assign": true}}
+		t.Run(tc.name+" with roles:assign and roles:unassign is allowed", func(t *testing.T) {
+			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"roles:assign": true, "roles:unassign": true}}
 			require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), tc.method, tc.req, authz, authzInterceptorConfig{}))
 		})
 		t.Run(tc.name+" without a token is unauthenticated", func(t *testing.T) {
@@ -60,6 +60,21 @@ func TestAuthorizeGRPCArguments_UserWriteWithRolesRequiresRolesAssign(t *testing
 			assert.Equal(t, codes.Unauthenticated, status.Code(err))
 		})
 	}
+}
+
+// TestAuthorizeGRPCArguments_UpdateUserRolesRequireRolesUnassign: an update's
+// role list replaces the user's roles, so it can remove roles and needs
+// roles:unassign besides roles:assign. Create removes nothing.
+func TestAuthorizeGRPCArguments_UpdateUserRolesRequireRolesUnassign(t *testing.T) {
+	authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "users:create": true, "roles:assign": true}}
+
+	err := authorizeGRPCArguments(bearerContext("tok"), iampb.IAMService_UpdateUser_FullMethodName,
+		&iampb.UpdateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), iampb.IAMService_CreateUser_FullMethodName,
+		&iampb.CreateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{}))
 }
 
 // TestAuthorizeGRPCArguments_NoExtraPermission proves a request without roles,
@@ -178,9 +193,9 @@ func TestAuthorizeGRPCArguments_UpdateUserAttributesRequireRolesAssign(t *testin
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "roles:assign": true}}
 		require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{}))
 	})
-	t.Run("roles and attributes ask roles:assign once", func(t *testing.T) {
+	t.Run("roles and attributes ask roles:assign once, then roles:unassign", func(t *testing.T) {
 		req := &iampb.UpdateUserRequest{Roles: []string{"admin"}, Attributes: map[string]string{"department": "finance"}}
-		assert.Equal(t, []string{roleAssignmentPermission}, argumentPermissions(t)(requireUserUpdateArguments(req)))
+		assert.Equal(t, []string{roleAssignmentPermission, roleUnassignmentPermission}, argumentPermissions(t)(requireUserUpdateArguments(req)))
 	})
 	t.Run("attributes-only asks roles:assign", func(t *testing.T) {
 		assert.Equal(t, []string{roleAssignmentPermission}, argumentPermissions(t)(requireUserUpdateArguments(attrsOnly)))

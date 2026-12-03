@@ -188,7 +188,7 @@ func TestIAMServer_ArgumentChecksFailClosed(t *testing.T) {
 }
 
 func TestIAMServer_ArgumentChecksAskForTheTargetTenant(t *testing.T) {
-	authz := newRecordingAuthorizer("users:update", "roles:assign", "users:enable", "users:disable")
+	authz := newRecordingAuthorizer("users:update", "roles:assign", "roles:unassign", "users:enable", "users:disable")
 	srv, svc := newArgumentIAMServer(t, authz)
 	req := &iampb.UpdateUserRequest{
 		TenantId: argumentTenant, UserId: "7", Roles: []string{"admin"},

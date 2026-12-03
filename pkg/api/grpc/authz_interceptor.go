@@ -234,6 +234,10 @@ func UnaryAuthorizationInterceptor(authorizer GRPCValidatorAuthorizer, opts ...A
 // roleAssignmentPermission is the permission the AssignRole verb declares.
 const roleAssignmentPermission = "roles:assign"
 
+// roleUnassignmentPermission is asked, after roles:assign, for an update that
+// replaces a user's role list: the replacement can remove roles.
+const roleUnassignmentPermission = "roles:unassign"
+
 // rolesCarrier is a request that can carry a roles list.
 type rolesCarrier interface {
 	GetRoles() []string
@@ -252,8 +256,9 @@ func requireRolesAssign(req interface{}) []string {
 	return []string{roleAssignmentPermission}
 }
 
-// requireUserUpdateArguments is requireRolesAssign plus the attributes and
-// lifecycle rules. A user's attributes feed ABAC, so writing them is an
+// requireUserUpdateArguments is requireRolesAssign plus roles:unassign for a
+// role list (it replaces the user's roles, so it can remove some), and the
+// attributes and lifecycle rules. A user's attributes feed ABAC, so writing them is an
 // authorization write like writing roles and needs roles:assign (asked once
 // when the request carries both). Moving a user to "active" needs
 // users:enable and to any other lifecycle users:disable, as REST's approve
@@ -265,6 +270,10 @@ func requireUserUpdateArguments(req interface{}) ([]string, error) {
 		return nil, fmt.Errorf("unexpected request type %T for UpdateUser", req)
 	}
 	perms := requireRolesAssign(update)
+	if len(perms) > 0 {
+		// The role list replaces the user's roles, so it can remove roles too.
+		perms = append(perms, roleUnassignmentPermission)
+	}
 	if len(update.GetAttributes()) > 0 && len(perms) == 0 {
 		perms = append(perms, roleAssignmentPermission)
 	}
