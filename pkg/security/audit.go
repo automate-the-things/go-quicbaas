@@ -22,6 +22,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -2021,16 +2022,52 @@ func (al *AuditLogger) LogTenantDEKOperation(ctx context.Context, action, tenant
 	})
 }
 
-// signEvent creates an HMAC signature for the audit event.
+// auditSignVersion prefixes the signed payload, so a later change of the
+// encoding cannot be confused with this one.
+const auditSignVersion = "quicbaas-audit-sig-v2"
+
+// auditSignPayload is the canonical byte encoding the HMAC covers: the
+// version tag, then every persisted AuditEvent field except Signature, each
+// written as an 8-byte big-endian length followed by its bytes, so no field
+// value can shift a boundary into its neighbour. Details is written as its
+// entry count followed by its key/value pairs in sorted key order.
+func auditSignPayload(event *AuditEvent) []byte {
+	var buf bytes.Buffer
+	var lenBuf [8]byte
+	writeField := func(s string) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		buf.Write(lenBuf[:])
+		buf.WriteString(s)
+	}
+	writeField(auditSignVersion)
+	writeField(event.Timestamp.UTC().Format(time.RFC3339Nano))
+	writeField(event.EventID)
+	writeField(event.UserID)
+	writeField(event.Username)
+	writeField(event.Action)
+	writeField(event.Resource)
+	writeField(event.Result)
+	writeField(event.IPAddress)
+	writeField(event.NodeID)
+	writeField(strconv.FormatUint(event.ShardID, 10))
+	writeField(event.ErrorMsg)
+	keys := make([]string, 0, len(event.Details))
+	for k := range event.Details {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	writeField(strconv.Itoa(len(keys)))
+	for _, k := range keys {
+		writeField(k)
+		writeField(event.Details[k])
+	}
+	return buf.Bytes()
+}
+
+// signEvent creates an HMAC signature over every persisted field of the
+// audit event (see auditSignPayload).
 func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
-	// Create canonical representation for signing
-	data := fmt.Sprintf("%s|%s|%s|%s|%s|%s",
-		event.Timestamp.Format(time.RFC3339Nano),
-		event.Username,
-		event.Action,
-		event.Resource,
-		event.Result,
-		event.IPAddress)
+	data := auditSignPayload(event)
 
 	// The key is opened only for this HMAC, in mlocked memory, and the
 	// buffer is destroyed when WithBytes returns. A logger without a key
@@ -2048,7 +2085,7 @@ func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
 			return newSignKeyTooShortError(len(key))
 		}
 		h := hmac.New(sha256.New, key)
-		h.Write([]byte(data))
+		h.Write(data)
 		sig = hex.EncodeToString(h.Sum(nil))
 		return nil
 	})

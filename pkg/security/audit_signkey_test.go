@@ -246,7 +246,7 @@ func TestAuditLogger_OwnsSealedKeyCopy(t *testing.T) {
 		t.Fatalf("signEvent after caller Clear: %v", err)
 	}
 	h := hmac.New(sha256.New, []byte(key))
-	h.Write([]byte("2026-11-13T00:00:00Z|alice|" + string(ActionRead) + "|doc|" + string(ResultSuccess) + "|192.0.2.1"))
+	h.Write(auditSignPayload(event))
 	if want := hex.EncodeToString(h.Sum(nil)); sig != want {
 		t.Fatalf("signature = %s, want %s", sig, want)
 	}
@@ -264,4 +264,88 @@ func TestAuditLogger_OwnsSealedKeyCopy(t *testing.T) {
 	if al.VerifySignature(event) {
 		t.Fatal("VerifySignature after Close accepted an event")
 	}
+}
+
+// TestAuditSignature_CoversEveryPersistedField: the HMAC covers every
+// persisted AuditEvent field and its encoding has unambiguous boundaries, so
+// changing any field, or shifting text across a boundary, fails verification.
+func TestAuditSignature_CoversEveryPersistedField(t *testing.T) {
+	cfg := &AuditConfig{
+		Enabled:  true,
+		SignLogs: true,
+		SignKey:  testSignKey("tamper-test-hmac-key-32-bytes!!!"),
+		File:     filepath.Join(t.TempDir(), "audit.log"),
+	}
+	al, err := NewAuditLogger(cfg, createTestLogger(t))
+	if err != nil {
+		t.Fatalf("NewAuditLogger: %v", err)
+	}
+	t.Cleanup(func() { _ = al.Close() })
+
+	base := func() *AuditEvent {
+		return &AuditEvent{
+			Timestamp: time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC),
+			EventID:   "evt-1",
+			UserID:    "user-1",
+			Username:  "alice",
+			Action:    ActionRead,
+			Resource:  "doc",
+			Result:    ResultSuccess,
+			IPAddress: "192.0.2.1",
+			Details:   map[string]string{"tenant_id": "tenant-a", "reason": "ok"},
+			NodeID:    "node-1",
+			ShardID:   7,
+			ErrorMsg:  "",
+		}
+	}
+	signed := func() *AuditEvent {
+		ev := base()
+		sig, err := al.signEvent(ev)
+		if err != nil {
+			t.Fatalf("signEvent: %v", err)
+		}
+		ev.Signature = sig
+		return ev
+	}
+	if !al.VerifySignature(signed()) {
+		t.Fatal("VerifySignature rejected an untampered event")
+	}
+
+	cases := map[string]func(*AuditEvent){
+		"UserID":        func(e *AuditEvent) { e.UserID = "user-2" },
+		"EventID":       func(e *AuditEvent) { e.EventID = "evt-2" },
+		"Details value": func(e *AuditEvent) { e.Details["tenant_id"] = "tenant-b" },
+		"Details added": func(e *AuditEvent) { e.Details["extra"] = "x" },
+		"Details key":   func(e *AuditEvent) { delete(e.Details, "reason"); e.Details["reason2"] = "ok" },
+		"NodeID":        func(e *AuditEvent) { e.NodeID = "node-2" },
+		"ShardID":       func(e *AuditEvent) { e.ShardID = 8 },
+		"ErrorMsg":      func(e *AuditEvent) { e.ErrorMsg = "boom" },
+	}
+	for name, tamper := range cases {
+		t.Run(name, func(t *testing.T) {
+			ev := signed()
+			tamper(ev)
+			if al.VerifySignature(ev) {
+				t.Fatalf("VerifySignature accepted an event with %s changed", name)
+			}
+		})
+	}
+
+	// A "|" join cannot tell Resource "doc|x" + Result "y" from Resource
+	// "doc" + Result "x|y"; the signature must.
+	t.Run("pipe boundary", func(t *testing.T) {
+		ev := base()
+		ev.Resource = "doc|x"
+		ev.Result = "y"
+		sig, err := al.signEvent(ev)
+		if err != nil {
+			t.Fatalf("signEvent: %v", err)
+		}
+		ev.Signature = sig
+		ev.Resource = "doc"
+		ev.Result = "x|y"
+		if al.VerifySignature(ev) {
+			t.Fatal("VerifySignature accepted a field-boundary shift")
+		}
+	})
 }

@@ -7812,17 +7812,9 @@ func TestAuditLogger_LogSignatureGeneration(t *testing.T) {
 	_, err = hex.DecodeString(sig)
 	assert.NoError(t, err)
 
-	// Verify it matches expected HMAC
-	data := fmt.Sprintf("%s|%s|%s|%s|%s|%s",
-		event.Timestamp.Format(time.RFC3339Nano),
-		event.Username,
-		event.Action,
-		event.Resource,
-		event.Result,
-		event.IPAddress)
-
+	// Verify it matches the HMAC of the canonical v2 payload
 	h := hmac.New(sha256.New, []byte("test-signing-key"))
-	h.Write([]byte(data))
+	h.Write(auditSignPayload(event))
 	expectedSig := hex.EncodeToString(h.Sum(nil))
 
 	assert.Equal(t, expectedSig, sig)
