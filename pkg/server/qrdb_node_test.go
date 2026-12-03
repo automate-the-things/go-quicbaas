@@ -265,6 +265,29 @@ func TestEventIngestHost_AdvertisesTheGRPCBindHost(t *testing.T) {
 	})
 }
 
+func TestEventIngestURL_FormatsTheAuthority(t *testing.T) {
+	cases := []struct {
+		bind string
+		want string
+	}{
+		{bind: "2001:db8::5", want: "https://[2001:db8::5]:7103"},
+		{bind: "10.9.9.9", want: "https://10.9.9.9:7103"},
+		{bind: "::", want: "https://[::]:7103"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.bind, func(t *testing.T) {
+			cfg := clusterTestConfig()
+			cfg.Server.Host = "10.1.2.3"
+			cfg.Server.REST.Enabled = false
+			cfg.Server.GRPC.Enabled = false
+			cfg.Server.MCP.Enabled = false
+			cfg.Server.GRPC.BindAddress = tc.bind
+			require.False(t, cfg.NetworkServing())
+			assert.Equal(t, tc.want, formatEventIngestURL(eventIngestHost(cfg), 7103))
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // buildXKMSCryptoOptions
 // ---------------------------------------------------------------------------

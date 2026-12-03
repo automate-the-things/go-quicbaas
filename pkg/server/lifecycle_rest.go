@@ -19,7 +19,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"strings"
 	"time"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
@@ -419,29 +418,4 @@ func (s *Server) stopRESTServer(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// formatEventIngestURL builds the "https://host:port" URL the REST
-// agent-register handler advertises to enrolling daemons as the gRPC
-// PushEvents target. The host is the configured listener host
-// verbatim; if it is a wildcard (0.0.0.0 / ::) the handler rewrites
-// it per-request to the agent's view of the daemon (the request's
-// Host header) so the daemon dials a target it can reach.
-// eventIngestHost returns the host the gRPC listener binds, which the
-// event_ingest URL advertises. When the embedded node serves the network
-// listeners it binds them all on NodeListenHost, which honours a
-// per-protocol bind_address; otherwise the gRPC bind_address, or
-// server.host when it is unset. A wildcard host is returned as is: the
-// handler rewrites it per request.
-func eventIngestHost(cfg *config.Config) string {
-	if cfg.NetworkServing() {
-		if host, _, ok := cfg.Server.NodeListenHost(); ok {
-			return host
-		}
-	}
-	return cfg.Server.ResolveBindHost(strings.TrimSpace(cfg.Server.GRPC.BindAddress))
-}
-
-func formatEventIngestURL(host string, port int) string {
-	return fmt.Sprintf("https://%s:%d", host, port)
 }
