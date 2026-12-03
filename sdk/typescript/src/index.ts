@@ -106,6 +106,14 @@ export type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  MessagingSubscription,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupEntry,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 export type {
   SchedulerClient,

@@ -53,10 +53,71 @@ export interface MessagingMessage {
     timestamp: string;
     metadata?: Record<string, string>;
 }
+export interface SubscribeRequest {
+    channel: string;
+    session_id?: string;
+    delta_mode?: boolean;
+    include_old_values?: boolean;
+    dedup_metadata?: boolean;
+    dedup_skip_duplicates?: boolean;
+    buffer_size?: number;
+    event_types?: ('PUT' | 'DELETE')[];
+    key_prefix?: string;
+}
+export interface MessagingSubscription {
+    id: string;
+    channel: string;
+    client_id: string;
+    created_at: number;
+}
+export interface SubscribeResponse {
+    subscription: MessagingSubscription;
+    timestamp: number;
+}
+export interface UnsubscribeResponse {
+    subscription_id: string;
+    unsubscribed: boolean;
+    timestamp: number;
+}
+export interface MessagingStats {
+    total_channels: number;
+    total_subscriptions: number;
+    messages_published: number;
+    messages_delivered: number;
+    dedup_hits: number;
+    dropped_messages: number;
+    buffer_utilization: number;
+    timestamp: number;
+}
+export interface MessagingChannelStats {
+    name: string;
+    subscribers: number;
+    messages_published: number;
+    timestamp: number;
+}
+export interface MessagingDedupEntry {
+    count: number;
+    first_seen: number;
+    last_seen: number;
+    message_id: string;
+    payload_hash: string;
+}
+export interface MessagingDedupStats {
+    channel: string;
+    total_messages: number;
+    total_duplicates: number;
+    top_duplicates: MessagingDedupEntry[];
+    timestamp: number;
+}
 export interface MessagingClient {
     listChannels(req?: ListChannelsRequest): Promise<ListChannelsResponse>;
     createChannel(req: CreateChannelRequest): Promise<CreateChannelResponse>;
     deleteChannel(name: string): Promise<DeleteChannelResponse>;
     publish(req: PublishRequest): Promise<PublishResponse>;
+    subscribe(req: SubscribeRequest): Promise<SubscribeResponse>;
+    unsubscribe(id: string): Promise<UnsubscribeResponse>;
+    getStats(): Promise<MessagingStats>;
+    getChannelStats(channel: string): Promise<MessagingChannelStats>;
+    getDedupStats(channel: string): Promise<MessagingDedupStats>;
 }
 //# sourceMappingURL=messaging_sdk.d.ts.map
