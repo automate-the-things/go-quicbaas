@@ -216,8 +216,9 @@ func TestIAMServer_ArgumentChecksAskForTheTargetTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, svc.updated)
 
-	want, err := grpcArgumentPermissionsFor(iampb.IAMService_UpdateUser_FullMethodName, req)
+	argPerms, err := grpcArgumentPermissionsFor(iampb.IAMService_UpdateUser_FullMethodName, req)
 	require.NoError(t, err)
+	want := append([]string{"users:update"}, argPerms...)
 	assert.Equal(t, want, authz.asked)
 	for _, tenant := range authz.tenants {
 		assert.Equal(t, argumentTenant, tenant)
@@ -242,8 +243,9 @@ func TestIAMServer_LegacySubjectIsAskedToo(t *testing.T) {
 	assert.Equal(t, []string{"member"}, identity.Roles)
 }
 
-func TestIAMServer_PlainUserWritesAskNothing(t *testing.T) {
-	srv, svc := newArgumentIAMServer(t, nil)
+func TestIAMServer_PlainUserWritesAskOnlyTheMethodPermission(t *testing.T) {
+	authz := newRecordingAuthorizer("users:update", "users:create")
+	srv, svc := newArgumentIAMServer(t, authz)
 	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
 		TenantId: argumentTenant, UserId: "7", Name: "Alice",
 	})
@@ -255,6 +257,51 @@ func TestIAMServer_PlainUserWritesAskNothing(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, svc.created)
+	assert.Equal(t, []string{"users:update", "users:create"}, authz.asked)
+
+	// Without an authorizer the unified path now has nothing to ask the
+	// method permission of, so a plain write is refused.
+	srv, svc = newArgumentIAMServer(t, nil)
+	_, err = srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
+		TenantId: argumentTenant, UserId: "7", Name: "Alice",
+	})
+	requireDenied(t, err)
+	assert.False(t, svc.updated)
+}
+
+// TestIAMServer_UnifiedProfileOnlyUpdateAsksTheCurrentGrant pins that a
+// profile-only UpdateUser on the unified listener asks the method permission
+// itself, under the token's scope ceiling and through the current-user
+// authorizer, so a grant revoked since the token was issued no longer
+// authorizes the write.
+func TestIAMServer_UnifiedProfileOnlyUpdateAsksTheCurrentGrant(t *testing.T) {
+	req := &iampb.UpdateUserRequest{TenantId: argumentTenant, UserId: "7", Name: "Alice"}
+
+	// (i) The grant is held: the call passes and users:update was asked.
+	granted := newRecordingAuthorizer("users:update")
+	srv, svc := newArgumentIAMServer(t, granted)
+	_, err := srv.UpdateUser(argumentAuthzContext(), req)
+	require.NoError(t, err)
+	assert.True(t, svc.updated)
+	assert.Contains(t, granted.asked, "users:update")
+
+	// (ii) The same identity after the grant is revoked: refused.
+	revoked := newRecordingAuthorizer()
+	srv, svc = newArgumentIAMServer(t, revoked)
+	_, err = srv.UpdateUser(argumentAuthzContext(), req)
+	requireDenied(t, err)
+	assert.False(t, svc.updated, "a revoked users:update grant must not authorize the write")
+
+	// (iii) The token's scope lacks users:update: refused before the
+	// authorizer is asked, even with the grant present.
+	ceiling := newRecordingAuthorizer("users:update")
+	srv, svc = newArgumentIAMServer(t, ceiling)
+	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant),
+		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, ScopePermissions: []string{"users:read"}})
+	_, err = srv.UpdateUser(auth.ContextWithIdentitySubject(ctx), req)
+	requireDenied(t, err)
+	assert.False(t, svc.updated)
+	assert.Empty(t, ceiling.asked, "the authorizer must not be asked past the scope ceiling")
 }
 
 // multiPermValidator is a validator that accepts one bearer token and grants
