@@ -17,8 +17,6 @@ type purgingPromptSeeder struct {
 
 func (s *purgingPromptSeeder) SeedTenant(context.Context, string) error { return nil }
 
-func (s *purgingPromptSeeder) UnseedTenant(context.Context, string) error { return nil }
-
 func (s *purgingPromptSeeder) PurgeTenant(_ context.Context, tenantID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -78,24 +78,6 @@ func (s *Seeder) SeedTenant(ctx context.Context, tenantID string) error {
 	return err
 }
 
-// UnseedTenant is the undo of a SeedTenant that succeeded inside a tenant
-// creation that then failed: it deletes the tenant-wide copy of every
-// registered prompt. The tenant is being refused, so its copies go whether
-// edited or not. Every ref is attempted; the failures are returned joined.
-// The system tenant is skipped, and an absent record is not an error.
-func (s *Seeder) UnseedTenant(ctx context.Context, tenantID string) error {
-	if tenantID == "" || tenantID == qrdbsdk.SystemTenantID {
-		return nil
-	}
-	var errs []error
-	for _, ref := range s.refs(tenantID) {
-		if err := s.store.Delete(ctx, ref); err != nil {
-			errs = append(errs, &SeedError{TenantID: tenantID, Set: ref.Set, Prompt: ref.Name, Cause: err})
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // Reconcile converges one tenant at boot: the system tenant onto this
 // build's defaults, any other tenant by seeding the prompts it lacks.
 func (s *Seeder) Reconcile(ctx context.Context, tenantID string) (*SeedReport, error) {
