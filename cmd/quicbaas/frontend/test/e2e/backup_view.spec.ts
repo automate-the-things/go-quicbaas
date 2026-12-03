@@ -34,6 +34,8 @@
  *  - Create:      role="button" name "Create"                        (lines 217-223)
  *  - List error:  div role="alert" with a Retry button               (lines 228-231)
  *  - Table:       DataTable ariaLabel="Backups"                      (line 250)
+ *  - Search:      DataTable role="textbox" name "Search table", backup_id
+ *                 searchable (components/core/DataTable.svelte searchLabel)
  *  - Row Verify:  role="button" name "Verify"                        (line 267)
  *  - Row Restore: role="button" name "Restore"                       (lines 268-273)
  *  - Restore:     div role="dialog" name "Restore backup confirmation" (line 297),
@@ -126,6 +128,14 @@ async function expectGated(page: Page): Promise<void> {
 
 const backupRow = (page: Page, id: string) => page.getByRole('row').filter({ hasText: id });
 
+// findRow searches the table for id, so the row is found whichever page the
+// server's ordering puts it on. The search is debounced; callers rely on
+// Playwright's auto-wait on the returned row.
+async function findRow(page: Page, id: string) {
+  await page.getByRole('textbox', { name: 'Search table' }).fill(id);
+  return backupRow(page, id);
+}
+
 test.describe('Cluster > Backup', () => {
   test.beforeAll(async () => {
     const resp = await authFetch(`${BACKUPS()}?limit=1`);
@@ -191,7 +201,7 @@ test.describe('Cluster > Backup', () => {
     expect(added, `new backup ids: ${added.join(', ')}`).toHaveLength(1);
     createdId = added[0];
 
-    const row = backupRow(page, createdId);
+    const row = await findRow(page, createdId);
     await expect(row).toBeVisible();
     await expect(row).toContainText('completed');
   });
@@ -202,7 +212,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Verify' }).click();
 
@@ -219,7 +229,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     const restoreButton = row.getByRole('button', { name: 'Restore', exact: true });
     const dialog = page.getByRole('dialog', { name: 'Restore backup confirmation' });
@@ -267,7 +277,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     page.once('dialog', (d) => { void d.accept(); });
     await row.getByRole('button', { name: 'Delete' }).click();
