@@ -1,7 +1,8 @@
 /**
  * Pure helpers for the Time-Series view: datetime-local <-> RFC 3339
- * conversion and the key=value tag filter parser.
+ * conversion, the key=value tag filter parser and CSV export.
  */
+import type { TSPoint } from '@quicbaas/sdk';
 
 /**
  * localInputToRFC3339 converts a `datetime-local` input value (local time, no
@@ -29,6 +30,27 @@ export function toLocalInput(d: Date): string {
     `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
     `T${pad(d.getHours())}:${pad(d.getMinutes())}`
   );
+}
+
+/** csvField quotes a field per RFC 4180 when it holds `,`, `"`, CR or LF. */
+function csvField(s: string): string {
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/**
+ * pointsToCSV renders points as CSV: header `timestamp,metric,value,tags`,
+ * one row per point, tags as `k=v;k2=v2`. Lines are joined with `\n`, with
+ * no trailing newline.
+ */
+export function pointsToCSV(points: TSPoint[]): string {
+  const lines = ['timestamp,metric,value,tags'];
+  for (const p of points) {
+    const tags = Object.entries(p.tags ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(';');
+    lines.push([p.timestamp, p.metric, String(p.value), tags].map(csvField).join(','));
+  }
+  return lines.join('\n');
 }
 
 /**

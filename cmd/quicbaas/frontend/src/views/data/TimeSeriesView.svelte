@@ -25,10 +25,11 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
-  import type { TSPoint, TSQueryRequest } from '@quicbaas/sdk';
-  import { localInputToRFC3339, parseTagFilter, toLocalInput } from '../../lib/timeseries.ts';
+  import TimeSeriesChart from '../../components/data/TimeSeriesChart.svelte';
+  import type { TSGroupedResult, TSPoint, TSQueryRequest } from '@quicbaas/sdk';
+  import { localInputToRFC3339, parseTagFilter, pointsToCSV, toLocalInput } from '../../lib/timeseries.ts';
   import { APIError } from '@quicbaas/sdk';
-  import { Plus, Search, BarChart2, Trash2, LineChart } from 'lucide-svelte';
+  import { Plus, Search, BarChart2, Trash2, LineChart, Download } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
   // Metrics list
@@ -108,6 +109,23 @@
   let queryInterval = $state(0);
   let queryResults = $state<TSPoint[]>([]);
   let queryAggregatedValue = $state<number | null>(null);
+  let queryGrouped = $state<TSGroupedResult[]>([]);
+  // The metric and start of the last answered query, for the CSV file name.
+  let resultMetric = $state('');
+  let resultStart = $state('');
+
+  function downloadCSV(): void {
+    const csv = pointsToCSV(queryResults);
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${resultMetric}-${resultStart.replace(/:/g, '-')}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
 
   function applyPreset(ms: number): void {
     const r = rangeEndingNow(ms);
@@ -161,14 +179,20 @@
     queryError = '';
     queryResults = [];
     queryAggregatedValue = null;
+    queryGrouped = [];
     try {
       const client = await getSDKClient();
       const resp = await client.timeseries.query(req);
       queryResults = resp.points;
-      if (resp.points.length === 0 && typeof resp.aggregated_value === 'number') {
-        queryAggregatedValue = resp.aggregated_value;
-      } else if (resp.points.length === 0) {
-        queryError = 'No data points found for the given criteria.';
+      queryGrouped = resp.grouped_results ?? [];
+      resultMetric = req.metric;
+      resultStart = req.start_time;
+      if (resp.points.length === 0 && queryGrouped.length === 0) {
+        if (typeof resp.aggregated_value === 'number') {
+          queryAggregatedValue = resp.aggregated_value;
+        } else {
+          queryError = 'No data points found for the given criteria.';
+        }
       }
     } catch (err: unknown) {
       queryError = err instanceof Error ? err.message : String(err);
@@ -474,13 +498,23 @@
     </div>
   {/if}
 
+  {#if queryResults.length > 0 || queryGrouped.length > 0}
+    <TimeSeriesChart metric={resultMetric} points={queryResults} groupedResults={queryGrouped} />
+  {/if}
+
   <!-- Results table -->
   {#if queryResults.length > 0}
     <div>
-      <h2 class="text-sm font-semibold text-base-content/50 uppercase tracking-wider mb-3">
-        Results for "{queryMetric}"
-        <span class="badge badge-sm badge-ghost ml-1">{queryResults.length} points</span>
-      </h2>
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <h2 class="text-sm font-semibold text-base-content/50 uppercase tracking-wider">
+          Results for "{resultMetric}"
+          <span class="badge badge-sm badge-ghost ml-1">{queryResults.length} points</span>
+        </h2>
+        <button class="btn btn-ghost btn-xs" onclick={downloadCSV}>
+          <Download class="h-3 w-3" />
+          Download CSV
+        </button>
+      </div>
       <DataTable
         columns={POINT_COLUMNS}
         rows={queryResults}
