@@ -121,3 +121,41 @@ func TestOrchestratorHealthDecodesTheReport(t *testing.T) {
 		t.Fatalf("components = %v", resp.Components)
 	}
 }
+
+func TestOrchestratorHealthRefusesAnIncompleteReport(t *testing.T) {
+	stamp := `"timestamp":"` + time.Date(2026, 10, 12, 8, 30, 15, 5, time.UTC).Format(time.RFC3339Nano) + `"`
+	cases := map[string]string{
+		"empty object":      `{}`,
+		"missing unhealthy": `{"results":[],` + stamp + `}`,
+		"null unhealthy":    `{"unhealthy":null,"results":[],` + stamp + `}`,
+		"negative count":    `{"unhealthy":-1,"results":[],` + stamp + `}`,
+		"missing timestamp": `{"unhealthy":0,"results":[]}`,
+		"null timestamp":    `{"unhealthy":0,"results":[],"timestamp":null}`,
+		"empty timestamp":   `{"unhealthy":0,"results":[],"timestamp":""}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			out, err := newOrchestratorMCPHandler().transformResponse("Health", body)
+			if err == nil {
+				t.Fatalf("transformResponse(%s) = %+v, want an error", body, out)
+			}
+		})
+	}
+}
+
+func TestOrchestratorHealthAcceptsAZeroSessionReport(t *testing.T) {
+	at := time.Date(2026, 10, 12, 8, 30, 15, 5, time.UTC)
+	out, err := newOrchestratorMCPHandler().transformResponse("Health",
+		`{"total_sessions":0,"healthy":0,"unhealthy":0,"closed":0,"results":[],`+
+			`"timestamp":"`+at.Format(time.RFC3339Nano)+`"}`)
+	if err != nil {
+		t.Fatalf("transformResponse: %v", err)
+	}
+	resp, ok := out.(*orchestrator.HealthCheckReport)
+	if !ok {
+		t.Fatalf("result is %T, want *orchestrator.HealthCheckReport", out)
+	}
+	if !resp.Healthy || resp.Status != "healthy" || resp.Timestamp != at.UnixNano() || len(resp.Components) != 0 {
+		t.Fatalf("decoded %+v", resp)
+	}
+}
