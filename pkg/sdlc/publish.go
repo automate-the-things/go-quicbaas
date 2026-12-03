@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
@@ -136,12 +137,58 @@ var allowedSignersPath = path.Join(orchestration.WorkspaceSpecDir, orchestration
 // An empty first helper clears whatever the image configured, so the token is
 // the only credential git can offer.
 func credentialHelperArgs(repoURL string) []string {
-	if !strings.HasPrefix(repoURL, "https://") {
+	scope, ok := credentialScope(repoURL)
+	if !ok {
 		return nil
 	}
 	helper := "!f(){ echo username=" + forgeTokenUsername + "; echo \"password=$(cat " +
 		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
-	return []string{"-c", "credential.helper=", "-c", "credential.helper=" + helper}
+	return []string{
+		"-c", "credential.helper=",
+		"-c", "credential.useHttpPath=true",
+		"-c", "credential." + scope + ".helper=" + helper,
+	}
+}
+
+// noCredentialArgs clear every credential helper the image configured and
+// add none, so git offers no credential at all. A clone of a repository the
+// binding's token was not authorised for runs with these.
+func noCredentialArgs(repoURL string) []string {
+	if _, ok := credentialScope(repoURL); !ok {
+		return nil
+	}
+	return []string{"-c", "credential.helper="}
+}
+
+// credentialScope is the origin and repository path of an HTTPS repository
+// URL, the key a URL-scoped credential helper is configured under: the
+// scheme, the host (with its port) and the path, without user information,
+// query, fragment or a trailing slash. Anything else has no scope.
+func credentialScope(repoURL string) (string, bool) {
+	if !strings.HasPrefix(repoURL, "https://") {
+		return "", false
+	}
+	u, err := url.Parse(repoURL)
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
+	if p == "" {
+		return "", false
+	}
+	return "https://" + strings.ToLower(u.Host) + p, true
+}
+
+// sameRepository reports whether two repository URLs name the same HTTPS
+// origin and repository path, the test for whether the binding's token may
+// be offered to a clone.
+func sameRepository(a, b string) bool {
+	sa, okA := credentialScope(a)
+	sb, okB := credentialScope(b)
+	if !okA || !okB {
+		return false
+	}
+	return strings.TrimSuffix(sa, ".git") == strings.TrimSuffix(sb, ".git")
 }
 
 // forgeTokenUsername is the username a forge token is presented under. Gitea,
