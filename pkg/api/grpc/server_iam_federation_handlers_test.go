@@ -15,9 +15,11 @@ package grpc
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -118,12 +120,71 @@ func newTestFederationServer(t *testing.T) (*FederationServer, *mockFederationMa
 // Provider Management Tests
 // =============================================================================
 
+// grantAuthorizer is a qrdbsdk.Authorizer that grants only the
+// "resource:action" strings it holds for the tenant the decision is bound to,
+// and records the tenant of every decision.
+type grantAuthorizer struct {
+	mu        sync.Mutex
+	grants    map[string]map[string]bool
+	decisions []string
+}
+
+func newGrantAuthorizer() *grantAuthorizer {
+	return &grantAuthorizer{grants: map[string]map[string]bool{}}
+}
+
+func (a *grantAuthorizer) grantIn(tenant string, perms ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.grants[tenant] == nil {
+		a.grants[tenant] = map[string]bool{}
+	}
+	for _, p := range perms {
+		a.grants[tenant][p] = true
+	}
+}
+
+func (a *grantAuthorizer) Authorize(ctx context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	tenant, _ := qrdbsdk.TenantFromContext(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.decisions = append(a.decisions, tenant)
+	if a.grants[tenant][resource+":"+action] {
+		return nil
+	}
+	return stderrors.New("denied")
+}
+
+// decisionTenants returns the tenant each decision was bound to.
+func (a *grantAuthorizer) decisionTenants() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.decisions...)
+}
+
+// fakeRoleReader maps tenant -> role ID -> role.
+type fakeRoleReader map[string]map[string]*iam.Role
+
+func (r fakeRoleReader) GetRole(_ context.Context, tenantID, roleID string) (*iam.Role, error) {
+	return r[tenantID][roleID], nil
+}
+
 func TestFederationServer_CreateProvider_Success(t *testing.T) {
 	srv, mgr := newTestFederationServer(t)
 
+	// Production installs the decider and role reader (wireGRPCTenantAuthorizer);
+	// the role ceiling checks role "user"'s permissions for the caller in "t1".
+	authz := newGrantAuthorizer()
+	authz.grantIn("t1", "profiles:read")
+	srv.tenantAuthz = authz
+	srv.roleReader = func(context.Context) (RoleReader, error) {
+		return fakeRoleReader{"t1": {"user": {ID: "user", TenantID: "t1", Permissions: []string{"profiles:read"}}}}, nil
+	}
+
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
 
-	resp, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{
+	ctx := qrdbsdk.WithIdentity(callerContext("t1"), &qrdbsdk.Identity{Subject: "admin-t1", TenantID: "t1"})
+	resp, err := srv.CreateProvider(ctx, &iampb.CreateProviderRequest{
 		TenantId:      "t1",
 		Name:          "google",
 		ClientId:      "client-123",
@@ -151,6 +212,12 @@ func TestFederationServer_CreateProvider_Success(t *testing.T) {
 	assert.Equal(t, "t1", resp.TenantId)
 	assert.Equal(t, "google", resp.Name)
 	mgr.AssertExpectations(t)
+
+	decided := authz.decisionTenants()
+	require.NotEmpty(t, decided, "the role ceiling must decide the provider's role permissions")
+	for _, tenant := range decided {
+		assert.Equal(t, "t1", tenant, "every ceiling decision is bound to the target tenant")
+	}
 }
 
 func TestFederationServer_CreateProvider_MissingFields(t *testing.T) {
