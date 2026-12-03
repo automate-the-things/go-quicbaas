@@ -134,8 +134,10 @@ func TestFederationServer_CreateProvider_Success(t *testing.T) {
 	srv, mgr := newTestFederationServer(t)
 
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+	var asked []string
 
-	resp, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{
+	// Auto-provision, linking and default roles take their further grants.
+	resp, err := srv.CreateProvider(grantingCallerContext(&asked, "federation_linking:manage", "roles:assign"), &iampb.CreateProviderRequest{
 		TenantId:      "t1",
 		Name:          "google",
 		ClientId:      "client-123",
@@ -290,8 +292,9 @@ func TestFederationServer_EmailDomains_CreateCarriesList(t *testing.T) {
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).
 		Run(func(args mock.Arguments) { sent = args.Get(1).(*iam.ExternalProvider) }).
 		Return(nil)
+	var asked []string
 
-	resp, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{
+	resp, err := srv.CreateProvider(grantingCallerContext(&asked, "federation_linking:manage", "roles:assign"), &iampb.CreateProviderRequest{
 		Id: "p1", TenantId: "t1", Name: "corp", ClientId: "client-1",
 		Type: iampb.ProviderType_PROVIDER_TYPE_OIDC, IssuerUrl: "https://issuer.example.com",
 		AllowLinking: true, AllowedEmailDomains: []string{"example.com", "example.org"},
@@ -312,15 +315,16 @@ func TestFederationServer_EmailDomains_UpdateRepairsLinkingProvider(t *testing.T
 	sent := expectProviderUpdate(mgr, stored)
 	var asked []string
 
-	// Changing a linking provider's domain list rebinds it, so the server
-	// still asks for roles:assign.
-	resp, err := srv.UpdateProvider(grantingCallerContext(&asked, "roles:assign"), &iampb.UpdateProviderRequest{
+	// Naming a domain list takes federation_linking:manage, and changing a
+	// linking provider's domain list rebinds it, so the server still asks
+	// for roles:assign.
+	resp, err := srv.UpdateProvider(grantingCallerContext(&asked, "federation_linking:manage", "roles:assign"), &iampb.UpdateProviderRequest{
 		TenantId: "t1", ProviderId: "p1", Enabled: true,
 		AllowedEmailDomains: &iampb.EmailDomainList{Domains: []string{"example.com"}},
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"roles:assign"}, asked)
+	assert.Equal(t, []string{"federation_linking:manage", "roles:assign"}, asked)
 	require.NotNil(t, *sent)
 	assert.Equal(t, []string{"example.com"}, (*sent).AllowedEmailDomains)
 	assert.True(t, (*sent).AllowLinking)
@@ -352,8 +356,9 @@ func TestFederationServer_EmailDomains_UpdateEmptyListClears(t *testing.T) {
 	stored := storedLinkingProvider([]string{"example.com"})
 	stored.AllowLinking = false
 	sent := expectProviderUpdate(mgr, stored)
+	var asked []string
 
-	resp, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+	resp, err := srv.UpdateProvider(grantingCallerContext(&asked, "federation_linking:manage"), &iampb.UpdateProviderRequest{
 		TenantId: "t1", ProviderId: "p1", Enabled: true,
 		AllowedEmailDomains: &iampb.EmailDomainList{},
 	})
