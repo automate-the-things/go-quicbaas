@@ -426,6 +426,31 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 	return false, err
 }
 
+// DeleteOrphanLinkIndexes removes the external index entries of providerID
+// in tenantID whose link record is gone. A link record is written before its
+// index, so such an entry is what a failed or interrupted removal left
+// behind: it names no link and no account, yet it keeps the subject taken.
+// An entry whose record exists is left alone, and any read failure other
+// than not-found stops the removal.
+func (s *BackendFederationStorage) DeleteOrphanLinkIndexes(ctx context.Context, tenantID, providerID string) error {
+	ctx = withTenant(ctx, tenantID)
+	entries, err := s.providerLinkIndex(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if _, err := s.getRouted(ctx, entry.fullID); err == nil {
+			continue
+		} else if !dberrors.IsNotFound(err) {
+			return err
+		}
+		if err := s.deleteIfPresent(ctx, entry.key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // deleteLegacyExternalIndex deletes the legacy external-id index entry of
 // link when that entry names fullID. An entry naming another link, which the
 // legacy encoding allows, is left alone.
