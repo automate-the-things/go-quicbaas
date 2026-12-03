@@ -167,6 +167,39 @@ func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
 	assert.Equal(t, uint64(10), link.UserID)
 }
 
+// TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives checks that the
+// stale-link cleanup a login runs stays in the login's tenant: a link of
+// another tenant under the same provider and subject is left in place even
+// when its provider incarnation differs, and the login does not bind.
+func TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives(t *testing.T) {
+	ctx := WithInProcessCaller(context.Background())
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	mgr := newIncarnationTestManager(t, providers, links, now)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-other", UserID: 7, TenantID: "other", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created.Add(-time.Hour), Created: now, Updated: now,
+	}))
+
+	err = mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", &FederatedIdentity{
+		ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: now, Updated: now,
+	})
+	require.Error(t, err, "the login must not bind over another tenant's link")
+
+	got, err := links.GetLink(ctx, "l-other")
+	require.NoError(t, err, "another tenant's link must survive the stale-link cleanup")
+	assert.Equal(t, "other", got.TenantID)
+	assert.Equal(t, uint64(7), got.UserID)
+	_, err = links.GetLink(ctx, "l-new")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+}
+
 // A user's link of a deleted incarnation of the provider does not count as a
 // link to the current provider, so LinkAccount links the user again.
 func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
