@@ -16,6 +16,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -739,6 +740,128 @@ func TestFirstBootBootstrap_ReEntryFailsClosedWhenTheOldFactorCannotBeRevoked(t 
 	assert.Len(t, active, 1)
 	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
 	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+}
+
+// listOmittingFactorServicer lists no factors, as the pinned qrdb List does
+// when it skips a factor it cannot read.
+type listOmittingFactorServicer struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+func (listOmittingFactorServicer) List(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, nil
+}
+
+// oldFactorUnreadableServicer lists no factors and cannot read the factor
+// indexed under one credential key.
+type oldFactorUnreadableServicer struct {
+	*testutil.MemoryUserAuthFactors
+	unreadable []byte
+}
+
+func (oldFactorUnreadableServicer) List(context.Context, uint64) ([]*qrdbsdk.AuthFactor, error) {
+	return nil, nil
+}
+
+func (s oldFactorUnreadableServicer) LookupByCredentialKey(ctx context.Context, t qrdbsdk.AuthFactorType, key []byte) (*qrdbsdk.AuthFactor, error) {
+	if bytes.Equal(key, s.unreadable) {
+		return nil, errors.New("injected unreadable factor")
+	}
+	return s.MemoryUserAuthFactors.LookupByCredentialKey(ctx, t, key)
+}
+
+// bootOnceAndDropTheGrant runs a first boot, deletes its grant so the next
+// boot re-enters, and returns the issued certificate.
+func bootOnceAndDropTheGrant(t *testing.T) (*Server, *iamComponents, *testutil.MemoryUserAuthFactors, *x509.Certificate) {
+	t.Helper()
+	srv := withTempServer(t)
+	srv.config.Auth.AllowPasswordAuth = false
+	srv.config.Auth.InsecureDevMode = false
+	srv.xkmsCA = newFakeTrustedCA(t)
+	srv.config.IAM.SPIFFETrustDomain = testTrustDomain
+	c, factors := buildTestIAMComponentsWithFactors(t)
+	ctx := context.Background()
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	t.Cleanup(restore)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	require.NotEmpty(t, banner.CertPath)
+	firstPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	firstCert, err := parseCertLoginPEM(firstPEM)
+	require.NoError(t, err)
+
+	assignments, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{})
+	require.NoError(t, err)
+	require.Len(t, assignments, 1)
+	require.NoError(t, c.adminManager.DeleteAssignment(ctx, assignments[0].ID))
+	return srv, c, factors, firstCert
+}
+
+// TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits is the
+// regression for a List that skips an unreadable factor: the re-entered boot
+// must still revoke the admin's bound certificate factor, by its key.
+func TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+
+	omitting, err := iam.NewCertLoginFactorEnroller(listOmittingFactorServicer{factors})
+	require.NoError(t, err)
+	c.certLoginFactors = omitting
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old certificate must not resolve by its cert key")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old certificate must not resolve by its SPKI key")
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(firstCert), admin.SPKIThumbprint())
+	active, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
+}
+
+// TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead ensures a
+// bound factor the store cannot read stops the boot before the grant and
+// before the rebind, so the next boot retries the same factor.
+func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	firstThumb := qrdbsdk.ComputeSPKIThumbprint(firstCert)
+
+	normal := c.certLoginFactors
+	unreadable, err := iam.NewCertLoginFactorEnroller(oldFactorUnreadableServicer{
+		MemoryUserAuthFactors: factors,
+		unreadable:            iam.MTLSSPKICredentialKey(firstCert),
+	})
+	require.NoError(t, err)
+	c.certLoginFactors = unreadable
+
+	err = srv.firstBootBootstrap(ctx, c)
+	var bootErr *FirstBootBootstrapError
+	require.ErrorAs(t, err, &bootErr)
+	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
+	active, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Empty(t, active, "an unreadable bound factor must stop the boot before the grant")
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.Equal(t, firstThumb, admin.SPKIThumbprint(), "the binding must stay on the unrevoked certificate")
+	requireActiveCertFactor(t, factors, firstCert)
+
+	c.certLoginFactors = normal
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the next boot retries the bound factor")
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError))
+	active, err = c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
 }
 
 // TestFirstBootBootstrap_CALessReEntryStillCompletes is the counterpart that
