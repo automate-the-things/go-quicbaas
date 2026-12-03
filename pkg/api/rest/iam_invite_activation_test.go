@@ -29,6 +29,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -159,6 +161,9 @@ const (
 	// writeAppliesThenFails commits and then reports failure, the ambiguous
 	// outcome a lost response produces.
 	writeAppliesThenFails
+	// writeLosesLeader never commits and reports a shard leader loss, the
+	// failure a caller would otherwise be told to retry.
+	writeLosesLeader
 )
 
 // setupActivation seeds an invite, a pending user the ceremony can resolve, a
@@ -186,6 +191,8 @@ func setupActivation(t *testing.T, mode activationWriteMode) (*activationFixture
 		users = &failingUserStorage{UserStorage: mem, err: errUserStoreUnavailable}
 	case writeAppliesThenFails:
 		users = &applyThenFailUserStorage{UserStorage: mem, err: errUserStoreUnavailable}
+	case writeLosesLeader:
+		users = &failingUserStorage{UserStorage: mem, err: &qrdbservice.NotLeaderError{ShardID: 1}}
 	case writeSucceeds:
 	}
 
@@ -540,4 +547,28 @@ func TestActivateFIDO2Finish_DefiniteWriteFailureStillFailsClosed(t *testing.T) 
 
 	_, err = f.invites.Redeem(context.Background(), inviteTenant, f.token)
 	assert.NoError(t, err, "the invite was consumed despite the activation failing")
+}
+
+// TestActivateFIDO2Finish_LeaderLossAfterCeremonyIsTerminal pins that a leader
+// loss on the activation write, after the FIDO2 ceremony completed, answers a
+// terminal 500: the ceremony cannot be replayed, so a retry is never offered.
+func TestActivateFIDO2Finish_LeaderLossAfterCeremonyIsTerminal(t *testing.T) {
+	f, cleanup := setupActivation(t, writeLosesLeader)
+	defer cleanup()
+
+	w := f.finish(t)
+	require.NotEqual(t, http.StatusServiceUnavailable, w.Code, "finish body: %s", w.Body.String())
+	assert.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
+
+	var resp struct {
+		Retryable bool `json:"retryable"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), "finish body: %s", w.Body.String())
+	assert.False(t, resp.Retryable, "finish body: %s", w.Body.String())
+	assert.False(t, strings.Contains(strings.ToLower(w.Body.String()), "not leader"),
+		"finish body discloses the leader loss: %s", w.Body.String())
+
+	user, err := f.users.GetUser(context.Background(), inviteTenant, activationUserID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecyclePending, user.Lifecycle, "the user was activated despite the write failing")
 }
