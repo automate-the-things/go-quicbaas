@@ -209,3 +209,40 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 		assert.NotEqual(t, loaded.ID, l.ProviderID, "link %s to the provider survived the unlink", l.ID)
 	}
 }
+
+// A stale-link cleanup that fails on the external-index delete leaves the
+// stale link in place, so a retry of the new link finishes the cleanup.
+func TestBackendLinkStore_StaleLinkCleanupRetriesAfterIndexDeleteError(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	fail := &linkCoverFailKV{KVStore: kv}
+	links := NewBackendFederationStorage(fail)
+	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowB := nowA.Add(time.Minute)
+	providers := NewMemoryProviderStorage()
+	mgr := newIncarnationTestManager(t, providers, links, nowB)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-old", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created.Add(-time.Hour), Created: nowA, Updated: nowA,
+	}))
+	newLink := func() *FederatedIdentity {
+		return &FederatedIdentity{
+			ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+		}
+	}
+
+	fail.failOn("Delete", linkExternalIdxKey("p", "ext-1"))
+	require.Error(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", newLink()))
+	fail.failOn("", "")
+
+	require.NoError(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", newLink()))
+	link, err := mgr.linkByExternal(ctx, cur, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10), link.UserID)
+}

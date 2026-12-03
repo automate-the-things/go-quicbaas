@@ -475,6 +475,9 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 }
 
 // DeleteLink decodes the tenant and removes the record plus both indexes.
+// The record is removed last and only once its external-id index entry is
+// gone: a failed index delete returns the error and leaves a link a retry
+// can find and finish removing.
 func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string) error {
 	tenantID, fullID := decodeTenantID(linkID)
 	ctx = withTenant(ctx, tenantID)
@@ -482,7 +485,9 @@ func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string
 	if err != nil {
 		return err
 	}
-	_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+	if err := s.deleteIfPresent(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID)); err != nil {
+		return err
+	}
 	_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 	_ = s.kv.Delete(ctx, linkUserIdxKey(link.UserID, fullID))
 	return s.kv.Delete(ctx, linkRecKey(fullID))
