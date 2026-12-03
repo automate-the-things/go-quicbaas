@@ -162,6 +162,7 @@ func runRAGQueryCommand(cmd *cobra.Command, args []string) error {
 		TopK:             ragTopK,
 		MaxTokens:        ragMaxTokens,
 		MinScore:         ragMinScore,
+		MinScoreSet:      cmd.Flags().Changed("min-score"),
 		Model:            ragModel,
 		Template:         ragTemplate,
 		IncludeCitations: ragIncludeCitations,
