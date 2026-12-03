@@ -72,7 +72,11 @@ func (f *fakeTenantDEKClient) TenantDEKRetire(_ context.Context, req *qrdbtransp
 func (f *fakeTenantDEKClient) TenantDEKEncrypt(_ context.Context, req *qrdbtransport.TenantDEKEncryptRequest) (*qrdbtransport.TenantDEKEncryptResponse, error) {
 	f.calls = append(f.calls, "encrypt")
 	f.tenantIDs = append(f.tenantIDs, req.TenantID)
-	f.encryptReqs = append(f.encryptReqs, req)
+	// Record a copy, as a real client's serialized request is: the CLI
+	// wipes its plaintext once the call returns.
+	sent := *req
+	sent.Plaintext = append([]byte(nil), req.Plaintext...)
+	f.encryptReqs = append(f.encryptReqs, &sent)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -401,6 +405,33 @@ func TestDEKTenant_DecryptPreservesBytes(t *testing.T) {
 				assert.Equal(t, string(in.data), doc.Plaintext)
 			})
 		}
+	}
+}
+
+// TestDEKTenant_InvalidOutputMakesNoCall pins that an invalid --output is
+// refused before the service is called, so a rotate or retire never runs
+// only to fail at printing.
+func TestDEKTenant_InvalidOutputMakesNoCall(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "status", args: []string{"status"}},
+		{name: "rotate", args: []string{"rotate"}},
+		{name: "retire", args: []string{"retire", "--version", "2"}},
+		{name: "encrypt", args: []string{"encrypt", "--plaintext", "x"}},
+		{name: "decrypt", args: []string{"decrypt", "--ciphertext", "Y3Q6eA=="}},
+		{name: "rewrap", args: []string{"rewrap", "--ciphertext", "Y3Q6eA=="}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fc := &fakeTenantDEKClient{resp: tenantDEKResp(1)}
+			withFakeTenantDEK(t, fc, nil)
+
+			_, err := runDEKTenantCLI(t, append(tc.args, "--output", "bogus")...)
+			require.Error(t, err)
+			assert.Empty(t, fc.calls)
+		})
 	}
 }
 

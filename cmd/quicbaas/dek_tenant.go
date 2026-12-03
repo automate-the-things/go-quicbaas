@@ -151,6 +151,9 @@ func runDEKTenant(cmd *cobra.Command, verb string,
 func runDEKTenantCall[T any](cmd *cobra.Command, verb string,
 	call func(context.Context, quicbaas.QRDBDEKClient) (T, error),
 	format func(T, string, io.Writer) error) error {
+	if _, err := cli.ParseOutputFormat(dekOutputFmt); err != nil {
+		return formatError(fmt.Errorf("dek tenant %s: %w", verb, err))
+	}
 	client, err := sdkTenantDEKClientFactory()
 	if err != nil {
 		return formatError(fmt.Errorf("dek tenant %s: %w", verb, err))
