@@ -218,7 +218,7 @@ func (p *Plane) Replace(ctx context.Context, tenant string, sm *SignedManifest) 
 		// differs from them: a new grant whose revoke failed, a restored
 		// grant's new reference, a replacement still in force.
 		next := *cur.svc
-		next.Grants = make(map[GrantKind]string, len(prior)+len(grants))
+		next.Grants = make(map[GrantKind]string, len(GrantKinds))
 		for k, ref := range prior {
 			next.Grants[k] = ref
 		}
@@ -793,7 +793,7 @@ func (p *Plane) grant(ctx context.Context, verb Verb, cur *stored, base *Service
 // record left at it (a crash, a lost settlement) is not launched as is.
 func (p *Plane) checkpoint(ctx context.Context, verb Verb, cur *stored, base *Service, prior, made map[GrantKind]string) (*stored, error) {
 	next := *base
-	next.Grants = make(map[GrantKind]string, len(prior)+len(made))
+	next.Grants = make(map[GrantKind]string, len(GrantKinds))
 	for k, ref := range prior {
 		next.Grants[k] = ref
 	}

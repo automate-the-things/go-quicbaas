@@ -165,7 +165,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 			cause = errors.Join(err, fmt.Errorf("relaunch the deployed instance: %w", relaunchErr))
 		}
 		return p.slotSettle(ctx, "switch", last, prior, ErrGrant, cause, func(next *Service) {
-			next.Grants = make(map[GrantKind]string, len(held)+len(grants))
+			next.Grants = make(map[GrantKind]string, len(GrantKinds))
 			for k, ref := range held {
 				next.Grants[k] = ref
 			}
