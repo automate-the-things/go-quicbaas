@@ -551,6 +551,9 @@ func (r *ToolRegistry) executeCryptoSign(ctx context.Context, args map[string]in
 	if err != nil {
 		return nil, err
 	}
+	if !service.ValidSignHashAlgorithm(service.HashAlgorithm(hashAlg)) {
+		return nil, api.NewUnsupportedHashAlgorithmError("mcp.crypto_sign", hashAlg)
+	}
 	padding, err := getStrictString(args, "padding")
 	if err != nil {
 		return nil, err

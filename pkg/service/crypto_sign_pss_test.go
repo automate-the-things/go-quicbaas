@@ -8,13 +8,16 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	stderrors "errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	qbcrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 func TestValidateSignRequest_Padding(t *testing.T) {
@@ -82,6 +85,31 @@ func TestValidateSignRequest_Padding(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// TestValidateSignRequest_HashAlgorithm checks that a sign request names a
+// supported hash or none (the SHA256 default), for every padding mode.
+func TestValidateSignRequest_HashAlgorithm(t *testing.T) {
+	svc := &cryptoService{}
+	for _, padding := range []SignaturePadding{"", SignaturePaddingPKCS1v15, SignaturePaddingPSS} {
+		t.Run("MD5 "+string(padding), func(t *testing.T) {
+			err := svc.validateSignRequest(&SignRequest{KeyID: "k", Message: []byte("m"), HashAlgorithm: "MD5", Padding: padding})
+			require.Error(t, err)
+			var qbErr *errors.QBError
+			require.True(t, stderrors.As(err, &qbErr), "got %T: %v", err, err)
+			assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+		})
+		t.Run("MD5 pre_hashed "+string(padding), func(t *testing.T) {
+			err := svc.validateSignRequest(&SignRequest{KeyID: "k", Message: []byte("m"), HashAlgorithm: "MD5", PreHashed: true, Padding: padding})
+			require.Error(t, err)
+		})
+		t.Run("empty hash "+string(padding), func(t *testing.T) {
+			require.NoError(t, svc.validateSignRequest(&SignRequest{KeyID: "k", Message: []byte("m"), Padding: padding}))
+		})
+	}
+	for _, h := range []HashAlgorithm{HashAlgSHA256, HashAlgSHA384, HashAlgSHA512, HashAlgSHA3_256, HashAlgSHA3_384, HashAlgSHA3_512, HashAlgBLAKE2b256, HashAlgBLAKE2b512} {
+		require.NoError(t, svc.validateSignRequest(&SignRequest{KeyID: "k", Message: []byte("m"), HashAlgorithm: h}), string(h))
 	}
 }
 

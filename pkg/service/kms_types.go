@@ -153,6 +153,19 @@ const (
 	HashAlgBLAKE2b512 HashAlgorithm = "BLAKE2B-512"
 )
 
+// ValidSignHashAlgorithm reports whether h is a hash a sign request may name:
+// one of the HashAlg constants, or empty for the SHA256 default.
+func ValidSignHashAlgorithm(h HashAlgorithm) bool {
+	switch h {
+	case "", HashAlgSHA256, HashAlgSHA384, HashAlgSHA512,
+		HashAlgSHA3_256, HashAlgSHA3_384, HashAlgSHA3_512,
+		HashAlgBLAKE2b256, HashAlgBLAKE2b512:
+		return true
+	default:
+		return false
+	}
+}
+
 // =============================================================================
 // Common Types
 // =============================================================================

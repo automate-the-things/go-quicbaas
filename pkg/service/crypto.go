@@ -1380,6 +1380,9 @@ func (t *cryptoService) validateSignRequest(req *SignRequest) error {
 			Err:  &api.EmptyCollectionError{Field: "message"},
 		}
 	}
+	if !ValidSignHashAlgorithm(req.HashAlgorithm) {
+		return api.NewUnsupportedHashAlgorithmError("crypto.validateSignRequest", string(req.HashAlgorithm))
+	}
 	return validateSignPadding(req)
 }
 
