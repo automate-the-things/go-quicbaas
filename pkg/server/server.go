@@ -1769,6 +1769,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		// Last: free the process's embedded-node slot. It is held through
+		// the node close and the XKMS close above, so a successor Server
+		// cannot claim the slot and reach initializeCA while the shared
+		// crypto services are still being torn down.
+		currentNodeSlot().release(s)
+
 		duration := time.Since(startTime)
 		s.logger.Infof("Graceful shutdown completed in %v", duration)
 
