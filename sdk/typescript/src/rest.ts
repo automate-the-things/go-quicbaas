@@ -60,6 +60,10 @@ import type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 import type {
   MessagingClient,
@@ -2330,6 +2334,26 @@ class RestEmbeddingsClient implements EmbeddingsClient {
     return this.fetchJSON<SetProviderStatusResponse>(
       `/api/v1/embedding/providers/${encodeURIComponent(name)}/status`,
       { method: 'PUT', body: JSON.stringify({ enabled }) },
+    );
+  }
+
+  // getCacheStats maps to GET /api/v1/embedding/cache/stats
+  async getCacheStats(): Promise<EmbeddingCacheStats> {
+    return this.fetchJSON<EmbeddingCacheStats>('/api/v1/embedding/cache/stats');
+  }
+
+  // clearCache maps to DELETE /api/v1/embedding/cache
+  async clearCache(req?: ClearEmbeddingCacheRequest): Promise<ClearEmbeddingCacheResponse> {
+    return this.fetchJSON<ClearEmbeddingCacheResponse>('/api/v1/embedding/cache', {
+      method: 'DELETE',
+      body: JSON.stringify(req ?? {}),
+    });
+  }
+
+  // getProvider maps to GET /api/v1/embedding/providers/{provider}
+  async getProvider(name: string): Promise<EmbeddingProviderDetails> {
+    return this.fetchJSON<EmbeddingProviderDetails>(
+      `/api/v1/embedding/providers/${encodeURIComponent(name)}`,
     );
   }
 }
