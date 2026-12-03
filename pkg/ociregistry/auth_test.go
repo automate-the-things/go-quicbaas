@@ -809,6 +809,38 @@ func TestSessionManager_Get_FromCache(t *testing.T) {
 	}
 }
 
+// TestSessionManager_InvalidateReachesOtherManagers: two handlers share one
+// session store. A session revoked through one must stop working on the
+// other at once, even after the other has already served it.
+func TestSessionManager_InvalidateReachesOtherManagers(t *testing.T) {
+	db := newMockQuicBaaSClient()
+	a := NewSessionManager(db, time.Hour)
+	b := NewSessionManager(db, time.Hour)
+	ctx := context.Background()
+
+	session := &RegistrySession{
+		SessionID:  "shared-session",
+		ClientID:   "test-client",
+		ValidFrom:  time.Now(),
+		ValidUntil: time.Now().Add(time.Hour),
+	}
+	if err := a.Store(ctx, session); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if _, err := b.Get(ctx, session.SessionID); err != nil {
+		t.Fatalf("B Get before invalidation: %v", err)
+	}
+	if err := a.Invalidate(ctx, session.SessionID); err != nil {
+		t.Fatalf("Invalidate: %v", err)
+	}
+	if _, err := b.Get(ctx, session.SessionID); !errors.As(err, &SessionNotFoundError{}) {
+		t.Fatalf("B Get after invalidation error = %v, want SessionNotFoundError", err)
+	}
+	if _, ok := b.cache.Load(session.SessionID); ok {
+		t.Error("B kept the revoked session in its cache")
+	}
+}
+
 func TestSessionManager_Delete_Success(t *testing.T) {
 	db := newMockQuicBaaSClient()
 	mgr := NewSessionManager(db, time.Hour)
