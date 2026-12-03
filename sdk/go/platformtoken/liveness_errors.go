@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -99,6 +100,16 @@ func IsStoreUnavailable(err error) bool {
 	if st, ok := status.FromError(cause); ok {
 		switch st.Code() {
 		case codes.Unavailable, codes.DeadlineExceeded:
+			return true
+		}
+	}
+	// The HTTP introspection checker reports the server's own outage as a
+	// non-200 status. Only gateway and unavailable answers mean "retry";
+	// every other status, 500 and 401 included, stays a refusal.
+	var ise *introspectionStatusError
+	if errors.As(cause, &ise) {
+		switch ise.status {
+		case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
 			return true
 		}
 	}
