@@ -149,6 +149,13 @@ type Ranker interface {
 	Close() error
 }
 
+// WeightedRanker is a Ranker that can fuse hybrid results with per-query
+// vector and keyword weights instead of its configured ones.
+type WeightedRanker interface {
+	Ranker
+	RankWeighted(ctx context.Context, query string, vectorResults, keywordResults []Result, vectorWeight, keywordWeight float32) ([]Result, error)
+}
+
 // ContextBuilder builds context from results.
 type ContextBuilder interface {
 	Build(ctx context.Context, results []Result, opts ContextOptions) (*BuiltContext, error)
