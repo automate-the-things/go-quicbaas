@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
@@ -58,10 +59,19 @@ func startNode(t *testing.T, rt *serviceplanetest.Runtime, withPlane bool) quicb
 	if withPlane {
 		plane = &service.ServicePlaneRuntime{
 			Launcher: rt.Launcher, Grants: rt.Grants, Verifier: rt.Verifier,
+			Appraiser: passingAppraiser{},
 		}
 	}
 	client, _ := startNodeWith(t, plane)
 	return client
+}
+
+// passingAppraiser accepts every filled slot, so a release redeploy on the
+// test node rolls through to the switch.
+type passingAppraiser struct{}
+
+func (passingAppraiser) Appraise(context.Context, string, string, rollout.Slot, *serviceplane.Release) error {
+	return nil
 }
 
 // startNodeWith starts an embedded node with the given service plane
@@ -103,6 +113,11 @@ func signed(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *qu
 	return &quicbaas.SignedServiceManifest{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature}
 }
 
+func signedRelease(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *quicbaas.SignedServiceRelease {
+	sr := rt.SignRelease(t, tenant, name)
+	return &quicbaas.SignedServiceRelease{Payload: sr.Payload, KeyID: sr.KeyID, Signature: sr.Signature}
+}
+
 func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 	rt := serviceplanetest.NewRuntime(t)
 	plane := startNode(t, rt, true).Services()
@@ -123,7 +138,7 @@ func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, step.state, rec.State)
 	}
-	rec, err = plane.Redeploy(acme, signed(t, rt, "acme", "web"))
+	rec, err = plane.Redeploy(acme, signedRelease(t, rt, "acme", "web"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, rec.Revision)
 
