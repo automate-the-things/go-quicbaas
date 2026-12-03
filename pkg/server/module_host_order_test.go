@@ -96,6 +96,25 @@ func TestAssertNoHostModuleRouteConflicts_MountedOwnerIsOrderIndependent(t *test
 	assert.Equal(t, "platform", conflict.Module)
 }
 
+// TestAssertNoHostModuleRouteConflicts_FoldedMountedRouteKeepsFirstOwner:
+// chi folds GET /devices/{name} onto GET /devices/{id} and keeps the later
+// spelling; the shape still belongs to the module first in claim precedence.
+func TestAssertNoHostModuleRouteConflicts_FoldedMountedRouteKeepsFirstOwner(t *testing.T) {
+	err := guardOutcome(t,
+		[]qrdbsdk.ServiceModule{
+			&hostTestModule{name: "a", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{id}"}}},
+			&hostTestModule{name: "b", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{name}"}}},
+		},
+		[]qrdbsdk.ServiceModule{
+			&hostTestModule{name: "h", routes: []hostTestRoute{{method: http.MethodGet, pattern: "/devices/{x}"}}},
+		})
+
+	var conflict *HostModuleRouteConflictError
+	require.ErrorAs(t, err, &conflict)
+	assert.Equal(t, "a", conflict.Owner)
+	assert.Equal(t, "h", conflict.Module)
+}
+
 // Modules that do not overlap compose cleanly in every order.
 func TestAssertNoHostModuleRouteConflicts_DisjointIsOrderIndependent(t *testing.T) {
 	err := guardOutcome(t,
