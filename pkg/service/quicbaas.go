@@ -2044,7 +2044,8 @@ func batchKeyError(op, entityType string, err error) error {
 func qrdbFailure(op string, err error) *errors.QBError {
 	code := errors.ErrRaft
 	var denied *qrdbsdk.PermissionDeniedError
-	if stderrors.As(err, &denied) {
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	if stderrors.As(err, &denied) || stderrors.As(err, &abacDenied) {
 		code = errors.ErrForbidden
 	}
 	return &errors.QBError{Code: code, Op: op, Err: err}
