@@ -62,23 +62,23 @@ func tenantSeedRetiredChain() error {
 		"iam.CreateTenant", "failed to seed tenant built-in roles")
 }
 
-// provisionRollbackStub mirrors the server's tenant-provisioning rollback
+// provisionRollbackStubError mirrors the server's tenant-provisioning rollback
 // error (pkg/api/rest must not import pkg/server): a permanent cause plus a
 // rollback failure, marked replay-unsafe because the rollback left state.
-type provisionRollbackStub struct {
+type provisionRollbackStubError struct {
 	cause       error
 	rollbackErr error
 }
 
-func (e *provisionRollbackStub) Error() string {
+func (e *provisionRollbackStubError) Error() string {
 	return "tenant provisioning: tenant t1: " + e.cause.Error() + "; rollback failed: " + e.rollbackErr.Error()
 }
 
-func (e *provisionRollbackStub) Unwrap() []error { return []error{e.cause, e.rollbackErr} }
+func (e *provisionRollbackStubError) Unwrap() []error { return []error{e.cause, e.rollbackErr} }
 
-func (e *provisionRollbackStub) ReplayUnsafe() bool { return true }
+func (e *provisionRollbackStubError) ReplayUnsafe() bool { return true }
 
-var _ iam.ReplayUnsafe = (*provisionRollbackStub)(nil)
+var _ iam.ReplayUnsafe = (*provisionRollbackStubError)(nil)
 
 // TestHandleServiceError_LeaderLoss pins that a qrdb leader election answers
 // 503 retryable wherever it sits in a server-class chain, and that a
@@ -133,7 +133,7 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 		},
 		{
 			name: "a5_provision_rollback_leader_loss_stays_500",
-			err: qberrors.Wrapf(&provisionRollbackStub{
+			err: qberrors.Wrapf(&provisionRollbackStubError{
 				cause:       stderrors.New("factor store refused the enrollment"),
 				rollbackErr: &qrdbservice.NotLeaderError{ShardID: 1},
 			}, qberrors.ErrInternal, "server.ProvisionTenant", "tenant provisioning failed"),
@@ -166,7 +166,7 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 		},
 		{
 			name: "a8_replay_unsafe_forbidden_keeps_403",
-			err: qberrors.Wrapf(&provisionRollbackStub{
+			err: qberrors.Wrapf(&provisionRollbackStubError{
 				cause:       stderrors.New("feature not entitled"),
 				rollbackErr: stderrors.New("engine delete refused"),
 			}, qberrors.ErrForbidden, "iam.CreateTenant", "entitlement refused"),
@@ -175,7 +175,7 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 		},
 		{
 			name: "a9_replay_unsafe_bare_unavailable_qberror",
-			err: qberrors.Wrapf(&provisionRollbackStub{
+			err: qberrors.Wrapf(&provisionRollbackStubError{
 				cause:       stderrors.New("factor store refused the enrollment"),
 				rollbackErr: stderrors.New("delete refused by peer node-b"),
 			}, qberrors.ErrUnavailable, "server.ProvisionTenant", "tenant provisioning failed"),
