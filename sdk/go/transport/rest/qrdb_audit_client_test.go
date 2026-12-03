@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -168,5 +169,59 @@ func TestQRDBAuditClient_EmitAudit_NotImplemented(t *testing.T) {
 	var ni *qrdbtransport.NotImplementedError
 	if !errors.As(err, &ni) {
 		t.Fatalf("EmitAudit: got %v, want *NotImplementedError", err)
+	}
+}
+
+// queryAuditBody runs QueryAudit against a server that answers body.
+func queryAuditBody(t *testing.T, body string) (*qrdbtransport.AuditPage, error) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	tr, err := New(&transport.Config{Address: srv.URL, MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return tr.QRDBAudit().QueryAudit(context.Background(), qrdbtransport.AuditFilter{})
+}
+
+// TestQRDBAuditClient_QueryAudit_NullBodyIsAnError: a null body is not an
+// empty page; it must not read as "no audit events".
+func TestQRDBAuditClient_QueryAudit_NullBodyIsAnError(t *testing.T) {
+	page, err := queryAuditBody(t, `null`)
+	if err == nil {
+		t.Fatalf("QueryAudit: got page %+v and no error, want an error", page)
+	}
+	if page != nil {
+		t.Errorf("page: got %+v, want nil", page)
+	}
+}
+
+func TestQRDBAuditClient_QueryAudit_EmptyEventsIsAnEmptyPage(t *testing.T) {
+	page, err := queryAuditBody(t, `{"events":[]}`)
+	if err != nil {
+		t.Fatalf("QueryAudit: %v", err)
+	}
+	if page == nil || len(page.Events) != 0 {
+		t.Fatalf("page: got %+v, want an empty page", page)
+	}
+}
+
+// TestQRDBAuditClient_QueryAudit_LargeIntegerAttributeIsExact: an integer
+// above 2^53 survives the decode without float64 rounding.
+func TestQRDBAuditClient_QueryAudit_LargeIntegerAttributeIsExact(t *testing.T) {
+	page, err := queryAuditBody(t, `{"events":[{"actor":"alice","attributes":{"seq":9007199254740993}}],"total":1}`)
+	if err != nil {
+		t.Fatalf("QueryAudit: %v", err)
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("events: got %d, want 1", len(page.Events))
+	}
+	got := page.Events[0].Attributes["seq"]
+	if s := fmt.Sprint(got); s != "9007199254740993" {
+		t.Errorf("seq: got %T %s, want 9007199254740993 exactly", got, s)
 	}
 }

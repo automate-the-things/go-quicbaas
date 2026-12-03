@@ -14,7 +14,9 @@
 package rest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,6 +25,7 @@ import (
 	qrdbaudit "github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/qrdbauditconv"
 )
 
@@ -70,9 +73,23 @@ func (c *QRDBAuditClient) QueryAudit(ctx context.Context, f qrdbtransport.AuditF
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
-	var page qrdbaudit.Page
-	if err := doJSONResult(ctx, c.t, "rest.QRDBAuditClient", http.MethodGet, path, nil, &page); err != nil {
+	// Decode in two steps: doJSONResult accepts a null body and decodes
+	// numbers as float64. A null or empty body is an error, not an empty
+	// page ("no answer" must never read as "no audit events"), and
+	// UseNumber keeps an attribute above 2^53 exact.
+	const component = "rest.QRDBAuditClient"
+	var raw json.RawMessage
+	if err := doJSONResult(ctx, c.t, component, http.MethodGet, path, nil, &raw); err != nil {
 		return nil, err
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New(errors.CodeInternal, component, "the audit query returned no page")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var page qrdbaudit.Page
+	if err := dec.Decode(&page); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, component, "failed to decode response")
 	}
 	return qrdbauditconv.PageToTransport(&page), nil
 }
