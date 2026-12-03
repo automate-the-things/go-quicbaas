@@ -1121,3 +1121,105 @@ func TestCheckLinkRoleSync_RefusesUnreadableRoles(t *testing.T) {
 		t.Fatalf("no identity store: err = %v, want ErrLinkTargetIneligible", err)
 	}
 }
+
+// TestFederationCache_SameProviderIDTwoTenants proves the OAuth config and ID
+// token validator caches are tenant-scoped: two tenants each own a provider
+// with ID "okta" backed by different IdPs, and neither tenant's cached entry
+// can serve the other.
+func TestFederationCache_SameProviderIDTwoTenants(t *testing.T) {
+	now := time.Now()
+	clientID := "acme-client"
+	idpA := newOIDCMockIdP(t, clientID, now)
+	idpB := newOIDCMockIdP(t, clientID, now)
+
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
+	manager.httpClient = idpA.srv.Client()
+	manager.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	newProvider := func(tenantID string, idp *oidcMockIdP) *ExternalProvider {
+		p := &ExternalProvider{
+			ID:           "okta",
+			TenantID:     tenantID,
+			Name:         "okta",
+			Type:         ProviderTypeOIDC,
+			Enabled:      true,
+			ClientID:     clientID,
+			ClientSecret: "secret",
+			IssuerURL:    idp.issuer(),
+			AuthURL:      idp.issuer() + "/authorize",
+			TokenURL:     idp.issuer() + "/token",
+			JWKSURL:      idp.issuer() + "/jwks",
+			Scopes:       []string{"openid", "email"},
+			ClaimMappings: &ClaimMappings{
+				Subject: "sub",
+				Email:   "email",
+			},
+		}
+		p.ApplyDefaults()
+		if err := providerStorage.CreateProvider(ctx, p); err != nil {
+			t.Fatalf("create provider %s: %v", tenantID, err)
+		}
+		return p
+	}
+	provA := newProvider("tenant-a", idpA)
+	provB := newProvider("tenant-b", idpB)
+
+	// Tenant A's entries are cached first.
+	cfgA, err := manager.getOAuthConfig(ctx, provA)
+	if err != nil {
+		t.Fatalf("config A: %v", err)
+	}
+	validatorA, err := manager.idTokenValidator(ctx, provA)
+	if err != nil {
+		t.Fatalf("validator A: %v", err)
+	}
+	if _, err := validatorA.Validate(ctx, idpA.signedIDToken(idpA.issuer(), "n", nil)); err != nil {
+		t.Fatalf("A's validator must accept A's token: %v", err)
+	}
+
+	// Tenant B resolves its own issuer, not tenant A's cached one.
+	cfgB, err := manager.getOAuthConfig(ctx, provB)
+	if err != nil {
+		t.Fatalf("config B: %v", err)
+	}
+	if cfgB.Endpoint.AuthURL != idpB.issuer()+"/authorize" || cfgB == cfgA {
+		t.Fatalf("tenant B got tenant A's OAuth config: %q", cfgB.Endpoint.AuthURL)
+	}
+	validatorB, err := manager.idTokenValidator(ctx, provB)
+	if err != nil {
+		t.Fatalf("validator B: %v", err)
+	}
+	if validatorB == validatorA {
+		t.Fatal("tenant B got tenant A's ID token validator")
+	}
+	if _, err := validatorB.Validate(ctx, idpA.signedIDToken(idpA.issuer(), "n", nil)); err == nil {
+		t.Fatal("tenant B's validator accepted a token from tenant A's IdP")
+	}
+	if _, err := validatorB.Validate(ctx, idpB.signedIDToken(idpB.issuer(), "n", nil)); err != nil {
+		t.Fatalf("B's validator must accept B's token: %v", err)
+	}
+
+	// Updating tenant A's provider drops only tenant A's entries.
+	updated := *provA
+	updated.Scopes = []string{"openid", "email", "profile"}
+	if err := manager.UpdateProvider(ctx, &updated); err != nil {
+		t.Fatalf("update A: %v", err)
+	}
+	keyA := providerCacheKey("tenant-a", "okta")
+	keyB := providerCacheKey("tenant-b", "okta")
+	manager.clientCacheMu.RLock()
+	_, cachedA := manager.clientCache[keyA]
+	_, cachedB := manager.clientCache[keyB]
+	manager.clientCacheMu.RUnlock()
+	manager.idTokenValidatorsMu.RLock()
+	_, validatorCachedA := manager.idTokenValidators[keyA]
+	keptB := manager.idTokenValidators[keyB]
+	manager.idTokenValidatorsMu.RUnlock()
+	if cachedA || validatorCachedA {
+		t.Fatal("updating tenant A's provider must drop tenant A's cache entries")
+	}
+	if !cachedB || keptB != validatorB {
+		t.Fatal("updating tenant A's provider dropped tenant B's cache entries")
+	}
+}

@@ -425,7 +425,7 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	}
 
 	// Invalidate cache
-	m.invalidateClientCache(provider.ID)
+	m.invalidateClientCache(provider.TenantID, provider.ID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "update", true, nil)
@@ -455,7 +455,7 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// Invalidate cache
-	m.invalidateClientCache(providerID)
+	m.invalidateClientCache(tenantID, providerID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "delete", true, nil)
@@ -899,7 +899,7 @@ func (m *DefaultFederationManager) GetUserLinks(ctx context.Context, userID uint
 func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider *ExternalProvider) (*oauth2.Config, error) {
 	// Check cache
 	m.clientCacheMu.RLock()
-	entry, ok := m.clientCache[provider.ID]
+	entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 	m.clientCacheMu.RUnlock()
 
 	if ok && time.Now().Before(entry.expiresAt) {
@@ -925,7 +925,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 
 			// Cache with discovery info
 			m.clientCacheMu.Lock()
-			m.clientCache[provider.ID] = &oauthClientCacheEntry{
+			m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
 				config: &oauth2.Config{
 					ClientID:     provider.ClientID,
 					ClientSecret: provider.ClientSecret,
@@ -940,7 +940,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 			}
 			m.clientCacheMu.Unlock()
 
-			return m.clientCache[provider.ID].config, nil
+			return m.clientCache[providerCacheKey(provider.TenantID, provider.ID)].config, nil
 		}
 	} else {
 		// Non-OIDC provider - use explicit endpoints
@@ -960,7 +960,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 
 	// Cache
 	m.clientCacheMu.Lock()
-	m.clientCache[provider.ID] = &oauthClientCacheEntry{
+	m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
 		config:    config,
 		expiresAt: time.Now().Add(m.cacheTTL),
 	}
@@ -1054,7 +1054,7 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 	if userInfoURL == "" {
 		// Try to get from cached discovery
 		m.clientCacheMu.RLock()
-		entry, ok := m.clientCache[provider.ID]
+		entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		m.clientCacheMu.RUnlock()
 		if ok && entry.discovery != nil {
 			userInfoURL = entry.discovery.UserinfoEndpoint
@@ -1104,7 +1104,7 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 // first use. Each provider has its own issuer/JWKS/clientID.
 func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provider *ExternalProvider) (*IDTokenValidator, error) {
 	m.idTokenValidatorsMu.RLock()
-	v, ok := m.idTokenValidators[provider.ID]
+	v, ok := m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)]
 	m.idTokenValidatorsMu.RUnlock()
 	if ok {
 		return v, nil
@@ -1115,7 +1115,7 @@ func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provide
 	jwksURL := provider.JWKSURL
 	if jwksURL == "" {
 		m.clientCacheMu.RLock()
-		entry, cached := m.clientCache[provider.ID]
+		entry, cached := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		m.clientCacheMu.RUnlock()
 		if cached && entry.discovery != nil {
 			jwksURL = entry.discovery.JwksURI
@@ -1137,10 +1137,10 @@ func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provide
 	}
 
 	m.idTokenValidatorsMu.Lock()
-	if existing, ok := m.idTokenValidators[provider.ID]; ok {
+	if existing, ok := m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)]; ok {
 		validator = existing
 	} else {
-		m.idTokenValidators[provider.ID] = validator
+		m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)] = validator
 	}
 	m.idTokenValidatorsMu.Unlock()
 
@@ -1523,14 +1523,23 @@ func (m *DefaultFederationManager) extractClaim(claims map[string]interface{}, m
 
 // invalidateClientCache removes a provider from the OAuth client cache and the
 // ID-token validator cache so config changes (issuer/JWKS/clientID) take effect.
-func (m *DefaultFederationManager) invalidateClientCache(providerID string) {
+func (m *DefaultFederationManager) invalidateClientCache(tenantID, providerID string) {
+	key := providerCacheKey(tenantID, providerID)
+
 	m.clientCacheMu.Lock()
-	delete(m.clientCache, providerID)
+	delete(m.clientCache, key)
 	m.clientCacheMu.Unlock()
 
 	m.idTokenValidatorsMu.Lock()
-	delete(m.idTokenValidators, providerID)
+	delete(m.idTokenValidators, key)
 	m.idTokenValidatorsMu.Unlock()
+}
+
+// providerCacheKey returns the key of a provider's cached OAuth config and ID
+// token validator. Provider IDs repeat across tenants, so the key carries the
+// tenant too; the NUL separator cannot occur in either identifier.
+func providerCacheKey(tenantID, providerID string) string {
+	return tenantID + "\x00" + providerID
 }
 
 // generateSecureNonce generates a cryptographically secure nonce.
