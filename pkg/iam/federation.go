@@ -34,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // FederationManager orchestrates external IdP authentication.
@@ -1524,7 +1525,7 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
 		return err
 	}
-	if err := m.removeStaleIncarnationLink(ctx, provider, identity.ExternalID, op); err != nil {
+	if err := m.removeStaleIncarnationLink(ctx, tenantID, provider, identity.ExternalID, op); err != nil {
 		return err
 	}
 	identity.ProviderCreated = provider.Created
@@ -1539,8 +1540,11 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 // can never resolve again (linkByExternal), so it is removed before the
 // current link is written instead of holding the subject. A legacy link
 // without a stamp is kept, and CreateLink decides. A failed read or removal
-// refuses the write.
-func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, provider *ExternalProvider, externalID, op string) error {
+// refuses the write. The read and the removal run in the login's tenant, and
+// only a link of that tenant is removed: a link of another tenant is never
+// touched here.
+func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, tenantID string, provider *ExternalProvider, externalID, op string) error {
+	ctx = tenantctx.WithTenant(ctx, tenantID)
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	if dberrors.IsNotFound(err) {
 		return nil
@@ -1548,7 +1552,7 @@ func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Contex
 	if err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to read the existing identity link", err)
 	}
-	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID ||
+	if link == nil || link.TenantID != tenantID || link.ProviderID != provider.ID || link.ExternalID != externalID ||
 		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
 	}
