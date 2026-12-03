@@ -298,7 +298,7 @@ func (v *vectorService) loadNamespaces() error {
 		// Initialize vector index for namespace using factory if available
 		if v.indexFactory != nil {
 			config := interfaces.DefaultVectorIndexConfig()
-			config.DistanceMetric = "l2"
+			config.DistanceMetric = indexDistanceMetric(ns.DistanceMetric)
 
 			index, err := v.indexFactory.CreateIndex(config)
 			if err != nil {
@@ -321,6 +321,23 @@ func (v *vectorService) loadNamespaces() error {
 	}
 
 	return nil
+}
+
+// indexDistanceMetric maps a namespace's stored distance metric to the
+// metric name of its in-memory vector index. Both index builders
+// (loadNamespaces at startup and ensureIndex on first use) use it, so an
+// index's metric always equals the stored namespace metric that
+// GetNamespaceInfo reports, which callers rely on to convert distances to
+// similarities.
+func indexDistanceMetric(stored string) string {
+	switch stored {
+	case "COSINE", "cosine":
+		return "cosine"
+	case "DOT_PRODUCT", "dot_product":
+		return "dot_product"
+	default:
+		return "l2"
+	}
 }
 
 // ensureIndex ensures that a vector index exists for the given namespace.
@@ -352,20 +369,9 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 		return nil, err
 	}
 
-	// Parse distance metric from storage
-	var distanceMetric string
-	switch info.DistanceMetric {
-	case "COSINE", "cosine":
-		distanceMetric = "cosine"
-	case "DOT_PRODUCT", "dot_product":
-		distanceMetric = "dot_product"
-	default:
-		distanceMetric = "l2"
-	}
-
-	// Create vector index via factory
+	// Create vector index via factory, with the namespace's stored metric
 	config := interfaces.DefaultVectorIndexConfig()
-	config.DistanceMetric = distanceMetric
+	config.DistanceMetric = indexDistanceMetric(info.DistanceMetric)
 
 	newIndex, err := v.indexFactory.CreateIndex(config)
 	if err != nil {
