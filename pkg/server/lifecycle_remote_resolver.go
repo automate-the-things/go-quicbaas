@@ -1116,6 +1116,10 @@ type centralOAuth2TokenSource struct {
 	mu     sync.Mutex
 	cached *oauth2.Token
 	flight *centralTokenFetch
+	// trusted is the operator or own-CA exchange client, built once and
+	// reused (trustedKey records the trust it was built for); guarded by mu.
+	trusted    *http.Client
+	trustedKey tokenTrustKey
 }
 
 // centralTokenFetch is one token exchange in flight, shared by every caller
@@ -1192,6 +1196,66 @@ func (t *centralOAuth2TokenSource) fetch(ctx context.Context, f *centralTokenFet
 // refresh performs the client_credentials exchange. Uses HTTP Basic auth per
 // RFC 6749 §2.3.1 since that is the form pkg/api/rest/iam_oidc.go's Token
 // handler prefers.
+// exchangeClient returns the HTTP client for the token exchange. A trusted
+// client (operator or own-CA) is built once per token source and reused,
+// so its Transport and connections survive across refreshes; a build error
+// is returned and not cached, so the next refresh tries again.
+func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
+	mode := tokenTrustDefault
+	switch {
+	case t.operatorCert:
+		mode = tokenTrustOperator
+	case t.loopback || t.ownCA:
+		mode = tokenTrustOwnCA
+	}
+	if mode == tokenTrustDefault {
+		return t.client, nil
+	}
+	key := tokenTrustKey{mode: mode, caFile: t.caCertPath}
+	if mode == tokenTrustOperator {
+		key.caFile = t.operatorCAFile
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.trusted != nil && t.trustedKey == key {
+		return t.trusted, nil
+	}
+	var (
+		client *http.Client
+		err    error
+	)
+	if mode == tokenTrustOperator {
+		client, err = operatorTrustedClient(t.operatorCAFile, t.caBundle)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
+		}
+	} else {
+		client, err = loopbackTrustedClient(t.caCertPath)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
+		}
+	}
+	t.trusted, t.trustedKey = client, key
+	return client, nil
+}
+
+// tokenTrustKey identifies the trust a cached exchange client was built
+// for; a change of mode or CA file builds a new client.
+type tokenTrustKey struct {
+	mode   tokenTrustMode
+	caFile string
+}
+
+// tokenTrustMode names which trust a token source's exchange client uses.
+type tokenTrustMode int
+
+const (
+	tokenTrustDefault tokenTrustMode = iota
+	tokenTrustOperator
+	tokenTrustOwnCA
+)
+
 func (t *centralOAuth2TokenSource) refresh(ctx context.Context) (*oauth2.Token, error) {
 	body := url.Values{}
 	body.Set("grant_type", "client_credentials")
@@ -1205,19 +1269,9 @@ func (t *centralOAuth2TokenSource) refresh(ctx context.Context) (*oauth2.Token, 
 	req.Header.Set("Accept", "application/json")
 	req.SetBasicAuth(t.cred.ClientID, t.cred.ClientSecret)
 
-	client := t.client
-	if t.operatorCert {
-		opClient, opErr := operatorTrustedClient(t.operatorCAFile, t.caBundle)
-		if opErr != nil {
-			return nil, &ServerCauseError{Message: "operator token client", Cause: opErr}
-		}
-		client = opClient
-	} else if t.loopback || t.ownCA {
-		lbClient, lbErr := loopbackTrustedClient(t.caCertPath)
-		if lbErr != nil {
-			return nil, &ServerCauseError{Message: "loopback token client", Cause: lbErr}
-		}
-		client = lbClient
+	client, err := t.exchangeClient()
+	if err != nil {
+		return nil, err
 	}
 	resp, err := client.Do(req)
 	if err != nil {

@@ -15,9 +15,12 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -229,5 +232,49 @@ func TestCentralOAuth2TokenSource_FailedExchangeIsRetried(t *testing.T) {
 	}
 	if got := e.hits.Load(); got != 2 {
 		t.Errorf("token exchanges = %d, want 2", got)
+	}
+}
+
+// TestCentralOAuth2TokenSource_ReusesItsTrustedClient checks that the
+// trusted token client is built once per token source: two refreshes on
+// the own-CA path share one connection, rather than each building a new
+// Transport and dialling again.
+func TestCentralOAuth2TokenSource_ReusesItsTrustedClient(t *testing.T) {
+	certFile, keyFile := writeOperatorPair(t, t.TempDir())
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"abc.def","token_type":"Bearer","expires_in":3600}`))
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cred := &OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"}
+	ts := newCentralOAuth2TokenSource(cred, "https://localhost:"+u.Port()+"/oauth2/token", certFile)
+	ts.ownCA = true
+	for i := range 2 {
+		if _, err := ts.Token(context.Background()); err != nil {
+			t.Fatalf("refresh %d: %v", i, err)
+		}
+		ts.mu.Lock()
+		ts.cached = nil
+		ts.mu.Unlock()
+	}
+	if got := conns.Load(); got != 1 {
+		t.Errorf("connections for two refreshes = %d, want 1 (one client per token source)", got)
 	}
 }
