@@ -78,33 +78,86 @@ func pinProblem(version string) string {
 	return ""
 }
 
-// pinsOf returns the required version of each of libs in the go.mod text
-// gomod, after replace directives: a replace to a local path is reported as
-// "replaced by <path>", and a replace to another version is the pin.
-func pinsOf(t *testing.T, gomod []byte, libs []string) map[string]string {
+// composedPin is what a go.mod says about one composed library: the version
+// it requires and, when a replace directive applies to that requirement, the
+// module path and version the build actually uses instead.
+type composedPin struct {
+	required       string
+	replaced       bool
+	replacePath    string
+	replaceVersion string
+}
+
+// String renders the pin for a failure message.
+func (p composedPin) String() string {
+	if !p.replaced {
+		return p.required
+	}
+	return strings.TrimSpace(p.required + " => " + p.replacePath + " " + p.replaceVersion)
+}
+
+// problem reports why p is not an acceptable pin of lib, or "" when both the
+// requirement and any replacement name released tags of lib itself. The
+// requirement is checked on its own, so a replacement can neither stand in
+// for a missing requirement nor launder a pseudo-version; a replacement must
+// keep lib's module path (no fork) and name a released tag (no local path).
+func (p composedPin) problem(lib string) string {
+	if p.required == "" {
+		return "not required"
+	}
+	if problem := pinProblem(p.required); problem != "" {
+		return "requirement is " + problem
+	}
+	if !p.replaced {
+		return ""
+	}
+	switch {
+	case p.replaceVersion == "":
+		return "replaced by local path " + p.replacePath
+	case p.replacePath != lib:
+		return "replaced by another module " + p.replacePath
+	}
+	if problem := pinProblem(p.replaceVersion); problem != "" {
+		return "replacement is " + problem
+	}
+	return ""
+}
+
+// pinsOf returns, for each of libs, the version the go.mod text gomod
+// requires and the replace directive that applies to that requirement, if
+// any. As in the go command, a replace naming the required version wins over
+// a wildcard replace of the module; a replace of a module that is not
+// required applies to nothing.
+func pinsOf(t *testing.T, gomod []byte, libs []string) map[string]composedPin {
 	t.Helper()
 	f, err := modfile.Parse("go.mod", gomod, nil)
 	if err != nil {
 		t.Fatalf("parse go.mod: %v", err)
 	}
-	pins := make(map[string]string, len(libs))
+	pins := make(map[string]composedPin, len(libs))
 	for _, lib := range libs {
-		pins[lib] = ""
+		var p composedPin
 		for _, r := range f.Require {
 			if r.Mod.Path == lib {
-				pins[lib] = r.Mod.Version
+				p.required = r.Mod.Version
 			}
 		}
-		for _, r := range f.Replace {
-			if r.Old.Path != lib || (r.Old.Version != "" && r.Old.Version != pins[lib]) {
-				continue
-			}
-			if r.New.Version == "" {
-				pins[lib] = "replaced by " + r.New.Path
-			} else {
-				pins[lib] = r.New.Version
+		if p.required != "" {
+			exact := false
+			for _, r := range f.Replace {
+				if r.Old.Path != lib {
+					continue
+				}
+				switch {
+				case r.Old.Version == p.required:
+					exact = true
+				case r.Old.Version != "" || exact:
+					continue
+				}
+				p.replaced, p.replacePath, p.replaceVersion = true, r.New.Path, r.New.Version
 			}
 		}
+		pins[lib] = p
 	}
 	return pins
 }
@@ -112,9 +165,9 @@ func pinsOf(t *testing.T, gomod []byte, libs []string) map[string]string {
 func TestComposedLibrariesArePinnedToReleasedTags(t *testing.T) {
 	for _, f := range composedPinFiles {
 		gomod := readFile(t, filepath.Join(repoRoot, filepath.FromSlash(f.path)))
-		for lib, version := range pinsOf(t, []byte(gomod), f.libs) {
-			if problem := pinProblem(version); problem != "" {
-				t.Errorf("%s pins %s at %q: %s", f.path, lib, version, problem)
+		for lib, pin := range pinsOf(t, []byte(gomod), f.libs) {
+			if problem := pin.problem(lib); problem != "" {
+				t.Errorf("%s pins %s at %q: %s", f.path, lib, pin, problem)
 			}
 		}
 	}
@@ -152,14 +205,59 @@ replace github.com/jeremyhahn/go-xkms => ../go-xkms
 `)
 	pins := pinsOf(t, gomod, composedLibraries)
 	for lib, want := range map[string]string{
-		"github.com/jeremyhahn/go-qrdb":        "a pseudo-version, not a released tag",
+		"github.com/jeremyhahn/go-qrdb":        "requirement is a pseudo-version, not a released tag",
 		"github.com/jeremyhahn/go-qrdb/sdk/go": "not required",
-		"github.com/jeremyhahn/go-xkms":        "not a semantic version",
+		"github.com/jeremyhahn/go-xkms":        "replaced by local path ../go-xkms",
 	} {
-		if got := pinProblem(pins[lib]); got != want {
+		if got := pins[lib].problem(lib); got != want {
 			t.Errorf("%s pinned at %q: problem %q, want %q", lib, pins[lib], got, want)
 		}
 	}
+
+	// A replacement is checked apart from the requirement: it can neither
+	// launder a pseudo-version, stand in for a missing requirement, nor swap
+	// in another module, even at a released tag.
+	const lib = "github.com/jeremyhahn/go-qrdb"
+	for name, c := range map[string]struct{ gomod, want string }{
+		"pseudo-version require, tagged same-path replace": {
+			gomod: "require github.com/jeremyhahn/go-qrdb v0.30.2-0.20261101120000-0123456789ab\n" +
+				"replace github.com/jeremyhahn/go-qrdb => github.com/jeremyhahn/go-qrdb v0.30.1\n",
+			want: "requirement is a pseudo-version, not a released tag",
+		},
+		"no require, wildcard replace": {
+			gomod: "replace github.com/jeremyhahn/go-qrdb => github.com/jeremyhahn/go-qrdb v0.30.1\n",
+			want:  "not required",
+		},
+		"tagged require, replace to another module at a tag": {
+			gomod: "require github.com/jeremyhahn/go-qrdb v0.30.1\n" +
+				"replace github.com/jeremyhahn/go-qrdb => example.com/fork/go-qrdb v0.30.1\n",
+			want: "replaced by another module example.com/fork/go-qrdb",
+		},
+		"tagged require, same-path replace at a pseudo-version": {
+			gomod: "require github.com/jeremyhahn/go-qrdb v0.30.1\n" +
+				"replace github.com/jeremyhahn/go-qrdb => github.com/jeremyhahn/go-qrdb v0.30.2-0.20261101120000-0123456789ab\n",
+			want: "replacement is a pseudo-version, not a released tag",
+		},
+		"tagged require, version replace wins over wildcard": {
+			gomod: "require github.com/jeremyhahn/go-qrdb v0.30.1\n" +
+				"replace github.com/jeremyhahn/go-qrdb v0.30.1 => ../go-qrdb\n" +
+				"replace github.com/jeremyhahn/go-qrdb => github.com/jeremyhahn/go-qrdb v0.30.1\n",
+			want: "replaced by local path ../go-qrdb",
+		},
+		"tagged require, tagged same-path replace": {
+			gomod: "require github.com/jeremyhahn/go-qrdb v0.30.1\n" +
+				"replace github.com/jeremyhahn/go-qrdb => github.com/jeremyhahn/go-qrdb v0.30.2\n",
+			want: "",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pin := pinsOf(t, []byte("module example.com/m\n\ngo 1.24\n\n"+c.gomod), []string{lib})[lib]
+			if got := pin.problem(lib); got != c.want {
+				t.Errorf("pinned at %q: problem %q, want %q", pin, got, c.want)
+			}
+		})
+	}
+
 	for _, tag := range []string{"v0.30.1-alpha", "v0.58.2", "v1.0.0"} {
 		if got := pinProblem(tag); got != "" {
 			t.Errorf("released tag %s refused: %s", tag, got)
