@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
+
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 // TestNewXKMSCAServicer_NilCA verifies the constructor returns nil when no CA
@@ -94,6 +96,56 @@ func TestXKMSCAServicer_ValidationErrors(t *testing.T) {
 			t.Fatalf("expected XKMSCAInvalidSerialError, got %v", err)
 		}
 	})
+}
+
+func TestXKMSCAServicer_GetCABundleRefusesUnsupportedFilters(t *testing.T) {
+	a := newXKMSCAServicer(testca.New(t, "xkmsca-bundle-filter-ca"), "")
+	ctx := context.Background()
+
+	for name, req := range map[string]*xkmstransport.GetCABundleRequest{
+		"store type": {StoreType: "tpm2"},
+		"algorithm":  {Algorithm: "RSA"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := a.GetCABundle(ctx, req)
+			var invalid *XKMSCAInvalidRequestError
+			if !stderrors.As(err, &invalid) {
+				t.Fatalf("GetCABundle(%+v) = %v, %v; want *XKMSCAInvalidRequestError", req, resp, err)
+			}
+		})
+	}
+
+	t.Run("no filter", func(t *testing.T) {
+		resp, err := a.GetCABundle(ctx, &xkmstransport.GetCABundleRequest{})
+		if err != nil || len(resp.BundlePEM) == 0 {
+			t.Fatalf("GetCABundle(empty) = %v, %v; want the bundle", resp, err)
+		}
+	})
+}
+
+func TestXKMSCAServicer_GetCACertificateHonoursIdentity(t *testing.T) {
+	const cn = "xkmsca-identity-ca"
+	a := newXKMSCAServicer(testca.New(t, cn), "")
+	ctx := context.Background()
+
+	t.Run("unknown identity", func(t *testing.T) {
+		resp, err := a.GetCACertificate(ctx, &xkmstransport.GetCACertificateRequest{Identity: "no-such-ca"})
+		var notFound *XKMSCANotFoundError
+		if !stderrors.As(err, &notFound) {
+			t.Fatalf("GetCACertificate(no-such-ca) = %v, %v; want *XKMSCANotFoundError", resp, err)
+		}
+	})
+	for name, identity := range map[string]string{"matching identity": cn, "empty identity": ""} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := a.GetCACertificate(ctx, &xkmstransport.GetCACertificateRequest{Identity: identity})
+			if err != nil {
+				t.Fatalf("GetCACertificate(%q): %v", identity, err)
+			}
+			if !resp.IsCA || !strings.Contains(resp.Subject, "CN="+cn) {
+				t.Fatalf("GetCACertificate(%q) subject = %q, IsCA = %v", identity, resp.Subject, resp.IsCA)
+			}
+		})
+	}
 }
 
 // TestXKMSCAOperationError covers the wrapped-error type's Error/Unwrap.
