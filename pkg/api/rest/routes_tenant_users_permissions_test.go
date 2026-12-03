@@ -68,7 +68,8 @@ func TestTenantUserRoutesNeverTakeATenantPermission(t *testing.T) {
 // administers a credential or bulk personal data, which a users:* profile
 // editor or reader must not reach.
 var tenantAdminUserRoutes = map[string]string{
-	"POST " + tenantUsersPrefix + "{user_id}/links/": "tenants:create",
+	"POST " + tenantUsersPrefix + "{user_id}/links/":           "tenants:create",
+	"POST " + tenantUsersPrefix + "{user_id}/mfa/backup-codes": "tenants:create",
 }
 
 // TestTenantUserPermissionsMatchOtherTransports pins each user-subtree route
@@ -109,7 +110,7 @@ func TestTenantUserPermissionsMatchOtherTransports(t *testing.T) {
 		// WebAuthn credential deletion is on every transport (users:delete).
 		"GET " + user + "/mfa/":                          perm("users", "read"),
 		"GET " + user + "/mfa/backup-codes":              perm("users", "read"),
-		"POST " + user + "/mfa/backup-codes":             perm("users", "update"),
+		"POST " + user + "/mfa/backup-codes":             perm("tenants", "create"),
 		"POST " + user + "/mfa/enroll":                   perm("users", "update"),
 		"POST " + user + "/mfa/verify":                   perm("users", "update"),
 		"POST " + user + "/mfa/challenge":                perm("users", "update"),

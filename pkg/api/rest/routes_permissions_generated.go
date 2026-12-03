@@ -619,7 +619,7 @@ var frozenRoutePermissions = map[string]frozenPermission{
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion":                  {auth: RouteAuthPermission, resource: "users", action: "delete"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export":                    {auth: RouteAuthPermission, resource: "users", action: "read"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/":                         permEntry(qrdbsdk.PermissionTenantsCreate),
-	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":               {auth: RouteAuthPermission, resource: "users", action: "update"},
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes":               permEntry(qrdbsdk.PermissionTenantsCreate),
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge":                  {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll":                     {auth: RouteAuthPermission, resource: "users", action: "update"},
 	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify":                     {auth: RouteAuthPermission, resource: "users", action: "update"},
