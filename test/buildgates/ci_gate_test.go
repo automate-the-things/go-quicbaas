@@ -805,14 +805,41 @@ func TestNoWorkflowRunsOnASchedule(t *testing.T) {
 // the loops above cannot pass over an empty set.
 func workflowFiles(t *testing.T) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(workflowsDir, "*.yml"))
-	if err != nil {
-		t.Fatalf("glob %s: %v", workflowsDir, err)
-	}
+	paths := workflowFilesIn(t, workflowsDir)
 	if len(paths) < 2 {
 		t.Fatalf("found %d workflows in %s; discovery has broken", len(paths), workflowsDir)
 	}
 	return paths
+}
+
+// workflowFilesIn returns the workflow files in dir, both *.yml and *.yaml
+// (GitHub runs either), sorted.
+func workflowFilesIn(t *testing.T, dir string) []string {
+	t.Helper()
+	var paths []string
+	for _, pattern := range []string{"*.yml", "*.yaml"} {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			t.Fatalf("glob %s in %s: %v", pattern, dir, err)
+		}
+		paths = append(paths, matches...)
+	}
+	sort.Strings(paths)
+	return paths
+}
+
+func TestWorkflowDiscoveryFindsBothExtensions(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"a.yml", "b.yaml", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("on: push\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := workflowFilesIn(t, dir)
+	want := []string{filepath.Join(dir, "a.yml"), filepath.Join(dir, "b.yaml")}
+	if !slices.Equal(got, want) {
+		t.Errorf("workflowFilesIn() = %v; want %v", got, want)
+	}
 }
 
 // missing returns the elements of want that are absent from got.
