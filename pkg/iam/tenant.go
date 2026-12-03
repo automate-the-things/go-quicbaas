@@ -97,16 +97,9 @@ type TenantRoleSeeder interface {
 // Implementations must be idempotent, must leave the system tenant alone (the
 // boot reconcile owns its set), and on failure must delete every record they
 // wrote before returning, because CreateTenant rolls back only its own steps.
-// UnseedTenant undoes a seed that succeeded when a later step of the creation
-// fails.
 type TenantPromptSeeder interface {
 	// SeedTenant copies the system prompt set into tenantID.
 	SeedTenant(ctx context.Context, tenantID string) error
-	// UnseedTenant deletes the prompt copies SeedTenant writes into
-	// tenantID. CreateTenant calls it to undo a seed that succeeded when a
-	// later step fails, because the tenant's deletion does not remove prompt
-	// records. Absent records are not an error.
-	UnseedTenant(ctx context.Context, tenantID string) error
 }
 
 // TenantPromptPurger is an optional interface the prompt seeder may
@@ -192,20 +185,6 @@ type DefaultTenantManager struct {
 	// tenant. The slice is append-only at wiring time (server init) before
 	// the manager is shared, so reads during CreateTenant need no lock.
 	createdObservers []TenantCreatedObserver
-
-	// creationClaims, when wired, fences each creation and each resumption
-	// of an interrupted one with a cluster-wide claim on the tenant, so a
-	// node never finishes or rolls back a creation another node is running.
-	// Wired at server init via SetCreationClaims. Nil leaves CreateTenant
-	// unfenced and makes ResumeInterruptedCreations refuse to run.
-	creationClaims *TenantCreationClaims
-}
-
-// SetCreationClaims wires the cluster-wide claims that fence tenant creation
-// and its recovery. Call during server init before the manager is used
-// concurrently.
-func (m *DefaultTenantManager) SetCreationClaims(claims *TenantCreationClaims) {
-	m.creationClaims = claims
 }
 
 // AddSettingsObserver registers an observer notified after each successful
@@ -252,21 +231,6 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		}
 	}
 
-	// Claim the tenant before anything is written, so no other node resumes
-	// this creation while it runs. The work that follows is bounded so it
-	// ends inside the claim's lease.
-	var claim *TenantCreationClaim
-	if m.creationClaims != nil {
-		var err error
-		claim, err = m.creationClaims.Claim(ctx, tenantID)
-		if err != nil {
-			return nil, tenantCreationClaimFailure("iam.CreateTenant", tenantID, err)
-		}
-		defer releaseTenantCreationClaim(ctx, claim)
-	}
-	ctx, cancelWork := context.WithTimeout(ctx, tenantCreationWorkTimeout)
-	defer cancelWork()
-
 	// Check if tenant already exists
 	exists, err := m.storage.TenantExists(ctx, tenantID)
 	if err != nil {
@@ -308,8 +272,6 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		Quotas:   quotas,
 		Created:  now,
 		Updated:  now,
-
-		Provisioning: true,
 	}
 
 	// Engine-side provisioning: create the tenant in the qrdb engine FIRST
@@ -324,10 +286,8 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// BaaS operator wiring plan-tier limits at tenant creation time).
 		if opts.EngineQuotas != nil {
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
-				undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-					return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
-				})
-				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", errors.Join(err, undo))
+				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", err)
 			}
 		}
 
@@ -335,40 +295,30 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// WAL features, barrier modes) when provided.
 		if opts.EngineEntitlements != nil {
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
-				undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-					return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
-				})
-				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", errors.Join(err, undo))
+				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", err)
 			}
 		}
 	}
 
 	// Store the tenant in the BaaS-layer IAM storage.
 	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
-		// Roll back the engine-side tenant creation on BaaS storage failure,
-		// on a context the request's cancellation does not reach: without a
-		// catalog record, startup recovery cannot find the engine tenant.
-		var undo error
+		// Roll back the engine-side tenant creation on BaaS storage failure.
 		if m.qrdbProvisioner != nil {
-			undo = m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-				return m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
-			})
+			_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
 		}
-		return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
+		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
 
 	// Provision tenant database infrastructure if a provisioner is configured.
 	if m.provisioner != nil {
 		if err := m.provisioner.ProvisionTenant(ctx, tenantID); err != nil {
 			// Roll back: delete the tenant record since provisioning failed.
-			undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-				_ = m.storage.DeleteTenant(cleanupCtx, tenantID)
-				if m.qrdbProvisioner != nil {
-					_ = m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
-				}
-				return nil
-			})
-			return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
+			_ = m.storage.DeleteTenant(ctx, tenantID)
+			if m.qrdbProvisioner != nil {
+				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			}
+			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
 	}
 
@@ -376,17 +326,14 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if m.dekProvisioner != nil {
 		if err := m.dekProvisioner.ProvisionDEK(ctx, tenantID); err != nil {
 			// Roll back: deprovision database and delete tenant record.
-			undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-				if m.provisioner != nil {
-					_ = m.provisioner.DeprovisionTenant(cleanupCtx, tenantID)
-				}
-				_ = m.storage.DeleteTenant(cleanupCtx, tenantID)
-				if m.qrdbProvisioner != nil {
-					_ = m.qrdbProvisioner.DeleteTenant(cleanupCtx, tenantID)
-				}
-				return nil
-			})
-			return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
+			if m.provisioner != nil {
+				_ = m.provisioner.DeprovisionTenant(ctx, tenantID)
+			}
+			_ = m.storage.DeleteTenant(ctx, tenantID)
+			if m.qrdbProvisioner != nil {
+				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			}
+			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
 	}
 
@@ -395,15 +342,10 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// resolves to nothing fails the create. Seeding is therefore part of
 	// creating the tenant, not a follow-up the operator is expected to know
 	// about, and a seeding failure fails the whole creation rather than
-	// leaving behind a tenant nothing can be provisioned into. The rollback
-	// runs even when the request was cancelled, so readable built-in roles
-	// never outlive a failed creation.
+	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
 		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-				return m.rollbackCreate(cleanupCtx, tenantID)
-			})
-			return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			return nil, dberrors.Wrapf(errors.Join(err, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -415,49 +357,13 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
 			// The roles seeded above are this creation's own step to undo,
 			// innermost first: the tenant's deletion would not remove them.
-			// The cleanup runs on a context the request's cancellation does
-			// not reach, so a request that timed out mid-seed still leaves no
-			// roles or record behind.
-			undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-				var unseed error
-				if m.roleSeeder != nil {
-					unseed = m.roleSeeder.DeleteBuiltInRoles(cleanupCtx, tenantID)
-				}
-				return errors.Join(unseed, m.rollbackCreate(cleanupCtx, tenantID))
-			})
-			return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
-		}
-	}
-
-	// Record the creation complete as its last write. Until this succeeds the
-	// record says the tenant is still being created, so a client that met a
-	// 409 on a retry can tell a running or failed creation from a finished
-	// one; readable roles alone cannot, because the prompt seed after them can
-	// still fail and roll everything back. A creation whose claim another node
-	// took over after its lease expired writes nothing: that node finished
-	// the tenant, and this record would overwrite what was done since.
-	if claim != nil {
-		if err := claim.Held(ctx); err != nil {
-			return nil, dberrors.Wrapf(err, dberrors.ErrConflict, "iam.CreateTenant", "tenant creation was taken over before it completed: %s", tenantID)
-		}
-	}
-	ready := *tenant
-	ready.Provisioning = false
-	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
-		undo := m.undoCreate(ctx, claim, func(cleanupCtx context.Context) error {
-			var unprompt error
-			if m.promptSeeder != nil {
-				unprompt = m.promptSeeder.UnseedTenant(cleanupCtx, tenantID)
-			}
 			var unseed error
 			if m.roleSeeder != nil {
-				unseed = m.roleSeeder.DeleteBuiltInRoles(cleanupCtx, tenantID)
+				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
 			}
-			return errors.Join(unprompt, unseed, m.rollbackCreate(cleanupCtx, tenantID))
-		})
-		return nil, dberrors.Wrapf(errors.Join(err, undo), dberrors.ErrStorage, "iam.CreateTenant", "failed to record tenant creation complete")
+			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+		}
 	}
-	tenant = &ready
 
 	// The tenant now exists and is fully seeded. Observers follow it through
 	// even when the caller has gone, and cannot undo it.
@@ -490,196 +396,6 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	return errors.Join(errs...)
 }
 
-// undoCreate runs a failed creation's rollback, on a bounded context the
-// request's cancellation does not reach, only while the creation still holds
-// its claim. A creation whose claim another node took over rolls nothing
-// back: that node owns the tenant now. It returns the claim-lost error then.
-func (m *DefaultTenantManager) undoCreate(ctx context.Context, claim *TenantCreationClaim, undo func(context.Context) error) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantCreationCleanupTimeout)
-	defer cancel()
-	if claim != nil {
-		if err := claim.Held(cleanupCtx); err != nil {
-			return err
-		}
-	}
-	return undo(cleanupCtx)
-}
-
-// releaseTenantCreationClaim gives up a claim when its holder is done. A
-// claim another node took over is left to that node.
-func releaseTenantCreationClaim(ctx context.Context, claim *TenantCreationClaim) {
-	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tenantCreationCleanupTimeout)
-	defer cancel()
-	_ = claim.Release(releaseCtx)
-}
-
-// tenantCreationClaimFailure maps a failure to take a creation claim to the
-// error the caller answers: a conflict while another node holds the claim.
-func tenantCreationClaimFailure(op, tenantID string, err error) error {
-	var busy *TenantCreationInProgressError
-	if errors.As(err, &busy) {
-		return &dberrors.QBError{
-			Code:    dberrors.ErrConflict,
-			Op:      op,
-			Err:     err,
-			Context: map[string]interface{}{"tenant_id": tenantID},
-		}
-	}
-	return dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to claim tenant creation: %s", tenantID)
-}
-
-// ResumeInterruptedCreations finishes every tenant creation a stopped
-// process left part-way: a record that still carries Provisioning. It
-// redoes the seed steps, which are idempotent, records the creation
-// complete and tells the created observers, as CreateTenant would have.
-// A tenant whose step fails keeps the flag and is reported, not deleted;
-// the next call retries it. Call at boot, before the manager serves
-// requests. It returns the IDs it finished.
-//
-// Each tenant is resumed only under its creation claim: a creation another
-// node is still running holds a live claim and is skipped, and of several
-// nodes resuming at once exactly one takes each claim. Without claims wired
-// it refuses to resume anything, since it could not tell a running creation
-// from an interrupted one.
-func (m *DefaultTenantManager) ResumeInterruptedCreations(ctx context.Context) ([]string, error) {
-	resumed, _, err := m.resumeInterrupted(ctx)
-	return resumed, err
-}
-
-// TenantCreationRecoveryInterval is how often RecoverInterruptedCreations
-// should be ticked. It is well under the creation claim's lease, so a
-// creation skipped because a dead creator's claim was still live is
-// finished soon after that claim expires.
-const TenantCreationRecoveryInterval = time.Minute
-
-// RecoverInterruptedCreations retries, on every tick, the interrupted
-// creations a resume pass could not finish: those skipped because another
-// node's claim was still live (a creator that died inside its lease), and
-// those whose step failed. report is called after a pass that finished a
-// tenant or met an error. It returns when ctx is done, when a pass leaves
-// nothing pending, or when the manager has no creation claims.
-func (m *DefaultTenantManager) RecoverInterruptedCreations(ctx context.Context, tick <-chan time.Time, report func(resumed []string, err error)) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick:
-		}
-		resumed, pending, err := m.resumeInterrupted(ctx)
-		if len(resumed) > 0 || err != nil {
-			report(resumed, err)
-		}
-		var cfg *TenantCreationClaimConfigError
-		if errors.As(err, &cfg) {
-			return
-		}
-		if pending == 0 && err == nil {
-			return
-		}
-	}
-}
-
-// resumeInterrupted runs one resume pass. pending counts the tenants still
-// being created after it: skipped because another node holds a live claim,
-// or failed.
-func (m *DefaultTenantManager) resumeInterrupted(ctx context.Context) (resumed []string, pending int, err error) {
-	const op = "iam.ResumeInterruptedCreations"
-	tenants, err := m.storage.ListTenants(ctx, ListOptions{})
-	if err != nil {
-		return nil, 0, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to list tenants")
-	}
-	var errs []error
-	for _, tenant := range tenants {
-		if tenant == nil || !tenant.Provisioning {
-			continue
-		}
-		if m.creationClaims == nil {
-			return nil, 0, dberrors.Wrapf(&TenantCreationClaimConfigError{Field: "TenantCreationClaims"}, dberrors.ErrInternal, op, "interrupted tenant creations cannot be resumed without creation claims")
-		}
-		done, busy, err := m.resumeCreation(ctx, tenant.ID)
-		if err != nil {
-			errs = append(errs, err)
-			pending++
-			continue
-		}
-		if busy {
-			pending++
-			continue
-		}
-		if done {
-			resumed = append(resumed, tenant.ID)
-		}
-	}
-	return resumed, pending, errors.Join(errs...)
-}
-
-// resumeCreation finishes one interrupted creation under its claim. It
-// reports busy when another node holds a live claim on the tenant, and
-// neither done nor busy when the tenant is no longer being created. A failed
-// step is not undone: the record keeps the flag, so it stays unusable and
-// the next pass retries it.
-func (m *DefaultTenantManager) resumeCreation(ctx context.Context, tenantID string) (done, busy bool, err error) {
-	const op = "iam.ResumeInterruptedCreations"
-	claim, err := m.creationClaims.TakeOver(ctx, tenantID)
-	if err != nil {
-		var inProgress *TenantCreationInProgressError
-		if errors.As(err, &inProgress) {
-			return false, true, nil
-		}
-		return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to claim tenant creation: %s", tenantID)
-	}
-	defer releaseTenantCreationClaim(ctx, claim)
-	ctx, cancel := context.WithTimeout(ctx, tenantCreationWorkTimeout)
-	defer cancel()
-
-	// The listed record may be stale: read it again under the claim.
-	tenant, err := m.storage.GetTenant(ctx, tenantID)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return false, false, nil
-		}
-		return false, false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to read tenant: %s", tenantID)
-	}
-	if tenant == nil || !tenant.Provisioning {
-		return false, false, nil
-	}
-	if m.provisioner != nil || m.dekProvisioner != nil {
-		// Those steps are not known to be idempotent, so they are not redone.
-		return false, false, &dberrors.QBError{
-			Code:    dberrors.ErrConflict,
-			Op:      op,
-			Err:     &IAMMessageError{Message: "tenant creation was interrupted before its database and key steps could be confirmed: " + tenantID},
-			Context: map[string]interface{}{"tenant_id": tenantID},
-		}
-	}
-	if m.roleSeeder != nil {
-		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant built-in roles: %s", tenantID)
-		}
-	}
-	if m.promptSeeder != nil {
-		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
-			return false, false, dberrors.Wrapf(err, dberrors.ErrInternal, op, "failed to seed tenant prompt set: %s", tenantID)
-		}
-	}
-	if err := claim.Held(ctx); err != nil {
-		return false, false, dberrors.Wrapf(err, dberrors.ErrConflict, op, "tenant creation was taken over before it completed: %s", tenantID)
-	}
-	ready := *tenant
-	ready.Provisioning = false
-	ready.Updated = time.Now()
-	if err := m.storage.UpdateTenant(ctx, &ready); err != nil {
-		return false, false, dberrors.Wrapf(err, dberrors.ErrStorage, op, "failed to record tenant creation complete: %s", tenantID)
-	}
-	if len(m.createdObservers) > 0 {
-		observerCtx := context.WithoutCancel(ctx)
-		for _, observer := range m.createdObservers {
-			observer.TenantCreated(observerCtx, tenantID)
-		}
-	}
-	return true, false, nil
-}
-
 // GetTenant retrieves a tenant by ID.
 func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenant, error) {
 	if err := validateTenantIDPattern(id); err != nil {
@@ -710,18 +426,6 @@ func (m *DefaultTenantManager) UpdateTenant(ctx context.Context, id string, opts
 	tenant, err := m.GetTenant(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	// CreateTenant clears the flag as its last write, from the record it
-	// wrote first; an update accepted before then would be overwritten by
-	// that write. The flag is cleared once and never set again, so an update
-	// that reads it clear can no longer be lost.
-	if tenant.Provisioning {
-		return nil, &dberrors.QBError{
-			Code:    dberrors.ErrConflict,
-			Op:      "iam.UpdateTenant",
-			Err:     &IAMMessageError{Message: "tenant is still being created: " + id},
-			Context: map[string]interface{}{"tenant_id": id},
-		}
 	}
 
 	// Apply updates

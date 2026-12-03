@@ -892,35 +892,6 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		s.logger.WithError(err).Warn("Prompt sets not fully reconciled; affected tenants resolve through to the system set until the next boot")
 	}
 
-	// Finish any tenant creation a stopped process left part-way. Its record
-	// still says it is being created, which refuses every update. Non-fatal:
-	// a tenant that cannot be finished keeps the mark and is retried on the
-	// next boot.
-	//
-	// Every node runs this at boot, so creation and its recovery are fenced
-	// by a cluster-wide claim per tenant: a node never finishes a creation
-	// another node is still running. With no store there is nothing to fence
-	// with, and the resume refuses to run unfenced.
-	if s.currentStoreResolver() != nil {
-		creationClaims, err := iam.NewTenantCreationClaims(s.liveTenantStoreResolver())
-		if err != nil {
-			return nil, &IAMComponentInitError{Component: "tenant creation claims", Cause: err}
-		}
-		tenantManager.SetCreationClaims(creationClaims)
-	}
-	resumed, resumeErr := tenantManager.ResumeInterruptedCreations(context.Background())
-	for _, id := range resumed {
-		s.logger.Info("Interrupted tenant creation finished", "tenant", id)
-	}
-	if resumeErr != nil {
-		s.logger.WithError(resumeErr).Warn("Interrupted tenant creations not finished; affected tenants refuse updates until a later pass finishes them or they are deleted")
-	}
-	// A creation skipped above because its dead creator's claim was still
-	// live is finished by the recovery loop once that claim expires.
-	if s.currentStoreResolver() != nil {
-		s.startTenantCreationRecovery(tenantManager)
-	}
-
 	s.logger.Info("IAM components initialized successfully")
 	return components, nil
 }
