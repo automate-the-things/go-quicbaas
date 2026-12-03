@@ -1939,7 +1939,8 @@ func (s *IAMServer) GenerateExport(ctx context.Context, req *iampb.GenerateExpor
 // RequestDeletion creates a new data deletion request.
 //
 // A negative grace_period_days is refused (InvalidArgument); an omitted or
-// zero value takes iam.DefaultGracePeriodDays, and the GDPR manager refuses
+// zero value is handed to the GDPR manager as 0 and takes the manager's
+// configured default grace period, and the GDPR manager refuses
 // one above iam.MaxGracePeriodDays (InvalidArgument). requested_by must still be a
 // user id, but the request is always recorded as made by the authenticated
 // caller's own account.
@@ -1981,18 +1982,15 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 			return nil, err
 		}
 	}
-	// A grace period of zero makes the manager erase the user's data at once,
-	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
-	// an omitted grace_period_days from an explicit 0, so both take the
-	// default grace period, as an omitted field does over MCP; a negative
-	// value is refused.
+	// proto3 cannot tell an omitted grace_period_days from an explicit 0, so
+	// both are handed to the GDPR manager as 0, and the manager applies its
+	// configured default grace period, as it does over REST and MCP; a
+	// request never schedules the erasure to run at once. A negative value
+	// is refused.
 	if req.GracePeriodDays < 0 {
 		return nil, status.Error(codes.InvalidArgument, "grace_period_days must not be negative")
 	}
 	gracePeriodDays := int(req.GracePeriodDays)
-	if gracePeriodDays == 0 {
-		gracePeriodDays = iam.DefaultGracePeriodDays
-	}
 	deletionReq, err := s.iamService.RequestDeletion(
 		ctx,
 		req.TenantId,
