@@ -3238,19 +3238,28 @@ test-sdk-ts: check-sdk-ts-dist ## Run TypeScript SDK unit tests
 # src and nothing else notices (#1779). This rebuilds dist from scratch with
 # the package's own build script (tsc) and fails if the result differs from
 # the dist git has (the index, so a staged src+dist change passes): a changed
-# or deleted file, or a new one tsc emits. A stale file whose source is gone
-# shows as deleted, since dist is removed before the build.
+# or deleted file, or a new one tsc emits. The build runs in a temporary copy
+# of sdk/typescript without dist (node_modules is linked in), so the caller's
+# checkout is never touched, and a stale file whose source is gone shows as
+# deleted, since the copy's dist starts empty.
 .PHONY: check-sdk-ts-dist
 check-sdk-ts-dist: install-sdk-ts ## Fail when sdk/typescript/dist differs from a tsc build of src
 	@echo "$(BLUE)Checking sdk/typescript/dist against a tsc build of src...$(NC)"
-	@cd sdk/typescript && rm -rf dist && npm run --silent build
-	@changed="$$(git diff --name-status -- sdk/typescript/dist)" || exit 1; \
-	added="$$(git ls-files --others --exclude-standard -- sdk/typescript/dist)" || exit 1; \
+	@tmp=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir -p "$$tmp/sdk/typescript" || exit 1; \
+	tar -C sdk/typescript -cf - --exclude=./node_modules --exclude=./dist . | tar -C "$$tmp/sdk/typescript" -xf - || exit 1; \
+	if [ -e sdk/typescript/node_modules ]; then \
+		ln -s "$$(pwd)/sdk/typescript/node_modules" "$$tmp/sdk/typescript/node_modules" || exit 1; \
+	fi; \
+	(cd "$$tmp/sdk/typescript" && npm run --silent build) || exit 1; \
+	changed="$$(git --work-tree="$$tmp" diff --name-status -- sdk/typescript/dist)" || exit 1; \
+	added="$$(git --work-tree="$$tmp" ls-files --others --exclude-standard -- sdk/typescript/dist)" || exit 1; \
 	if [ -n "$$changed$$added" ]; then \
 		echo "$(RED)sdk/typescript/dist differs from a tsc build of sdk/typescript/src:$(NC)"; \
 		[ -z "$$changed" ] || printf '%s\n' "$$changed"; \
 		[ -z "$$added" ] || printf 'A\t%s\n' $$added; \
-		echo "Run 'cd sdk/typescript && rm -rf dist && npm run build' and commit dist."; \
+		echo "Run 'cd sdk/typescript && npm run build', delete the dist files it no longer emits, and commit dist."; \
 		exit 1; \
 	fi
 	@echo "$(GREEN)sdk/typescript/dist matches src$(NC)"

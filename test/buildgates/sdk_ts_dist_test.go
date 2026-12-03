@@ -158,6 +158,37 @@ func TestSDKDistGateNamesAHandEditedFile(t *testing.T) {
 	}
 }
 
+// TestSDKDistGateLeavesTheCheckoutUntouched holds the gate to building in a
+// copy: an unstaged edit to a tracked dist file and an untracked file under
+// dist must both survive the check byte for byte.
+func TestSDKDistGateLeavesTheCheckoutUntouched(t *testing.T) {
+	dir := sdkDistTree(t, map[string]string{
+		"sdk/typescript/src/a.ts":  "export const a = 1;\n",
+		"sdk/typescript/dist/a.js": "export const a = 1;\n",
+	})
+	edited := filepath.Join(dir, "sdk/typescript/dist/a.js")
+	keep := filepath.Join(dir, "sdk/typescript/dist/keep.txt")
+	const editedBody = "export const a = 1; // unstaged work\n"
+	const keepBody = "untracked work\n"
+	if err := os.WriteFile(edited, []byte(editedBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte(keepBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runSDKDistGate(t, dir)
+	for path, want := range map[string]string{edited: editedBody, keep: keepBody} {
+		got, err := os.ReadFile(path) // #nosec G304 -- a path inside the test's temp dir
+		if err != nil {
+			t.Errorf("check-sdk-ts-dist removed %s: %v\n%s", path, err, out)
+			continue
+		}
+		if string(got) != want {
+			t.Errorf("check-sdk-ts-dist rewrote %s: got %q, want %q\n%s", path, got, want, out)
+		}
+	}
+}
+
 func TestSDKDistGateNamesMissingAndStaleFiles(t *testing.T) {
 	dir := sdkDistTree(t, map[string]string{
 		"sdk/typescript/src/a.ts":      "export const a = 1;\n",
