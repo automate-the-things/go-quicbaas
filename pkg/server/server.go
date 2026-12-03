@@ -1000,13 +1000,15 @@ func (s *Server) initialize() error {
 		s.mu.Unlock()
 		return api.NewServerStateError("server.initialize", "server is closed")
 	}
-	s.started = true
-	s.mu.Unlock()
-
 	// Held until every synchronous startup step below (through
 	// initializeIAMComponents) returns, so Shutdown cannot close storage
-	// while this is still writing to it -- see the initWG field doc.
+	// while this is still writing to it -- see the initWG field doc. The
+	// Add happens under s.mu, in the same critical section that checked
+	// s.closed: a Shutdown that sets closed after this point waits for
+	// initialize, and one that set it before is refused above.
 	s.initWG.Add(1)
+	s.started = true
+	s.mu.Unlock()
 	defer s.initWG.Done()
 
 	// Fail closed on an unrecognized server mode. An empty mode intentionally

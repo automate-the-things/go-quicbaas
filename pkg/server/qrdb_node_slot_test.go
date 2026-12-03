@@ -16,10 +16,12 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -175,6 +177,23 @@ func TestEmbeddedNode_FailedConstructionReleasesTheSlot(t *testing.T) {
 		t.Cleanup(func() { _ = g.stopQRDBNode() })
 		t.Cleanup(func() { _ = f.stopQRDBNode() })
 	})
+}
+
+// TestEmbeddedNode_ShutdownBeforeStartClaimsNoSlot: a Server whose Shutdown
+// has completed is refused by initialize with the closed state error and
+// never claims the process's node slot.
+func TestEmbeddedNode_ShutdownBeforeStartClaimsNoSlot(t *testing.T) {
+	slot := useRealNodeSlot(t)
+
+	srv := withTempServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, srv.Shutdown(ctx))
+
+	err := srv.initialize()
+	require.ErrorContains(t, err, "server is closed")
+	require.Nil(t, srv.getQRDBNode())
+	requireSlotFree(t, slot)
 }
 
 // useRealNodeSlot swaps a real, bounded slot in for the test and restores
