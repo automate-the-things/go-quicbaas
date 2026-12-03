@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
 
@@ -2896,35 +2897,104 @@ func TestList_EmptyValueIncluded(t *testing.T) {
 func TestAggregate_Errors(t *testing.T) {
 	validRange := &AggregateRequest{EntityType: "metrics", StartTime: 1, EndTime: 100}
 	tests := []struct {
-		name     string
-		qrdb     bool
-		req      *AggregateRequest
-		wantCode errors.ErrorCode
+		name       string
+		qrdb       bool
+		qrdbErr    error
+		req        *AggregateRequest
+		wantCode   errors.ErrorCode // 0: the call succeeds
+		wantStatus string           // requests_total status label; "" when the path counts no request
 	}{
-		{name: "nil request", req: nil, wantCode: errors.ErrInvalidInput},
-		{name: "empty entity type", req: &AggregateRequest{StartTime: 1, EndTime: 2}, wantCode: errors.ErrInvalidInput},
-		{name: "zero start time", req: &AggregateRequest{EntityType: "metrics", EndTime: 100}, wantCode: errors.ErrInvalidInput},
-		{name: "zero end time", req: &AggregateRequest{EntityType: "metrics", StartTime: 100}, wantCode: errors.ErrInvalidInput},
-		{name: "end before start", req: &AggregateRequest{EntityType: "metrics", StartTime: 100, EndTime: 50}, wantCode: errors.ErrInvalidInput},
+		{name: "nil request", req: nil, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "empty entity type", req: &AggregateRequest{StartTime: 1, EndTime: 2}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "zero start time", req: &AggregateRequest{EntityType: "metrics", EndTime: 100}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "zero end time", req: &AggregateRequest{EntityType: "metrics", StartTime: 100}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "end before start", req: &AggregateRequest{EntityType: "metrics", StartTime: 100, EndTime: 50}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
 		{name: "no qrdb client", req: validRange, wantCode: errors.ErrInternal},
-		{name: "raft read error", qrdb: true, req: validRange, wantCode: errors.ErrRaft},
+		{name: "raft read error", qrdb: true, qrdbErr: stderrors.New("raft read failed"), req: validRange, wantCode: errors.ErrRaft, wantStatus: "error"},
+		{name: "success", qrdb: true, req: &AggregateRequest{EntityType: "metrics", StartTime: 1, EndTime: 100, Function: AggregateFunctionSum}, wantStatus: "success"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := &quicBaaS{logger: createTestLogger(t)}
+			svc := &quicBaaS{logger: createTestLogger(t), config: &ServiceConfig{EnableMetrics: true}}
+			svc.initMetrics()
 			if tt.qrdb {
-				svc.qrdbClient = newSvcBoostMockQRDBProvider(nil, stderrors.New("raft read failed"))
+				svc.qrdbClient = newSvcBoostMockQRDBProvider(nil, tt.qrdbErr)
 			}
 			tsSvc := &timeSeriesService{svc: svc}
 
+			before := readServiceRequestMetrics(t, "Aggregate")
 			_, err := tsSvc.Aggregate(tenantctx.WithSystem(context.Background()), tt.req)
-			require.Error(t, err)
+			assertServiceRequestMetricsDelta(t, before, readServiceRequestMetrics(t, "Aggregate"), tt.wantStatus)
 
+			if tt.wantCode == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
 			qbErr, ok := err.(*errors.QBError)
 			require.True(t, ok)
 			assert.Equal(t, tt.wantCode, qbErr.Code)
 		})
 	}
+}
+
+// serviceRequestMetrics is a snapshot of the shared registry's
+// quicbaas_service_requests_total counters for one operation, by status, and
+// of the quicbaas_service_active_requests gauge.
+type serviceRequestMetrics struct {
+	byStatus map[string]float64
+	active   float64
+}
+
+func readServiceRequestMetrics(t *testing.T, operation string) serviceRequestMetrics {
+	t.Helper()
+	families, err := metrics.Registry().Gather()
+	require.NoError(t, err)
+	snap := serviceRequestMetrics{byStatus: map[string]float64{}}
+	for _, mf := range families {
+		switch mf.GetName() {
+		case "quicbaas_service_requests_total":
+			for _, m := range mf.GetMetric() {
+				labels := map[string]string{}
+				for _, l := range m.GetLabel() {
+					labels[l.GetName()] = l.GetValue()
+				}
+				if labels["operation"] == operation {
+					snap.byStatus[labels["status"]] += m.GetCounter().GetValue()
+				}
+			}
+		case "quicbaas_service_active_requests":
+			for _, m := range mf.GetMetric() {
+				snap.active += m.GetGauge().GetValue()
+			}
+		}
+	}
+	return snap
+}
+
+// assertServiceRequestMetricsDelta checks that exactly one request was counted,
+// under wantStatus (none when wantStatus is ""), and that the active-requests
+// gauge is back where it started.
+func assertServiceRequestMetricsDelta(t *testing.T, before, after serviceRequestMetrics, wantStatus string) {
+	t.Helper()
+	statuses := map[string]bool{}
+	if wantStatus != "" {
+		statuses[wantStatus] = true
+	}
+	for s := range before.byStatus {
+		statuses[s] = true
+	}
+	for s := range after.byStatus {
+		statuses[s] = true
+	}
+	for s := range statuses {
+		want := 0.0
+		if s == wantStatus {
+			want = 1
+		}
+		assert.InDelta(t, want, after.byStatus[s]-before.byStatus[s], 0, "requests_total{status=%q} delta", s)
+	}
+	assert.InDelta(t, before.active, after.active, 0, "active_requests did not return to its starting value")
 }
 
 func TestAggregate_Functions(t *testing.T) {
@@ -3093,31 +3163,41 @@ func TestAggregate_EmptyResult(t *testing.T) {
 func TestTimeSeriesQuery_Errors(t *testing.T) {
 	validRange := &TimeSeriesQueryRequest{EntityType: "metrics", StartTime: 1, EndTime: 100}
 	tests := []struct {
-		name     string
-		qrdb     bool
-		req      *TimeSeriesQueryRequest
-		wantCode errors.ErrorCode
+		name       string
+		qrdb       bool
+		qrdbErr    error
+		req        *TimeSeriesQueryRequest
+		wantCode   errors.ErrorCode // 0: the call succeeds
+		wantStatus string           // requests_total status label; "" when the path counts no request
 	}{
-		{name: "nil request", req: nil, wantCode: errors.ErrInvalidInput},
-		{name: "empty entity type", req: &TimeSeriesQueryRequest{StartTime: 1, EndTime: 2}, wantCode: errors.ErrInvalidInput},
-		{name: "zero start time", req: &TimeSeriesQueryRequest{EntityType: "metrics", EndTime: 100}, wantCode: errors.ErrInvalidInput},
-		{name: "zero end time", req: &TimeSeriesQueryRequest{EntityType: "metrics", StartTime: 100}, wantCode: errors.ErrInvalidInput},
-		{name: "end before start", req: &TimeSeriesQueryRequest{EntityType: "metrics", StartTime: 100, EndTime: 50}, wantCode: errors.ErrInvalidInput},
+		{name: "nil request", req: nil, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "empty entity type", req: &TimeSeriesQueryRequest{StartTime: 1, EndTime: 2}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "zero start time", req: &TimeSeriesQueryRequest{EntityType: "metrics", EndTime: 100}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "zero end time", req: &TimeSeriesQueryRequest{EntityType: "metrics", StartTime: 100}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
+		{name: "end before start", req: &TimeSeriesQueryRequest{EntityType: "metrics", StartTime: 100, EndTime: 50}, wantCode: errors.ErrInvalidInput, wantStatus: "invalid"},
 		{name: "no qrdb client", req: validRange, wantCode: errors.ErrInternal},
-		{name: "raft read error", qrdb: true, req: validRange, wantCode: errors.ErrRaft},
+		{name: "raft read error", qrdb: true, qrdbErr: stderrors.New("raft read failed"), req: validRange, wantCode: errors.ErrRaft, wantStatus: "error"},
+		{name: "success", qrdb: true, req: validRange, wantStatus: "success"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := &quicBaaS{logger: createTestLogger(t)}
+			svc := &quicBaaS{logger: createTestLogger(t), config: &ServiceConfig{EnableMetrics: true}}
+			svc.initMetrics()
 			if tt.qrdb {
-				svc.qrdbClient = newSvcBoostMockQRDBProvider(nil, stderrors.New("raft read failed"))
+				svc.qrdbClient = newSvcBoostMockQRDBProvider(nil, tt.qrdbErr)
 			}
 			tsSvc := &timeSeriesService{svc: svc}
 
-			stream := make(chan *TimeSeriesQueryResponse, 1)
+			before := readServiceRequestMetrics(t, "TimeSeriesQuery")
+			stream := make(chan *TimeSeriesQueryResponse, 16)
 			err := tsSvc.TimeSeriesQuery(tenantctx.WithSystem(context.Background()), tt.req, stream)
-			require.Error(t, err)
+			assertServiceRequestMetricsDelta(t, before, readServiceRequestMetrics(t, "TimeSeriesQuery"), tt.wantStatus)
 
+			if tt.wantCode == 0 {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
 			qbErr, ok := err.(*errors.QBError)
 			require.True(t, ok)
 			assert.Equal(t, tt.wantCode, qbErr.Code)
