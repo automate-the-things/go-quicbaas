@@ -30,7 +30,7 @@ func TestSignRequestForOpts(t *testing.T) {
 	}{
 		{"plain hash is PKCS1v15", crypto.SHA256, "", 0},
 		{"PSS salt equals hash", &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}, service.SignaturePaddingPSS, 0},
-		{"PSS salt auto", &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto}, service.SignaturePaddingPSS, 222},
+		{"PSS salt auto", &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto}, service.SignaturePaddingPSS, service.PSSSaltLengthAuto},
 		{"PSS explicit salt kept", &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: 20}, service.SignaturePaddingPSS, 20},
 	}
 
@@ -70,18 +70,20 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 		t.Fatalf("GenerateKey 1024: %v", err)
 	}
 
+	// Auto is sent as -1 whatever the key size and hash: the server's
+	// signer chooses the salt under its own (e.g. FIPS) policy.
 	auto := []struct {
-		name     string
-		pub      *rsa.PublicKey
-		hash     crypto.Hash
-		wantSalt int
+		name string
+		pub  *rsa.PublicKey
+		hash crypto.Hash
 	}{
-		{"RSA-2048 SHA-256", &rsa2048.PublicKey, crypto.SHA256, 222},
-		{"RSA-2048 SHA-512", &rsa2048.PublicKey, crypto.SHA512, 190},
-		{"RSA-1024 SHA-512", &rsa1024.PublicKey, crypto.SHA512, 62},
+		{"RSA-2048 SHA-256", &rsa2048.PublicKey, crypto.SHA256},
+		{"RSA-2048 SHA-384", &rsa2048.PublicKey, crypto.SHA384},
+		{"RSA-2048 SHA-512", &rsa2048.PublicKey, crypto.SHA512},
+		{"RSA-1024 SHA-512", &rsa1024.PublicKey, crypto.SHA512},
 	}
 	for _, tc := range auto {
-		t.Run("auto "+tc.name, func(t *testing.T) {
+		t.Run("PSS auto sends -1 "+tc.name, func(t *testing.T) {
 			digest := make([]byte, tc.hash.Size())
 			req, err := signRequestForOpts("key-1", tc.pub, digest,
 				&rsa.PSSOptions{Hash: tc.hash, SaltLength: rsa.PSSSaltLengthAuto})
@@ -91,8 +93,8 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 			if req.Padding != service.SignaturePaddingPSS {
 				t.Errorf("Padding = %q, want PSS", req.Padding)
 			}
-			if req.PSSSaltLength != tc.wantSalt {
-				t.Errorf("PSSSaltLength = %d, want %d", req.PSSSaltLength, tc.wantSalt)
+			if req.PSSSaltLength != service.PSSSaltLengthAuto {
+				t.Errorf("PSSSaltLength = %d, want %d (automatic)", req.PSSSaltLength, service.PSSSaltLengthAuto)
 			}
 		})
 	}
@@ -135,33 +137,18 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 		}
 	})
 
-	t.Run("auto salt agrees with crypto/rsa", func(t *testing.T) {
+	t.Run("PSS auto request carries the wire sentinel", func(t *testing.T) {
 		sum := sha256.Sum256([]byte("pss auto salt"))
-		digest := sum[:]
-		req, err := signRequestForOpts("key-1", &rsa2048.PublicKey, digest,
+		req, err := signRequestForOpts("key-1", &rsa2048.PublicKey, sum[:],
 			&rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto})
 		if err != nil {
 			t.Fatalf("signRequestForOpts: %v", err)
 		}
-
-		sig, err := rsa.SignPSS(rand.Reader, rsa2048, crypto.SHA256, digest,
-			&rsa.PSSOptions{SaltLength: req.PSSSaltLength, Hash: crypto.SHA256})
-		if err != nil {
-			t.Fatalf("SignPSS with sent salt: %v", err)
+		if req.PSSSaltLength != -1 {
+			t.Errorf("PSSSaltLength = %d, want -1", req.PSSSaltLength)
 		}
-		if err := rsa.VerifyPSS(&rsa2048.PublicKey, crypto.SHA256, digest, sig,
-			&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: crypto.SHA256}); err != nil {
-			t.Errorf("VerifyPSS auto of sent-salt signature: %v", err)
-		}
-
-		autoSig, err := rsa.SignPSS(rand.Reader, rsa2048, crypto.SHA256, digest,
-			&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: crypto.SHA256})
-		if err != nil {
-			t.Fatalf("SignPSS auto: %v", err)
-		}
-		if err := rsa.VerifyPSS(&rsa2048.PublicKey, crypto.SHA256, digest, autoSig,
-			&rsa.PSSOptions{SaltLength: req.PSSSaltLength, Hash: crypto.SHA256}); err != nil {
-			t.Errorf("VerifyPSS with sent salt of auto signature: %v", err)
+		if !req.PreHashed {
+			t.Error("PreHashed = false, want true")
 		}
 	})
 }

@@ -85,8 +85,7 @@ func (e *ErrSignerUnsupportedHash) Error() string {
 
 // ErrSignerPSSSaltLength is returned by QuicBaaSSigner.Sign when the
 // *rsa.PSSOptions salt length cannot be sent: a negative value other than
-// rsa.PSSSaltLengthAuto or rsa.PSSSaltLengthEqualsHash, or an automatic salt
-// the key is too small for.
+// rsa.PSSSaltLengthAuto or rsa.PSSSaltLengthEqualsHash.
 type ErrSignerPSSSaltLength struct {
 	SaltLength int
 }
@@ -205,10 +204,11 @@ func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts
 
 // signRequestForOpts builds the pre-hashed sign request for a crypto.Signer
 // call. *rsa.PSSOptions selects RSA-PSS padding: PSSSaltLengthEqualsHash
-// sends salt 0 (equal to the hash length), PSSSaltLengthAuto sends the
-// largest salt the RSA key pub allows, as crypto/rsa does, and a positive
-// salt length is kept. Auto on a non-RSA key, any other negative salt length
-// and an Auto salt below 1 are refused.
+// sends salt 0 (equal to the hash length), PSSSaltLengthAuto sends
+// service.PSSSaltLengthAuto (-1) so the server's signer chooses the salt under
+// its runtime policy (the hash length in FIPS mode), and a positive salt
+// length is kept. Auto on a non-RSA key and any other negative salt length
+// are refused.
 func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*sdkcrypto.SignRequest, error) {
 	hashAlg, ok := hashToAlgorithm[opts.HashFunc()]
 	if !ok {
@@ -230,15 +230,10 @@ func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts 
 		case pss.SaltLength == rsa.PSSSaltLengthEqualsHash:
 			req.PSSSaltLength = 0
 		case pss.SaltLength == rsa.PSSSaltLengthAuto:
-			rsaPub, ok := pub.(*rsa.PublicKey)
-			if !ok {
+			if _, ok := pub.(*rsa.PublicKey); !ok {
 				return nil, &ErrUnsupportedKeyType{KeyID: keyID, KeyType: publicKeyTypeName(pub)}
 			}
-			salt := (rsaPub.N.BitLen()-1+7)/8 - 2 - opts.HashFunc().Size()
-			if salt < 1 {
-				return nil, &ErrSignerPSSSaltLength{SaltLength: salt}
-			}
-			req.PSSSaltLength = salt
+			req.PSSSaltLength = service.PSSSaltLengthAuto
 		default:
 			return nil, &ErrSignerPSSSaltLength{SaltLength: pss.SaltLength}
 		}
