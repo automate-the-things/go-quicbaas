@@ -8,13 +8,7 @@ GO_VERSION := 1.27.4
 GOLANGCI_VERSION := v2.14.0
 GOLANGCI_HELD_RELEASE := v2.15.0
 # gosec pin; an unpinned gosec changes findings without a commit.
-# Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
-# golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
-# chunks it type-checks apart, so pkg/orchestration (236 files) fails with
-# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it;
-# the currency check accepts the pin only while v2.30.0 is gosec's latest release.
-GOSEC_VERSION := v2.29.0
-GOSEC_HELD_RELEASE := v2.30.0
+GOSEC_VERSION := v2.30.0
 # Pins the tool; govulncheck fetches its database at run time.
 GOVULNCHECK_VERSION := v1.10.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.
@@ -23,9 +17,9 @@ GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
 GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
-TRIVY_VERSION := v0.76.2
-TRIVY_SHA256_X86_64 := bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
-TRIVY_SHA256_AARCH64 := ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+TRIVY_VERSION := v0.77.0
+TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
 GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
