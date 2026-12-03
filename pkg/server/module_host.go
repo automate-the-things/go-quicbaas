@@ -402,7 +402,8 @@ type moduleRoute struct {
 // moduleRoutes is what a dry run of one module's RegisterHTTP produced.
 // declared routes went through the permission-recording Handle/HandlePublic;
 // bypassed routes were put straight onto the embedded chi.Router and carry no
-// permission declaration at all.
+// permission declaration at all. bypassed is sorted by (pattern, method), so
+// the route a refusal names does not depend on chi's walk order.
 type moduleRoutes struct {
 	declared []moduleRoute
 	bypassed []moduleRoute
@@ -489,6 +490,16 @@ func captureModuleRoutes(m qrdbsdk.ServiceModule, routesAlreadyMounted bool) (ou
 	if walkErr != nil {
 		return moduleRoutes{}, &HostModuleRouterInspectionError{Module: name, Cause: walkErr}
 	}
+	// chi.Walk visits a node's methods in map order, so two methods put
+	// directly on one path come back in either order. Sort by (pattern,
+	// method) so the first bypass route, which names the refusal, is stable.
+	sort.Slice(out.bypassed, func(i, j int) bool {
+		a, b := out.bypassed[i], out.bypassed[j]
+		if a.pattern != b.pattern {
+			return a.pattern < b.pattern
+		}
+		return a.method < b.method
+	})
 	return out, nil
 }
 

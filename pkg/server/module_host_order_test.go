@@ -115,6 +115,30 @@ func TestAssertNoHostModuleRouteConflicts_FoldedMountedRouteKeepsFirstOwner(t *t
 	assert.Equal(t, "h", conflict.Module)
 }
 
+// TestAssertNoHostModuleRouteConflicts_BypassMethodsAreOrderIndependent
+// checks that a host module putting two methods directly on one path is
+// refused naming the method that sorts first, whatever order chi.Walk
+// reports them in.
+func TestAssertNoHostModuleRouteConflicts_BypassMethodsAreOrderIndependent(t *testing.T) {
+	hosts := []qrdbsdk.ServiceModule{
+		&bypassModule{name: "h", routes: []hostTestRoute{
+			{method: http.MethodPost, pattern: "/api/v1/h/items"},
+			{method: http.MethodGet, pattern: "/api/v1/h/items"},
+		}},
+	}
+	for i := 0; i < 50; i++ {
+		var bypass *HostModuleUnregisteredRouteError
+		require.ErrorAs(t, assertNoHostModuleRouteConflicts(nil, hosts), &bypass)
+		require.Equal(t, http.MethodGet, bypass.Method, "run %d", i)
+		require.Equal(t, "/api/v1/h/items", bypass.Pattern, "run %d", i)
+	}
+
+	var bypass *HostModuleUnregisteredRouteError
+	require.ErrorAs(t, guardOutcome(t, nil, hosts), &bypass)
+	assert.Equal(t, "h", bypass.Module)
+	assert.Equal(t, http.MethodGet, bypass.Method)
+}
+
 // Modules that do not overlap compose cleanly in every order.
 func TestAssertNoHostModuleRouteConflicts_DisjointIsOrderIndependent(t *testing.T) {
 	err := guardOutcome(t,
