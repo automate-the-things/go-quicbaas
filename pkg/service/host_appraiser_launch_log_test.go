@@ -203,12 +203,12 @@ func TestAppraiseHost_ForgedLaunchLogIsRecordedAsFailed(t *testing.T) {
 	})
 }
 
-// TestAppraiseHost_BootBaselineAdmitsALoggedLaunch checks that a baseline of
-// boot registers only admits a measured launch whose register the launch log
-// replays from the reset value: the launch register is judged by the log, not
-// by a fixed cumulative digest, while the boot registers are still judged by
-// the baseline.
-func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
+// TestAppraiseHost_BootBaselineRefusesAnUnapprovedLaunch checks that a
+// baseline of boot registers only does not admit a measured launch, however
+// consistently the launch log replays it from the reset value: log
+// consistency alone does not authorize a launch, so the signed reference
+// values must list it. The boot registers are still judged by the baseline.
+func TestAppraiseHost_BootBaselineRefusesAnUnapprovedLaunch(t *testing.T) {
 	w, appraiser := newHostAppraiserWorld(t)
 	log, launched := realLaunchLog(t)
 	zero := make([]byte, sha256.Size)
@@ -226,8 +226,13 @@ func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
 		return appraisal
 	}
 
-	if appraisal := appraise(t, map[uint32][]byte{7: zero, 16: launched}, log); !appraisal.Verified {
-		t.Fatalf("appraisal = %+v: a boot baseline must admit a launch the log replays from reset", appraisal)
+	appraisal := appraise(t, map[uint32][]byte{7: zero, 16: launched}, log)
+	if appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a boot baseline must not admit a launch the reference values do not approve", appraisal)
+	}
+	failure := failureOf(appraisal, AppraisalCheckBaseline)
+	if failure == nil || !strings.Contains(failure.Reason, "PCR 16") {
+		t.Fatalf("failures %+v: want a baseline failure naming PCR 16", appraisal.Failures)
 	}
 
 	t.Run("NonZeroAnchorIsRefused", func(t *testing.T) {
@@ -281,4 +286,25 @@ func TestAppraiseHost_BootBaselineAdmitsALoggedLaunch(t *testing.T) {
 			t.Fatalf("appraisal = %+v: a launch the reference values list must verify", appraisal)
 		}
 	})
+}
+
+// TestAppraiseHost_BootBaselineWithLaunchApprovalAdmits pins the positive
+// twin: boot reference values that also list the launch's from-reset value
+// admit a launch the log replays from reset.
+func TestAppraiseHost_BootBaselineWithLaunchApprovalAdmits(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	log, launched := realLaunchLog(t)
+	zero := make([]byte, sha256.Size)
+	w.putReferenceValues(t, "boot-approved-launch", map[uint32][]byte{7: zero, 16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{7: zero, 16: launched}, "boot-approved-launch")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = log
+	appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if !appraisal.Verified {
+		t.Fatalf("appraisal = %+v: reference values approving the launch must admit it", appraisal)
+	}
 }
