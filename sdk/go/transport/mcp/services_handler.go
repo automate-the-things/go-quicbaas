@@ -22,8 +22,9 @@ import (
 
 // The service plane over MCP: the quicbaas_services_{deploy,redeploy,
 // undeploy,start,stop,resume,restart,get,list} tools of
-// pkg/api/mcp/services_tools.go. The signed manifest crosses as
-// {"manifest":{"payload","key_id","signature"}}, the byte fields base64 as
+// pkg/api/mcp/services_tools.go. Deploy's signed manifest crosses as
+// {"manifest":{"payload","key_id","signature"}} and Redeploy's signed release
+// as {"release":{"payload","key_id","signature"}}, the byte fields base64 as
 // encoding/json writes them on both sides.
 
 // isMCPServicesService reports whether the service name targets the service
@@ -36,13 +37,21 @@ func isMCPServicesService(service string) bool {
 func servicesArguments(method string, req interface{}) (map[string]interface{}, error) {
 	op := "mcp.services." + method
 	switch method {
-	case "Deploy", "Redeploy":
+	case "Deploy":
 		r, ok := req.(*servicesclient.DeployRequest)
 		if !ok || r == nil || r.Manifest == nil {
 			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.DeployRequest with a manifest")
 		}
 		return map[string]interface{}{"manifest": map[string]interface{}{
 			"payload": r.Manifest.Payload, "key_id": r.Manifest.KeyID, "signature": r.Manifest.Signature,
+		}}, nil
+	case "Redeploy":
+		r, ok := req.(*servicesclient.RedeployRequest)
+		if !ok || r == nil || r.Release == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.RedeployRequest with a release")
+		}
+		return map[string]interface{}{"release": map[string]interface{}{
+			"payload": r.Release.Payload, "key_id": r.Release.KeyID, "signature": r.Release.Signature,
 		}}, nil
 	case "Undeploy", "Start", "Stop", "Resume", "Restart", "Get":
 		r, ok := req.(*servicesclient.NameRequest)

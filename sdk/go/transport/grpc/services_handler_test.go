@@ -59,6 +59,11 @@ func signedRequest(t *testing.T, rt *serviceplanetest.Runtime, tenant, name stri
 	return &servicesclient.DeployRequest{Manifest: &servicesclient.SignedManifest{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature}}
 }
 
+func releaseRequest(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *servicesclient.RedeployRequest {
+	sr := rt.SignRelease(t, tenant, name)
+	return &servicesclient.RedeployRequest{Release: &servicesclient.SignedRelease{Payload: sr.Payload, KeyID: sr.KeyID, Signature: sr.Signature}}
+}
+
 func callServices(t *testing.T, conn *grpc.ClientConn, method string, req interface{}) (*servicesclient.Record, error) {
 	t.Helper()
 	out, err := handleServicesRequest(context.Background(), conn, method, req)
@@ -89,7 +94,7 @@ func TestGRPCServices_TheSevenVerbs(t *testing.T) {
 			t.Fatalf("%s -> %+v, %v", step.method, rec, err)
 		}
 	}
-	if rec, err = callServices(t, conn, "Redeploy", signedRequest(t, rt, "acme", "web")); err != nil || rec.Revision != 2 {
+	if rec, err = callServices(t, conn, "Redeploy", releaseRequest(t, rt, "acme", "web")); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
 	list, err := handleServicesRequest(context.Background(), conn, "List", &servicesclient.ListRequest{})

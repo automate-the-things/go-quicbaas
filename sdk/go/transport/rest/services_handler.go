@@ -48,17 +48,23 @@ var servicesNamedRoutes = map[string]struct{ method, suffix string }{
 func (t *Transport) handleServicesRequest(ctx context.Context, method string, req interface{}) (interface{}, error) {
 	op := "rest.services." + method
 	switch method {
-	case "Deploy", "Redeploy":
+	case "Deploy":
 		r, ok := req.(*servicesclient.DeployRequest)
 		if !ok || r == nil {
 			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.DeployRequest")
 		}
-		verb := http.MethodPost
-		if method == "Redeploy" {
-			verb = http.MethodPut
+		var rec servicesclient.Record
+		if err := t.doJSONRequest(ctx, http.MethodPost, "/api/v1/services", r, &rec); err != nil {
+			return nil, err
+		}
+		return &rec, nil
+	case "Redeploy":
+		r, ok := req.(*servicesclient.RedeployRequest)
+		if !ok || r == nil || r.Release == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.RedeployRequest with a release")
 		}
 		var rec servicesclient.Record
-		if err := t.doJSONRequest(ctx, verb, "/api/v1/services", r, &rec); err != nil {
+		if err := t.doJSONRequest(ctx, http.MethodPut, "/api/v1/services", r, &rec); err != nil {
 			return nil, err
 		}
 		return &rec, nil

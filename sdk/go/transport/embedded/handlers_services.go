@@ -58,6 +58,24 @@ func servicesManifestHandler(method string, verb func(service.ServicesService, c
 	}
 }
 
+// handleServicesRedeploy rolls a signed release of a deployed service.
+func handleServicesRedeploy(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
+	s, err := servicesOf(svc)
+	if err != nil {
+		return nil, err
+	}
+	r, ok := req.(*servicesclient.RedeployRequest)
+	if !ok || r == nil || r.Release == nil {
+		return nil, NewInvalidRequestTypeError(servicesService, "Redeploy", "*services.RedeployRequest", typeNameOf(req))
+	}
+	release := &serviceplane.SignedRelease{Payload: r.Release.Payload, KeyID: r.Release.KeyID, Signature: r.Release.Signature}
+	rec, err := s.Redeploy(ctx, &service.RedeployServiceRequest{Release: release})
+	if err != nil {
+		return nil, err
+	}
+	return servicesRecord(rec)
+}
+
 // servicesNameHandler serves a verb or read that addresses a service by name.
 func servicesNameHandler(method string, verb func(service.ServicesService, context.Context, *service.ServiceNameRequest) (*service.ServiceRecord, error)) handlerFunc {
 	return func(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {

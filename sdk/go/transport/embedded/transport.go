@@ -507,7 +507,7 @@ var unaryHandlers = map[string]handlerFunc{
 
 	// Service plane (#1687)
 	servicesService + "/Deploy":   servicesManifestHandler("Deploy", service.ServicesService.Deploy),
-	servicesService + "/Redeploy": servicesManifestHandler("Redeploy", service.ServicesService.Redeploy),
+	servicesService + "/Redeploy": handleServicesRedeploy,
 	servicesService + "/Undeploy": handleServicesUndeploy,
 	servicesService + "/Start":    servicesNameHandler("Start", service.ServicesService.Start),
 	servicesService + "/Stop":     servicesNameHandler("Stop", service.ServicesService.Stop),

@@ -82,7 +82,8 @@ func TestRESTServices_RoutesAndRecords(t *testing.T) {
 	if err := json.Unmarshal(rec.Manifest, &m); err != nil || m.Name != "web" {
 		t.Fatalf("manifest %s, %v", rec.Manifest, err)
 	}
-	if _, err := client.Redeploy(ctx, signed); err != nil {
+	release := &servicesclient.SignedRelease{Payload: []byte(`{"name":"web","revision":2}`), KeyID: "k", Signature: []byte{3, 4}}
+	if _, err := client.Redeploy(ctx, release); err != nil {
 		t.Fatal(err)
 	}
 	for _, verb := range []func(context.Context, string) (*servicesclient.Record, error){
@@ -122,6 +123,11 @@ func TestRESTServices_RoutesAndRecords(t *testing.T) {
 	if err := json.Unmarshal([]byte(got[0].body), &body); err != nil || body.Manifest.KeyID != "k" || string(body.Manifest.Payload) != `{"name":"web"}` {
 		t.Fatalf("deploy body %s, %v", got[0].body, err)
 	}
+	var redeploy struct{ Release servicesclient.SignedRelease }
+	if err := json.Unmarshal([]byte(got[1].body), &redeploy); err != nil || redeploy.Release.KeyID != "k" ||
+		string(redeploy.Release.Payload) != `{"name":"web","revision":2}` {
+		t.Fatalf("redeploy body %s, %v", got[1].body, err)
+	}
 }
 
 func TestRESTServices_RefusesUnknownMethodsAndWrongTypes(t *testing.T) {
@@ -135,5 +141,11 @@ func TestRESTServices_RefusesUnknownMethodsAndWrongTypes(t *testing.T) {
 	}
 	if _, err := tr.handleServicesRequest(context.Background(), "Start", &servicesclient.DeployRequest{}); err == nil {
 		t.Fatal("a deploy request started")
+	}
+	if _, err := tr.handleServicesRequest(context.Background(), "Redeploy", &servicesclient.DeployRequest{}); err == nil {
+		t.Fatal("a deploy request redeployed")
+	}
+	if _, err := tr.handleServicesRequest(context.Background(), "Redeploy", &servicesclient.RedeployRequest{}); err == nil {
+		t.Fatal("a redeploy without a release was sent")
 	}
 }
