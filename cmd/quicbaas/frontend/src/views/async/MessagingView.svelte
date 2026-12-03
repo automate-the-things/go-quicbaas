@@ -29,6 +29,8 @@
     MessagingStats,
     MessagingChannelStats,
     MessagingDedupStats,
+    MessagingSubscription,
+    SubscribeRequest,
   } from '@quicbaas/sdk';
   import { Megaphone, Plus, Send, RefreshCw, Trash2, X, Eye } from 'lucide-svelte';
   import EmptyState from '../../components/core/EmptyState.svelte';
@@ -224,6 +226,64 @@
 
   function formatUnixSeconds(sec: number): string {
     return sec ? formatDateTime(new Date(sec * 1000).toISOString()) : '—';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Subscribe form and in-session subscriptions
+  // ---------------------------------------------------------------------------
+
+  let subscribeChannel = $state('');
+  let subscribeKeyPrefix = $state('');
+  let subscribePut = $state(false);
+  let subscribeDelete = $state(false);
+  let subscribeDelta = $state(false);
+  let subscribing = $state(false);
+  let subscribeError = $state('');
+  // Subscriptions created in this UI session only (not persisted).
+  let subscriptions = $state<MessagingSubscription[]>([]);
+
+  async function handleSubscribe(): Promise<void> {
+    if (!subscribeChannel || subscribing) return;
+    subscribing = true;
+    subscribeError = '';
+    const req: SubscribeRequest = { channel: subscribeChannel };
+    const prefix = subscribeKeyPrefix.trim();
+    if (prefix) req.key_prefix = prefix;
+    const eventTypes: ('PUT' | 'DELETE')[] = [];
+    if (subscribePut) eventTypes.push('PUT');
+    if (subscribeDelete) eventTypes.push('DELETE');
+    if (eventTypes.length > 0) req.event_types = eventTypes;
+    if (subscribeDelta) req.delta_mode = true;
+    try {
+      const client = await getSDKClient();
+      const resp = await client.messaging.subscribe(req);
+      subscriptions = [resp.subscription, ...subscriptions];
+      showToast({ type: 'success', message: `Subscribed to "${req.channel}".` });
+    } catch (err: unknown) {
+      subscribeError = `Subscribe failed: ${errorMessage(err)}`;
+    } finally {
+      subscribing = false;
+    }
+  }
+
+  let subscriptionToRemove = $state<MessagingSubscription | null>(null);
+  let unsubscribing = $state(false);
+
+  async function confirmUnsubscribe(): Promise<void> {
+    if (!subscriptionToRemove) return;
+    const id = subscriptionToRemove.id;
+    unsubscribing = true;
+    try {
+      const client = await getSDKClient();
+      await client.messaging.unsubscribe(id);
+      subscriptions = subscriptions.filter((s) => s.id !== id);
+      showToast({ type: 'success', message: `Subscription ${id} removed.` });
+      subscriptionToRemove = null;
+    } catch (err: unknown) {
+      showToast({ type: 'error', message: `Unsubscribe failed: ${errorMessage(err)}` });
+    } finally {
+      unsubscribing = false;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -439,6 +499,96 @@
       </div>
     </section>
 
+    <!-- Subscribe -->
+    <section class="card bg-base-200 shadow-sm" aria-label="Subscribe">
+      <div class="card-body">
+        <h2 class="card-title text-base">Subscribe</h2>
+        <div class="flex flex-wrap items-end gap-4">
+          <label class="form-control w-56">
+            <div class="label"><span class="label-text">Channel</span></div>
+            <select
+              class="select select-bordered select-sm w-full"
+              aria-label="Subscribe channel"
+              bind:value={subscribeChannel}
+            >
+              <option value="">Select a channel…</option>
+              {#each channels as ch (ch.name)}
+                <option value={ch.name}>{`${ch.name} (${ch.subscribers} subscribers)`}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="form-control w-56">
+            <div class="label"><span class="label-text">Key prefix (optional)</span></div>
+            <input
+              class="input input-bordered input-sm w-full"
+              type="text"
+              aria-label="Key prefix"
+              placeholder="e.g. orders/"
+              bind:value={subscribeKeyPrefix}
+            />
+          </label>
+          <fieldset class="flex items-center gap-3">
+            <legend class="label-text mb-1">Event types</legend>
+            <label class="flex cursor-pointer items-center gap-1">
+              <input type="checkbox" class="checkbox checkbox-sm" bind:checked={subscribePut} />
+              <span class="label-text">PUT</span>
+            </label>
+            <label class="flex cursor-pointer items-center gap-1">
+              <input type="checkbox" class="checkbox checkbox-sm" bind:checked={subscribeDelete} />
+              <span class="label-text">DELETE</span>
+            </label>
+          </fieldset>
+          <label class="flex cursor-pointer items-center gap-1">
+            <input type="checkbox" class="checkbox checkbox-sm" bind:checked={subscribeDelta} />
+            <span class="label-text">Delta mode</span>
+          </label>
+          <button
+            class="btn btn-primary btn-sm gap-2"
+            onclick={() => { void handleSubscribe(); }}
+            disabled={!subscribeChannel || subscribing}
+          >
+            {#if subscribing}<span class="loading loading-spinner loading-xs"></span>{/if}
+            Subscribe
+          </button>
+        </div>
+
+        {#if subscribeError}
+          <div class="alert alert-error text-sm mt-2">{subscribeError}</div>
+        {/if}
+
+        <h3 class="mt-4 text-sm font-semibold">Active Subscriptions</h3>
+        {#if subscriptions.length > 0}
+          <table class="table table-sm" aria-label="Active Subscriptions">
+            <thead>
+              <tr><th>ID</th><th>Channel</th><th>Client ID</th><th>Created</th><th class="text-right"><span class="sr-only">Actions</span></th></tr>
+            </thead>
+            <tbody>
+              {#each subscriptions as sub (sub.id)}
+                <tr>
+                  <td class="font-mono text-xs">{sub.id}</td>
+                  <td>{sub.channel}</td>
+                  <td class="font-mono text-xs">{sub.client_id}</td>
+                  <td class="text-xs text-base-content/50">{formatUnixSeconds(sub.created_at)}</td>
+                  <td class="text-right">
+                    <button
+                      class="btn btn-xs btn-ghost text-error"
+                      onclick={() => { subscriptionToRemove = sub; }}
+                      aria-label={`Unsubscribe ${sub.id}`}
+                    >
+                      Unsubscribe
+                    </button>
+                  </td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+        <p class="text-xs text-base-content/50">
+          Subscriptions created in this session. Messages are not streamed to the browser.
+        </p>
+      </div>
+    </section>
+
     <!-- Recent Messages Log -->
     {#if sentMessages.length > 0}
       <section class="card bg-base-200 shadow-sm">
@@ -477,6 +627,26 @@
       </div>
     </div>
     <div class="modal-backdrop" onclick={() => { channelToDelete = null; }}></div>
+  </div>
+{/if}
+
+<!-- Unsubscribe Confirm Dialog -->
+{#if subscriptionToRemove}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Unsubscribe confirmation">
+    <div class="modal-box max-w-sm">
+      <h3 class="text-base font-semibold mb-2">Unsubscribe?</h3>
+      <p class="text-sm text-base-content/70">
+        Remove subscription <span class="font-mono font-semibold">{subscriptionToRemove.id}</span> from channel <span class="font-mono">{subscriptionToRemove.channel}</span>?
+      </p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => { subscriptionToRemove = null; }}>Cancel</button>
+        <button class="btn btn-error gap-2" onclick={confirmUnsubscribe} disabled={unsubscribing}>
+          {#if unsubscribing}<span class="loading loading-spinner loading-xs"></span>{/if}
+          Unsubscribe
+        </button>
+      </div>
+    </div>
+    <div class="modal-backdrop" onclick={() => { subscriptionToRemove = null; }}></div>
   </div>
 {/if}
 
