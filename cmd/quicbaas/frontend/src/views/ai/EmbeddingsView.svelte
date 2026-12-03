@@ -23,7 +23,11 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
-  import type { EmbeddingProviderInfo, GenerateEmbeddingResponse } from '@quicbaas/sdk';
+  import type {
+    EmbeddingCacheStats,
+    EmbeddingProviderInfo,
+    GenerateEmbeddingResponse,
+  } from '@quicbaas/sdk';
   import { Cpu, RefreshCw, Zap, Layers, Star } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
@@ -80,7 +84,63 @@
     }
   }
 
-  $effect(() => { void fetchProviders(); });
+  // ---------------------------------------------------------------------------
+  // Cache statistics state
+  // ---------------------------------------------------------------------------
+
+  let cacheStats = $state<EmbeddingCacheStats | null>(null);
+  let loadingCache = $state(false);
+  let cacheError = $state('');
+  let cacheNotConfigured = $state(false);
+
+  // isServiceUnavailable duck-types the SDK's APIError: a 503 means the
+  // server has no embedding service configured.
+  function isServiceUnavailable(err: unknown): boolean {
+    return (err as { status?: number } | null)?.status === 503;
+  }
+
+  async function fetchCacheStats(): Promise<void> {
+    loadingCache = true;
+    cacheError = '';
+    const timeout = setTimeout(() => {
+      if (loadingCache) {
+        loadingCache = false;
+        cacheError = 'Cache statistics timed out. Use Refresh to reload.';
+      }
+    }, LOAD_TIMEOUT_MS);
+    try {
+      const client = await getSDKClient();
+      cacheStats = await client.embeddings.getCacheStats();
+      cacheNotConfigured = false;
+    } catch (err: unknown) {
+      cacheStats = null;
+      if (isServiceUnavailable(err)) {
+        cacheNotConfigured = true;
+      } else {
+        const msg = err instanceof Error ? err.message : String(err);
+        cacheError = `Failed to load cache statistics: ${msg}`;
+      }
+    } finally {
+      clearTimeout(timeout);
+      loadingCache = false;
+    }
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+    if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  function refreshAll(): void {
+    void fetchProviders();
+    void fetchCacheStats();
+  }
+
+  $effect(() => {
+    void fetchProviders();
+    void fetchCacheStats();
+  });
 
   // ---------------------------------------------------------------------------
   // Generate embedding state
@@ -207,7 +267,7 @@
       {#snippet children()}
         <button
           class="btn btn-ghost btn-sm gap-2"
-          onclick={fetchProviders}
+          onclick={refreshAll}
           disabled={loadingProviders}
           aria-label="Refresh providers"
         >
@@ -307,6 +367,57 @@
               </tr>
             {/snippet}
           </DataTable>
+        {/if}
+      </div>
+    </section>
+
+    <!-- Cache Statistics -->
+    <section class="card bg-base-200 shadow-sm" aria-label="Cache Statistics">
+      <div class="card-body">
+        <div class="flex items-center justify-between">
+          <h2 class="card-title text-base">Cache Statistics</h2>
+        </div>
+
+        {#if cacheNotConfigured}
+          <div class="text-sm text-base-content/60">Cache not configured</div>
+        {:else if cacheError}
+          <div class="alert alert-error text-sm">{cacheError}</div>
+        {:else if loadingCache && !cacheStats}
+          <div class="flex justify-center py-6">
+            <span class="loading loading-spinner loading-md"></span>
+          </div>
+        {:else if cacheStats}
+          {#if !cacheStats.enabled}
+            <div class="badge badge-warning badge-sm">Cache disabled</div>
+          {/if}
+          <dl class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+            <div>
+              <dt class="text-base-content/60">Entries</dt>
+              <dd class="font-mono">{cacheStats.size.toLocaleString()} / {cacheStats.capacity.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Hit rate</dt>
+              <dd class="font-mono">{(cacheStats.hit_rate * 100).toFixed(1)}%</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Hits</dt>
+              <dd class="font-mono">{cacheStats.hits.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Misses</dt>
+              <dd class="font-mono">{cacheStats.misses.toLocaleString()}</dd>
+            </div>
+            <div>
+              <dt class="text-base-content/60">Evictions</dt>
+              <dd class="font-mono">{cacheStats.evictions.toLocaleString()}</dd>
+            </div>
+            {#if cacheStats.memory_bytes !== undefined}
+              <div>
+                <dt class="text-base-content/60">Memory</dt>
+                <dd class="font-mono">{formatBytes(cacheStats.memory_bytes)}</dd>
+              </div>
+            {/if}
+          </dl>
         {/if}
       </div>
     </section>
