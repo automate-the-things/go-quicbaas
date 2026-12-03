@@ -178,6 +178,29 @@ func TestDeep_AdminManager(t *testing.T) {
 	})
 }
 
+// countingAdminService counts GetAdminManager calls and fails each one.
+type countingAdminService struct {
+	service.QuicBaaS
+	calls int
+}
+
+func (s *countingAdminService) GetAdminManager(context.Context) (*iam.AdminManager, error) {
+	s.calls++
+	return nil, errDeepFail
+}
+
+// TestListActiveImpersonations_MissingUserIDStopsEarly holds the handler to
+// answering 400 without a user_id and never fetching the admin manager.
+func TestListActiveImpersonations_MissingUserIDStopsEarly(t *testing.T) {
+	svc := &countingAdminService{QuicBaaS: testutil.NewMockQuicBaaS()}
+	w := serveDeepCase(t, svc, deepCase{
+		name: "ListActiveImpersonations", method: http.MethodGet, target: "/i/active",
+		params: map[string]string{}, handle: (*IAMHandler).ListActiveImpersonations,
+	})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Zero(t, svc.calls, "GetAdminManager was called without a user_id")
+}
+
 func TestDeep_AppManager(t *testing.T) {
 	tenant := map[string]string{"tenant_id": "t1"}
 	app := map[string]string{"tenant_id": "t1", "client_id": "c1"}
