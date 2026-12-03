@@ -67,6 +67,13 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
 	}
+	// The settings that bind accounts take their further grants here as
+	// well as in the method table, so a server that serves this handler
+	// without the table's interceptor still decides them.
+	setsDomains := len(req.GetAllowedEmailDomains()) > 0
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), setsDomains, req.GetDefaultRoles())); err != nil {
+		return nil, err
+	}
 
 	provider := convertProtoToExternalProvider(req)
 
@@ -119,6 +126,12 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
+	}
+	// As in CreateProvider: an update names a domain list whenever the
+	// field is present, an empty list (clearing the stored one) included.
+	setsDomains := req.GetAllowedEmailDomains() != nil
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), setsDomains, req.GetDefaultRoles())); err != nil {
+		return nil, err
 	}
 
 	// Fetch existing provider to use as base for partial update
