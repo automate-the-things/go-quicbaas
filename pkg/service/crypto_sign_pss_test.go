@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto"
 	"crypto/elliptic"
 	"crypto/fips140"
@@ -18,6 +19,7 @@ import (
 
 	qbcrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
 func TestValidateSignRequest_Padding(t *testing.T) {
@@ -270,6 +272,61 @@ func TestCryptoSign_PSS_RefusesDisabledVersion(t *testing.T) {
 	resp, err = cryptoSvc.Sign(ctx, req)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.Signature)
+}
+
+// TestCryptoSign_ExplicitPKCS1v15_FailsClosed checks that an explicit
+// PKCS1V15 request is refused when the key algorithm cannot be confirmed.
+func TestCryptoSign_ExplicitPKCS1v15_FailsClosed(t *testing.T) {
+	ctx := systemTenantCtx()
+	req := func(keyID string) *SignRequest {
+		return &SignRequest{
+			KeyID:         keyID,
+			Message:       []byte("sign me"),
+			HashAlgorithm: HashAlgSHA256,
+			Padding:       SignaturePaddingPKCS1v15,
+		}
+	}
+
+	t.Run("missing key is not found", func(t *testing.T) {
+		manager, cleanup := realKMSManagerForTest(t)
+		defer cleanup()
+		cryptoSvc := newCryptoService(&mockCryptoManager{}, manager, newMockLogger(), nil)
+		resp, err := cryptoSvc.Sign(ctx, req("no-such-key"))
+		require.Error(t, err)
+		require.Nil(t, resp)
+		require.True(t, IsNotFound(err), "got %v", err)
+	})
+
+	t.Run("empty algorithm is invalid input", func(t *testing.T) {
+		manager := &mockKMSManager{getKeyFn: func(context.Context, string) (interface{}, error) {
+			return &kms.KeyMetadata{}, nil
+		}}
+		cryptoSvc := newCryptoService(&mockCryptoManager{}, manager, newMockLogger(), nil)
+		resp, err := cryptoSvc.Sign(ctx, req("unknown-alg-key"))
+		require.Error(t, err)
+		require.Nil(t, resp)
+		require.True(t, IsInvalidInput(err), "got %v", err)
+	})
+
+	t.Run("nil key manager is invalid input", func(t *testing.T) {
+		cryptoSvc := newCryptoService(&mockCryptoManager{}, nil, newMockLogger(), nil)
+		resp, err := cryptoSvc.Sign(ctx, req("any-key"))
+		require.Error(t, err)
+		require.Nil(t, resp)
+		require.True(t, IsInvalidInput(err), "got %v", err)
+	})
+
+	t.Run("RSA key still signs", func(t *testing.T) {
+		manager, cleanup := realKMSManagerForTest(t)
+		defer cleanup()
+		kmsSvc := newKMSService(manager, newMockLogger())
+		const keyName = "pkcs1-rsa-key"
+		generateRSASigningKeyForTest(t, kmsSvc, keyName)
+		cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+		resp, err := cryptoSvc.Sign(ctx, req(keyName))
+		require.NoError(t, err)
+		require.NotEmpty(t, resp.Signature)
+	})
 }
 
 // TestCryptoSign_PSSAuto_RealSoftwareBackend is the server half of the
