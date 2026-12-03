@@ -340,4 +340,35 @@ describe('TimeSeriesView', () => {
       URL.revokeObjectURL = origRevoke;
     }
   });
+
+  it('selecting cpu.usage loads its retention policy and shows the duration', async () => {
+    ts.getRetention.mockResolvedValue({ duration_seconds: 604800 });
+    render(TimeSeriesView);
+    await fireEvent.click(await screen.findByText('cpu.usage'));
+    await waitFor(() => expect(ts.getRetention).toHaveBeenCalledWith('cpu.usage'));
+    expect(await screen.findByText('7 days')).toBeInTheDocument();
+    expect(screen.getByLabelText('Retention duration')).toHaveValue(7);
+    expect(screen.getByLabelText('Retention duration unit')).toHaveValue('days');
+  });
+
+  it('shows "No policy set" when the metric has no retention policy', async () => {
+    render(TimeSeriesView);
+    await fireEvent.click(await screen.findByText('cpu.usage'));
+    await waitFor(() => expect(ts.getRetention).toHaveBeenCalledWith('cpu.usage'));
+    expect(await screen.findByText('No policy set')).toBeInTheDocument();
+  });
+
+  it('saving 30 days calls setRetention with duration_seconds 2592000', async () => {
+    render(TimeSeriesView);
+    await fireEvent.click(await screen.findByText('cpu.usage'));
+    await screen.findByText('No policy set');
+    await fireEvent.input(screen.getByLabelText('Retention duration'), { target: { value: '30' } });
+    await fireEvent.change(screen.getByLabelText('Retention duration unit'), { target: { value: 'days' } });
+    await fireEvent.click(screen.getByRole('button', { name: /^Save$/ }));
+    await waitFor(() => expect(ts.setRetention).toHaveBeenCalledTimes(1));
+    expect(ts.setRetention).toHaveBeenCalledWith(
+      'cpu.usage',
+      expect.objectContaining({ duration_seconds: 2592000 }),
+    );
+  });
 });

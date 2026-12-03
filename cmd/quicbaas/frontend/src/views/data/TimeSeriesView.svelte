@@ -26,7 +26,8 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import TimeSeriesChart from '../../components/data/TimeSeriesChart.svelte';
-  import type { TSGroupedResult, TSPoint, TSQueryRequest } from '@quicbaas/sdk';
+  import { untrack } from 'svelte';
+  import type { TSGroupedResult, TSPoint, TSQueryRequest, TSRetentionPolicy } from '@quicbaas/sdk';
   import { localInputToRFC3339, parseTagFilter, pointsToCSV, toLocalInput } from '../../lib/timeseries.ts';
   import { APIError } from '@quicbaas/sdk';
   import { Plus, Search, BarChart2, Trash2, LineChart, Download } from 'lucide-svelte';
@@ -198,6 +199,116 @@
       queryError = err instanceof Error ? err.message : String(err);
     } finally {
       querying = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Retention panel (per selected metric)
+  // ---------------------------------------------------------------------------
+
+  const UNIT_SECONDS = { hours: 3600, days: 86400 } as const;
+  type DurationUnit = keyof typeof UNIT_SECONDS;
+  const RETENTION_AGGREGATIONS = ['avg', 'sum', 'min', 'max', 'count'];
+
+  let retentionMetric = $state('');
+  let retentionPolicy = $state<TSRetentionPolicy | null>(null);
+  let retentionLoading = $state(false);
+  let retentionError = $state('');
+  let retentionSaving = $state(false);
+  let retDuration = $state<number | null>(null);
+  let retUnit = $state<DurationUnit>('days');
+  let retResolution = $state<number | null>(null);
+  let retAggregation = $state('');
+
+  function splitDuration(seconds: number): { value: number; unit: DurationUnit } {
+    if (seconds % UNIT_SECONDS.days === 0) return { value: seconds / UNIT_SECONDS.days, unit: 'days' };
+    return { value: seconds / UNIT_SECONDS.hours, unit: 'hours' };
+  }
+
+  function formatDuration(seconds: number): string {
+    const { value, unit } = splitDuration(seconds);
+    return `${value} ${value === 1 ? unit.slice(0, -1) : unit}`;
+  }
+
+  function fillRetentionForm(p: TSRetentionPolicy | null): void {
+    if (p) {
+      const d = splitDuration(p.duration_seconds);
+      retDuration = d.value;
+      retUnit = d.unit;
+      retResolution = p.resolution_seconds ?? null;
+      retAggregation = p.aggregation ?? '';
+    } else {
+      retDuration = null;
+      retUnit = 'days';
+      retResolution = null;
+      retAggregation = '';
+    }
+  }
+
+  async function loadRetention(metric: string): Promise<void> {
+    retentionMetric = metric;
+    retentionLoading = true;
+    retentionError = '';
+    retentionPolicy = null;
+    fillRetentionForm(null);
+    try {
+      const client = await getSDKClient();
+      const p = await client.timeseries.getRetention(metric);
+      if (retentionMetric !== metric) return; // a newer selection won
+      retentionPolicy = p;
+      fillRetentionForm(p);
+    } catch (err: unknown) {
+      if (retentionMetric === metric) retentionError = err instanceof Error ? err.message : String(err);
+    } finally {
+      if (retentionMetric === metric) retentionLoading = false;
+    }
+  }
+
+  // Load the policy when the query metric names a known metric (picked from
+  // the list or typed in full).
+  $effect(() => {
+    const m = queryMetric.trim();
+    const known = metrics.includes(m);
+    const disabled = subsystemDisabled;
+    untrack(() => {
+      if (disabled || !known) {
+        retentionMetric = '';
+        return;
+      }
+      if (m !== retentionMetric) void loadRetention(m);
+    });
+  });
+
+  async function saveRetention(): Promise<void> {
+    const metric = retentionMetric;
+    const n = Number(retDuration);
+    if (!metric) return;
+    if (retDuration === null || !Number.isFinite(n) || n <= 0) {
+      retentionError = 'Duration must be a positive number.';
+      return;
+    }
+    const policy: TSRetentionPolicy = { duration_seconds: Math.round(n * UNIT_SECONDS[retUnit]) };
+    if (retResolution !== null && String(retResolution) !== '') {
+      const r = Number(retResolution);
+      if (!Number.isInteger(r) || r <= 0) {
+        retentionError = 'Resolution must be a positive whole number of seconds.';
+        return;
+      }
+      policy.resolution_seconds = r;
+    }
+    if (retAggregation) policy.aggregation = retAggregation;
+
+    retentionSaving = true;
+    retentionError = '';
+    try {
+      const client = await getSDKClient();
+      await client.timeseries.setRetention(metric, policy);
+      retentionPolicy = policy;
+      showToast({ message: `Retention for "${metric}" saved.`, type: 'success' });
+    } catch (err: unknown) {
+      showToast({ message: err instanceof Error ? err.message : String(err), type: 'error' });
+    } finally {
+      retentionSaving = false;
     }
   }
 
@@ -485,6 +596,81 @@
             Query
           </button>
         </div>
+      </div>
+
+      <h2 class="text-sm font-semibold text-base-content/50 uppercase tracking-wider mt-6 mb-3">Retention</h2>
+      <div class="card bg-base-200" data-testid="ts-retention">
+        <fieldset class="card-body gap-3" disabled={subsystemDisabled || !retentionMetric}>
+          {#if !retentionMetric}
+            <div class="text-xs text-base-content/50">Select a metric to see its retention policy.</div>
+          {:else if retentionLoading}
+            <div class="flex justify-center py-2"><span class="loading loading-spinner loading-sm"></span></div>
+          {:else}
+            <div class="text-xs">
+              <span class="font-mono">{retentionMetric}</span>:
+              {#if retentionPolicy}
+                keep <span class="font-semibold">{formatDuration(retentionPolicy.duration_seconds)}</span>
+                {#if retentionPolicy.resolution_seconds}, {retentionPolicy.resolution_seconds}s resolution{/if}
+                {#if retentionPolicy.aggregation}, {retentionPolicy.aggregation}{/if}
+              {:else}
+                <span class="text-base-content/50">No policy set</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if retentionError}
+            <div class="alert alert-error text-xs">{retentionError}</div>
+          {/if}
+
+          <div class="flex gap-2 items-end">
+            <label class="form-control flex-1">
+              <div class="label py-1"><span class="label-text text-xs">Duration</span></div>
+              <input
+                type="number"
+                class="input input-bordered input-sm"
+                aria-label="Retention duration"
+                min="1"
+                step="any"
+                bind:value={retDuration}
+              />
+            </label>
+            <select class="select select-bordered select-sm" aria-label="Retention duration unit" bind:value={retUnit}>
+              <option value="hours">hours</option>
+              <option value="days">days</option>
+            </select>
+          </div>
+
+          <label class="form-control">
+            <div class="label py-1"><span class="label-text text-xs">Resolution (seconds, optional)</span></div>
+            <input
+              type="number"
+              class="input input-bordered input-sm"
+              aria-label="Retention resolution"
+              min="1"
+              step="1"
+              bind:value={retResolution}
+            />
+          </label>
+
+          <label class="form-control">
+            <div class="label py-1"><span class="label-text text-xs">Downsample aggregation</span></div>
+            <select class="select select-bordered select-sm" aria-label="Retention aggregation" bind:value={retAggregation}>
+              <option value="">none</option>
+              {#each RETENTION_AGGREGATIONS as a (a)}
+                <option value={a}>{a}</option>
+              {/each}
+            </select>
+          </label>
+
+          <button
+            class="btn btn-secondary btn-sm w-full"
+            onclick={() => { void saveRetention(); }}
+            disabled={retentionSaving || retentionLoading || subsystemDisabled || !retentionMetric}
+          >
+            {#if retentionSaving}<span class="loading loading-spinner loading-xs"></span>{/if}
+            Save
+          </button>
+        </fieldset>
       </div>
     </div>
   </div>
