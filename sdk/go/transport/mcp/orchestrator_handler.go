@@ -462,7 +462,7 @@ func decodeMCPStartJob(raw []byte) (interface{}, error) {
 func decodeMCPOrchestratorHealth(raw []byte) (interface{}, error) {
 	var wire struct {
 		Unhealthy *int `json:"unhealthy"`
-		Results   []struct {
+		Results   *[]struct {
 			SessionID string `json:"session_id"`
 			Healthy   bool   `json:"healthy"`
 		} `json:"results"`
@@ -487,8 +487,14 @@ func decodeMCPOrchestratorHealth(raw []byte) (interface{}, error) {
 		return nil, errors.Wrap(err, errors.CodeInternal,
 			"mcp.orchestrator.Health", "failed to decode MCP orchestrator health timestamp")
 	}
-	components := make(map[string]string, len(wire.Results))
-	for _, r := range wire.Results {
+	// A failed session lookup sends no results list (null or absent); a
+	// successful empty inventory sends []. Only the latter is a report.
+	if wire.Results == nil {
+		return nil, errors.NewInternal("mcp.orchestrator.Health",
+			"MCP orchestrator health result carries no results list")
+	}
+	components := make(map[string]string, len(*wire.Results))
+	for _, r := range *wire.Results {
 		state := "unhealthy"
 		if r.Healthy {
 			state = "healthy"
