@@ -17,12 +17,15 @@ package backup
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/util/id"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
@@ -34,6 +37,16 @@ const qrdbBackupRestartNode = "test-node1"
 // to node 1 and its qrdb backup client. The client is closed at test end.
 func newQRDBBackupTestClient(t *testing.T) quicbaas.QRDBBackupClient {
 	t.Helper()
+	bk, err := newQRDBBackupSDKClient(t).Storage().QRDBBackup()
+	require.NoError(t, err)
+	return bk
+}
+
+// newQRDBBackupSDKClient opens a system-admin SDK client to node 1. Its KV
+// writes carry no shard, so the service stores them on the platform shard,
+// the keyspace the durable backup covers.
+func newQRDBBackupSDKClient(t *testing.T) quicbaas.Client {
+	t.Helper()
 	tlsCfg, err := helpers.IntegrationTLSConfig()
 	require.NoError(t, err)
 	client, err := quicbaas.NewClient(helpers.GetClusterEndpoints()[0],
@@ -43,9 +56,7 @@ func newQRDBBackupTestClient(t *testing.T) quicbaas.QRDBBackupClient {
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	bk, err := client.Storage().QRDBBackup()
-	require.NoError(t, err)
-	return bk
+	return client
 }
 
 // TestQRDBBackupSurvivesNodeRestart creates a qrdb backup over the SDK's gRPC
@@ -62,11 +73,56 @@ func TestQRDBBackupSurvivesNodeRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
+	// A unique key on the platform shard: the backup must carry its value
+	// across the restart and the restore must put it back.
+	nonce := time.Now().UnixNano()
+	entityType := "qrdb_backup_restart"
+	entityID := id.HashString(fmt.Sprintf("qrdb-backup-restart-%d", nonce))
+	original := []byte(fmt.Sprintf("before-backup-%d", nonce))
+	changed := []byte(fmt.Sprintf("after-backup-%d", nonce))
+
+	kv := newQRDBBackupSDKClient(t).KV()
+	_, err := kv.Put(ctx, &service.PutRequest{
+		EntityType:  entityType,
+		ID:          entityID,
+		Data:        original,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cleanupCancel()
+		if _, err := newQRDBBackupSDKClient(t).KV().Delete(cleanupCtx, &service.DeleteRequest{
+			EntityType:  entityType,
+			ID:          entityID,
+			Consistency: service.ConsistencyLevelLinearizable,
+		}); err != nil {
+			t.Logf("delete key %s/%d: %v", entityType, entityID, err)
+		}
+	})
+
 	bk := newQRDBBackupTestClient(t)
 	info, err := bk.CreateBackup(ctx, &quicbaas.QRDBBackupRequest{})
 	require.NoError(t, err)
 	require.NotNil(t, info)
 	require.NotEmpty(t, info.ID)
+
+	// Change the key after the backup, so only a real restore brings back
+	// the original value.
+	_, err = kv.Put(ctx, &service.PutRequest{
+		EntityType:  entityType,
+		ID:          entityID,
+		Data:        changed,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	require.NoError(t, err)
+	cur, err := kv.Get(ctx, &service.GetRequest{
+		EntityType:  entityType,
+		ID:          entityID,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	require.NoError(t, err)
+	require.Equal(t, changed, cur.Data, "the overwrite must be visible before the restore")
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cleanupCancel()
@@ -107,4 +163,14 @@ func TestQRDBBackupSurvivesNodeRestart(t *testing.T) {
 
 	_, err = after.RestoreBackup(ctx, &quicbaas.QRDBRestoreRequest{BackupID: info.ID})
 	require.NoError(t, err)
+
+	// RestoreBackup returns after the restore completed: one read through a
+	// fresh client must see the value written before the backup.
+	restored, err := newQRDBBackupSDKClient(t).KV().Get(ctx, &service.GetRequest{
+		EntityType:  entityType,
+		ID:          entityID,
+		Consistency: service.ConsistencyLevelLinearizable,
+	})
+	require.NoError(t, err)
+	require.Equal(t, original, restored.Data, "the restore must recover the value written before the backup")
 }
