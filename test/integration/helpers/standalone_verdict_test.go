@@ -50,9 +50,9 @@ func TestStandaloneVerdict(t *testing.T) {
 		{
 			name: "every node answers with no leader",
 			probes: []standaloneProbe{
-				{endpoint: "n1:9000"},
-				{endpoint: "n2:9000"},
-				{endpoint: "n3:9000"},
+				{endpoint: "n1:9000", members: 1},
+				{endpoint: "n2:9000", members: 1},
+				{endpoint: "n3:9000", members: 1},
 			},
 			standalone: true,
 		},
@@ -60,9 +60,29 @@ func TestStandaloneVerdict(t *testing.T) {
 			name: "an error then an answer with no leader",
 			probes: []standaloneProbe{
 				{endpoint: "n1:9000", err: errStatus},
-				{endpoint: "n2:9000"},
+				{endpoint: "n2:9000", members: 1},
 			},
 			standalone: true,
+		},
+		{
+			name: "one answer listing 3 members and no leader, others errored",
+			probes: []standaloneProbe{
+				{endpoint: "n1:9000", err: errConnect},
+				{endpoint: "n2:9000", members: 3},
+				{endpoint: "n3:9000", err: errStatus},
+			},
+			wantErr: true,
+			errHas:  []string{"n2:9000", "3 members but no leader"},
+		},
+		{
+			name: "every node answers listing 3 members, no leader",
+			probes: []standaloneProbe{
+				{endpoint: "n1:9000", members: 3},
+				{endpoint: "n2:9000", members: 3},
+				{endpoint: "n3:9000", members: 3},
+			},
+			wantErr: true,
+			errHas:  []string{"3 members but no leader"},
 		},
 		{
 			name: "every probe errored",

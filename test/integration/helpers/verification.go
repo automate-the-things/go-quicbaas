@@ -1006,7 +1006,7 @@ func IsStandaloneMode(t *testing.T, endpoints []string) bool {
 			// The verdict would give the same answer; stop probing.
 			return false
 		}
-		probes = append(probes, standaloneProbe{endpoint: endpoint})
+		probes = append(probes, standaloneProbe{endpoint: endpoint, members: len(status.Members)})
 	}
 
 	standalone, err := standaloneVerdict(probes)
@@ -1021,14 +1021,18 @@ type standaloneProbe struct {
 	endpoint  string
 	err       error // connect or status error; nil when the node answered
 	hasLeader bool  // the answer named a leader (a member IsLeader, or LeaderID not "" and not "0")
+	members   int   // how many members the answer listed
 }
 
 // standaloneVerdict decides IsStandaloneMode's answer from the per-node probes.
-// Any answer naming a leader means the cluster runs consensus (false). If at
-// least one node answered and none named a leader, the cluster is standalone
-// (true). A node that did not answer says nothing about the cluster's mode, so
-// a run in which no node answered (or no node was probed) is an error: the
-// caller must fail rather than return early and skip its assertions.
+// Any answer naming a leader means the cluster runs consensus (false). The
+// cluster is standalone (true) only on positive evidence: at least one node
+// answered, and every answering node lists at most one member. An answer with
+// no leader that lists more than one member is a Raft member that has lost
+// quorum or an inconclusive probe, so it is an error rather than a verdict. A
+// node that did not answer says nothing about the cluster's mode, so a run in
+// which no node answered (or no node was probed) is an error: the caller must
+// fail rather than return early and skip its assertions.
 func standaloneVerdict(probes []standaloneProbe) (standalone bool, err error) {
 	if len(probes) == 0 {
 		return false, errors.New("no endpoints to probe")
@@ -1047,6 +1051,11 @@ func standaloneVerdict(probes []standaloneProbe) (standalone bool, err error) {
 	}
 	if !answered {
 		return false, fmt.Errorf("no node answered the cluster status probe: %w", errors.Join(errs...))
+	}
+	for _, p := range probes {
+		if p.err == nil && p.members > 1 {
+			return false, fmt.Errorf("%s lists %d members but no leader: quorum loss or an inconclusive probe", p.endpoint, p.members)
+		}
 	}
 	return true, nil
 }
