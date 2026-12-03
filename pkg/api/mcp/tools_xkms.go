@@ -638,8 +638,8 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"store_type": map[string]interface{}{"type": "string", "description": "Filter by store type (software, tpm2, pkcs11)"},
-				"algorithm":  map[string]interface{}{"type": "string", "description": "Filter by algorithm (RSA, ECDSA, Ed25519)"},
+				"store_type": map[string]interface{}{"type": "string", "description": "Filter by store type (software, tpm2, pkcs11); the embedded CA serves one bundle and refuses any filter as invalid input"},
+				"algorithm":  map[string]interface{}{"type": "string", "description": "Filter by algorithm (RSA, ECDSA, Ed25519); the embedded CA serves one bundle and refuses any filter as invalid input"},
 			},
 		},
 	})
@@ -650,7 +650,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"identity": map[string]interface{}{"type": "string", "description": "CA identity (CN), empty for default"},
+				"identity": map[string]interface{}{"type": "string", "description": "CA identity: the subject common name of a certificate in the CA chain; empty for the signing CA. An unknown identity is not found"},
 			},
 		},
 	})
