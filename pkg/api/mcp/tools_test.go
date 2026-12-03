@@ -4,6 +4,8 @@ package mcp
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -363,4 +365,34 @@ func TestExtendedUnknownTool(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.Contains(t, err.Error(), "unknown tool")
+}
+
+// TestExecuteTool_DebugLogOmitsArgValues checks that the debug line
+// ExecuteTool writes names the tool and its argument keys but never an
+// argument value, which can be a secret such as a spawn's env.
+func TestExecuteTool_DebugLogOmitsArgValues(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "mcp.log")
+	log, err := logger.New(logger.LogConfig{Level: "debug", Format: "json", Output: "file", File: logPath})
+	require.NoError(t, err)
+	svc := &extendedMockService{
+		embeddingSvc: &mockEmbeddingService{},
+		ollamaSvc:    &mockOllamaService{},
+		schedulerSvc: &mockSchedulerService{},
+		parameterSvc: &mockParameterStoreService{},
+		messagingSvc: &mockMessagingService{},
+	}
+	registry := NewToolRegistry(svc, log)
+
+	_, _ = registry.ExecuteTool(context.Background(), "quicbaas_orchestrator_spawn", map[string]interface{}{
+		"command": "true",
+		"env":     map[string]interface{}{"API_TOKEN": "s3cr3t-value"},
+	})
+
+	raw, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	logged := string(raw)
+	assert.Contains(t, logged, "quicbaas_orchestrator_spawn", "the debug line must name the tool")
+	assert.Contains(t, logged, "env", "the debug line must name the argument keys")
+	assert.NotContains(t, logged, "s3cr3t-value", "an argument value must never be logged")
+	assert.NotContains(t, logged, "API_TOKEN", "a nested argument key must never be logged")
 }

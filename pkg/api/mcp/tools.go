@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -941,9 +942,16 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
+	// Log the argument names only: a value can be a secret (a spawn's env,
+	// a password, a key).
+	argKeys := make([]string, 0, len(args))
+	for key := range args {
+		argKeys = append(argKeys, key)
+	}
+	sort.Strings(argKeys)
 	r.logger.WithFields(map[string]interface{}{
-		"tool": name,
-		"args": args,
+		"tool":     name,
+		"arg_keys": argKeys,
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present
