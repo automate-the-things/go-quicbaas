@@ -50,6 +50,15 @@ func tenantSeedRollbackChain() error {
 		"iam.CreateTenant", "failed to seed tenant built-in roles")
 }
 
+// tenantSeedRetiredChain is tenantSeedChain whose clean rollback deleted the
+// engine tenant, retiring its ID, as CreateTenant joins them.
+func tenantSeedRetiredChain() error {
+	quota := qberrors.Wrapf(&qrdbservice.NotLeaderError{ShardID: 1}, qberrors.ErrStorage, "iam.CheckQuota", "failed to get quota")
+	seed := &qrdbadapter.RoleSeedError{Role: "admin", TenantID: "t1", Cause: quota}
+	return qberrors.Wrapf(stderrors.Join(seed, &iam.TenantIDRetiredError{TenantID: "t1", Cause: seed}), qberrors.ErrInternal,
+		"iam.CreateTenant", "failed to seed tenant built-in roles")
+}
+
 // TestHandleServiceError_LeaderLoss pins that a qrdb leader election answers
 // 503 retryable wherever it sits in a server-class chain, and that a
 // request-class error keeps its own status (go-quicbaas#3006).
@@ -91,6 +100,14 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			wantRetry:  false,
 			wantCode:   qberrors.ErrInternal.String(),
 			notInBody:  []string{"t1", "not leader", "delete failed"},
+		},
+		{
+			name:       "a4_seed_rollback_retired_id_stays_500",
+			err:        tenantSeedRetiredChain(),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader", "retired"},
 		},
 		{
 			name:       "b_transport_not_leader_in_internal_chain",

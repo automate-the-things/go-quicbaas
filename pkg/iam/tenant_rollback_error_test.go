@@ -17,6 +17,10 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // failingRoleSeeder fails every role seed with err.
@@ -73,4 +77,153 @@ func TestCreateTenant_RollbackFailureIsTyped(t *testing.T) {
 			t.Fatalf("CreateTenant error = %v carries a *TenantRollbackError after a clean rollback", err)
 		}
 	})
+}
+
+// faultyEngine is an engine tenant provisioner whose steps fail on demand.
+type faultyEngine struct {
+	quotasErr, entitlementsErr, deleteErr error
+	created, deleted                      bool
+}
+
+func (e *faultyEngine) CreateTenant(context.Context, string, string, string) error {
+	e.created = true
+	return nil
+}
+
+func (e *faultyEngine) DeleteTenant(context.Context, string) error {
+	e.deleted = true
+	return e.deleteErr
+}
+
+func (e *faultyEngine) UpdateQuotas(context.Context, string, qrdbsdk.Quotas) error {
+	return e.quotasErr
+}
+
+func (e *faultyEngine) UpdateEntitlements(context.Context, string, qrdbsdk.Entitlements) error {
+	return e.entitlementsErr
+}
+
+// faultyDBProvisioner fails ProvisionTenant with err.
+type faultyDBProvisioner struct{ err error }
+
+func (p faultyDBProvisioner) ProvisionTenant(context.Context, string) error   { return p.err }
+func (p faultyDBProvisioner) DeprovisionTenant(context.Context, string) error { return nil }
+
+// faultyDEKProvisioner fails ProvisionDEK with err.
+type faultyDEKProvisioner struct{ err error }
+
+func (p faultyDEKProvisioner) ProvisionDEK(context.Context, string) error   { return p.err }
+func (p faultyDEKProvisioner) DeprovisionDEK(context.Context, string) error { return nil }
+
+// failingPromptSeeder fails every prompt seed with err.
+type failingPromptSeeder struct{ err error }
+
+func (s failingPromptSeeder) SeedTenant(context.Context, string) error { return s.err }
+
+// createFailingTenantStorage is the mock storage whose CreateTenant fails.
+type createFailingTenantStorage struct {
+	*mockTenantStorage
+	err error
+}
+
+func (s *createFailingTenantStorage) CreateTenant(context.Context, *Tenant) error { return s.err }
+
+// TestCreateTenant_FailureAfterEngineCreateIsReplayUnsafe proves every
+// failure after the engine tenant was created carries the rollback outcome:
+// a clean rollback retired the ID (*TenantIDRetiredError), a failed engine
+// delete is a *TenantRollbackError wrapping the delete failure. Either way a
+// same-ID replay cannot succeed, so the error is replay-unsafe.
+func TestCreateTenant_FailureAfterEngineCreateIsReplayUnsafe(t *testing.T) {
+	stepErr := errors.New("step met a leader election")
+	points := []struct {
+		name  string
+		setup func(m *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions)
+	}{
+		{"quotas", func(_ *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions) {
+			e.quotasErr = stepErr
+			opts.EngineQuotas = &qrdbsdk.Quotas{}
+		}},
+		{"entitlements", func(_ *DefaultTenantManager, e *faultyEngine, opts *CreateTenantOptions) {
+			e.entitlementsErr = stepErr
+			opts.EngineEntitlements = &qrdbsdk.Entitlements{}
+		}},
+		{"catalog_write", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.storage = &createFailingTenantStorage{mockTenantStorage: newMockTenantStorage(), err: stepErr}
+		}},
+		{"database_provision", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetProvisioner(faultyDBProvisioner{err: stepErr})
+		}},
+		{"dek", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetDEKProvisioner(faultyDEKProvisioner{err: stepErr})
+		}},
+		{"role_seed", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetRoleSeeder(failingRoleSeeder{err: stepErr})
+		}},
+		{"prompt_seed", func(m *DefaultTenantManager, _ *faultyEngine, _ *CreateTenantOptions) {
+			m.SetPromptSeeder(failingPromptSeeder{err: stepErr})
+		}},
+	}
+	for _, p := range points {
+		for _, deleteFails := range []bool{false, true} {
+			name := p.name + "/engine_delete_ok"
+			if deleteFails {
+				name = p.name + "/engine_delete_fails"
+			}
+			t.Run(name, func(t *testing.T) {
+				deleteErr := errors.New("engine tenant delete failed")
+				engine := &faultyEngine{}
+				if deleteFails {
+					engine.deleteErr = deleteErr
+				}
+				mgr := newTestTenantManager()
+				mgr.SetQRDBTenantProvisioner(engine)
+				opts := CreateTenantOptions{ID: "burnin", Name: "Burn-in"}
+				p.setup(mgr, engine, &opts)
+
+				_, err := mgr.CreateTenant(context.Background(), opts)
+				if !errors.Is(err, stepErr) {
+					t.Fatalf("CreateTenant error = %v, want it to wrap the step failure", err)
+				}
+				if !engine.deleted {
+					t.Fatal("the rollback did not delete the engine tenant")
+				}
+				if !IsReplayUnsafe(err) {
+					t.Errorf("CreateTenant error = %v is not replay-unsafe", err)
+				}
+				var retired *TenantIDRetiredError
+				var rollbackErr *TenantRollbackError
+				if deleteFails {
+					if !errors.As(err, &rollbackErr) || !errors.Is(err, deleteErr) {
+						t.Errorf("CreateTenant error = %v, want a *TenantRollbackError wrapping the delete failure", err)
+					}
+					return
+				}
+				if !errors.As(err, &retired) || retired.TenantID != "burnin" {
+					t.Errorf("CreateTenant error = %v, want a *TenantIDRetiredError for burnin", err)
+				}
+				if errors.As(err, &rollbackErr) {
+					t.Errorf("CreateTenant error = %v carries a *TenantRollbackError after a clean rollback", err)
+				}
+			})
+		}
+	}
+}
+
+// TestCreateTenant_EntitlementFailureKeepsForbidden proves the rollback
+// marker does not change the code a request-class engine error maps to.
+func TestCreateTenant_EntitlementFailureKeepsForbidden(t *testing.T) {
+	engine := &faultyEngine{entitlementsErr: &qrdbsdk.EntitlementError{TenantID: "burnin", Feature: "dedicated_wal"}}
+	mgr := newTestTenantManager()
+	mgr.SetQRDBTenantProvisioner(engine)
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{
+		ID: "burnin", Name: "Burn-in", EngineEntitlements: &qrdbsdk.Entitlements{},
+	})
+	if dberrors.Code(err) != dberrors.ErrForbidden {
+		t.Errorf("CreateTenant error = %v, want ErrForbidden", err)
+	}
+	var retired *TenantIDRetiredError
+	if !errors.As(err, &retired) {
+		t.Errorf("CreateTenant error = %v, want a *TenantIDRetiredError", err)
+	}
 }

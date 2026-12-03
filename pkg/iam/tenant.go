@@ -286,8 +286,8 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// BaaS operator wiring plan-tier limits at tenant creation time).
 		if opts.EngineQuotas != nil {
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", err)
+				rollback := m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, err, rollback))
 			}
 		}
 
@@ -295,8 +295,8 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// WAL features, barrier modes) when provided.
 		if opts.EngineEntitlements != nil {
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", err)
+				rollback := m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, err, rollback))
 			}
 		}
 	}
@@ -304,21 +304,22 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// Store the tenant in the BaaS-layer IAM storage.
 	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
 		// Roll back the engine-side tenant creation on BaaS storage failure.
+		var rollback error
 		if m.qrdbProvisioner != nil {
-			_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			rollback = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
 		}
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
+		return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, rollback)), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
 
 	// Provision tenant database infrastructure if a provisioner is configured.
 	if m.provisioner != nil {
 		if err := m.provisioner.ProvisionTenant(ctx, tenantID); err != nil {
 			// Roll back: delete the tenant record since provisioning failed.
-			_ = m.storage.DeleteTenant(ctx, tenantID)
+			rollback := []error{m.storage.DeleteTenant(ctx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
 			}
-			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
 	}
 
@@ -326,14 +327,15 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if m.dekProvisioner != nil {
 		if err := m.dekProvisioner.ProvisionDEK(ctx, tenantID); err != nil {
 			// Roll back: deprovision database and delete tenant record.
+			var rollback []error
 			if m.provisioner != nil {
-				_ = m.provisioner.DeprovisionTenant(ctx, tenantID)
+				rollback = append(rollback, m.provisioner.DeprovisionTenant(ctx, tenantID))
 			}
-			_ = m.storage.DeleteTenant(ctx, tenantID)
+			rollback = append(rollback, m.storage.DeleteTenant(ctx, tenantID))
 			if m.qrdbProvisioner != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(ctx, tenantID))
 			}
-			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
 	}
 
@@ -345,7 +347,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
 		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return nil, dberrors.Wrapf(errors.Join(err, tenantRollbackFailed(tenantID, m.rollbackCreate(ctx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, m.rollbackCreate(ctx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -361,7 +363,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 			if m.roleSeeder != nil {
 				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
 			}
-			return nil, dberrors.Wrapf(errors.Join(err, tenantRollbackFailed(tenantID, errors.Join(unseed, m.rollbackCreate(ctx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, errors.Join(unseed, m.rollbackCreate(ctx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
 		}
 	}
 
@@ -419,13 +421,54 @@ func (e *TenantRollbackError) Unwrap() error {
 // survive, so a replayed creation would meet it.
 func (e *TenantRollbackError) ReplayUnsafe() bool { return true }
 
-// tenantRollbackFailed returns nil for a clean rollback, else the rollback
-// failure as a *TenantRollbackError.
-func tenantRollbackFailed(tenantID string, rollback error) error {
-	if rollback == nil {
-		return nil
+// TenantIDRetiredError reports that the rollback of a failed tenant creation
+// deleted the engine tenant, which retires its ID for good: a replay of the
+// same creation cannot succeed and needs a new tenant ID. Callers must treat
+// it as terminal. Unwrap returns the failure that aborted the creation.
+type TenantIDRetiredError struct {
+	TenantID string
+	Cause    error
+}
+
+// Error implements error.
+func (e *TenantIDRetiredError) Error() string {
+	return "tenant ID " + e.TenantID + " was retired by the rollback of a failed creation; a new tenant ID is needed"
+}
+
+// Unwrap returns the failure that aborted the creation.
+func (e *TenantIDRetiredError) Unwrap() error {
+	return e.Cause
+}
+
+// ReplayUnsafe reports true: the retired ID can never be created again.
+func (e *TenantIDRetiredError) ReplayUnsafe() bool { return true }
+
+// createRollbackMarker returns what a creation that failed with cause after
+// its first write must carry about its rollback: a *TenantRollbackError when
+// the rollback failed, a *TenantIDRetiredError when it deleted the engine
+// tenant, and nil when it cleanly undid writes a same-ID replay can redo.
+func (m *DefaultTenantManager) createRollbackMarker(tenantID string, cause, rollback error) error {
+	if rollback != nil {
+		return &TenantRollbackError{TenantID: tenantID, Err: rollback}
 	}
-	return &TenantRollbackError{TenantID: tenantID, Err: rollback}
+	if m.qrdbProvisioner != nil {
+		return &TenantIDRetiredError{TenantID: tenantID, Cause: cause}
+	}
+	return nil
+}
+
+// joinIntoQBError attaches marker to err's *dberrors.QBError, so the error
+// keeps its code while carrying the marker. A nil marker leaves err as is.
+func joinIntoQBError(err, marker error) error {
+	if marker == nil {
+		return err
+	}
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) {
+		qbErr.Err = errors.Join(qbErr.Err, marker)
+		return err
+	}
+	return errors.Join(err, marker)
 }
 
 // GetTenant retrieves a tenant by ID.
