@@ -31,6 +31,8 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
       write:        vi.fn().mockResolvedValue(undefined),
       query:        vi.fn().mockResolvedValue({ points: [], count: 0 }),
       deleteSeries: vi.fn().mockResolvedValue(undefined),
+      getRetention: vi.fn().mockResolvedValue(null),
+      setRetention: vi.fn().mockResolvedValue(undefined),
     },
   }),
 }));
@@ -46,17 +48,38 @@ import { getSDKClient } from '../src/stores/sdkClient.ts';
 // Tests
 // ---------------------------------------------------------------------------
 
+type TSMock = Record<
+  'listMetrics' | 'write' | 'query' | 'deleteSeries' | 'getRetention' | 'setRetention',
+  ReturnType<typeof vi.fn>
+>;
+let ts: TSMock;
+
+const RFC3339_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
+
+async function clickQuery(): Promise<Record<string, unknown>> {
+  await waitFor(() => screen.getByText('cpu.usage'));
+  await fireEvent.input(screen.getByPlaceholderText('cpu.usage'), { target: { value: 'cpu.usage' } });
+  await fireEvent.click(screen.getByRole('button', { name: /^Query$/i }));
+  await waitFor(() => expect(ts.query).toHaveBeenCalledTimes(1));
+  return ts.query.mock.calls[0][0] as Record<string, unknown>;
+}
+
+function spanMs(req: Record<string, unknown>): number {
+  return Date.parse(String(req.end_time)) - Date.parse(String(req.start_time));
+}
+
 describe('TimeSeriesView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getSDKClient).mockResolvedValue({
-      timeseries: {
-        listMetrics:  vi.fn().mockResolvedValue(mockMetrics),
-        write:        vi.fn().mockResolvedValue(undefined),
-        query:        vi.fn().mockResolvedValue({ points: mockPoints, count: mockPoints.length }),
-        deleteSeries: vi.fn().mockResolvedValue(undefined),
-      },
-    } as never);
+    ts = {
+      listMetrics:  vi.fn().mockResolvedValue(mockMetrics),
+      write:        vi.fn().mockResolvedValue(undefined),
+      query:        vi.fn().mockResolvedValue({ points: mockPoints, count: mockPoints.length }),
+      deleteSeries: vi.fn().mockResolvedValue(undefined),
+      getRetention: vi.fn().mockResolvedValue(null),
+      setRetention: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.mocked(getSDKClient).mockResolvedValue({ timeseries: ts } as never);
   });
 
   it('renders the page heading "Time-Series"', async () => {
@@ -184,5 +207,52 @@ describe('TimeSeriesView', () => {
     await waitFor(() => screen.getByRole('alert'));
     const queryBtn = screen.getByRole('button', { name: /^Query$/i });
     expect(queryBtn).toBeDisabled();
+  });
+
+  it('Query sends an RFC 3339 range of the last hour by default, without start/end keys', async () => {
+    render(TimeSeriesView);
+    const req = await clickQuery();
+    expect(req.metric).toBe('cpu.usage');
+    expect(req.start_time).toMatch(RFC3339_UTC);
+    expect(req.end_time).toMatch(RFC3339_UTC);
+    expect(spanMs(req)).toBe(3_600_000);
+    expect(req).not.toHaveProperty('start');
+    expect(req).not.toHaveProperty('end');
+  });
+
+  it('passes aggregation and interval_seconds when chosen', async () => {
+    render(TimeSeriesView);
+    await waitFor(() => screen.getByText('cpu.usage'));
+    await fireEvent.change(screen.getByLabelText('Aggregation'), { target: { value: 'avg' } });
+    await fireEvent.change(screen.getByLabelText('Interval'), { target: { value: '300' } });
+    const req = await clickQuery();
+    expect(req).toEqual(expect.objectContaining({ aggregation: 'avg', interval_seconds: 300 }));
+  });
+
+  it('the "24h" preset makes the range 24 hours', async () => {
+    render(TimeSeriesView);
+    await waitFor(() => screen.getByText('cpu.usage'));
+    await fireEvent.click(screen.getByRole('button', { name: '24h' }));
+    const req = await clickQuery();
+    expect(spanMs(req)).toBe(86_400_000);
+  });
+
+  it('a tag filter host=web-01 passes tags', async () => {
+    render(TimeSeriesView);
+    await waitFor(() => screen.getByText('cpu.usage'));
+    await fireEvent.input(screen.getByLabelText('Tag filter'), { target: { value: 'host=web-01' } });
+    const req = await clickQuery();
+    expect(req.tags).toEqual({ host: 'web-01' });
+  });
+
+  it('confirming delete of cpu.usage calls deleteSeries with the metric', async () => {
+    render(TimeSeriesView);
+    await waitFor(() => screen.getByText('cpu.usage'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Delete series cpu.usage' }));
+    // The confirm <dialog> is shown by class, not the open attribute, so jsdom
+    // treats its contents as hidden from the accessibility tree.
+    await fireEvent.click(await screen.findByRole('button', { name: /^Delete$/, hidden: true }));
+    await waitFor(() => expect(ts.deleteSeries).toHaveBeenCalledTimes(1));
+    expect(ts.deleteSeries.mock.calls[0][0]).toBe('cpu.usage');
   });
 });

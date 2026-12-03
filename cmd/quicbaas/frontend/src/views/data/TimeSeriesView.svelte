@@ -15,7 +15,8 @@
 
 <!--
   TimeSeriesView lists known metrics, allows querying a metric over a time
-  range, and provides a write dialog for new data points.
+  range (presets, tag filter, aggregation, interval), and provides a write
+  dialog for new data points.
   Mirrors the `quicbaas timeseries write/query` CLI surface.
 -->
 <script lang="ts">
@@ -24,7 +25,8 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
-  import type { TSPoint } from '@quicbaas/sdk';
+  import type { TSPoint, TSQueryRequest } from '@quicbaas/sdk';
+  import { localInputToRFC3339, parseTagFilter, toLocalInput } from '../../lib/timeseries.ts';
   import { APIError } from '@quicbaas/sdk';
   import { Plus, Search, BarChart2, Trash2, LineChart } from 'lucide-svelte';
 
@@ -71,10 +73,47 @@
   // Query panel
   // ---------------------------------------------------------------------------
 
+  const HOUR_MS = 3_600_000;
+
+  // Range presets: start = now - preset, end = now.
+  const RANGE_PRESETS: { label: string; ms: number }[] = [
+    { label: '1h', ms: HOUR_MS },
+    { label: '24h', ms: 24 * HOUR_MS },
+    { label: '7d', ms: 7 * 24 * HOUR_MS },
+  ];
+
+  const AGGREGATIONS = ['avg', 'sum', 'min', 'max', 'count', 'percentile'];
+
+  const INTERVALS: { label: string; seconds: number }[] = [
+    { label: '1m', seconds: 60 },
+    { label: '5m', seconds: 300 },
+    { label: '1h', seconds: 3600 },
+    { label: '1d', seconds: 86400 },
+  ];
+
+  function rangeEndingNow(ms: number): { start: string; end: string } {
+    const now = new Date();
+    return { start: toLocalInput(new Date(now.getTime() - ms)), end: toLocalInput(now) };
+  }
+
+  // The range defaults to the last hour.
+  const initialRange = rangeEndingNow(HOUR_MS);
+
   let queryMetric = $state('');
-  let queryStart = $state('');
-  let queryEnd = $state('');
+  let queryStart = $state(initialRange.start);
+  let queryEnd = $state(initialRange.end);
+  let queryTags = $state('');
+  let queryAggregation = $state('');
+  let queryPercentile = $state(95);
+  let queryInterval = $state(0);
   let queryResults = $state<TSPoint[]>([]);
+  let queryAggregatedValue = $state<number | null>(null);
+
+  function applyPreset(ms: number): void {
+    const r = rangeEndingNow(ms);
+    queryStart = r.start;
+    queryEnd = r.end;
+  }
 
   // No rowKey: two points of one metric may share a timestamp, so the row's
   // position in the answer is its only identity — which is what the table
@@ -92,18 +131,43 @@
       queryError = 'Metric name is required.';
       return;
     }
+    let req: TSQueryRequest;
+    try {
+      req = {
+        metric: queryMetric.trim(),
+        start_time: localInputToRFC3339(queryStart),
+        end_time: localInputToRFC3339(queryEnd),
+      };
+      const tags = parseTagFilter(queryTags);
+      if (Object.keys(tags).length > 0) req.tags = tags;
+    } catch (err: unknown) {
+      queryError = err instanceof Error ? err.message : String(err);
+      return;
+    }
+    if (queryAggregation) {
+      req.aggregation = queryAggregation;
+      if (queryAggregation === 'percentile') {
+        const p = Number(queryPercentile);
+        if (!Number.isFinite(p) || p < 0 || p > 100) {
+          queryError = 'Percentile must be between 0 and 100.';
+          return;
+        }
+        req.percentile = p;
+      }
+    }
+    if (queryInterval > 0) req.interval_seconds = Number(queryInterval);
+
     querying = true;
     queryError = '';
     queryResults = [];
+    queryAggregatedValue = null;
     try {
       const client = await getSDKClient();
-      const resp = await client.timeseries.query({
-        metric: queryMetric.trim(),
-        start: queryStart || undefined,
-        end: queryEnd || undefined,
-      });
+      const resp = await client.timeseries.query(req);
       queryResults = resp.points;
-      if (resp.points.length === 0) {
+      if (resp.points.length === 0 && typeof resp.aggregated_value === 'number') {
+        queryAggregatedValue = resp.aggregated_value;
+      } else if (resp.points.length === 0) {
         queryError = 'No data points found for the given criteria.';
       }
     } catch (err: unknown) {
@@ -300,23 +364,84 @@
             />
           </label>
 
+          <div class="flex gap-1" role="group" aria-label="Time range presets">
+            {#each RANGE_PRESETS as p (p.label)}
+              <button
+                type="button"
+                class="btn btn-xs btn-outline flex-1"
+                onclick={() => applyPreset(p.ms)}
+                title={`Last ${p.label}`}
+              >{p.label}</button>
+            {/each}
+          </div>
+
           <label class="form-control">
-            <div class="label py-1"><span class="label-text text-xs">Start (ISO 8601)</span></div>
+            <div class="label py-1"><span class="label-text text-xs">Start (local time)</span></div>
             <input
               type="datetime-local"
               class="input input-bordered input-sm"
+              aria-label="Start"
               bind:value={queryStart}
             />
           </label>
 
           <label class="form-control">
-            <div class="label py-1"><span class="label-text text-xs">End (ISO 8601)</span></div>
+            <div class="label py-1"><span class="label-text text-xs">End (local time)</span></div>
             <input
               type="datetime-local"
               class="input input-bordered input-sm"
+              aria-label="End"
               bind:value={queryEnd}
             />
           </label>
+
+          <label class="form-control">
+            <div class="label py-1"><span class="label-text text-xs">Tag filter</span></div>
+            <input
+              type="text"
+              class="input input-bordered input-sm font-mono"
+              aria-label="Tag filter"
+              bind:value={queryTags}
+              placeholder="host=web-01,region=eu"
+            />
+          </label>
+
+          <div class="flex gap-2">
+            <label class="form-control flex-1">
+              <div class="label py-1"><span class="label-text text-xs">Aggregation</span></div>
+              <select class="select select-bordered select-sm" aria-label="Aggregation" bind:value={queryAggregation}>
+                <option value="">none</option>
+                {#each AGGREGATIONS as a (a)}
+                  <option value={a}>{a}</option>
+                {/each}
+              </select>
+            </label>
+
+            <label class="form-control flex-1">
+              <div class="label py-1"><span class="label-text text-xs">Interval</span></div>
+              <select class="select select-bordered select-sm" aria-label="Interval" bind:value={queryInterval}>
+                <option value={0}>none</option>
+                {#each INTERVALS as iv (iv.seconds)}
+                  <option value={iv.seconds}>{iv.label}</option>
+                {/each}
+              </select>
+            </label>
+          </div>
+
+          {#if queryAggregation === 'percentile'}
+            <label class="form-control">
+              <div class="label py-1"><span class="label-text text-xs">Percentile (0-100)</span></div>
+              <input
+                type="number"
+                class="input input-bordered input-sm"
+                aria-label="Percentile"
+                min="0"
+                max="100"
+                step="any"
+                bind:value={queryPercentile}
+              />
+            </label>
+          {/if}
 
           {#if queryError}
             <div class="alert alert-error text-xs">{queryError}</div>
@@ -339,6 +464,15 @@
       </div>
     </div>
   </div>
+
+  {#if queryAggregatedValue !== null}
+    <div class="stats bg-base-200 mb-6" data-testid="ts-aggregate">
+      <div class="stat">
+        <div class="stat-title">{queryAggregation || 'aggregate'} of "{queryMetric}"</div>
+        <div class="stat-value font-mono text-2xl">{queryAggregatedValue}</div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Results table -->
   {#if queryResults.length > 0}
