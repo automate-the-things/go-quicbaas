@@ -1292,20 +1292,12 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 		return nil, 0, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
 	}
 
-	// Sign with the current version: a rotated key's newest material lives
-	// under its versioned name, which must be this key's own version.
-	version := meta.Version
+	// Sign with the base key, as Sign, Verify and ExportPublicKey do, so a
+	// PSS signature always verifies with the exported public key.
+	const version = 1
 	signingKeyID := keyID
-	if version > 1 {
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
-			return nil, 0, err
-		}
-		signingKeyID = kb.buildVersionedKeyID(keyID, version)
-	} else {
-		version = 1
-		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
-			return nil, 0, err
-		}
+	if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
+		return nil, 0, err
 	}
 
 	// The backend check follows key resolution so that a missing key is
