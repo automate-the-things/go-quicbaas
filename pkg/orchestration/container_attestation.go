@@ -384,10 +384,10 @@ func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID st
 	r.launched[containerID] = digest
 	r.launchedMu.Unlock()
 	// The container is running: a failed save does not stop it. It fails
-	// safe, as after a restart the container is attested with the request's
-	// own configuration, which a configured launch does not match.
+	// safe, as after a restart the container has no binding and its
+	// attestation is refused.
 	if err := r.saveLaunchBindings(ctx); err != nil {
-		r.logger.Warnf("measured launch: container %s: %v; after a restart it is not attested with its launched configuration", containerID, err)
+		r.logger.Warnf("measured launch: container %s: %v; after a restart its attestation is refused", containerID, err)
 	}
 }
 
@@ -579,9 +579,19 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	// image digest and trust label still come from the request, so a
 	// request naming another image or label finds no launch. With a log
 	// store the binding is restored with the log, so a container launched
-	// before a same-boot restart keeps it.
+	// before a same-boot restart keeps it. A nonempty container ID with no
+	// binding (never launched measured by this runtime, removed, or its
+	// binding lost) is refused: the log is not searched on the request's
+	// configuration for it, so an invented ID cannot borrow another
+	// container's launch. An empty ID attests the request's own image and
+	// configuration against the log, naming no container.
 	if launched, ok := r.launchedConfig(containerID); ok {
 		configDigest = launched
+	} else if containerID != "" && spec.TrustLevel.RequiresMeasuredLaunch() {
+		return nil, &AttestationUnavailableError{
+			TrustLevel: spec.TrustLevel,
+			Reason:     "container was not launched measured by this node",
+		}
 	}
 
 	host, err := r.appraiseHostFor(ctx, spec)
