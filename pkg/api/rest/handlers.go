@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -1325,12 +1326,23 @@ func (s *Server) logServiceFailure(r *http.Request, err error) {
 	if s.logger == nil {
 		return
 	}
-	s.logger.WithFields(map[string]interface{}{
+	s.logger.WithFields(serviceFailureFields(r, err)).Error("service error returned to caller as a sanitized response")
+}
+
+// serviceFailureFields builds the log fields of a service failure. An error
+// carrying operator-only detail (iam.OperatorDetails, e.g. why a rollback
+// failed) adds it as operator_detail; that detail never reaches a response.
+func serviceFailureFields(r *http.Request, err error) map[string]interface{} {
+	fields := map[string]interface{}{
 		"component":  "rest-service-error",
 		"request_id": GetRequestID(r.Context()),
 		"path":       r.URL.Path,
 		"error":      err.Error(),
-	}).Error("service error returned to caller as a sanitized response")
+	}
+	if details := iam.OperatorDetails(err); len(details) > 0 {
+		fields["operator_detail"] = strings.Join(details, "; ")
+	}
+	return fields
 }
 
 // isLeaderLoss reports whether err carries a qrdb leader-loss error: the

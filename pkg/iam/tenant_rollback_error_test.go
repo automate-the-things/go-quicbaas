@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
@@ -263,5 +264,38 @@ func TestDeleteTenant_EngineCleanupLeaderLossIsTerminal(t *testing.T) {
 	}
 	if _, err := mgr.GetTenant(ctx, "burnin"); !dberrors.IsNotFound(err) {
 		t.Errorf("GetTenant after the failed delete = %v, want not found", err)
+	}
+}
+
+// TestCreateTenant_EntitlementRefusalHidesRollbackFailure proves an
+// entitlement refusal whose rollback failed keeps the refusal's own text as
+// its public reason, while the rollback failure stays reachable for the
+// replay decision and the operator's log.
+func TestCreateTenant_EntitlementRefusalHidesRollbackFailure(t *testing.T) {
+	entErr := &qrdbsdk.EntitlementError{TenantID: "burnin", Feature: "dedicated_wal"}
+	engine := &faultyEngine{entitlementsErr: entErr, deleteErr: errors.New("engine delete refused by peer node-b")}
+	mgr := newTestTenantManager()
+	mgr.SetQRDBTenantProvisioner(engine)
+
+	_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{
+		ID: "burnin", Name: "Burn-in", EngineEntitlements: &qrdbsdk.Entitlements{},
+	})
+	var qbErr *dberrors.QBError
+	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrForbidden {
+		t.Fatalf("CreateTenant error = %v, want ErrForbidden", err)
+	}
+	if qbErr.Err == nil || qbErr.Err.Error() != entErr.Error() {
+		t.Errorf("public reason = %v, want exactly %q", qbErr.Err, entErr.Error())
+	}
+	var rollbackErr *TenantRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Errorf("CreateTenant error = %v, want a *TenantRollbackError", err)
+	}
+	if !IsReplayUnsafe(err) {
+		t.Errorf("IsReplayUnsafe(%v) = false, want true", err)
+	}
+	details := strings.Join(OperatorDetails(err), "; ")
+	if !strings.Contains(details, "node-b") {
+		t.Errorf("OperatorDetails = %q, want the rollback failure", details)
 	}
 }

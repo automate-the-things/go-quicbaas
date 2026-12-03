@@ -30,3 +30,37 @@ func IsReplayUnsafe(err error) bool {
 	var marker ReplayUnsafe
 	return errors.As(err, &marker) && marker.ReplayUnsafe()
 }
+
+// OperatorDetail is implemented by an error that carries detail meant for
+// the operator's log and never for a public response, e.g. why a rollback
+// failed.
+type OperatorDetail interface {
+	OperatorDetail() string
+}
+
+// OperatorDetails walks err's whole tree (single and joined unwraps) and
+// returns the OperatorDetail of each error implementing it, in tree order.
+func OperatorDetails(err error) []string {
+	var details []string
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		if d, ok := e.(OperatorDetail); ok {
+			if text := d.OperatorDetail(); text != "" {
+				details = append(details, text)
+			}
+		}
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, inner := range u.Unwrap() {
+				walk(inner)
+			}
+		}
+	}
+	walk(err)
+	return details
+}

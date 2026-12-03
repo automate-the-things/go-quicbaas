@@ -481,6 +481,11 @@ func (e *TenantRollbackError) Unwrap() error {
 // survive, so a replayed creation would meet it.
 func (e *TenantRollbackError) ReplayUnsafe() bool { return true }
 
+// OperatorDetail names the tenant and the rollback failure for the server log.
+func (e *TenantRollbackError) OperatorDetail() string {
+	return "rollback of tenant " + e.TenantID + " failed: " + e.Err.Error()
+}
+
 // TenantIDRetiredError reports that the rollback of a failed tenant creation
 // deleted the engine tenant, which retires its ID for good: a replay of the
 // same creation cannot succeed and needs a new tenant ID. Callers must treat
@@ -542,18 +547,39 @@ func (m *DefaultTenantManager) createRollbackMarker(tenantID string, cause, roll
 }
 
 // joinIntoQBError attaches marker to err's *dberrors.QBError, so the error
-// keeps its code while carrying the marker. A nil marker leaves err as is.
+// keeps its code while carrying the marker. The marker rides on a
+// markedError: it is reachable by errors.As, errors.Is and IsReplayUnsafe but
+// adds nothing to the error text, so a request-class refusal (e.g. a 403
+// entitlement) keeps its public reason and the rollback detail reaches the
+// operator only (OperatorDetails). A nil marker leaves err as is.
 func joinIntoQBError(err, marker error) error {
 	if marker == nil {
 		return err
 	}
 	var qbErr *dberrors.QBError
 	if errors.As(err, &qbErr) {
-		qbErr.Err = errors.Join(qbErr.Err, marker)
+		qbErr.Err = &markedError{err: qbErr.Err, marker: marker}
 		return err
 	}
-	return errors.Join(err, marker)
+	return &markedError{err: err, marker: marker}
 }
+
+// markedError carries marker beside err without changing err's text.
+type markedError struct {
+	err    error
+	marker error
+}
+
+// Error returns err's text only.
+func (e *markedError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns both err and the marker.
+func (e *markedError) Unwrap() []error { return []error{e.err, e.marker} }
 
 // GetTenant retrieves a tenant by ID.
 func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenant, error) {

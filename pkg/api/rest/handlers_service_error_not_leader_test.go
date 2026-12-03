@@ -16,6 +16,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	stderrors "errors"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"testing"
 
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -88,6 +90,7 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 		wantRetry  bool
 		wantCode   string
 		wantMsg    string
+		inBody     []string
 		notInBody  []string
 	}{
 		{
@@ -181,6 +184,14 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			notInBody:  []string{"t1", "factor store", "node-b"},
 		},
 		{
+			name:       "a10_entitlement_refusal_with_failed_rollback_keeps_reason",
+			err:        entitlementRollbackChain(),
+			wantStatus: http.StatusForbidden,
+			wantRetry:  false,
+			inBody:     []string{"dedicated_wal"},
+			notInBody:  []string{"node-b", "rollback"},
+		},
+		{
 			name:       "b_transport_not_leader_in_internal_chain",
 			err:        tenantSeedChain(&qrdbtransport.NotLeaderError{ShardID: 1}),
 			wantStatus: http.StatusServiceUnavailable,
@@ -245,11 +256,59 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 				t.Errorf("error = %q, want %q", resp.Error, tt.wantMsg)
 			}
 			body := w.Body.String()
+			for _, want := range tt.inBody {
+				if !strings.Contains(body, want) {
+					t.Errorf("body lacks %q: %s", want, body)
+				}
+			}
 			for _, secret := range tt.notInBody {
 				if strings.Contains(body, secret) {
 					t.Errorf("body discloses %q: %s", secret, body)
 				}
 			}
 		})
+	}
+}
+
+// refusingEngine refuses the tenant's entitlements and then its deletion,
+// so CreateTenant's rollback of the refused creation fails.
+type refusingEngine struct{}
+
+func (refusingEngine) CreateTenant(context.Context, string, string, string) error { return nil }
+
+func (refusingEngine) DeleteTenant(context.Context, string) error {
+	return stderrors.New("engine delete refused by peer node-b")
+}
+
+func (refusingEngine) UpdateQuotas(context.Context, string, qrdbsdk.Quotas) error { return nil }
+
+func (refusingEngine) UpdateEntitlements(context.Context, string, qrdbsdk.Entitlements) error {
+	return &qrdbsdk.EntitlementError{TenantID: "burnin", Feature: "dedicated_wal"}
+}
+
+// entitlementRollbackChain is the error the real tenant manager returns for
+// an entitlement refusal whose rollback failed.
+func entitlementRollbackChain() error {
+	mgr := iam.NewDefaultTenantManager(iam.NewMemoryStorage())
+	mgr.SetQRDBTenantProvisioner(refusingEngine{})
+	_, err := mgr.CreateTenant(context.Background(), iam.CreateTenantOptions{
+		ID: "burnin", Name: "Burn-in", EngineEntitlements: &qrdbsdk.Entitlements{},
+	})
+	return err
+}
+
+// TestServiceFailureFields_CarriesOperatorDetail pins that a tenant rollback
+// failure kept out of the response reaches the operator's log fields.
+func TestServiceFailureFields_CarriesOperatorDetail(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/tenants", nil)
+	fields := serviceFailureFields(r, entitlementRollbackChain())
+	detail, _ := fields["operator_detail"].(string)
+	for _, want := range []string{"rollback of tenant burnin", "node-b"} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("operator_detail = %q, want it to contain %q", detail, want)
+		}
+	}
+	if fields["path"] != "/api/v1/tenants" {
+		t.Errorf("path = %v, want /api/v1/tenants", fields["path"])
 	}
 }
