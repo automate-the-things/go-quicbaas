@@ -580,8 +580,8 @@ func (m *SessionManager) Store(ctx context.Context, session *RegistrySession) er
 		return ErrStorageError{Operation: "store_session", Key: session.SessionID, Cause: err}
 	}
 
-	// Store in cache
-	m.cache.Store(session.SessionID, session)
+	// No local copy is kept: Get reads the shared store every time, so a
+	// cached copy would only grow without ever being consulted.
 
 	return nil
 }
