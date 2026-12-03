@@ -1188,9 +1188,21 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete sessions
 	if shouldDelete("sessions") && m.deps.SessionStorage != nil {
-		sessions, _ := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
+		// A session that cannot be listed or removed fails the erasure: the
+		// request is completed only once its data is gone, and the summary
+		// counts confirmed removals only. On a resumed erasure a session that
+		// is already gone was removed by the earlier pass.
+		sessions, err := m.deps.SessionStorage.GetSessionsByUser(ctx, request.TenantID, request.UserID)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user sessions", err)
+		}
 		for _, session := range sessions {
-			_ = m.deps.SessionStorage.DeleteSession(ctx, session.ID)
+			if err := m.deps.SessionStorage.DeleteSession(ctx, session.ID); err != nil {
+				if resumed && dberrors.IsNotFound(err) {
+					continue
+				}
+				return nil, api.NewOperationFailedError("delete session", err)
+			}
 			summary.SessionsDeleted++
 		}
 	}
@@ -1231,9 +1243,18 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 
 	// Delete consents
 	if shouldDelete("consents") {
-		consents, _ := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
+		// As with sessions: a consent record left behind fails the erasure.
+		consents, err := m.deps.ConsentStorage.GetUserConsents(ctx, request.TenantID, request.UserID)
+		if err != nil {
+			return nil, api.NewOperationFailedError("list user consents", err)
+		}
 		for _, consent := range consents {
-			_ = m.deps.ConsentStorage.DeleteConsent(ctx, consent.ID)
+			if err := m.deps.ConsentStorage.DeleteConsent(ctx, consent.ID); err != nil {
+				if resumed && dberrors.IsNotFound(err) {
+					continue
+				}
+				return nil, api.NewOperationFailedError("delete consent", err)
+			}
 			summary.ConsentsDeleted++
 		}
 	}

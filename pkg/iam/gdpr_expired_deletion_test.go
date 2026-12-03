@@ -434,3 +434,94 @@ func TestProcessExpiredDeletions_SealedTenantDoesNotBlockOthers(t *testing.T) {
 	_, err = manager.deps.UserStorage.GetUser(ctx, "acme", 801)
 	require.Error(t, err, "the healthy tenant's expired request must be erased")
 }
+
+// failingSessionList refuses to list a user's sessions.
+type failingSessionList struct {
+	SessionStorage
+}
+
+func (failingSessionList) GetSessionsByUser(context.Context, string, uint64) ([]*Session, error) {
+	return nil, errors.New("session store unavailable")
+}
+
+// secondConsentDeleteFails removes the first consent it is asked to and
+// refuses every later one.
+type secondConsentDeleteFails struct {
+	ConsentStorage
+	mu    sync.Mutex
+	calls int
+}
+
+func (s *secondConsentDeleteFails) DeleteConsent(ctx context.Context, id string) error {
+	s.mu.Lock()
+	s.calls++
+	n := s.calls
+	s.mu.Unlock()
+	if n > 1 {
+		return errors.New("consent store unavailable")
+	}
+	return s.ConsentStorage.DeleteConsent(ctx, id)
+}
+
+func newSweepManager(t *testing.T, sessions SessionStorage, consents ConsentStorage) *GDPRManager {
+	t.Helper()
+
+	manager, err := NewGDPRManager(GDPRManagerDependencies{
+		ConsentStorage:    consents,
+		DataExportStorage: NewMemoryDataExportStorage(),
+		DeletionStorage:   NewMemoryDeletionStorage(),
+		UserStorage:       NewMemoryStorage(),
+		SessionStorage:    sessions,
+		AuditLogger:       &MockGDPRAuditLogger{},
+	})
+	require.NoError(t, err)
+	return manager
+}
+
+// assertSweepFailed checks that the sweep reported the request failed, left
+// it short of completed and recorded no summary claiming removals.
+func assertSweepFailed(t *testing.T, manager *GDPRManager, id string) {
+	t.Helper()
+
+	report, err := manager.ProcessExpiredDeletions(context.Background(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, ExpiredDeletionReport{Processed: 0, Failed: 1}, report)
+
+	request, err := manager.GetDeletionStatus(context.Background(), id)
+	require.NoError(t, err)
+	assert.NotEqual(t, DeletionStatusCompleted, request.Status, "an erasure that left data behind is not completed")
+	assert.Nil(t, request.DeletedDataSummary, "no summary may count removals that did not happen")
+}
+
+func TestProcessExpiredDeletions_FailedSessionListIsNotCompleted(t *testing.T) {
+	sessions := NewMemorySessionStorage()
+	manager := newSweepManager(t, failingSessionList{SessionStorage: sessions}, NewMemoryConsentStorage())
+	createTestSession(t, sessions, "tenant-a", 101)
+	request := requestExpiredDeletion(t, manager, "tenant-a", 101)
+
+	assertSweepFailed(t, manager, request.ID)
+
+	left, err := sessions.GetSessionsByUser(context.Background(), "tenant-a", 101)
+	require.NoError(t, err)
+	assert.Len(t, left, 1, "the session the sweep could not list is still there")
+}
+
+func TestProcessExpiredDeletions_FailedConsentDeleteIsNotCompleted(t *testing.T) {
+	inner := NewMemoryConsentStorage()
+	consents := &secondConsentDeleteFails{ConsentStorage: inner}
+	manager := newSweepManager(t, NewMemorySessionStorage(), consents)
+	ctx := context.Background()
+	for _, purpose := range []ConsentPurpose{ConsentPurposeMarketing, ConsentPurposeAnalytics} {
+		_, err := manager.GrantConsent(ctx, "tenant-a", 101, purpose, "1.0", nil, "", "")
+		require.NoError(t, err)
+	}
+	request := requestExpiredDeletion(t, manager, "tenant-a", 101)
+
+	assertSweepFailed(t, manager, request.ID)
+
+	left, err := inner.GetUserConsents(ctx, "tenant-a", 101)
+	require.NoError(t, err)
+	assert.Len(t, left, 1, "one consent survived the failed delete")
+	_, err = manager.deps.UserStorage.GetUser(ctx, "tenant-a", 101)
+	require.NoError(t, err, "the profile is not erased once a consent could not be")
+}
