@@ -15,8 +15,6 @@ package backup
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -34,11 +32,14 @@ func TestAES256GCMEncryptor_EncryptWriteNonceError(t *testing.T) {
 	// Use a writer that fails immediately
 	errorWriter := &errorWriter{}
 
-	// Encrypt should fail when trying to write nonce
+	// The nonce is written with the ciphertext and tag at Close, so the
+	// failing write surfaces there.
 	writer, err := encryptor.Encrypt(errorWriter)
+	require.NoError(t, err)
+	_, err = writer.Write([]byte("data"))
+	require.NoError(t, err)
+	err = writer.Close()
 	assert.Error(t, err)
-	assert.Nil(t, writer)
-	assert.Contains(t, err.Error(), "nonce")
 }
 
 func TestAES256GCMEncryptor_DecryptReadNonceError(t *testing.T) {
@@ -61,13 +62,7 @@ func TestGCMReader_ReadDecryptError(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create a valid nonce but invalid ciphertext
-	block, err := aes.NewCipher(key)
-	require.NoError(t, err)
-
-	aead, err := cipher.NewGCM(block)
-	require.NoError(t, err)
-
-	nonce := make([]byte, aead.NonceSize())
+	nonce := make([]byte, 12)
 	_, err = io.ReadFull(rand.Reader, nonce)
 	require.NoError(t, err)
 
@@ -92,13 +87,7 @@ func TestGCMReader_ReadCiphertextError(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create a valid nonce
-	block, err := aes.NewCipher(key)
-	require.NoError(t, err)
-
-	aead, err := cipher.NewGCM(block)
-	require.NoError(t, err)
-
-	nonce := make([]byte, aead.NonceSize())
+	nonce := make([]byte, 12)
 	_, err = io.ReadFull(rand.Reader, nonce)
 	require.NoError(t, err)
 
