@@ -78,6 +78,29 @@ func TestOrchestratorGetJobStatusDecodes(t *testing.T) {
 	}
 }
 
+// TestOrchestratorGetJobStatusDecodesEvents pins the audit trail on the
+// GetJobStatus decode: the CLI's `job events` reads it from JobStatus.Events.
+func TestOrchestratorGetJobStatusDecodesEvents(t *testing.T) {
+	out, err := newOrchestratorMCPHandler().transformResponse("GetJobStatus",
+		`{"job_id":"job-1","state":"completed",`+
+			`"events":[{"timestamp":1700000000,"type":"job_started","details":"started"}],`+
+			`"timestamp":"2026-10-12T08:30:15Z"}`)
+	if err != nil {
+		t.Fatalf("transformResponse: %v", err)
+	}
+	resp, ok := out.(*orchestrator.JobStatus)
+	if !ok {
+		t.Fatalf("result is %T, want *orchestrator.JobStatus", out)
+	}
+	if len(resp.Events) != 1 {
+		t.Fatalf("decoded %d events, want 1: %+v", len(resp.Events), resp.Events)
+	}
+	ev := resp.Events[0]
+	if ev.Timestamp != 1700000000 || ev.Type != "job_started" || ev.Details != "started" {
+		t.Fatalf("decoded event %+v", ev)
+	}
+}
+
 func TestOrchestratorHealthDecodesTheReport(t *testing.T) {
 	at := time.Date(2026, 10, 12, 8, 30, 15, 5, time.UTC)
 	out, err := newOrchestratorMCPHandler().transformResponse("Health",
