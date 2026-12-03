@@ -250,8 +250,8 @@ GET /api/v1/tenants/{tenant_id}/users/{user_id} permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id} permission users:read
-GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} permission users:read
-GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download permission users:read
+GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id} permission tenants:read
+GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download permission tenants:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/ permission users:read
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:read
@@ -529,7 +529,7 @@ POST /api/v1/tenants/{tenant_id}/roles/reconcile permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/ permission users:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
