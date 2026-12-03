@@ -589,12 +589,10 @@ func runInitSignCSRCommand(cmd *cobra.Command, _ []string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
 	defer cancel()
-	ctx, releaseSO, err := bindSOPIN(ctx, "init.sign-csr", pins[0])
-	if err != nil {
-		return formatError(err)
-	}
-	defer releaseSO()
 
+	// The SO PIN travels in the request's SOPin field only; the transport
+	// scopes it to this one ceremony call. Binding it to ctx would also put
+	// it on the handshake and login requests the transport makes first.
 	resp, err := client.CeremonySignCSR(ctx, &qrdbtransport.SignCSRInitRequest{
 		Username: initUsername,
 		SOPin:    pins.field(0),
