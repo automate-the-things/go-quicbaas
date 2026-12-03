@@ -337,7 +337,7 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 // passes only when the full tier is not selected.
 func TestIntegrationRunsOnTheFullTierOnly(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " }}"
+	const cond = "if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && " + fullTierIf + " && " + docsOnlySkip + " && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}"
 	if !strings.Contains(jobs["integration"], "\n    "+cond+"\n") {
 		t.Errorf("integration job lacks %q. It runs on the full tier only: "+
 			"merge_group, a push or dispatch on main, and a pull request labelled ci:full.", cond)
