@@ -92,6 +92,51 @@ func TestRetryUnavailable(t *testing.T) {
 	})
 }
 
+func TestWithDefaultDeadline(t *testing.T) {
+	t.Run("no deadline gets the default", func(t *testing.T) {
+		ctx, cancel := withDefaultDeadline(context.Background(), time.Minute)
+		defer cancel()
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("ctx has no deadline, want the default one")
+		}
+		if left := time.Until(deadline); left <= 0 || left > time.Minute {
+			t.Errorf("deadline in %v, want within 1m", left)
+		}
+	})
+
+	t.Run("caller deadline is kept", func(t *testing.T) {
+		parent, parentCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer parentCancel()
+		want, _ := parent.Deadline()
+		ctx, cancel := withDefaultDeadline(parent, time.Hour)
+		defer cancel()
+		got, ok := ctx.Deadline()
+		if !ok || !got.Equal(want) {
+			t.Errorf("deadline = %v (ok=%v), want the caller's %v", got, ok, want)
+		}
+	})
+
+	t.Run("always 503 stops at the default deadline", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		const bound = 500 * time.Millisecond
+		ctx, cancel := withDefaultDeadline(context.Background(), bound)
+		defer cancel()
+		start := time.Now()
+		err := retryUnavailable(ctx, func() error { return postStatus(ctx, srv.URL) })
+		if err == nil {
+			t.Fatal("retryUnavailable = nil, want an error once the deadline passes")
+		}
+		if elapsed := time.Since(start); elapsed > bound+5*time.Second {
+			t.Errorf("retryUnavailable returned after %v, want close to %v", elapsed, bound)
+		}
+	})
+}
+
 // TestCreatedOnRetry pins that only a retry's 409 for a body naming its own id
 // is a candidate for the caller's own resource.
 func TestCreatedOnRetry(t *testing.T) {
