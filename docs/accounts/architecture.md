@@ -993,11 +993,17 @@ check, and is refused while any of them still fails.
 A turn on a pooled account also holds `orch/turnadmit/{tenant}/{account}/{session}`
 from before its spend check until its consumption is in the ledger or on the
 pending list, and renews the record while it runs; a turn on the same session
-through another node waits for it, then checks the updated total. When neither
-the ledger write nor the pending marker lands, the record is kept and marked
-unrecorded until a retry lands one of them. While any record of an account is
-unrecorded or expired, every node refuses that account's turns as pending
-consumption. An expired record older than an hour is reclaimed.
+through another node waits for it, then checks the updated total. The record
+carries its turn ID and admission time from the start. When neither the ledger
+write nor the pending marker lands, the record is kept, marked unrecorded, with
+the turn's consumption entry. Before every admission, any node reconciles the
+account's expired records: it records a kept entry (idempotent on the entry
+ID), or finds the turn's entry in the ledger, then deletes the record. An
+expired record whose turn is in neither, an unrecorded record not yet expired,
+and a record that cannot be read refuse the account's turns on every node.
+Nothing is reclaimed by age.
+
+Owner decision (2026-12-03): "cross-node admission is in scope: recovery data persisted, any node reconciles, fail closed."
 
 The **attribution plane** is the chain, so a roll-up at any level is a prefix
 scan of that level's subtree. The four **quota planes** are keyed by account,
