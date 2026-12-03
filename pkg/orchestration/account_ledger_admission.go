@@ -33,8 +33,6 @@ const turnAdmissionKeyspace = "orch/turnadmit/"
 
 const turnAdmissionTTL = 2 * time.Minute // renewed every TTL/3 while the turn runs
 
-const turnAdmissionAbandonAfter = time.Hour // an expired record older than this is reclaimed
-
 // turnAdmissionAcquireAttempts bounds the create/read race of one acquire:
 // a record that vanishes between a lost create and its read is retried.
 const turnAdmissionAcquireAttempts = 3
@@ -173,22 +171,6 @@ func (l *kvConsumptionLedger) AcquireTurnAdmission(ctx context.Context, tenantID
 			return nil, err
 		}
 		switch {
-		case !held.Unrecorded && now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)):
-			removed, err := l.deleter.CompareAndDelete(ctx, key, raw)
-			if err != nil {
-				return nil, fmt.Errorf("reclaim turn admission %s: %w", key, err)
-			}
-			if !removed {
-				return nil, errTurnAdmissionBusy
-			}
-			won, err := l.creator.PutIfAbsent(ctx, key, mine)
-			if err != nil {
-				return nil, fmt.Errorf("create turn admission %s: %w", key, err)
-			}
-			if !won {
-				return nil, errTurnAdmissionBusy
-			}
-			return mine, nil
 		case held.Unrecorded || now.After(held.ExpiresAt):
 			return nil, errTurnAdmissionUnrecorded
 		default:
@@ -294,10 +276,9 @@ func (l *kvConsumptionLedger) ReleaseTurnAdmission(ctx context.Context, tenantID
 }
 
 // StaleTurnAdmissions counts the account's records that are unrecorded or
-// expired. A record expired for longer than turnAdmissionAbandonAfter is not
-// counted, since the next acquire of its session reclaims it, unless it is
-// marked unrecorded: an unrecorded record is never reclaimed by age and is
-// counted until its holder releases it, after the consumption is recorded.
+// expired, however old: nothing is reclaimed by age. A record leaves the
+// count only when its holder releases it or ReconcileTurnAdmissions finds
+// its turn's consumption in the ledger.
 func (l *kvConsumptionLedger) StaleTurnAdmissions(ctx context.Context, tenantID, accountID string, now time.Time) (int, error) {
 	if l.kv == nil {
 		return 0, &ConsumptionInvalidError{Field: "store", Message: "kv store must not be nil"}
@@ -311,9 +292,6 @@ func (l *kvConsumptionLedger) StaleTurnAdmissions(ctx context.Context, tenantID,
 		held, err := decodeTurnAdmission(key, value)
 		if err != nil {
 			return err
-		}
-		if !held.Unrecorded && now.After(held.ExpiresAt.Add(turnAdmissionAbandonAfter)) {
-			return nil
 		}
 		if held.Unrecorded || now.After(held.ExpiresAt) {
 			stale++
@@ -360,9 +338,6 @@ func (l *kvConsumptionLedger) ReconcileTurnAdmissions(ctx context.Context, tenan
 		}
 		expired := now.After(rec.ExpiresAt)
 		if !rec.Unrecorded && !expired {
-			continue
-		}
-		if !rec.Unrecorded && now.After(rec.ExpiresAt.Add(turnAdmissionAbandonAfter)) {
 			continue
 		}
 		if !expired {
