@@ -18,6 +18,7 @@ import (
 	"errors"
 	"testing"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -225,5 +226,42 @@ func TestCreateTenant_EntitlementFailureKeepsForbidden(t *testing.T) {
 	var retired *TenantIDRetiredError
 	if !errors.As(err, &retired) {
 		t.Errorf("CreateTenant error = %v, want a *TenantIDRetiredError", err)
+	}
+}
+
+// TestDeleteTenant_EngineCleanupLeaderLossIsTerminal pins that an engine
+// tenant deletion interrupted by a leader election, after the catalog record
+// is gone, is reported as replay-unsafe rather than as a retryable leader loss.
+func TestDeleteTenant_EngineCleanupLeaderLossIsTerminal(t *testing.T) {
+	engine := &faultyEngine{}
+	mgr := newTestTenantManager()
+	mgr.SetQRDBTenantProvisioner(engine)
+	ctx := context.Background()
+
+	if _, err := mgr.CreateTenant(ctx, CreateTenantOptions{ID: "burnin", Name: "Burn-in"}); err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	notLeader := &qrdbservice.NotLeaderError{ShardID: 1}
+	engine.deleteErr = notLeader
+
+	err := mgr.DeleteTenant(ctx, "burnin")
+	var cleanupErr *TenantEngineCleanupError
+	if !errors.As(err, &cleanupErr) {
+		t.Fatalf("DeleteTenant error = %v, want a *TenantEngineCleanupError", err)
+	}
+	if cleanupErr.TenantID != "burnin" {
+		t.Errorf("TenantID = %q, want burnin", cleanupErr.TenantID)
+	}
+	if !IsReplayUnsafe(err) {
+		t.Errorf("DeleteTenant error = %v, want it replay-unsafe", err)
+	}
+	if !errors.Is(err, notLeader) {
+		t.Errorf("DeleteTenant error = %v, want it to reach the engine failure", err)
+	}
+	if dberrors.Code(err) != dberrors.ErrInternal {
+		t.Errorf("DeleteTenant error code = %v, want ErrInternal", dberrors.Code(err))
+	}
+	if _, err := mgr.GetTenant(ctx, "burnin"); !dberrors.IsNotFound(err) {
+		t.Errorf("GetTenant after the failed delete = %v, want not found", err)
 	}
 }

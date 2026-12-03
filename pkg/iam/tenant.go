@@ -443,6 +443,30 @@ func (e *TenantIDRetiredError) Unwrap() error {
 // ReplayUnsafe reports true: the retired ID can never be created again.
 func (e *TenantIDRetiredError) ReplayUnsafe() bool { return true }
 
+// TenantEngineCleanupError reports that DeleteTenant removed the tenant's
+// catalog record but could not delete its qrdb engine tenant. The deletion is
+// terminal: a replay finds no catalog record and answers not found, so the
+// failure is never advertised as retryable, whatever Err is. Err is carried
+// for the operator; it is kept out of Error so engine internals stay
+// unnamed.
+type TenantEngineCleanupError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantEngineCleanupError) Error() string {
+	return "tenant " + e.TenantID + " was removed from the catalog but its engine tenant was not deleted"
+}
+
+// Unwrap returns the engine deletion failure.
+func (e *TenantEngineCleanupError) Unwrap() error { return e.Err }
+
+// ReplayUnsafe reports that the catalog record is already gone, so a replay
+// of the DELETE cannot finish the cleanup.
+func (e *TenantEngineCleanupError) ReplayUnsafe() bool { return true }
+
+var _ ReplayUnsafe = (*TenantEngineCleanupError)(nil)
+
 // createRollbackMarker returns what a creation that failed with cause after
 // its first write must carry about its rollback: a *TenantRollbackError when
 // the rollback failed, a *TenantIDRetiredError when it deleted the engine
@@ -610,7 +634,8 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	// per-tenant barrier and DEK are destroyed after BaaS-layer state is gone.
 	if m.qrdbProvisioner != nil {
 		if err := m.qrdbProvisioner.DeleteTenant(ctx, id); err != nil {
-			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
+				dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
 		}
 	}
 

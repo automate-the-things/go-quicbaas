@@ -139,6 +139,15 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			notInBody:  []string{"t1", "factor store", "not leader"},
 		},
 		{
+			name: "a6_tenant_engine_cleanup_leader_loss_stays_500",
+			err: qberrors.Wrapf(&iam.TenantEngineCleanupError{TenantID: "t1", Err: &qrdbservice.NotLeaderError{ShardID: 1}},
+				qberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed"),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "not leader", "DeleteTenant"},
+		},
+		{
 			name:       "b_transport_not_leader_in_internal_chain",
 			err:        tenantSeedChain(&qrdbtransport.NotLeaderError{ShardID: 1}),
 			wantStatus: http.StatusServiceUnavailable,
