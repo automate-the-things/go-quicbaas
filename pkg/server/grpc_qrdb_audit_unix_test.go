@@ -33,12 +33,15 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// TestRegisterQRDBService_ServesAuditQueryOverUnix drives the local-only Unix
-// socket path end to end: the gRPC server that quicbaasd serves on
-// server.unix.socket is built by registerQRDBService, and the SDK's Unix
-// transport queries go-qrdb's qrdb.v1.AuditService on it. The test interceptor
-// binds the caller's tenant exactly as the authz interceptor does, so the
-// query must return only that tenant's events.
+// TestRegisterQRDBService_ServesAuditQueryOverUnix covers three things on a
+// bare gRPC server over a Unix socket: registerQRDBService registers go-qrdb's
+// qrdb.v1.AuditService, a query given a bound tenant is confined to that
+// tenant's events, and a nil node sink is answered Unavailable.
+//
+// The bindTenant interceptor stands in for tenant binding only; it does not
+// exercise authentication or authorization, and the server runs without TLS.
+// The production socket's authentication, authorization and audit decision
+// records are covered by TestNodeUnixSocket_CallWritesAuditDecision_TT.
 func TestRegisterQRDBService_ServesAuditQueryOverUnix(t *testing.T) {
 	srv := withTempServer(t)
 	sink := qrdbsdk.NewAuditRingBuffer(16)
