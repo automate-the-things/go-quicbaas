@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 // ---------------------------------------------------------------------------
 // Mock SDK client
@@ -255,5 +255,24 @@ describe('EmbeddingsView', () => {
       expect(screen.getByText(/cache not configured/i)).toBeInTheDocument();
     });
     expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('Clear Cache asks for confirmation, then clears all and refetches the stats', async () => {
+    render(EmbeddingsView);
+    await waitFor(() => expect(screen.getByText('87.3%')).toBeInTheDocument());
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Clear Cache' }));
+    expect(mockClearCache).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole('dialog', { name: 'Clear cache confirmation' });
+    expect(dialog).toHaveTextContent(/Cached embeddings are recalculated on next use/);
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }));
+
+    await waitFor(() => {
+      expect(mockClearCache).toHaveBeenCalledTimes(1);
+      expect(mockClearCache).toHaveBeenCalledWith({ all: true });
+      expect(mockGetCacheStats).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole('dialog', { name: 'Clear cache confirmation' })).not.toBeInTheDocument();
   });
 });
