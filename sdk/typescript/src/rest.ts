@@ -1720,11 +1720,17 @@ class RestTimeSeriesClient implements TimeSeriesClient {
     tags?: Record<string, string>;
     limit?: number;
   }): Promise<TSQueryResponse> {
+    // The daemon decodes the window as start_time and end_time.
+    const body: Record<string, unknown> = { metric: req.metric };
+    if (req.start !== undefined) body.start_time = req.start;
+    if (req.end !== undefined) body.end_time = req.end;
+    if (req.tags !== undefined) body.tags = req.tags;
+    if (req.limit !== undefined) body.limit = req.limit;
     const raw = await this.fetchJSON<{ points?: TSPoint[]; count?: number }>(
       '/api/v1/timeseries/query',
-      { method: 'POST', body: JSON.stringify(req) },
+      { method: 'POST', body: JSON.stringify(body) },
     );
-    return { points: raw.points ?? [], count: raw.count ?? 0 };
+    return { points: raw.points ?? [], count: raw.count ?? (raw.points?.length ?? 0) };
   }
 
   // listMetrics maps to GET /api/v1/timeseries/metrics
