@@ -69,6 +69,7 @@ export type {
   TSQueryRequest,
   TSGroupedResult,
   TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   ObjectsClient,
   ObjectEntry,
   ObjectListResponse,

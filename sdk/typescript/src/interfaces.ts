@@ -741,6 +741,13 @@ export interface TSGroupedResult {
   aggregated_value?: number;
 }
 
+// TSRetentionPolicy is a metric's retention policy.
+export interface TSRetentionPolicy {
+  duration_seconds: number;
+  resolution_seconds?: number;
+  aggregation?: string;
+}
+
 // TSDeleteSeriesOptions narrows a deleteSeries call to tags and a time range.
 export interface TSDeleteSeriesOptions {
   tags?: Record<string, string>;
@@ -766,6 +773,14 @@ export interface TimeSeriesClient {
   // deleteSeries deletes data for a metric, optionally narrowed by tags and time range.
   // Maps to DELETE /api/v1/timeseries/series with a JSON body.
   deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
+
+  // getRetention returns the metric's retention policy, or null when none is set.
+  // Maps to GET /api/v1/timeseries/retention/{metric}
+  getRetention(metric: string): Promise<TSRetentionPolicy | null>;
+
+  // setRetention sets the metric's retention policy.
+  // Maps to PUT /api/v1/timeseries/retention/{metric} with body {"policy": {...}}.
+  setRetention(metric: string, policy: TSRetentionPolicy): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

@@ -180,6 +180,11 @@ export interface TSGroupedResult {
     points?: TSPoint[];
     aggregated_value?: number;
 }
+export interface TSRetentionPolicy {
+    duration_seconds: number;
+    resolution_seconds?: number;
+    aggregation?: string;
+}
 export interface TSDeleteSeriesOptions {
     tags?: Record<string, string>;
     start_time?: string;
@@ -190,6 +195,8 @@ export interface TimeSeriesClient {
     query(req: TSQueryRequest): Promise<TSQueryResponse>;
     listMetrics(): Promise<string[]>;
     deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
+    getRetention(metric: string): Promise<TSRetentionPolicy | null>;
+    setRetention(metric: string, policy: TSRetentionPolicy): Promise<void>;
 }
 export interface ObjectEntry {
     key: string;
