@@ -21,7 +21,6 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"strings"
 	"sync"
 	"time"
@@ -90,24 +89,14 @@ func (m *testMockSecretsEncryptor) Encrypt(ctx context.Context, keyIdentifier st
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Random-nonce GCM (FIPS 140-approved): output is nonce(12) || ciphertext || tag
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}
 	}
 
-	// Generate nonce
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, &dberrors.WrappedMessageError{Message: "failed to generate nonce", Cause: err}
-	}
-
-	// Encrypt
-	sealed := gcm.Seal(nil, nonce, plaintext, aad)
-
-	// Split ciphertext and tag
-	tagSize := 16
-	ciphertext := sealed[:len(sealed)-tagSize]
-	tag := sealed[len(sealed)-tagSize:]
+	// Encrypt under a fresh random nonce
+	nonce, ciphertext, tag := sealRandomNonce(gcm, plaintext, aad)
 
 	blob := &interfaces.EncryptedBlob{
 		KeyIdentifier: keyIdentifier,
@@ -149,18 +138,14 @@ func (m *testMockSecretsEncryptor) Decrypt(ctx context.Context, blob *interfaces
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create cipher", Cause: err}
 	}
 
-	gcm, err := cipher.NewGCM(block)
+	// Random-nonce GCM (FIPS 140-approved) reads the nonce from the front
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "failed to create GCM", Cause: err}
 	}
 
-	// Reconstruct sealed data
-	sealed := make([]byte, len(blob.Ciphertext)+len(blob.Tag))
-	copy(sealed, blob.Ciphertext)
-	copy(sealed[len(blob.Ciphertext):], blob.Tag)
-
 	// Decrypt
-	plaintext, err := gcm.Open(nil, blob.Nonce, sealed, blob.AAD)
+	plaintext, err := openRandomNonce(gcm, blob.Nonce, blob.Ciphertext, blob.Tag, blob.AAD)
 	if err != nil {
 		return nil, &dberrors.WrappedMessageError{Message: "decryption failed", Cause: err}
 	}
