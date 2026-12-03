@@ -1528,7 +1528,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache entry exists
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if !cached {
@@ -1559,7 +1559,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache was invalidated
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if cached {
@@ -1583,7 +1583,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache was invalidated
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if cached {
