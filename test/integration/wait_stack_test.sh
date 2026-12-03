@@ -116,6 +116,7 @@ echo "${limit:?curl ran without --max-time}" >>"$STUB_LIMITS"
 }
 case $url in
 "${STUB_DOWN:-none}"*) printf 503 ;;
+*/api/v1/iam/login/piv) printf '{"access_token":"stub-token"}\n200' ;;
 *) if [ "$(cat "$STUB_CLOCK")" -lt "${STUB_UP_AT:-0}" ]; then printf 503; else printf 200; fi ;;
 esac
 EOF
@@ -222,14 +223,38 @@ if grep -q -e ' -k ' -e '--insecure' "$tmp/calls"; then
 	fail "cluster nodes TLS: a probe turned certificate verification off"
 fi
 
-# (vi) AddNode: no node accepts it.
+# (vi) AddNode: the fixture admin logs in with PIV, then AddNode carries the
+# bearer and node4's spki: identity; no node accepts it when all are down.
+NODE4_IDENTITY=spki:0123abcd
+WAIT_STACK_ADMIN_CERT=/stub/admin.crt
+WAIT_STACK_ADMIN_KEY=/stub/admin.key
+export NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY
 # shellcheck disable=SC2086
-expect_ready AddNode add-node 6 $urls
+WAIT_STACK_CA=/stub/ca.crt expect_ready AddNode add-node 6 $urls
 grep -q 'AddNode accepted by https://test-node1:8080' "$tmp/out" || fail "AddNode ready: the accepting node is not named"
+grep -q -- '--cacert /stub/ca.crt --cert /stub/admin.crt --key /stub/admin.key -X POST .*https://test-node1:8080/api/v1/iam/login/piv$' "$tmp/calls" ||
+	fail "AddNode ready: no PIV login with the fixture admin certificate"
+grep -q -- '--cacert /stub/ca.crt -X POST .*-H Authorization: Bearer stub-token .*"identity":"spki:0123abcd".*https://test-node1:8080/api/v1/cluster/nodes$' "$tmp/calls" ||
+	fail "AddNode ready: AddNode did not carry the bearer token and node4's identity"
+if grep -q 'stub-token' "$tmp/out"; then
+	fail "AddNode ready: the access token was printed"
+fi
 # shellcheck disable=SC2086
 STUB_DOWN=https://test-node expect_timeout AddNode 2 \
-	"✗ Timeout after 6s waiting for a node to accept AddNode for node4: HTTP status https://test-node1:8080=503" \
+	"✗ Timeout after 6s waiting for a node to accept AddNode for node4: HTTP status https://test-node1:8080=login:503 https://test-node2:8080=login:503" \
 	add-node 6 $urls
+# Without node4's identity or the admin credential the gate refuses to start.
+for var in NODE4_IDENTITY WAIT_STACK_ADMIN_CERT WAIT_STACK_ADMIN_KEY; do
+	status=0
+	(
+		eval "$var="
+		# shellcheck disable=SC2086
+		run_gate add-node 6 $urls
+	) || status=$?
+	[ "$status" = 1 ] || fail "AddNode without $var: exit $status, want 1"
+	grep -qF "add-node: $var is not set" "$tmp/out" || fail "AddNode without $var: no message naming it"
+	[ ! -s "$tmp/calls" ] || fail "AddNode without $var: a request was sent"
+done
 
 # (vii) node4 readiness.
 STUB_DOWN=https://test-node4 expect_timeout node4 3 \
