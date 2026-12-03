@@ -745,12 +745,39 @@ func siemPending(s *SIEMExporter) int {
 	return len(s.batch)
 }
 
-// pollSIEMPending waits until AuditLogger.Log's fire-and-forget goroutine has
-// handed an event to the exporter (it holds n events for its next flush).
-func pollSIEMPending(t *testing.T, s *SIEMExporter, n int) {
+// pollSIEMAccepted waits until AuditLogger.Log's fire-and-forget goroutine has
+// handed n events to the exporter: still pending for its next flush, or
+// already delivered (Flush empties the batch before sending, so pending alone
+// misses an event a flush took in between).
+func pollSIEMAccepted(t *testing.T, s *SIEMExporter, n int) {
 	t.Helper()
 	require.NotNil(t, s, "the audit logger has a SIEM exporter")
-	poll.Until(t, 10*time.Second, func() bool { return siemPending(s) >= n }, "%d event(s) reach the SIEM exporter", n)
+	poll.Until(t, 10*time.Second, func() bool {
+		sent, _ := s.GetStats()
+		return int64(siemPending(s))+sent >= int64(n)
+	}, "%d event(s) reach the SIEM exporter", n)
+}
+
+// siemRecorder starts an HTTP SIEM endpoint that answers 200 and records each
+// request body, so a flush delivers events (counted as sent) instead of
+// failing against a closed port.
+func siemRecorder(t *testing.T) (url string, bodies func() [][]byte) {
+	t.Helper()
+	var mu sync.Mutex
+	var got [][]byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, body)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, func() [][]byte {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([][]byte(nil), got...)
+	}
 }
 
 // pollSIEMSent waits until the exporter has delivered n events.
@@ -762,11 +789,12 @@ func pollSIEMSent(t *testing.T, s *SIEMExporter, n int64) {
 // TestAuditLogger_SendToSIEMIntegration tests the sendToSIEM function
 func TestAuditLogger_SendToSIEMIntegration(t *testing.T) {
 	logger := createTestLogger(t)
+	siemURL, _ := siemRecorder(t)
 
 	cfg := &AuditConfig{
 		Enabled:      true,
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:9200",
+		SIEMEndpoint: siemURL,
 	}
 
 	al, err := NewAuditLogger(cfg, logger)
@@ -785,19 +813,20 @@ func TestAuditLogger_SendToSIEMIntegration(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	assert.NoError(t, err)
 
-	pollSIEMPending(t, al.siemExporter, 1)
+	pollSIEMAccepted(t, al.siemExporter, 1)
 }
 
 // TestAuditLogger_BothSyslogAndSIEM tests both outputs together
 func TestAuditLogger_BothSyslogAndSIEM(t *testing.T) {
 	logger := createTestLogger(t)
+	siemURL, _ := siemRecorder(t)
 
 	cfg := &AuditConfig{
 		Enabled:      true,
 		Syslog:       true,
 		SyslogAddr:   "localhost:514",
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:9200",
+		SIEMEndpoint: siemURL,
 	}
 
 	al, err := NewAuditLogger(cfg, logger)
@@ -816,7 +845,7 @@ func TestAuditLogger_BothSyslogAndSIEM(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	assert.NoError(t, err)
 
-	pollSIEMPending(t, al.siemExporter, 1)
+	pollSIEMAccepted(t, al.siemExporter, 1)
 }
 
 func TestLog_WithSIEMExporter(t *testing.T) {
@@ -1837,7 +1866,7 @@ func TestAuditLogger_Log_WithSIEMExporterConfigured(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	require.NoError(t, err)
 
-	pollSIEMPending(t, al.siemExporter, 1)
+	pollSIEMAccepted(t, al.siemExporter, 1)
 }
 
 func TestAuditLogger_GetSIEMExporterReturnsNil(t *testing.T) {
@@ -1877,12 +1906,14 @@ func TestAuditLogger_CreatesSIEMExporter(t *testing.T) {
 
 // TestAuditLogger_SyslogAndSIEM tests syslog and SIEM output paths.
 func TestAuditLogger_SyslogAndSIEM(t *testing.T) {
+	siemURL, _ := siemRecorder(t)
+
 	cfg := &AuditConfig{
 		Enabled:      true,
 		Syslog:       true,
 		SyslogAddr:   "localhost:514",
 		SIEM:         true,
-		SIEMEndpoint: "http://localhost:8080/events",
+		SIEMEndpoint: siemURL,
 	}
 
 	log := createTestLogger(t)
@@ -1902,5 +1933,5 @@ func TestAuditLogger_SyslogAndSIEM(t *testing.T) {
 	err = al.Log(ctx, event)
 	assert.NoError(t, err)
 
-	pollSIEMPending(t, al.siemExporter, 1)
+	pollSIEMAccepted(t, al.siemExporter, 1)
 }
