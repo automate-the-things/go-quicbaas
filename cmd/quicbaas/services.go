@@ -56,7 +56,9 @@ func createSDKServicesClient() (servicesSDK.Client, error) {
 var (
 	servicesOutputFmt string
 	servicesManifest  string
-	// servicesStdin is where --manifest - reads from; tests replace it.
+	servicesRelease   string
+	// servicesStdin is where --manifest - and --release - read from; tests
+	// replace it.
 	servicesStdin io.Reader = os.Stdin
 )
 
@@ -74,6 +76,20 @@ func (e *InvalidSignedManifestError) Error() string {
 	return "services: --manifest " + e.Path + ": " + e.Reason
 }
 
+// InvalidSignedReleaseError reports a --release file that is not a signed
+// service release.
+type InvalidSignedReleaseError struct {
+	// Path is the --release value.
+	Path string
+	// Reason says what is wrong with it.
+	Reason string
+}
+
+// Error returns a human-readable description.
+func (e *InvalidSignedReleaseError) Error() string {
+	return "services: --release " + e.Path + ": " + e.Reason
+}
+
 func newServicesCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "services",
@@ -82,12 +98,15 @@ func newServicesCommand() *cobra.Command {
 the signature, grants the service its workload identity, certificate, name,
 RBAC role and secrets, and launches it. Every command is scoped to your tenant.
 
-The --manifest file is a signed manifest as JSON:
+The deploy --manifest file is a signed manifest as JSON:
   {"payload": "<base64 manifest>", "key_id": "<signing key>", "signature": "<base64>"}
+
+The redeploy --release file is a signed release of a deployed service as JSON:
+  {"payload": "<base64 release>", "key_id": "<signing key>", "signature": "<base64>"}
 
 Examples:
   quicbaas services deploy --manifest web.signed.json
-  quicbaas services redeploy --manifest web.signed.json
+  quicbaas services redeploy --release web.release.signed.json
   quicbaas services stop web
   quicbaas services start web
   quicbaas services restart web
@@ -101,10 +120,7 @@ Examples:
 		func(c servicesSDK.Client) func(context.Context, *servicesSDK.SignedManifest) (*servicesSDK.Record, error) {
 			return c.Deploy
 		}))
-	cmd.AddCommand(newServicesManifestCommand("redeploy", "Move a service to a newer signed manifest",
-		func(c servicesSDK.Client) func(context.Context, *servicesSDK.SignedManifest) (*servicesSDK.Record, error) {
-			return c.Redeploy
-		}))
+	cmd.AddCommand(newServicesRedeployCommand())
 	for _, v := range []struct {
 		use, short string
 		verb       func(servicesSDK.Client) func(context.Context, string) (*servicesSDK.Record, error)
@@ -148,6 +164,33 @@ func newServicesManifestCommand(use, short string, verb func(servicesSDK.Client)
 		},
 	}
 	cmd.Flags().StringVar(&servicesManifest, "manifest", "", "Signed manifest JSON file, or - for stdin (required)")
+	return cmd
+}
+
+func newServicesRedeployCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "redeploy",
+		Short: "Roll a deployed service to a signed release",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			release, err := readSignedRelease(servicesRelease)
+			if err != nil {
+				return formatError(err)
+			}
+			client, err := servicesClientFactory()
+			if err != nil {
+				return formatError(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+			defer cancel()
+			rec, err := client.Redeploy(ctx, release)
+			if err != nil {
+				return formatError(err)
+			}
+			return writeServicesRecord(cmd.OutOrStdout(), rec)
+		},
+	}
+	cmd.Flags().StringVar(&servicesRelease, "release", "", "Signed release JSON file, or - for stdin (required)")
 	return cmd
 }
 
@@ -227,13 +270,7 @@ func readSignedManifest(path string) (*servicesSDK.SignedManifest, error) {
 	if path == "" {
 		return nil, &InvalidSignedManifestError{Path: `""`, Reason: "is required"}
 	}
-	var raw []byte
-	var err error
-	if path == "-" {
-		raw, err = io.ReadAll(servicesStdin)
-	} else {
-		raw, err = os.ReadFile(path)
-	}
+	raw, err := readServicesInput(path)
 	if err != nil {
 		return nil, &InvalidSignedManifestError{Path: path, Reason: err.Error()}
 	}
@@ -245,6 +282,34 @@ func readSignedManifest(path string) (*servicesSDK.SignedManifest, error) {
 		return nil, &InvalidSignedManifestError{Path: path, Reason: "payload, key_id and signature are required"}
 	}
 	return &signed, nil
+}
+
+// readSignedRelease reads and checks a signed release file before anything
+// reaches the wire.
+func readSignedRelease(path string) (*servicesSDK.SignedRelease, error) {
+	if path == "" {
+		return nil, &InvalidSignedReleaseError{Path: `""`, Reason: "is required"}
+	}
+	raw, err := readServicesInput(path)
+	if err != nil {
+		return nil, &InvalidSignedReleaseError{Path: path, Reason: err.Error()}
+	}
+	var signed servicesSDK.SignedRelease
+	if err := json.Unmarshal(raw, &signed); err != nil {
+		return nil, &InvalidSignedReleaseError{Path: path, Reason: "not signed release JSON: " + err.Error()}
+	}
+	if len(signed.Payload) == 0 || signed.KeyID == "" || len(signed.Signature) == 0 {
+		return nil, &InvalidSignedReleaseError{Path: path, Reason: "payload, key_id and signature are required"}
+	}
+	return &signed, nil
+}
+
+// readServicesInput reads a file, or stdin for "-".
+func readServicesInput(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(servicesStdin)
+	}
+	return os.ReadFile(path)
 }
 
 func writeServicesRecord(w io.Writer, rec *servicesSDK.Record) error {

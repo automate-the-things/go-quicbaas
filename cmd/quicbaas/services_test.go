@@ -29,9 +29,10 @@ import (
 
 // fakeServicesClient records each verb and the argument it received.
 type fakeServicesClient struct {
-	calls  []string
-	signed *servicesSDK.SignedManifest
-	err    error
+	calls   []string
+	signed  *servicesSDK.SignedManifest
+	release *servicesSDK.SignedRelease
+	err     error
 }
 
 func (f *fakeServicesClient) rec(verb, name string) (*servicesSDK.Record, error) {
@@ -51,8 +52,9 @@ func (f *fakeServicesClient) manifest(verb string, m *servicesSDK.SignedManifest
 func (f *fakeServicesClient) Deploy(_ context.Context, m *servicesSDK.SignedManifest) (*servicesSDK.Record, error) {
 	return f.manifest("deploy", m)
 }
-func (f *fakeServicesClient) Redeploy(_ context.Context, m *servicesSDK.SignedManifest) (*servicesSDK.Record, error) {
-	return f.manifest("redeploy", m)
+func (f *fakeServicesClient) Redeploy(_ context.Context, r *servicesSDK.SignedRelease) (*servicesSDK.Record, error) {
+	f.release = r
+	return f.rec("redeploy", "web")
 }
 func (f *fakeServicesClient) Undeploy(_ context.Context, name string) error {
 	_, err := f.rec("undeploy", name)
@@ -132,9 +134,12 @@ func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 
 	servicesStdin = strings.NewReader(signedManifestJSON)
 	servicesOutputFmt = "json"
-	out, err = runServicesCLI(t, "redeploy", "--manifest", "-", "--output", "json")
+	out, err = runServicesCLI(t, "redeploy", "--release", "-", "--output", "json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if fake.release == nil || string(fake.release.Payload) != `{"name":"web"}` || fake.release.KeyID != "k" || len(fake.release.Signature) != 2 {
+		t.Fatalf("sent release %+v", fake.release)
 	}
 	var rec servicesSDK.Record
 	if err := json.Unmarshal([]byte(out), &rec); err != nil || rec.Verb != "redeploy" || rec.Revision != 3 {
@@ -168,6 +173,10 @@ func TestServicesCLI_RefusesBadManifestsAndSurfacesErrors(t *testing.T) {
 		{"deploy", "--manifest", filepath.Join(t.TempDir(), "missing.json")},
 		{"deploy", "--manifest", writeSignedManifest(t, "not json")},
 		{"deploy", "--manifest", writeSignedManifest(t, `{"payload":"eA==","key_id":"k"}`)},
+		{"redeploy"},
+		{"redeploy", "--manifest", writeSignedManifest(t, signedManifestJSON)},
+		{"redeploy", "--release", writeSignedManifest(t, "not json")},
+		{"redeploy", "--release", writeSignedManifest(t, `{"payload":"eA==","key_id":"k"}`)},
 	} {
 		if _, err := runServicesCLI(t, args...); err == nil {
 			t.Fatalf("%v succeeded", args)
@@ -186,5 +195,9 @@ func TestServicesCLI_RefusesBadManifestsAndSurfacesErrors(t *testing.T) {
 	var bad *InvalidSignedManifestError
 	if _, err := readSignedManifest(""); !errors.As(err, &bad) {
 		t.Fatalf("empty path = %v", err)
+	}
+	var badRelease *InvalidSignedReleaseError
+	if _, err := readSignedRelease(""); !errors.As(err, &badRelease) {
+		t.Fatalf("empty release path = %v", err)
 	}
 }
