@@ -78,8 +78,26 @@ const argumentTenant = "tenant-a"
 // go-qrdb's identity and tenant, projected into the quicbaas subject.
 func argumentAuthzContext() context.Context {
 	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant),
-		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant})
+		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, ScopePermissions: []string{"users:*", "roles:*"}})
 	return auth.ContextWithIdentitySubject(ctx)
+}
+
+// TestIAMServer_UnifiedArgumentCheckHonoursTheTokenScope: on the unified path
+// the token and the PDP must both allow, so a supplemental permission the
+// identity's verified scope lacks is refused before the authorizer is asked.
+func TestIAMServer_UnifiedArgumentCheckHonoursTheTokenScope(t *testing.T) {
+	authz := newRecordingAuthorizer("users:update", "roles:assign", "roles:unassign")
+	srv, svc := newArgumentIAMServer(t, authz)
+	ctx := auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(
+		tenantctx.WithTenant(context.Background(), argumentTenant),
+		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, ScopePermissions: []string{"users:update"}}))
+
+	_, err := srv.UpdateUser(ctx, &iampb.UpdateUserRequest{TenantId: argumentTenant, UserId: "7", Roles: []string{"admin"}})
+
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.False(t, svc.updated)
+	assert.NotContains(t, authz.asked, "roles:assign")
 }
 
 func newArgumentIAMServer(t *testing.T, authz qrdbsdk.Authorizer) (*IAMServer, *argumentIAMService) {

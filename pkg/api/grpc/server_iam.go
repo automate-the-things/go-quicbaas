@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // IAMServer implements the IAM gRPC service.
@@ -199,6 +200,13 @@ func (s *IAMServer) SetArgumentAuthorizer(resolve func() qrdbsdk.Authorizer) {
 // request the table cannot read, a caller with no identity, and a missing
 // authorizer are each refused. The identity is go-qrdb's on the unified path
 // and, on the legacy path, the token-validated subject the interceptor bound.
+//
+// The token and the PDP must both allow (docs/authorization/architecture.md:31).
+// On the legacy path authorizeGRPCArguments already held each permission to
+// the token's scp. On the unified path nothing did, so each permission is
+// checked here against the identity's verified scope, with the validator's
+// wildcard rules, before the authorizer is asked. The scope is read from this
+// identity, before the authorizer's own copy drops it.
 func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID string, req interface{}) error {
 	perms, err := grpcArgumentPermissionsFor(fullMethod, req)
 	if err != nil {
@@ -208,6 +216,14 @@ func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID
 		return nil
 	}
 	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity != nil {
+		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
+		for _, perm := range perms {
+			if !scope.HasScope(perm) {
+				return status.Error(codes.PermissionDenied, "permission denied")
+			}
+		}
+	}
 	if identity == nil {
 		subj, ok := auth.SubjectFromContext(ctx)
 		if !ok || !subj.Authenticated {
