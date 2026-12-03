@@ -1973,7 +1973,9 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	} else {
 		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
 	}
-	iamServer.SetArgumentAuthorizer(s.capturedNodeAuthorizer)
+	// The handler's argument check is asked with the same stored-user identity
+	// as the gate, so both decisions see the same roles and attributes.
+	iamServer.SetArgumentAuthorizer(s.grpcArgumentAuthorizer)
 	return iamServer
 }
 

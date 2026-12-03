@@ -85,6 +85,7 @@ type noIdentityStoreService struct{ service.QuicBaaS }
 // policy that selects the finance department by user attribute.
 type attributeDenyFixture struct {
 	s              *Server
+	store          *iam.IdentityStore
 	aliceID, bobID uint64
 }
 
@@ -108,7 +109,7 @@ func newAttributeDenyFixture(t *testing.T) attributeDenyFixture {
 		require.NotZero(t, u.ID)
 		return u.ID
 	}
-	f := attributeDenyFixture{s: s, aliceID: create("alice", "finance"), bobID: create("bob", "eng")}
+	f := attributeDenyFixture{s: s, store: store, aliceID: create("alice", "finance"), bobID: create("bob", "eng")}
 
 	deny := &iam.Policy{
 		APIVersion: "abac.qrdb.io/v1",
@@ -128,6 +129,9 @@ func newAttributeDenyFixture(t *testing.T) attributeDenyFixture {
 	for _, p := range []*iam.Policy{
 		abacTestPolicy("grant-alice", tenant, "alice", "kv/**", iam.EffectAllow),
 		abacTestPolicy("grant-bob", tenant, "bob", "kv/**", iam.EffectAllow),
+		// The gate asks kv:put on the resource "kv"; a user's token scp grants
+		// nothing on its own, so bob's current grant covers it.
+		abacTestPolicy("grant-bob-kv", tenant, "bob", "kv", iam.EffectAllow),
 		deny,
 	} {
 		ap, err := policyToABAC(p)
@@ -218,6 +222,60 @@ func TestQRDBGRPCRBACAuthorizer_ServiceTokenSkipsUserLookup(t *testing.T) {
 	require.NoError(t, rbac.Authorize(ctx,
 		&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, "kv/orders", "read"),
 		"an unmarked identity is asked as is")
+}
+
+// TestQRDBGRPCRBACAuthorizer_RevokedRoleNoLongerAuthorizes: a user token
+// issued while the user held a role carries that role and its resolved scp.
+// Once the role is revoked from the stored record, go-qrdb decides on the
+// record's current roles, and the token's scp grants nothing on its own.
+func TestQRDBGRPCRBACAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	rbac := &qrdbGRPCRBACAuthorizer{server: f.s}
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+
+	// carol's record holds no role: the writer role was revoked after her
+	// token was issued.
+	carol, err := f.store.CreateUser(context.Background(), "acme", iam.CreateUserOptions{
+		Username: "carol", Name: "carol", Email: "carol@example.test",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	issued := func() *qrdbsdk.Identity {
+		return &qrdbsdk.Identity{Subject: "carol", TenantID: "acme",
+			Roles: []string{"writer"}, ScopePermissions: []string{"kv:put"}}
+	}
+
+	// The same grants on a service identity (no uid) are scope grants, which
+	// go-qrdb honours: this is what the stale user token would otherwise get.
+	require.NoError(t, rbac.Authorize(ctx,
+		&qrdbsdk.Identity{Subject: "carol", TenantID: "acme", ScopePermissions: []string{"kv:put"}}, "kv", "put"),
+		"scope grants still authorize a service token")
+
+	token := auth.MarkTokenSubject(issued(), carol.ID)
+	err = rbac.Authorize(ctx, token, "kv", "put")
+	require.Error(t, err, "the revoked role no longer authorizes the user token")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+	assert.Equal(t, []string{"writer"}, token.Roles, "the caller's identity is not mutated")
+	assert.Equal(t, []string{"kv:put"}, token.ScopePermissions, "the caller's identity is not mutated")
+}
+
+// TestGRPCArgumentAuthorizer_UsesTheStoredUserIdentity: the gRPC IAM
+// handlers' argument check is asked with the same stored user identity as
+// the gate, so an attribute-selected policy decides both alike.
+func TestGRPCArgumentAuthorizer_UsesTheStoredUserIdentity(t *testing.T) {
+	assert.Nil(t, (&Server{}).grpcArgumentAuthorizer(), "no node: the handlers refuse")
+
+	f := newAttributeDenyFixture(t)
+	authz := f.s.grpcArgumentAuthorizer()
+	require.NotNil(t, authz)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+
+	err := authz.Authorize(ctx,
+		auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: "acme"}, f.aliceID), "kv/orders", "read")
+	require.Error(t, err)
+	assert.True(t, isQRDBDenial(err), "alice's stored department selects the deny: %v", err)
+	require.NoError(t, authz.Authorize(ctx,
+		auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "bob", TenantID: "acme"}, f.bobID), "kv/orders", "read"))
 }
 
 // uidTokenValidator approves "tok-<user>" for kv:put and returns that user's
