@@ -94,6 +94,10 @@ export type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 export type {
   MessagingClient,
