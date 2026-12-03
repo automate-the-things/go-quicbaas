@@ -211,6 +211,50 @@ func TestCreateTenant_FailureAfterEngineCreateIsReplayUnsafe(t *testing.T) {
 	}
 }
 
+func TestCreateTenant_GeneratedIDCleanRollbackIsReplaySafe(t *testing.T) {
+	stepErr := errors.New("step met a leader election")
+	for _, deleteFails := range []bool{false, true} {
+		name := "engine_delete_ok"
+		if deleteFails {
+			name = "engine_delete_fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			engine := &faultyEngine{}
+			if deleteFails {
+				engine.deleteErr = errors.New("engine tenant delete failed")
+			}
+			mgr := newTestTenantManager()
+			mgr.SetQRDBTenantProvisioner(engine)
+			mgr.SetRoleSeeder(failingRoleSeeder{err: stepErr})
+
+			_, err := mgr.CreateTenant(context.Background(), CreateTenantOptions{Name: "Generated"})
+			if !errors.Is(err, stepErr) {
+				t.Fatalf("CreateTenant error = %v, want it to wrap the step failure", err)
+			}
+			if !engine.deleted {
+				t.Fatal("the rollback did not delete the engine tenant")
+			}
+			var rollbackErr *TenantRollbackError
+			if deleteFails {
+				if !IsReplayUnsafe(err) {
+					t.Errorf("CreateTenant error = %v is not replay-unsafe after a failed rollback", err)
+				}
+				if !errors.As(err, &rollbackErr) {
+					t.Errorf("CreateTenant error = %v, want a *TenantRollbackError", err)
+				}
+				return
+			}
+			if IsReplayUnsafe(err) {
+				t.Errorf("CreateTenant error = %v is replay-unsafe after a clean rollback of a generated ID", err)
+			}
+			var retired *TenantIDRetiredError
+			if errors.As(err, &retired) {
+				t.Errorf("CreateTenant error = %v retires a generated ID", err)
+			}
+		})
+	}
+}
+
 // TestCreateTenant_EntitlementFailureKeepsForbidden proves the rollback
 // marker does not change the code a request-class engine error maps to.
 func TestCreateTenant_EntitlementFailureKeepsForbidden(t *testing.T) {
