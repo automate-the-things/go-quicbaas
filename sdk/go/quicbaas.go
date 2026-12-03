@@ -1203,6 +1203,7 @@ type ServicesClient = servicesclient.Client
 // Service plane request and record aliases.
 type (
 	SignedServiceManifest = servicesclient.SignedManifest
+	SignedServiceRelease  = servicesclient.SignedRelease
 	ServiceRecord         = servicesclient.Record
 	ListServicesResponse  = servicesclient.ListResponse
 )
