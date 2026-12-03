@@ -1960,6 +1960,10 @@ func (k *kmsServiceImpl) validateGenerateKeyRequest(req *GenerateKeyRequest) err
 		return NewError(errors.ErrInvalidInput, "kms.validateGenerateKeyRequest", "key name is required")
 	}
 
+	if strings.HasPrefix(req.Name, kmsTenantKeyPrefix) {
+		return NewError(errors.ErrInvalidInput, "kms.validateGenerateKeyRequest", "key name uses the reserved tenant namespace")
+	}
+
 	if !hasExplicitAlgorithm(req.KeyAttributes) {
 		return NewError(errors.ErrInvalidInput, "kms.validateGenerateKeyRequest", "algorithm is required")
 	}

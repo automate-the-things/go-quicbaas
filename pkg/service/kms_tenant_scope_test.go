@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	stderrors "errors"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"testing"
 	"time"
 
@@ -422,6 +423,32 @@ func TestKMSService_ImportKey_RefusesReservedTenantNamespace(t *testing.T) {
 	require.Contains(t, err.Error(), "reserved tenant namespace")
 	require.False(t, imported, "a refused import must never reach the manager")
 	require.Empty(t, mgr.keys, "a refused import must write nothing")
+}
+
+// TestKMSService_GenerateKey_RefusesReservedTenantNamespace proves a key
+// generated outside a tenant cannot take a name inside the "tenant/"
+// namespace, where it would collide with a tenant's own key.
+func TestKMSService_GenerateKey_RefusesReservedTenantNamespace(t *testing.T) {
+	mgr := newMockKMSManager()
+	generated := false
+	mgr.generateKeyFn = func(_ context.Context, _ *xkmssdk.KeyAttributes) (interface{}, error) {
+		generated = true
+		return nil, nil
+	}
+	svc := newKMSService(mgr, nil)
+
+	resp, err := svc.GenerateKey(context.Background(), &GenerateKeyRequest{
+		Name:          kmsTenantKeyPrefix + "t1/k",
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "the refusal must carry the invalid-input code, got %v", err)
+	require.Contains(t, err.Error(), "reserved tenant namespace")
+	require.False(t, generated, "a refused generate must never reach the manager")
+	require.Empty(t, mgr.keys, "a refused generate must write nothing")
 }
 
 // startOwnerReencryption starts a re-encryption in the owner tenant. The
