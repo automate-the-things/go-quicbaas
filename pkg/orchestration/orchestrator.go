@@ -5701,6 +5701,12 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 				Message:  "invalid poll interval: " + parseErr.Error(),
 			}
 		}
+		if pollInterval < 0 {
+			return nil, &AgentServiceError{
+				Sentinel: ErrInvalidInput,
+				Message:  "invalid poll interval: must not be negative",
+			}
+		}
 	}
 
 	maxIter := req.MaxIterations

@@ -22,7 +22,12 @@ import (
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -102,6 +107,20 @@ func TestIsAgentTool(t *testing.T) {
 			t.Errorf("expected isAgentTool(%q) to return false", name)
 		}
 	}
+}
+
+// TestOrchestratorStartJob_NegativePollIntervalRefused checks that a
+// negative poll_interval is refused as invalid input and starts no job.
+func TestOrchestratorStartJob_NegativePollIntervalRefused(t *testing.T) {
+	svc := newAsyncTurnOrchestrator(t, false)
+	_, err := newFleetRegistry(t, svc).executeAgentTool(tenantctx.WithTenant(context.Background(), "t1"),
+		"quicbaas_orchestrator_start_job", map[string]interface{}{"description": "d", "poll_interval": "-1s"})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, orchestration.ErrInvalidInput), "want ErrInvalidInput, got %T: %v", err, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrInvalidInput), toolErrorCode(err), "the wire code must be invalid input")
+	jobs, listErr := svc.ListJobs(orchestration.ContextWithTenant(context.Background(), "t1"), "t1", nil)
+	require.NoError(t, listErr)
+	assert.Empty(t, jobs, "no job may start")
 }
 
 // =============================================================================
