@@ -144,6 +144,10 @@ quicbaas dek tenant retire --version 1
   another tenant's keyring.
 - **`rewrap` moves a ciphertext to the current version.** Rewrap everything
   sealed under a version before you retire it.
+- **`decrypt` prints the plaintext bytes exactly.** The default output adds no
+  newline, so redirecting stdout to a file preserves the bytes. JSON and YAML
+  output carry plaintext that is not valid UTF-8 base64-encoded, with
+  `encoding: base64`.
 - **`retire` refuses the current version.** Rotate first, then retire the old
   one.
 - **Over REST and MCP, the data verbs need an https address.** `encrypt`,
