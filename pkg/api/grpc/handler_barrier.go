@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -142,7 +143,7 @@ func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierIn
 	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
-	if err := s.barrierSvc.BarrierInitialize(ctx, secret); err != nil {
+	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: secret}); err != nil {
 		return nil, mapBarrierError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -217,7 +218,11 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
-	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, secret, int(req.GetThreshold()), int(req.GetTotalShares()))
+	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret:      secret,
+		Threshold:   int(req.GetThreshold()),
+		TotalShares: int(req.GetTotalShares()),
+	})
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -288,7 +293,10 @@ func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRe
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
-	info, err := s.barrierSvc.BarrierRekey(ctx, int(req.GetThreshold()), int(req.GetTotal()))
+	info, err := s.barrierSvc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
+		Threshold: int(req.GetThreshold()),
+		Total:     int(req.GetTotal()),
+	})
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -318,7 +326,10 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotal() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
 	}
-	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, int(req.GetThreshold()), int(req.GetTotal()))
+	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: int(req.GetThreshold()),
+		Total:     int(req.GetTotal()),
+	})
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}

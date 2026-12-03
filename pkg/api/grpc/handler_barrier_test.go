@@ -68,9 +68,9 @@ func (m *mockBarrierService) BarrierStatus(ctx context.Context) (*transport.Barr
 	return &transport.BarrierStatusResponse{}, nil
 }
 
-func (m *mockBarrierService) BarrierInitialize(ctx context.Context, secret []byte) error {
+func (m *mockBarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	if m.initFn != nil {
-		return m.initFn(ctx, secret)
+		return m.initFn(ctx, req.Secret)
 	}
 	return nil
 }
@@ -89,11 +89,11 @@ func (m *mockBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 	return nil
 }
 
-func (m *mockBarrierService) BarrierInitializeShamir(ctx context.Context, secret []byte, threshold, total int) (*transport.BarrierInitializeShamirResponse, error) {
+func (m *mockBarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	if m.initShamirFn != nil {
-		return m.initShamirFn(ctx, secret, threshold, total)
+		return m.initShamirFn(ctx, req.Secret, req.Threshold, req.TotalShares)
 	}
-	return &transport.BarrierInitializeShamirResponse{Threshold: threshold, TotalShares: total}, nil
+	return &transport.BarrierInitializeShamirResponse{Threshold: req.Threshold, TotalShares: req.TotalShares}, nil
 }
 
 func (m *mockBarrierService) BarrierUnsealWithShare(ctx context.Context, share string) (*transport.BarrierUnsealShareResponse, error) {
@@ -110,18 +110,18 @@ func (m *mockBarrierService) BarrierUnsealWithShares(ctx context.Context, shares
 	return nil
 }
 
-func (m *mockBarrierService) BarrierRekey(ctx context.Context, threshold, total int) (*transport.BarrierRekeyResponse, error) {
+func (m *mockBarrierService) BarrierRekey(ctx context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
 	if m.rekeyFn != nil {
-		return m.rekeyFn(ctx, threshold, total)
+		return m.rekeyFn(ctx, req.Threshold, req.Total)
 	}
-	return &transport.BarrierRekeyResponse{Threshold: threshold, TotalShares: total}, nil
+	return &transport.BarrierRekeyResponse{Threshold: req.Threshold, TotalShares: req.Total}, nil
 }
 
-func (m *mockBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, threshold, total int) (*transport.BarrierRecoveryKeysResponse, error) {
+func (m *mockBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
 	if m.generateRecoveryFn != nil {
-		return m.generateRecoveryFn(ctx, threshold, total)
+		return m.generateRecoveryFn(ctx, req.Threshold, req.Total)
 	}
-	return &transport.BarrierRecoveryKeysResponse{Threshold: threshold, Total: total}, nil
+	return &transport.BarrierRecoveryKeysResponse{Threshold: req.Threshold, Total: req.Total}, nil
 }
 
 func (m *mockBarrierService) BarrierRecoverWithKeys(ctx context.Context, keys []string) error {

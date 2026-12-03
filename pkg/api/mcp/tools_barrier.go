@@ -22,6 +22,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -187,6 +188,12 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"type":        "string",
 					"description": "Passphrase used to seal the barrier on first initialisation.",
 				},
+				"barrier_strategy": map[string]interface{}{
+					"type":        "string",
+					"description": "Optional barrier strategy: none, software or shamir.",
+				},
+				"so_pin":   barrierSOPinSchema,
+				"user_pin": barrierUserPinSchema,
 			},
 			"required": []string{"secret"},
 		},
@@ -241,6 +248,8 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Total number of Shamir shares to generate.",
 					"minimum":     1,
 				},
+				"so_pin":   barrierSOPinSchema,
+				"user_pin": barrierUserPinSchema,
 			},
 			"required": []string{"threshold", "total_shares"},
 		},
@@ -293,6 +302,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "New total number of shares to generate.",
 					"minimum":     1,
 				},
+				"so_pin": barrierSOPinSchema,
 			},
 			"required": []string{"threshold", "total"},
 		},
@@ -314,6 +324,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 					"description": "Total number of recovery keys to generate.",
 					"minimum":     1,
 				},
+				"so_pin": barrierSOPinSchema,
 			},
 			"required": []string{"threshold", "total"},
 		},
@@ -606,6 +617,20 @@ var barrierToolNames = map[string]struct{}{
 
 // isBarrierTool reports whether the given tool name belongs to the barrier
 // surface. Called from ToolRegistry.ExecuteTool's default branch.
+// barrierSOPinSchema and barrierUserPinSchema declare the optional PIN
+// arguments the SDK MCP client sends on the PIN-gated barrier verbs. They
+// are forwarded unchanged into the go-qrdb request.
+var (
+	barrierSOPinSchema = map[string]interface{}{
+		"type":        "string",
+		"description": "Optional Security Officer PIN, forwarded to the barrier backend.",
+	}
+	barrierUserPinSchema = map[string]interface{}{
+		"type":        "string",
+		"description": "Optional user PIN, forwarded to the barrier backend.",
+	}
+)
+
 func isBarrierTool(name string) bool {
 	_, ok := barrierToolNames[name]
 	return ok
@@ -691,7 +716,12 @@ func executeBarrierInitialize(ctx context.Context, svc service.BarrierServicer, 
 	// the gRPC/REST/QUIC transports which pass the secret through unvalidated.
 	secret := credentialArg(args, "secret")
 	defer secure.Wipe(secret)
-	if err := svc.BarrierInitialize(ctx, secret); err != nil {
+	if err := svc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		Secret:          secret,
+		BarrierStrategy: getString(args, "barrier_strategy"),
+		SOPin:           getString(args, "so_pin"),
+		UserPin:         getString(args, "user_pin"),
+	}); err != nil {
 		return nil, err
 	}
 	return map[string]interface{}{"status": "initialized"}, nil
@@ -729,7 +759,13 @@ func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServ
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierInitializeShamir(ctx, secret, threshold, total)
+	info, err := svc.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{
+		Secret:      secret,
+		Threshold:   threshold,
+		TotalShares: total,
+		SOPin:       getString(args, "so_pin"),
+		UserPin:     getString(args, "user_pin"),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -771,7 +807,11 @@ func executeBarrierRekey(ctx context.Context, svc service.BarrierServicer, args 
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierRekey(ctx, threshold, total)
+	info, err := svc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
+		SOPin:     getString(args, "so_pin"),
+		Threshold: threshold,
+		Total:     total,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -785,7 +825,11 @@ func executeBarrierRecoveryGenerate(ctx context.Context, svc service.BarrierServ
 	if err := validateBarrierThreshold(threshold, total); err != nil {
 		return nil, err
 	}
-	info, err := svc.BarrierGenerateRecoveryKeys(ctx, threshold, total)
+	info, err := svc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: threshold,
+		Total:     total,
+		SOPin:     getString(args, "so_pin"),
+	})
 	if err != nil {
 		return nil, err
 	}

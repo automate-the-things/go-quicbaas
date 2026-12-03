@@ -53,6 +53,13 @@ type fakeBarrierService struct {
 	hasRecoveryFn      func(ctx context.Context) (bool, error)
 	genRootTokenFn     func(ctx context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error)
 	enableEncryptionFn func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error
+
+	// Copies of the requests the facade received, so tests can assert the
+	// PINs and strategy were forwarded unchanged.
+	gotInit       qrdbtransport.BarrierInitializeRequest
+	gotInitShamir qrdbtransport.BarrierInitializeShamirRequest
+	gotRekey      qrdbtransport.BarrierRekeyRequest
+	gotGenRecover qrdbtransport.BarrierGenerateRecoveryKeysRequest
 }
 
 func (f *fakeBarrierService) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierStatusResponse, error) {
@@ -62,9 +69,10 @@ func (f *fakeBarrierService) BarrierStatus(ctx context.Context) (*qrdbtransport.
 	return &qrdbtransport.BarrierStatusResponse{}, nil
 }
 
-func (f *fakeBarrierService) BarrierInitialize(ctx context.Context, secret []byte) error {
+func (f *fakeBarrierService) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
+	f.gotInit = *req
 	if f.initializeFn != nil {
-		return f.initializeFn(ctx, secret)
+		return f.initializeFn(ctx, req.Secret)
 	}
 	return nil
 }
@@ -83,9 +91,10 @@ func (f *fakeBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 	return nil
 }
 
-func (f *fakeBarrierService) BarrierInitializeShamir(ctx context.Context, secret []byte, threshold, total int) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+func (f *fakeBarrierService) BarrierInitializeShamir(ctx context.Context, req *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	f.gotInitShamir = *req
 	if f.initShamirFn != nil {
-		return f.initShamirFn(ctx, secret, threshold, total)
+		return f.initShamirFn(ctx, req.Secret, req.Threshold, req.TotalShares)
 	}
 	return &qrdbtransport.BarrierInitializeShamirResponse{}, nil
 }
@@ -104,16 +113,18 @@ func (f *fakeBarrierService) BarrierUnsealWithShares(ctx context.Context, shares
 	return nil
 }
 
-func (f *fakeBarrierService) BarrierRekey(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error) {
+func (f *fakeBarrierService) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
+	f.gotRekey = *req
 	if f.rekeyFn != nil {
-		return f.rekeyFn(ctx, threshold, total)
+		return f.rekeyFn(ctx, req.Threshold, req.Total)
 	}
 	return &qrdbtransport.BarrierRekeyResponse{}, nil
 }
 
-func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, threshold, total int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtransport.BarrierGenerateRecoveryKeysRequest) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+	f.gotGenRecover = *req
 	if f.genRecoveryFn != nil {
-		return f.genRecoveryFn(ctx, threshold, total)
+		return f.genRecoveryFn(ctx, req.Threshold, req.Total)
 	}
 	return &qrdbtransport.BarrierRecoveryKeysResponse{}, nil
 }
@@ -551,6 +562,58 @@ func TestHandleBarrierRecoveryGenerate_OK(t *testing.T) {
 	if _, leaked := resp["keys"]; leaked {
 		t.Fatalf("recovery keys leaked in body: %v", resp)
 	}
+}
+
+// TestHandleBarrier_ForwardsPINs pins Codex round-7 finding #1: each
+// PIN-gated verb hands the decoded go-qrdb request, PINs and strategy
+// included, to the barrier facade.
+func TestHandleBarrier_ForwardsPINs(t *testing.T) {
+	t.Run("initialize", func(t *testing.T) {
+		svc := &fakeBarrierService{}
+		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/initialize",
+			`{"secret":"eA==","barrier_strategy":"software","so_pin":"so-1","user_pin":"user-1"}`)
+		if w.Code >= 300 {
+			t.Fatalf("expected 2xx, got %d", w.Code)
+		}
+		if svc.gotInit.SOPin != "so-1" || svc.gotInit.UserPin != "user-1" || svc.gotInit.BarrierStrategy != "software" {
+			t.Fatalf("initialize request not forwarded: so=%q user=%q strategy=%q",
+				svc.gotInit.SOPin, svc.gotInit.UserPin, svc.gotInit.BarrierStrategy)
+		}
+	})
+	t.Run("shamir initialize", func(t *testing.T) {
+		svc := &fakeBarrierService{}
+		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/shamir/initialize",
+			`{"secret":"eA==","threshold":2,"total_shares":3,"so_pin":"so-2","user_pin":"user-2"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		got := svc.gotInitShamir
+		if got.SOPin != "so-2" || got.UserPin != "user-2" || got.Threshold != 2 || got.TotalShares != 3 {
+			t.Fatalf("shamir request not forwarded: %+v", got)
+		}
+	})
+	t.Run("rekey", func(t *testing.T) {
+		svc := &fakeBarrierService{}
+		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/rekey",
+			`{"threshold":2,"total":3,"so_pin":"so-3"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		if svc.gotRekey.SOPin != "so-3" || svc.gotRekey.Threshold != 2 || svc.gotRekey.Total != 3 {
+			t.Fatalf("rekey request not forwarded: %+v", svc.gotRekey)
+		}
+	})
+	t.Run("recovery generate", func(t *testing.T) {
+		svc := &fakeBarrierService{}
+		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/recovery/generate",
+			`{"threshold":2,"total":3,"so_pin":"so-4"}`)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d", w.Code)
+		}
+		if svc.gotGenRecover.SOPin != "so-4" || svc.gotGenRecover.Threshold != 2 || svc.gotGenRecover.Total != 3 {
+			t.Fatalf("recovery request not forwarded: %+v", svc.gotGenRecover)
+		}
+	})
 }
 
 func TestHandleBarrierRecoveryGenerate_Validation(t *testing.T) {
