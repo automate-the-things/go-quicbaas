@@ -43,6 +43,8 @@ type hostAppraiser struct {
 	svc *attestationService
 }
 
+var _ orchestration.LaunchApprover = (*hostAppraiser)(nil)
+
 // NewHostAppraiser returns the Verifier over store as an
 // orchestration.HostAppraiser, for NewTPMAttestingRuntime. store must hold
 // the tenant's ak-root and reference-signer endorsements and the reference
@@ -95,6 +97,51 @@ func (a *hostAppraiser) ReferencePCRs(ctx context.Context, name string, bank cry
 	}
 	slices.Sort(pcrs)
 	return pcrs, nil
+}
+
+// ApproveLaunch implements orchestration.LaunchApprover. It loads and
+// re-verifies the named signed reference values as the baseline appraisal
+// does, and approves the launch only when they list the from-reset value of
+// measurement on pcr in bank. Reference values that do not name pcr, or
+// cannot be read or are no longer endorsed, refuse the launch.
+func (a *hostAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int, bank crypto.Hash, measurement []byte) error {
+	const op = "HostAppraiser.ApproveLaunch"
+	refused := &orchestration.LaunchNotApprovedError{ReferenceValues: name, PCR: pcr}
+	if name == "" || validateAttestationName(name) != nil {
+		return refused
+	}
+	store, err := a.svc.verifierStore(op)
+	if err != nil {
+		return err
+	}
+	record, err := a.svc.loadReferenceValues(ctx, store, name)
+	if err != nil {
+		var missing *AttestationRecordNotFoundError
+		if stderrors.As(err, &missing) {
+			return refused
+		}
+		return err
+	}
+	manifest, err := a.svc.verifyCoRIM(ctx, store, record.SignedCoRIM)
+	if err != nil {
+		var rejected *ReferenceValuesRejectedError
+		if stderrors.As(err, &rejected) {
+			return refused
+		}
+		return err
+	}
+	if !slices.Contains(referenceBanks, bank) {
+		return refused
+	}
+	reference, err := manifest.PCRDigests(bank)
+	if err != nil {
+		return refused
+	}
+	listed, named := reference[pcr]
+	if !named || !admits(listed, launchFromReset(bank, measurement)) {
+		return refused
+	}
+	return nil
 }
 
 // AppraiseHost appraises the host evidence with AppraiseQuote and reports

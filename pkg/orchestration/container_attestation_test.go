@@ -1143,22 +1143,39 @@ func failingHostDigest() []byte { return bytes.Repeat([]byte{0xEE}, sha256.Size)
 func TestRun_RefusesWhenHostAppraisalFails(t *testing.T) {
 	tpm := newFakeHostTPM()
 	tpm.setPCR(7, failingHostDigest())
-	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+	spec := measuredTestSpec("prod-agent")
+	rt, base := newAttestingTestRuntime(t, tpm, launchApprovedReference(t, spec))
 
-	_, err := rt.Run(t.Context(), measuredTestSpec("prod-agent"))
+	_, err := rt.Run(t.Context(), spec)
 	assertHostRefusedAtLaunch(t, err, base)
 }
 
 func TestRunInteractive_RefusesWhenHostAppraisalFails(t *testing.T) {
 	tpm := newFakeHostTPM()
 	tpm.setPCR(7, failingHostDigest())
-	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+	spec := measuredTestSpec("prod-agent")
+	rt, base := newAttestingTestRuntime(t, tpm, launchApprovedReference(t, spec))
 
-	proc, err := rt.RunInteractive(t.Context(), measuredTestSpec("prod-agent"))
+	proc, err := rt.RunInteractive(t.Context(), spec)
 	if proc != nil {
 		t.Fatal("RunInteractive returned a process on a host the Verifier refused")
 	}
 	assertHostRefusedAtLaunch(t, err, base)
+}
+
+// launchApprovedReference is a reference for the zero boot PCR 7 that also
+// approves spec's launch on the default application PCR, so a launch passes
+// the Verifier's pre-extend approval and reaches the host appraisal.
+func launchApprovedReference(t *testing.T, spec *ContainerSpec) map[uint32][]byte {
+	t.Helper()
+	measurement, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatalf("LaunchMeasurement: %v", err)
+	}
+	return map[uint32][]byte{
+		7:                             make([]byte, sha256.Size),
+		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), measurement),
+	}
 }
 
 func TestRun_AttestedTierRefusesWhenHostAppraisalFails(t *testing.T) {

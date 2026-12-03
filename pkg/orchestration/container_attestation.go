@@ -476,6 +476,21 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	if err != nil {
 		return err
 	}
+	pcr := spec.EffectiveMeasurementPCR()
+	bank := spec.EffectiveMeasurementBank()
+	// The signed reference values approve the configuration before the
+	// extend: an extend cannot be undone, and a refused entry on the
+	// register would fail every later appraisal of it. The post-extend
+	// quote and replay appraisal still runs.
+	if approver, ok := r.appraiser.(LaunchApprover); ok && spec.TrustLevel.RequiresHostTPM() {
+		quoteBank, err := r.quoteBank(spec.Image)
+		if err != nil {
+			return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		}
+		if err := approver.ApproveLaunch(ctx, spec.ReferenceValues, pcr, quoteBank, measurement); err != nil {
+			return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		}
+	}
 
 	configDigest, err := ContainerConfigDigest(spec)
 	if err != nil {
@@ -483,8 +498,6 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	}
 	policyDigest := policy.Digest()
 
-	pcr := spec.EffectiveMeasurementPCR()
-	bank := spec.EffectiveMeasurementBank()
 	entry := MeasurementLogEntry{
 		Image:         spec.Image,
 		ImageDigest:   spec.ResolvedImageDigest(),

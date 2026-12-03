@@ -445,6 +445,62 @@ func TestAttest_UnknownContainerIDWithTheLaunchedSpecIsRefused(t *testing.T) {
 	}
 }
 
+// TestMeasuredLaunch_UnapprovedConfigurationIsRefusedBeforeExtend pins that
+// the Verifier approves a launch measurement before the application PCR is
+// extended: a configuration the signed reference values do not list leaves
+// the register and the log untouched, so the approved configuration still
+// launches and attests afterwards.
+func TestMeasuredLaunch_UnapprovedConfigurationIsRefusedBeforeExtend(t *testing.T) {
+	approved := measuredTestSpec("legacy")
+	approved.Command = []string{"/app", "serve"}
+	unapproved := measuredTestSpec("legacy")
+	unapproved.Command = []string{"/app", "debug"}
+	measurement, err := LaunchMeasurement(approved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpm := newFakeHostTPM()
+	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+		7:                             make([]byte, sha256.Size),
+		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), measurement),
+	})
+	ctx := t.Context()
+	before := bytes.Clone(tpm.pcr(uint32(MeasurementPCRDefault)))
+
+	_, err = rt.Run(ctx, unapproved)
+	var refused *LaunchNotApprovedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("Run of an unapproved configuration = %v, want a LaunchNotApprovedError", err)
+	}
+	if refused.PCR != MeasurementPCRDefault {
+		t.Fatalf("refusal names PCR %d, want %d", refused.PCR, MeasurementPCRDefault)
+	}
+	if got := tpm.pcr(uint32(MeasurementPCRDefault)); !bytes.Equal(got, before) {
+		t.Fatalf("PCR %d = %x after a refused launch, want it unextended at %x", MeasurementPCRDefault, got, before)
+	}
+	unapprovedDigest, err := ContainerConfigDigest(unapproved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rt.MeasurementLog().Entries() {
+		if e.Kind == MeasurementLogLaunch && e.ConfigDigest == unapprovedDigest {
+			t.Fatalf("the refused configuration was logged: %+v", e)
+		}
+	}
+	if n := base.launchCount(); n != 0 {
+		t.Fatalf("%d containers started after a refused launch, want 0", n)
+	}
+
+	id, err := rt.Run(ctx, approved)
+	if err != nil {
+		t.Fatalf("Run of the approved configuration after a refusal: %v", err)
+	}
+	if _, err := rt.Attest(ctx, approved, id); err != nil {
+		t.Fatalf("Attest of the approved launch: %v", err)
+	}
+}
+
 func TestAttest_MeasuredSpecNeverRunIsUnavailable(t *testing.T) {
 	spec := measuredTestSpec("never-run")
 	// The measurement register is untouched and the reference values say
