@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -32,6 +34,19 @@ func TestIsStoreUnavailable(t *testing.T) {
 	// recognise: an ErrInternal coded error wrapping the original cause.
 	internal := func(inner error) error {
 		return &qrdbsdk.QRDBError{Code: qrdbsdk.ErrInternal, Op: "iam.user.qrdb.get", Err: inner}
+	}
+	// introspect returns the error the HTTP introspection checker gives
+	// when the endpoint answers with code.
+	introspect := func(code int) error {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+		}))
+		defer srv.Close()
+		_, err := NewIntrospectionLivenessChecker(srv.URL, srv.Client()).CheckLiveness(context.Background(), "tok", nil)
+		if err == nil {
+			t.Fatalf("CheckLiveness against HTTP %d = nil error, want one", code)
+		}
+		return err
 	}
 
 	tests := []struct {
@@ -61,6 +76,9 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"internal-wrapped sdk not leader", live(internal(&qrdbsdk.NotLeaderError{})), true},
 		{"internal-wrapped grpc unavailable", live(internal(status.Error(codes.Unavailable, "x"))), true},
 		{"internal-wrapped context deadline", live(internal(context.DeadlineExceeded)), true},
+		{"introspection HTTP 503", introspect(http.StatusServiceUnavailable), true},
+		{"introspection HTTP 502", introspect(http.StatusBadGateway), true},
+		{"introspection HTTP 504", introspect(http.StatusGatewayTimeout), true},
 
 		{"nil", nil, false},
 		{"non-liveness unavailable", coded(qrdbsdk.ErrUnavailable), false},
@@ -76,6 +94,8 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"internal-wrapped plain", live(internal(errors.New("boom"))), false},
 		{"internal-wrapped not found code", live(internal(coded(qrdbsdk.ErrNotFound))), false},
 		{"internal code", live(coded(qrdbsdk.ErrInternal)), false},
+		{"introspection HTTP 500", introspect(http.StatusInternalServerError), false},
+		{"introspection HTTP 401", introspect(http.StatusUnauthorized), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
