@@ -15,10 +15,10 @@
  *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
  *   5. The query card, with Start/End five minutes either side of the write,
  *      is re-run (bounded, 15 s) until the results show the 42.5 point with
- *      its e2e tag; "No data points found" fails. An unmatched search shows
- *      "No points match the search.".
- *   6. A query for a metric that was never written shows "No data points
- *      found for the given criteria.".
+ *      its e2e tag; "No data points found" fails. Each query must answer
+ *      2xx. An unmatched search shows "No points match the search.".
+ *   6. A query for a metric that was never written answers 2xx and shows
+ *      "No data points found for the given criteria.".
  *   7. Delete asks for confirmation, shows the deleted toast and removes the row.
  *
  * Verified selectors (src/views/data/TimeSeriesView.svelte):
@@ -41,10 +41,11 @@
  *   - Toasts: "Data point written." (168), 'Series "<metric>" deleted.' (191).
  *
  * REST (sdk/typescript/src/rest.ts):
- *   - GET    /api/v1/timeseries/metrics                (probe; 1730-1734)
- *   - DELETE /api/v1/timeseries/series?metric=<metric> (afterAll cleanup; 1736-1740)
+ *   - GET    /api/v1/timeseries/metrics                (probe; 1736-1739)
+ *   - POST   /api/v1/timeseries/query                  (start_time/end_time, RFC 3339; 1715-1733)
+ *   - DELETE /api/v1/timeseries/series?metric=<metric> (afterAll cleanup; 1742-1746)
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Response } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
 import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
@@ -88,14 +89,17 @@ function localMinute(ms: number): string {
 }
 
 // queryWindow fills the query card's metric, Start and End (a window of
-// five minutes either side of `aroundMs`) and clicks Query.
-async function queryWindow(page: Page, metric: string, aroundMs: number): Promise<void> {
+// five minutes either side of `aroundMs`), clicks Query and returns the
+// daemon's answer to the query request.
+async function queryWindow(page: Page, metric: string, aroundMs: number): Promise<Response> {
   const card = queryCard(page);
   await card.getByPlaceholder('cpu.usage').fill(metric);
   const range = card.locator('input[type="datetime-local"]');
   await range.nth(0).fill(localMinute(aroundMs - 5 * 60_000));
   await range.nth(1).fill(localMinute(aroundMs + 5 * 60_000));
+  const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/query'));
   await card.getByRole('button', { name: 'Query', exact: true }).click();
+  return await answer;
 }
 
 async function probeMetrics(): Promise<boolean> {
@@ -246,7 +250,7 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     // The point may take a moment to become readable: re-run the query until
     // it shows, bounded. "No data" never satisfies the check.
     await expect(async () => {
-      await queryWindow(page, METRIC, writtenAt);
+      expectDaemonSuccess(await queryWindow(page, METRIC, writtenAt));
       await expect(heading).toBeVisible({ timeout: 3_000 });
       await expect(point.first()).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 15_000 });
@@ -266,7 +270,7 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
   test('6. Querying a metric that was never written shows "No data points found for the given criteria."', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     await gotoTimeSeries(page);
-    await queryWindow(page, UNWRITTEN_METRIC, Date.now());
+    expectDaemonSuccess(await queryWindow(page, UNWRITTEN_METRIC, Date.now()));
     await expect(queryCard(page).locator('.alert.alert-error'))
       .toHaveText('No data points found for the given criteria.');
     await expect(page.locator('h2', { hasText: `Results for "${UNWRITTEN_METRIC}"` })).toHaveCount(0);
