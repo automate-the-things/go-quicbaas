@@ -22,6 +22,7 @@ import (
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // fakeFederationServer implements FederationServiceServer.
@@ -216,6 +217,66 @@ func TestIAMFederation_SendsEmailDomains(t *testing.T) {
 		p, ok := resp.(*cli.Provider)
 		if !ok || len(p.AllowedEmailDomains) != 1 || p.AllowedEmailDomains[0] != "example.com" {
 			t.Fatalf("GetProvider = %#v, want domains [example.com]", resp)
+		}
+	})
+}
+
+// TestIAMFederation_MalformedEmailDomainsRefused pins that a map request whose
+// allowed_email_domains is present but not a list of strings is refused before
+// the server is called, on create and on update: it must never become an
+// empty list that clears the stored domains.
+func TestIAMFederation_MalformedEmailDomainsRefused(t *testing.T) {
+	const svc = "quicbaas.IAM.Federation"
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		value interface{}
+	}{
+		{"a string", "example.com"},
+		{"a number", 42},
+		{"nil", nil},
+		{"a list holding a non-string", []interface{}{"example.com", 7}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &capturingFederationServer{}
+			srv := newHandlerServer(t, func(s *grpc.Server) {
+				iampb.RegisterFederationServiceServer(s, capture)
+			})
+			h := newIAMHandler(srv.dial(t))
+
+			upd := map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": tc.value}
+			_, err := h.handleRequest(ctx, svc, "UpdateProvider", upd)
+			if err == nil || !sdkerrors.IsInvalidInput(err) {
+				t.Errorf("UpdateProvider err = %v, want an InvalidInput error", err)
+			}
+			if got := capture.lastUpdate(); got != nil {
+				t.Errorf("server saw UpdateProvider %v, want none", got)
+			}
+
+			create := map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "name": "Okta", "allowed_email_domains": tc.value}
+			_, err = h.handleRequest(ctx, svc, "CreateProvider", create)
+			if err == nil || !sdkerrors.IsInvalidInput(err) {
+				t.Errorf("CreateProvider err = %v, want an InvalidInput error", err)
+			}
+			if got := capture.lastCreate(); got != nil {
+				t.Errorf("server saw CreateProvider %v, want none", got)
+			}
+		})
+	}
+	t.Run("a list of strings is sent", func(t *testing.T) {
+		capture := &capturingFederationServer{}
+		srv := newHandlerServer(t, func(s *grpc.Server) {
+			iampb.RegisterFederationServiceServer(s, capture)
+		})
+		h := newIAMHandler(srv.dial(t))
+		req := map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": []interface{}{"example.com"}}
+		if _, err := h.handleRequest(ctx, svc, "UpdateProvider", req); err != nil {
+			t.Fatalf("UpdateProvider = %v", err)
+		}
+		got := capture.lastUpdate().GetAllowedEmailDomains().GetDomains()
+		if len(got) != 1 || got[0] != "example.com" {
+			t.Fatalf("update sent domains %v, want [example.com]", got)
 		}
 	})
 }
