@@ -261,7 +261,23 @@ func TestStartJob_WorkflowFileMalformedRefusesStart(t *testing.T) {
 	if err := os.WriteFile(path, []byte("name: [unterminated"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	requireWorkflowFileRefused(t, svc, path)
+	err := requireWorkflowFileRefused(t, svc, path)
+	requireClientSafeLoadError(t, err, path, "unterminated", "yaml")
+}
+
+// requireClientSafeLoadError fails when a workflow_file load error carries
+// the file path or the loader's cause, which only the server log may hold.
+func requireClientSafeLoadError(t *testing.T, err error, path string, causes ...string) {
+	t.Helper()
+	msg := err.Error()
+	for _, leak := range append([]string{path, filepath.Base(path), filepath.Dir(path)}, causes...) {
+		if strings.Contains(msg, leak) {
+			t.Fatalf("error %q leaks %q to the caller", msg, leak)
+		}
+	}
+	if !strings.Contains(msg, "workflow_file could not be loaded") {
+		t.Fatalf("error %q does not say the workflow_file could not be loaded", msg)
+	}
 }
 
 func TestStartJob_WorkflowFileMissingRefusesStart(t *testing.T) {
@@ -270,7 +286,9 @@ func TestStartJob_WorkflowFileMissingRefusesStart(t *testing.T) {
 	svc.SetWorkflowLoader(loader)
 	registerAutoMatchWorkflow(t, loader)
 
-	requireWorkflowFileRefused(t, svc, filepath.Join(t.TempDir(), "absent.yaml"))
+	path := filepath.Join(t.TempDir(), "absent.yaml")
+	err := requireWorkflowFileRefused(t, svc, path)
+	requireClientSafeLoadError(t, err, path, "no such file", "open ")
 }
 
 func TestStartJob_WorkflowFileWithoutLoaderRefusesStart(t *testing.T) {
