@@ -141,7 +141,7 @@ func (m *objstoreMockCatalogManager) Get(ctx context.Context, key string) (*cata
 	defer m.mu.RUnlock()
 	entry, ok := m.entries[key]
 	if !ok {
-		return nil, errors.New("not found")
+		return nil, catalog.NewEntryNotFoundError(key)
 	}
 	return entry, nil
 }
