@@ -1406,9 +1406,23 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		Synchronous: true,
 	}
 
-	_, err = s.replicateObject(ctx, replicateReq, true)
+	resp, err := s.replicateObject(ctx, replicateReq, true)
 	if err != nil {
 		return nil, err
+	}
+
+	// replicateObject reports a target failure only in its per-target
+	// result. A failed archive write leaves the object active so the archive
+	// can be retried (go-quicbaas#2487 review).
+	if resp == nil || resp.Results[archiveStore] == nil || !resp.Results[archiveStore].Success {
+		cause := fmt.Errorf("replication to %s did not succeed", archiveStore)
+		if resp != nil && resp.Results[archiveStore] != nil && resp.Results[archiveStore].Error != "" {
+			cause = fmt.Errorf("replication to %s failed: %s", archiveStore, resp.Results[archiveStore].Error)
+		}
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("archive_object", "replication_failed").Inc()
+		}
+		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "archive replica", cause)
 	}
 
 	// Get the archive location
@@ -1658,11 +1672,14 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 	// Determine stores to verify
 	storesToVerify := req.Stores
 	if len(storesToVerify) == 0 {
-		// Verify all locations
-		locations := entry.GetAllLocations()
-		storesToVerify = make([]string, len(locations))
-		for i, loc := range locations {
-			storesToVerify[i] = loc.Store
+		// Verify every readable location. A write-only archive cannot be
+		// read back, so default verification covers only readable copies
+		// (go-quicbaas#2487 review).
+		for _, loc := range entry.GetAllLocations() {
+			if b, berr := s.backendMgr.GetBackend(loc.Store); berr == nil && config.IsArchiveOnly(b) {
+				continue
+			}
+			storesToVerify = append(storesToVerify, loc.Store)
 		}
 	}
 
@@ -1689,6 +1706,16 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 		if err != nil {
 			result.Valid = false
 			result.Error = fmt.Sprintf("backend unavailable: %v", err)
+			results[store] = result
+			allValid = false
+			continue
+		}
+
+		// An explicitly requested write-only archive cannot be read back,
+		// so it is reported as unverifiable rather than as corrupt.
+		if config.IsArchiveOnly(backend) {
+			result.Valid = false
+			result.Error = "archive-only backend: a write-only archive cannot be read back to verify"
 			results[store] = result
 			allValid = false
 			continue
