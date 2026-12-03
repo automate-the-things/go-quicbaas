@@ -28,7 +28,7 @@
     EmbeddingProviderInfo,
     GenerateEmbeddingResponse,
   } from '@quicbaas/sdk';
-  import { Cpu, RefreshCw, Zap, Layers, Star } from 'lucide-svelte';
+  import { Cpu, RefreshCw, Zap, Layers, Star, Trash2 } from 'lucide-svelte';
 
   // ---------------------------------------------------------------------------
   // Provider list state
@@ -130,6 +130,29 @@
     if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
     if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
     return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Clear cache
+  // ---------------------------------------------------------------------------
+
+  let showClearConfirm = $state(false);
+  let clearingCache = $state(false);
+
+  async function confirmClearCache(): Promise<void> {
+    clearingCache = true;
+    try {
+      const client = await getSDKClient();
+      const resp = await client.embeddings.clearCache({ all: true });
+      showToast({ type: 'success', message: `Cache cleared (${resp.entries_cleared} entries).` });
+      showClearConfirm = false;
+      await fetchCacheStats();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast({ type: 'error', message: `Failed to clear cache: ${msg}` });
+    } finally {
+      clearingCache = false;
+    }
   }
 
   function refreshAll(): void {
@@ -376,6 +399,15 @@
       <div class="card-body">
         <div class="flex items-center justify-between">
           <h2 class="card-title text-base">Cache Statistics</h2>
+          <button
+            class="btn btn-error btn-sm btn-outline gap-2"
+            onclick={() => { showClearConfirm = true; }}
+            disabled={cacheNotConfigured}
+            aria-label="Clear Cache"
+          >
+            <Trash2 class="h-4 w-4" />
+            Clear Cache
+          </button>
         </div>
 
         {#if cacheNotConfigured}
@@ -508,3 +540,22 @@
 
   </div>
 </div>
+
+<!-- Clear Cache confirmation -->
+{#if showClearConfirm}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Clear cache confirmation">
+    <div class="modal-box max-w-sm">
+      <h3 class="text-base font-semibold mb-2">Clear Cache?</h3>
+      <p class="text-sm text-base-content/70">
+        Clear the embedding cache? Cached embeddings are recalculated on next use.
+      </p>
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={() => { showClearConfirm = false; }}>Cancel</button>
+        <button class="btn btn-error gap-2" onclick={() => void confirmClearCache()} disabled={clearingCache}>
+          {#if clearingCache}<span class="loading loading-spinner loading-xs"></span>{/if}
+          Clear
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
