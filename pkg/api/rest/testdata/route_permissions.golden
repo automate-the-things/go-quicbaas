@@ -531,7 +531,7 @@ POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent permission users:u
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion permission users:delete
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export permission users:read
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/ permission tenants:create
-POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission users:update
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes permission tenants:create
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll permission users:update
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify permission users:update
