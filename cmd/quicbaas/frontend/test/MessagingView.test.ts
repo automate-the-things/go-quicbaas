@@ -14,17 +14,32 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 // ---------------------------------------------------------------------------
 // Mock SDK client
 // ---------------------------------------------------------------------------
 
-const { mockListChannels, mockCreateChannel, mockDeleteChannel, mockPublish } = vi.hoisted(() => ({
+const {
+  mockListChannels,
+  mockCreateChannel,
+  mockDeleteChannel,
+  mockPublish,
+  mockGetStats,
+  mockGetChannelStats,
+  mockGetDedupStats,
+  mockSubscribe,
+  mockUnsubscribe,
+} = vi.hoisted(() => ({
   mockListChannels: vi.fn(),
   mockCreateChannel: vi.fn(),
   mockDeleteChannel: vi.fn(),
   mockPublish: vi.fn(),
+  mockGetStats: vi.fn(),
+  mockGetChannelStats: vi.fn(),
+  mockGetDedupStats: vi.fn(),
+  mockSubscribe: vi.fn(),
+  mockUnsubscribe: vi.fn(),
 }));
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
@@ -34,6 +49,11 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
       createChannel: mockCreateChannel,
       deleteChannel: mockDeleteChannel,
       publish: mockPublish,
+      getStats: mockGetStats,
+      getChannelStats: mockGetChannelStats,
+      getDedupStats: mockGetDedupStats,
+      subscribe: mockSubscribe,
+      unsubscribe: mockUnsubscribe,
     },
   }),
 }));
@@ -49,6 +69,7 @@ vi.mock('../src/stores/router.svelte.ts', () => ({
 
 import MessagingView from '../src/views/async/MessagingView.svelte';
 import { getSDKClient } from '../src/stores/sdkClient.ts';
+import { showToast } from '../src/stores/toast.svelte.ts';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -71,6 +92,31 @@ const CHANNELS = [
   },
 ];
 
+const STATS = {
+  total_channels: 2,
+  total_subscriptions: 4217,
+  messages_published: 9001,
+  messages_delivered: 8990,
+  dedup_hits: 11,
+  dropped_messages: 0,
+  buffer_utilization: 0.125,
+  timestamp: 1777190253,
+};
+
+const CHANNEL_STATS = { name: 'orders', subscribers: 7, messages_published: 6543, timestamp: 1777190253 };
+
+const DEDUP_STATS = {
+  channel: 'orders',
+  total_messages: 120,
+  total_duplicates: 17,
+  top_duplicates: [
+    { count: 5, first_seen: 1777190000, last_seen: 1777190200, message_id: 'dup-msg-1', payload_hash: 'abc' },
+  ],
+  timestamp: 1777190253,
+};
+
+const SUBSCRIPTION = { id: 'sub-abc123', channel: 'orders', client_id: 'client-xyz', created_at: 1777190253 };
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -82,12 +128,22 @@ describe('MessagingView', () => {
     mockCreateChannel.mockResolvedValue({ channel: { name: 'new-ch', subscribers: 0, buffer_size: 256, persistent: false, created_at: '' } });
     mockDeleteChannel.mockResolvedValue({ deleted: true });
     mockPublish.mockResolvedValue({ message_id: 'msg-001', timestamp: new Date().toISOString() });
+    mockGetStats.mockResolvedValue(STATS);
+    mockGetChannelStats.mockResolvedValue(CHANNEL_STATS);
+    mockGetDedupStats.mockResolvedValue(DEDUP_STATS);
+    mockSubscribe.mockResolvedValue({ subscription: SUBSCRIPTION, timestamp: 1777190253 });
+    mockUnsubscribe.mockResolvedValue({ subscription_id: SUBSCRIPTION.id, unsubscribed: true, timestamp: 1777190260 });
     vi.mocked(getSDKClient).mockResolvedValue({
       messaging: {
         listChannels: mockListChannels,
         createChannel: mockCreateChannel,
         deleteChannel: mockDeleteChannel,
         publish: mockPublish,
+        getStats: mockGetStats,
+        getChannelStats: mockGetChannelStats,
+        getDedupStats: mockGetDedupStats,
+        subscribe: mockSubscribe,
+        unsubscribe: mockUnsubscribe,
       },
     } as never);
   });
@@ -234,6 +290,71 @@ describe('MessagingView', () => {
     render(MessagingView);
     await waitFor(() => {
       expect(screen.getByText(/broker offline/i)).toBeInTheDocument();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Service stats and per-channel stats (go-quicbaas#3017)
+  // -------------------------------------------------------------------------
+
+  it('calls getStats on mount and renders the stats summary', async () => {
+    render(MessagingView);
+    await waitFor(() => {
+      expect(mockGetStats).toHaveBeenCalled();
+      expect(screen.getByText('Subscriptions')).toBeInTheDocument();
+      expect(screen.getByText('4217')).toBeInTheDocument();
+      expect(screen.getByText('12.5%')).toBeInTheDocument();
+    });
+  });
+
+  it('a getStats failure shows "Stats unavailable" and keeps the channel list', async () => {
+    mockGetStats.mockRejectedValue(new Error('stats down'));
+    render(MessagingView);
+    await waitFor(() => {
+      expect(screen.getByText('Stats unavailable')).toBeInTheDocument();
+      expect(screen.getByText('orders')).toBeInTheDocument();
+    });
+  });
+
+  it('View stats calls getChannelStats and getDedupStats and renders them', async () => {
+    render(MessagingView);
+    await waitFor(() => screen.getByRole('button', { name: 'View stats for orders' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'View stats for orders' }));
+    expect(mockGetChannelStats).toHaveBeenCalledWith('orders');
+    expect(mockGetDedupStats).toHaveBeenCalledWith('orders');
+    const dialog = screen.getByRole('dialog', { name: 'Channel stats' });
+    await waitFor(() => {
+      expect(within(dialog).getByText('6543')).toBeInTheDocument();
+      expect(within(dialog).getByText('7')).toBeInTheDocument();
+      expect(within(dialog).getByText('17')).toBeInTheDocument();
+      expect(within(dialog).getByText('dup-msg-1')).toBeInTheDocument();
+    });
+  });
+
+  it('a dedup 400 renders "Dedup not enabled for this channel." without the error', async () => {
+    mockGetDedupStats.mockRejectedValue(
+      Object.assign(new Error('deduplication is not enabled'), { status: 400 }),
+    );
+    render(MessagingView);
+    await waitFor(() => screen.getByRole('button', { name: 'View stats for orders' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'View stats for orders' }));
+    const dialog = screen.getByRole('dialog', { name: 'Channel stats' });
+    await waitFor(() => {
+      expect(within(dialog).getByText('Dedup not enabled for this channel.')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/deduplication is not enabled/i)).not.toBeInTheDocument();
+    expect(dialog.querySelector('.alert-error')).toBeNull();
+    expect(vi.mocked(showToast)).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('a dedup 500 renders an error alert in the stats modal', async () => {
+    mockGetDedupStats.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }));
+    render(MessagingView);
+    await waitFor(() => screen.getByRole('button', { name: 'View stats for orders' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'View stats for orders' }));
+    const dialog = screen.getByRole('dialog', { name: 'Channel stats' });
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Failed to load dedup stats: boom/)).toBeInTheDocument();
     });
   });
 });
