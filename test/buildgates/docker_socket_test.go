@@ -14,9 +14,11 @@
 package buildgates
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -119,21 +121,213 @@ func TestReleaseJobsRunOnTheReleaseRunner(t *testing.T) {
 // TestReleaseImagesArePinnedByDigest proves every image release.yml runs
 // carries a @sha256 digest.
 func TestReleaseImagesArePinnedByDigest(t *testing.T) {
-	found := 0
-	for _, line := range nonCommentLines(readFile(t, releaseWorkflowPath)) {
-		for _, m := range releaseImageRefRe.FindAllStringSubmatch(line, -1) {
-			if m[2] == "" && m[3] == "" {
-				continue // a bare word such as the image name in prose
+	body := readFile(t, releaseWorkflowPath)
+	operands, err := releaseImageOperands(body)
+	if err != nil {
+		t.Fatalf("release.yml: %v", err)
+	}
+	if len(operands) < 4 {
+		t.Fatalf("found %d docker create/run image operands in release.yml, want the build and 3 scans; discovery has broken", len(operands))
+	}
+	for _, msg := range unpinnedReleaseOperands(operands, releaseEnvImages(body)) {
+		t.Errorf("release.yml %s (#1171)", msg)
+	}
+}
+
+// digestPinnedRe matches an image reference that ends in a full sha256 digest.
+var digestPinnedRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// envOperandRe matches an operand that is only a variable: $NAME or ${NAME}.
+var envOperandRe = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$`)
+
+// unpinnedReleaseOperands returns one message for each docker create/run image
+// operand that is not pinned by digest, either literally or through a
+// top-level env variable whose value is.
+func unpinnedReleaseOperands(operands []string, env map[string]string) []string {
+	var bad []string
+	for _, op := range operands {
+		ref := strings.Trim(op, `"'`)
+		if m := envOperandRe.FindStringSubmatch(ref); m != nil {
+			val, ok := env[m[1]]
+			if !ok {
+				bad = append(bad, fmt.Sprintf("runs %s, which is not a top-level env image", op))
+			} else if !digestPinnedRe.MatchString(val) {
+				bad = append(bad, fmt.Sprintf("runs %s = %s without a @sha256 digest", op, val))
 			}
-			found++
-			if m[3] == "" {
-				t.Errorf("release.yml runs %s%s without a @sha256 digest (#1171): %s",
-					m[1], m[2], strings.TrimSpace(line))
+			continue
+		}
+		if !digestPinnedRe.MatchString(ref) {
+			bad = append(bad, fmt.Sprintf("runs %s without a @sha256 digest", op))
+		}
+	}
+	return bad
+}
+
+// releaseValueOptions are the docker create/run options that take their value
+// as the next token when written without "=".
+var releaseValueOptions = map[string]bool{
+	"-w": true, "-e": true, "-v": true, "-u": true,
+	"--platform": true, "--name": true, "--entrypoint": true, "--user": true,
+	"--network": true, "--mount": true, "--workdir": true, "--env": true,
+}
+
+// releaseImageOperands returns the image operand of every docker create and
+// docker run command in a workflow body: the first token after the options.
+// Backslash-continued lines are joined first, and tokens are split on blanks
+// outside quotes, $( ) and ${{ }}, so an option value such as
+// -e X="$(date -u +%Y)" is one token.
+func releaseImageOperands(body string) ([]string, error) {
+	var commands []string
+	var cur strings.Builder
+	for _, line := range nonCommentLines(body) {
+		trimmed := strings.TrimRight(line, " \t")
+		if strings.HasSuffix(trimmed, `\`) {
+			cur.WriteString(strings.TrimSuffix(trimmed, `\`))
+			cur.WriteString(" ")
+			continue
+		}
+		cur.WriteString(trimmed)
+		commands = append(commands, cur.String())
+		cur.Reset()
+	}
+	if cur.Len() > 0 {
+		commands = append(commands, cur.String())
+	}
+	var operands []string
+	for _, cmd := range commands {
+		for _, verb := range []string{"docker create", "docker run"} {
+			rest := cmd
+			for {
+				i := strings.Index(rest, verb)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+len(verb):]
+				op, err := firstOperand(shellTokens(rest))
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", strings.TrimSpace(cmd), err)
+				}
+				operands = append(operands, op)
 			}
 		}
 	}
-	if found < 2 {
-		t.Fatalf("found %d image references in release.yml, want the scanner and the build image; discovery has broken", found)
+	return operands, nil
+}
+
+// firstOperand skips docker options and returns the first operand.
+func firstOperand(tokens []string) (string, error) {
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if strings.HasPrefix(tok, "-") {
+			if !strings.Contains(tok, "=") && releaseValueOptions[tok] {
+				i++
+			}
+			continue
+		}
+		return tok, nil
+	}
+	return "", errors.New("no image operand")
+}
+
+// shellTokens splits s on blanks that are outside quotes, $( ) and ${{ }}.
+func shellTokens(s string) []string {
+	var out []string
+	var tok strings.Builder
+	var quote byte
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '(' || c == '{':
+			depth++
+		case c == ')' || c == '}':
+			if depth > 0 {
+				depth--
+			}
+		case (c == ' ' || c == '\t') && depth == 0:
+			if tok.Len() > 0 {
+				out = append(out, tok.String())
+				tok.Reset()
+			}
+			continue
+		}
+		tok.WriteByte(c)
+	}
+	if tok.Len() > 0 {
+		out = append(out, tok.String())
+	}
+	return out
+}
+
+// releaseEnvImageRe matches an env value that looks like an image reference.
+var releaseEnvImageRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]+)?$`)
+
+// releaseEnvImages returns the workflow's top-level env keys whose values look
+// like image references.
+func releaseEnvImages(body string) map[string]string {
+	images := map[string]string{}
+	inEnv := false
+	for _, line := range nonCommentLines(body) {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") {
+			inEnv = strings.TrimSpace(line) == "env:"
+			continue
+		}
+		if !inEnv || strings.HasPrefix(line, "   ") {
+			continue
+		}
+		key, val, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if !ok {
+			continue
+		}
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		if releaseEnvImageRe.MatchString(val) && (strings.Contains(val, ":") || strings.Contains(val, "@")) {
+			images[key] = val
+		}
+	}
+	return images
+}
+
+func TestReleaseImageOperandsCatchABareTag(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	body := strings.Join([]string{
+		"env:",
+		"  TRIVY_IMAGE: aquasec/trivy:0.76.0" + digest,
+		"jobs:",
+		"  scan:",
+		"    steps:",
+		"      - run: |",
+		"          CID=$(docker create \\",
+		`            -e X="$(date -u +%Y)" \`,
+		"            --platform=${{ matrix.platform }} \\",
+		`            "$TRIVY_IMAGE" image)`,
+		"          CID=$(docker create aquasec/trivy:0.76.0 image \\",
+		"            --input /tmp/scan.tar)",
+		"          docker run --rm -v /tmp:/tmp golang:1.27" + digest + " true",
+	}, "\n")
+	operands, err := releaseImageOperands(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`"$TRIVY_IMAGE"`, "aquasec/trivy:0.76.0", "golang:1.27" + digest}
+	if !slices.Equal(operands, want) {
+		t.Fatalf("operands = %q; want %q", operands, want)
+	}
+	env := releaseEnvImages(body)
+	if env["TRIVY_IMAGE"] != "aquasec/trivy:0.76.0"+digest {
+		t.Fatalf("env images = %v; want TRIVY_IMAGE pinned", env)
+	}
+	bad := unpinnedReleaseOperands(operands, env)
+	if len(bad) != 1 || !strings.Contains(bad[0], "aquasec/trivy:0.76.0 ") {
+		t.Errorf("unpinned = %q; want only the bare aquasec/trivy:0.76.0 operand", bad)
 	}
 }
 
