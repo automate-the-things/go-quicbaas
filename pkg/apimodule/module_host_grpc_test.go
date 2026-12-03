@@ -7,10 +7,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	apigrpc "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
 )
@@ -242,4 +245,47 @@ func TestModule_IAMService_ContributesItsPermissions(t *testing.T) {
 		_, ok := set[perm]
 		assert.True(t, ok, "IAMService must contribute %s", perm)
 	}
+}
+
+// countingFederationManager records how many providers reach the manager.
+// Any other FederationManager verb panics through the nil embedded value.
+type countingFederationManager struct {
+	iam.FederationManager
+	registered atomic.Int32
+}
+
+func (f *countingFederationManager) RegisterProvider(_ context.Context, _ *iam.ExternalProvider) error {
+	f.registered.Add(1)
+	return nil
+}
+
+// TestModule_FederationProviderSettings_RefusedWithoutAGrantChecker pins the
+// unified registration of FederationService: its interceptor binds no grant
+// checker, so provider settings that bind accounts (auto-provisioning,
+// linking, default roles, email domains) are refused before the manager is
+// called, while a provider without them still reaches it.
+func TestModule_FederationProviderSettings_RefusedWithoutAGrantChecker(t *testing.T) {
+	mgr := &countingFederationManager{}
+	composed := &mocks.MockQuicBaaS{}
+	m, err := NewModule(func() service.QuicBaaS { return composed }, testLogger(t),
+		WithHostGRPCServers(func() (HostGRPCServers, error) {
+			return HostGRPCServers{Federation: apigrpc.NewFederationServer(mgr, testLogger(t))}, nil
+		}))
+	require.NoError(t, err)
+
+	client := iampb.NewFederationServiceClient(startBufconnModule(t, m, grpc.UnaryInterceptor(qrdbAuthenticated("t1"))))
+
+	_, err = client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1", AutoProvision: true,
+	})
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "auto-provisioning: got %v", err)
+	assert.Contains(t, status.Convert(err).Message(), "roles:assign",
+		"the refusal must be the settings grant, not the tenant check")
+	assert.Equal(t, int32(0), mgr.registered.Load(), "a refused provider must not reach the manager")
+
+	_, err = client.CreateProvider(context.Background(), &iampb.CreateProviderRequest{
+		TenantId: "t1", Name: "corp", ClientId: "c1",
+	})
+	require.NoError(t, err, "a provider without account-binding settings reaches the manager")
+	assert.Equal(t, int32(1), mgr.registered.Load())
 }
