@@ -774,6 +774,11 @@ func (m *Manager) EnsureSecret(ctx context.Context, path string, spec *SecretSpe
 	// path which returns generated=true.
 	storedData, metadata, getErr := m.backend.Get(ctx, path)
 	if getErr == nil {
+		// A disabled secret is refused here, inside the lock, as GetSecret
+		// refuses it ("disabled" matches service.SecretStatusDisabled).
+		if metadata["status"] == "disabled" {
+			return nil, false, &errors.QBError{Code: errors.ErrForbidden, Op: "Manager.EnsureSecret", Err: ErrSecretDisabled}
+		}
 		storedSpec, metaErr := specFromMetadata(metadata)
 		if metaErr != nil {
 			return nil, false, &errors.QBError{

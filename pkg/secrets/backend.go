@@ -130,6 +130,9 @@ var (
 	// ErrSecretDeleted indicates the secret has been deleted.
 	ErrSecretDeleted = errors.New("secrets: secret has been deleted")
 
+	// ErrSecretDisabled indicates the secret's status is disabled.
+	ErrSecretDisabled = errors.New("secrets: secret is disabled")
+
 	// ErrVersionNotReported indicates the backend cannot report the
 	// version it assigned to a write (see VersionedBackend).
 	ErrVersionNotReported = errors.New("secrets: backend does not report the version it assigned")
