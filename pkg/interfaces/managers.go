@@ -74,7 +74,7 @@ type BackupManager interface {
 
 // PSSSigner is implemented by KMS managers that can sign a pre-hashed digest
 // with RSA-PSS padding. A saltLength of 0 means the salt length equals the
-// hash length.
+// hash length and -1 lets the signer choose (rsa.PSSSaltLengthAuto).
 type PSSSigner interface {
 	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error)
 }

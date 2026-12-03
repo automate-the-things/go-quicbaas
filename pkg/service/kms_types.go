@@ -1495,7 +1495,8 @@ type SignRequest struct {
 	Padding SignaturePadding `json:"padding,omitempty"`
 
 	// PSSSaltLength is the RSA-PSS salt length in bytes; 0 means equal to the
-	// hash length. Only valid with SignaturePaddingPSS.
+	// hash length and PSSSaltLengthAuto (-1) lets the signer choose. Any other
+	// negative value is refused. Only valid with SignaturePaddingPSS.
 	PSSSaltLength int `json:"pss_salt_length,omitempty"`
 
 	// MGF1Hash is the RSA-PSS MGF1 hash; it must be empty or equal to
@@ -1513,6 +1514,9 @@ const (
 	// SignaturePaddingPSS is RSASSA-PSS.
 	SignaturePaddingPSS SignaturePadding = "PSS"
 )
+
+// PSSSaltLengthAuto as SignRequest.PSSSaltLength lets the signer choose the RSA-PSS salt length (crypto/rsa PSSSaltLengthAuto; capped at the hash length in FIPS mode).
+const PSSSaltLengthAuto = -1
 
 // SignResponse returns the signature.
 type SignResponse struct {

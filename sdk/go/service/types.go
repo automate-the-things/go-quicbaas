@@ -680,6 +680,10 @@ const (
 	SignaturePaddingPSS      = pkgservice.SignaturePaddingPSS
 )
 
+// PSSSaltLengthAuto as a sign request's PSSSaltLength lets the signer choose
+// the RSA-PSS salt length.
+const PSSSaltLengthAuto = pkgservice.PSSSaltLengthAuto
+
 // HashAlgorithm constants.
 const (
 	HashAlgSHA256     = pkgservice.HashAlgSHA256

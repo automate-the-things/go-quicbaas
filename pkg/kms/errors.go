@@ -77,6 +77,10 @@ var (
 	// ErrPSSNotSupported indicates the backend or key cannot produce an RSA-PSS signature.
 	ErrPSSNotSupported = errors.New("RSA-PSS signing is not supported")
 
+	// ErrPSSSaltLength indicates an RSA-PSS salt length that is neither 0,
+	// positive nor -1 (automatic).
+	ErrPSSSaltLength = errors.New("invalid RSA-PSS salt length")
+
 	// ErrSignatureEmpty indicates signature is empty.
 	ErrSignatureEmpty = errors.New("signature cannot be empty")
 
