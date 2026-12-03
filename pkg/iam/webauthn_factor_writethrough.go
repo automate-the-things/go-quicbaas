@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -545,10 +546,19 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// here, BEFORE the Save: refusing to enter a state whose compensation
 	// cannot be reasoned about costs the caller a retry, and getting it wrong
 	// costs them their authenticator.
-	_, getErr := s.GetByCredentialID(ctx, cred.ID)
-	credentialExisted := getErr == nil
+	prior, getErr := s.GetByCredentialID(ctx, cred.ID)
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
+	}
+	if getErr != nil {
+		prior = nil
+	}
+	credentialExisted := prior != nil
+	// A credential ID already stored for another account is refused BEFORE
+	// the write: overwriting it would replace that account's passkey (owner
+	// and public key) even though the ceremony is refused afterwards.
+	if prior != nil && !bytes.Equal(prior.UserID, cred.UserID) {
+		return &WebAuthnCredentialOwnedElsewhereError{CredentialID: lookupKey}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -571,14 +581,14 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 		}
 		return &WebAuthnCredentialOwnedElsewhereError{
 			CredentialID: lookupKey,
-			Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, credentialExisted),
+			Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
 			Cause:        ownErr,
 		}
 	}
 
 	return &WebAuthnFactorEnrollError{
 		CredentialID: lookupKey,
-		Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, credentialExisted),
+		Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
 		Cause:        enrollErr,
 	}
 }
@@ -605,22 +615,31 @@ func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, 
 // compensateCredential rolls back the credential this Save wrote when the
 // registration it belongs to is refused, and reports whether it did. A
 // credential that pre-existed the call is left in place.
-func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, credID []byte, lookupKey string, credentialExisted bool) bool {
-	compensated := false
-	if !credentialExisted {
-		// The INNER delete: the enrollment we are compensating for is the
-		// thing that failed, so there is no factor to revoke, and routing
-		// through the decorator's Delete would only go looking for one.
-		if delErr := s.CredentialStore.Delete(ctx, credID); delErr != nil {
-			s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
+func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, credID []byte, lookupKey string, prior *xkmswebauthn.Credential) bool {
+	if prior != nil {
+		// The credential pre-existed for this registrant: put back the record
+		// the ceremony read, so the refused registration leaves it as it was
+		// rather than as submitted. It is reported as not rolled back either
+		// way: the pre-existing credential stays in place.
+		if restoreErr := s.CredentialStore.Save(ctx, prior); restoreErr != nil {
+			s.logger.Error("webauthn registration: failed to restore the prior credential after a factor-enrollment failure",
 				"tenant_id", s.tenantID,
 				"credential_id", lookupKey,
-				"error", delErr)
-		} else {
-			compensated = true
+				"error", restoreErr)
 		}
+		return false
 	}
-	return compensated
+	// The INNER delete: the enrollment we are compensating for is the
+	// thing that failed, so there is no factor to revoke, and routing
+	// through the decorator's Delete would only go looking for one.
+	if delErr := s.CredentialStore.Delete(ctx, credID); delErr != nil {
+		s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
+			"tenant_id", s.tenantID,
+			"credential_id", lookupKey,
+			"error", delErr)
+		return false
+	}
+	return true
 }
 
 // registrantStanding reads the registrant's account and reports whether it

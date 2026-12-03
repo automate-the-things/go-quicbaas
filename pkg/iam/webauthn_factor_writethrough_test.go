@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -782,6 +783,90 @@ func TestWriteThroughSave_DoesNotCompensateAPreExistingCredential(t *testing.T) 
 	}
 	if _, gerr := inner.GetByCredentialID(context.Background(), credID); gerr != nil {
 		t.Errorf("the pre-existing credential must survive: %v", gerr)
+	}
+}
+
+// A credential ID already stored for one account must not be overwritten by a
+// registration on another account: the refusal comes before anything is
+// written, so the original passkey keeps its owner and its public key.
+func TestWebAuthnWriteThrough_CrossAccountRegistrationKeepsOriginal(t *testing.T) {
+	factors := &fakeUserAuthFactorClient{
+		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
+			Type:     qrdbtransport.FactorTypeFIDO2,
+			FactorID: "factor-of-alice",
+		},
+		listResp: &qrdbtransport.AuthFactorListResponse{},
+	}
+	users := xkmswebauthn.NewMemoryUserStore()
+	inner := newStubCredentialStore()
+	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
+	if err != nil {
+		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
+	}
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+	seedUser(t, users, 43, "bob@example.com", "bob's yubikey")
+
+	credID := []byte{4, 4, 4, 4}
+	original := testCredential(42, credID)
+	original.PublicKey = []byte("alice-public-key")
+	inner.creds[inner.key(credID)] = original
+
+	foreign := testCredential(43, credID)
+	foreign.PublicKey = []byte("bob-public-key")
+	saveErr := wt.Save(context.Background(), foreign)
+	var typed *WebAuthnCredentialOwnedElsewhereError
+	if !errors.As(saveErr, &typed) {
+		t.Fatalf("error = %T (%v), want *WebAuthnCredentialOwnedElsewhereError", saveErr, saveErr)
+	}
+	stored, gerr := inner.GetByCredentialID(context.Background(), credID)
+	if gerr != nil {
+		t.Fatalf("the original credential must survive: %v", gerr)
+	}
+	if stored != original {
+		t.Error("the stored credential was replaced by the refused registration")
+	}
+	if !bytes.Equal(stored.UserID, testUserHandle(42)) {
+		t.Errorf("stored UserID = %x, want the original owner's handle", stored.UserID)
+	}
+	if !bytes.Equal(stored.PublicKey, []byte("alice-public-key")) {
+		t.Errorf("stored PublicKey = %q, want the original owner's key", stored.PublicKey)
+	}
+	if len(inner.deletes) != 0 {
+		t.Errorf("no delete may be issued for the original credential, got %d", len(inner.deletes))
+	}
+	if len(factors.addedRequests()) != 0 {
+		t.Errorf("no factor enrollment may be attempted, got %d", len(factors.addedRequests()))
+	}
+}
+
+// A same-account re-registration whose enrollment fails leaves the stored
+// credential as it was before the ceremony, not the resubmitted one.
+func TestWriteThroughSave_FailedReRegistrationRestoresPrior(t *testing.T) {
+	factors := &fakeUserAuthFactorClient{addErr: errors.New("qrdb unavailable")}
+	users := xkmswebauthn.NewMemoryUserStore()
+	inner := newStubCredentialStore()
+	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
+	if err != nil {
+		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
+	}
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+
+	credID := []byte{5, 5, 5}
+	original := testCredential(42, credID)
+	original.PublicKey = []byte("first-key")
+	inner.creds[inner.key(credID)] = original
+
+	again := testCredential(42, credID)
+	again.PublicKey = []byte("second-key")
+	if saveErr := wt.Save(context.Background(), again); saveErr == nil {
+		t.Fatal("the failed enrollment must fail closed")
+	}
+	stored, gerr := inner.GetByCredentialID(context.Background(), credID)
+	if gerr != nil {
+		t.Fatalf("the prior credential must survive: %v", gerr)
+	}
+	if !bytes.Equal(stored.PublicKey, []byte("first-key")) {
+		t.Errorf("stored PublicKey = %q, want the prior credential restored", stored.PublicKey)
 	}
 }
 
