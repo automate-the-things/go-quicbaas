@@ -33,15 +33,16 @@ func TenantAgentRoleID(tenantID string) string {
 }
 
 // TenantAgentGrant returns the complete permission set granted to a tenant's
-// Tenant Agent, in qrdb's canonical "resource:action" vocabulary: the agent
-// session floor (AgentSessionGrant) plus read access to its tenant's agent
-// catalog, SDLC state and spend. Like AgentSessionGrant it is the floor AND
-// the ceiling: every enrollment rewrites the role to exactly this set.
+// Tenant Agent, in qrdb's canonical "resource:action" vocabulary: the
+// read-only part of the agent session floor (inference, kv:get and kv:list,
+// never kv:put) plus read access to its tenant's agent catalog, SDLC state
+// and spend. It is the floor AND the ceiling: every enrollment rewrites the
+// role to exactly this set.
 //
 // It grants nothing else, and the absences are the point:
 //
-//   - No write, issue-create, bind or delete verb. The Tenant Agent reads its
-//     tenant; it does not yet change it.
+//   - No write, put, issue-create, bind or delete verb. The Tenant Agent reads
+//     its tenant; it does not yet change it.
 //   - No iam, secrets, kms, tenant, agent_accounts or barrier verb. It must not
 //     administer the platform, read key material, mint another identity or
 //     reach another tenant.
@@ -49,11 +50,14 @@ func TenantAgentRoleID(tenantID string) string {
 // Any write verb arrives in a later change, together with the behaviour that
 // needs it and its own pinning test.
 func TenantAgentGrant() []string {
-	return append(AgentSessionGrant(),
+	return []string{
+		AgentSessionScopeInference,
+		AgentSessionScopeKVGet,
+		AgentSessionScopeKVList,
 		"agents:read",
 		"sdlc:read",
 		"spend_report:read",
-	)
+	}
 }
 
 var tenantAgentRole = agentRole{
