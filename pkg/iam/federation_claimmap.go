@@ -306,6 +306,35 @@ func sameLinkEmail(a, b string) bool {
 	return aok && bok && ad == bd
 }
 
+// verifiedLinkEmail reports whether the IdP vouches for mapped, the address a
+// link would bind to. email_verified covers only the standard "email" claim,
+// so the mapped address must name the same mailbox as that claim.
+func verifiedLinkEmail(claims map[string]interface{}, mapped string) bool {
+	if !claimEmailVerified(claims) {
+		return false
+	}
+	email, ok := claims["email"].(string)
+	if !ok || strings.TrimSpace(email) == "" {
+		return false
+	}
+	return sameLinkEmail(mapped, email)
+}
+
+// canonicalLinkEmail returns email with its domain in normalizeEmailDomain
+// form; the local part is unchanged. ok is false when the address has no
+// local part or no valid domain.
+func canonicalLinkEmail(email string) (string, bool) {
+	at := strings.LastIndex(email, "@")
+	if at <= 0 {
+		return "", false
+	}
+	domain, ok := normalizeEmailDomain(email[at+1:])
+	if !ok {
+		return "", false
+	}
+	return email[:at] + "@" + domain, true
+}
+
 // emailDomainAllowed reports whether email's domain is permitted given the
 // provider's AllowedEmailDomains allowlist. An empty allowlist permits all
 // domains; that applies only to provisioning a new user, because linking to an
