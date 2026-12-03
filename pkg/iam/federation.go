@@ -172,6 +172,12 @@ type DefaultFederationManager struct {
 	linkGuard LinkTargetGuard
 }
 
+// orphanLinkIndexRemover is implemented by a link store whose external index
+// can outlive its link record; DeleteProvider uses it to clear such entries.
+type orphanLinkIndexRemover interface {
+	DeleteOrphanLinkIndexes(ctx context.Context, tenantID, providerID string) error
+}
+
 // FederationManagerOption configures the federation manager.
 type FederationManagerOption func(*DefaultFederationManager)
 
@@ -534,6 +540,20 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	// resolves, and keeps the ID from being registered again.
 	if granted {
 		if err := m.removeProviderLinks(ctx, provider); err != nil {
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
+	}
+
+	// A removal that failed part way can leave external index entries whose
+	// link record is gone. The link check above does not count them, so
+	// they are removed here on every delete; they name no account, so this
+	// takes no grant. A delete whose orphans cannot be removed is refused.
+	if remover, ok := m.linkStorage.(orphanLinkIndexRemover); ok {
+		if err := remover.DeleteOrphanLinkIndexes(ctx, tenantID, providerID); err != nil {
+			err = NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+				"failed to remove orphan link indexes", err)
 			m.logProviderEvent(ctx, provider, "delete", false,
 				map[string]interface{}{"error": err.Error()})
 			return err

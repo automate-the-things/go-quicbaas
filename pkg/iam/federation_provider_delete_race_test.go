@@ -20,9 +20,14 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // hasLinksHookStore runs afterHas once, after the first provider link check
@@ -166,4 +171,59 @@ func TestDeleteProvider_LinkWrittenAfterCheck_IsRefused(t *testing.T) {
 	assert.Empty(t, f.providerLinks(t, userID), "the refused link is gone")
 	_, err := f.providers.GetProvider(context.Background(), "tenant1", f.provider.ID)
 	require.Error(t, err, "the provider is deleted")
+}
+
+// failFirstDeleteKV fails the first Delete of key and passes every other
+// call through.
+type failFirstDeleteKV struct {
+	interfaces.KVStore
+	key    string
+	failed bool
+}
+
+func (k *failFirstDeleteKV) Delete(ctx context.Context, key string) error {
+	if key == k.key && !k.failed {
+		k.failed = true
+		return errors.New("index delete failed")
+	}
+	return k.KVStore.Delete(ctx, key)
+}
+
+// TestDeleteProvider_RetryClearsOrphanExternalIndex checks a provider delete
+// whose last external index removal failed: the link record is gone, so the
+// retry finds no links, and it must still remove the index left behind, or
+// the subject stays taken for any provider later registered under the ID.
+func TestDeleteProvider_RetryClearsOrphanExternalIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	extKey := linkExternalIdxKey("p", "ext-1")
+	failing := &failFirstDeleteKV{KVStore: kv, key: extKey}
+	links := NewBackendFederationStorage(failing)
+	providers := NewMemoryProviderStorage()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mgr := newIncarnationTestManager(t, providers, links, now)
+	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	granted := WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-1", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created, Created: now, Updated: now,
+	}))
+
+	require.Error(t, mgr.DeleteProvider(granted, "acme", "p"), "the first delete fails on the index removal")
+	require.True(t, failing.failed)
+	require.NoError(t, mgr.DeleteProvider(granted, "acme", "p"))
+
+	_, err = kv.Get(ctx, extKey)
+	require.True(t, dberrors.IsNotFound(err), "the retry must remove the orphan external index, got %v", err)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	again, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.NoError(t, mgr.createLinkForCurrentProvider(ctx, "acme", again, "test", &FederatedIdentity{
+		ID: "l-2", UserID: 8, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: now, Updated: now,
+	}), "the subject must be free for the provider registered again")
 }
