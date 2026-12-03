@@ -5327,7 +5327,7 @@ test-sdk-go: ## Run Go SDK unit tests (excludes integration tests)
 	@cd sdk/go || exit 1; $(call go_packages,./...,/test/); \
 	CGO_ENABLED=1 $(TEST_CPU_ENV) go test -v -race -count=1 $(TEST_CPU_FLAGS) $$pkgs
 	@# go-qrdb builds its RAG client only under qrdb_vector, so the re-export of it (qrdb_rag.go and the REST and MCP adapters, #1672) needs a tagged pass.
-	cd sdk/go && CGO_ENABLED=1 go test -race -count=1 -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
+	cd sdk/go && CGO_ENABLED=1 $(TEST_CPU_ENV) go test -race -count=1 $(TEST_CPU_FLAGS) -tags qrdb_vector -run 'QRDBRAG' . ./transport/rest/ ./transport/mcp/
 	@echo "$(GREEN)✓ Go SDK unit tests passed$(NC)"
 
 .PHONY: test-sdk-go-coverage
