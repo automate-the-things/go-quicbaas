@@ -84,14 +84,21 @@ type fakeBarrierService struct {
 	gotEnableEncSecret   []byte
 	gotEnableEncTenantID string
 	gotEnableEncOpts     qrdbsdk.MigrationOptions
+
+	// full requests the facade received (PIN/strategy forwarding)
+	gotInitReq   transport.BarrierInitializeRequest
+	gotShamirReq transport.BarrierInitializeShamirRequest
+	gotRekeyReq  transport.BarrierRekeyRequest
+	gotRecGenReq transport.BarrierGenerateRecoveryKeysRequest
 }
 
 func (f *fakeBarrierService) BarrierStatus(_ context.Context) (*transport.BarrierStatusResponse, error) {
 	return f.status, f.statusErr
 }
 
-func (f *fakeBarrierService) BarrierInitialize(_ context.Context, secret []byte) error {
-	f.gotInitSecret = string(secret)
+func (f *fakeBarrierService) BarrierInitialize(_ context.Context, req *transport.BarrierInitializeRequest) error {
+	f.gotInitReq = *req
+	f.gotInitSecret = string(req.Secret)
 	return f.initErr
 }
 
@@ -111,10 +118,11 @@ func (f *fakeBarrierService) BarrierSeal(_ context.Context, req *service.Barrier
 	return f.sealErr
 }
 
-func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, secret []byte, threshold, total int) (*transport.BarrierInitializeShamirResponse, error) {
-	f.gotShamirSecret = string(secret)
-	f.gotShamirThr = threshold
-	f.gotShamirTotal = total
+func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+	f.gotShamirReq = *req
+	f.gotShamirSecret = string(req.Secret)
+	f.gotShamirThr = req.Threshold
+	f.gotShamirTotal = req.TotalShares
 	return f.shamirInit, f.shamirInitErr
 }
 
@@ -128,15 +136,17 @@ func (f *fakeBarrierService) BarrierUnsealWithShares(_ context.Context, shares [
 	return f.unsealSharesErr
 }
 
-func (f *fakeBarrierService) BarrierRekey(_ context.Context, threshold, total int) (*transport.BarrierRekeyResponse, error) {
-	f.gotRekeyThr = threshold
-	f.gotRekeyTotal = total
+func (f *fakeBarrierService) BarrierRekey(_ context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
+	f.gotRekeyReq = *req
+	f.gotRekeyThr = req.Threshold
+	f.gotRekeyTotal = req.Total
 	return f.rekey, f.rekeyErr
 }
 
-func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*transport.BarrierRecoveryKeysResponse, error) {
-	f.gotRecGenThr = threshold
-	f.gotRecGenTotal = total
+func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	f.gotRecGenReq = *req
+	f.gotRecGenThr = req.Threshold
+	f.gotRecGenTotal = req.Total
 	return f.recoveryKeys, f.recoveryKeysErr
 }
 
@@ -218,6 +228,73 @@ func newBarrierTestRegistry(t *testing.T, fake service.BarrierServicer) *ToolReg
 	r := NewToolRegistry(&MockQuicBaaS{}, log)
 	r.SetBarrierService(fake)
 	return r
+}
+
+// TestBarrierTools_ForwardPINs pins Codex round-7 finding #1: the
+// so_pin/user_pin/barrier_strategy args the SDK MCP client sends reach the
+// barrier facade on every PIN-gated verb, and the schemas declare them.
+func TestBarrierTools_ForwardPINs(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeBarrierService{
+		shamirInit:   &transport.BarrierInitializeShamirResponse{},
+		rekey:        &transport.BarrierRekeyResponse{},
+		recoveryKeys: &transport.BarrierRecoveryKeysResponse{},
+	}
+	r := newBarrierTestRegistry(t, fake)
+
+	t.Run("initialize", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_initialize", map[string]interface{}{
+			"secret": "s", "barrier_strategy": "software", "so_pin": "so-1", "user_pin": "user-1",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-1", fake.gotInitReq.SOPin)
+		assert.Equal(t, "user-1", fake.gotInitReq.UserPin)
+		assert.Equal(t, "software", fake.gotInitReq.BarrierStrategy)
+	})
+	t.Run("shamir initialize", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_shamir_initialize", map[string]interface{}{
+			"threshold": 2, "total_shares": 3, "so_pin": "so-2", "user_pin": "user-2",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-2", fake.gotShamirReq.SOPin)
+		assert.Equal(t, "user-2", fake.gotShamirReq.UserPin)
+	})
+	t.Run("rekey", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_rekey", map[string]interface{}{
+			"threshold": 2, "total": 3, "so_pin": "so-3",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-3", fake.gotRekeyReq.SOPin)
+	})
+	t.Run("recovery generate", func(t *testing.T) {
+		_, err := r.ExecuteTool(ctx, "qrdb_barrier_recovery_generate", map[string]interface{}{
+			"threshold": 2, "total": 3, "so_pin": "so-4",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "so-4", fake.gotRecGenReq.SOPin)
+	})
+	t.Run("schemas declare the optional PIN args", func(t *testing.T) {
+		want := map[string][]string{
+			"qrdb_barrier_initialize":        {"so_pin", "user_pin", "barrier_strategy"},
+			"qrdb_barrier_shamir_initialize": {"so_pin", "user_pin"},
+			"qrdb_barrier_rekey":             {"so_pin"},
+			"qrdb_barrier_recovery_generate": {"so_pin"},
+		}
+		for _, def := range r.ListTools() {
+			args, ok := want[def.Name]
+			if !ok {
+				continue
+			}
+			props, _ := def.InputSchema["properties"].(map[string]interface{})
+			required, _ := def.InputSchema["required"].([]string)
+			for _, a := range args {
+				assert.Contains(t, props, a, "%s schema must declare %s", def.Name, a)
+				assert.NotContains(t, required, a, "%s must not require %s", def.Name, a)
+			}
+			delete(want, def.Name)
+		}
+		assert.Empty(t, want, "tools missing from the registry")
+	})
 }
 
 // TestBarrierToolsRegistered asserts every documented barrier tool is present

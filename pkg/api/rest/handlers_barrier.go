@@ -282,7 +282,7 @@ func (s *Server) HandleBarrierInitialize(w http.ResponseWriter, r *http.Request)
 	if !readBarrierJSON(w, r, &req) {
 		return
 	}
-	if err := s.barrierSvc.BarrierInitialize(r.Context(), req.Secret); err != nil {
+	if err := s.barrierSvc.BarrierInitialize(r.Context(), &req); err != nil {
 		s.handleServiceError(w, r, err)
 		return
 	}
@@ -354,7 +354,7 @@ func (s *Server) HandleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), req.Secret, req.Threshold, req.TotalShares)
+	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), &req)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
@@ -433,7 +433,7 @@ func (s *Server) HandleBarrierRekey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	info, err := s.barrierSvc.BarrierRekey(r.Context(), req.Threshold, req.Total)
+	info, err := s.barrierSvc.BarrierRekey(r.Context(), &req)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
@@ -465,7 +465,7 @@ func (s *Server) HandleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(r.Context(), req.Threshold, req.Total)
+	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(r.Context(), &req)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
