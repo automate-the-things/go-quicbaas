@@ -371,11 +371,11 @@ func TestWorkflowLoader_LoadFromFile_FollowsSymlinkToRegularFile(t *testing.T) {
 	assert.Equal(t, "clean", def.Name)
 }
 
-func TestWorkflowLoader_LoadFromFile_RefusesOversizedFile(t *testing.T) {
+func TestWorkflowLoader_LoadRequestFile_RefusesOversizedFile(t *testing.T) {
 	path := paddedWorkflowFile(t, MaxWorkflowFileBytes+1)
 	loader := NewWorkflowLoader()
 
-	_, err := loader.LoadFromFile(SystemTenantID, path)
+	_, err := loader.LoadRequestFile(SystemTenantID, path)
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrWorkflowLoad)
@@ -387,13 +387,36 @@ func TestWorkflowLoader_LoadFromFile_RefusesOversizedFile(t *testing.T) {
 	assert.Error(t, getErr, "an oversized file must not be stored")
 }
 
-func TestWorkflowLoader_LoadFromFile_LoadsAtSizeLimit(t *testing.T) {
+// TestWorkflowLoader_LoadFromFile_LoadsAboveRequestCap checks that the
+// operator path (LoadFromFile, and LoadFromDir through it) is not bound by
+// the request-path size cap.
+func TestWorkflowLoader_LoadFromFile_LoadsAboveRequestCap(t *testing.T) {
+	path := paddedWorkflowFile(t, MaxWorkflowFileBytes+1)
+
+	def, err := NewWorkflowLoader().LoadFromFile(SystemTenantID, path)
+
+	require.NoError(t, err)
+	assert.Equal(t, "bounded", def.Name)
+}
+
+// TestWorkflowLoader_LoadFromDir_LoadsAboveRequestCap checks the same for a
+// workflow directory.
+func TestWorkflowLoader_LoadFromDir_LoadsAboveRequestCap(t *testing.T) {
+	path := paddedWorkflowFile(t, MaxWorkflowFileBytes+1)
+	loader := NewWorkflowLoader()
+
+	require.NoError(t, loader.LoadFromDir(SystemTenantID, filepath.Dir(path)))
+	_, err := loader.Get(SystemTenantID, "bounded")
+	assert.NoError(t, err)
+}
+
+func TestWorkflowLoader_LoadRequestFile_LoadsAtSizeLimit(t *testing.T) {
 	path := paddedWorkflowFile(t, MaxWorkflowFileBytes)
 	fi, err := os.Stat(path)
 	require.NoError(t, err)
 	require.Equal(t, MaxWorkflowFileBytes, fi.Size())
 
-	def, err := NewWorkflowLoader().LoadFromFile(SystemTenantID, path)
+	def, err := NewWorkflowLoader().LoadRequestFile(SystemTenantID, path)
 
 	require.NoError(t, err)
 	assert.Equal(t, "bounded", def.Name)

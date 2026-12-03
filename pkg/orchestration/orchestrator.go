@@ -5726,7 +5726,7 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 				Message:  "workflow_file " + strconv.Quote(req.WorkflowFile) + " cannot be loaded: no workflow loader is installed",
 			}
 		}
-		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
+		wf, wfErr := s.workflowLoader.LoadRequestFile(tenantID, req.WorkflowFile)
 		if wfErr != nil {
 			// The path and the loader's cause stay in the server log: the
 			// caller gets a fixed message, since REST and gRPC forward it.
