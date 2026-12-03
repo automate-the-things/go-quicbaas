@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -105,11 +107,57 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 		t.Run(string(bt), func(t *testing.T) {
 			backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: bt, Logger: &mockLogger{}})
 			require.NoError(t, err)
-			_, _, err = backend.SignPSS(context.Background(), "k", make([]byte, 32), crypto.SHA256, 0)
+			// The key is resolved before the backend's PSS support is
+			// checked, so a missing key fails its lookup on every backend
+			// instead of being reported as unsupported. (These backends are
+			// not registered in the test keystore, so the lookup fails as
+			// a metadata error; the software backend case below and
+			// TestKMSService_SignPSS_ErrorCodes check ErrKeyNotFound.)
+			sig, _, err := backend.SignPSS(context.Background(), "k", make([]byte, 32), crypto.SHA256, 0)
 			require.Error(t, err)
-			assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
+			assert.Nil(t, sig)
+			var metaErr *api.KeyMetadataRetrievalError
+			assert.True(t, errors.As(err, &metaErr), "got %v", err)
+			assert.False(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
 		})
 	}
+
+	t.Run("existing RSA key on unverified backend", func(t *testing.T) {
+		ctx := context.Background()
+		backend, err := NewXKMSBackend(&XKMSBackendConfig{
+			BackendType: config.BackendTypeSoftware,
+			Logger:      &mockLogger{},
+		})
+		require.NoError(t, err)
+		rsaID := "pss-unverified-rsa"
+		_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+			CN:            rsaID,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.RSA,
+			RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
+		})
+		require.NoError(t, err)
+
+		for _, bt := range unverified {
+			backend.backendType = bt
+			sig, _, err := backend.SignPSS(ctx, rsaID, make([]byte, 32), crypto.SHA256, 0)
+			require.Error(t, err, string(bt))
+			assert.Nil(t, sig, string(bt))
+			assert.True(t, errors.Is(err, ErrPSSNotSupported), "%s: got %v", bt, err)
+		}
+	})
+
+	t.Run("missing key on software backend", func(t *testing.T) {
+		backend, err := NewXKMSBackend(&XKMSBackendConfig{
+			BackendType: config.BackendTypeSoftware,
+			Logger:      &mockLogger{},
+		})
+		require.NoError(t, err)
+		sig, _, err := backend.SignPSS(context.Background(), "k", make([]byte, 32), crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+		assert.True(t, errors.Is(err, ErrKeyNotFound), "got %v", err)
+	})
 
 	t.Run("supported list", func(t *testing.T) {
 		assert.True(t, pssBackendSupported(config.BackendTypeSoftware))
@@ -117,6 +165,52 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 		for _, bt := range unverified {
 			assert.False(t, pssBackendSupported(bt), string(bt))
 		}
+	})
+}
+
+// TestKMSService_SignPSS_ErrorCodes checks that KMSService.SignPSS reports a
+// missing key as not found and a key that cannot sign PSS as invalid input.
+func TestKMSService_SignPSS_ErrorCodes(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      &mockLogger{},
+	})
+	require.NoError(t, err)
+	svc, err := NewKMSService(&KMSServiceOptions{Registry: registryWithBackend(backend)})
+	require.NoError(t, err)
+	defer svc.Close()
+
+	ctx := context.Background()
+	digest := make([]byte, 32)
+
+	t.Run("missing key is not found", func(t *testing.T) {
+		sig, _, err := svc.SignPSS(ctx, "pss-svc-missing", digest, crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr), "got %T", err)
+		assert.Equal(t, dberrors.ErrNotFound, qbErr.Code, "got %v", err)
+	})
+
+	t.Run("ECDSA key is invalid input", func(t *testing.T) {
+		ecID := "pss-svc-ecdsa"
+		_, err := backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+			CN:            ecID,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+		})
+		require.NoError(t, err)
+
+		sig, _, err := svc.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr), "got %T", err)
+		assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code, "got %v", err)
 	})
 }
 

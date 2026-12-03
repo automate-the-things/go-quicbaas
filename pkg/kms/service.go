@@ -1222,8 +1222,15 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 
 	signature, version, err := pssBackend.SignPSS(ctx, keyID, digest, hash, saltLength)
 	if err != nil {
+		code := errors.ErrInternal
+		switch {
+		case stderrors.Is(err, ErrKeyNotFound):
+			code = errors.ErrNotFound
+		case stderrors.Is(err, ErrPSSNotSupported):
+			code = errors.ErrInvalidInput
+		}
 		return nil, 0, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: code,
 			Op:   "KMSService.SignPSS",
 			Err:  err,
 		}

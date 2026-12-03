@@ -1269,9 +1269,6 @@ func pssSaltLengthOption(saltLength int) (int, error) {
 // refused with ErrPSSSaltLength. Non-RSA keys, and backends
 // pssBackendSupported does not list, are refused with ErrPSSNotSupported.
 func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
-	if !pssBackendSupported(kb.backendType) {
-		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
-	}
 	salt, err := pssSaltLengthOption(saltLength)
 	if err != nil {
 		return nil, 0, err
@@ -1309,6 +1306,12 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
 			return nil, 0, err
 		}
+	}
+
+	// The backend check follows key resolution so that a missing key is
+	// reported as missing on every backend.
+	if !pssBackendSupported(kb.backendType) {
+		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
 	}
 
 	kid := kb.buildSigningKeyID(signingKeyID, meta.Algorithm)
