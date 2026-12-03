@@ -1001,13 +1001,19 @@ func (c *client) qrdbEmbedding() (QRDBEmbeddingClient, error) {
 // when the qrdb client is not configured or its transport does not serve the
 // audit service.
 func (c *client) qrdbAudit() (QRDBAuditClient, error) {
-	if rt, ok := c.transport.(interface {
-		QRDBAudit() *rest.QRDBAuditClient
-	}); ok && (c.opts == nil || (c.opts.embeddedQRDB == nil && (c.opts.transportType == TransportREST || c.opts.transportType == TransportQUIC))) {
-		return rt.QRDBAudit(), nil
-	}
-	if mt, ok := c.transport.(*qbmcp.Transport); ok && (c.opts == nil || (c.opts.embeddedQRDB == nil && c.opts.transportType == TransportMCP)) {
-		return mt.QRDBAudit(), nil
+	// The adapter follows the transport the client actually holds, not
+	// opts.transportType: NewClientWithTransport leaves transportType at
+	// its gRPC default whatever transport it is given. An embedded qrdb
+	// override still wins.
+	if c.opts == nil || c.opts.embeddedQRDB == nil {
+		if rt, ok := c.transport.(interface {
+			QRDBAudit() *rest.QRDBAuditClient
+		}); ok {
+			return rt.QRDBAudit(), nil
+		}
+		if mt, ok := c.transport.(*qbmcp.Transport); ok {
+			return mt.QRDBAudit(), nil
+		}
 	}
 	qrdb, err := c.qrdbClient()
 	if err != nil {
