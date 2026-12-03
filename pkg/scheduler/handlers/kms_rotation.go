@@ -73,7 +73,9 @@ func (h *KMSRotationHandler) Handle(ctx context.Context, job *scheduler.Job) (*s
 	// The scan rotates due keys across every tenant, so only a system or
 	// delegated job may run it; a tenant-owned job naming this handler is
 	// refused before the scan.
-	if scheduler.JobTenantID(job) != "" {
+	// The owner type is checked directly: a tenant job with an empty
+	// OwnerID has no JobTenantID but is still tenant-owned.
+	if job.OwnerType != scheduler.OwnerTypeSystem && job.OwnerType != scheduler.OwnerTypeDelegated {
 		return nil, &scheduler.InvalidJobError{
 			Field:   "owner_type",
 			Message: "the KMS rotation scan runs only as a system job, not as a tenant-owned job",
