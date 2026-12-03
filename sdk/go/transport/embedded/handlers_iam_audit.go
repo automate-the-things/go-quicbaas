@@ -247,12 +247,12 @@ func handleIAMAuditDelete(ctx context.Context, svc service.QuicBaaS, req interfa
 		return nil, err
 	}
 
-	count, err := logger.DeleteOlderThan(ctx, tenantID, r.Before)
-	if err != nil {
-		return nil, err
-	}
+	// The audit record is append-only (the node's chain answers
+	// DeleteOlderThan as a no-op), so an authorized delete removes nothing
+	// on every transport, whichever logger the service provides.
+	_ = logger
 	return map[string]interface{}{
-		"deleted_count": count,
+		"deleted_count": 0,
 		"before":        r.Before,
 	}, nil
 }

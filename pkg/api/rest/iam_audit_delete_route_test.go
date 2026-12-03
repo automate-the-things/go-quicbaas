@@ -18,7 +18,9 @@ package rest
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +31,10 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/role"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
 // singleGrantRoleServicer resolves every role to exactly one permission, so
@@ -70,6 +75,43 @@ func TestAuditDeleteRoute_RequiresAuditDelete(t *testing.T) {
 	assert.Equal(t, "audit_events:delete", resource+":"+action)
 
 	assert.NoError(t, authorizeAuditDeleteRoute(t, "audit_events:delete"))
+}
+
+// TestAuditDeleteRoute_EventSurvivesDelete: the audit record is append-only,
+// so an authorized DELETE answers deleted_count 0 and removes nothing, even
+// when the service's logger (iam.DefaultAuditLogger over MemoryAuditStorage)
+// could really delete.
+func TestAuditDeleteRoute_EventSurvivesDelete(t *testing.T) {
+	logger, err := iam.NewAuditLogger()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+	ctx := context.Background()
+	require.NoError(t, logger.Log(ctx, &iam.AuditEvent{
+		ID: "evt-old", TenantID: "tenant1", EventType: "authorization",
+		Category: iam.AuditCategoryAuthentication, Action: "login",
+		Outcome: iam.AuditOutcomeSuccess, Timestamp: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}))
+
+	admin := newTestAdminManager(t)
+	_, err = admin.CreateAssignment(tenantctx.WithSystem(ctx), iam.CreateAdminAssignmentOptions{
+		UserID:      70001,
+		AdminRole:   iam.AdminRoleTenantAdmin,
+		TenantIDs:   []string{"tenant1"},
+		Permissions: []iam.AdminPermission{iam.PermAuditDelete},
+		GrantedBy:   "super",
+	})
+	require.NoError(t, err)
+	svc := &adminAuditService{MockQuicBaaS: testutil.NewMockQuicBaaS(), admin: admin, audit: logger}
+	handler := NewIAMHandler(IAMHandlerDependencies{Server: &Server{service: svc}})
+
+	w := httptest.NewRecorder()
+	handler.DeleteOldAuditEvents(w, auditDeleteReq(70001))
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Contains(t, w.Body.String(), `"deleted_count":0`)
+
+	ev, err := logger.GetEvent(ctx, "tenant1", "evt-old")
+	require.NoError(t, err, "an audit event was deleted")
+	assert.Equal(t, "evt-old", ev.ID)
 }
 
 // TestAuditDeleteRoute_QueryOnlyRefused proves a principal that may only

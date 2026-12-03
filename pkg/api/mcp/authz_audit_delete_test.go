@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/permission"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 )
 
@@ -58,6 +60,36 @@ func TestAuditDeleteRoute_RequiresAuditDelete(t *testing.T) {
 	assert.Equal(t, "delete", action)
 
 	assert.NoError(t, authorizeAuditDeleteRoute(t, "audit_events:delete"))
+}
+
+// TestAuditDeleteTool_EventSurvivesDelete: the audit record is append-only,
+// so an authorized quicbaas_iam_audit_delete answers deleted 0 and removes
+// nothing, even when the service's logger (iam.DefaultAuditLogger over
+// MemoryAuditStorage) could really delete.
+func TestAuditDeleteTool_EventSurvivesDelete(t *testing.T) {
+	logger, err := iam.NewAuditLogger()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = logger.Close() })
+	ctx := context.Background()
+	require.NoError(t, logger.Log(ctx, &iam.AuditEvent{
+		ID: "evt-old", TenantID: auditDeleteTenant, EventType: "authorization",
+		Category: iam.AuditCategoryAuthentication, Action: "login",
+		Outcome: iam.AuditOutcomeSuccess, Timestamp: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}))
+
+	reg := newAuditRegistry(t, logger)
+	result, err := reg.executeIAMAuditDelete(auditDeleteCtx(t, reg, true), map[string]interface{}{
+		"tenant_id": auditDeleteTenant,
+		"before":    "2024-01-01T00:00:00Z",
+	})
+	require.NoError(t, err)
+	resultMap, ok := result.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, float64(0), resultMap["deleted"])
+
+	ev, err := logger.GetEvent(ctx, auditDeleteTenant, "evt-old")
+	require.NoError(t, err, "an audit event was deleted")
+	assert.Equal(t, "evt-old", ev.ID)
 }
 
 // TestAuditDeleteRoute_QueryOnlyRefused proves a principal that may only

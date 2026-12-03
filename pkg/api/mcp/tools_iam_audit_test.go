@@ -302,8 +302,10 @@ func TestExecuteIAMAuditDelete_Success(t *testing.T) {
 			require.NoError(t, err)
 			resultMap, ok := result.(map[string]interface{})
 			require.True(t, ok)
-			assert.Equal(t, float64(5), resultMap["deleted"])
-			assert.True(t, deleteCalled)
+			// The audit record is append-only: an authorized delete
+			// answers 0 and never reaches the logger's DeleteOlderThan.
+			assert.Equal(t, float64(0), resultMap["deleted"])
+			assert.False(t, deleteCalled)
 		})
 	}
 }
@@ -511,7 +513,7 @@ func TestExecuteIAMAuditDelete_InvalidBefore(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestExecuteIAMAuditDelete_Error(t *testing.T) {
+func TestExecuteIAMAuditDelete_StorageNeverReached(t *testing.T) {
 	auditLog := &mockAuditLogger{
 		deleteOlderFn: func(_ context.Context, _ string, _ time.Time) (int, error) {
 			return 0, errors.New("delete failed")
@@ -519,11 +521,13 @@ func TestExecuteIAMAuditDelete_Error(t *testing.T) {
 	}
 	reg := newAuditRegistry(t, auditLog)
 
+	// The delete is a no-op after authorization, so a logger whose
+	// DeleteOlderThan would fail is never called.
 	_, err := reg.executeIAMAuditDelete(auditDeleteCtx(t, reg, true), map[string]interface{}{
 		"tenant_id": auditDeleteTenant,
 		"before":    "2024-01-01T00:00:00Z",
 	})
-	require.EqualError(t, err, "delete failed")
+	require.NoError(t, err)
 }
 
 // =============================================================================

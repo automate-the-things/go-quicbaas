@@ -372,8 +372,42 @@ func TestIAMAuditDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if len(logger.deleted) != 1 || logger.deleted[0] != auditTenant || !logger.deleteAt.Equal(before) {
-		t.Fatalf("deleted %v before %v", logger.deleted, logger.deleteAt)
+	// The audit record is append-only: an authorized delete never reaches
+	// the logger's DeleteOlderThan.
+	if len(logger.deleted) != 0 {
+		t.Fatalf("an authorized Delete reached the service: deleted %v", logger.deleted)
+	}
+}
+
+// TestIAMAuditDelete_EventSurvives: with iam.DefaultAuditLogger over
+// MemoryAuditStorage, which really deletes, an authorized Delete answers
+// deleted_count 0 and the event is still there.
+func TestIAMAuditDelete_EventSurvives(t *testing.T) {
+	logger, err := iam.NewAuditLogger()
+	if err != nil {
+		t.Fatalf("NewAuditLogger: %v", err)
+	}
+	t.Cleanup(func() { _ = logger.Close() })
+	if err := logger.Log(context.Background(), &iam.AuditEvent{
+		ID: "evt-old", TenantID: auditTenant, EventType: "authorization",
+		Category: iam.AuditCategoryAuthentication, Action: "login",
+		Outcome: iam.AuditOutcomeSuccess, Timestamp: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	svc := &mockQuicBaaSWithAudit{logger: logger, admin: newAdminTestManager(t)}
+	type deleteEnvelope struct{ Request *iamsdk.AuditDeleteRequest }
+	resp, err := handleIAMAuditDelete(inProcessTenant(auditAdminCtx(t, svc.admin, true)), svc, &deleteEnvelope{
+		Request: &iamsdk.AuditDeleteRequest{TenantID: auditTenant, Before: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Confirm: true},
+	})
+	if err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if m, ok := resp.(map[string]interface{}); !ok || m["deleted_count"] != 0 {
+		t.Fatalf("Delete answered %#v, want deleted_count 0", resp)
+	}
+	if _, err := logger.GetEvent(context.Background(), auditTenant, "evt-old"); err != nil {
+		t.Fatalf("the audit event was deleted: %v", err)
 	}
 }
 
