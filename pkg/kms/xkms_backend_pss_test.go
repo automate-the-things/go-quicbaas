@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -181,4 +182,70 @@ func TestXKMSBackend_SignPSS_SaltLengths(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestXKMSBackend_SignPSSAuto_Software signs with the automatic salt length
+// (-1) on the software backend. Under GODEBUG=fips140=only the signer caps the
+// salt at the hash length, so the signature also verifies with
+// PSSSaltLengthEqualsHash; any other negative salt length is refused.
+func TestXKMSBackend_SignPSSAuto_Software(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      &mockLogger{},
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	rsaID := "pss-auto-rsa-2048"
+	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+		CN:            rsaID,
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
+	})
+	require.NoError(t, err)
+
+	der, err := backend.ExportPublicKey(ctx, rsaID)
+	require.NoError(t, err)
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	pub, ok := parsed.(*rsa.PublicKey)
+	require.True(t, ok, "expected an RSA public key, got %T", parsed)
+
+	message := []byte("rsa-pss auto salt message")
+	s256 := sha256.Sum256(message)
+	s384 := sha512.Sum384(message)
+	s512 := sha512.Sum512(message)
+
+	cases := []struct {
+		name   string
+		hash   crypto.Hash
+		digest []byte
+	}{
+		{"SHA256", crypto.SHA256, s256[:]},
+		{"SHA384", crypto.SHA384, s384[:]},
+		{"SHA512", crypto.SHA512, s512[:]},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sig, err := backend.SignPSS(ctx, rsaID, tc.digest, tc.hash, pssSaltLengthAuto)
+			require.NoError(t, err)
+			require.NoError(t, rsa.VerifyPSS(pub, tc.hash, tc.digest, sig,
+				&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: tc.hash}))
+			if fips140.Enabled() {
+				require.NoError(t, rsa.VerifyPSS(pub, tc.hash, tc.digest, sig,
+					&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: tc.hash}),
+					"in FIPS mode the automatic salt is capped at the hash length")
+			}
+		})
+	}
+
+	t.Run("other negative salt refused", func(t *testing.T) {
+		sig, err := backend.SignPSS(ctx, rsaID, s256[:], crypto.SHA256, -2)
+		require.ErrorIs(t, err, ErrPSSSaltLength)
+		assert.Nil(t, sig)
+	})
 }
