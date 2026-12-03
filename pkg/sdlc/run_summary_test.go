@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -174,6 +175,9 @@ func TestRunSummary_ClassifiesEachTypedError(t *testing.T) {
 			if gotGit != tc.git {
 				t.Fatalf("git = %q, want %q", gotGit, tc.git)
 			}
+			if err := validateRunSummary(s); err != nil {
+				t.Fatalf("a summary the runner built does not validate: %v", err)
+			}
 		})
 	}
 }
@@ -246,5 +250,54 @@ func TestHooks_RecordRunSummaryWritesOneInlineArtifactPerAttempt(t *testing.T) {
 	}
 	if n := len(rig.tasks.submitted(testTask)); n != 1 {
 		t.Fatalf("artifacts = %d after the no-op records, want 1", n)
+	}
+}
+
+// runSummaryTask is a task whose only output is one run summary artifact.
+func runSummaryTask(t *testing.T, attempt int, summary any) *orchestration.Task {
+	t.Helper()
+	content, err := json.Marshal(summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &orchestration.Task{ID: testTask, OutputArtifacts: []orchestration.Artifact{{
+		Kind:     orchestration.ArtifactKindInline,
+		Name:     orchestration.ArtifactNameForAttempt(runSummaryArtifactName, attempt),
+		Content:  content,
+		Metadata: map[string]string{"attempt": strconv.Itoa(attempt)},
+	}}}
+}
+
+// TestRunSummary_AnInvalidSummaryIsNeverPublished: a run_summary artifact the
+// runner could not have written (an unknown cause, stage, audit record,
+// program or version) is dropped, so the outcome comment falls back to the
+// missing-summary text and publishes none of its fields.
+func TestRunSummary_AnInvalidSummaryIsNeverPublished(t *testing.T) {
+	valid := summarizeRun(runSummaryInput{TaskID: testTask, JobID: "job-1", Attempt: 1,
+		FailedChecks: []orchestration.ValidationResult{{Name: "make test", ExitCode: 2}}})
+	if _, ok := latestRunSummary(runSummaryTask(t, 1, valid)); !ok {
+		t.Fatal("a summary the runner built was not published")
+	}
+	for name, mutate := range map[string]func(*RunSummary){
+		"version":      func(s *RunSummary) { s.Version = 99 },
+		"outcome":      func(s *RunSummary) { s.Outcome = "pwned" },
+		"cause":        func(s *RunSummary) { s.Cause = "see https://evil.example" },
+		"stage":        func(s *RunSummary) { s.Stage = "made-up" },
+		"audit record": func(s *RunSummary) { s.AuditRecord = "call me at evil@example.com" },
+		"program":      func(s *RunSummary) { s.Checks[0].Program = "TOKEN=secret run" },
+		"git":          func(s *RunSummary) { s.Git = &RunSummaryGit{Subcommand: "rm -rf"} },
+		"fault class":  func(s *RunSummary) { s.FaultClass = "made_up_fault" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := valid
+			s.Checks = append([]RunSummaryCheck(nil), valid.Checks...)
+			mutate(&s)
+			if err := validateRunSummary(s); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("validateRunSummary = %v, want ErrInvalidInput", err)
+			}
+			if got, ok := latestRunSummary(runSummaryTask(t, 1, s)); ok {
+				t.Fatalf("an invalid summary was published: %+v", got)
+			}
+		})
 	}
 }

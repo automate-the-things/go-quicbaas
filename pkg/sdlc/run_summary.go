@@ -32,6 +32,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"strconv"
@@ -42,7 +43,7 @@ import (
 
 const (
 	// runSummaryArtifactName is the base name of the run summary artifact.
-	runSummaryArtifactName = "run_summary"
+	runSummaryArtifactName = orchestration.RunSummaryArtifactName
 
 	// runSummaryVersion is the version of the summary's JSON shape.
 	runSummaryVersion = 1
@@ -351,5 +352,75 @@ func latestRunSummary(task *orchestration.Task) (RunSummary, bool) {
 	if err := json.Unmarshal(latest.Content, &summary); err != nil {
 		return RunSummary{}, false
 	}
+	if validateRunSummary(summary) != nil {
+		return RunSummary{}, false
+	}
 	return summary, true
+}
+
+// runSummaryCauses are the causes summarizeRun records.
+var runSummaryCauses = map[string]struct{}{
+	"": {}, "checkout_failed": {}, "no_changes": {}, "merge_conflict": {},
+	"publish_failed": {}, "error": {},
+	string(orchestration.TaskBlockKindNeedsInfo): {},
+	string(orchestration.TaskBlockKindBlocked):   {},
+	string(orchestration.TaskBlockKindEscalated): {},
+}
+
+// runSummaryAuditRecords are the audit records a summary may point to.
+var runSummaryAuditRecords = map[string]struct{}{
+	"": {}, auditCheckout: {}, auditMergeConflict: {}, auditVerification: {},
+}
+
+// validateRunSummary refuses a summary the runner could not have built: an
+// unknown version, outcome, cause, stage, audit record, fault class or git
+// subcommand, or a check whose program is not a plain base name. A summary
+// that fails it is never published.
+func validateRunSummary(s RunSummary) error {
+	invalid := func(field string) error {
+		return fmt.Errorf("%w: run summary %s is not one the runner records", ErrInvalidInput, field)
+	}
+	if s.Version != runSummaryVersion {
+		return invalid("version")
+	}
+	switch s.Outcome {
+	case RunOutcomeCompleted, RunOutcomeParked, RunOutcomeFailed:
+	default:
+		return invalid("outcome")
+	}
+	if _, ok := runSummaryCauses[s.Cause]; !ok {
+		return invalid("cause")
+	}
+	if s.Stage != "" && s.Stage != StagePullRequest {
+		known := false
+		for _, stage := range runStages {
+			if stage == s.Stage {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return invalid("stage")
+		}
+	}
+	if _, ok := runSummaryAuditRecords[s.AuditRecord]; !ok {
+		return invalid("audit record")
+	}
+	if s.FaultClass != "" && !orchestration.OperatorFaultClass(s.FaultClass) {
+		return invalid("fault class")
+	}
+	if len(s.Checks) > runSummaryMaxChecks || s.ChecksOmitted < 0 {
+		return invalid("checks")
+	}
+	for _, check := range s.Checks {
+		if check.Program != "command" && !programName.MatchString(check.Program) {
+			return invalid("check program")
+		}
+	}
+	if s.Git != nil && s.Git.Subcommand != "git" {
+		if _, ok := gitSubcommands[s.Git.Subcommand]; !ok {
+			return invalid("git subcommand")
+		}
+	}
+	return nil
 }
