@@ -209,6 +209,61 @@ func TestCloner_TheCloneAuthenticatesThroughTheMountedTokenAndCarriesNoSecret(t 
 	}
 }
 
+// TestCloner_AContextRepositoryElsewhereIsOfferedNoToken: the binding's token
+// is authorised for the project's repository only. A context repository on
+// another HTTPS host is cloned with every helper cleared and none that reads
+// the credential file, while the project's own clone keeps a helper scoped to
+// its repository URL.
+func TestCloner_AContextRepositoryElsewhereIsOfferedNoToken(t *testing.T) {
+	container := &fakeContainer{}
+	spec := testWorkspaceSpec(t, true,
+		orchestration.ContextRepo{Name: "handbook", RepoURL: "https://elsewhere.example/acme/handbook.git", Ref: "main"},
+	)
+	c := testCloner(container, spec)
+	if err := c.Checkout(); err != nil {
+		t.Fatalf("Checkout: %v", err)
+	}
+	clones := container.clonesMade()
+	if len(clones) != 2 {
+		t.Fatalf("clones = %+v, want the project and the context repository", clones)
+	}
+	project := strings.Join(clones[0].Config, "\n")
+	scope, ok := credentialScope(spec.Project.RepoURL)
+	if !ok {
+		t.Fatalf("the test project URL %q has no credential scope", spec.Project.RepoURL)
+	}
+	if !strings.Contains(project, "credential."+scope+".helper=") ||
+		!strings.Contains(project, orchestration.WorkspaceForgeCredentialFile) {
+		t.Errorf("the project clone carries no helper scoped to its repository: %q", project)
+	}
+	if strings.Contains(project, "\ncredential.helper=!") {
+		t.Errorf("the project clone carries a global helper: %q", project)
+	}
+	context := strings.Join(clones[1].Config, "\n")
+	if strings.Contains(context, orchestration.WorkspaceForgeCredentialFile) {
+		t.Errorf("the context repository on another host was offered the token: %q", context)
+	}
+	if !strings.Contains(context, "credential.helper=") {
+		t.Errorf("the context clone did not clear the image's helpers: %q", context)
+	}
+}
+
+func TestCredentialHelperArgs_ScopeIsTheRepositoryOriginAndPath(t *testing.T) {
+	args := strings.Join(credentialHelperArgs("https://user@Forge.Test:8443/acme/api.git/?x=1#f"), " ")
+	if !strings.Contains(args, "credential.https://forge.test:8443/acme/api.git.helper=") {
+		t.Errorf("helper not scoped to the repository: %q", args)
+	}
+	if !strings.Contains(args, "credential.useHttpPath=true") {
+		t.Errorf("helper does not match on the path: %q", args)
+	}
+	if sameRepository("https://forge.test/acme/api.git", "https://other.test/acme/api.git") {
+		t.Error("two hosts were treated as one repository")
+	}
+	if !sameRepository("https://forge.test/acme/api.git", "https://forge.test/acme/api") {
+		t.Error("the .git suffix made the same repository differ")
+	}
+}
+
 // TestCloner_WritesTheProjectCommitIdentityIntoTheCheckout: a git the WORKER
 // runs commits under the project's identity, not the image's.
 func TestCloner_WritesTheProjectCommitIdentityIntoTheCheckout(t *testing.T) {

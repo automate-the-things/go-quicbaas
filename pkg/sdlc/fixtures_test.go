@@ -2489,10 +2489,23 @@ func (c *fakeContainer) authenticate(url string, config []string) *orchestration
 				"fatal: Could not read from remote repository.",
 		}
 	case orchestration.CheckoutCredentialForgeToken:
+		scoped := ""
+		if scope, ok := credentialScope(url); ok {
+			scoped = "credential." + scope + ".helper="
+		}
 		for _, setting := range config {
 			if strings.HasPrefix(setting, "credential.helper=") && len(setting) > len("credential.helper=") {
 				return nil
 			}
+			if scoped != "" && strings.HasPrefix(setting, scoped) && len(setting) > len(scoped) {
+				return nil
+			}
+		}
+		// A clone that cleared every helper and offered none is an anonymous
+		// clone of a public repository (a context repository the binding's
+		// token was not authorised for), which a forge serves.
+		if len(config) == 1 && config[0] == "credential.helper=" {
+			return nil
 		}
 		return &orchestration.ExecResult{
 			ExitCode: 128,
