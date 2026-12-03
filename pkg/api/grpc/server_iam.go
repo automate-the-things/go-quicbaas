@@ -1974,6 +1974,13 @@ func (s *IAMServer) RequestDeletion(ctx context.Context, req *iampb.RequestDelet
 	if err != nil {
 		return nil, err
 	}
+	// Erasing another user's account takes what deleting that user takes;
+	// a request for one's own account needs nothing more.
+	if requestedBy != userID {
+		if err := requireCallerGrant(ctx, "tenants", "delete"); err != nil {
+			return nil, err
+		}
+	}
 	// A grace period of zero makes the manager erase the user's data at once,
 	// which is ProcessDeletion's work and not this verb's. proto3 cannot tell
 	// an omitted grace_period_days from an explicit 0, so both take the

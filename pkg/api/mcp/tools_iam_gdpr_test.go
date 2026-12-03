@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"strconv"
 	"testing"
 
@@ -54,7 +55,8 @@ func (m *gdprMockQuicBaaS) ResolveCallerAccount(_ context.Context, subject inter
 // gdprCallerContext authenticates the caller as the account accountID, as
 // the authorization layer leaves it for a tool handler.
 func gdprCallerContext(accountID uint64) context.Context {
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+	ctx := qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: strconv.FormatUint(accountID, 10), TenantID: "t1"})
+	return auth.SubjectIntoContext(ctx, interfaces.Subject{
 		ID:            strconv.FormatUint(accountID, 10),
 		TenantID:      "t1",
 		Authenticated: true,
