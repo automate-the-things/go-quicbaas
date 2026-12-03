@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,4 +74,78 @@ func TestAdminManager_CheckPermission_LegacyDeniedNameStillDenies(t *testing.T) 
 	resp, err = manager.CheckPermission(ctx, &AdminCheckRequest{UserID: legacyGrantUser, Permission: PermAuditDelete})
 	require.NoError(t, err)
 	assert.False(t, resp.Allowed, "the old name must never grant the renamed permission")
+}
+
+// orderedAdminStorage returns a user's assignments in a fixed order, so a
+// test can visit the granting assignment before or after the denying one;
+// MemoryAdminStorage iterates a map and gives no order.
+type orderedAdminStorage struct {
+	AdminStorage
+	reverse bool
+}
+
+func (s *orderedAdminStorage) GetUserAssignments(ctx context.Context, userID uint64) ([]*AdminAssignment, error) {
+	out, err := s.AdminStorage.GetUserAssignments(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		// The granting assignment has no denials.
+		iGrants := len(out[i].DeniedPermissions) == 0
+		if s.reverse {
+			return !iGrants && len(out[j].DeniedPermissions) == 0
+		}
+		return iGrants && len(out[j].DeniedPermissions) != 0
+	})
+	return out, nil
+}
+
+// TestAdminManager_CheckPermission_DenialWinsAcrossAssignments: a denial on
+// any applicable assignment denies, whichever order storage returns the
+// assignments in; a grant on another assignment does not override it.
+func TestAdminManager_CheckPermission_DenialWinsAcrossAssignments(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reverse bool
+	}{
+		{"grant visited first", false},
+		{"denial visited first", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := &orderedAdminStorage{AdminStorage: NewMemoryAdminStorage(), reverse: tc.reverse}
+			manager, err := NewAdminManager(AdminManagerOptions{
+				AdminStorage:         storage,
+				ImpersonationStorage: NewMemoryImpersonationStorage(),
+				AuditLogger:          &mockAuditLogger{},
+				TargetResolver:       allowAllTargetResolver{},
+			})
+			require.NoError(t, err)
+			ctx := context.Background()
+			const user uint64 = 41010
+
+			_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+				UserID:      user,
+				AdminRole:   AdminRoleUserAdmin,
+				Permissions: []AdminPermission{PermAuditDelete},
+				GrantedBy:   "system",
+			})
+			require.NoError(t, err)
+			_, err = manager.CreateAssignment(ctx, CreateAdminAssignmentOptions{
+				UserID:            user,
+				AdminRole:         AdminRoleUserAdmin,
+				DeniedPermissions: []AdminPermission{"audit:delete"},
+				GrantedBy:         "system",
+			})
+			require.NoError(t, err)
+
+			got, err := storage.GetUserAssignments(ctx, user)
+			require.NoError(t, err)
+			require.Len(t, got, 2)
+			require.Equal(t, tc.reverse, len(got[0].DeniedPermissions) != 0, "storage order")
+
+			resp, err := manager.CheckPermission(ctx, &AdminCheckRequest{UserID: user, Permission: PermAuditDelete})
+			require.NoError(t, err)
+			assert.False(t, resp.Allowed, "a denial on one applicable assignment must win over a grant on another")
+		})
+	}
 }

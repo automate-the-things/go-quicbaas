@@ -414,7 +414,13 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// Track if any assignments were skipped due to expiration
 	hasExpiredAssignments := false
 
-	// Check each assignment for the required permission
+	// First pass: collect the applicable assignments (active, unexpired,
+	// tenant- and resource-matching) and deny if ANY of them denies the
+	// permission. Storage returns assignments in no fixed order, so a
+	// denial must be found before any grant is honoured; otherwise the
+	// decision would depend on which assignment happened to be visited
+	// first.
+	applicable := make([]*AdminAssignment, 0, len(assignments))
 	for _, assignment := range assignments {
 		// Skip inactive assignments
 		if !assignment.Active {
@@ -479,7 +485,11 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 				Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
 			}, nil
 		}
+		applicable = append(applicable, assignment)
+	}
 
+	// Second pass: no applicable assignment denies; grant if one grants.
+	for _, assignment := range applicable {
 		// Get permissions for this role
 		rolePerms := GetDefaultPermissions(assignment.AdminRole)
 
