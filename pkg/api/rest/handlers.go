@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -1333,8 +1334,48 @@ func (s *Server) logServiceFailure(r *http.Request, err error) {
 	}).Error("service error returned to caller as a sanitized response")
 }
 
+// isLeaderLoss reports whether err carries a qrdb leader-loss error: the
+// embedded service's *service.NotLeaderError or the SDK's
+// *transport.NotLeaderError. They are distinct types, so both are matched;
+// the match is by type only, never by the error text.
+func isLeaderLoss(err error) bool {
+	var transportErr *qrdbtransport.NotLeaderError
+	if stderrors.As(err, &transportErr) {
+		return true
+	}
+	var serviceErr *qrdbservice.NotLeaderError
+	return stderrors.As(err, &serviceErr)
+}
+
 // handleServiceError handles service errors and responds appropriately.
 func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	// Transient Raft leadership transitions surface as a qrdb
+	// NotLeaderError (the embedded service's or the SDK transport's), often
+	// wrapped inside a server-class error such as internal or storage (for
+	// example tenant creation seeding its built-in roles during a shard
+	// leader election, go-quicbaas#3006). Classify them FIRST, before the
+	// outermost typed error decides the status, so a leader election maps to
+	// 503 + retryable instead of a terminal 500. A request-class error keeps
+	// its own mapping.
+	if isLeaderLoss(err) {
+		var outer *errors.QBError
+		if !errors.As(err, &outer) {
+			RespondError(w, r, http.StatusServiceUnavailable,
+				errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
+			return
+		}
+		if !errors.DescribesRequest(outer.Code) {
+			// Same no-disclosure rule as any server class (go-quicbaas#427):
+			// the operator gets the cause, the caller a stable sentence.
+			s.logServiceFailure(r, outer)
+			RespondError(w, r, http.StatusServiceUnavailable, sanitizedServerError(&errors.QBError{
+				Code:  errors.ErrLeaderNotAvailable,
+				Retry: true,
+			}))
+			return
+		}
+	}
+
 	var qbErr *errors.QBError
 	if errors.As(err, &qbErr) {
 		// Use the error code's built-in HTTP status mapping
@@ -1406,18 +1447,6 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 			// message.
 			RespondError(w, r, httpStatus, qbErr)
 		}
-		return
-	}
-
-	// Transient Raft leadership transitions surface from the qrdb SDK as
-	// *transport.NotLeaderError, typically wrapped inside storage-layer
-	// errors such as scheduler.ErrStorageError. Classify them before the
-	// generic storage mapping so a leader election maps to 503 + retryable
-	// instead of a terminal 500.
-	var notLeaderErr *qrdbtransport.NotLeaderError
-	if stderrors.As(err, &notLeaderErr) {
-		RespondError(w, r, http.StatusServiceUnavailable,
-			errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
 		return
 	}
 
