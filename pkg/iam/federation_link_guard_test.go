@@ -1223,3 +1223,77 @@ func TestFederationCache_SameProviderIDTwoTenants(t *testing.T) {
 		t.Fatal("updating tenant A's provider dropped tenant B's cache entries")
 	}
 }
+
+// TestLink_MappedEmailMustMatchVerifiedEmail proves email_verified, which
+// vouches only for the standard email claim, never vouches for a different
+// address the provider maps as the link email.
+func TestLink_MappedEmailMustMatchVerifiedEmail(t *testing.T) {
+	ctx := context.Background()
+	mapUPN := func(t *testing.T, m *DefaultFederationManager, p *ExternalProvider) {
+		t.Helper()
+		p.ClaimMappings.Email = "upn"
+		if err := m.providerStorage.UpdateProvider(ctx, p); err != nil {
+			t.Fatalf("UpdateProvider: %v", err)
+		}
+	}
+
+	t.Run("LinkAccount refuses a mapped address the IdP did not verify", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t,
+			`{"sub":"ext-guard","upn":"u@example.com","email":"bob@example.com","email_verified":true}`,
+			[]string{"example.com"})
+		mapUPN(t, m, p)
+		l := captureLinkAudit(m)
+		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
+		var e *EmailNotVerifiedError
+		if !errors.As(err, &e) {
+			t.Fatalf("LinkAccount err = %v, want ErrEmailNotVerified", err)
+		}
+		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalUnverified, u, "ext-guard")
+		assertNoLinkAccount(t, m, u)
+	})
+
+	t.Run("LinkAccount links when the mapped address is the verified one", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t,
+			`{"sub":"ext-guard","upn":"u@example.com","email":"u@example.com","email_verified":true}`,
+			[]string{"example.com"})
+		mapUPN(t, m, p)
+		if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err != nil {
+			t.Fatalf("LinkAccount: %v", err)
+		}
+	})
+
+	login := func(t *testing.T, verified string) (*callbackHarness, *User, *FederationResult, error) {
+		t.Helper()
+		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+		h.provider.ClaimMappings.Email = "upn"
+		mustUpdateProvider(t, h)
+		stateToken, nonce := h.begin(t)
+		h.idp.idTokenFn = func(issuer string) string {
+			return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) {
+				c["upn"] = "alice@acme.com"
+				c["email"] = verified
+			})
+		}
+		res, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code")
+		return h, user, res, err
+	}
+
+	t.Run("callback does not link a mapped address the IdP did not verify", func(t *testing.T) {
+		h, user, res, err := login(t, "bob@acme.com")
+		var e *EmailNotVerifiedError
+		if !errors.As(err, &e) {
+			t.Fatalf("HandleCallback err = %v, want ErrEmailNotVerified", err)
+		}
+		assertNoLinkByEmail(t, h, user, res)
+	})
+
+	t.Run("callback links when the mapped address is the verified one", func(t *testing.T) {
+		_, user, res, err := login(t, "alice@acme.com")
+		if err != nil {
+			t.Fatalf("HandleCallback: %v", err)
+		}
+		if res == nil || res.User == nil || res.User.ID != user.ID || res.Provisioned {
+			t.Fatalf("result = %+v, want a link to user %d", res, user.ID)
+		}
+	})
+}

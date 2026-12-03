@@ -758,7 +758,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			NewIAMError(ErrMissingEmailClaim, "iam.federation.link",
 				"email claim missing from IdP token", &MissingEmailClaimError{}))
 	}
-	if !claimEmailVerified(claims) {
+	// email_verified vouches only for the standard email claim, so the mapped
+	// address must be that same mailbox.
+	if !verifiedLinkEmail(claims, email) {
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalUnverified,
 			NewIAMError(ErrEmailNotVerified, "iam.federation.link",
 				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
@@ -1188,6 +1190,13 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		if !claimEmailVerified(claims) {
 			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
 				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
+		}
+		// A linking provider may bind this login to an existing account by
+		// the mapped address, and email_verified vouches only for the
+		// standard email claim: the two must be the same mailbox.
+		if provider.AllowLinking && !verifiedLinkEmail(claims, email) {
+			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
+				"the mapped email is not the IdP's verified email", &EmailNotVerifiedError{Email: email}))
 		}
 		if !emailDomainAllowed(provider.AllowedEmailDomains, email) {
 			return refuse(linkRefusalDomain, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
