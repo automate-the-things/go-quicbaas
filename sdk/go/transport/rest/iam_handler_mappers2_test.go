@@ -11,7 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 )
 
 // TestIAMFederationProviderMappers exercises mapProviderCreateRequest and
@@ -70,6 +73,53 @@ func TestIAMFederationProviderMappers(t *testing.T) {
 		// A bare array response is returned as-is.
 		if _, ok := resp.([]interface{}); !ok {
 			t.Errorf("expected passthrough array, got %T", resp)
+		}
+	})
+}
+
+// The REST provider update endpoint cannot apply allowed_email_domains, so the
+// transport refuses an update naming it before any request is sent.
+func TestMapProviderUpdateRequest_EmailDomainsRefused(t *testing.T) {
+	var requests int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"p1"}`))
+	}))
+	defer server.Close()
+
+	tr := newTestTransport(t, server)
+	ctx := context.Background()
+
+	refused := map[string]interface{}{
+		"top-level map key": map[string]interface{}{"tenant_id": "t1", "provider_id": "p1",
+			"allowed_email_domains": []string{"example.com"}},
+		"inside update": map[string]interface{}{"tenant_id": "t1", "provider_id": "p1",
+			"update": map[string]interface{}{"allowed_email_domains": []string{"example.com"}}},
+		"typed empty list": &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "p1",
+			AllowedEmailDomains: []string{}},
+	}
+	for name, req := range refused {
+		t.Run(name, func(t *testing.T) {
+			atomic.StoreInt32(&requests, 0)
+			if _, err := tr.Request(ctx, iamFederationServicePrefix, "UpdateProvider", req); err == nil {
+				t.Errorf("UpdateProvider err = nil, want a refusal")
+			}
+			if n := atomic.LoadInt32(&requests); n != 0 {
+				t.Errorf("server saw %d requests, want 0", n)
+			}
+		})
+	}
+
+	t.Run("an update without the list is sent", func(t *testing.T) {
+		atomic.StoreInt32(&requests, 0)
+		_, err := tr.Request(ctx, iamFederationServicePrefix, "UpdateProvider",
+			map[string]interface{}{"tenant_id": "t1", "provider_id": "p1", "name": "x"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if n := atomic.LoadInt32(&requests); n != 1 {
+			t.Errorf("server saw %d requests, want 1", n)
 		}
 	})
 }

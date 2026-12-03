@@ -451,6 +451,19 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
 		return
 	}
+	// UpdateProviderOptions has no allowed_email_domains field, so a body
+	// naming it would be answered 200 with the stored list kept: refuse it.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "invalid JSON body"))
+		return
+	}
+	if _, ok := fields["allowed_email_domains"]; ok {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "allowed_email_domains cannot be updated through the REST provider endpoint"))
+		return
+	}
 
 	// Get federation manager using iam.FederationManager interface
 	mgr, err := h.getIAMFederationManager(ctx)
