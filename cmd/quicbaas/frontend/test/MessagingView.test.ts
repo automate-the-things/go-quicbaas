@@ -357,4 +357,74 @@ describe('MessagingView', () => {
       expect(within(dialog).getByText(/Failed to load dedup stats: boom/)).toBeInTheDocument();
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Subscribe / unsubscribe for this UI session (go-quicbaas#3017)
+  // -------------------------------------------------------------------------
+
+  async function subscribeToOrdersWithPut(): Promise<void> {
+    render(MessagingView);
+    const select = await waitFor(() => {
+      const el = screen.getByRole('combobox', { name: 'Subscribe channel' }) as HTMLSelectElement;
+      expect(el.querySelector('option[value="orders"]')).not.toBeNull();
+      return el;
+    });
+    const subscribeBtn = screen.getByRole('button', { name: /^Subscribe$/ });
+    expect(subscribeBtn).toBeDisabled();
+    await fireEvent.change(select, { target: { value: 'orders' } });
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'PUT' }));
+    await fireEvent.click(subscribeBtn);
+  }
+
+  it('Subscribe calls subscribe with the chosen channel and event types and lists the subscription', async () => {
+    await subscribeToOrdersWithPut();
+    await waitFor(() => {
+      expect(mockSubscribe).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'orders', event_types: ['PUT'] }),
+      );
+      expect(screen.getByText('sub-abc123')).toBeInTheDocument();
+    });
+    const req = mockSubscribe.mock.calls[0][0];
+    expect(req).not.toHaveProperty('key_prefix');
+    expect(req).not.toHaveProperty('delta_mode');
+    expect(screen.getByText(/Subscriptions created in this session/)).toBeInTheDocument();
+  });
+
+  it('Unsubscribe, then confirm, calls unsubscribe and removes the row', async () => {
+    await subscribeToOrdersWithPut();
+    await waitFor(() => screen.getByText('sub-abc123'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe sub-abc123' }));
+    const dialog = screen.getByRole('dialog', { name: 'Unsubscribe confirmation' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: /^Unsubscribe$/ }));
+    await waitFor(() => {
+      expect(mockUnsubscribe).toHaveBeenCalledWith('sub-abc123');
+      expect(screen.queryByText('sub-abc123')).not.toBeInTheDocument();
+    });
+    expect(vi.mocked(showToast)).toHaveBeenCalledWith(expect.objectContaining({ type: 'success' }));
+  });
+
+  it('an unsubscribe failure shows an error toast and keeps the row', async () => {
+    mockUnsubscribe.mockRejectedValue(new Error('not found'));
+    await subscribeToOrdersWithPut();
+    await waitFor(() => screen.getByText('sub-abc123'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe sub-abc123' }));
+    const dialog = screen.getByRole('dialog', { name: 'Unsubscribe confirmation' });
+    await fireEvent.click(within(dialog).getByRole('button', { name: /^Unsubscribe$/ }));
+    await waitFor(() => {
+      expect(vi.mocked(showToast)).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'error', message: expect.stringContaining('not found') }),
+      );
+    });
+    expect(screen.getByRole('button', { name: 'Unsubscribe sub-abc123' })).toBeInTheDocument();
+  });
+
+  it('a subscribe rejection shows the error inline and adds no row', async () => {
+    mockSubscribe.mockRejectedValue(new Error('channel is required'));
+    await subscribeToOrdersWithPut();
+    await waitFor(() => {
+      expect(screen.getByText(/Subscribe failed: channel is required/)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('table', { name: 'Active Subscriptions' })).not.toBeInTheDocument();
+    expect(screen.queryByText('sub-abc123')).not.toBeInTheDocument();
+  });
 });
