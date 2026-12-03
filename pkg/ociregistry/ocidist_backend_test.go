@@ -136,6 +136,74 @@ func TestOCIDistBackend_ManifestRoundTrip(t *testing.T) {
 	}
 }
 
+// TestOCIDistBackend_ReferenceAliasingRefused pins that a repository name
+// ending ":sha256" cannot alias another repository's digest reference:
+// ("repo:sha256", hex) would otherwise join to the same key as
+// ("repo", "sha256:"+hex) and overwrite the manifest stored there.
+func TestOCIDistBackend_ReferenceAliasingRefused(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+	const mt = "application/vnd.oci.image.manifest.v1+json"
+	manifestA := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("a") + `","size":1},"layers":[]}`)
+	manifestB := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("b") + `","size":1},"layers":[]}`)
+
+	digestA, err := reg.PutManifest(ctx, "repo", "v1", mt, manifestA)
+	if err != nil {
+		t.Fatalf("PutManifest A: %v", err)
+	}
+	hexA := strings.TrimPrefix(digestA, "sha256:")
+
+	_, err = reg.PutManifest(ctx, "repo:sha256", hexA, mt, manifestB)
+	var invalid InvalidRepositoryNameError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("PutManifest to an aliasing name: want InvalidRepositoryNameError, got %v", err)
+	}
+
+	_, body, err := reg.GetManifest(ctx, "repo", digestA)
+	if err != nil {
+		t.Fatalf("GetManifest A by digest: %v", err)
+	}
+	if string(body) != string(manifestA) {
+		t.Fatalf("manifest A was overwritten: got %s", body)
+	}
+}
+
+// TestOCIDistBackend_RepositoryNameValidation pins the distribution-spec
+// repository name grammar across the backend's entry points.
+func TestOCIDistBackend_RepositoryNameValidation(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+
+	for _, name := range []string{"alpine", "apps/web", "a.b/c_d", "a__b", "a-b"} {
+		if !ValidRepositoryName(name) {
+			t.Errorf("ValidRepositoryName(%q) = false, want true", name)
+		}
+		if _, err := reg.ListTags(ctx, name); errors.As(err, &InvalidRepositoryNameError{}) {
+			t.Errorf("ListTags(%q) refused a valid name: %v", name, err)
+		}
+	}
+	if ValidRepositoryName(strings.Repeat("a", 256)) {
+		t.Error("ValidRepositoryName accepted a 256-byte name")
+	}
+
+	content := []byte("blob")
+	digest := sha256Digest(content)
+	for _, name := range []string{"repo:sha256", "Apps", "a//b", "/a", "a/", "a@b", ""} {
+		if ValidRepositoryName(name) {
+			t.Errorf("ValidRepositoryName(%q) = true, want false", name)
+		}
+		if err := reg.PutBlob(ctx, name, digest, content); !errors.As(err, &InvalidRepositoryNameError{}) {
+			t.Errorf("PutBlob(%q): want InvalidRepositoryNameError, got %v", name, err)
+		}
+		if _, _, err := reg.GetManifest(ctx, name, "v1"); !errors.As(err, &InvalidRepositoryNameError{}) {
+			t.Errorf("GetManifest(%q): want InvalidRepositoryNameError, got %v", name, err)
+		}
+		if _, err := reg.ListTags(ctx, name); !errors.As(err, &InvalidRepositoryNameError{}) {
+			t.Errorf("ListTags(%q): want InvalidRepositoryNameError, got %v", name, err)
+		}
+	}
+}
+
 // TestOCIDistBackend_PutManifestDigestReferenceMismatch checks that a
 // manifest PUT by digest must hash to that digest, so it cannot replace
 // the content another digest names.

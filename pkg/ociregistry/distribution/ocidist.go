@@ -280,22 +280,35 @@ func RegisterOCIDistRoutes(parent *mux.Router, logger *slog.Logger, backend OCID
 func (h *OCIDistHandlers) registerRoutes(parent *mux.Router, gates OCIDistGates) {
 	read := func(fn http.HandlerFunc) http.Handler { return gates.Read(fn) }
 	write := func(fn http.HandlerFunc) http.Handler { return gates.Write(fn) }
+	// named refuses a repository name outside the distribution-spec
+	// grammar before the handler runs: such a name could otherwise alias
+	// another repository's reference keys (a name ending ":sha256" joined
+	// with a hex tag spells a digest reference).
+	named := func(fn http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !ociregistry.ValidRepositoryName(mux.Vars(r)["name"]) {
+				writeOCIError(w, http.StatusBadRequest, "NAME_INVALID", "invalid repository name")
+				return
+			}
+			fn(w, r)
+		}
+	}
 	v2 := parent.PathPrefix("/v2").Subrouter()
 	v2.Handle("", read(h.versionCheck)).Methods("GET")
 	v2.Handle("/", read(h.versionCheck)).Methods("GET")
 	v2.Handle("/_catalog", read(h.catalog)).Methods("GET")
-	v2.Handle("/{name:.+}/tags/list", read(h.listTags)).Methods("GET")
-	v2.Handle("/{name:.+}/referrers/{digest}", read(h.listReferrers)).Methods("GET")
-	v2.Handle("/{name:.+}/manifests/{reference}", read(h.headManifest)).Methods("HEAD")
-	v2.Handle("/{name:.+}/manifests/{reference}", read(h.getManifest)).Methods("GET")
-	v2.Handle("/{name:.+}/manifests/{reference}", write(h.putManifest)).Methods("PUT")
-	v2.Handle("/{name:.+}/manifests/{reference}", write(h.deleteManifest)).Methods("DELETE")
-	v2.Handle("/{name:.+}/blobs/uploads/", write(h.startUpload)).Methods("POST")
-	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(h.patchUpload)).Methods("PATCH")
-	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(h.putUpload)).Methods("PUT")
-	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(h.deleteUpload)).Methods("DELETE")
-	v2.Handle("/{name:.+}/blobs/{digest}", read(h.headBlob)).Methods("HEAD")
-	v2.Handle("/{name:.+}/blobs/{digest}", read(h.getBlob)).Methods("GET")
+	v2.Handle("/{name:.+}/tags/list", read(named(h.listTags))).Methods("GET")
+	v2.Handle("/{name:.+}/referrers/{digest}", read(named(h.listReferrers))).Methods("GET")
+	v2.Handle("/{name:.+}/manifests/{reference}", read(named(h.headManifest))).Methods("HEAD")
+	v2.Handle("/{name:.+}/manifests/{reference}", read(named(h.getManifest))).Methods("GET")
+	v2.Handle("/{name:.+}/manifests/{reference}", write(named(h.putManifest))).Methods("PUT")
+	v2.Handle("/{name:.+}/manifests/{reference}", write(named(h.deleteManifest))).Methods("DELETE")
+	v2.Handle("/{name:.+}/blobs/uploads/", write(named(h.startUpload))).Methods("POST")
+	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(named(h.patchUpload))).Methods("PATCH")
+	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(named(h.putUpload))).Methods("PUT")
+	v2.Handle("/{name:.+}/blobs/uploads/{uuid}", write(named(h.deleteUpload))).Methods("DELETE")
+	v2.Handle("/{name:.+}/blobs/{digest}", read(named(h.headBlob))).Methods("HEAD")
+	v2.Handle("/{name:.+}/blobs/{digest}", read(named(h.getBlob))).Methods("GET")
 }
 
 func (h *OCIDistHandlers) versionCheck(w http.ResponseWriter, r *http.Request) {

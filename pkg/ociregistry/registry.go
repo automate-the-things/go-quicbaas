@@ -1040,7 +1040,20 @@ const (
 	ociPathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
 	// ociTag is an OCI distribution-spec tag (at most 128 characters).
 	ociTag = `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`
+	// maxRepositoryNameLength bounds a repository name, as the OCI
+	// distribution spec allows registries to.
+	maxRepositoryNameLength = 255
 )
+
+// repositoryNameRegex is the OCI distribution-spec repository name
+// grammar: path components separated by single slashes.
+var repositoryNameRegex = regexp.MustCompile("^" + ociPathComponent + "(?:/" + ociPathComponent + ")*$")
+
+// ValidRepositoryName reports whether name is an OCI distribution-spec
+// repository name of at most 255 characters.
+func ValidRepositoryName(name string) bool {
+	return len(name) <= maxRepositoryNameLength && repositoryNameRegex.MatchString(name)
+}
 
 // validateImageRef validates an image reference format.
 func validateImageRef(ref string) error {
