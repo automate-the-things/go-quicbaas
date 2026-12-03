@@ -18,6 +18,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -201,11 +202,15 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		appMetadata   *iam.AppMetadataError
 		auditDryRun   *iamsdk.AuditDeleteDryRunUnsupportedError
 		auditTypes    *iamsdk.AuditDeleteEventTypesUnsupportedError
+		caSerial      *xkmsca.XKMSCAInvalidSerialError
+		caRequest     *xkmsca.XKMSCAInvalidRequestError
+		caNotFound    *xkmsca.XKMSCANotFoundError
 	)
 	switch {
 	case stderrors.As(err, &accessDenied):
 		return qberrors.ErrForbidden, true
-	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved):
+	case stderrors.As(err, &notFound), stderrors.As(err, &unresolved),
+		stderrors.As(err, &caNotFound):
 		return qberrors.ErrNotFound, true
 	case stderrors.As(err, &alreadyExists):
 		return qberrors.ErrAlreadyExists, true
@@ -216,7 +221,9 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 	case stderrors.As(err, &invalid), stderrors.As(err, &roleInvalid),
 		stderrors.As(err, &forge), stderrors.As(err, &strategy),
 		stderrors.As(err, &redirectURI), stderrors.As(err, &appMetadata),
-		stderrors.As(err, &auditDryRun), stderrors.As(err, &auditTypes):
+		stderrors.As(err, &auditDryRun), stderrors.As(err, &auditTypes),
+		stderrors.As(err, &caSerial), stderrors.As(err, &caRequest),
+		stderrors.Is(err, xkmsca.ErrXKMSCAMissingSerial):
 		return qberrors.ErrInvalidInput, true
 	}
 	for _, class := range domainSentinelClasses {

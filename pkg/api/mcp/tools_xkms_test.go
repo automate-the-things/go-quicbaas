@@ -15,9 +15,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
 // newMinimalMockService creates a mockService suitable for xkms tool tests.
@@ -694,6 +696,52 @@ func TestTrustedCAHandlersUnavailableWithoutCA(t *testing.T) {
 			var qbErr *dberrors.QBError
 			require.ErrorAs(t, err, &qbErr)
 			assert.Equal(t, dberrors.ErrUnavailable, qbErr.Code, "with no CA wired the CA tools are unavailable")
+		})
+	}
+}
+
+// TestXKMSCAToolErrorsCarryTheirWireCodes checks that a CA refusal reaches
+// the MCP wire as the caller's fault, not as an internal error.
+func TestXKMSCAToolErrorsCarryTheirWireCodes(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca-wire-codes"), "example.test"))
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	tests := []struct {
+		name string
+		tool string
+		args map[string]interface{}
+		want int
+	}{
+		{"isRevoked invalid serial", "xkms.ca.isRevoked", map[string]interface{}{"serial_number": "zz-not-hex"}, toolErrorCodeOf(dberrors.ErrInvalidInput)},
+		{"revokeCert invalid serial", "xkms.ca.revokeCert", map[string]interface{}{"serial_number": "nothex!"}, toolErrorCodeOf(dberrors.ErrInvalidInput)},
+		{"getBundle unsupported filter", "xkms.ca.getBundle", map[string]interface{}{"store_type": "tpm2"}, toolErrorCodeOf(dberrors.ErrInvalidInput)},
+		{"getCert unknown identity", "xkms.ca.getCert", map[string]interface{}{"identity": "no-such-ca"}, toolErrorCodeOf(dberrors.ErrNotFound)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := registry.ExecuteTool(ctx, tt.tool, tt.args)
+			require.Error(t, err)
+			assert.Equal(t, tt.want, toolErrorCode(err), "error: %v", err)
+		})
+	}
+}
+
+func TestDomainErrorClassXKMSCAErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want dberrors.ErrorCode
+	}{
+		{"missing serial", xkmsca.ErrXKMSCAMissingSerial, dberrors.ErrInvalidInput},
+		{"invalid serial", &xkmsca.XKMSCAInvalidSerialError{Value: "zz"}, dberrors.ErrInvalidInput},
+		{"invalid request", &xkmsca.XKMSCAInvalidRequestError{Field: "algorithm", Value: "RSA"}, dberrors.ErrInvalidInput},
+		{"not found", &xkmsca.XKMSCANotFoundError{Identity: "x"}, dberrors.ErrNotFound},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := domainErrorClass(&xkmsca.XKMSCAOperationError{Op: "test", Err: tt.err})
+			require.True(t, ok, "domainErrorClass did not class %v", tt.err)
+			assert.Equal(t, tt.want, got)
 		})
 	}
 }
