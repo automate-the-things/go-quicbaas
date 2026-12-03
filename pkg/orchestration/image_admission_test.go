@@ -401,6 +401,50 @@ func TestAttest_UsesTheLaunchedConfiguration(t *testing.T) {
 	}
 }
 
+// TestAttest_UnknownContainerIDWithTheLaunchedSpecIsRefused pins that a
+// nonempty container ID with no launch binding is refused even when the
+// request carries the exact launched spec: the log holds a matching launch,
+// but it belongs to another container. A removed container's ID is refused
+// the same way.
+func TestAttest_UnknownContainerIDWithTheLaunchedSpecIsRefused(t *testing.T) {
+	const grant = "tenant-a/legacy-ci"
+	spec := measuredTestSpec("legacy")
+	spec.ImageSignature = nil
+	spec.Env = map[string]string{"MODE": "prod"}
+	spec.Command = []string{"/app", "serve"}
+	granted, err := LaunchMeasurementUnder(spec, measuredTestPolicy(spec, grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tpm := newFakeHostTPM()
+	rt, _ := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+		7:                             make([]byte, sha256.Size),
+		uint32(MeasurementPCRDefault): expectedExtend(make([]byte, sha256.Size), granted),
+	})
+	WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
+	ctx := tenantctx.WithTenant(t.Context(), "tenant-a")
+	id, err := rt.Run(ctx, spec)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, err := rt.Attest(ctx, spec, id); err != nil {
+		t.Fatalf("Attest of the launched container: %v", err)
+	}
+
+	var unavailable *AttestationUnavailableError
+	if got, err := rt.Attest(ctx, spec, id+"-invented"); !errors.As(err, &unavailable) {
+		t.Fatalf("Attest of an invented ID with the launched spec: got (%v, %v), want AttestationUnavailableError", got, err)
+	}
+
+	if err := rt.Remove(ctx, id); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got, err := rt.Attest(ctx, spec, id); !errors.As(err, &unavailable) {
+		t.Fatalf("Attest of a removed container with the launched spec: got (%v, %v), want AttestationUnavailableError", got, err)
+	}
+}
+
 func TestAttest_MeasuredSpecNeverRunIsUnavailable(t *testing.T) {
 	spec := measuredTestSpec("never-run")
 	// The measurement register is untouched and the reference values say
