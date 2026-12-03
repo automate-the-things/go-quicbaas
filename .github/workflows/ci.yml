@@ -1693,6 +1693,10 @@ jobs:
       - name: CI Gate cancel tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-gate-cancel-tests.py
+      # The merge queue proof step and CI Gate's proven skips, run under bash (ci-template v1.80).
+      - name: Merge queue proof tests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/merge-queue-proof-tests.py
 
   # v1.30 (fix 1): the toolchain image is built once per content hash, here,
   # and every other job pulls it (scripts/ci-image-cache.sh v2, ships beside
