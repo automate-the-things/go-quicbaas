@@ -188,10 +188,12 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 const maxFreshTenantAttempts = 4
 
 // createFreshTenant creates a tenant as the system admin and returns its ID.
-// A tenant creation that met a leader election is terminal (a 500, or a 503)
-// and its ID may be retired, so each attempt sends one POST with a fresh ID,
-// never a replay. Every ID tried gets a best-effort delete when t ends,
-// whatever its creation answered. Any other failure fails t at once.
+// Only a retryable 503 (the JSON body says "retryable": true) is retried, and
+// with a fresh ID, never a replay: such an answer left nothing behind, so it
+// registers no cleanup. A best-effort delete is registered only for the
+// tenant this call created. Every other answer (a 500, a non-retryable 503, a
+// 409, an undecodable body) fails t at once and registers no cleanup: a
+// tenant it did not create is never deleted.
 func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 	t.Helper()
 
@@ -204,9 +206,6 @@ func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 			backoff.wait()
 		}
 		tenantID := generateUniqueTenantID()
-		t.Cleanup(func() {
-			_ = sys.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
-		})
 
 		resp, err := sys.doHTTPRequest(http.MethodPost, "/api/v1/tenants", map[string]interface{}{
 			"id":   tenantID,
@@ -219,12 +218,21 @@ func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 
 		switch resp.StatusCode {
 		case http.StatusOK, http.StatusCreated:
+			t.Cleanup(func() {
+				_ = sys.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+			})
 			return tenantID
-		case http.StatusInternalServerError, http.StatusServiceUnavailable:
-			lastStatus, lastBody = resp.StatusCode, string(respBody)
-		default:
-			require.Failf(t, "create tenant failed", "tenant %s: HTTP %d: %s", tenantID, resp.StatusCode, string(respBody))
+		case http.StatusServiceUnavailable:
+			var failure struct {
+				Retryable bool `json:"retryable"`
+			}
+			if json.Unmarshal(respBody, &failure) == nil && failure.Retryable {
+				lastStatus, lastBody = resp.StatusCode, string(respBody)
+				continue
+			}
 		}
+		require.Failf(t, "create tenant failed", "tenant %s: HTTP %d: %s", tenantID, resp.StatusCode, string(respBody))
+		return ""
 	}
 
 	require.Failf(t, "create tenant failed",
