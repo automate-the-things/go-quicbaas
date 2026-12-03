@@ -243,6 +243,128 @@ func TestFederationServer_UpdateProvider_Success(t *testing.T) {
 	mgr.AssertExpectations(t)
 }
 
+// storedLinkingProvider is a linking OIDC provider as the store holds it,
+// with the given email domain list.
+func storedLinkingProvider(domains []string) *iam.ExternalProvider {
+	return &iam.ExternalProvider{
+		ID: "p1", TenantID: "t1", Name: "corp", Type: iam.ProviderTypeOIDC,
+		ClientID: "client-1", IssuerURL: "https://issuer.example.com",
+		Enabled: true, AllowLinking: true, AllowedEmailDomains: domains,
+	}
+}
+
+// grantingCallerContext is callerContext with a grant checker that holds
+// only the given resource:action grants and records each one asked.
+func grantingCallerContext(asked *[]string, held ...string) context.Context {
+	check := grantChecker(func(_ context.Context, resource, action string) error {
+		perm := resource + ":" + action
+		*asked = append(*asked, perm)
+		for _, h := range held {
+			if h == perm {
+				return nil
+			}
+		}
+		return status.Error(codes.PermissionDenied, "permission denied")
+	})
+	return context.WithValue(callerContext("t1"), grantCheckerKey{}, check)
+}
+
+// expectProviderUpdate makes the mock serve stored on GetProvider and
+// record the provider UpdateProvider is called with, then serve that one.
+func expectProviderUpdate(mgr *mockFederationManager, stored *iam.ExternalProvider) **iam.ExternalProvider {
+	var sent *iam.ExternalProvider
+	mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored, nil).Once()
+	reread := mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(nil, nil).Once()
+	mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).
+		Run(func(args mock.Arguments) {
+			sent = args.Get(1).(*iam.ExternalProvider)
+			reread.ReturnArguments = mock.Arguments{sent, nil}
+		}).
+		Return(nil).Once()
+	return &sent
+}
+
+func TestFederationServer_EmailDomains_CreateCarriesList(t *testing.T) {
+	srv, mgr := newTestFederationServer(t)
+	var sent *iam.ExternalProvider
+	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).
+		Run(func(args mock.Arguments) { sent = args.Get(1).(*iam.ExternalProvider) }).
+		Return(nil)
+
+	resp, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{
+		Id: "p1", TenantId: "t1", Name: "corp", ClientId: "client-1",
+		Type: iampb.ProviderType_PROVIDER_TYPE_OIDC, IssuerUrl: "https://issuer.example.com",
+		AllowLinking: true, AllowedEmailDomains: []string{"example.com", "example.org"},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, sent)
+	assert.Equal(t, []string{"example.com", "example.org"}, sent.AllowedEmailDomains)
+	require.NoError(t, sent.Validate())
+	assert.Equal(t, []string{"example.com", "example.org"}, resp.GetAllowedEmailDomains())
+	mgr.AssertExpectations(t)
+}
+
+func TestFederationServer_EmailDomains_UpdateRepairsLinkingProvider(t *testing.T) {
+	srv, mgr := newTestFederationServer(t)
+	stored := storedLinkingProvider(nil)
+	require.Error(t, stored.Validate(), "a linking provider without domains must not validate")
+	sent := expectProviderUpdate(mgr, stored)
+	var asked []string
+
+	// Changing a linking provider's domain list rebinds it, so the server
+	// still asks for roles:assign.
+	resp, err := srv.UpdateProvider(grantingCallerContext(&asked, "roles:assign"), &iampb.UpdateProviderRequest{
+		TenantId: "t1", ProviderId: "p1", Enabled: true,
+		AllowedEmailDomains: &iampb.EmailDomainList{Domains: []string{"example.com"}},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"roles:assign"}, asked)
+	require.NotNil(t, *sent)
+	assert.Equal(t, []string{"example.com"}, (*sent).AllowedEmailDomains)
+	assert.True(t, (*sent).AllowLinking)
+	require.NoError(t, (*sent).Validate())
+	assert.Equal(t, []string{"example.com"}, resp.GetAllowedEmailDomains())
+	assert.Nil(t, stored.AllowedEmailDomains, "the stored provider is not mutated")
+	mgr.AssertExpectations(t)
+}
+
+func TestFederationServer_EmailDomains_UpdateWithoutFieldKeepsList(t *testing.T) {
+	srv, mgr := newTestFederationServer(t)
+	sent := expectProviderUpdate(mgr, storedLinkingProvider([]string{"example.com"}))
+
+	resp, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+		TenantId: "t1", ProviderId: "p1", Name: "renamed", Enabled: true,
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, *sent)
+	assert.Equal(t, "renamed", (*sent).Name)
+	assert.Equal(t, []string{"example.com"}, (*sent).AllowedEmailDomains)
+	require.NoError(t, (*sent).Validate())
+	assert.Equal(t, []string{"example.com"}, resp.GetAllowedEmailDomains())
+	mgr.AssertExpectations(t)
+}
+
+func TestFederationServer_EmailDomains_UpdateEmptyListClears(t *testing.T) {
+	srv, mgr := newTestFederationServer(t)
+	stored := storedLinkingProvider([]string{"example.com"})
+	stored.AllowLinking = false
+	sent := expectProviderUpdate(mgr, stored)
+
+	resp, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+		TenantId: "t1", ProviderId: "p1", Enabled: true,
+		AllowedEmailDomains: &iampb.EmailDomainList{},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, *sent)
+	assert.Empty(t, (*sent).AllowedEmailDomains)
+	assert.Empty(t, resp.GetAllowedEmailDomains())
+	mgr.AssertExpectations(t)
+}
+
 func TestFederationServer_UpdateProvider_MissingFields(t *testing.T) {
 	srv, _ := newTestFederationServer(t)
 

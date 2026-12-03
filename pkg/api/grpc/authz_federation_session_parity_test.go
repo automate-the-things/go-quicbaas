@@ -165,6 +165,53 @@ func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 	}
 }
 
+// TestFederationProviderGRPCEmailDomainsNeedLinkingPermission: sending an
+// email domain list changes which accounts may be linked, so it takes
+// federation_linking:manage even when allow_linking is not set.
+func TestFederationProviderGRPCEmailDomainsNeedLinkingPermission(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		req    interface{}
+	}{
+		{"update_empty_list", "/quicbaas.iam.v1.FederationService/UpdateProvider",
+			&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", AllowedEmailDomains: &iampb.EmailDomainList{}}},
+		{"update_list", "/quicbaas.iam.v1.FederationService/UpdateProvider",
+			&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", AllowedEmailDomains: &iampb.EmailDomainList{Domains: []string{"example.com"}}}},
+		{"create_list", "/quicbaas.iam.v1.FederationService/CreateProvider",
+			&iampb.CreateProviderRequest{TenantId: "t1", Name: "corp", ClientId: "c1", AllowedEmailDomains: []string{"example.com"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := &fakeValidatorAuthorizer{
+				token:       "good",
+				grantedPerm: "tenants:create",
+				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), tc.req, info, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, string(permission.FederationLinkingManage), authorizer.lastPerm)
+			assert.False(t, called)
+		})
+	}
+	t.Run("update_without_field", func(t *testing.T) {
+		method := "/quicbaas.iam.v1.FederationService/UpdateProvider"
+		perms, err := grpcRequestPermissions[method](&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", Name: "renamed"})
+		require.NoError(t, err)
+		assert.Empty(t, perms)
+	})
+	t.Run("create_empty_list", func(t *testing.T) {
+		method := "/quicbaas.iam.v1.FederationService/CreateProvider"
+		perms, err := grpcRequestPermissions[method](&iampb.CreateProviderRequest{TenantId: "t1", Name: "corp", ClientId: "c1", AllowedEmailDomains: []string{}})
+		require.NoError(t, err)
+		assert.Empty(t, perms)
+	})
+}
+
 func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
 	methods := []string{
 		"/quicbaas.iam.v1.FederationService/BeginFederatedLogin",
