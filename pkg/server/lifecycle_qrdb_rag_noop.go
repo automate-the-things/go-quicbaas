@@ -22,3 +22,10 @@ import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
 	return nil
 }
+
+// qrdbRAGRegisterOptions returns nil when vector support or go-qrdb's RAG
+// pipeline is not compiled, so the broker's gRPC servers register no RAG
+// service.
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
+	return nil
+}

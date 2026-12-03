@@ -28,6 +28,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
@@ -55,6 +56,65 @@ func (s *Server) qrdbRAGServerOptions() []qrdbsdk.ServerOption {
 	}
 	return []qrdbsdk.ServerOption{qrdbserver.WithRAG(s.qrdbRAGSvc)}
 }
+
+// qrdbRAGRegisterOptions registers go-qrdb's RAG service on the broker's
+// gRPC servers (the Unix socket among them). Those servers register before
+// the node builds its RAG servicer, so the proxy resolves it per call.
+func (s *Server) qrdbRAGRegisterOptions() []qrdbsdk.GRPCRegisterOption {
+	return []qrdbsdk.GRPCRegisterOption{qrdbgrpc.WithRegisterRAGService(&qrdbRAGServicerProxy{resolve: s.GetQRDBRAGServicer})}
+}
+
+// qrdbRAGServicerProxy forwards each RAG call to the node's servicer as it
+// is at call time, and answers that the RAG service is not configured
+// while the node has none.
+type qrdbRAGServicerProxy struct {
+	resolve func() qrdbservice.RAGServicer
+}
+
+func (p *qrdbRAGServicerProxy) servicer() (qrdbservice.RAGServicer, error) {
+	if p.resolve != nil {
+		if svc := p.resolve(); svc != nil {
+			return svc, nil
+		}
+	}
+	return nil, &qrdbgrpc.ServiceNotConfiguredError{Service: "rag"}
+}
+
+func (p *qrdbRAGServicerProxy) IngestDocument(ctx context.Context, req *qrdbservice.IngestDocumentRequest) (*qrdbservice.IngestDocumentResponse, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.IngestDocument(ctx, req)
+}
+
+func (p *qrdbRAGServicerProxy) Query(ctx context.Context, req *qrdbservice.RAGQueryRequest) (*qrdbservice.RAGQueryResponse, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Query(ctx, req)
+}
+
+func (p *qrdbRAGServicerProxy) DeleteDocument(ctx context.Context, req *qrdbservice.DeleteRAGDocumentRequest) (*qrdbservice.DeleteRAGDocumentResponse, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.DeleteDocument(ctx, req)
+}
+
+func (p *qrdbRAGServicerProxy) ListDocuments(ctx context.Context, req *qrdbservice.ListRAGDocumentsRequest) (*qrdbservice.ListRAGDocumentsResponse, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return nil, err
+	}
+	return svc.ListDocuments(ctx, req)
+}
+
+// Close is a no-op: the proxy owns nothing, and the node closes its own
+// servicer.
+func (p *qrdbRAGServicerProxy) Close() error { return nil }
 
 // newQRDBRAGService builds go-qrdb's RAG service over emb, with its vector
 // and KV stores scoped through binding.

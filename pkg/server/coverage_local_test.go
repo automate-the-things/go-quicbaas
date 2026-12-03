@@ -185,7 +185,7 @@ func TestServer_BuildQRDBRegisterOptions_Local_EmptyWhenNoServices(t *testing.T)
 	// registered (they resolve the node servicer per call); credential and
 	// ceremony are conditional on their wiring.
 	require.Nil(t, srv.qrdbBarrierServicer(), "no barrier servicer is wired")
-	assert.Len(t, srv.buildQRDBRegisterOptions(), 5,
+	assert.Len(t, srv.buildQRDBRegisterOptions(), 5+len(srv.qrdbRAGRegisterOptions()),
 		"only the always-on barrier/user-surface/backup/timeseries proxy options expected when ceremonyServices is nil")
 }
 
@@ -255,7 +255,7 @@ func TestServer_BuildQRDBRegisterOptions_Local_IncludesCredentialAndCeremony(t *
 		"ceremony servicer must be non-nil once ceremony services are wired")
 
 	opts := srv.buildQRDBRegisterOptions()
-	require.Len(t, opts, 7,
+	require.Len(t, opts, 7+len(srv.qrdbRAGRegisterOptions()),
 		"credential + ceremony + always-on barrier/user/user-auth-factor/backup/timeseries proxy register options expected")
 
 	// The register options must be applicable to a real gRPC registration
