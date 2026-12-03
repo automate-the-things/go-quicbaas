@@ -15,8 +15,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -24,9 +26,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -208,4 +213,112 @@ func TestCeremonyTransport_TLSServerGetsThePIN(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), hits.ceremony.Load(), "the TLS server must receive one ceremony request")
 	assert.Equal(t, int64(1), hits.withPIN.Load(), "the TLS server must receive the SO PIN once")
+}
+
+// mcpPINRequest is one HTTP request an MCP-shaped ceremony server saw: the
+// JSON-RPC method (or tools/call tool name) and where the SO PIN appeared.
+type mcpPINRequest struct {
+	call        string
+	pinInHeader bool
+	pinInBody   bool
+}
+
+// TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall pins Codex round-7
+// finding #2: `init initialize` and `init sign-csr` must not bind the SO PIN
+// to the outer ctx, or the MCP transport's handshake and login requests
+// carry the X-QRDB-SO-PIN header too. Only the ceremony tool call may carry
+// the PIN.
+func TestCeremonyTransport_MCPScopesThePINToTheCeremonyCall(t *testing.T) {
+	for name, build := range ceremonyCommands(t) {
+		t.Run(name, func(t *testing.T) {
+			setCeremonyPINEnv(t)
+			mcpSrv := mcpserver.NewMCPServer("ceremony-pin-scope", "1.0.0")
+			mcpSrv.AddTool(mcpgo.NewTool("quicbaas_login"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+				return mcpgo.NewToolResultText(`{"access_token":"tok-1650"}`), nil
+			})
+			for _, tool := range []string{"qrdb_ceremony_initialize", "qrdb_ceremony_sign_csr"} {
+				mcpSrv.AddTool(mcpgo.NewTool(tool), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+					return mcpgo.NewToolResultText(`{"state":"enrolling","cert_pem":"x"}`), nil
+				})
+			}
+			handler := mcpserver.NewStreamableHTTPServer(mcpSrv)
+
+			var (
+				mu   sync.Mutex
+				seen []mcpPINRequest
+			)
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				var rpc struct {
+					Method string `json:"method"`
+					Params struct {
+						Name string `json:"name"`
+					} `json:"params"`
+				}
+				_ = json.Unmarshal(body, &rpc)
+				call := rpc.Method
+				if rpc.Params.Name != "" {
+					call = rpc.Params.Name
+				}
+				if call == "" {
+					call = r.Method
+				}
+				req := mcpPINRequest{call: call, pinInBody: bytes.Contains(body, []byte(ceremonyTransportSOPIN))}
+				for _, vals := range r.Header {
+					for _, v := range vals {
+						if strings.Contains(v, ceremonyTransportSOPIN) {
+							req.pinInHeader = true
+						}
+					}
+				}
+				mu.Lock()
+				seen = append(seen, req)
+				mu.Unlock()
+				handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(srv.Close)
+
+			orig := ceremonyClientFactory
+			ceremonyClientFactory = func() (CeremonyClient, error) {
+				pool := x509.NewCertPool()
+				pool.AddCert(srv.Certificate())
+				sdk, err := quicbaas.NewClient(srv.URL+"/mcp", quicbaas.WithMCP(),
+					quicbaas.WithMCPCredentials("admin", "admin-password"),
+					quicbaas.WithTLSConfig(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}))
+				if err != nil {
+					return nil, err
+				}
+				t.Cleanup(func() { _ = sdk.Close() })
+				return sdk.Security().Ceremony()
+			}
+			t.Cleanup(func() { ceremonyClientFactory = orig })
+
+			require.NoError(t, runCeremonyCommand(t, build))
+
+			mu.Lock()
+			defer mu.Unlock()
+			var sawInit, sawLogin, ceremonyWithPIN int
+			for _, req := range seen {
+				switch {
+				case strings.HasPrefix(req.call, "qrdb_ceremony_"):
+					if req.pinInBody || req.pinInHeader {
+						ceremonyWithPIN++
+					}
+				default:
+					if req.call == "initialize" {
+						sawInit++
+					}
+					if req.call == "quicbaas_login" {
+						sawLogin++
+					}
+					assert.False(t, req.pinInHeader, "%s request must not carry the X-QRDB-SO-PIN header", req.call)
+					assert.False(t, req.pinInBody, "%s request must not carry the SO PIN", req.call)
+				}
+			}
+			assert.Equal(t, 1, sawInit, "the MCP handshake must run: %+v", seen)
+			assert.Equal(t, 1, sawLogin, "the MCP login must run: %+v", seen)
+			assert.Equal(t, 1, ceremonyWithPIN, "only the ceremony tool call carries the SO PIN: %+v", seen)
+		})
+	}
 }
