@@ -727,7 +727,9 @@ func TestFirstBootBootstrap_ReEntryFailsClosedWhenTheOldFactorCannotBeRevoked(t 
 	err = srv.firstBootBootstrap(ctx, c)
 	var bootErr *FirstBootBootstrapError
 	require.ErrorAs(t, err, &bootErr)
-	assert.Equal(t, "revoke superseded admin login factors", bootErr.Op)
+	// The bound factor is revoked before the rebind, so its failure is the
+	// first one the boot meets.
+	assert.Equal(t, "revoke the bound admin login factor", bootErr.Op)
 	active, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
 	require.NoError(t, err)
 	assert.Empty(t, active, "a failed revocation must stop the boot before the grant")
