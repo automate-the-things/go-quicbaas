@@ -16,9 +16,22 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 // Mock SDK client
 // ---------------------------------------------------------------------------
 
-const { mockGenerate, mockListProviders } = vi.hoisted(() => ({
+const {
+  mockGenerate,
+  mockListProviders,
+  mockGetCacheStats,
+  mockClearCache,
+  mockGetProvider,
+  mockSetDefaultProvider,
+  mockSetProviderStatus,
+} = vi.hoisted(() => ({
   mockGenerate: vi.fn(),
   mockListProviders: vi.fn(),
+  mockGetCacheStats: vi.fn(),
+  mockClearCache: vi.fn(),
+  mockGetProvider: vi.fn(),
+  mockSetDefaultProvider: vi.fn(),
+  mockSetProviderStatus: vi.fn(),
 }));
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
@@ -26,6 +39,11 @@ vi.mock('../src/stores/sdkClient.ts', () => ({
     embeddings: {
       generate: mockGenerate,
       listProviders: mockListProviders,
+      getCacheStats: mockGetCacheStats,
+      clearCache: mockClearCache,
+      getProvider: mockGetProvider,
+      setDefaultProvider: mockSetDefaultProvider,
+      setProviderStatus: mockSetProviderStatus,
     },
   }),
 }));
@@ -64,8 +82,31 @@ describe('EmbeddingsView', () => {
         cache_hit: false,
       },
     });
+    mockGetCacheStats.mockResolvedValue({
+      enabled: true,
+      size: 12450,
+      capacity: 50000,
+      hits: 8730,
+      misses: 1270,
+      hit_rate: 0.873,
+      evictions: 12,
+      memory_bytes: 5 * 1024 * 1024,
+      compression_enabled: false,
+      timestamp: '2026-12-03T00:00:00Z',
+    });
+    mockClearCache.mockResolvedValue({ entries_cleared: 12450, timestamp: '2026-12-03T00:00:00Z' });
+    mockSetDefaultProvider.mockResolvedValue(undefined);
+    mockSetProviderStatus.mockResolvedValue({ name: 'local-minilm', enabled: false, timestamp: 't' });
     vi.mocked(getSDKClient).mockResolvedValue({
-      embeddings: { generate: mockGenerate, listProviders: mockListProviders },
+      embeddings: {
+        generate: mockGenerate,
+        listProviders: mockListProviders,
+        getCacheStats: mockGetCacheStats,
+        clearCache: mockClearCache,
+        getProvider: mockGetProvider,
+        setDefaultProvider: mockSetDefaultProvider,
+        setProviderStatus: mockSetProviderStatus,
+      },
     } as never);
   });
 
@@ -187,5 +228,32 @@ describe('EmbeddingsView', () => {
     // The badge must still be visually marked — assert at least one
     // non-destructive style hook is present.
     expect(cls).toMatch(/\bbadge-success\b|\bbadge-outline\b|\bbadge-ghost\b|\bbadge-neutral\b/);
+  });
+
+  // -------------------------------------------------------------------------
+  // Cache Statistics (#3016)
+  // -------------------------------------------------------------------------
+
+  it('calls getCacheStats on mount and renders the cache statistics', async () => {
+    render(EmbeddingsView);
+    await waitFor(() => {
+      expect(mockGetCacheStats).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('87.3%')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/12,450/)).toBeInTheDocument();
+    expect(screen.getByText('8,730')).toBeInTheDocument();
+    expect(screen.getByText('5.0 MB')).toBeInTheDocument();
+  });
+
+  it('shows "Cache not configured" on a 503 without an error toast', async () => {
+    const { showToast } = await import('../src/stores/toast.svelte.ts');
+    mockGetCacheStats.mockRejectedValue(
+      Object.assign(new Error('embedding service not configured'), { status: 503 }),
+    );
+    render(EmbeddingsView);
+    await waitFor(() => {
+      expect(screen.getByText(/cache not configured/i)).toBeInTheDocument();
+    });
+    expect(showToast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
   });
 });
