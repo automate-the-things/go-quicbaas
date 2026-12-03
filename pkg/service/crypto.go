@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto"
 	stderrors "errors"
+	"strings"
 	"time"
 
 	types "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -849,6 +850,14 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		hashAlg = "SHA256"
 	}
 
+	if req.Padding == SignaturePaddingPKCS1v15 {
+		if err := t.refuseNonRSAPKCS1v15(ctx, scopedKeyID); err != nil {
+			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, err
+		}
+	}
+
 	var signature []byte
 	keyVersion := uint64(1)
 	if req.Padding == SignaturePaddingPSS {
@@ -1442,6 +1451,34 @@ func (t *cryptoService) signPSS(ctx context.Context, signer interfaces.PSSSigner
 		}
 	}
 	return signer.SignPSS(ctx, keyID, digest, hash, req.PSSSaltLength)
+}
+
+// refuseNonRSAPKCS1v15 refuses an explicitly requested PKCS1V15 padding for
+// a key whose algorithm is known and is not RSA. A key that cannot be looked
+// up here is left to the signing call, which reports its own error.
+func (t *cryptoService) refuseNonRSAPKCS1v15(ctx context.Context, scopedKeyID string) error {
+	if t.kmsManager == nil {
+		return nil
+	}
+	keyInfo, err := t.kmsManager.GetKey(ctx, scopedKeyID)
+	if err != nil {
+		return nil
+	}
+	var algorithm string
+	switch info := keyInfo.(type) {
+	case *kms.KeyMetadata:
+		algorithm = info.Algorithm
+	case map[string]interface{}:
+		algorithm, _ = info["algorithm"].(string)
+	}
+	if algorithm == "" || strings.HasPrefix(strings.ToUpper(algorithm), "RSA") {
+		return nil
+	}
+	return &errors.QBError{
+		Code: errors.ErrInvalidInput,
+		Op:   "crypto.Sign",
+		Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires an RSA key, got " + algorithm},
+	}
 }
 
 func (t *cryptoService) validateVerifyRequest(req *VerifyRequest) error {
