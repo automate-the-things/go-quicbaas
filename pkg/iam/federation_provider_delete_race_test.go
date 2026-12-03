@@ -181,6 +181,14 @@ type failFirstDeleteKV struct {
 	failed bool
 }
 
+func (k *failFirstDeleteKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+func (k *failFirstDeleteKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
+}
+
 func (k *failFirstDeleteKV) Delete(ctx context.Context, key string) error {
 	if key == k.key && !k.failed {
 		k.failed = true

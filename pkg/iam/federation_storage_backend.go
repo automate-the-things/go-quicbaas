@@ -285,20 +285,55 @@ func paginateProviders(in []*ExternalProvider, opts ListOptions) []*ExternalProv
 // context tenant for the verbs that carry no explicit tenantID.
 type BackendFederationStorage struct {
 	kv interfaces.KVStore
+	// reserver is kv's guarded create and swap, or nil when the store has
+	// none; CreateLink refuses then.
+	reserver linkIndexReserver
 }
+
+// linkIndexReserver is what CreateLink needs of the store to reserve a
+// federated subject's external index: a create that fails when the key is
+// present, and a swap that applies only while the key holds the expected
+// value (to release a reservation this create still owns).
+type linkIndexReserver interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (swapped bool, err error)
+}
+
+// linkIndexConditionalDeleter is a store's delete that applies only while the
+// key holds the expected value; a release uses it when the store has it.
+type linkIndexConditionalDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (deleted bool, err error)
+}
+
+// releasedLinkIndexPrefix marks an external index a failed create is
+// releasing; it never names a link.
+const releasedLinkIndexPrefix = "released:"
 
 // NewBackendFederationStorage constructs a persistent, per-tenant link store.
 func NewBackendFederationStorage(kv interfaces.KVStore) *BackendFederationStorage {
-	return &BackendFederationStorage{kv: kv}
+	reserver, _ := kv.(linkIndexReserver)
+	return &BackendFederationStorage{kv: kv, reserver: reserver}
 }
 
 var _ FederationStorage = (*BackendFederationStorage)(nil)
 
 // CreateLink tenant-encodes the link id, routes by the link's TenantID, and
-// writes the record plus the per-tenant external and user indexes.
+// writes the record plus the per-tenant external and user indexes. The
+// external index is reserved with the store's guarded create before the
+// record is written, so of two concurrent links of one subject only one
+// succeeds; a store without a guarded create is refused.
 func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *FederatedIdentity) error {
 	if err := link.Validate(); err != nil {
 		return err
+	}
+	// The external index is reserved with a guarded create, so a store that
+	// cannot decide one is refused before anything is written.
+	if s.reserver == nil {
+		return &dberrors.QBError{
+			Code: dberrors.ErrInternal,
+			Op:   "iam.federation.link.create",
+			Err:  &IAMMessageError{Message: "link create needs a store that can decide a conditional create"},
+		}
 	}
 	link.ID = ensureTenantEncoded(link.TenantID, link.ID)
 	ctx = withTenant(ctx, link.TenantID)
@@ -306,16 +341,14 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 		return ErrLinkAlreadyExists
 	}
 	extKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
+	// The legacy index is still checked: a subject linked before the
+	// current index existed is taken too.
 	taken, err := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
 	if err != nil {
 		return err
 	}
 	if taken {
-		return &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.federation.link.create",
-			Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
-		}
+		return linkExternalExists(link.ExternalID)
 	}
 	if link.Created.IsZero() {
 		link.Created = time.Now()
@@ -324,38 +357,24 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.create", Err: err}
 	}
+	// The store decides the external subject once: of two concurrent
+	// creates of one subject, only one reserves the index, and the other
+	// is refused before it writes anything.
+	stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(link.ID))
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return linkExternalExists(link.ExternalID)
+	}
 	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
+		s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
 		return err
-	}
-	if err := s.kv.Put(ctx, extKey, []byte(link.ID)); err != nil {
-		// Best effort: a record without its index would block nothing but
-		// would still be a link of the user; remove it.
-		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
-		return err
-	}
-	// The KV store has no compare-and-swap, so the taken check above and the
-	// index write are not one step: a concurrent create of the same external
-	// subject can overwrite the index between them. Read it back; when it no
-	// longer names this link, the other create won, and this one removes its
-	// own record (and nothing else) and reports the subject as taken.
-	owner, err := s.kv.Get(ctx, extKey)
-	if err != nil || string(owner) != link.ID {
-		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
-		if err != nil && !dberrors.IsNotFound(err) {
-			s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
-			return err
-		}
-		return &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.federation.link.create",
-			Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
-		}
 	}
 	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
 		// Best effort: remove what this write already stored, so the
 		// external subject is not left bound to a half-written link. The
-		// index is removed only while it still names this link: a
-		// concurrent create may have taken it since.
+		// index is released only while it still names this link.
 		s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
 		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
 		return err
@@ -363,15 +382,34 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	return nil
 }
 
-// deleteExternalIndexIfOwned removes the external-id index at extKey only
-// while it names linkID. A missing index, an index naming another link, or a
-// failed read leaves it as it is: a rollback never removes an index another
-// create wrote. Without a compare-and-swap in the KV store, a write landing
-// between the read and the delete is still possible; the window is the
-// read-delete gap, not the whole create.
+// linkExternalExists is the refusal of a create whose external subject is
+// already linked.
+func linkExternalExists(externalID string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.federation.link.create",
+		Err:  &LinkExternalExistsError{ExternalID: externalID},
+	}
+}
+
+// deleteExternalIndexIfOwned releases the external-id index at extKey only
+// while it names linkID, with the store's conditional delete or a guarded
+// swap; it never deletes the key unconditionally. A missing index, an index
+// naming another link, or a failed write leaves it as it is: a rollback never
+// removes an index another create wrote.
 func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) {
-	owner, err := s.kv.Get(ctx, extKey)
-	if err != nil || string(owner) != linkID {
+	if s.reserver == nil {
+		return
+	}
+	if d, ok := s.kv.(linkIndexConditionalDeleter); ok {
+		_, _ = d.CompareAndDelete(ctx, extKey, []byte(linkID))
+		return
+	}
+	// Without a conditional delete, the index is first swapped to a marker
+	// only while it names this link: no guarded create can claim a key that
+	// holds the marker, so the delete that follows removes only the marker.
+	swapped, err := s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
+	if err != nil || !swapped {
 		return
 	}
 	_ = s.kv.Delete(ctx, extKey)
