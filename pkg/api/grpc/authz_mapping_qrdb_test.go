@@ -45,6 +45,7 @@ import (
 var qrdbServiceNames = []string{
 	"qrdb.v1.QRDBService",
 	"qrdb.v1.UserAuthFactorService",
+	"qrdb.v1.AuditService",
 }
 
 // qrdbUserSurfaceMethods are the QRDBService user-management methods served by
@@ -145,6 +146,14 @@ func TestQRDBGRPCPermissions_EveryRegisteredMethodMapped(t *testing.T) {
 	for i := 0; i < sd.Methods().Len(); i++ {
 		name := string(sd.Methods().Get(i).Name())
 		checkMethod(t, "/qrdb.v1.UserAuthFactorService/"+name, true)
+	}
+
+	// qrdb.v1.AuditService: the entire service is wired
+	// (registerQRDBService always registers it through the sink proxy).
+	sd = qrdbServiceDescriptor(t, "qrdb.v1.AuditService")
+	for i := 0; i < sd.Methods().Len(); i++ {
+		name := string(sd.Methods().Get(i).Name())
+		checkMethod(t, "/qrdb.v1.AuditService/"+name, true)
 	}
 }
 

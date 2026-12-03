@@ -1139,7 +1139,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
 	// actually wires — barrier, backup, ceremony, credential, user,
-	// user-auth-factor, timeseries — plus Health (public, above) and Status.
+	// user-auth-factor, timeseries — plus Health (public, above), Status, and
+	// the audit query service registerQRDBService wires next to them.
 	// Every other qrdb.v1 method (KV, lease, lock, index, vector, ...) dispatches to
 	// codes.Unimplemented server-side and stays default-denied here; the
 	// quicbaas-namespaced services are the canonical broker surface for
@@ -1152,6 +1153,13 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Health is public (see publicGRPCMethods). Status mirrors both qrdb's
 	// AdminStatus entry and the broker's own ClusterStatus mapping.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
+
+	// ---- qrdb.v1.AuditService ----
+	// Query mirrors go-qrdb's own audit:query permission option and the
+	// broker's QueryAuditEvents mapping. go-qrdb confines the query to the
+	// caller's tenant (bound by this interceptor), so the grant reads only
+	// that tenant's events.
+	"/qrdb.v1.AuditService/Query": {"audit", "query"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its

@@ -48,10 +48,17 @@ import (
 // coexist with the quicbaas.v1 services already registered on the same
 // grpc.Server. Sub-services are conditionally wired based on which
 // implementations are available.
+//
+// It also registers go-qrdb's qrdb.v1.AuditService (audit query), so the
+// local-only Unix socket, which this server serves when network protocols
+// are off, answers the SDK's audit queries. The service reads the node's
+// audit sink through a per-call proxy, since the sink is wired after this
+// registration; go-qrdb confines every query to the caller's tenant.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	opts := s.buildQRDBRegisterOptions()
 	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
-	s.logger.Info("Registered qrdb.v1.QRDBService on gRPC server (credential/barrier/ceremony/user/user-auth-factor/backup surface)")
+	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
+	s.logger.Info("Registered qrdb.v1.QRDBService (credential/barrier/ceremony/user/user-auth-factor/backup surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from
