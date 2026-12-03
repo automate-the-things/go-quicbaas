@@ -661,6 +661,13 @@ func (r *ToolRegistry) executeIAMGDPRDeletionRequest(ctx context.Context, args m
 	if err != nil {
 		return nil, err
 	}
+	// Erasing another user's account takes what deleting that user takes;
+	// a request for one's own account needs nothing more.
+	if requestedBy != userID {
+		if err := r.tenantGrantDecider(getString(args, "tenant_id"))(ctx, "tenants", "delete"); err != nil {
+			return nil, err
+		}
+	}
 	deletionReq, err := gdprMgr.RequestDeletion(ctx,
 		getString(args, "tenant_id"),
 		userID,
