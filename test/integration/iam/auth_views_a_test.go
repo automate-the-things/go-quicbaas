@@ -29,7 +29,7 @@ import (
 )
 
 // asTenantAuditor returns a view of tc whose HTTP helpers send the bearer of
-// an auditor of tenantID: a PIV user the system admin creates in the tenant
+// an auditor of tenantID: a PIV user the tenant's own admin creates in the tenant
 // and binds to go-qrdb's built-in Auditor role, which holds the self-scoped
 // audit:read and audit:query the audit routes check. The tenant must already
 // exist; the caller deletes it, and the user with it. The fixture CA issues
@@ -40,7 +40,10 @@ import (
 // no-op.
 func (tc *testCluster) asTenantAuditor(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
-	admin := tc.asSystemAdmin()
+	// The tenant's own admin, bound when the tenant was provisioned, creates
+	// and binds the auditor: the system admin takes no part (owner decision,
+	// #2866).
+	admin := tc.asTenantAdmin(t, tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
 	defer cancel()

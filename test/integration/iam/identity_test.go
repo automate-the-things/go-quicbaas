@@ -172,14 +172,14 @@ func TestUserCRUD(t *testing.T) {
 func TestUserEmailUniqueness(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin provisions and deletes the tenant; every role and user
+	// write inside it is the tenant's own admin's, bound when the tenant was
+	// provisioned, inside the role ceiling (owner decision, #2866).
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+	admin := base.asTenantAdmin(t, tenantID)
 
 	email := generateUniqueEmail()
 
@@ -190,7 +190,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 		"name":     "User 1",
 	}
 	var user1 iam.User
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user1)
+	err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq, &user1)
 	require.NoError(t, err)
 
 	// Attempt to create second user with same email
@@ -200,7 +200,7 @@ func TestUserEmailUniqueness(t *testing.T) {
 		"name":     "User 2",
 	}
 	var user2 iam.User
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq2, &user2)
+	err = admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createReq2, &user2)
 	assert.Error(t, err, "Duplicate email should be rejected")
 }
 
@@ -208,14 +208,14 @@ func TestUserEmailUniqueness(t *testing.T) {
 func TestUserRoleAssignment(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin provisions and deletes the tenant; every role and user
+	// write inside it is the tenant's own admin's, bound when the tenant was
+	// provisioned, inside the role ceiling (owner decision, #2866).
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+	admin := base.asTenantAdmin(t, tenantID)
 
 	// Create user
 	userReq := map[string]interface{}{
@@ -224,7 +224,7 @@ func TestUserRoleAssignment(t *testing.T) {
 		"name":     "Test User",
 	}
 	var user iam.User
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
 
 	// Create role
 	roleReq := map[string]interface{}{
@@ -233,7 +233,7 @@ func TestUserRoleAssignment(t *testing.T) {
 		"permissions": []string{"kv:get", "kv:put"},
 	}
 	var role iam.Role
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), roleReq, &role))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), roleReq, &role))
 
 	// Assign role to user
 	t.Run("AssignRole", func(t *testing.T) {
@@ -241,7 +241,7 @@ func TestUserRoleAssignment(t *testing.T) {
 			"roles": []string{"developer"},
 		}
 		var updated iam.User
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), assignReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), assignReq, &updated)
 		require.NoError(t, err)
 
 		assert.Contains(t, updated.Roles, "developer")
@@ -253,7 +253,7 @@ func TestUserRoleAssignment(t *testing.T) {
 			"roles": []string{},
 		}
 		var updated iam.User
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), assignReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), assignReq, &updated)
 		require.NoError(t, err)
 
 		assert.Empty(t, updated.Roles)
@@ -264,14 +264,14 @@ func TestUserRoleAssignment(t *testing.T) {
 func TestRoleCRUD(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin provisions and deletes the tenant; every role and user
+	// write inside it is the tenant's own admin's, bound when the tenant was
+	// provisioned, inside the role ceiling (owner decision, #2866).
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+	admin := base.asTenantAdmin(t, tenantID)
 
 	roleID := "test-role"
 
@@ -285,7 +285,7 @@ func TestRoleCRUD(t *testing.T) {
 		}
 
 		var role iam.Role
-		err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createReq, &role)
+		err := admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), createReq, &role)
 		require.NoError(t, err)
 
 		assert.Equal(t, roleID, role.ID)
@@ -298,7 +298,7 @@ func TestRoleCRUD(t *testing.T) {
 	// Get role
 	t.Run("Get", func(t *testing.T) {
 		var role iam.Role
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
+		err := admin.getJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), &role)
 		require.NoError(t, err)
 
 		assert.Equal(t, roleID, role.ID)
@@ -313,7 +313,7 @@ func TestRoleCRUD(t *testing.T) {
 		}
 
 		var updated iam.Role
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), updateReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, "Updated Role Name", updated.Name)
@@ -323,11 +323,11 @@ func TestRoleCRUD(t *testing.T) {
 
 	// Delete role
 	t.Run("Delete", func(t *testing.T) {
-		err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+		err := admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
+		err = admin.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/roles/%s", tenantID, roleID))
 		assert.NoError(t, err, "Deleted role should not be found")
 	})
 }
@@ -336,14 +336,14 @@ func TestRoleCRUD(t *testing.T) {
 func TestRoleAssignmentRevocation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant and works inside it, so every call is
-	// the fixture system admin's: the tenant create, update and delete are
-	// system-tenant routes, and the in-tenant calls act in the URL's tenant
-	// through the tenant lift (pkg/api/rest/tenant_target.go).
+	// The system admin provisions and deletes the tenant; every role and user
+	// write inside it is the tenant's own admin's, bound when the tenant was
+	// provisioned, inside the role ceiling (owner decision, #2866).
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
+	admin := base.asTenantAdmin(t, tenantID)
 
 	// Create user
 	userReq := map[string]interface{}{
@@ -352,7 +352,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 		"name":     "Test User",
 	}
 	var user iam.User
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
+	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), userReq, &user))
 
 	// Create multiple roles
 	// "admin" is a reserved system role name, so the custom role is "kv-admin".
@@ -371,7 +371,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 			"permissions": []string{rolePerms[roleID]},
 		}
 		var role iam.Role
-		require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), roleReq, &role))
+		require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/roles", tenantID), roleReq, &role))
 	}
 
 	// Assign all roles
@@ -380,7 +380,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 			"roles": roles,
 		}
 		var updated iam.User
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Len(t, updated.Roles, 3)
@@ -395,7 +395,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 			"roles": []string{"viewer", "editor"},
 		}
 		var updated iam.User
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Len(t, updated.Roles, 2)
@@ -408,7 +408,7 @@ func TestRoleAssignmentRevocation(t *testing.T) {
 			"roles": []string{},
 		}
 		var updated iam.User
-		err := cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
+		err := admin.putJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%d", tenantID, user.ID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Empty(t, updated.Roles)

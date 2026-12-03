@@ -56,23 +56,22 @@ func TenantOperatorHTTPClient(ctx context.Context, timeout time.Duration) (*http
 	return tenantOperatorAuth.newHTTPClient(ctx, timeout)
 }
 
-// enrollTenantOperator has the system admin enrol a PIV user in this suite
-// process's tenant (the tenant principal's, provisioned first if it is not
-// yet) and bind it to go-qrdb's built-in Operator role. The tenant's own admin
-// cannot: every tenant-nested IAM write requires tenants:create, a
-// cross-scope permission only a system-tenant identity holds (go-quicbaas#2342).
+// enrollTenantOperator has the tenant's own admin (the tenant principal,
+// whose tenant is provisioned first if it is not yet, binding its first
+// Admin) enrol a PIV user in this suite process's tenant and bind it to
+// go-qrdb's built-in Operator role. The system admin takes no part: the
+// tenant admin runs the tenant's IAM inside the role ceiling (owner decision,
+// #2866). The built-in tenant Admin role holds no KV, batch, transaction,
+// time-series or vector grant, so the ceiling refuses the Operator binding
+// until go-qrdb#1877 (the tenant-agent role) lands.
 func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincipal, error) {
-	if _, err := tenantPrincipalAuth.bearer(ctx, baseURL); err != nil {
+	adminBearer, err := tenantPrincipalAuth.bearer(ctx, baseURL)
+	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "tenant admin login", Cause: err}
 	}
 	tenantID := tenantPrincipalAuth.tenantID(baseURL)
 
-	systemBearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
-	if err != nil {
-		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "system admin login", TenantID: tenantID, Cause: err}
-	}
-
-	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, systemBearer)
+	userID, certPEM, keyPEM, err := enrollTenantPIVUser(ctx, baseURL, tenantID, adminBearer)
 	if err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "enroll PIV user", TenantID: tenantID, Cause: err}
 	}
@@ -80,7 +79,7 @@ func enrollTenantOperator(ctx context.Context, baseURL string) (*enrolledPrincip
 	// The tenant is fresh, so its Operator role carries the identifier go-qrdb
 	// seeds it under.
 	binding := map[string]interface{}{"role_id": qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameOperator)}
-	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", systemBearer, binding); err != nil {
+	if _, err := postJSON(ctx, baseURL+"/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles", adminBearer, binding); err != nil {
 		return nil, &PrincipalAuthError{Principal: tenantOperatorName, Step: "bind Operator role to user " + userID, TenantID: tenantID, Cause: err}
 	}
 

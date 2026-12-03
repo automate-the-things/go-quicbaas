@@ -160,11 +160,12 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 
 // enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
 // client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer is the system admin's: the users
-// route requires users:create (the same permission as gRPC CreateUser), and
-// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
-// re-authorized there through the tenant lift. The user holds no role: the
-// caller grants whatever the principal is for.
+// invite flow, binding the cert. adminBearer is the tenant's own admin's,
+// the Admin bound when the tenant was provisioned: the tenant admin runs the
+// tenant's IAM inside the role ceiling, and the system admin takes no part
+// (owner decision, #2866). The users route requires users:create (the same
+// permission as gRPC CreateUser). The user holds no role: the caller grants
+// whatever the principal is for.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = IssueTenantClientCert(ctx, tenantID)
 	if err != nil {

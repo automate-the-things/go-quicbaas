@@ -43,21 +43,22 @@ type pivUser struct {
 // forms): go-qrdb places it on none of its five built-in roles, so the
 // quicbaas module grants it to Admin (pkg/apimodule/module_grants.go,
 // registerRoleGrants). The permission is self-scoped, so the view checks
-// subjects of tenantID only. The user is created and bound by the system
-// admin through the tenant lift, then logs in once; tenantID's deletion
+// subjects of tenantID only. The user is created and bound by the tenant's own
+// admin, bound when the tenant was provisioned, inside the role ceiling (owner
+// decision, #2866), then logs in once; tenantID's deletion
 // removes it. The view holds no gRPC connection, so closing it is a no-op.
 func (tc *testCluster) asResolver(t *testing.T, tenantID string) *testCluster {
 	t.Helper()
 	user := enrollPIVUser(t, tc, tenantID, "resolver")
 
 	binding := map[string]interface{}{"role_id": builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin)}
-	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/roles", tenantID, user.id), binding, nil),
+	require.NoError(t, tc.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/roles", tenantID, user.id), binding, nil),
 		"bind the Admin role to the resolver")
 
 	return pivUserView(t, tc, user)
 }
 
-// enrollPIVUser has the system admin create a PIV user named after label in
+// enrollPIVUser has the tenant's own admin create a PIV user named after label in
 // tenantID and binds a fixture-CA client certificate to it through the invite
 // flow. The user holds no role.
 func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label string) pivUser {
@@ -82,7 +83,7 @@ func enrollPIVUser(t *testing.T, tc *testCluster, tenantID, label string) pivUse
 		ID          string `json:"id"`
 		InviteToken string `json:"invite_token"`
 	}
-	require.NoError(t, tc.asSystemAdmin().postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
+	require.NoError(t, tc.asTenantAdmin(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), map[string]interface{}{
 		"email":        email,
 		"username":     generateUniqueUsername(),
 		"name":         label + " test user",
