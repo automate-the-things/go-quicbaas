@@ -22,6 +22,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -110,7 +111,7 @@ func NewObjectStorage(objects ObjectStore, storageOpts []StorageOption, clientOp
 }
 
 func (c *ObjectStoreClient) ctx(ctx context.Context) context.Context {
-	return tenantctx.WithTenant(ctx, c.tenant)
+	return objectscope.WithRegistryScope(tenantctx.WithTenant(ctx, c.tenant))
 }
 
 // objectKey is the object-store key of (entityType, key): the entity
