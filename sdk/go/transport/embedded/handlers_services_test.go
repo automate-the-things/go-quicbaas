@@ -52,6 +52,11 @@ func sdkSigned(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) 
 	return &servicesclient.SignedManifest{Payload: sm.Payload, KeyID: sm.KeyID, Signature: sm.Signature}
 }
 
+func sdkRelease(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *servicesclient.SignedRelease {
+	sr := rt.SignRelease(t, tenant, name)
+	return &servicesclient.SignedRelease{Payload: sr.Payload, KeyID: sr.KeyID, Signature: sr.Signature}
+}
+
 func TestEmbeddedServices_TheSevenVerbs(t *testing.T) {
 	client, rt := newServicesHarness(t)
 	ctx := tenantctx.WithTenant(context.Background(), "acme")
@@ -72,7 +77,7 @@ func TestEmbeddedServices_TheSevenVerbs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, step.state, rec.State)
 	}
-	rec, err = client.Redeploy(ctx, sdkSigned(t, rt, "acme", "web"))
+	rec, err = client.Redeploy(ctx, sdkRelease(t, rt, "acme", "web"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, rec.Revision)
 	list, err := client.List(ctx)

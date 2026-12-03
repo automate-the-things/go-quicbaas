@@ -99,7 +99,9 @@ func TestMCPServices_TheSevenVerbsOnTheRealTools(t *testing.T) {
 			t.Fatalf("%s = %+v, %v", step.method, out, err)
 		}
 	}
-	if out, err := call("Redeploy", sign("web")); err != nil || out.(*servicesclient.Record).Revision != 2 {
+	sr := rt.SignRelease(t, "acme", "web")
+	release := &servicesclient.RedeployRequest{Release: &servicesclient.SignedRelease{Payload: sr.Payload, KeyID: sr.KeyID, Signature: sr.Signature}}
+	if out, err := call("Redeploy", release); err != nil || out.(*servicesclient.Record).Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", out, err)
 	}
 	if out, err := call("List", &servicesclient.ListRequest{}); err != nil || len(out.(*servicesclient.ListResponse).Services) != 1 {
@@ -116,6 +118,12 @@ func TestMCPServices_TheSevenVerbsOnTheRealTools(t *testing.T) {
 func TestMCPServices_ArgumentErrors(t *testing.T) {
 	if _, err := mcp.ServicesArguments("Deploy", &servicesclient.NameRequest{}); !sdkerrors.IsInvalidInput(err) {
 		t.Fatalf("deploy without a manifest = %v", err)
+	}
+	if _, err := mcp.ServicesArguments("Redeploy", &servicesclient.DeployRequest{}); !sdkerrors.IsInvalidInput(err) {
+		t.Fatalf("redeploy with a deploy request = %v", err)
+	}
+	if _, err := mcp.ServicesArguments("Redeploy", &servicesclient.RedeployRequest{}); !sdkerrors.IsInvalidInput(err) {
+		t.Fatalf("redeploy without a release = %v", err)
 	}
 	if _, err := mcp.ServicesArguments("Start", "wrong"); !sdkerrors.IsInvalidInput(err) {
 		t.Fatalf("start with the wrong type = %v", err)
