@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -148,6 +149,44 @@ func TestOrchestratorHealthRefusesAReportWithoutResults(t *testing.T) {
 			t.Fatalf("decoded %+v", out)
 		}
 	})
+}
+
+// Nanosecond instants above 2^53 must survive the transport exactly: the
+// result may not pass through float64 on its way to JobStatus.
+func TestMCPGetJobStatus_DecodesNanosecondsExactly(t *testing.T) {
+	const started, event int64 = 1764790000000000001, 1764790000000000002
+	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
+		wantTool: "quicbaas_orchestrator_get_job_status",
+		result: map[string]interface{}{
+			"job_id":     "job-1",
+			"state":      "running",
+			"started_at": started,
+			"updated_at": started,
+			"events": []interface{}{
+				map[string]interface{}{"timestamp": event, "type": "started", "details": "x"},
+			},
+		},
+	})
+	defer cleanup()
+
+	out, err := tr.Request(context.Background(), "quicbaas.Orchestrator", "GetJobStatus",
+		&orchestrator.GetJobStatusRequest{JobID: "job-1"})
+	if err != nil {
+		t.Fatalf("GetJobStatus: %v", err)
+	}
+	status, ok := out.(*orchestrator.JobStatus)
+	if !ok {
+		t.Fatalf("result is %T, want *orchestrator.JobStatus", out)
+	}
+	if status.StartedAt != started {
+		t.Errorf("started_at = %d, want %d", status.StartedAt, started)
+	}
+	if len(status.Events) != 1 || status.Events[0].Timestamp != event {
+		t.Fatalf("events = %+v, want one at %d", status.Events, event)
+	}
+	if status.StartedAt == status.Events[0].Timestamp {
+		t.Errorf("adjacent instants collapsed to %d", status.StartedAt)
+	}
 }
 
 func TestOrchestratorHealthRefusesAnIncompleteReport(t *testing.T) {
