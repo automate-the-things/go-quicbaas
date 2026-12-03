@@ -36,12 +36,22 @@ func okLogin(context.Context) (string, time.Time, error) {
 	return "test-bearer", time.Now().Add(time.Hour), nil
 }
 
-// newSessionSetupTestContext builds a context whose CLI binary does not
-// exist, so a run that gets past session setup fails as a command.
+// writeRejectingCLI writes a stand-in CLI that starts and rejects every
+// command with a non-zero exit, and returns its path.
+func writeRejectingCLI(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "rejecting-cli")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho 'rejected by the stand-in CLI' >&2\nexit 1\n"), 0o700))
+	return path
+}
+
+// newSessionSetupTestContext builds a context whose CLI binary starts and
+// rejects every command, so a run that gets past session setup fails as a
+// command.
 func newSessionSetupTestContext(t *testing.T, login func(context.Context) (string, time.Time, error)) *cliTestContext {
 	return &cliTestContext{
 		t:         t,
-		binary:    filepath.Join(t.TempDir(), "no-such-cli"),
+		binary:    writeRejectingCLI(t),
 		protocol:  "grpc",
 		address:   "127.0.0.1:1",
 		timeout:   5 * time.Second,
@@ -78,6 +88,7 @@ func TestCLISessionSetupErrorCommandFailure(t *testing.T) {
 	_, err := c.run("kms", "key", "list")
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errSessionSetup)
+	require.NotErrorIs(t, err, errCLIStart)
 }
 
 // sessionSetupChildEnv selects the mode of TestCLISessionSetupChildRunExpectError
@@ -105,9 +116,22 @@ func TestCLISessionSetupChildRunExpectError(t *testing.T) {
 		c.home = filepath.Join(t.TempDir(), "home-is-a-file")
 		require.NoError(t, os.WriteFile(c.home, nil, 0o600))
 	}
+	switch setup {
+	case "start":
+		// A binary that does not exist cannot start.
+		c.binary = filepath.Join(t.TempDir(), "no-such-cli")
+	case "bad-env":
+		// An existing file without the execute bit cannot start either.
+		bad := filepath.Join(t.TempDir(), "not-executable-cli")
+		require.NoError(t, os.WriteFile(bad, []byte("#!/bin/sh\nexit 0\n"), 0o600))
+		t.Setenv("QUICBAAS_BINARY", bad)
+	}
 
 	t.Run("call", func(t *testing.T) {
 		switch call {
+		case "new":
+			newCLITestContext(t, "grpc", "127.0.0.1:1")
+			t.Log("context built")
 		case "expect-error":
 			_, err := c.runExpectError("kms", "key", "list")
 			assert.Error(t, err)
@@ -189,4 +213,34 @@ func TestCLISessionSetupErrorCommandFailureAccepted(t *testing.T) {
 		out, passed := runSessionSetupChild(t, mode)
 		require.True(t, passed, "mode %s: a command failure must pass as the expected rejection:\n%s", mode, out)
 	}
+}
+
+// TestCLIStartErrorAcceptAnyError checks that a CLI binary that cannot start
+// fails a subtest that accepts any run error, instead of passing as a rejection.
+func TestCLIStartErrorAcceptAnyError(t *testing.T) {
+	out, passed := runSessionSetupChild(t, "start:accept-any-error")
+	require.False(t, passed, "a CLI binary that cannot start must fail the run:\n%s", out)
+	require.Contains(t, out, "--- FAIL: TestCLISessionSetupChildRunExpectError/call (")
+	require.Contains(t, out, "--- PASS: TestCLISessionSetupChildRunExpectError/sibling (")
+	require.Contains(t, out, errCLIStart.Error())
+}
+
+// TestCLIStartErrorRunExpectError checks that a CLI binary that cannot start
+// fails the run in runExpectError, instead of passing as the expected error.
+func TestCLIStartErrorRunExpectError(t *testing.T) {
+	out, passed := runSessionSetupChild(t, "start:expect-error")
+	require.False(t, passed, "a CLI binary that cannot start must fail the run:\n%s", out)
+	require.Contains(t, out, "--- FAIL: TestCLISessionSetupChildRunExpectError (")
+	require.Contains(t, out, "--- PASS: TestCLISessionSetupChildRunExpectError/sibling (")
+	require.Contains(t, out, errCLIStart.Error())
+}
+
+// TestCLIStartErrorUnusableBinaryEnv checks that a QUICBAAS_BINARY the CLI
+// cannot start from fails the test when its context is built.
+func TestCLIStartErrorUnusableBinaryEnv(t *testing.T) {
+	out, passed := runSessionSetupChild(t, "bad-env:new")
+	require.False(t, passed, "an unusable QUICBAAS_BINARY must fail the test:\n%s", out)
+	require.Contains(t, out, "--- FAIL: TestCLISessionSetupChildRunExpectError/call (")
+	require.Contains(t, out, "QUICBAAS_BINARY")
+	require.NotContains(t, out, "context built")
 }

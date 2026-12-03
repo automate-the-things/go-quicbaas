@@ -78,10 +78,45 @@ func getQuicBaaSCLIBinary() string {
 // The CLI binary must be present in the integration test environment.
 func skipIfNoCLIBinary(t *testing.T) string {
 	t.Helper()
+	// A QUICBAAS_BINARY the CLI cannot start from is a broken setup: never
+	// fall back to another binary.
+	if env := os.Getenv("QUICBAAS_BINARY"); env != "" {
+		if err := checkCLIBinary(env); err != nil {
+			t.Fatalf("QUICBAAS_BINARY %q: %v", env, err)
+		}
+		return env
+	}
 	binary := getQuicBaaSCLIBinary()
-	require.NotEmpty(t, binary,
-		"quicbaas CLI binary not found: ensure it is built and available in PATH or /app/bin/quicbaas")
+	if binary == "" {
+		t.Fatalf("quicbaas CLI binary not found: ensure it is built and available in PATH or /app/bin/quicbaas")
+	}
+	if err := checkCLIBinary(binary); err != nil {
+		t.Fatalf("quicbaas CLI binary %q: %v", binary, err)
+	}
 	return binary
+}
+
+// checkCLIBinary returns an error, wrapping errCLIStart, unless path is a
+// regular file with an execute bit.
+func checkCLIBinary(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errCLIStart, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%w: %s is not an executable file (mode %s)", errCLIStart, path, info.Mode())
+	}
+	return nil
+}
+
+// cliStartError returns err wrapped in errCLIStart when a CLI run did not
+// start, and nil when it started (an exit status is a command result).
+func cliStartError(err error) error {
+	var exitErr *exec.ExitError
+	if err == nil || errors.As(err, &exitErr) {
+		return nil
+	}
+	return fmt.Errorf("%w: %w", errCLIStart, err)
 }
 
 // cliTestContext holds context for CLI tests.
@@ -118,6 +153,10 @@ func newCLITestContext(t *testing.T, protocol, address string) *cliTestContext {
 // errSessionSetup marks a login or token-save failure in sessionEnv: the
 // CLI never ran, so the error is not a command result.
 var errSessionSetup = errors.New("CLI session setup failed, the command never ran")
+
+// errCLIStart marks a CLI run whose binary did not start: a missing or
+// non-executable binary is a broken test setup, never a CLI rejection.
+var errCLIStart = errors.New("CLI binary did not start, the command never ran")
 
 // loginSystemAdminPIV logs the fixture's system admin in over PIV.
 func loginSystemAdminPIV(ctx context.Context) (string, time.Time, error) {
@@ -194,6 +233,11 @@ func (c *cliTestContext) run(args ...string) (string, error) {
 		c.t.Logf("[%s] stderr: %s", c.protocol, stderr.String())
 	}
 
+	// A binary that did not start never ran the command: Errorf on the parent (safe from a subtest) keeps the package red.
+	if startErr := cliStartError(err); startErr != nil {
+		c.t.Errorf("%v", startErr)
+		return stdout.String(), startErr
+	}
 	if err != nil {
 		return stdout.String(), fmt.Errorf("command failed: %w, stderr: %s", err, stderr.String())
 	}
@@ -239,6 +283,12 @@ func (c *cliTestContext) runExpectError(args ...string) (string, error) {
 		c.t.Logf("[%s] stderr: %s", c.protocol, stderr.String())
 	}
 
+	// A binary that did not start is never the CLI failure the caller expects.
+	if startErr := cliStartError(err); startErr != nil {
+		c.t.Errorf("%v", startErr)
+		return stderr.String(), startErr
+	}
+
 	return stderr.String(), err
 }
 
@@ -246,8 +296,8 @@ func (c *cliTestContext) runExpectError(args ...string) (string, error) {
 // failure: the CLI never ran, so the error cannot be the expected rejection.
 func failOnSessionSetup(t *testing.T, err error) {
 	t.Helper()
-	if errors.Is(err, errSessionSetup) {
-		t.Fatal(err)
+	if errors.Is(err, errSessionSetup) || errors.Is(err, errCLIStart) {
+		t.Fatalf("%v", err)
 	}
 }
 
