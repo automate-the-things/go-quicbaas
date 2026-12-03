@@ -174,8 +174,41 @@ func (s *Server) sealedWindowAdmissionMiddleware(next http.Handler) http.Handler
 			next.ServeHTTP(w, r)
 			return
 		}
-		release := s.sealedAdmission.Admit(sealedwindow.IsRESTTransition(r.Method, r.URL.Path))
+		// Admit blocks and takes no context. Wait for it off the request
+		// goroutine: a request that times out (http.TimeoutHandler) or is
+		// cancelled while waiting returns without routing, because chi
+		// recycles its route context once the handler returns. The waiter
+		// releases a late admission itself.
+		transition := sealedwindow.IsRESTTransition(r.Method, r.URL.Path)
+		// Unbuffered: a release is either received here or, once the
+		// request is abandoned, called by the waiter; never both, never lost.
+		admitted := make(chan func())
+		abandoned := make(chan struct{})
+		go func() {
+			release := s.sealedAdmission.Admit(transition)
+			select {
+			case admitted <- release:
+			case <-abandoned:
+				release()
+			}
+		}()
+		var release func()
+		select {
+		case release = <-admitted:
+		case <-r.Context().Done():
+			close(abandoned)
+			// The waiter may have sent just before the close: drain it.
+			select {
+			case late := <-admitted:
+				late()
+			default:
+			}
+			return
+		}
 		defer release()
+		if r.Context().Err() != nil {
+			return
+		}
 		if !s.sealedAdmission.IsSealed() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusServiceUnavailable)
