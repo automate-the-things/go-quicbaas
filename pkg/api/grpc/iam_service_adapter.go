@@ -276,6 +276,23 @@ func countListing(pageSize int, fetch func(limit, offset int) (int, error)) (int
 	}
 }
 
+// scanListing pages through a listing from offset 0 until a short page and
+// returns every item, so a caller can take both a page and the total from the
+// same scan.
+func scanListing[T any](pageSize int, fetch func(limit, offset int) ([]T, error)) ([]T, error) {
+	var all []T
+	for offset := 0; ; offset += pageSize {
+		items, err := fetch(pageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(items) != pageSize {
+			return all, nil
+		}
+	}
+}
+
 // ListTenants lists one page of tenants; total is the number of tenants in
 // the whole listing, not the length of the page.
 func (a *IAMServiceAdapter) ListTenants(ctx context.Context, limit, offset int) ([]*iam.Tenant, int, error) {
@@ -659,27 +676,27 @@ func (a *IAMServiceAdapter) DeleteApp(ctx context.Context, tenantID, clientID st
 // ListApps lists one page of applications; total is the number of
 // applications in the tenant, not the length of the page.
 func (a *IAMServiceAdapter) ListApps(ctx context.Context, tenantID string, limit, offset int) ([]*iam.Application, int, error) {
-	opts := iam.ListOptions{
-		Limit:  limit,
-		Offset: offset,
-	}
-
-	apps, err := a.appManager.ListApps(ctx, tenantID, opts)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	total, err := countListing(listCountPageSize, func(limit, offset int) (int, error) {
-		page := opts
-		page.Limit, page.Offset = limit, offset
-		items, err := a.appManager.ListApps(ctx, tenantID, page)
-		return len(items), err
+	// One scan gives both the page and the total, so they agree and a
+	// listing costs one storage scan instead of two.
+	all, err := scanListing(listCountPageSize, func(limit, offset int) ([]*iam.Application, error) {
+		return a.appManager.ListApps(ctx, tenantID, iam.ListOptions{Limit: limit, Offset: offset})
 	})
 	if err != nil {
 		return nil, 0, err
 	}
+	total := len(all)
 
-	return apps, total, nil
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= total {
+		return []*iam.Application{}, total, nil
+	}
+	end := total
+	if limit > 0 && offset+limit < total {
+		end = offset + limit
+	}
+	return all[offset:end], total, nil
 }
 
 // RotateAppSecret rotates an application's client secret.

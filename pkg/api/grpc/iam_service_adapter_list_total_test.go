@@ -90,6 +90,51 @@ func TestAdapter91_ListTotal_Apps(t *testing.T) {
 	})
 }
 
+// countingAppStorage counts the storage ListApps calls a listing makes.
+type countingAppStorage struct {
+	*iam.MemoryStorage
+	listApps int
+}
+
+func (s *countingAppStorage) ListApps(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.Application, error) {
+	s.listApps++
+	return s.MemoryStorage.ListApps(ctx, tenantID, opts)
+}
+
+// ListApps takes the page and the total from one storage scan, so they agree
+// and one listing costs one scan.
+func TestIAMServiceAdapter_ListAppsCountsInOneScan(t *testing.T) {
+	ctx := context.Background()
+	counting := &countingAppStorage{MemoryStorage: iam.NewMemoryStorage()}
+	appMgr := iam.NewAppManager(counting, &adapter91MockTenantManager{})
+	a := NewIAMServiceAdapter(nil, nil, nil, appMgr, nil, nil)
+
+	registered := make(map[string]bool)
+	for i := 0; i < 7; i++ {
+		app, err := a.RegisterApp(ctx, &iam.Application{
+			TenantID: "tenant-1", Name: fmt.Sprintf("ScanApp%d", i),
+			RedirectURIs: []string{"http://localhost/callback"},
+			GrantTypes:   []string{"authorization_code"}, ResponseTypes: []string{"code"},
+		})
+		require.NoError(t, err)
+		registered[app.ClientID] = true
+	}
+	require.Len(t, registered, 7)
+
+	counting.listApps = 0
+	apps, total, err := a.ListApps(ctx, "tenant-1", 3, 3)
+	require.NoError(t, err)
+	assert.Equal(t, 7, total)
+	assert.Equal(t, 1, counting.listApps, "storage ListApps calls for one listing")
+	require.Len(t, apps, 3)
+	seen := make(map[string]bool)
+	for _, app := range apps {
+		assert.True(t, registered[app.ClientID], "page app %q is one of the registered apps", app.ClientID)
+		assert.False(t, seen[app.ClientID], "page app %q appears once", app.ClientID)
+		seen[app.ClientID] = true
+	}
+}
+
 func TestAdapter91_ListTotal_Policies(t *testing.T) {
 	ctx := context.Background()
 	a := createTestIAMAdapter91(t)
