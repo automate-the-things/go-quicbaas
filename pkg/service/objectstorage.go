@@ -226,6 +226,13 @@ func (s *objectStorageService) deleteSuperseded(ctx context.Context, key string,
 // =============================================================================
 
 // PutObject stores an object with specified metadata and policies.
+// tenantMayAccess reports whether a request resolved to reqTenant may see
+// or change an entry owned by entryTenant. An empty request tenant (the
+// system scope) and an unowned entry are visible to everyone.
+func tenantMayAccess(reqTenant, entryTenant string) bool {
+	return reqTenant == "" || entryTenant == "" || entryTenant == reqTenant
+}
+
 func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error) {
 	start := time.Now()
 	defer func() {
@@ -325,10 +332,24 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 
 	// Generate object reference for backend storage
 	// The entry this put replaces, if any; its backend copies are removed
-	// once the new entry is catalogued. A failed lookup removes nothing.
+	// once the new entry is catalogued. Only a confirmed absence counts as
+	// "no previous entry"; any other lookup failure aborts the put before
+	// anything is written, and an entry owned by another tenant is refused.
 	previous, prevErr := s.catalogMgr.Get(ctx, req.Key)
 	if prevErr != nil {
+		if !catalog.IsNotFound(prevErr) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("put_object", "storage_error").Inc()
+			}
+			return nil, api.NewStorageOperationError("objectstorage.PutObject", "read catalog entry", prevErr)
+		}
 		previous = nil
+	}
+	if previous != nil && !tenantMayAccess(req.TenantID, previous.TenantID) {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("put_object", "forbidden").Inc()
+		}
+		return nil, api.NewCrossTenantAccessError("objectstorage.PutObject")
 	}
 	objectRef := s.generateObjectRef(req.Key)
 

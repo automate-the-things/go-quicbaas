@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -69,6 +71,38 @@ func TestObjectStorage_OverwriteRemovesSupersededBackendObject(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Equal(t, 2, backendObjectCount(storage))
+}
+
+// TestObjectStorage_OverwriteByOtherTenantRefused checks that a put of a key
+// owned by another tenant is refused before anything is written, and that a
+// catalog lookup failure aborts the put rather than being read as absence.
+func TestObjectStorage_OverwriteByOtherTenantRefused(t *testing.T) {
+	svc, catalogMgr, _, storage := createObjstoreTestService(t)
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+
+	_, err := svc.PutObject(ctxA, &PutObjectRequest{Key: "shared:k", Value: []byte("a-bytes")})
+	require.NoError(t, err)
+	require.Equal(t, 1, backendObjectCount(storage))
+
+	_, err = svc.PutObject(ctxB, &PutObjectRequest{Key: "shared:k", Value: []byte("b-bytes")})
+	require.Error(t, err)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrForbidden, qbErr.Code)
+
+	resp, err := svc.GetObject(ctxA, &GetObjectRequest{Key: "shared:k"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("a-bytes"), resp.Value)
+	assert.Equal(t, 1, backendObjectCount(storage))
+
+	catalogMgr.getFn = func(ctx context.Context, key string) (*catalog.CatalogEntry, error) {
+		return nil, errors.New("catalog unavailable")
+	}
+	_, err = svc.PutObject(ctxA, &PutObjectRequest{Key: "other:k", Value: []byte("x")})
+	require.Error(t, err)
+	catalogMgr.getFn = nil
+	assert.Equal(t, 1, backendObjectCount(storage))
 }
 
 // TestObjectStorage_OverwriteWaitsForReader checks that an overwrite of a
