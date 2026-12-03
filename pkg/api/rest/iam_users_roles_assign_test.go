@@ -217,6 +217,44 @@ func TestUserRoles_UnwiredAuthorizerIsForbidden(t *testing.T) {
 	assert.Empty(t, f.storedRoles(t))
 }
 
+// unassignDeniedAuthorizer records every decision in its stub and refuses
+// roles:unassign only, like a caller that holds roles:assign and not
+// roles:unassign.
+type unassignDeniedAuthorizer struct{ *scopeAuthorizerStub }
+
+func (a unassignDeniedAuthorizer) Authorize(ctx context.Context, id *qrdbsdk.Identity, resource, action string) error {
+	_ = a.scopeAuthorizerStub.Authorize(ctx, id, resource, action)
+	if resource == roleAssignmentResource && action == roleUnassignmentAction {
+		return &ForbiddenError{Reason: "roles:unassign denied"}
+	}
+	return nil
+}
+
+// TestUpdateUser_RoleListWithoutRolesUnassignIsForbidden: an update's role
+// list replaces the user's roles, so it can remove roles and needs
+// roles:unassign besides roles:assign. An empty list removes every role and is
+// refused the same way.
+func TestUpdateUser_RoleListWithoutRolesUnassignIsForbidden(t *testing.T) {
+	for name, body := range map[string]string{
+		"role list":  `{"roles":["` + roleAssignAdminRole + `"]}`,
+		"empty list": `{"roles":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRoleAssignFixture(t, false)
+			f.handler.server.SetBarrierScopeAuthorizer(unassignDeniedAuthorizer{f.authz})
+
+			w := f.updateUser(body)
+
+			assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			assert.Empty(t, f.storedRoles(t))
+			assert.Equal(t, []scopeDecision{
+				{tenant: "acme", resource: "roles", action: "assign"},
+				{tenant: "acme", resource: "roles", action: "unassign"},
+			}, f.authz.made())
+		})
+	}
+}
+
 func TestUserRoles_WithRolesAssignSucceeds(t *testing.T) {
 	f := newRoleAssignFixture(t, false)
 

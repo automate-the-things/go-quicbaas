@@ -424,9 +424,15 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	// Any explicit roles array is a role assignment, so it needs roles:assign
 	// on top of the route's users:update, even when it equals the roles the
 	// user holds now: an equality exemption decided on an earlier read would
-	// let a concurrent revocation be undone by this write (Codex 8269).
+	// let a concurrent revocation be undone by this write (Codex 8269). The
+	// list replaces the user's roles, so it can also remove roles and needs
+	// roles:unassign as well; an empty list removes them all.
 	if (req.Roles != nil || req.Attributes != nil) &&
 		!h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
+		return
+	}
+	if req.Roles != nil &&
+		!h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleUnassignmentAction) {
 		return
 	}
 	// Enabling or disabling the account is a lifecycle change, which gRPC and
@@ -475,6 +481,7 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 const (
 	roleAssignmentResource = "roles"
 	roleAssignmentAction   = "assign"
+	roleUnassignmentAction = "unassign"
 )
 
 // authorizeUserWrite reports whether the caller holds resource:action in
