@@ -487,6 +487,10 @@ func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limi
 		opts.Filter["role"] = role
 	}
 
+	if len(opts.Filter) > 0 {
+		return a.listFilteredUsers(ctx, tenantID, opts)
+	}
+
 	users, err := a.identityStore.ListUsers(ctx, tenantID, opts)
 	if err != nil {
 		return nil, 0, err
@@ -503,6 +507,27 @@ func (a *IAMServiceAdapter) ListUsers(ctx context.Context, tenantID string, limi
 	}
 
 	return users, total, nil
+}
+
+// listFilteredUsers answers a filtered user listing and its total from one
+// traversal. The store matches a filter by scanning the whole tenant, so
+// paging the count as countListing does would rescan it once per page:
+// instead every match is read once (Offset 0, Limit 0 is "all matches" in
+// every user storage) and the requested [offset, offset+limit) window is
+// cut from it, limit <= 0 meaning the rest.
+func (a *IAMServiceAdapter) listFilteredUsers(ctx context.Context, tenantID string, opts iam.ListOptions) ([]*iam.User, int, error) {
+	all := opts
+	all.Limit, all.Offset = 0, 0
+	matches, err := a.identityStore.ListUsers(ctx, tenantID, all)
+	if err != nil {
+		return nil, 0, err
+	}
+	start := min(max(opts.Offset, 0), len(matches))
+	end := len(matches)
+	if opts.Limit > 0 {
+		end = min(start+opts.Limit, len(matches))
+	}
+	return matches[start:end], len(matches), nil
 }
 
 // =============================================================================
