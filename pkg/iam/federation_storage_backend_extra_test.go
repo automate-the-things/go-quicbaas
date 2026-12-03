@@ -15,9 +15,12 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -135,5 +138,131 @@ func TestBackendFederationStorage_UpdateDeleteLink(t *testing.T) {
 	// Delete of a missing link errors.
 	if err := store.DeleteLink(ctx, link.ID); !errors.Is(err, ErrLinkNotFound) {
 		t.Fatalf("DeleteLink(missing) err = %v, want ErrLinkNotFound", err)
+	}
+}
+
+// racingUserIdxKV fails the first user-index Put. Before failing it, it runs
+// race once: the test uses it to land a concurrent create of the same
+// external subject between the failing create's index write and its rollback.
+type racingUserIdxKV struct {
+	interfaces.KVStore
+	race   func(ctx context.Context, kv interfaces.KVStore)
+	failed bool
+}
+
+var errRacingUserIdxKV = errors.New("injected user-index put failure")
+
+func (k *racingUserIdxKV) Put(ctx context.Context, key string, value []byte) error {
+	if !k.failed && strings.HasPrefix(key, keyPrefixLinkUserIdx) {
+		k.failed = true
+		if k.race != nil {
+			k.race(ctx, k.KVStore)
+		}
+		return errRacingUserIdxKV
+	}
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func TestCreateLinkRollback_KeepsConcurrentCreatesExternalIndex(t *testing.T) {
+	base := newRoutingTestKV()
+	base.barrierTenant("acme")
+	linkB := testLink("acme", 30002, "lb", "p1", "ext-race")
+	linkB.ID = ensureTenantEncoded("acme", linkB.ID)
+	kv := &racingUserIdxKV{
+		KVStore: base,
+		race: func(ctx context.Context, inner interfaces.KVStore) {
+			// B completes: its record and its external index are stored,
+			// overwriting the index A wrote a moment ago.
+			data, err := json.Marshal(linkB)
+			if err != nil {
+				t.Fatalf("marshal B: %v", err)
+			}
+			if err := inner.Put(ctx, linkRecKey(linkB.ID), data); err != nil {
+				t.Fatalf("put B record: %v", err)
+			}
+			if err := inner.Put(ctx, linkExternalIdxKey("p1", "ext-race"), []byte(linkB.ID)); err != nil {
+				t.Fatalf("put B index: %v", err)
+			}
+		},
+	}
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	linkA := testLink("acme", 30001, "la", "p1", "ext-race")
+	if err := store.CreateLink(ctx, linkA); !errors.Is(err, errRacingUserIdxKV) {
+		t.Fatalf("CreateLink(A) err = %v, want the injected failure", err)
+	}
+	owner, err := base.Get(tenantctx.WithTenant(context.Background(), "acme"), linkExternalIdxKey("p1", "ext-race"))
+	if err != nil || string(owner) != linkB.ID {
+		t.Fatalf("external index = %q, %v; want B's id %q", owner, err, linkB.ID)
+	}
+	got, err := store.GetLinkByExternal(ctx, "p1", "ext-race")
+	if err != nil || got.ID != linkB.ID {
+		t.Fatalf("GetLinkByExternal = %v, %v; want link B", got, err)
+	}
+	if _, err := store.GetLink(ctx, linkA.ID); !errors.Is(err, ErrLinkNotFound) {
+		t.Fatalf("A's record survived its rollback: %v", err)
+	}
+}
+
+func TestCreateLinkRollback_SingleFailureLeavesNothing(t *testing.T) {
+	base := newRoutingTestKV()
+	base.barrierTenant("acme")
+	store := NewBackendFederationStorage(&racingUserIdxKV{KVStore: base})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 30001, "la", "p1", "ext-one")
+	if err := store.CreateLink(ctx, link); !errors.Is(err, errRacingUserIdxKV) {
+		t.Fatalf("CreateLink err = %v, want the injected failure", err)
+	}
+	if _, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-one")); err == nil {
+		t.Fatal("external index survived the rollback")
+	}
+	if _, err := store.GetLinkByExternal(ctx, "p1", "ext-one"); !errors.Is(err, ErrLinkNotFound) {
+		t.Fatalf("GetLinkByExternal err = %v, want ErrLinkNotFound", err)
+	}
+	if _, err := store.GetLink(ctx, link.ID); !errors.Is(err, ErrLinkNotFound) {
+		t.Fatalf("record survived the rollback: %v", err)
+	}
+}
+
+// overwritingExtIdxKV lets the first external-index Put land, then has a
+// concurrent create overwrite it before the creator reads it back.
+type overwritingExtIdxKV struct {
+	interfaces.KVStore
+	otherID string
+	done    bool
+}
+
+func (k *overwritingExtIdxKV) Put(ctx context.Context, key string, value []byte) error {
+	if err := k.KVStore.Put(ctx, key, value); err != nil {
+		return err
+	}
+	if !k.done && strings.HasPrefix(key, keyPrefixLinkExternalIdx) {
+		k.done = true
+		return k.KVStore.Put(ctx, key, []byte(k.otherID))
+	}
+	return nil
+}
+
+func TestCreateLinkRollback_LostIndexRaceReportsTaken(t *testing.T) {
+	base := newRoutingTestKV()
+	base.barrierTenant("acme")
+	otherID := ensureTenantEncoded("acme", "lb")
+	store := NewBackendFederationStorage(&overwritingExtIdxKV{KVStore: base, otherID: otherID})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 30001, "la", "p1", "ext-lost")
+	err := store.CreateLink(ctx, link)
+	var exists *LinkExternalExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("CreateLink err = %v, want LinkExternalExistsError", err)
+	}
+	if _, err := store.GetLink(ctx, link.ID); !errors.Is(err, ErrLinkNotFound) {
+		t.Fatalf("losing create kept its record: %v", err)
+	}
+	owner, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-lost"))
+	if err != nil || string(owner) != otherID {
+		t.Fatalf("external index = %q, %v; want the winner's id", owner, err)
 	}
 }
