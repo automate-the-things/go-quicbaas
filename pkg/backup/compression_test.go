@@ -4116,10 +4116,11 @@ func TestAES256GCM_EncryptNonceWriteError(t *testing.T) {
 	enc, err := NewAES256GCMEncryptor(key)
 	require.NoError(t, err)
 
-	_, err = enc.Encrypt(&failWriter{})
-	require.Error(t, err)
-	var nonceErr *NonceWriteError
-	assert.ErrorAs(t, err, &nonceErr)
+	// The nonce is written with the ciphertext and tag at Close, so the
+	// failing write surfaces there.
+	w, err := enc.Encrypt(&failWriter{})
+	require.NoError(t, err)
+	require.Error(t, w.Close())
 }
 
 // ---------------------------------------------------------------------------

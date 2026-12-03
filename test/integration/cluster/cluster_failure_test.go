@@ -125,27 +125,29 @@ func TestNodeFailureAndRecovery(t *testing.T) {
 		Data:       testValue,
 	}
 
-	// Find and write to leader
+	// Write through the first node that accepts the write. It is not
+	// necessarily the raft leader: any node forwards a write to the leader.
 	var leaderClient pb.QuicBaaSClient
+	writerIdx := -1
 	for i, client := range clients {
 		putCtx, putCancel := context.WithTimeout(ctx, 5*time.Second)
 		_, err := client.Put(putCtx, putReq)
 		putCancel()
 		if err == nil {
 			leaderClient = client
-			t.Logf("Found leader at node %d", i+1)
+			writerIdx = i
+			t.Logf("node %d accepted the write", i+1)
 			break
 		}
 	}
 	require.NotNil(t, leaderClient, "Failed to find leader")
 
-	// Simulate node failure by closing connection to one follower
+	// Simulate a node failure by closing the connection to a node other than
+	// the one the test writes through, so the test keeps its own client.
 	// In real deployment, you'd kill the process
-	followerIdx := 1 // Assume node 1 is a follower
-	if followerIdx < len(conns) {
-		t.Logf("Simulating failure of node %d", followerIdx)
-		conns[followerIdx].Close()
-	}
+	failedIdx := (writerIdx + 1) % len(conns)
+	t.Logf("closing the connection to node %d", failedIdx+1)
+	conns[failedIdx].Close()
 
 	// Cluster should still be operational
 	// Try to write more data
