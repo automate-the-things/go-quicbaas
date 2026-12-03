@@ -121,7 +121,11 @@ func AuthPIV(t *testing.T, baseURL string) string {
 // which is bound to the system tenant.
 func AuthSystemAdminContext(ctx context.Context, baseURL string) (string, error) {
 	// A 503 is the server's retryable "store unavailable" answer; retry it
-	// until ctx, which carries the caller's setup timeout, is done.
+	// until ctx, which carries the caller's setup timeout, is done. A caller
+	// without a deadline gets systemAdminLoginRetryTimeout, so a server that
+	// keeps answering 503 cannot hold the login until the package time limit.
+	ctx, cancel := withDefaultDeadline(ctx, systemAdminLoginRetryTimeout)
+	defer cancel()
 	var bearer string
 	err := retryUnavailable(ctx, func() error {
 		var loginErr error
@@ -129,6 +133,19 @@ func AuthSystemAdminContext(ctx context.Context, baseURL string) (string, error)
 		return loginErr
 	})
 	return bearer, err
+}
+
+// systemAdminLoginRetryTimeout bounds the system-admin login retry when the
+// caller's context has no deadline of its own.
+const systemAdminLoginRetryTimeout = 2 * time.Minute
+
+// withDefaultDeadline returns ctx unchanged (with a no-op cancel) when it
+// already has a deadline, and otherwise a child of ctx that expires after d.
+func withDefaultDeadline(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // AuthPIVContext is the context-aware variant of AuthPIV. It returns the
