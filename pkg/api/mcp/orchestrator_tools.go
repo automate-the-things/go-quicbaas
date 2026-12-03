@@ -2437,6 +2437,7 @@ func (r *ToolRegistry) executeOrchestratorGetJobStatus(ctx context.Context, args
 		"readmit_allowed": jobStatus.ReadmitAllowed,
 		"delivery":        jobStatus.Delivery,
 		"verification":    jobStatus.Verification,
+		"events":          jobStatus.Events,
 
 		"timestamp": time.Now().Format(time.RFC3339Nano),
 	}
