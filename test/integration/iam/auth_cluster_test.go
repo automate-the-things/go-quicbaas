@@ -18,7 +18,12 @@ package iam_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -55,4 +60,38 @@ func (tc *testCluster) asTenantAdmin(t *testing.T, tenantID string) *testCluster
 	view.grpcConn = nil
 	view.bearer = session.Bearer
 	return &view
+}
+
+// asGDPRCaller returns the asTenantAdmin view of tc for tenantID whose POST
+// and PUT requests carry the system admin's bearer instead. Reads run as the
+// tenant's admin (the system principal is refused a tenant's records); POST
+// and PUT run as the system admin (tenants:create is system-tenant only).
+func (tc *testCluster) asGDPRCaller(t *testing.T, tenantID string) *testCluster {
+	t.Helper()
+	view := tc.asTenantAdmin(t, tenantID)
+	view.writeBearer = func(ctx context.Context) (string, error) {
+		return helpers.AuthSystemAdminContext(ctx, tc.httpEndpoint)
+	}
+	return view
+}
+
+// tenantAdminAccountID returns the account id of the tenant admin the
+// asTenantAdmin view authenticates as: the signed uid claim of its bearer,
+// which is the account the server resolves that caller to.
+func (tc *testCluster) tenantAdminAccountID(t *testing.T, tenantID string) string {
+	t.Helper()
+	view := tc.asTenantAdmin(t, tenantID)
+	bearer, err := view.bearer(context.Background())
+	require.NoError(t, err)
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "the tenant admin's bearer should be a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	require.NoError(t, err)
+	var claims struct {
+		UID json.RawMessage `json:"uid"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims))
+	uid := strings.Trim(string(claims.UID), `"`)
+	require.NotEmpty(t, uid, "the tenant admin's bearer should carry its account id")
+	return uid
 }
