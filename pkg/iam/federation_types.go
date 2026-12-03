@@ -534,6 +534,34 @@ type ExternalProvider struct {
 	Updated time.Time `json:"updated"`
 }
 
+// IdentitySourceChanged reports whether an update from before to after
+// changes who vouches for the provider's identities: the provider type, its
+// issuer, client or endpoints, or the claims read as the subject and email.
+// On a linking provider such a change decides which accounts can be linked,
+// so it needs the linking permission.
+func IdentitySourceChanged(before, after *ExternalProvider) bool {
+	if before == nil || after == nil {
+		return before != after
+	}
+	if before.Type != after.Type ||
+		before.IssuerURL != after.IssuerURL ||
+		before.ClientID != after.ClientID ||
+		before.AuthURL != after.AuthURL ||
+		before.TokenURL != after.TokenURL ||
+		before.UserInfoURL != after.UserInfoURL ||
+		before.JWKSURL != after.JWKSURL {
+		return true
+	}
+	var bSubject, bEmail, aSubject, aEmail string
+	if before.ClaimMappings != nil {
+		bSubject, bEmail = before.ClaimMappings.Subject, before.ClaimMappings.Email
+	}
+	if after.ClaimMappings != nil {
+		aSubject, aEmail = after.ClaimMappings.Subject, after.ClaimMappings.Email
+	}
+	return bSubject != aSubject || bEmail != aEmail
+}
+
 // Redacted returns a shallow copy of the provider with ClientSecret cleared,
 // for use in API responses. The receiver is never modified: federation login
 // still reads the secret from the stored provider. A nil receiver returns nil.

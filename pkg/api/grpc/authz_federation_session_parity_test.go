@@ -18,12 +18,14 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
@@ -163,6 +165,63 @@ func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 			require.Error(t, err)
 		})
 	}
+}
+
+// TestFederationProviderGRPCIdentitySourceNeedsLinking proves an update that
+// changes the identity source of a link-enabled provider is refused unless the
+// request sets allow_linking, which makes the interceptor demand the linking
+// permission. The stored provider is not touched.
+func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
+	stored := func(linking bool) *iam.ExternalProvider {
+		return &iam.ExternalProvider{
+			ID: "p1", TenantID: "t1", Name: "okta", Type: iam.ProviderTypeOIDC,
+			ClientID: "client", IssuerURL: "https://issuer.example.com",
+			AllowLinking: linking, AllowedEmailDomains: []string{"example.com"},
+		}
+	}
+	issuerChange := func(allowLinking bool) *iampb.UpdateProviderRequest {
+		return &iampb.UpdateProviderRequest{
+			TenantId: "t1", ProviderId: "p1", Name: "okta", Enabled: true,
+			IssuerUrl: "https://other.example", AllowLinking: allowLinking,
+		}
+	}
+
+	t.Run("link-enabled provider without allow_linking is denied", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(false))
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("link-enabled provider with allow_linking is passed on", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
+		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(true))
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("provider with linking off is updated", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(false), nil)
+		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(false))
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("change outside the identity source is updated", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
+		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+			TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
+		})
+		require.NoError(t, err)
+	})
 }
 
 func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
