@@ -653,6 +653,44 @@ func TestBatchProcessor_ContinueOnError(t *testing.T) {
 	}
 }
 
+// TestBatchProcessor_DefaultStopsAtFirstInvalid holds the default (non-atomic,
+// not ContinueOnError) import to stopping at the first invalid item: the user
+// before it is created, the one after it is never reached.
+func TestBatchProcessor_DefaultStopsAtFirstInvalid(t *testing.T) {
+	storage := newMockBatchStorage()
+	tenantMgr := newMockTenantManager()
+	bp := NewIAMBatchProcessor(storage, tenantMgr)
+
+	ctx := context.Background()
+	tenantID := "test-tenant"
+
+	items := []UserImportItem{
+		{Email: "first@example.com", Name: "First"},
+		{Email: "", Name: "Invalid User"},
+		{Email: "third@example.com", Name: "Third"},
+	}
+
+	op, err := bp.ImportUsers(ctx, tenantID, items, BatchOptions{})
+	if err != nil {
+		t.Fatalf("ImportUsers failed: %v", err)
+	}
+
+	saved := waitBatchDone(t, storage, op.ID)
+
+	if saved.Progress.Failed != 1 {
+		t.Errorf("expected 1 failed item, got %d", saved.Progress.Failed)
+	}
+	if saved.Progress.Processed != 2 {
+		t.Errorf("expected the import to stop after 2 processed items, got %d", saved.Progress.Processed)
+	}
+	if u, err := tenantMgr.GetUserByEmail(ctx, tenantID, "first@example.com"); err != nil || u == nil {
+		t.Errorf("the user before the invalid item was not created: %v, %v", u, err)
+	}
+	if u, err := tenantMgr.GetUserByEmail(ctx, tenantID, "third@example.com"); err == nil && u != nil {
+		t.Errorf("the user after the invalid item was created: %+v", u)
+	}
+}
+
 func TestBatchProcessor_UpdateExisting(t *testing.T) {
 	storage := newMockBatchStorage()
 	tenantMgr := newMockTenantManager()
