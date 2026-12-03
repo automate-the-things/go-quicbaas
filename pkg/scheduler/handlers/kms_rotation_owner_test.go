@@ -61,3 +61,28 @@ func TestKMSRotationHandler_Handle_RefusesTenantOwnedJob(t *testing.T) {
 	assert.True(t, res.Success)
 	assert.Equal(t, int32(1), rotator.calls.Load(), "a system job runs the scan once")
 }
+
+func TestKMSRotationHandler_Handle_RefusesTenantJobWithoutOwnerID(t *testing.T) {
+	rotator := &countingKMSKeyRotator{}
+	h := NewKMSRotationHandler(rotator)
+
+	_, err := h.Handle(context.Background(), &scheduler.Job{
+		ID:        3,
+		OwnerType: scheduler.OwnerTypeTenant,
+		Handler:   HandlerKMSRotation,
+	})
+	require.Error(t, err, "a tenant job with an empty OwnerID is refused")
+	var invalid *scheduler.InvalidJobError
+	assert.ErrorAs(t, err, &invalid)
+	assert.Equal(t, int32(0), rotator.calls.Load(), "the scan is not run for a tenant job")
+
+	res, err := h.Handle(context.Background(), &scheduler.Job{
+		ID:        4,
+		OwnerType: scheduler.OwnerTypeDelegated,
+		OwnerID:   "acme",
+		Handler:   HandlerKMSRotation,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	assert.Equal(t, int32(1), rotator.calls.Load(), "a delegated job runs the scan once")
+}
