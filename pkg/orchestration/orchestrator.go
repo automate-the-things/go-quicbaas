@@ -5722,9 +5722,12 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 		}
 		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
 		if wfErr != nil {
+			// The path and the loader's cause stay in the server log: the
+			// caller gets a fixed message, since REST and gRPC forward it.
+			s.logger.Warnf("orchestration: workflow_file %q could not be loaded: %v", req.WorkflowFile, wfErr)
 			return nil, &AgentServiceError{
 				Sentinel: ErrInvalidInput,
-				Message:  "load workflow file: " + wfErr.Error(),
+				Message:  "workflow_file could not be loaded",
 			}
 		}
 		if req.WorkflowName == "" {
