@@ -626,7 +626,7 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, reqBo
 	// Call the tool via JSON-RPC. Entity KV results carry uint64 IDs, so
 	// their numbers keep their exact tokens.
 	call := t.callTool
-	if isMCPKVService(service) {
+	if isMCPKVService(service) || (isOrchestrator && method == "GetJobStatus") {
 		call = t.callToolExact
 	}
 	result, err := call(ctx, toolName, arguments)
