@@ -165,56 +165,71 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 	// backoff instead of failing on the first attempt. Nothing else is
 	// retried: a timeout 503 (no code) may follow a grant that persisted,
 	// and replaying it would create the assignment twice.
-	backoff := retryBackoff{delay: retryDelay}
-	var lastStatus int
-	var lastBody string
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
-			backoff.wait()
-		}
+	backoff := &retryBackoff{delay: retryDelay}
+	status, respBody, _, err := postWithLeaderRetry(cluster.client,
+		cluster.httpEndpoint+"/api/v1/admin/assignments", body, maxRetries, backoff.wait)
+	require.NoError(t, err)
 
-		resp, err := cluster.client.Post(
-			cluster.httpEndpoint+"/api/v1/admin/assignments",
-			"application/json",
-			bytes.NewReader(body),
-		)
-		require.NoError(t, err)
-		respBody, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		require.NoError(t, err)
-
-		lastStatus, lastBody = resp.StatusCode, string(respBody)
-		if isLeaderNotAvailable(resp.StatusCode, respBody) {
-			continue
-		}
-		if resp.StatusCode != http.StatusCreated {
-			require.Failf(t, "assignment creation failed",
-				"expected 201 Created, got %d: %s", resp.StatusCode, lastBody)
-		}
-
-		var result AdminAssignmentResponse
-		require.NoError(t, json.Unmarshal(respBody, &result))
-		return result
+	if isLeaderNotAvailable(status, respBody) {
+		require.Failf(t, "assignment creation failed",
+			"still retryable after %d retries: last status %d: %s", maxRetries, status, string(respBody))
+	}
+	if status != http.StatusCreated {
+		require.Failf(t, "assignment creation failed",
+			"expected 201 Created, got %d: %s", status, string(respBody))
 	}
 
-	require.Failf(t, "assignment creation failed",
-		"still retryable after %d retries: last status %d: %s", maxRetries, lastStatus, lastBody)
-	return AdminAssignmentResponse{}
+	var result AdminAssignmentResponse
+	require.NoError(t, json.Unmarshal(respBody, &result))
+	return result
 }
 
-// isLeaderNotAvailable reports whether a response is the leader-loss 503:
-// status 503 and a body whose code is leader_not_available.
-func isLeaderNotAvailable(status int, body []byte) bool {
-	if status != http.StatusServiceUnavailable {
-		return false
+// maxFreshTenantAttempts bounds createFreshTenant's attempts.
+const maxFreshTenantAttempts = 4
+
+// createFreshTenant creates a tenant as the system admin and returns its ID.
+// A tenant creation that met a leader election is terminal (a 500, or a 503)
+// and its ID may be retired, so each attempt sends one POST with a fresh ID,
+// never a replay. Every ID tried gets a best-effort delete when t ends,
+// whatever its creation answered. Any other failure fails t at once.
+func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
+	t.Helper()
+
+	sys := cluster.asSystemAdmin()
+	backoff := &retryBackoff{delay: retryDelay}
+	var lastStatus int
+	var lastBody string
+	for attempt := 1; attempt <= maxFreshTenantAttempts; attempt++ {
+		if attempt > 1 {
+			backoff.wait()
+		}
+		tenantID := generateUniqueTenantID()
+		t.Cleanup(func() {
+			_ = sys.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
+		})
+
+		resp, err := sys.doHTTPRequest(http.MethodPost, "/api/v1/tenants", map[string]interface{}{
+			"id":   tenantID,
+			"name": name,
+		})
+		require.NoError(t, err, "create tenant %s", tenantID)
+		respBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err, "read the create tenant %s response", tenantID)
+
+		switch resp.StatusCode {
+		case http.StatusOK, http.StatusCreated:
+			return tenantID
+		case http.StatusInternalServerError, http.StatusServiceUnavailable:
+			lastStatus, lastBody = resp.StatusCode, string(respBody)
+		default:
+			require.Failf(t, "create tenant failed", "tenant %s: HTTP %d: %s", tenantID, resp.StatusCode, string(respBody))
+		}
 	}
-	var envelope struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return false
-	}
-	return envelope.Code == "leader_not_available"
+
+	require.Failf(t, "create tenant failed",
+		"still failing after %d fresh IDs: last HTTP %d: %s", maxFreshTenantAttempts, lastStatus, lastBody)
+	return ""
 }
 
 // deleteTestAssignment is a helper to delete a test admin assignment.
@@ -261,15 +276,7 @@ func setupImpersonationFixture(t *testing.T, cluster, admin *testCluster) impers
 	require.NotEmpty(t, claims.UID, "the system admin token carries its uid claim")
 
 	// Tenant: a fresh one, removed at the end of the test.
-	tenantID := generateUniqueTenantID()
-	err = cluster.asSystemAdmin().postJSON("/api/v1/tenants", map[string]interface{}{
-		"id":   tenantID,
-		"name": "Impersonation Test Tenant",
-	}, nil)
-	require.NoError(t, err, "create the impersonation tenant")
-	t.Cleanup(func() {
-		_ = cluster.asSystemAdmin().deleteJSON(fmt.Sprintf("/api/v1/tenants/%s", tenantID))
-	})
+	tenantID := createFreshTenant(t, cluster, "Impersonation Test Tenant")
 
 	// Target: a real user in that tenant.
 	var user struct {
