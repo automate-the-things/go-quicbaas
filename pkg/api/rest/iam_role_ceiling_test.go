@@ -11,11 +11,13 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ceilingAuthorizer decides only from the grants the identity holds in the
@@ -414,10 +416,24 @@ func TestRoleCeiling_MissingRoleIsNotFound(t *testing.T) {
 // lifted through the tenants:create route permission.
 func systemAdminCeilingRequest(t *testing.T, method, path, body string, params map[string]string) *http.Request {
 	t.Helper()
+	return systemAdminTenantRequest(t, method, path, body, params, "tenants", "create")
+}
+
+// systemAdminTenantRequest is the system admin's request naming the tenant in
+// params: the caller stays bound to the system tenant (unlike withChiParams,
+// which binds the URL tenant as the caller's), so the handler resolves the
+// named tenant through tenantctx.AdminTarget and runs the second check there
+// with the route permission resource:action.
+func systemAdminTenantRequest(t *testing.T, method, path, body string, params map[string]string, resource, action string) *http.Request {
+	t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
-	req = withChiParams(req, params)
-	return systemAdminLiftRequest(t, req, "tenants", "create")
+	rctx := chi.NewRouteContext()
+	for k, v := range params {
+		rctx.URLParams.Add(k, v)
+	}
+	req = req.WithContext(context.WithValue(tenantctx.WithSystem(req.Context()), chi.RouteCtxKey, rctx))
+	return systemAdminLiftRequest(t, req, resource, action)
 }
 
 // A system administrator acting for a tenant has no exemption from the role
@@ -539,4 +555,66 @@ func TestRoleCeiling_SystemAdminActsForTenant(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestCrossTenantAdmin_REST pins the cross-tenant admin rule on REST (owner
+// decision, #2866): a system-tenant admin may act in a named tenant subject to
+// the second permission check in the target tenant and the role ceiling. The
+// request creates a user in tenant1 bound to role-deleter (users:delete)
+// through the users:create route permission.
+func TestCrossTenantAdmin_REST(t *testing.T) {
+	admin := systemAdminIdentity(t)
+	const body = `{"email":"new@example.com","username":"new","roles":["role-deleter"]}`
+	request := func(t *testing.T) *http.Request {
+		return systemAdminTenantRequest(t, http.MethodPost, "/api/v1/tenants/tenant1/users", body, tenantParams, "users", "create")
+	}
+	userCreated := func(t *testing.T, m *iam.MemoryStorage) bool {
+		_, err := m.GetUserByEmail(context.Background(), "tenant1", "new@example.com")
+		return err == nil
+	}
+
+	t.Run("held in the target tenant", func(t *testing.T) {
+		server, memStorage, handler := setupCeiling(t)
+		authz := newCeilingAuthorizer("users:create", "users:delete")
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.CreateUser(w, request(t))
+
+		require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
+		assert.True(t, userCreated(t, memStorage))
+		assert.Contains(t, authz.made(), roleAssignDecision{resource: "users", action: "create", tenant: "tenant1"})
+		assertAllTenant1(t, authz.made())
+		assertAllCallers(t, authz, admin.Subject, admin.TenantID)
+	})
+
+	t.Run("second check refused in the target tenant", func(t *testing.T) {
+		server, memStorage, handler := setupCeiling(t)
+		authz := newCeilingAuthorizer("users:delete")
+		authz.grantIn(admin.TenantID, "users:create", "users:delete")
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.CreateUser(w, request(t))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.False(t, userCreated(t, memStorage), "a refused request must leave the store unchanged")
+		assert.Equal(t, []roleAssignDecision{{resource: "users", action: "create", tenant: "tenant1"}}, authz.made(),
+			"the second check refuses before the ceiling asks anything")
+	})
+
+	t.Run("ceiling refused in the target tenant", func(t *testing.T) {
+		server, memStorage, handler := setupCeiling(t)
+		authz := newCeilingAuthorizer("users:create")
+		authz.grantIn(admin.TenantID, "users:delete")
+		server.SetBarrierScopeAuthorizer(authz)
+		w := httptest.NewRecorder()
+
+		handler.CreateUser(w, request(t))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.False(t, userCreated(t, memStorage), "a refused request must leave the store unchanged")
+		assert.Contains(t, authz.made(), roleAssignDecision{resource: "users", action: "delete", tenant: "tenant1"})
+		assertAllTenant1(t, authz.made())
+	})
 }
