@@ -25,11 +25,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptrace"
-	"net/url"
 	"os"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,7 +35,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
@@ -352,16 +348,6 @@ func isRetryableError(statusCode int, body string) bool {
 
 // doHTTPRequest performs an HTTP request and returns the response.
 func (tc *testCluster) doHTTPRequest(method, path string, body interface{}) (*http.Response, error) {
-	req, err := tc.newHTTPRequest(method, path, body)
-	if err != nil {
-		return nil, err
-	}
-	return tc.client.Do(req)
-}
-
-// newHTTPRequest builds the request doHTTPRequest sends, bearer included; an
-// error from it means nothing was sent.
-func (tc *testCluster) newHTTPRequest(method, path string, body interface{}) (*http.Request, error) {
 	var reqBody io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -390,7 +376,7 @@ func (tc *testCluster) newHTTPRequest(method, path string, body interface{}) (*h
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	return req, nil
+	return tc.client.Do(req)
 }
 
 // getJSON performs a GET request and unmarshals the JSON response.
@@ -479,14 +465,9 @@ func (tc *testCluster) getJSONExpectNotFound(path string) error {
 // postJSON performs a POST request with JSON body.
 // Includes retry logic for transient Raft errors.
 // A 204 No Content is success with nothing to decode; target is left untouched.
-// A tenant create whose previous attempt was sent and got no response and whose retry
-// answers 409 counts as created only when confirmTenantCreated confirms the
-// tenant's creation finished (and fills target); otherwise the failure is returned.
 func (tc *testCluster) postJSON(path string, body interface{}, target interface{}) error {
 	backoff := retryBackoff{delay: retryDelay}
 	var lastErr error
-	var transportErr error
-	prevNoResponse := false
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
@@ -494,30 +475,11 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 			backoff.wait()
 		}
 
-		req, err := tc.newHTTPRequest(http.MethodPost, path, body)
+		resp, err := tc.doHTTPRequest(http.MethodPost, path, body)
 		if err != nil {
-			// Never sent: the server cannot have acted on it, so whatever
-			// an earlier attempt left ambiguous stays as it was.
 			lastErr = err
 			continue
 		}
-		var sent atomic.Bool
-		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
-			WroteHeaders: func() { sent.Store(true) },
-		}))
-		resp, err := tc.client.Do(req)
-		if err != nil {
-			lastErr = err
-			// Only a request that reached the server can have been
-			// completed unseen; a dial or TLS failure did not.
-			if sent.Load() {
-				transportErr = err
-				prevNoResponse = true
-			}
-			continue
-		}
-		afterNoResponse := prevNoResponse
-		prevNoResponse = false
 
 		if resp.StatusCode == http.StatusNoContent {
 			resp.Body.Close()
@@ -536,21 +498,6 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 		resp.Body.Close()
 		lastErr = &qberrors.MessageError{Message: fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(respBody))}
 
-		// A tenant create retried after an attempt that got no response may
-		// have been completed by the server unseen: its 409 counts as created
-		// only once the tenant's creation is confirmed finished.
-		if path == "/api/v1/tenants" {
-			if id, ok := helpers.CreatedOnRetry(attempt, resp.StatusCode, afterNoResponse, body); ok {
-				if err := tc.confirmTenantCreated(id, body, target); err != nil {
-					return &qberrors.WrappedMessageError{
-						Message: fmt.Sprintf("tenant %s create not confirmed: %v after an attempt with no response (%v)", id, lastErr, transportErr),
-						Cause:   err,
-					}
-				}
-				return nil
-			}
-		}
-
 		// Check if this is a retryable error
 		if !isRetryableError(resp.StatusCode, string(respBody)) {
 			return lastErr
@@ -558,55 +505,6 @@ func (tc *testCluster) postJSON(path string, body interface{}, target interface{
 	}
 
 	return &qberrors.WrappedMessageError{Message: "max retries exceeded", Cause: lastErr}
-}
-
-// confirmTenantCreated verifies that tenant id, met on a retried create, is
-// the one the request asked for and that its creation finished. CreateTenant
-// writes the record flagged provisioning and clears the flag as its last
-// write, after every fallible step; a flagged record is a creation still
-// running (or one whose rollback failed), so the helper re-reads it until the
-// flag clears, and a record that disappears (the creation rolled back) or stays
-// flagged past the retry budget is a failure. On success the tenant read back
-// is decoded into target (when non-nil).
-func (tc *testCluster) confirmTenantCreated(id string, body, target interface{}) error {
-	var got map[string]interface{}
-	backoff := retryBackoff{delay: retryDelay}
-	for attempt := 0; ; attempt++ {
-		if attempt > 0 {
-			backoff.wait()
-		}
-		got = nil
-		// A 404 is not retried by getJSON, so a create that was rolled back
-		// returns here as a failure.
-		if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id), &got); err != nil {
-			return err
-		}
-		if p, _ := got["provisioning"].(bool); !p {
-			break
-		}
-		if attempt == maxRetries {
-			return &qberrors.MessageError{Message: fmt.Sprintf("tenant %s still being created after %d reads", id, maxRetries+1)}
-		}
-	}
-	if !helpers.RequestFieldsMatch(body, got) {
-		return &qberrors.MessageError{Message: fmt.Sprintf("existing tenant %s does not match the request", id)}
-	}
-	for _, r := range qrdbsdk.BuiltInRoles(id) {
-		var role map[string]interface{}
-		if err := tc.getJSON("/api/v1/tenants/"+url.PathEscape(id)+"/roles/"+url.PathEscape(r.ID), &role); err != nil {
-			return &qberrors.WrappedMessageError{Message: fmt.Sprintf("tenant %s built-in role %s not readable", id, r.Name), Cause: err}
-		}
-	}
-	if target != nil {
-		raw, err := json.Marshal(got)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(raw, target); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // putJSON performs a PUT request with JSON body.
