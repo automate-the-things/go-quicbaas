@@ -209,7 +209,7 @@ func (r *ToolRegistry) registerSessionTools() {
 					"description": "Session ID to keep active",
 				},
 			},
-			"required": []string{"tenant_id", "user_id", "keep_session_id"},
+			"required": []string{"keep_session_id"},
 		},
 	})
 
@@ -314,21 +314,20 @@ func (r *ToolRegistry) executeIAMSessionRevokeAll(ctx context.Context, args map[
 }
 
 func (r *ToolRegistry) executeIAMSessionRevokeOthers(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	const op = "mcp.iam.session.revoke_others"
+	userID, tenantID, err := r.sessionOwner(ctx, args, op)
+	if err != nil {
+		return nil, err
+	}
 	sessionMgr, err := r.getSessionManager(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	userID, err := getUserID(args)
+	session, err := r.callerSession(ctx, sessionMgr, getString(args, "keep_session_id"), op)
 	if err != nil {
 		return nil, err
 	}
-	err = sessionMgr.RevokeAllExcept(ctx,
-		userID,
-		getString(args, "tenant_id"),
-		getString(args, "keep_session_id"),
-	)
-	if err != nil {
+	if err := sessionMgr.RevokeAllExcept(ctx, userID, tenantID, session.ID); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{
