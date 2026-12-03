@@ -227,6 +227,44 @@ func TestBuildQRDBConfig_NoBindAddressKeepsServerHost(t *testing.T) {
 	assert.Equal(t, "10.1.2.3", qcfg.Server.Host)
 }
 
+// TestEventIngestHost_AdvertisesTheGRPCBindHost checks that the
+// event_ingest URL names the host the gRPC listener actually binds, not
+// server.host, when the two differ.
+func TestEventIngestHost_AdvertisesTheGRPCBindHost(t *testing.T) {
+	t.Run("network serving", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.Port = 7103
+		cfg.Server.GRPC.BindAddress = "10.9.9.9"
+		cfg.Server.REST.Enabled = true
+		cfg.Server.REST.BindAddress = "10.9.9.9"
+
+		qcfg := mustBuildQRDBConfig(t, cfg, false)
+		require.Equal(t, "10.9.9.9", qcfg.Server.Host, "the node binds the gRPC bind host")
+		assert.Equal(t, qcfg.Server.Host, eventIngestHost(cfg), "event_ingest advertises the host the node binds")
+	})
+	t.Run("not network serving", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.GRPC.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		cfg.Server.GRPC.BindAddress = " 10.9.9.9 "
+		require.False(t, cfg.NetworkServing())
+		assert.Equal(t, "10.9.9.9", eventIngestHost(cfg))
+	})
+	t.Run("wildcard kept for the per-request rewrite", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "10.1.2.3"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.BindAddress = "0.0.0.0"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		assert.Equal(t, "0.0.0.0", eventIngestHost(cfg))
+	})
+}
+
 // ---------------------------------------------------------------------------
 // buildXKMSCryptoOptions
 // ---------------------------------------------------------------------------
