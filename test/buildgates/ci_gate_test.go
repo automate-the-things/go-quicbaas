@@ -378,6 +378,7 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 //   - scoped: lint-gates, skipped when no changed file matches its pattern.
 //   - full: the ci-template's full-tier `if:` (fullTierIf).
 //   - nightly: schedule and workflow_dispatch only.
+//   - diff: pull_request and merge_group only (ci-template v1.80 gitleaks).
 func TestCIGateTiersMatchTheJobs(t *testing.T) {
 	body := readFile(t, ciWorkflowPath)
 	order, bodies := ciJobs(t, body)
@@ -425,8 +426,12 @@ func TestCIGateTiersMatchTheJobs(t *testing.T) {
 			if !strings.Contains(cond, "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')") {
 				t.Errorf("job %q is tagged nightly but its `if:` (%s) is not schedule and dispatch only", j, cond)
 			}
+		case "diff":
+			if !strings.Contains(cond, "(github.event_name == 'pull_request' || github.event_name == 'merge_group')") || !strings.Contains(cond, verdictRun) {
+				t.Errorf("job %q is tagged diff but its `if:` (%s) is not pull_request and merge_group only, on the guard's run", j, cond)
+			}
 		default:
-			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full or nightly",
+			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full, nightly or diff",
 				j, gateJobName, tiers[j])
 		}
 	}
