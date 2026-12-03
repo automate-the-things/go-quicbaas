@@ -15,8 +15,12 @@ package ociregistry
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -199,6 +203,11 @@ func (s *QuicBaaSStorage) StoreBlob(ctx context.Context, digest string, content 
 	}
 	if s.closed.Load() {
 		return RegistryClosedError{}
+	}
+	// Blobs are content-addressed and shared across repositories: bytes
+	// that do not hash to the digest would replace another image's content.
+	if actual := contentDigest(digest, content); actual != digest {
+		return DigestMismatchError{Expected: digest, Actual: actual}
 	}
 
 	key := s.blobKey(digest)
@@ -573,6 +582,24 @@ func (s *QuicBaaSStorage) validateDigest(digest string) error {
 		return InvalidDigestError{Digest: digest, Reason: "unsupported algorithm: " + parts[0]}
 	}
 	return nil
+}
+
+// contentDigest hashes content with the algorithm named by digest (already
+// checked by validateDigest) and returns the result in the same
+// "algorithm:hex" form.
+func contentDigest(digest string, content []byte) string {
+	algorithm, _, _ := strings.Cut(digest, ":")
+	var h hash.Hash
+	switch algorithm {
+	case "sha512":
+		h = sha512.New()
+	case "sha384":
+		h = sha512.New384()
+	default:
+		h = sha256.New()
+	}
+	h.Write(content)
+	return algorithm + ":" + hex.EncodeToString(h.Sum(nil))
 }
 
 // validateReference validates an image reference.

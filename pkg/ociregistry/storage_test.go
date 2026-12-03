@@ -147,8 +147,8 @@ func TestStoreBlob_Success(t *testing.T) {
 	storage, _ := NewQuicBaaSStorage(client)
 
 	ctx := context.Background()
-	digest := "sha256:abc123def456"
 	content := []byte("blob content")
+	digest := sha256Digest(content)
 
 	err := storage.StoreBlob(ctx, digest, content)
 	if err != nil {
@@ -252,13 +252,52 @@ func TestStoreBlob_StorageError(t *testing.T) {
 	storage, _ := NewQuicBaaSStorage(client)
 
 	ctx := context.Background()
-	err := storage.StoreBlob(ctx, "sha256:test123", []byte("content"))
+	err := storage.StoreBlob(ctx, sha256Digest([]byte("content")), []byte("content"))
 	if err == nil {
 		t.Fatal("expected error for storage failure")
 	}
 	var storageErr ErrStorageError
 	if !errors.As(err, &storageErr) {
 		t.Errorf("expected ErrStorageError, got %T", err)
+	}
+}
+
+// TestStoreBlob_DigestMismatchRefused: blobs are shared by digest, so bytes
+// that do not hash to the digest must not replace the stored content.
+func TestStoreBlob_DigestMismatchRefused(t *testing.T) {
+	client := newMockStorageClient()
+	storage, _ := NewQuicBaaSStorage(client)
+	ctx := context.Background()
+
+	original := []byte("original layer")
+	digest := sha256Digest(original)
+	if err := storage.StoreBlob(ctx, digest, original); err != nil {
+		t.Fatalf("StoreBlob original: %v", err)
+	}
+
+	for _, d := range []string{digest, "sha512:" + strings.Repeat("0", 128), "sha384:" + strings.Repeat("0", 96)} {
+		err := storage.StoreBlob(ctx, d, []byte("replacement"))
+		var mismatch DigestMismatchError
+		if !errors.As(err, &mismatch) || mismatch.Expected != d {
+			t.Fatalf("StoreBlob(%s) with other bytes error = %v, want DigestMismatchError", d, err)
+		}
+	}
+	got, err := storage.GetBlob(ctx, digest)
+	if err != nil {
+		t.Fatalf("GetBlob: %v", err)
+	}
+	if !bytes.Equal(got, original) {
+		t.Fatalf("blob under %s was replaced", digest)
+	}
+}
+
+// TestRegistryPutBlob_DigestMismatchRefused: the distribution path refuses
+// bytes that do not hash to the digest it is given.
+func TestRegistryPutBlob_DigestMismatchRefused(t *testing.T) {
+	reg := newTestRegistry(t)
+	err := reg.PutBlob(context.Background(), "apps/web", sha256Digest([]byte("claimed")), []byte("actual"))
+	if !errors.As(err, &DigestMismatchError{}) {
+		t.Fatalf("PutBlob with wrong digest error = %v, want DigestMismatchError", err)
 	}
 }
 
@@ -441,7 +480,7 @@ func TestBlobExists_Success(t *testing.T) {
 	storage, _ := NewQuicBaaSStorage(client)
 
 	ctx := context.Background()
-	digest := "sha256:exists"
+	digest := sha256Digest([]byte("content"))
 
 	// Initially should not exist
 	exists, err := storage.BlobExists(ctx, digest)
