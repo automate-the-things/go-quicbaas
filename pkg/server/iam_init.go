@@ -1006,14 +1006,14 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	}
 
 	// Look up the bootstrap admin user first-boot just created (or confirmed
-	// already exists). The adapter synthesizes the email deterministically, and
-	// on the create path it also remembers the record it wrote, so both lookups
-	// resolve the same user.
+	// already exists). On the create path the adapter remembers the record it
+	// wrote; otherwise the lookup is by username, the principal qrdb's first
+	// boot just verified. The email is mutable and may since belong to another
+	// account, so it never selects the admin.
 	adminTenantID := qrdbsdk.SystemTenantID
 	user := users.CreatedUser()
 	if user == nil {
-		adminEmail := users.EmailFor("admin", adminTenantID)
-		user, err = c.identityStore.GetUserByEmail(ctx, adminTenantID, adminEmail)
+		user, err = c.identityStore.GetUserByUsername(ctx, adminTenantID, bootstrapAdminUsername)
 		if err != nil {
 			return &FirstBootBootstrapError{Op: "lookup bootstrap admin user", Cause: err}
 		}
@@ -1363,6 +1363,12 @@ var ErrEmptyAdminCSR = errors.New("first-boot: configured admin CSR file is empt
 // disabled or being deleted). Reissuing a credential for it would deliver a
 // bundle and a super-admin grant nobody can log in with.
 var ErrBootstrapAdminUnusable = errors.New("first-boot: the existing bootstrap admin cannot authenticate")
+
+// bootstrapAdminUsername is the username go-qrdb's first boot creates and
+// verifies the platform admin by (go-qrdb user.BootstrapAdminUsername). A
+// re-entered boot resolves the admin by it, because the email is mutable and
+// may since belong to another account.
+const bootstrapAdminUsername = "admin"
 
 // BootstrapAdminUnusableError names the re-entered bootstrap admin that cannot
 // authenticate and the lifecycle state that stops it. First boot does not

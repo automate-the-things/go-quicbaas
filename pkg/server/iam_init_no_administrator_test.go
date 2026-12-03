@@ -866,6 +866,35 @@ func TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead(t *testin
 	assert.Len(t, active, 1)
 }
 
+// TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail pins that a
+// re-entered first boot resolves the bootstrap administrator by the username
+// go-qrdb's first boot verified, not by the configured email: the email is
+// mutable, and once it belongs to another account an email lookup would hand
+// that account the reissued credential and the super-admin grant.
+func TestFirstBootBootstrap_ReEntryResolvesTheAdminByUsernameNotEmail(t *testing.T) {
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	adminID := srv.bootstrapAdminUserID
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, adminID)
+	require.NoError(t, err)
+	oldEmail := admin.Email
+	moved := "admin-moved@example.test"
+	_, err = c.identityStore.UpdateUser(ctx, qrdbsdk.SystemTenantID, adminID, iam.UpdateUserOptions{Email: &moved})
+	require.NoError(t, err)
+	other := seedActiveUser(t, c, "ops", oldEmail)
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c))
+	assert.Equal(t, adminID, srv.bootstrapAdminUserID, "the re-entered boot must resolve the admin it verified")
+	active, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	assert.Equal(t, adminID, active[0].UserID, "the grant must go to the bootstrap admin, not the address's new owner")
+	otherNow, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, other.ID)
+	require.NoError(t, err)
+	assert.Empty(t, otherNow.SPKIThumbprint(), "no credential may be bound to the address's new owner")
+}
+
 // TestFirstBootBootstrap_CALessReEntryStillCompletes is the counterpart that
 // keeps the delivery check from over-firing.
 //
