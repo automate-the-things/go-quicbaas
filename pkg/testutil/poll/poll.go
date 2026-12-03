@@ -27,8 +27,8 @@ import (
 	"time"
 )
 
-// Interval is how often a condition is re-evaluated.
-const Interval = 5 * time.Millisecond
+// interval is how often a condition is re-evaluated.
+const interval = 5 * time.Millisecond
 
 // Wait evaluates cond until it returns true or timeout passes, and reports
 // whether cond held. cond is always evaluated at least once. Wait reports
@@ -46,7 +46,7 @@ func Wait(timeout time.Duration, cond func() bool) bool {
 		if !started.Before(deadline) {
 			return false
 		}
-		wait := Interval
+		wait := interval
 		if left := time.Until(deadline); left < wait {
 			wait = left
 		}
