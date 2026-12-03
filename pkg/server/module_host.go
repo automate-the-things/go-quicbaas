@@ -567,16 +567,42 @@ func (c *routeClaims) insert(module string, r moduleRoute) (err error) {
 
 // seed records a route already mounted on the node. Overlap between the
 // modules quicbaas itself composes predates the host seam and is go-qrdb's to
-// police, so a seeded route never fails: the claimant first in claim
-// precedence (inClaimPrecedence) keeps ownership and later ones are silently
-// absorbed.
+// police, so a seeded overlap never fails: the claimant first in claim
+// precedence (inClaimPrecedence) keeps ownership, also when chi folds a
+// renamed parameter into its shape, and later ones are silently absorbed.
 func (c *routeClaims) seed(module string, r moduleRoute) error {
+	before, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
 	if err := c.insert(module, r); err != nil {
 		return err
 	}
+	after, err := c.routeSet()
+	if err != nil {
+		return &HostModuleRouterInspectionError{Module: module, Cause: err}
+	}
+
 	key := r.method + " " + r.pattern
-	if _, taken := c.owners[key]; !taken {
+	if len(after) > len(before) {
 		c.owners[key] = moduleClaim{module: module, pattern: r.pattern}
+		return nil
+	}
+
+	// chi folded this registration into a shape the shadow already held
+	// (e.g. /devices/{name} onto /devices/{id}) and kept this spelling. The
+	// earlier module still owns the shape: carry its claim from the key
+	// that vanished over to the surviving key. An identical spelling
+	// vanishes nothing and keeps its owner as is.
+	for k := range before {
+		if _, survived := after[k]; survived {
+			continue
+		}
+		if prior, ok := c.owners[k]; ok {
+			delete(c.owners, k)
+			c.owners[key] = prior
+		}
+		break
 	}
 	return nil
 }
