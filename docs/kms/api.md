@@ -112,8 +112,10 @@ today belong to the implementation being removed; they are defined by
 `POST /api/v1/crypto/sign/{name}`, the gRPC `SignRequest` and the MCP
 `quicbaas_crypto_sign` tool accept `padding` (`PKCS1V15`, the default, or
 `PSS`, RSA keys only), `pss_salt_length` (bytes; 0 means the hash length; -1 means automatic: the signer chooses, capped at the hash length in FIPS mode) and
-`mgf1_hash` (empty or equal to `hash_algorithm`). PSS verify is not supported
-yet.
+`mgf1_hash` (empty or equal to `hash_algorithm`). PSS signing runs on the
+software backend only: a PSS request for a key on any other backend (PKCS#11,
+TPM 2.0, cloud KMS and the rest) is refused as invalid input, and a missing
+key is not found on every backend. PSS verify is not supported yet.
 
 Path parameters URL-encode hierarchical key names
 (`tenant-123%2Fprod%2Fdb-key`).
