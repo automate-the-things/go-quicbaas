@@ -134,7 +134,7 @@ func (h *turnAdmissionHold) release(ctx context.Context) {
 // consumption is in neither the ledger nor the shared pending list, so every
 // node refuses the account's turns until it is. If the mark fails the record
 // still expires after the TTL, and an expired record refuses as well.
-func (h *turnAdmissionHold) keep(ctx context.Context) {
+func (h *turnAdmissionHold) keep(ctx context.Context, entry ConsumptionEntry) {
 	if h == nil {
 		return
 	}
@@ -147,7 +147,7 @@ func (h *turnAdmissionHold) keep(ctx context.Context) {
 	}
 	rctx, cancel := recordingContext(ctx)
 	defer cancel()
-	next, err := h.store.MarkTurnAdmissionUnrecorded(rctx, h.tenantID, h.accountID, h.sessionID, h.raw)
+	next, err := h.store.KeepTurnAdmission(rctx, h.tenantID, h.accountID, h.sessionID, h.raw, entry)
 	if err != nil {
 		h.warnf("orchestration: turn admission not marked unrecorded; other nodes refuse the account once it expires: session=%s account=%s err=%s",
 			h.sessionID, h.accountID, err.Error())

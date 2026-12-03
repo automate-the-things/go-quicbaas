@@ -15,6 +15,7 @@ package orchestration
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"sync/atomic"
 	"testing"
@@ -223,6 +224,82 @@ func TestPromptSession_AFailedMarkerAndLedgerWriteOnOneNodeRefusesOtherSessionsO
 	assertNoTurnAdmissions(t, ctx, harness.ledger)
 }
 
+func TestPromptSession_NodeBReconcilesTheTurnNodeAKeptWhenNodeAIsGone(t *testing.T) {
+	harness := newTurnSpendHarness(t, true)
+	shared, ok := harness.ledger.(pendingConsumptionStore)
+	if !ok {
+		t.Fatalf("ledger %T keeps no shared pending list", harness.ledger)
+	}
+	ledgerA := &markFailingLedger{
+		sharedFlakyLedger:  &sharedFlakyLedger{flakyLedger: &flakyLedger{ConsumptionLedger: harness.ledger}, shared: shared},
+		turnAdmissionStore: harness.ledger.(turnAdmissionStore),
+	}
+	harness.service.SetConsumptionLedger(ledgerA)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	s1 := harness.spawn(t, ctx)
+	s2 := harness.spawnAt(t, ctx, "/work2")
+	harness.spendAccount1(t, 950)
+
+	var turns atomic.Int32
+	harness.backend.beforePrompt = func() { turns.Add(1) }
+
+	ledgerA.failing.Store(true)
+	ledgerA.markFailing.Store(true)
+	if err := harness.prompt(ctx, s1); err != nil {
+		t.Fatalf("turn through node a = %v, want it admitted under the cap", err)
+	}
+	// Node a is gone: its drainer stops and it never prompts again.
+	harness.service.pendingLedger.stopDrainer()
+
+	// Age the record node a kept past its expiry.
+	kvLedger, ok := harness.ledger.(*kvConsumptionLedger)
+	if !ok {
+		t.Fatalf("ledger %T is not the KV ledger", harness.ledger)
+	}
+	key, err := kvLedger.turnAdmissionKey("tenant-a", "acct-1", s1)
+	if err != nil {
+		t.Fatalf("admission key: %v", err)
+	}
+	raw, err := kvLedger.kv.Get(ctx, key)
+	if err != nil {
+		t.Fatalf("read the kept admission: %v", err)
+	}
+	rec := decodeAdmissionForTest(t, raw)
+	if !rec.Unrecorded || rec.Entry == nil {
+		t.Fatalf("kept admission = unrecorded %v entry %v, want it kept with its entry", rec.Unrecorded, rec.Entry != nil)
+	}
+	rec.ExpiresAt = time.Now().UTC().Add(-time.Second)
+	aged, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("encode the aged admission: %v", err)
+	}
+	if swapped, err := kvLedger.swapper.CompareAndSwap(ctx, key, raw, aged); err != nil || !swapped {
+		t.Fatalf("age the kept admission = %v, %v", swapped, err)
+	}
+
+	nodeB := newTurnSpendNodeB(t, harness, NewAgentStore(harness.kv), s2)
+	nodeB.SetConsumptionLedger(harness.ledger)
+	t.Cleanup(func() { nodeB.pendingLedger.stopDrainer() })
+	_, err = nodeB.PromptSession(ctx, &PromptSessionRequest{
+		SessionID: s2, Backend: "usage", ProjectID: "proj-1", Prompt: "do the thing",
+	})
+	var exhausted *AccountQuotaExhaustedError
+	if !stderrors.As(err, &exhausted) {
+		t.Fatalf("turn through node b = %v, want an *AccountQuotaExhaustedError — node b must record node a's kept turn", err)
+	}
+	if got := turns.Load(); got != 1 {
+		t.Errorf("backend ran %d turns, want 1", got)
+	}
+	usage, err := kvLedger.WindowUsage(ctx, "tenant-a", "acct-1", time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(time.Minute))
+	if err != nil {
+		t.Fatalf("WindowUsage: %v", err)
+	}
+	if usage.TotalTokens != 1100 {
+		t.Errorf("ledger tokens on acct-1 = %d, want 1100 — node a's kept turn recorded once", usage.TotalTokens)
+	}
+	assertNoTurnAdmissions(t, ctx, harness.ledger)
+}
+
 // admissionFaultLedger forwards everything to the KV ledger, but its
 // admission store cannot be reached.
 type admissionFaultLedger struct {
@@ -419,8 +496,8 @@ func TestRecordLedgerEntry_AConcurrentRetryThatStoresTheEntryLeavesNoKeptAdmissi
 		entry.AccountID = "acct-1"
 		return entry
 	}
-	newHold := func(sessionID string) *turnAdmissionHold {
-		raw, err := kv.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", sessionID, "node-a/turn-1", time.Now().UTC())
+	newHold := func(entryID, sessionID string) *turnAdmissionHold {
+		raw, err := kv.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", sessionID, "node-a/"+entryID, time.Now().UTC())
 		if err != nil {
 			t.Fatalf("AcquireTurnAdmission(%s): %v", sessionID, err)
 		}
@@ -457,7 +534,7 @@ func TestRecordLedgerEntry_AConcurrentRetryThatStoresTheEntryLeavesNoKeptAdmissi
 
 	// The concurrent retry stores the entry while the original write, its
 	// marker failed, is in flight; then the original write fails.
-	done := write(newEntry("e-race", "sess-race"), newHold("sess-race"))
+	done := write(newEntry("e-race", "sess-race"), newHold("e-race", "sess-race"))
 	failed, err := svc.retryPendingEntries(ctx, svc.pendingLedger.all())
 	if failed != 0 || err != nil {
 		t.Fatalf("concurrent retry = %d failed, %v; want it stored", failed, err)
@@ -482,7 +559,7 @@ func TestRecordLedgerEntry_AConcurrentRetryThatStoresTheEntryLeavesNoKeptAdmissi
 	ledger.calls.Store(0)
 	ledger.held = make(chan struct{}, 1)
 	ledger.release = make(chan struct{})
-	finish(write(newEntry("e-race-2", "sess-race-2"), newHold("sess-race-2")))
+	finish(write(newEntry("e-race-2", "sess-race-2"), newHold("e-race-2", "sess-race-2")))
 	if !svc.pendingLedger.isUnmarked("e-race-2") {
 		t.Errorf("no unmarked hold kept for an entry in neither the ledger nor the shared list")
 	}
