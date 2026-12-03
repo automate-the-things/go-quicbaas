@@ -269,9 +269,11 @@ func (s *Server) HandleCryptoSign(w http.ResponseWriter, r *http.Request) {
 		MGF1Hash:      reqBody.MGF1Hash,
 	}
 
-	cryptoService := s.service.(interface {
-		Sign(ctx context.Context, req *service.SignRequest) (*service.SignResponse, error)
-	})
+	cryptoService := s.service.Crypto()
+	if cryptoService == nil {
+		RespondServiceUnavailable(w, r, "crypto service is not available")
+		return
+	}
 
 	resp, err := cryptoService.Sign(ctx, req)
 	if err != nil {
