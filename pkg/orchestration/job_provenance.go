@@ -138,6 +138,26 @@ func ArtifactBaseName(name string) string {
 	return name
 }
 
+// RunSummaryArtifactName is the base name of the run summary artifact the
+// SDLC runner records for each attempt. Only the runner writes it: an API
+// submission under this name is refused, so no caller can plant a summary
+// that an outcome comment would publish.
+const RunSummaryArtifactName = "run_summary"
+
+// RefuseReservedArtifacts refuses an API artifact submission that names an
+// artifact only the runner may write. The refusal unwraps to ErrInvalidInput.
+func RefuseReservedArtifacts(artifacts []Artifact) error {
+	for i := range artifacts {
+		if ArtifactBaseName(artifacts[i].Name) == RunSummaryArtifactName {
+			return &InputValidationError{
+				Field:   "artifacts[" + strconv.Itoa(i) + "].name",
+				Message: "the " + RunSummaryArtifactName + " artifact is recorded by the runner and cannot be submitted",
+			}
+		}
+	}
+	return nil
+}
+
 // artifactMetadataNumber, artifactMetadataState and artifactMetadataBranch are
 // the metadata keys the pull-request artifact carries.
 const (

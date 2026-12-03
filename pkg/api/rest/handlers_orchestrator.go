@@ -2232,6 +2232,10 @@ func (s *Server) HandleOrchestratorSubmitArtifacts(w http.ResponseWriter, r *htt
 	tenantID := r.URL.Query().Get("tenant_id")
 	ctx = orchestration.ContextWithTenant(ctx, tenantID)
 
+	if err := orchestration.RefuseReservedArtifacts(artifacts); err != nil {
+		handleOrchestratorError(w, r, err)
+		return
+	}
 	if err := agentSvc.SubmitTaskArtifacts(ctx, tenantID, taskID, artifacts); err != nil {
 		handleOrchestratorError(w, r, err)
 		return
