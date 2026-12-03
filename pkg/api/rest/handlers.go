@@ -26,7 +26,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -1346,12 +1345,7 @@ func isLeaderLoss(err error) bool {
 	if iam.IsReplayUnsafe(err) {
 		return false
 	}
-	var transportErr *qrdbtransport.NotLeaderError
-	if stderrors.As(err, &transportErr) {
-		return true
-	}
-	var serviceErr *qrdbservice.NotLeaderError
-	return stderrors.As(err, &serviceErr)
+	return iam.IsLeaderLoss(err)
 }
 
 // handleServiceError handles service errors and responds appropriately.

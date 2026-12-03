@@ -185,6 +185,62 @@ type DefaultTenantManager struct {
 	// tenant. The slice is append-only at wiring time (server init) before
 	// the manager is shared, so reads during CreateTenant need no lock.
 	createdObservers []TenantCreatedObserver
+
+	// seedRetryWait waits d between two attempts of a seed step that lost
+	// its qrdb leader. Nil means a timer wait that ends early with ctx.Err()
+	// when ctx ends; tests replace it to run without sleeping.
+	seedRetryWait func(ctx context.Context, d time.Duration) error
+}
+
+// Bounds of CreateTenant's seed retry on a leader loss: up to
+// tenantSeedAttempts calls, waiting tenantSeedFirstWait before the second
+// and doubling after each, never more than tenantSeedMaxWait in total.
+const (
+	tenantSeedAttempts  = 5
+	tenantSeedFirstWait = 200 * time.Millisecond
+	tenantSeedMaxWait   = 3 * time.Second
+)
+
+// seedWithLeaderRetry runs seed and, while it fails with a leader loss that is
+// not replay-unsafe, waits and runs it again, a bounded number of times. Both
+// seeders are idempotent (the prompt seeder deletes its own writes on
+// failure), so a re-run is safe. Any other error, exhaustion of the
+// attempts, or the end of ctx during a wait returns the last seed error, and
+// the caller's rollback then runs.
+func (m *DefaultTenantManager) seedWithLeaderRetry(ctx context.Context, seed func(context.Context) error) error {
+	wait := m.seedRetryWait
+	if wait == nil {
+		wait = timerWait
+	}
+	delay := tenantSeedFirstWait
+	var waited time.Duration
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = seed(ctx)
+		if err == nil || attempt >= tenantSeedAttempts || !IsLeaderLoss(err) || IsReplayUnsafe(err) {
+			return err
+		}
+		if waited+delay > tenantSeedMaxWait {
+			delay = tenantSeedMaxWait - waited
+		}
+		if waitErr := wait(ctx, delay); waitErr != nil {
+			return err
+		}
+		waited += delay
+		delay *= 2
+	}
+}
+
+// timerWait waits d, or returns ctx.Err() when ctx ends first.
+func timerWait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // AddSettingsObserver registers an observer notified after each successful
@@ -346,7 +402,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// about, and a seeding failure fails the whole creation rather than
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
-		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
+		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+		}); err != nil {
 			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, err, m.rollbackCreate(ctx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
@@ -356,7 +414,9 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// whose prompts could not be copied is refused rather than created half
 	// configured, the same reasoning as the roles above.
 	if m.promptSeeder != nil {
-		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
+		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+			return m.promptSeeder.SeedTenant(ctx, tenantID)
+		}); err != nil {
 			// The roles seeded above are this creation's own step to undo,
 			// innermost first: the tenant's deletion would not remove them.
 			var unseed error
