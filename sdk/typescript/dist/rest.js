@@ -1082,20 +1082,40 @@ class RestTimeSeriesClient {
             }),
         });
     }
-    // query maps to POST /api/v1/timeseries/query
+    // query maps to POST /api/v1/timeseries/query. The body carries only the
+    // defined fields of TSQueryRequest (start_time/end_time are RFC 3339).
     async query(req) {
-        const raw = await this.fetchJSON('/api/v1/timeseries/query', { method: 'POST', body: JSON.stringify(req) });
-        return { points: raw.points ?? [], count: raw.count ?? 0 };
+        const body = {};
+        for (const [k, v] of Object.entries(req)) {
+            if (v !== undefined)
+                body[k] = v;
+        }
+        const raw = await this.fetchJSON('/api/v1/timeseries/query', { method: 'POST', body: JSON.stringify(body) });
+        const points = raw?.points ?? [];
+        const out = { points, count: points.length };
+        if (raw?.aggregated_value !== undefined && raw.aggregated_value !== null) {
+            out.aggregated_value = raw.aggregated_value;
+        }
+        if (raw?.grouped_results)
+            out.grouped_results = raw.grouped_results;
+        return out;
     }
     // listMetrics maps to GET /api/v1/timeseries/metrics
     async listMetrics() {
         const raw = await this.fetchJSON('/api/v1/timeseries/metrics');
         return raw.metrics ?? [];
     }
-    // deleteSeries maps to DELETE /api/v1/timeseries/series
-    async deleteSeries(metric) {
-        await this.fetchJSON(`/api/v1/timeseries/series?metric=${encodeURIComponent(metric)}`, {
+    // deleteSeries maps to DELETE /api/v1/timeseries/series with a JSON body
+    // {metric, tags?, start_time?, end_time?}.
+    async deleteSeries(metric, opts) {
+        const body = { metric };
+        for (const [k, v] of Object.entries(opts ?? {})) {
+            if (v !== undefined)
+                body[k] = v;
+        }
+        await this.fetchJSON('/api/v1/timeseries/series', {
             method: 'DELETE',
+            body: JSON.stringify(body),
         });
     }
 }
