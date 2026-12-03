@@ -95,6 +95,73 @@ func TestIdentityStore_UpdateUser_DoesNotRestoreAConcurrentRevoke(t *testing.T) 
 	}
 }
 
+// TestIdentityStore_RoleChange_DoesNotUndoAConcurrentDisable pins that
+// AssignRole and RevokeRole write only the role list: a disable stored
+// between their read and their write stays.
+func TestIdentityStore_RoleChange_DoesNotUndoAConcurrentDisable(t *testing.T) {
+	cases := []struct {
+		name      string
+		change    func(ctx context.Context, store *iam.IdentityStore, id uint64) error
+		wantRoles []string
+	}{
+		{
+			name: "assign",
+			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) error {
+				return store.AssignRole(ctx, testTenant, id, "role-ops")
+			},
+			wantRoles: []string{"role-admin", "role-ops"},
+		},
+		{
+			name: "revoke",
+			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) error {
+				return store.RevokeRole(ctx, testTenant, id, "role-admin")
+			},
+			wantRoles: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fake := newFakeUserServicer()
+			storage := newTestUserStorage(t, fake)
+
+			user := newTestUser()
+			user.Roles = []string{"role-admin"}
+			if err := storage.CreateUser(ctx, user); err != nil {
+				t.Fatalf("CreateUser: %v", err)
+			}
+			id := user.ID
+
+			roles := iam.NewMemoryStorage()
+			wrapped := &staleReadStorage{QRDBUserStorage: storage}
+			store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: wrapped, RoleStorage: roles})
+			if _, err := store.CreateRole(ctx, testTenant, iam.CreateRoleOptions{ID: "role-ops", Name: "Ops"}); err != nil {
+				t.Fatalf("CreateRole: %v", err)
+			}
+			wrapped.afterGet = func() {
+				fake.users[id].Lifecycle = qrdbsdk.LifecycleDisabled
+			}
+
+			if err := tc.change(ctx, store, id); err != nil {
+				t.Fatalf("role change: %v", err)
+			}
+
+			got := fake.users[id]
+			if got.Lifecycle != qrdbsdk.LifecycleDisabled {
+				t.Errorf("Lifecycle = %q, want %q to survive the role change", got.Lifecycle, qrdbsdk.LifecycleDisabled)
+			}
+			if len(got.RoleIDs) != len(tc.wantRoles) {
+				t.Fatalf("RoleIDs = %v, want %v", got.RoleIDs, tc.wantRoles)
+			}
+			for i, r := range tc.wantRoles {
+				if got.RoleIDs[i] != r {
+					t.Errorf("RoleIDs = %v, want %v", got.RoleIDs, tc.wantRoles)
+				}
+			}
+		})
+	}
+}
+
 func TestQRDBUserStorage_UpdateUserFields_SendsOnlyNamedFields(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeUserServicer()
