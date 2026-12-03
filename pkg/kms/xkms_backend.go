@@ -1268,53 +1268,66 @@ func pssSaltLengthOption(saltLength int) (int, error) {
 // signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
 // refused with ErrPSSSaltLength. Non-RSA keys, and backends
 // pssBackendSupported does not list, are refused with ErrPSSNotSupported.
-func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error) {
+func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
 	if !pssBackendSupported(kb.backendType) {
-		return nil, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
+		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
 	}
 	salt, err := pssSaltLengthOption(saltLength)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	if !kb.IsAvailable(ctx) {
-		return nil, ErrBackendNotReady
+		return nil, 0, ErrBackendNotReady
 	}
 	if err := refuseReservedKeyName("XKMSBackend.SignPSS", keyID); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	meta, err := kb.GetKeyMetadata(ctx, keyID)
 	if err != nil {
-		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.SignPSS", err)
+		return nil, 0, api.NewKeyMetadataRetrievalError("XKMSBackend.SignPSS", err)
 	}
 	// PSS is an RSA scheme: refuse any other key before a signer is looked
 	// up, since an unknown algorithm would otherwise resolve to the RSA
 	// signing identity of the same name.
 	if kb.isSymmetricAlgorithm(meta.Algorithm) || !strings.HasPrefix(strings.ToUpper(meta.Algorithm), "RSA") {
-		return nil, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
-	}
-	if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
-		return nil, err
+		return nil, 0, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
 	}
 
-	kid := kb.buildSigningKeyID(keyID, meta.Algorithm)
+	// Sign with the current version: a rotated key's newest material lives
+	// under its versioned name, which must be this key's own version.
+	version := meta.Version
+	signingKeyID := keyID
+	if version > 1 {
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+			return nil, 0, err
+		}
+		signingKeyID = kb.buildVersionedKeyID(keyID, version)
+	} else {
+		version = 1
+		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
+			return nil, 0, err
+		}
+	}
+
+	kid := kb.buildSigningKeyID(signingKeyID, meta.Algorithm)
 
 	signer, err := xkms.SignerByID(ctx, kid)
 	if err != nil {
-		return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		return nil, 0, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
 	}
 
 	if _, ok := signer.Public().(*rsa.PublicKey); !ok {
-		return nil, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
+		return nil, 0, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
 	}
 
 	sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: salt, Hash: hash})
 	if err != nil {
-		return nil, api.NewSigningOperationError("XKMSBackend.SignPSS", err)
+		return nil, 0, api.NewSigningOperationError("XKMSBackend.SignPSS", err)
 	}
 
-	return sig, nil
+	return sig, version, nil
 }
 
 // Verify verifies a digital signature.
