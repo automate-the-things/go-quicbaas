@@ -207,14 +207,39 @@ func TestUpdateUser_LifecycleChangeWithoutPermissionIsForbidden(t *testing.T) {
 	}
 }
 
-func TestUserRoles_UnwiredAuthorizerIsForbidden(t *testing.T) {
+func TestUserRoles_UnwiredAuthorizerIsUnavailable(t *testing.T) {
 	f := newRoleAssignFixture(t, false)
 	f.handler.server.SetBarrierScopeAuthorizer(nil)
 
 	w := f.updateUser(`{"roles":["` + roleAssignAdminRole + `"]}`)
 
-	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Empty(t, f.storedRoles(t))
+}
+
+// TestUserRoles_UnavailableAuthorizerIsNotADenial pins that an authorizer
+// that cannot decide answers 503 and a denial answers 403; the update runs
+// in neither case.
+func TestUserRoles_UnavailableAuthorizerIsNotADenial(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{name: "unavailable", err: &BarrierScopeAuthorizerUnavailableError{Reason: "not ready"}, code: http.StatusServiceUnavailable},
+		{name: "denied", err: &qrdbsdk.PermissionDeniedError{}, code: http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRoleAssignFixture(t, false)
+			f.authz.err = tc.err
+
+			w := f.updateUser(`{"roles":["` + roleAssignAdminRole + `"]}`)
+
+			assert.Equal(t, tc.code, w.Code, w.Body.String())
+			assert.Empty(t, f.storedRoles(t), "the update ran without a decision")
+		})
+	}
 }
 
 // unassignDeniedAuthorizer records every decision in its stub and refuses
