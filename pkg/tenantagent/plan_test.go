@@ -383,6 +383,51 @@ func TestClearPlan(t *testing.T) {
 	}
 }
 
+func TestClearPlan_RefusesAnInactiveAppointment(t *testing.T) {
+	t.Parallel()
+
+	for name, demote := range map[string]func(t *testing.T, f *planFixture, ctx context.Context){
+		"retiring": func(t *testing.T, f *planFixture, ctx context.Context) {
+			t.Helper()
+			if _, err := f.store.BeginRetireTenantAgent(ctx, "tenant-a", time.Time{}); err != nil {
+				t.Fatalf("BeginRetireTenantAgent() error = %v", err)
+			}
+		},
+		"enrolling": func(t *testing.T, f *planFixture, ctx context.Context) {
+			t.Helper()
+			if err := f.store.DeleteTenantAgent(ctx, "tenant-a"); err != nil {
+				t.Fatalf("DeleteTenantAgent() error = %v", err)
+			}
+			if err := f.store.CreateTenantAgent(ctx, "tenant-a", &orchestration.TenantAgent{
+				Agent: orchestration.AgentRefTo("lead-1"), Principal: "tenant-agent-a", SigningKeyID: tenantagent.SigningKeyFor("tenant-a"),
+				State: orchestration.TenantAgentEnrolling, ClaimID: "claim-1",
+			}); err != nil {
+				t.Fatalf("CreateTenantAgent() error = %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			f := newPlanFixture(t, "tenant-a")
+			f.appoint(t, "tenant-a", "tenant-agent-a")
+			addProject(t, f.projects, "tenant-a", "go-quicbaas")
+			ctx := context.Background()
+			if _, err := f.planner.SetPlan(ctx, "tenant-a", planRequest(0, "go-quicbaas")); err != nil {
+				t.Fatalf("SetPlan() error = %v", err)
+			}
+			demote(t, f, ctx)
+
+			if err := f.planner.ClearPlan(ctx, "tenant-a"); !errors.Is(err, tenantagent.ErrNotAppointed) {
+				t.Fatalf("ClearPlan(%s) error = %v, want ErrNotAppointed", name, err)
+			}
+			if _, err := f.plans.GetTenantPlan(ctx, "tenant-a"); err != nil {
+				t.Fatalf("GetTenantPlan() after refused clear error = %v, want the plan kept", err)
+			}
+		})
+	}
+}
+
 func TestRetire_KeepsThePlan(t *testing.T) {
 	t.Parallel()
 

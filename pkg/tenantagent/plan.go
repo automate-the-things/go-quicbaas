@@ -114,8 +114,9 @@ func (p *Planner) SetPlan(ctx context.Context, tenantID string, req PlanRequest)
 	return p.GetPlan(ctx, tenant)
 }
 
-// requireAppointment returns tenant's standing appointment, or an error
-// wrapping ErrNotAppointed when there is none.
+// requireAppointment returns tenant's standing, active appointment, or an
+// error wrapping ErrNotAppointed when there is none or it is still enrolling
+// or already retiring.
 func (p *Planner) requireAppointment(ctx context.Context, tenant string) (*orchestration.TenantAgent, error) {
 	held, err := p.agent.store.GetTenantAgent(ctx, tenant)
 	if err != nil {
@@ -123,6 +124,9 @@ func (p *Planner) requireAppointment(ctx context.Context, tenant string) (*orche
 			return nil, fmt.Errorf("%w: %w", ErrNotAppointed, err)
 		}
 		return nil, err
+	}
+	if !held.IsActive() {
+		return nil, fmt.Errorf("%w: appointment is %s", ErrNotAppointed, held.State)
 	}
 	return held, nil
 }
