@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"fmt"
 	"strings"
 )
 
@@ -44,6 +45,31 @@ type HostAppraiser interface {
 	// names. A returned error means the appraisal could not run; a verdict
 	// that the evidence fails is reported in the HostAppraisal.
 	AppraiseHost(ctx context.Context, evidence *HostEvidence) (*HostAppraisal, error)
+}
+
+// LaunchApprover is implemented by a HostAppraiser that can approve a launch
+// measurement before the runtime extends it. Extending a PCR cannot be
+// undone, and every later appraisal checks every launch logged on that
+// register, so an unapproved configuration must be refused before the
+// extend rather than found after it.
+type LaunchApprover interface {
+	// ApproveLaunch returns nil when the signed reference values name list
+	// the from-reset value of measurement on pcr in bank, the hash of the
+	// PCR bank the host quotes. Otherwise, including when the reference
+	// values do not name pcr, it returns a refusal, a *LaunchNotApprovedError
+	// when the reference values could be read.
+	ApproveLaunch(ctx context.Context, name string, pcr int, bank crypto.Hash, measurement []byte) error
+}
+
+// LaunchNotApprovedError reports that the signed reference values do not
+// approve a launch measurement on a PCR.
+type LaunchNotApprovedError struct {
+	ReferenceValues string
+	PCR             int
+}
+
+func (e *LaunchNotApprovedError) Error() string {
+	return fmt.Sprintf("launch measurement on PCR %d is not approved by the signed reference values %q", e.PCR, e.ReferenceValues)
 }
 
 // HostEvidence is the bound host evidence a TPMAttestingRuntime hands to its

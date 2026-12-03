@@ -92,6 +92,10 @@ func TestTPMAttestingRuntime_MeasurementLog(t *testing.T) {
 			}
 			register = expectedExtend(register, measurement)
 			digests = append(digests, attestationtest.PCRDigest{Index: uint32(MeasurementPCRDefault), Hash: crypto.SHA256, Value: register})
+			// The Verifier approves each launch before its extend by the
+			// launch's from-reset value.
+			digests = append(digests, attestationtest.PCRDigest{Index: uint32(MeasurementPCRDefault), Hash: crypto.SHA256,
+				Value: expectedExtend(make([]byte, sha256.Size), measurement)})
 		}
 		tpm := newFakeHostTPM()
 		rt, _ := newAttestingTestRuntimeDigests(t, tpm, digests)
@@ -286,9 +290,13 @@ func TestTPMAttestingRuntime_AttestReplaysMeasurementLog(t *testing.T) {
 		tpm := newFakeHostTPM()
 		before := bytes.Repeat([]byte{0x5A}, sha256.Size)
 		tpm.setPCR(uint32(MeasurementPCRDefault), before)
-		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
-			7:                             zero,
-			uint32(MeasurementPCRDefault): expectedExtend(before, measurement),
+		// The reference approves the launch's from-reset value too, so the
+		// launch passes the Verifier's pre-extend approval and reaches the
+		// register check.
+		rt, base := newAttestingTestRuntimeDigests(t, tpm, []attestationtest.PCRDigest{
+			{Index: 7, Hash: crypto.SHA256, Value: zero},
+			{Index: uint32(MeasurementPCRDefault), Hash: crypto.SHA256, Value: expectedExtend(before, measurement)},
+			{Index: uint32(MeasurementPCRDefault), Hash: crypto.SHA256, Value: expectedExtend(zero, measurement)},
 		})
 		_, err := rt.Run(t.Context(), spec)
 		if !errors.Is(err, ErrMeasurementFailed) || !errors.Is(err, ErrMeasurementRegisterNotReset) {
