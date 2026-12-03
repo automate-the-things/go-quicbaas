@@ -89,6 +89,100 @@ func TestBackendProviderStorage_UpdateDeleteList(t *testing.T) {
 	}
 }
 
+// providerWriteRaceKV runs interfere once, just before the first write to
+// key, by Put or by CompareAndSwap, so a test can change the record between
+// a writer's read and its write.
+type providerWriteRaceKV struct {
+	*routingTestKV
+	key       string
+	interfere func(ctx context.Context, inner *routingTestKV)
+}
+
+func (k *providerWriteRaceKV) race(ctx context.Context, key string) {
+	if f := k.interfere; f != nil && key == k.key {
+		k.interfere = nil
+		f(ctx, k.routingTestKV)
+	}
+}
+
+func (k *providerWriteRaceKV) Put(ctx context.Context, key string, value []byte) error {
+	k.race(ctx, key)
+	return k.routingTestKV.Put(ctx, key, value)
+}
+
+func (k *providerWriteRaceKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.race(ctx, key)
+	return k.routingTestKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+func newProviderWriteRaceStore(t *testing.T) (*BackendProviderStorage, *providerWriteRaceKV, context.Context) {
+	t.Helper()
+	inner := newRoutingTestKV()
+	inner.barrierTenant("acme")
+	kv := &providerWriteRaceKV{routingTestKV: inner, key: providerRecKey("p1")}
+	store := NewBackendProviderStorage(kv)
+	ctx := context.Background()
+	if err := store.CreateProvider(ctx, testProvider("acme", "p1", "Okta")); err != nil {
+		t.Fatalf("CreateProvider: %v", err)
+	}
+	return store, kv, tenantctx.WithTenant(ctx, "acme")
+}
+
+// TestSetProviderDeletePending_DoesNotRestoreAChangedProvider checks that
+// the deletion marker does not write back the provider it read: a change
+// made between its read and its write is kept, and the marker still lands.
+func TestSetProviderDeletePending_DoesNotRestoreAChangedProvider(t *testing.T) {
+	store, kv, tctx := newProviderWriteRaceStore(t)
+	kv.interfere = func(ctx context.Context, inner *routingTestKV) {
+		changed, err := store.GetProvider(ctx, "acme", "p1")
+		if err != nil {
+			t.Fatalf("GetProvider: %v", err)
+		}
+		changed.ClientID = "changed-client"
+		data, err := json.Marshal(changed)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if err := inner.Put(tctx, providerRecKey("p1"), data); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+	}
+
+	if err := store.SetProviderDeletePending(context.Background(), "acme", "p1", true); err != nil {
+		t.Fatalf("SetProviderDeletePending: %v", err)
+	}
+	got, err := store.GetProvider(context.Background(), "acme", "p1")
+	if err != nil {
+		t.Fatalf("GetProvider: %v", err)
+	}
+	if got.ClientID != "changed-client" {
+		t.Fatalf("ClientID = %q, want the concurrent change kept", got.ClientID)
+	}
+	if !got.DeletePending {
+		t.Fatal("DeletePending = false, want the marker set")
+	}
+}
+
+// TestSetProviderDeletePending_DeletedProviderStaysDeleted checks that the
+// deletion marker does not bring back a provider deleted between its read
+// and its write.
+func TestSetProviderDeletePending_DeletedProviderStaysDeleted(t *testing.T) {
+	store, kv, tctx := newProviderWriteRaceStore(t)
+	kv.interfere = func(_ context.Context, inner *routingTestKV) {
+		if err := inner.Delete(tctx, providerRecKey("p1")); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+	}
+
+	err := store.SetProviderDeletePending(context.Background(), "acme", "p1", false)
+	if !errors.Is(err, ErrProviderNotFound) {
+		t.Fatalf("SetProviderDeletePending err = %v, want ErrProviderNotFound", err)
+	}
+	if _, err := store.GetProvider(context.Background(), "acme", "p1"); !errors.Is(err, ErrProviderNotFound) {
+		t.Fatalf("GetProvider err = %v, want the deleted provider to stay deleted", err)
+	}
+}
+
 // UpdateLink reconciles external + user indexes; DeleteLink clears everything.
 func TestBackendFederationStorage_UpdateDeleteLink(t *testing.T) {
 	kv := newRoutingTestKV()
