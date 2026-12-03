@@ -148,6 +148,39 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			notInBody:  []string{"t1", "not leader", "DeleteTenant"},
 		},
 		{
+			name: "a7_user_rollback_over_unavailable_not_retryable",
+			err: &iam.UserRollbackError{
+				TenantID: "t1",
+				UserID:   7,
+				Cause:    iam.ErrInviteStoreUnavailable,
+				Rollback: stderrors.New("delete refused by peer node-b"),
+			},
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"node-b", "t1", "invite store"},
+		},
+		{
+			name: "a8_replay_unsafe_forbidden_keeps_403",
+			err: qberrors.Wrapf(&provisionRollbackStub{
+				cause:       stderrors.New("feature not entitled"),
+				rollbackErr: stderrors.New("engine delete refused"),
+			}, qberrors.ErrForbidden, "iam.CreateTenant", "entitlement refused"),
+			wantStatus: http.StatusForbidden,
+			wantRetry:  false,
+		},
+		{
+			name: "a9_replay_unsafe_bare_unavailable_qberror",
+			err: qberrors.Wrapf(&provisionRollbackStub{
+				cause:       stderrors.New("factor store refused the enrollment"),
+				rollbackErr: stderrors.New("delete refused by peer node-b"),
+			}, qberrors.ErrUnavailable, "server.ProvisionTenant", "tenant provisioning failed"),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"t1", "factor store", "node-b"},
+		},
+		{
 			name:       "b_transport_not_leader_in_internal_chain",
 			err:        tenantSeedChain(&qrdbtransport.NotLeaderError{ShardID: 1}),
 			wantStatus: http.StatusServiceUnavailable,

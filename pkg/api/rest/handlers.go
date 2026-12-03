@@ -1358,7 +1358,21 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 	// outermost typed error decides the status, so a leader election maps to
 	// 503 + retryable instead of a terminal 500. A request-class error keeps
 	// its own mapping.
-	if isLeaderLoss(err) {
+	//
+	// A replay-unsafe failure is FINAL and is decided before that: a replay
+	// of the request cannot succeed, so it is never answered retryable,
+	// whatever code its cause carries. A request-class 4xx keeps its status
+	// and message through the typed mapping below; anything else answers a
+	// terminal 500 with the stable sentence. The operator gets the cause.
+	if iam.IsReplayUnsafe(err) {
+		s.logServiceFailure(r, err)
+		var unsafeErr *errors.QBError
+		if !errors.As(err, &unsafeErr) || !errors.DescribesRequest(unsafeErr.Code) ||
+			unsafeErr.Code.HTTPStatus() >= 500 || unsafeErr.IsRetryable() {
+			RespondError(w, r, http.StatusInternalServerError, sanitizedServerError(&errors.QBError{Code: errors.ErrInternal}))
+			return
+		}
+	} else if isLeaderLoss(err) {
 		var outer *errors.QBError
 		if !errors.As(err, &outer) {
 			// The SDK transport's leader loss keeps its long-standing
