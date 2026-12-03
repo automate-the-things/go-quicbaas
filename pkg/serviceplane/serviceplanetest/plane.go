@@ -203,7 +203,9 @@ func (g *guard) Swap(ctx context.Context, key string, held, next []byte) (bool, 
 	return g.kv.CompareAndSwap(ctx, key, held, next)
 }
 
-// Plane builds a plane over a fresh in-memory store and the runtime.
+// Plane builds a plane over a fresh in-memory store and the runtime. The
+// plane has no roller: a Redeploy on it is refused with ErrConfig. Resolver
+// builds one with the stand-in roller.
 func (r *Runtime) Plane(t testing.TB) *serviceplane.Plane {
 	t.Helper()
 	kv := kvstore.NewMemory()
@@ -218,7 +220,6 @@ func (r *Runtime) Plane(t testing.TB) *serviceplane.Plane {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane.SetRoller(r.roller(plane))
 	return plane
 }
 
@@ -262,8 +263,10 @@ func (r *Runtime) roller(plane *serviceplane.Plane) serviceplane.Roller {
 }
 
 // Resolver answers a resolver over a fresh plane, assignable to
-// service.ServicePlaneResolver.
+// service.ServicePlaneResolver. Unlike Plane, the plane it builds carries
+// the runtime's stand-in roller, so a served Redeploy rolls the release.
 func (r *Runtime) Resolver(t testing.TB) func(context.Context) (*serviceplane.Plane, error) {
 	plane := r.Plane(t)
+	plane.SetRoller(r.roller(plane))
 	return func(context.Context) (*serviceplane.Plane, error) { return plane, nil }
 }
