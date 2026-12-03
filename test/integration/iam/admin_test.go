@@ -160,21 +160,44 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 	body, err := json.Marshal(req)
 	require.NoError(t, err)
 
-	resp, err := cluster.client.Post(
-		cluster.httpEndpoint+"/api/v1/admin/assignments",
-		"application/json",
-		bytes.NewReader(body),
-	)
-	require.NoError(t, err)
-	defer resp.Body.Close()
+	// A qrdb leader election answers a retryable 503 (go-quicbaas#3006), so
+	// retry a retryable response with the suite's backoff instead of failing
+	// on the first attempt.
+	backoff := retryBackoff{delay: retryDelay}
+	var lastStatus int
+	var lastBody string
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			backoff.wait()
+		}
 
-	require.Equal(t, http.StatusCreated, resp.StatusCode, "Expected 201 Created for assignment creation")
+		resp, err := cluster.client.Post(
+			cluster.httpEndpoint+"/api/v1/admin/assignments",
+			"application/json",
+			bytes.NewReader(body),
+		)
+		require.NoError(t, err)
+		respBody, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		require.NoError(t, err)
 
-	var result AdminAssignmentResponse
-	err = json.NewDecoder(resp.Body).Decode(&result)
-	require.NoError(t, err)
+		lastStatus, lastBody = resp.StatusCode, string(respBody)
+		if isRetryableError(resp.StatusCode, lastBody) {
+			continue
+		}
+		if resp.StatusCode != http.StatusCreated {
+			require.Failf(t, "assignment creation failed",
+				"expected 201 Created, got %d: %s", resp.StatusCode, lastBody)
+		}
 
-	return result
+		var result AdminAssignmentResponse
+		require.NoError(t, json.Unmarshal(respBody, &result))
+		return result
+	}
+
+	require.Failf(t, "assignment creation failed",
+		"still retryable after %d retries: last status %d: %s", maxRetries, lastStatus, lastBody)
+	return AdminAssignmentResponse{}
 }
 
 // deleteTestAssignment is a helper to delete a test admin assignment.
