@@ -3226,6 +3226,27 @@ func TestRunner_AnAttributionTrailerRefusedAtPublishParksEscalated(t *testing.T)
 	}
 }
 
+// TestAttributionTrailerReason_PublishesTheCommitAndTheRuleOnly: the trailer
+// line can carry a name or an email address, so the public reason names the
+// short commit and the rule and never quotes the line. The train's ejection
+// detail does the same.
+func TestAttributionTrailerReason_PublishesTheCommitAndTheRuleOnly(t *testing.T) {
+	trailer := &AttributionTrailerError{TaskID: testTask, Commit: "0123456789abcdef0123",
+		Line: "Co-Authored-By: Some Person <some.person@private.example>"}
+	reason := attributionTrailerReason(trailer)
+	for _, leak := range []string{"some.person@private.example", "Some Person", trailer.Line} {
+		if strings.Contains(reason, leak) {
+			t.Errorf("the reason publishes %q: %q", leak, reason)
+		}
+	}
+	if !strings.Contains(reason, shortSHA(trailer.Commit)) || !strings.Contains(reason, "an AI attribution trailer") {
+		t.Errorf("the reason does not name the commit and the rule: %q", reason)
+	}
+	if !strings.Contains(trailer.Error(), "some.person@private.example") {
+		t.Errorf("the error lost the line it was refused for: %q", trailer.Error())
+	}
+}
+
 // TestRunnerRun_DecorateAndTaskIDTolerateAnEmptyRun: the snapshot decorator
 // and the task accessor are called from the envelope on a run that may not
 // have reached its first state yet.

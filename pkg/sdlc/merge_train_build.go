@@ -181,8 +181,7 @@ func (b *containerTrainBuilder) verifyCarTrailers(car TrainCar) (*TrainEjection,
 		return nil, err
 	}
 	return &TrainEjection{Reason: TrainEjectAttribution,
-		Detail: "Commit `" + shortSHA(attributed.Commit) + "` carries an AI attribution trailer in its message (" +
-			strconv.Quote(attributed.Line) + ")."}, nil
+		Detail: "Commit `" + shortSHA(attributed.Commit) + "` carries an AI attribution trailer in its message."}, nil
 }
 
 // abortConflict names the conflicted files, aborts the merge so the train is

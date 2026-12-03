@@ -156,10 +156,14 @@ func TestTrainBuild_ACarWithAnAttributionTrailerIsEjectedBeforeItIsMerged(t *tes
 	if ejection == nil || ejection.Reason != TrainEjectAttribution {
 		t.Fatalf("ejection = %+v, want attribution", ejection)
 	}
-	for _, want := range []string{"abc123", "Co-Authored-By: Claude"} {
+	for _, want := range []string{"abc123", "an AI attribution trailer"} {
 		if !strings.Contains(ejection.Detail, want) {
 			t.Errorf("detail %q does not name %q", ejection.Detail, want)
 		}
+	}
+	// The trailer line is never published: it can carry a name or an address.
+	if strings.Contains(ejection.Detail, "Co-Authored-By") {
+		t.Errorf("detail %q quotes the trailer line", ejection.Detail)
 	}
 	if git.ranLine("merge") {
 		t.Fatal("a car with an attribution trailer was merged onto the train")
