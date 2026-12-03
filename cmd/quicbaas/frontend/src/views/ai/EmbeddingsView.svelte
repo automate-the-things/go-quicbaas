@@ -25,6 +25,7 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import type {
     EmbeddingCacheStats,
+    EmbeddingProviderDetails,
     EmbeddingProviderInfo,
     GenerateEmbeddingResponse,
   } from '@quicbaas/sdk';
@@ -275,6 +276,55 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Provider details
+  // ---------------------------------------------------------------------------
+
+  let detailsName = $state<string | null>(null);
+  let providerDetails = $state<EmbeddingProviderDetails | null>(null);
+  let loadingDetails = $state(false);
+  let detailsError = $state('');
+
+  async function loadProviderDetails(name: string): Promise<void> {
+    loadingDetails = true;
+    detailsError = '';
+    try {
+      const client = await getSDKClient();
+      const details = await client.embeddings.getProvider(name);
+      // Ignore a late response for a modal that was closed or switched.
+      if (detailsName === name) providerDetails = details;
+    } catch (err: unknown) {
+      if (detailsName === name) {
+        const msg = err instanceof Error ? err.message : String(err);
+        detailsError = `Failed to load provider details: ${msg}`;
+      }
+    } finally {
+      loadingDetails = false;
+    }
+  }
+
+  function openProviderDetails(name: string): void {
+    detailsName = name;
+    providerDetails = null;
+    void loadProviderDetails(name);
+  }
+
+  function closeProviderDetails(): void {
+    detailsName = null;
+    providerDetails = null;
+    detailsError = '';
+  }
+
+  async function detailsSetDefault(name: string): Promise<void> {
+    await setDefaultProvider(name);
+    if (detailsName === name) await loadProviderDetails(name);
+  }
+
+  async function detailsToggleStatus(p: EmbeddingProviderDetails): Promise<void> {
+    await toggleProviderStatus(p);
+    if (detailsName === p.name) await loadProviderDetails(p.name);
+  }
+
   function previewValues(embedding: number[]): string {
     const values = embedding.slice(0, PREVIEW_COUNT).map((v) => v.toFixed(6));
     if (embedding.length > PREVIEW_COUNT) {
@@ -333,7 +383,15 @@
 
             {#snippet row(p: EmbeddingProviderInfo)}
               <tr class={p.name === defaultProvider ? 'bg-primary/5' : ''}>
-                <td class="font-mono text-xs">{p.name}</td>
+                <td>
+                  <button
+                    class="link link-hover font-mono text-xs"
+                    onclick={() => openProviderDetails(p.name)}
+                    aria-label={`View details for ${p.name}`}
+                  >
+                    {p.name}
+                  </button>
+                </td>
                 <td>{p.type}</td>
                 <td class="font-mono text-xs">{p.model}</td>
                 <td>{p.dimensions.toLocaleString()}</td>
@@ -540,6 +598,69 @@
 
   </div>
 </div>
+
+<!-- Provider details -->
+{#if detailsName !== null}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Provider details">
+    <div class="modal-box">
+      <h3 class="text-base font-semibold mb-3">
+        Provider <span class="font-mono text-primary">{detailsName}</span>
+      </h3>
+      {#if detailsError}
+        <div class="alert alert-error text-sm">{detailsError}</div>
+      {:else if loadingDetails && !providerDetails}
+        <div class="flex justify-center py-6">
+          <span class="loading loading-spinner loading-md"></span>
+        </div>
+      {:else if providerDetails}
+        {@const d = providerDetails}
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+          <dt class="text-base-content/60">Name</dt><dd class="font-mono">{d.name}</dd>
+          <dt class="text-base-content/60">Type</dt><dd>{d.type}</dd>
+          <dt class="text-base-content/60">Model</dt><dd class="font-mono">{d.model}</dd>
+          <dt class="text-base-content/60">Dimensions</dt><dd>{d.dimensions?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Max tokens</dt><dd>{d.max_tokens?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Max batch size</dt><dd>{d.max_batch_size?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Status</dt><dd>{d.status}{d.is_default ? ' (default)' : ''}</dd>
+          <dt class="text-base-content/60">API URL</dt><dd class="font-mono break-all">{d.api_url}</dd>
+          {#if d.rate_limit_per_minute}
+            <dt class="text-base-content/60">Rate limit/min</dt><dd>{d.rate_limit_per_minute.toLocaleString()}</dd>
+          {/if}
+          <dt class="text-base-content/60">Timeout</dt><dd class="font-mono">{d.timeout}</dd>
+          <dt class="text-base-content/60">Avg latency</dt><dd class="font-mono">{d.avg_latency}</dd>
+          <dt class="text-base-content/60">Success count</dt><dd>{d.success_count?.toLocaleString()}</dd>
+          <dt class="text-base-content/60">Error count</dt><dd>{d.error_count?.toLocaleString()}</dd>
+          {#if d.last_error}
+            <dt class="text-base-content/60">Last error</dt>
+            <dd class="break-all">{d.last_error}{d.last_error_time ? ` (${d.last_error_time})` : ''}</dd>
+          {/if}
+        </dl>
+      {/if}
+      <div class="modal-action">
+        {#if providerDetails && !providerDetails.is_default && providerDetails.name !== defaultProvider}
+          <button
+            class="btn btn-ghost btn-sm gap-2"
+            disabled={settingDefault === providerDetails.name}
+            onclick={() => providerDetails && void detailsSetDefault(providerDetails.name)}
+          >
+            <Star class="h-4 w-4" />
+            Set as Default
+          </button>
+        {/if}
+        {#if providerDetails}
+          <button
+            class="btn btn-ghost btn-sm"
+            disabled={togglingProvider === providerDetails.name}
+            onclick={() => providerDetails && void detailsToggleStatus(providerDetails)}
+          >
+            {providerDetails.status === 'available' ? 'Disable' : 'Enable'}
+          </button>
+        {/if}
+        <button class="btn btn-sm" onclick={closeProviderDetails}>Close</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Clear Cache confirmation -->
 {#if showClearConfirm}

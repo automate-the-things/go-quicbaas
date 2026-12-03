@@ -275,4 +275,62 @@ describe('EmbeddingsView', () => {
     });
     expect(screen.queryByRole('dialog', { name: 'Clear cache confirmation' })).not.toBeInTheDocument();
   });
+
+  // -------------------------------------------------------------------------
+  // Provider details (#3016)
+  // -------------------------------------------------------------------------
+
+  function providerDetails(name: string, isDefault: boolean) {
+    return {
+      name,
+      type: 'openai',
+      model: 'text-embedding-ada-002',
+      dimensions: 1536,
+      max_tokens: 8191,
+      max_batch_size: 100,
+      status: 'available',
+      api_url: `https://${name}.example.test/v1`,
+      rate_limit_per_minute: 3000,
+      is_default: isDefault,
+      success_count: 42,
+      error_count: 1,
+      timeout: '30s',
+      avg_latency: '123ms',
+      timestamp: '2026-12-03T00:00:00Z',
+    };
+  }
+
+  it('opens the provider details dialog from the provider name', async () => {
+    mockGetProvider.mockResolvedValue(providerDetails('openai-ada', true));
+    render(EmbeddingsView);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'View details for openai-ada' }));
+    expect(mockGetProvider).toHaveBeenCalledWith('openai-ada');
+
+    const dialog = await screen.findByRole('dialog', { name: 'Provider details' });
+    await waitFor(() => {
+      expect(within(dialog).getByText('https://openai-ada.example.test/v1')).toBeInTheDocument();
+      expect(within(dialog).getByText('123ms')).toBeInTheDocument();
+    });
+    // The default provider offers no Set as Default.
+    expect(within(dialog).queryByRole('button', { name: /Set as Default/i })).not.toBeInTheDocument();
+
+    await fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog', { name: 'Provider details' })).not.toBeInTheDocument();
+  });
+
+  it('Set as Default in the provider details calls setDefaultProvider and refetches the details', async () => {
+    mockGetProvider.mockResolvedValue(providerDetails('local-minilm', false));
+    render(EmbeddingsView);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'View details for local-minilm' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Provider details' });
+    const setDefault = await within(dialog).findByRole('button', { name: /Set as Default/i });
+    await fireEvent.click(setDefault);
+
+    await waitFor(() => {
+      expect(mockSetDefaultProvider).toHaveBeenCalledWith('local-minilm');
+      expect(mockGetProvider).toHaveBeenCalledTimes(2);
+    });
+  });
 });
