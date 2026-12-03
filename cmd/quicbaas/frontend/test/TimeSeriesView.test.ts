@@ -185,4 +185,46 @@ describe('TimeSeriesView', () => {
     const queryBtn = screen.getByRole('button', { name: /^Query$/i });
     expect(queryBtn).toBeDisabled();
   });
+
+  async function setupQuery(start: string, end: string) {
+    const query = vi.fn().mockResolvedValue({ points: mockPoints, count: mockPoints.length });
+    vi.mocked(getSDKClient).mockResolvedValue({
+      timeseries: {
+        listMetrics:  vi.fn().mockResolvedValue(mockMetrics),
+        write:        vi.fn().mockResolvedValue(undefined),
+        query,
+        deleteSeries: vi.fn().mockResolvedValue(undefined),
+      },
+    } as never);
+    const { container } = render(TimeSeriesView);
+    await waitFor(() => screen.getByRole('button', { name: /^Query$/i }));
+    await fireEvent.input(screen.getByPlaceholderText('cpu.usage'), { target: { value: 'cpu.usage' } });
+    const [startInput, endInput] = Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]'),
+    );
+    if (start) await fireEvent.input(startInput, { target: { value: start } });
+    if (end) await fireEvent.input(endInput, { target: { value: end } });
+    await fireEvent.click(screen.getByRole('button', { name: /^Query$/i }));
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+    return query;
+  }
+
+  it('sends the Start and End fields as RFC 3339 times', async () => {
+    const query = await setupQuery('2026-01-02T03:04', '2026-01-02T04:04');
+    expect(query).toHaveBeenCalledWith({
+      metric: 'cpu.usage',
+      start: new Date('2026-01-02T03:04').toISOString(),
+      end: new Date('2026-01-02T04:04').toISOString(),
+    });
+  });
+
+  it('queries the last hour when Start and End are empty', async () => {
+    const query = await setupQuery('', '');
+    const { start, end } = query.mock.calls[0][0] as { start?: string; end?: string };
+    expect(typeof start).toBe('string');
+    expect(typeof end).toBe('string');
+    expect(new Date(start as string).toISOString()).toBe(start);
+    expect(new Date(end as string).toISOString()).toBe(end);
+    expect(Date.parse(end as string) - Date.parse(start as string)).toBe(3_600_000);
+  });
 });
