@@ -96,11 +96,14 @@
     queryError = '';
     queryResults = [];
     try {
+      // The daemon needs both times in RFC 3339; an empty field means the hour up to now.
+      const end = queryEnd ? new Date(queryEnd) : new Date();
+      const start = queryStart ? new Date(queryStart) : new Date(end.getTime() - 3_600_000);
       const client = await getSDKClient();
       const resp = await client.timeseries.query({
         metric: queryMetric.trim(),
-        start: queryStart || undefined,
-        end: queryEnd || undefined,
+        start: start.toISOString(),
+        end: end.toISOString(),
       });
       queryResults = resp.points;
       if (resp.points.length === 0) {
