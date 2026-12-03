@@ -31,6 +31,25 @@ func IsReplayUnsafe(err error) bool {
 	return errors.As(err, &marker) && marker.ReplayUnsafe()
 }
 
+// MarkReplayUnsafe marks err replay-unsafe without changing its text, for a
+// failure that comes after the request consumed state a replay needs (e.g. a
+// single-use session). A nil err stays nil.
+func MarkReplayUnsafe(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &replayUnsafeError{err: err}
+}
+
+// replayUnsafeError is the wrapper MarkReplayUnsafe returns.
+type replayUnsafeError struct{ err error }
+
+func (e *replayUnsafeError) Error() string { return e.err.Error() }
+
+func (e *replayUnsafeError) Unwrap() error { return e.err }
+
+func (e *replayUnsafeError) ReplayUnsafe() bool { return true }
+
 // OperatorDetail is implemented by an error that carries detail meant for
 // the operator's log and never for a public response, e.g. why a rollback
 // failed.
