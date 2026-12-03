@@ -70,6 +70,10 @@ func (e *UserRollbackError) Unwrap() error {
 	return e.Cause
 }
 
+// ReplayUnsafe reports true: the user the rollback failed to delete may
+// survive, so a replayed create would conflict with it.
+func (e *UserRollbackError) ReplayUnsafe() bool { return true }
+
 // EffectiveLifecycle is the state a user created with these options starts
 // in. An explicit Lifecycle wins; otherwise Enabled=false means disabled and
 // anything else means pending.

@@ -1341,13 +1341,9 @@ func (s *Server) logServiceFailure(r *http.Request, err error) {
 func isLeaderLoss(err error) bool {
 	// A failed rollback may leave the created record behind, so a replay
 	// would conflict: the error stays terminal even when leader loss caused
-	// it or the rollback itself.
-	var tenantRollbackErr *iam.TenantRollbackError
-	if stderrors.As(err, &tenantRollbackErr) {
-		return false
-	}
-	var userRollbackErr *iam.UserRollbackError
-	if stderrors.As(err, &userRollbackErr) {
+	// it or the rollback itself. The same holds for any failure marked
+	// replay-unsafe, e.g. a creation whose rollback retired the ID.
+	if iam.IsReplayUnsafe(err) {
 		return false
 	}
 	var transportErr *qrdbtransport.NotLeaderError

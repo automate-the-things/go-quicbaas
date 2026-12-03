@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package iam
+
+import "errors"
+
+// ReplayUnsafe marks an error from an operation that committed, or
+// compensated, state a same-request replay would collide with: a record left
+// behind by a failed rollback, or an ID the rollback retired. Such an error
+// is terminal even when a leader loss caused it, since retrying the request
+// cannot succeed.
+type ReplayUnsafe interface {
+	ReplayUnsafe() bool
+}
+
+// IsReplayUnsafe reports whether err's chain holds an error marked
+// ReplayUnsafe whose method returns true.
+func IsReplayUnsafe(err error) bool {
+	var marker ReplayUnsafe
+	return errors.As(err, &marker) && marker.ReplayUnsafe()
+}

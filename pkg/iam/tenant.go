@@ -415,6 +415,10 @@ func (e *TenantRollbackError) Unwrap() error {
 	return e.Err
 }
 
+// ReplayUnsafe reports true: the tenant the rollback failed to remove may
+// survive, so a replayed creation would meet it.
+func (e *TenantRollbackError) ReplayUnsafe() bool { return true }
+
 // tenantRollbackFailed returns nil for a clean rollback, else the rollback
 // failure as a *TenantRollbackError.
 func tenantRollbackFailed(tenantID string, rollback error) error {
