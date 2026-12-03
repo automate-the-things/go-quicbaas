@@ -14,13 +14,17 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"strconv"
 	"time"
 
 	qrdbaudit "github.com/jeremyhahn/go-qrdb/pkg/audit"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/internal/qrdbauditconv"
 )
 
@@ -65,9 +69,51 @@ func (c *QRDBAuditClient) QueryAudit(ctx context.Context, f qrdbtransport.AuditF
 	if f.Limit > 0 {
 		args["limit"] = strconv.Itoa(f.Limit)
 	}
-	var page qrdbaudit.Page
-	if err := callQRDBTool(ctx, c.t, "mcp.QRDBAuditClient.QueryAudit", "qrdb_audit_query", args, &page); err != nil {
+	page, err := c.queryPage(ctx, args)
+	if err != nil {
 		return nil, err
 	}
-	return qrdbauditconv.PageToTransport(&page), nil
+	return qrdbauditconv.PageToTransport(page), nil
+}
+
+// queryPage calls qrdb_audit_query and decodes its page. It goes through
+// callToolExact, not callQRDBTool: the result keeps its integers as
+// json.Number, so an attribute above 2^53 is not rounded through float64.
+// A nil or null result is an error, not an empty page: "no answer" must
+// never read as "no audit events".
+func (c *QRDBAuditClient) queryPage(ctx context.Context, args map[string]interface{}) (*qrdbaudit.Page, error) {
+	const op = "mcp.QRDBAuditClient.QueryAudit"
+	t := c.t
+	if t.closed.Load() {
+		return nil, errors.NewConnection(op, "transport is closed")
+	}
+	if err := t.ensureInitialized(ctx); err != nil {
+		return nil, err
+	}
+	if err := t.ensureAuthenticated(ctx); err != nil {
+		return nil, err
+	}
+	result, err := t.callToolExact(ctx, "qrdb_audit_query", args)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, errors.NewInternal(op, "the audit query returned no page")
+	}
+	var raw []byte
+	if s, ok := result.(string); ok {
+		raw = []byte(s)
+	} else if raw, err = json.Marshal(result); err != nil {
+		return nil, fmt.Errorf("%s: encode result: %w", op, err)
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.NewInternal(op, "the audit query returned no page")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var page qrdbaudit.Page
+	if err := dec.Decode(&page); err != nil {
+		return nil, fmt.Errorf("%s: decode result: %w", op, err)
+	}
+	return &page, nil
 }
