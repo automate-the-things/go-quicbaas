@@ -711,7 +711,41 @@ export interface TSPoint {
 // TSQueryResponse holds the results of a time-series query.
 export interface TSQueryResponse {
   points: TSPoint[];
+  // count is derived by the client as points.length; the server does not send it.
   count: number;
+  // aggregated_value is set when the query asked for an aggregation without an interval.
+  aggregated_value?: number;
+  // grouped_results is set when the query asked for group_by.
+  grouped_results?: TSGroupedResult[];
+}
+
+// TSQueryRequest is the body of POST /api/v1/timeseries/query.
+// start_time and end_time are RFC 3339 timestamps.
+export interface TSQueryRequest {
+  metric: string;
+  start_time: string;
+  end_time: string;
+  tags?: Record<string, string>;
+  aggregation?: string;
+  interval_seconds?: number;
+  group_by?: string[];
+  limit?: number;
+  // percentile is on a 0-100 scale (e.g. 95), used with aggregation "percentile".
+  percentile?: number;
+}
+
+// TSGroupedResult is one group of a group_by query.
+export interface TSGroupedResult {
+  tags: Record<string, string>;
+  points?: TSPoint[];
+  aggregated_value?: number;
+}
+
+// TSDeleteSeriesOptions narrows a deleteSeries call to tags and a time range.
+export interface TSDeleteSeriesOptions {
+  tags?: Record<string, string>;
+  start_time?: string;
+  end_time?: string;
 }
 
 // TimeSeriesClient provides time-series write and query operations.
@@ -723,21 +757,15 @@ export interface TimeSeriesClient {
 
   // query queries time-series data for a metric over a time range.
   // Maps to POST /api/v1/timeseries/query
-  query(req: {
-    metric: string;
-    start?: string;
-    end?: string;
-    tags?: Record<string, string>;
-    limit?: number;
-  }): Promise<TSQueryResponse>;
+  query(req: TSQueryRequest): Promise<TSQueryResponse>;
 
   // listMetrics returns all known metric names.
   // Maps to GET /api/v1/timeseries/metrics
   listMetrics(): Promise<string[]>;
 
-  // deleteSeries deletes all data for a metric.
-  // Maps to DELETE /api/v1/timeseries/series
-  deleteSeries(metric: string): Promise<void>;
+  // deleteSeries deletes data for a metric, optionally narrowed by tags and time range.
+  // Maps to DELETE /api/v1/timeseries/series with a JSON body.
+  deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------

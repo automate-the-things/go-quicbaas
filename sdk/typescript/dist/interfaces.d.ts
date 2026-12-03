@@ -161,18 +161,35 @@ export interface TSPoint {
 export interface TSQueryResponse {
     points: TSPoint[];
     count: number;
+    aggregated_value?: number;
+    grouped_results?: TSGroupedResult[];
+}
+export interface TSQueryRequest {
+    metric: string;
+    start_time: string;
+    end_time: string;
+    tags?: Record<string, string>;
+    aggregation?: string;
+    interval_seconds?: number;
+    group_by?: string[];
+    limit?: number;
+    percentile?: number;
+}
+export interface TSGroupedResult {
+    tags: Record<string, string>;
+    points?: TSPoint[];
+    aggregated_value?: number;
+}
+export interface TSDeleteSeriesOptions {
+    tags?: Record<string, string>;
+    start_time?: string;
+    end_time?: string;
 }
 export interface TimeSeriesClient {
     write(point: TSPoint): Promise<void>;
-    query(req: {
-        metric: string;
-        start?: string;
-        end?: string;
-        tags?: Record<string, string>;
-        limit?: number;
-    }): Promise<TSQueryResponse>;
+    query(req: TSQueryRequest): Promise<TSQueryResponse>;
     listMetrics(): Promise<string[]>;
-    deleteSeries(metric: string): Promise<void>;
+    deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void>;
 }
 export interface ObjectEntry {
     key: string;
