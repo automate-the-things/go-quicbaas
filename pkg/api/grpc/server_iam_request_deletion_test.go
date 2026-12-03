@@ -44,7 +44,7 @@ func TestGRPC_RequestDeletionNeverSelectsImmediateErasure(t *testing.T) {
 		grace int32
 		want  int
 	}{
-		{name: "omitted", grace: 0, want: iam.DefaultGracePeriodDays},
+		{name: "omitted", grace: 0, want: 0},
 		{name: "explicit", grace: 7, want: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

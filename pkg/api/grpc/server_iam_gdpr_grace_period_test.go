@@ -74,14 +74,11 @@ func deletionRequest(days int32) *iampb.RequestDeletionRequest {
 // TestIAMServer_RequestDeletion_GracePeriodPassesThrough pins what the RPC
 // hands the service: a positive grace_period_days unchanged, the bound being
 // the GDPR manager's, and 0 (which proto3 cannot tell from an omitted field)
-// as iam.DefaultGracePeriodDays.
+// as 0, so the manager applies its configured default.
 func TestIAMServer_RequestDeletion_GracePeriodPassesThrough(t *testing.T) {
 	for _, days := range []int32{0, 7, iam.MaxGracePeriodDays + 1} {
 		t.Run(strconv.Itoa(int(days)), func(t *testing.T) {
 			want := int(days)
-			if days == 0 {
-				want = iam.DefaultGracePeriodDays
-			}
 			srv, svc := newTestIAMServer(t)
 			svc.On("RequestDeletion", mock.Anything, "t1", uint64(30001), uint64(30021), "gdpr", mock.Anything, mock.Anything, want).
 				Return(&iam.DataDeletionRequest{ID: "d1", TenantID: "t1", UserID: 30001}, nil)
@@ -119,6 +116,29 @@ func TestIAMServer_RequestDeletion_GracePeriod(t *testing.T) {
 			assert.WithinDuration(t, want, resp.GracePeriodEndsAt.AsTime(), 5*time.Minute)
 		})
 	}
+}
+
+// TestIAMServer_RequestDeletion_ZeroTakesTheConfiguredDefault pins that a
+// grace_period_days of 0 takes the GDPR manager's configured default, not a
+// fixed value chosen by the RPC.
+func TestIAMServer_RequestDeletion_ZeroTakesTheConfiguredDefault(t *testing.T) {
+	manager, err := iam.NewGDPRManager(iam.GDPRManagerDependencies{
+		ConsentStorage:    iam.NewMemoryConsentStorage(),
+		DataExportStorage: iam.NewMemoryDataExportStorage(),
+		DeletionStorage:   iam.NewMemoryDeletionStorage(),
+		UserStorage:       iam.NewMemoryStorage(),
+	}, iam.WithDefaultDeletionGracePeriodDays(14))
+	require.NoError(t, err)
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	srv := NewIAMServer(NewIAMServiceAdapter(nil, nil, nil, nil, nil, manager), log)
+	srv.SetCallerAccounts(userIDCallerAccounts{})
+
+	resp, err := srv.RequestDeletion(deletionCallerContext("t1", 30021), deletionRequest(0))
+	require.NoError(t, err)
+	require.NotNil(t, resp.GracePeriodEndsAt, "a deletion request must carry a grace window")
+	want := time.Now().Add(14 * 24 * time.Hour)
+	assert.WithinDuration(t, want, resp.GracePeriodEndsAt.AsTime(), 5*time.Minute)
 }
 
 // TestIAMServer_RequestDeletion_NegativeGracePeriodIsRefused pins that a
