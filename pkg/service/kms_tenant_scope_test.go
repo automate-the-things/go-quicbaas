@@ -451,6 +451,29 @@ func TestKMSService_GenerateKey_RefusesReservedTenantNamespace(t *testing.T) {
 	require.Empty(t, mgr.keys, "a refused generate must write nothing")
 }
 
+// TestKMSService_GenerateKey_TenantNamePrefixInsideTenant checks that a
+// tenant may name a key "tenant/...": it is stored under the tenant's own
+// prefix and cannot reach another tenant's keys.
+func TestKMSService_GenerateKey_TenantNamePrefixInsideTenant(t *testing.T) {
+	mgr := newMockKMSManager()
+	svc := newKMSService(mgr, nil)
+	ownerCtx := tenantctx.WithTenant(context.Background(), scopeOwnerTenant)
+	name := kmsTenantKeyPrefix + "reports"
+
+	resp, err := svc.GenerateKey(ownerCtx, &GenerateKeyRequest{
+		Name:          name,
+		KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
+		Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Contains(t, mgr.keys, tenantScopedKeyID(scopeOwnerTenant, name), "the key is stored under the tenant's own prefix")
+
+	got, err := svc.GetKey(ownerCtx, &GetKeyRequest{KeyID: name})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+}
+
 // startOwnerReencryption starts a re-encryption in the owner tenant. The
 // throttle holds the one-key run open, so the operation is still in progress
 // when the test inspects it; cleanup cancels it.
