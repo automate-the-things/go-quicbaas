@@ -16,6 +16,8 @@ package quicbaas
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -26,7 +28,42 @@ import (
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	qbtransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	qbmcptransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
+	qbresttransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
+
+// TestSecurityQRDBAudit_NewClientWithTransportREST: a client built with
+// NewClientWithTransport keeps the gRPC default transportType, so the
+// adapter must be chosen from the transport itself, not from opts.
+func TestSecurityQRDBAudit_NewClientWithTransportREST(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	tr, err := qbresttransport.New(&qbtransport.Config{Address: srv.URL, Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	c := NewClientWithTransport(tr)
+	ac, err := c.Security().QRDBAudit()
+	require.NoError(t, err)
+	require.IsType(t, &qbresttransport.QRDBAuditClient{}, ac,
+		"a REST transport must serve audit through the REST adapter")
+}
+
+// TestSecurityQRDBAudit_NewClientWithTransportMCP: the MCP twin of the
+// REST test above.
+func TestSecurityQRDBAudit_NewClientWithTransportMCP(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	tr, err := qbmcptransport.New(&qbtransport.Config{Address: srv.URL, Timeout: 5 * time.Second})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tr.Close() })
+
+	c := NewClientWithTransport(tr)
+	ac, err := c.Security().QRDBAudit()
+	require.NoError(t, err)
+	require.IsType(t, &qbmcptransport.QRDBAuditClient{}, ac,
+		"an MCP transport must serve audit through the MCP adapter")
+}
 
 // TestSecurityQRDBAudit_EmbeddedRoundTrip proves Security().QRDBAudit()
 // reaches go-qrdb's audit service on the embedded transport: an event
