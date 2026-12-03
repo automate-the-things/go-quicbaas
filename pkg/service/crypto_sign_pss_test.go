@@ -2,6 +2,7 @@ package service
 
 import (
 	"crypto"
+	"crypto/fips140"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -52,7 +53,15 @@ func TestValidateSignRequest_Padding(t *testing.T) {
 		}), true},
 		{"PSS negative salt", base(func(r *SignRequest) {
 			r.Padding = SignaturePaddingPSS
-			r.PSSSaltLength = -1
+			r.PSSSaltLength = -2
+		}), true},
+		{"PSS auto salt", base(func(r *SignRequest) {
+			r.Padding = SignaturePaddingPSS
+			r.PSSSaltLength = PSSSaltLengthAuto
+		}), false},
+		{"PKCS1v15 with auto salt", base(func(r *SignRequest) {
+			r.Padding = SignaturePaddingPKCS1v15
+			r.PSSSaltLength = PSSSaltLengthAuto
 		}), true},
 		{"PSS MGF1 differs from hash", base(func(r *SignRequest) {
 			r.Padding = SignaturePaddingPSS
@@ -130,6 +139,58 @@ func TestCryptoSign_PSS_RealSoftwareBackend(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], resp.Signature, opts))
 	})
+}
+
+// TestCryptoSign_PSSAuto_RealSoftwareBackend is the server half of the
+// SDK-to-software-backend round trip for the automatic salt: the Go SDK sends
+// PSSSaltLengthAuto (-1) for rsa.PSSSaltLengthAuto, and the service signs it
+// with the signer's own salt policy (the hash length under fips140=only).
+func TestCryptoSign_PSSAuto_RealSoftwareBackend(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+
+	const keyName = "pss-auto-signing-key"
+	_, err := kmsSvc.GenerateKey(ctx, &GenerateKeyRequest{
+		Name: keyName,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			CN:            keyName,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.RSA,
+			RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
+		},
+		Usage: []KeyUsage{KeyUsageSign},
+	})
+	require.NoError(t, err)
+
+	pubResp, err := kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName})
+	require.NoError(t, err)
+	parsed, err := x509.ParsePKIXPublicKey(pubResp.PublicKey)
+	require.NoError(t, err)
+	pub, ok := parsed.(*rsa.PublicKey)
+	require.True(t, ok, "expected an RSA public key, got %T", parsed)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+
+	sum := sha256.Sum256([]byte("sign me with an automatic RSA-PSS salt"))
+	resp, err := cryptoSvc.Sign(ctx, &SignRequest{
+		KeyID:         keyName,
+		Message:       sum[:],
+		HashAlgorithm: HashAlgSHA256,
+		PreHashed:     true,
+		Padding:       SignaturePaddingPSS,
+		PSSSaltLength: PSSSaltLengthAuto,
+	})
+	require.NoError(t, err)
+	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], resp.Signature,
+		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: crypto.SHA256}))
+	if fips140.Enabled() {
+		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], resp.Signature,
+			&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}),
+			"in FIPS mode the automatic salt is capped at the hash length")
+	}
 }
 
 // TestCryptoSign_PSS_SHA384_RealSoftwareBackend signs with RSA-PSS and
