@@ -16,10 +16,15 @@ package quicbaas
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
+	qrdblease "github.com/jeremyhahn/go-qrdb/pkg/lease"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbwatch "github.com/jeremyhahn/go-qrdb/pkg/watch"
+	qrdbwritemode "github.com/jeremyhahn/go-qrdb/pkg/writemode"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbembedded "github.com/jeremyhahn/go-qrdb/sdk/go/transport/embedded"
@@ -130,11 +135,11 @@ func TestQRDBCluster_ReachesEmbeddedAdminServicer(t *testing.T) {
 }
 
 func TestQRDBMembership_IsTheQRDBClient(t *testing.T) {
+	lease, watch, mvcc := &stubLeaseService{}, &stubWatchService{}, &stubMVCCService{}
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
 		KV: stubKVService{}, Admin: stubAdminService{},
-		Lease: stubLeaseService{}, Watch: stubWatchService{}, MVCC: stubMVCCService{},
+		Lease: lease, Watch: watch, MVCC: mvcc,
 	})
-
 	mc, err := c.QRDBMembership()
 	if err != nil {
 		t.Fatalf("QRDBMembership: %v", err)
@@ -149,21 +154,81 @@ func TestQRDBMembership_IsTheQRDBClient(t *testing.T) {
 	if mc.NewMembershipReconfigurer() == nil {
 		t.Error("NewMembershipReconfigurer returned nil")
 	}
-	if mc.NewMembershipStore() == nil {
-		t.Error("NewMembershipStore returned nil")
+	store := mc.NewMembershipStore()
+	if store == nil {
+		t.Fatal("NewMembershipStore returned nil")
+	}
+
+	// A membership-store registration reaches the embedded Lease and MVCC
+	// servicers, and its watch reaches the Watch servicer.
+	if err := store.PutMember(context.Background(), 4, []byte(`{"id":4}`), 5*time.Second); err != nil {
+		t.Fatalf("PutMember: %v", err)
+	}
+	if lease.grants.Load() == 0 {
+		t.Error("the embedded Lease servicer saw no Grant")
+	}
+	if mvcc.puts.Load() == 0 {
+		t.Error("the embedded MVCC servicer saw no PutWithLease")
+	}
+	if _, err := store.WatchMembers(context.Background()); err == nil {
+		t.Error("WatchMembers succeeded, want the stub watch's refusal")
+	}
+	if watch.watches.Load() == 0 {
+		t.Error("the embedded Watch servicer saw no watch")
 	}
 }
 
 // The membership stubs only need to be non-nil: the accessor checks that the
 // embedded transport carries them; their methods are not called.
-type stubLeaseService struct{ QRDBLeaseServicer }
-type stubWatchService struct{ QRDBWatchServicer }
-type stubMVCCService struct{ QRDBMVCCServicer }
+// stubLeaseService, stubWatchService and stubMVCCService record the calls
+// the membership store makes, so dropping their embedded wiring fails.
+type stubLeaseService struct {
+	QRDBLeaseServicer
+	grants atomic.Int32
+}
+
+func (s *stubLeaseService) Grant(_ context.Context, ttl int64) (*qrdblease.Lease, error) {
+	s.grants.Add(1)
+	return &qrdblease.Lease{ID: 1649, TTL: ttl, GrantedTTL: ttl}, nil
+}
+
+func (s *stubLeaseService) Revoke(context.Context, int64) error { return nil }
+
+var errStubWatchClosed = errors.New("stub watch: no stream")
+
+type stubWatchService struct {
+	QRDBWatchServicer
+	watches atomic.Int32
+}
+
+func (s *stubWatchService) Watch(context.Context, string, ...qrdbwatch.WatchOption) (qrdbwatch.Watcher, error) {
+	s.watches.Add(1)
+	return nil, errStubWatchClosed
+}
+
+func (s *stubWatchService) WatchPrefix(context.Context, string, ...qrdbwatch.WatchOption) (qrdbwatch.Watcher, error) {
+	s.watches.Add(1)
+	return nil, errStubWatchClosed
+}
+
+type stubMVCCService struct {
+	QRDBMVCCServicer
+	puts atomic.Int32
+}
+
+func (s *stubMVCCService) PutWithLease(_ context.Context, key string, value []byte, leaseID int64) (*qrdbservice.KeyValue, error) {
+	s.puts.Add(1)
+	return &qrdbservice.KeyValue{Key: []byte(key), Value: value}, nil
+}
+
+func (s *stubMVCCService) PutWithLeaseAndMode(ctx context.Context, key string, value []byte, leaseID int64, _ qrdbwritemode.Mode) (*qrdbservice.KeyValue, error) {
+	return s.PutWithLease(ctx, key, value, leaseID)
+}
 
 func TestQRDBMembership_EmbeddedWithoutLeaseWatchMVCCIsUnimplemented(t *testing.T) {
 	full := QRDBEmbeddedServicers{
 		KV: stubKVService{}, Admin: stubAdminService{},
-		Lease: stubLeaseService{}, Watch: stubWatchService{}, MVCC: stubMVCCService{},
+		Lease: &stubLeaseService{}, Watch: &stubWatchService{}, MVCC: &stubMVCCService{},
 	}
 	missing := map[string]func(*QRDBEmbeddedServicers){
 		"Lease": func(s *QRDBEmbeddedServicers) { s.Lease = nil },
