@@ -121,11 +121,12 @@ func objectKey(entityType, key string) string {
 
 // escapeObjectPath makes a registry key a valid object path. Paths
 // allow letters, digits, '-', '_', '.' and '/', and registry keys also
-// carry ':' (name:tag, sha256:...). The escape is per character, so it
-// is reversible and an escaped prefix is a prefix of the escaped key:
-// '_' becomes "_u" and ':' becomes "_c".
+// carry ':' (name:tag, sha256:...) and '@' (name@sha256:... digest
+// references). The escape is per character, so it is reversible and an
+// escaped prefix is a prefix of the escaped key: '_' becomes "_u", ':'
+// becomes "_c" and '@' becomes "_a".
 func escapeObjectPath(key string) string {
-	if !strings.ContainsAny(key, "_:") {
+	if !strings.ContainsAny(key, "_:@") {
 		return key
 	}
 	var b strings.Builder
@@ -136,6 +137,8 @@ func escapeObjectPath(key string) string {
 			b.WriteString("_u")
 		case ':':
 			b.WriteString("_c")
+		case '@':
+			b.WriteString("_a")
 		default:
 			b.WriteByte(key[i])
 		}
@@ -143,8 +146,9 @@ func escapeObjectPath(key string) string {
 	return b.String()
 }
 
-// unescapeObjectPath inverts escapeObjectPath; ok is false for a path
-// escapeObjectPath cannot have produced.
+// unescapeObjectPath inverts escapeObjectPath ("_u" is '_', "_c" is ':'
+// and "_a" is '@'); ok is false for a path escapeObjectPath cannot have
+// produced.
 func unescapeObjectPath(path string) (string, bool) {
 	if !strings.Contains(path, "_") {
 		return path, true
@@ -165,6 +169,8 @@ func unescapeObjectPath(path string) (string, bool) {
 			b.WriteByte('_')
 		case 'c':
 			b.WriteByte(':')
+		case 'a':
+			b.WriteByte('@')
 		default:
 			return "", false
 		}
