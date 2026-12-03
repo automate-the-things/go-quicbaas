@@ -121,12 +121,12 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 
 	fc := &fakeCeremonyClient{
 		initializeFunc: func(ctx context.Context, _ *qrdbtransport.CeremonyInitializeRequest) (*qrdbtransport.CeremonyInitializeResponse, error) {
-			// The SO PIN is bound to the call so the SDK's TLS and
-			// redirect guard runs for it.
-			pin, ok, err := qrdbtransport.SOPINFromContext(ctx)
+			// The SO PIN travels only in the request's SOPin; the
+			// transport scopes it to the ceremony call, so the outer
+			// ctx must not carry it.
+			_, ok, err := qrdbtransport.SOPINFromContext(ctx)
 			assert.NoError(t, err)
-			assert.True(t, ok, "the SO PIN must be bound to the call context")
-			assert.Equal(t, "so-pin", string(pin))
+			assert.False(t, ok, "the SO PIN must not be bound to the outer call context")
 			return &qrdbtransport.CeremonyInitializeResponse{
 				State:      "enrolling",
 				SPKIPin:    "abc123",
