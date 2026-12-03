@@ -416,11 +416,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// An account link is a user credential (it lets an external identity log
-	// in as the user), so it takes a users:* grant, not a tenant-lifecycle one
-	// (go-quicbaas#341).
+	// in as the user). Reading and removing a link take users:* grants
+	// (go-quicbaas#341), but creating one is a credential-administration act:
+	// it keeps the tenant-admin grant until the owner names a narrower one
+	// (owner ruling 361c), so a user-profile editor cannot attach a foreign
+	// credential to another account.
 	//
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"users", "update"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}

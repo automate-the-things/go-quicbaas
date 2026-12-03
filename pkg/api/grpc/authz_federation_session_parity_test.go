@@ -43,7 +43,7 @@ var federationSessionGrants = map[string]methodPermission{
 	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
-	"/quicbaas.iam.v1.FederationService/LinkAccount": {"users", "update"},
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
@@ -109,6 +109,26 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			assert.False(t, called, "handler must not run when authorization denies")
 		})
 	}
+}
+
+// TestLinkAccountGRPC_UserEditorRefused pins that a user-profile editor
+// (users:update, no tenants:create) cannot link a credential to an account:
+// linking keeps main's tenant-admin grant (owner ruling 361c).
+func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
+	authorizer := &fakeValidatorAuthorizer{
+		token:       "good",
+		grantedPerm: "users:update",
+		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+	}
+	called := false
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/LinkAccount"}
+
+	_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, "tenants:create", authorizer.lastPerm)
+	assert.False(t, called, "a users:update caller must not reach LinkAccount")
 }
 
 func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
