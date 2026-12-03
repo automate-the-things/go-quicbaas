@@ -76,6 +76,31 @@ func unverifiedFlagMissing(compose []byte) []string {
 	return missing
 }
 
+// runtimeImage matches a service image that is the runtime image built from
+// the root Dockerfile, which carries wget (busybox) but not curl.
+var runtimeImage = regexp.MustCompile(`^\s+image:\s*\S*quicbaas:latest\S*\s*$`)
+
+// composeService matches a service key at the compose services indent.
+var composeService = regexp.MustCompile(`^  [A-Za-z0-9_.-]+:\s*$`)
+
+// runtimeProbesWithoutBinary returns the healthcheck lines of services that
+// run the runtime image but probe with curl, which that image does not have.
+func runtimeProbesWithoutBinary(compose []byte) []string {
+	var bad []string
+	runtime := false
+	for _, line := range strings.Split(string(compose), "\n") {
+		switch {
+		case composeService.MatchString(line):
+			runtime = false
+		case runtimeImage.MatchString(line):
+			runtime = true
+		case runtime && strings.Contains(line, "https://localhost:8080") && strings.Contains(line, "curl"):
+			bad = append(bad, strings.TrimSpace(line))
+		}
+	}
+	return bad
+}
+
 // servedGETPaths returns every GET pattern the REST route table serves.
 func servedGETPaths() map[string]struct{} {
 	served := map[string]struct{}{}
@@ -118,6 +143,9 @@ func TestHealthPath_ComposeHealthchecksHitServedRoutes(t *testing.T) {
 			}
 			for _, line := range unverifiedFlagMissing(compose) {
 				t.Errorf("%s: healthcheck %q verifies the certificate; the loopback probe has no CA", file, line)
+			}
+			for _, line := range runtimeProbesWithoutBinary(compose) {
+				t.Errorf("%s: healthcheck %q uses curl, which the runtime image lacks; use wget", file, line)
 			}
 		})
 	}
