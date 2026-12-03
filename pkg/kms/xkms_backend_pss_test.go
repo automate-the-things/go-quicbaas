@@ -438,6 +438,13 @@ func TestXKMSBackend_SignPSSAuto_Software(t *testing.T) {
 				require.NoError(t, rsa.VerifyPSS(pub, tc.hash, tc.digest, sig,
 					&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: tc.hash}),
 					"in FIPS mode the automatic salt is capped at the hash length")
+			} else {
+				// Outside FIPS mode the automatic salt is the maximum the
+				// key allows; verify that exact length, not just any salt.
+				maxSalt := pub.Size() - tc.hash.Size() - 2
+				require.NoError(t, rsa.VerifyPSS(pub, tc.hash, tc.digest, sig,
+					&rsa.PSSOptions{SaltLength: maxSalt, Hash: tc.hash}),
+					"the automatic salt is the maximum length %d", maxSalt)
 			}
 		})
 	}
