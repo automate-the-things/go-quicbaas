@@ -25,6 +25,7 @@ import (
 	"io"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/spf13/cobra"
@@ -245,9 +246,13 @@ func tenantDEKPlaintext(cmd *cobra.Command) ([]byte, error) {
 
 func newDEKTenantDecryptCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "decrypt",
-		Short:   "Open a ciphertext sealed under the caller's tenant DEK keyring",
-		Example: `  quicbaas dek tenant decrypt --ciphertext <base64> --aad order-42`,
+		Use:   "decrypt",
+		Short: "Open a ciphertext sealed under the caller's tenant DEK keyring",
+		Long: "Open a ciphertext sealed under the caller's tenant DEK keyring.\n\n" +
+			"The default output is the plaintext bytes exactly, with no newline added, so\n" +
+			"redirecting stdout to a file preserves them. JSON and YAML output carry\n" +
+			"plaintext that is not valid UTF-8 base64-encoded, with encoding: base64.",
+		Example: `  quicbaas dek tenant decrypt --ciphertext <base64> --aad order-42 > plain.bin`,
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ct, err := tenantDEKCiphertextFlag("decrypt")
@@ -299,9 +304,11 @@ type tenantDEKSealedView struct {
 	ToVersion   uint64 `json:"to_version,omitempty" yaml:"to_version,omitempty"`
 }
 
-// tenantDEKOpenedView is the printed form of a decrypt result.
+// tenantDEKOpenedView is the printed form of a decrypt result. Binary
+// (non-UTF-8) plaintext is base64-encoded, with Encoding set to "base64".
 type tenantDEKOpenedView struct {
 	Plaintext string `json:"plaintext" yaml:"plaintext"`
+	Encoding  string `json:"encoding,omitempty" yaml:"encoding,omitempty"`
 	Version   uint64 `json:"version" yaml:"version"`
 }
 
@@ -339,8 +346,22 @@ func formatTenantDEKDecrypt(resp *qrdbtransport.TenantDEKDecryptResponse, format
 		fmt.Fprintln(w, "(no result)")
 		return nil
 	}
-	pt := string(resp.Plaintext)
-	return printTenantDEKView(tenantDEKOpenedView{Plaintext: pt, Version: resp.Version}, pt, format, w)
+	outputFmt, err := cli.ParseOutputFormat(format)
+	if err != nil {
+		return err
+	}
+	switch outputFmt {
+	case cli.OutputFormatJSON, cli.OutputFormatYAML:
+		view := tenantDEKOpenedView{Plaintext: string(resp.Plaintext), Version: resp.Version}
+		if !utf8.Valid(resp.Plaintext) {
+			view.Plaintext = base64.StdEncoding.EncodeToString(resp.Plaintext)
+			view.Encoding = "base64"
+		}
+		return printTenantDEKView(view, "", format, w)
+	default:
+		_, err := w.Write(resp.Plaintext)
+		return err
+	}
 }
 
 func formatTenantDEKRewrap(resp *qrdbtransport.TenantDEKRewrapResponse, format string, w io.Writer) error {

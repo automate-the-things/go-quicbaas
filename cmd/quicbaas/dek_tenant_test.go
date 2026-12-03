@@ -28,6 +28,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 )
@@ -46,6 +47,7 @@ type fakeTenantDEKClient struct {
 	encryptReqs []*qrdbtransport.TenantDEKEncryptRequest
 	decryptReqs []*qrdbtransport.TenantDEKDecryptRequest
 	rewrapReqs  []*qrdbtransport.TenantDEKRewrapRequest
+	plaintext   []byte
 }
 
 func (f *fakeTenantDEKClient) TenantDEKStatus(_ context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error) {
@@ -83,6 +85,9 @@ func (f *fakeTenantDEKClient) TenantDEKDecrypt(_ context.Context, req *qrdbtrans
 	f.decryptReqs = append(f.decryptReqs, req)
 	if f.err != nil {
 		return nil, f.err
+	}
+	if f.plaintext != nil {
+		return &qrdbtransport.TenantDEKDecryptResponse{Plaintext: f.plaintext, Version: 1}, nil
 	}
 	return &qrdbtransport.TenantDEKDecryptResponse{Plaintext: []byte("card 4111"), Version: 1}, nil
 }
@@ -208,7 +213,7 @@ func TestDEKTenant_DataVerbs(t *testing.T) {
 				require.Len(t, fc.decryptReqs, 1)
 				assert.Equal(t, []byte("ct:x"), fc.decryptReqs[0].Ciphertext)
 				assert.Equal(t, []byte("order-42"), fc.decryptReqs[0].AAD)
-				assert.Equal(t, "card 4111\n", out)
+				assert.Equal(t, "card 4111", out)
 			},
 		},
 		{
@@ -326,6 +331,76 @@ func TestDEKTenant_DataVerbsFactoryError(t *testing.T) {
 			require.Error(t, err)
 			assert.ErrorIs(t, err, factoryErr)
 		})
+	}
+}
+
+// TestDEKTenant_DecryptPreservesBytes round-trips arbitrary plaintext bytes
+// through encrypt --plaintext-file and decrypt: the default and table output
+// is the plaintext exactly, with no newline added, and JSON and YAML carry
+// non-UTF-8 plaintext base64-encoded with encoding "base64".
+func TestDEKTenant_DecryptPreservesBytes(t *testing.T) {
+	type openedDoc struct {
+		Plaintext string `json:"plaintext" yaml:"plaintext"`
+		Encoding  string `json:"encoding" yaml:"encoding"`
+		Version   uint64 `json:"version" yaml:"version"`
+	}
+	inputs := []struct {
+		name   string
+		data   []byte
+		binary bool
+	}{
+		{name: "non-utf8", data: []byte{0xff, 0x00, 'a'}, binary: true},
+		{name: "trailing-newline", data: []byte("line\n")},
+		{name: "utf8-crlf-newlines", data: []byte("café\r\n\n")},
+	}
+	outputs := []string{"default", "table", "json", "yaml"}
+
+	for _, in := range inputs {
+		for _, output := range outputs {
+			t.Run(in.name+"/"+output, func(t *testing.T) {
+				fc := &fakeTenantDEKClient{}
+				withFakeTenantDEK(t, fc, nil)
+
+				path := filepath.Join(t.TempDir(), "p")
+				require.NoError(t, os.WriteFile(path, in.data, 0o600))
+				_, err := runDEKTenantCLI(t, "encrypt", "--plaintext-file", path)
+				require.NoError(t, err)
+				require.Len(t, fc.encryptReqs, 1)
+				sent := append([]byte(nil), fc.encryptReqs[0].Plaintext...)
+				require.Equal(t, in.data, sent)
+
+				fc.plaintext = sent
+				ct := base64.StdEncoding.EncodeToString(append([]byte("ct:"), in.data...))
+				args := []string{"decrypt", "--ciphertext", ct}
+				if output != "default" {
+					args = append(args, "--output", output)
+				}
+				out, err := runDEKTenantCLI(t, args...)
+				require.NoError(t, err)
+
+				switch output {
+				case "default", "table":
+					assert.Equal(t, in.data, []byte(out))
+					return
+				}
+				var doc openedDoc
+				if output == "json" {
+					require.NoError(t, json.Unmarshal([]byte(out), &doc))
+				} else {
+					require.NoError(t, yaml.Unmarshal([]byte(out), &doc))
+				}
+				assert.Equal(t, uint64(1), doc.Version)
+				if in.binary {
+					assert.Equal(t, "base64", doc.Encoding)
+					got, err := base64.StdEncoding.DecodeString(doc.Plaintext)
+					require.NoError(t, err)
+					assert.Equal(t, in.data, got)
+					return
+				}
+				assert.Empty(t, doc.Encoding)
+				assert.Equal(t, string(in.data), doc.Plaintext)
+			})
+		}
 	}
 }
 
