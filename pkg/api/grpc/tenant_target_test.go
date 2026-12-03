@@ -19,6 +19,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,12 +30,16 @@ import (
 )
 
 // refusedCallers are the callers that may not act on tenant "acme": another
-// tenant, the system tenant (no lift, #1150) and a caller with no tenant.
+// tenant, the system tenant and a caller with no tenant. The system tenant is
+// lifted only on Federation, and is refused there by the second check in the
+// target tenant (#2866); it carries the identity the authorization
+// interceptor always leaves.
 func refusedCallers() map[string]context.Context {
 	return map[string]context.Context{
 		"another tenant": callerContext("burnin"),
-		"system tenant":  tenantctx.WithSystem(context.Background()),
-		"no tenant":      context.Background(),
+		"system tenant": tenantctx.WithSystem(qrdbsdk.WithIdentity(context.Background(),
+			&qrdbsdk.Identity{Subject: "system-admin", TenantID: tenantctx.SystemTenantID})),
+		"no tenant": context.Background(),
 	}
 }
 
@@ -54,10 +59,13 @@ func TestRequireCallerTenant_RefusesEveryOtherCaller(t *testing.T) {
 // TestTenantScopedServers_RefuseATenantThatIsNotTheCallers proves the IAM,
 // WebAuthn, federation, project and session servers honour a request's
 // tenant_id only for the caller's own tenant. The service doubles fail on any
-// call, so a refusal must happen before the service is reached.
+// call, so a refusal must happen before the service is reached. The system
+// tenant is lifted only on Federation, and is refused there by the second
+// check in the target tenant (#2866): the decider holds no grant in "acme".
 func TestTenantScopedServers_RefuseATenantThatIsNotTheCallers(t *testing.T) {
 	iamSrv, _ := newTestIAMServer(t)
 	federationSrv, _ := newTestFederationServer(t)
+	federationSrv.tenantAuthz = newGrantAuthorizer()
 	projectSrv := newProjectServer(t, &grpcMockProjectService{})
 	sessionSrv, _ := createTestSessionServer(t)
 	orchestratorSrv := newSessionEventsServer(t, seedConversationLog(t, "acme", "s1"))
