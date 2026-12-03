@@ -17,6 +17,7 @@ package rest
 
 import (
 	"encoding/json"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +42,8 @@ const gdprCallerID uint64 = 72
 func gdprCallerRequest(t *testing.T, method string, body interface{}, params map[string]string, callerID uint64) *http.Request {
 	t.Helper()
 	req := gdprRequest(t, method, body, params)
-	return req.WithContext(auth.SubjectIntoContext(req.Context(), interfaces.Subject{
+	ctx := qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: strconv.FormatUint(callerID, 10), TenantID: gdprTenant})
+	return req.WithContext(auth.SubjectIntoContext(ctx, interfaces.Subject{
 		ID:            strconv.FormatUint(callerID, 10),
 		TenantID:      gdprTenant,
 		Authenticated: true,
