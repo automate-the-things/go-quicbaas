@@ -39,6 +39,7 @@ import type {
   TSQueryRequest,
   TSGroupedResult,
   TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   TimeSeriesClient,
   VectorNamespace,
   VectorSearchResult,
@@ -1752,6 +1753,23 @@ class RestTimeSeriesClient implements TimeSeriesClient {
     await this.fetchJSON<void>('/api/v1/timeseries/series', {
       method: 'DELETE',
       body: JSON.stringify(body),
+    });
+  }
+
+  // getRetention maps to GET /api/v1/timeseries/retention/{metric}
+  async getRetention(metric: string): Promise<TSRetentionPolicy | null> {
+    const raw = await this.fetchJSON<{ policy?: TSRetentionPolicy | null }>(
+      `/api/v1/timeseries/retention/${encodeURIComponent(metric)}`,
+    );
+    return raw?.policy ?? null;
+  }
+
+  // setRetention maps to PUT /api/v1/timeseries/retention/{metric}; the
+  // handler requires the policy wrapped as {"policy": {...}}.
+  async setRetention(metric: string, policy: TSRetentionPolicy): Promise<void> {
+    await this.fetchJSON<void>(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ policy }),
     });
   }
 }

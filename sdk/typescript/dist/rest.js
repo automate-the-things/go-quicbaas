@@ -1118,6 +1118,19 @@ class RestTimeSeriesClient {
             body: JSON.stringify(body),
         });
     }
+    // getRetention maps to GET /api/v1/timeseries/retention/{metric}
+    async getRetention(metric) {
+        const raw = await this.fetchJSON(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`);
+        return raw?.policy ?? null;
+    }
+    // setRetention maps to PUT /api/v1/timeseries/retention/{metric}; the
+    // handler requires the policy wrapped as {"policy": {...}}.
+    async setRetention(metric, policy) {
+        await this.fetchJSON(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ policy }),
+        });
+    }
 }
 // RestObjectsClient implements ObjectsClient over the QuicBaaS REST API.
 // Endpoints live under /api/v1/objects.

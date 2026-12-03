@@ -133,4 +133,31 @@ describe('RestTimeSeriesClient', () => {
       start_time: '2026-01-01T00:00:00.000Z',
     });
   });
+
+  it('setRetention PUTs the wrapped policy body', async () => {
+    const fetchMock = install({ metric: 'cpu.usage', updated: true });
+    const client = new RestClient('https://example');
+    await client.timeseries.setRetention('cpu.usage', { duration_seconds: 86400 });
+    const { url, init } = call(fetchMock);
+    expect(init.method).toBe('PUT');
+    expect(url.endsWith('/api/v1/timeseries/retention/cpu.usage')).toBe(true);
+    expect(JSON.parse(String(init.body))).toEqual({ policy: { duration_seconds: 86400 } });
+  });
+
+  it('getRetention returns the policy object', async () => {
+    const policy = { duration_seconds: 604800, resolution_seconds: 60, aggregation: 'avg' };
+    const fetchMock = install({ metric: 'cpu.usage', policy, timestamp: '2026-01-01T00:00:00Z' });
+    const client = new RestClient('https://example');
+    const got = await client.timeseries.getRetention('cpu.usage');
+    const { url, init } = call(fetchMock);
+    expect(init.method ?? 'GET').toBe('GET');
+    expect(url.endsWith('/api/v1/timeseries/retention/cpu.usage')).toBe(true);
+    expect(got).toEqual(policy);
+  });
+
+  it('getRetention returns null when no policy is set', async () => {
+    install({ metric: 'cpu.usage', policy: null });
+    const client = new RestClient('https://example');
+    expect(await client.timeseries.getRetention('cpu.usage')).toBeNull();
+  });
 });
