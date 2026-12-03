@@ -15,8 +15,10 @@
  *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
  *   5. Clicking the card selects it into the search panel's Namespace select.
  *   6. Searching with an empty query shows "Enter a search query."; a real
- *      query shows one outcome: "No results.", the "Results (" divider or
- *      an error in the search card.
+ *      query must reach the daemon: a 2xx answer with n results shows
+ *      "Results (n)" (or "No results." when n is 0) and no error; a non-2xx
+ *      answer counts only when the search card shows its error message
+ *      (fixtures/refusal.ts).
  *   7. Delete asks for confirmation, shows the deleted toast and removes the card.
  *
  * Verified selectors (src/views/data/VectorsView.svelte):
@@ -40,6 +42,7 @@
  * REST (sdk/typescript/src/rest.ts):
  *   - GET    /api/v1/vector/namespaces          (probe; 1598-1620)
  *   - DELETE /api/v1/vector/namespaces/{name}   (afterAll cleanup; 1638-1642)
+ *   - POST   /api/v1/vector/namespaces/{name}/search/similar (test 6; 1645-1654)
  */
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
@@ -224,21 +227,34 @@ test.describe.serial('Data > Vectors — create, select, search and delete a nam
     await expect(error).toHaveText('Enter a search query.');
 
     await card.getByPlaceholder('Enter search text…').fill(QUERY);
-    await run.click();
     const noResults = card.getByText('No results.', { exact: true });
     const results = card.locator('.divider', { hasText: 'Results (' });
-    await expect(results.or(noResults).or(error).first()).toBeVisible();
+    // Arm the wait before the click: only the daemon's answer to the search
+    // request counts, not the empty-query alert or "No results." left on screen.
+    const answer = page.waitForResponse(
+      respondsTo('POST', `/api/v1/vector/namespaces/${encodeURIComponent(NAME)}/search/similar`),
+    );
+    await run.click();
+    const resp = await answer;
     await expect(card.locator('.loading.loading-spinner')).toHaveCount(0);
-    // A results list and "No results." are mutually exclusive.
-    expect((await results.isVisible()) && (await noResults.isVisible())).toBe(false);
 
     let outcome: string;
-    if (await error.isVisible()) {
-      outcome = `The search was refused: ${await error.innerText()}`;
-    } else if (await results.isVisible()) {
-      outcome = `The search answered: ${await results.innerText()}`;
+    if (!resp.ok()) {
+      outcome = `The search was refused: ${await expectDaemonRefusal(resp, error)}`;
     } else {
-      outcome = 'The search answered "No results."';
+      expectDaemonSuccess(resp);
+      await expect(error).toHaveCount(0);
+      const body = (await resp.json()) as { results?: unknown[] };
+      const n = body.results?.length ?? 0;
+      if (n > 0) {
+        await expect(results).toHaveText(`Results (${n})`);
+        await expect(noResults).toHaveCount(0);
+        outcome = `The search answered: Results (${n})`;
+      } else {
+        await expect(noResults).toBeVisible();
+        await expect(results).toHaveCount(0);
+        outcome = 'The search answered "No results."';
+      }
     }
     test.info().annotations.push({ type: 'search', description: outcome });
   });
