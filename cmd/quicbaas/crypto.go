@@ -306,7 +306,7 @@ Examples:
 	cmd.Flags().StringVar(&cryptoData, "data", "", "Data to sign (required)")
 	cmd.Flags().StringVar(&cryptoAlgorithm, "algorithm", "SHA256", "Hash algorithm (SHA256, SHA384, SHA512)")
 	cmd.Flags().StringVar(&cryptoPadding, "padding", "", "RSA signature padding: PKCS1V15 or PSS (default PKCS1V15)")
-	cmd.Flags().IntVar(&cryptoPSSSaltLength, "pss-salt-length", 0, "RSA-PSS salt length in bytes; 0 means the hash length")
+	cmd.Flags().IntVar(&cryptoPSSSaltLength, "pss-salt-length", 0, "RSA-PSS salt length in bytes; 0 means the hash length, -1 automatic")
 
 	cmd.MarkFlagRequired("data")
 

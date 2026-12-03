@@ -7764,7 +7764,8 @@ type SignRequest struct {
 	// padding selects the RSA signature padding; UNSPECIFIED means PKCS#1 v1.5.
 	Padding SignaturePadding `protobuf:"varint,5,opt,name=padding,proto3,enum=quicbaas.kms.v1.SignaturePadding" json:"padding,omitempty"`
 	// pss_salt_length is the RSA-PSS salt length in bytes; 0 means equal to the
-	// hash length. Only valid with SIGNATURE_PADDING_PSS.
+	// hash length; -1 means automatic (the signer chooses, capped at the hash
+	// length in FIPS mode). Only valid with SIGNATURE_PADDING_PSS.
 	PssSaltLength int32 `protobuf:"varint,6,opt,name=pss_salt_length,json=pssSaltLength,proto3" json:"pss_salt_length,omitempty"`
 	// mgf1_hash is the RSA-PSS MGF1 hash; it must be UNSPECIFIED or equal to
 	// hash_algorithm. Only valid with SIGNATURE_PADDING_PSS.

@@ -142,7 +142,7 @@ func (r *ToolRegistry) registerCryptoTools() {
 				},
 				"pss_salt_length": map[string]interface{}{
 					"type":        "integer",
-					"description": "RSA-PSS salt length in bytes; 0 means the hash length. Only with PSS",
+					"description": "RSA-PSS salt length in bytes; 0 means the hash length, -1 automatic. Only with PSS",
 				},
 				"mgf1_hash": map[string]interface{}{
 					"type":        "string",

@@ -355,10 +355,11 @@ func validateSignPaddingFields(req *service.SignRequest) error {
 }
 
 // pssSaltLengthToProto narrows the salt length to the wire type; a value out
-// of int32 range becomes -1 so the server refuses it.
+// of int32 range becomes math.MinInt32 so the server refuses it (not -1, which
+// the server reads as the automatic salt length).
 func pssSaltLengthToProto(n int) int32 {
 	if n < math.MinInt32 || n > math.MaxInt32 {
-		return -1
+		return math.MinInt32
 	}
 	return int32(n)
 }

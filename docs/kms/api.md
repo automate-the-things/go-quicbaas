@@ -111,7 +111,7 @@ today belong to the implementation being removed; they are defined by
 
 `POST /api/v1/crypto/sign/{name}`, the gRPC `SignRequest` and the MCP
 `quicbaas_crypto_sign` tool accept `padding` (`PKCS1V15`, the default, or
-`PSS`, RSA keys only), `pss_salt_length` (bytes; 0 means the hash length) and
+`PSS`, RSA keys only), `pss_salt_length` (bytes; 0 means the hash length; -1 means automatic: the signer chooses, capped at the hash length in FIPS mode) and
 `mgf1_hash` (empty or equal to `hash_algorithm`). PSS verify is not supported
 yet.
 
