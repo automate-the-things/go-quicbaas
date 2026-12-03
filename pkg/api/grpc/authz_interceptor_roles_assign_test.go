@@ -46,17 +46,17 @@ func TestAuthorizeGRPCArguments_UserWriteWithRolesRequiresRolesAssign(t *testing
 	for _, tc := range tests {
 		t.Run(tc.name+" without roles:assign is denied", func(t *testing.T) {
 			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "users:create": true}}
-			err := authorizeGRPCArguments(bearerContext("tok"), tc.method, tc.req, authz, authzInterceptorConfig{})
+			err := authorizeGRPCArguments(bearerContext("tok"), tc.method, tc.req, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		})
 		t.Run(tc.name+" with roles:assign and roles:unassign is allowed", func(t *testing.T) {
 			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"roles:assign": true, "roles:unassign": true}}
-			require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), tc.method, tc.req, authz, authzInterceptorConfig{}))
+			require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), tc.method, tc.req, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 		})
 		t.Run(tc.name+" without a token is unauthenticated", func(t *testing.T) {
 			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"roles:assign": true}}
-			err := authorizeGRPCArguments(context.Background(), tc.method, tc.req, authz, authzInterceptorConfig{})
+			err := authorizeGRPCArguments(context.Background(), tc.method, tc.req, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 			assert.Equal(t, codes.Unauthenticated, status.Code(err))
 		})
 	}
@@ -69,12 +69,12 @@ func TestAuthorizeGRPCArguments_UpdateUserRolesRequireRolesUnassign(t *testing.T
 	authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "users:create": true, "roles:assign": true}}
 
 	err := authorizeGRPCArguments(bearerContext("tok"), iampb.IAMService_UpdateUser_FullMethodName,
-		&iampb.UpdateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{})
+		&iampb.UpdateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 
 	require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), iampb.IAMService_CreateUser_FullMethodName,
-		&iampb.CreateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{}))
+		&iampb.CreateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 }
 
 // TestAuthorizeGRPCArguments_NoExtraPermission proves a request without roles,
@@ -83,9 +83,9 @@ func TestAuthorizeGRPCArguments_NoExtraPermission(t *testing.T) {
 	authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{}}
 	ctx := bearerContext("tok")
 
-	require.NoError(t, authorizeGRPCArguments(ctx, iampb.IAMService_CreateUser_FullMethodName, &iampb.CreateUserRequest{}, authz, authzInterceptorConfig{}))
-	require.NoError(t, authorizeGRPCArguments(ctx, iampb.IAMService_UpdateUser_FullMethodName, &iampb.UpdateUserRequest{Roles: []string{}}, authz, authzInterceptorConfig{}))
-	require.NoError(t, authorizeGRPCArguments(ctx, "/quicbaas.iam.v1.IAMService/GetUser", &iampb.CreateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{}))
+	require.NoError(t, authorizeGRPCArguments(ctx, iampb.IAMService_CreateUser_FullMethodName, &iampb.CreateUserRequest{}, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
+	require.NoError(t, authorizeGRPCArguments(ctx, iampb.IAMService_UpdateUser_FullMethodName, &iampb.UpdateUserRequest{Roles: []string{}}, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
+	require.NoError(t, authorizeGRPCArguments(ctx, "/quicbaas.iam.v1.IAMService/GetUser", &iampb.CreateUserRequest{Roles: []string{"admin"}}, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 	perms, err := grpcArgumentPermissionsFor(iampb.IAMService_CreateUser_FullMethodName, struct{}{})
 	assert.Nil(t, perms)
 	assert.Error(t, err, "a request the table cannot read fails closed")
@@ -126,7 +126,7 @@ func TestUnaryAuthorizationInterceptor_UserWriteMappedAndRolesAssignReached(t *t
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 			authz := &scopeSetAuthorizer{token: "tok", scp: tc.scp}
 
-			_, err := UnaryAuthorizationInterceptor(authz)(bearerContext("tok"), tc.req, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(bearerContext("tok"), tc.req, info, handler)
 			assert.Equal(t, tc.allowed, called)
 			if tc.allowed {
 				require.NoError(t, err)
@@ -157,7 +157,7 @@ func TestAuthorizeGRPCArguments_UpdateUserLifecycleRequiresEnableOrDisable(t *te
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			authz := &scopeSetAuthorizer{token: "tok", scp: tc.scp}
-			err := authorizeGRPCArguments(bearerContext("tok"), method, tc.req, authz, authzInterceptorConfig{})
+			err := authorizeGRPCArguments(bearerContext("tok"), method, tc.req, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 			if tc.allowed {
 				require.NoError(t, err)
 				return
@@ -173,7 +173,7 @@ func TestAuthorizeGRPCArguments_UpdateUserLifecycleRequiresEnableOrDisable(t *te
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true}}
 		info := &grpc.UnaryServerInfo{FullMethod: method}
 
-		_, err := UnaryAuthorizationInterceptor(authz)(bearerContext("tok"), &iampb.UpdateUserRequest{Lifecycle: "active"}, info, handler)
+		_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(bearerContext("tok"), &iampb.UpdateUserRequest{Lifecycle: "active"}, info, handler)
 		assert.False(t, called, "the handler ran without users:enable")
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
@@ -185,13 +185,13 @@ func TestAuthorizeGRPCArguments_UpdateUserAttributesRequireRolesAssign(t *testin
 
 	t.Run("attributes with users:update only is denied", func(t *testing.T) {
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true}}
-		err := authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{})
+		err := authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
 	t.Run("attributes with roles:assign is allowed", func(t *testing.T) {
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "roles:assign": true}}
-		require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{}))
+		require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 	})
 	t.Run("roles and attributes ask roles:assign once, then roles:unassign", func(t *testing.T) {
 		req := &iampb.UpdateUserRequest{Roles: []string{"admin"}, Attributes: map[string]string{"department": "finance"}}
@@ -208,13 +208,13 @@ func TestAuthorizeGRPCArguments_CreateUserAttributesRequireRolesAssign(t *testin
 
 	t.Run("attributes with users:create only is denied", func(t *testing.T) {
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:create": true}}
-		err := authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{})
+		err := authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{rbac: allowRBAC{}})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	})
 	t.Run("attributes with roles:assign is allowed", func(t *testing.T) {
 		authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:create": true, "roles:assign": true}}
-		require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{}))
+		require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, attrsOnly, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
 	})
 	t.Run("roles and attributes ask roles:assign once", func(t *testing.T) {
 		req := &iampb.CreateUserRequest{Roles: []string{"admin"}, Attributes: map[string]string{"department": "finance"}}

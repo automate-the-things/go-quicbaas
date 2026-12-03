@@ -110,7 +110,7 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 		called = true
 		return "ok", nil
 	}
-	_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 		&grpc.UnaryServerInfo{FullMethod: method}, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -163,7 +163,7 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 				called = true
 				return "ok", nil
 			}
-			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))

@@ -31,6 +31,8 @@ import (
 // full qrdbsdk.Identity. The gate asks it after the platform-token Validator
 // has authenticated the caller and granted the permission from the token's
 // scp, so a request passes only when the token and go-qrdb both allow it.
+// Interceptors built without one refuse every protected method as
+// Unavailable.
 type GRPCRBACAuthorizer interface {
 	Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error
 }
@@ -83,11 +85,12 @@ func rbacGRPCStatus(err error) error {
 // rbacAuthorize asks go-qrdb's authorizer, when one is installed, whether the
 // validated caller holds perm ("resource:action"). ctx must carry the
 // caller's tenant (contextWithAuthorizedSubject binds it), because go-qrdb
-// reads the tenant from the context. Without an installed authorizer the
-// validator's decision stands alone.
+// reads the tenant from the context. Without an installed authorizer a
+// protected method fails closed as Unavailable: the token alone never grants
+// it. Public and sealed-bypass methods never reach this check.
 func rbacAuthorize(ctx context.Context, cfg authzInterceptorConfig, authzCtx *platformtoken.AuthorizedContext, perm string) error {
 	if cfg.rbac == nil {
-		return nil
+		return status.Error(codes.Unavailable, "authorization decision unavailable")
 	}
 	resource, action, ok := strings.Cut(perm, ":")
 	if !ok {

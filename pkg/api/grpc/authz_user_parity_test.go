@@ -80,7 +80,7 @@ func TestUserGRPCCreateWithRolesRequiresRolesAssign(t *testing.T) {
 			called = true
 			return "ok", nil
 		}
-		_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req, info, handler)
+		_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), req, info, handler)
 		return authz, called, err
 	}
 

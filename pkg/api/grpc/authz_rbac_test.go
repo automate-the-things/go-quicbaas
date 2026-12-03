@@ -282,19 +282,36 @@ func TestGRPCRBAC_StreamAsks(t *testing.T) {
 	}
 }
 
-func TestGRPCRBAC_NoAuthorizerKeepsValidatorDecision(t *testing.T) {
+func TestRBACAuthorize_NoAuthorizerIsUnavailable(t *testing.T) {
 	reached, err := runUnary(t, UnaryAuthorizationInterceptor(rbacTestValidator()), ctxWithBearer("tok-test"), rbacTestMethod, nil)
-	if err != nil || !reached {
-		t.Fatalf("validator allow: reached = %v, err = %v", reached, err)
+	if reached || status.Code(err) != codes.Unavailable {
+		t.Fatalf("unary without authorizer: reached = %v, err = %v, want Unavailable", reached, err)
+	}
+
+	interceptor := StreamAuthorizationInterceptor(rbacTestValidator())
+	reached = false
+	err = interceptor(nil, &rbacTestStream{ctx: ctxWithBearer("tok-test")}, &grpc.StreamServerInfo{FullMethod: rbacTestMethod}, func(interface{}, grpc.ServerStream) error {
+		reached = true
+		return nil
+	})
+	if reached || status.Code(err) != codes.Unavailable {
+		t.Fatalf("stream without authorizer: reached = %v, err = %v, want Unavailable", reached, err)
 	}
 
 	denying := rbacTestValidator()
 	denying.grantedPerm = "kv:get"
-	reached, err = runUnary(t, UnaryAuthorizationInterceptor(denying), ctxWithBearer("tok-test"), rbacTestMethod, nil)
+	reached, err = runUnary(t, UnaryAuthorizationInterceptor(denying, WithRBACAuthorizer(allowRBAC{})), ctxWithBearer("tok-test"), rbacTestMethod, nil)
 	if reached || status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("validator deny: reached = %v, err = %v", reached, err)
 	}
 }
+
+// allowRBAC is a go-qrdb authorizer that allows every decision, for tests
+// that exercise the token validator alone: the interceptors refuse every
+// protected method as Unavailable when no authorizer is installed.
+type allowRBAC struct{}
+
+func (allowRBAC) Authorize(context.Context, *qrdbsdk.Identity, string, string) error { return nil }
 
 // rbacTestStream is a minimal grpc.ServerStream carrying a context.
 type rbacTestStream struct {
