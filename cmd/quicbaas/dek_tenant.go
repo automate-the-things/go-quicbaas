@@ -33,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // SDKTenantDEKClientFactory returns the caller's tenant DEK keyring client.
@@ -206,6 +207,8 @@ history and the process list.`,
 			if err != nil {
 				return formatError(err)
 			}
+			// The data to seal does not outlive the request.
+			defer secure.Wipe(plaintext)
 			req := &qrdbtransport.TenantDEKEncryptRequest{Plaintext: plaintext, AAD: tenantDEKAAD()}
 			return runDEKTenantCall(cmd, "encrypt", func(ctx context.Context, c quicbaas.QRDBDEKClient) (*qrdbtransport.TenantDEKEncryptResponse, error) {
 				return c.TenantDEKEncrypt(ctx, req)
