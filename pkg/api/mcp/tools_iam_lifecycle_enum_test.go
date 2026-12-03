@@ -81,8 +81,10 @@ func TestMCP_UserUpdateStillForwardsALifecycle(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	// A lifecycle change asks users:disable, so the caller needs a grant.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
-	_, err := reg.executeIAMUserUpdate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserUpdate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"user_id":   "1",
 		"lifecycle": string(iam.LifecycleSuspended),

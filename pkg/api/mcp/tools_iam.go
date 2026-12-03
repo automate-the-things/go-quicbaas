@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"sort"
 	"strconv"
 	"time"
@@ -1534,7 +1535,9 @@ func (r *ToolRegistry) executeIAMUserCreate(ctx context.Context, args map[string
 		req.Attributes = attrs
 	}
 
-	if len(req.Roles) > 0 {
+	// Roles and authorization attributes both feed the PDP's decision about
+	// this user, so either one is a role assignment (roles:assign).
+	if len(req.Roles) > 0 || len(req.Attributes) > 0 {
 		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
 			return nil, err
 		}
@@ -1624,13 +1627,8 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 		req.AuthMethods = &methods
 	}
 
-	// Any explicit roles array is a role assignment, even an empty one or one
-	// equal to the roles the user holds now: an equality exemption decided on
-	// an earlier read would let a concurrent revocation be undone by this write.
-	if req.Roles != nil {
-		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
-			return nil, err
-		}
+	if err := r.authorizeUserUpdateArguments(ctx, req); err != nil {
+		return nil, err
 	}
 
 	resp, err := iamSvc.UpdateUser(ctx, req)
@@ -1640,6 +1638,42 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 	return marshalResult(resp)
 }
 
+// authorizeUserUpdateArguments asks the grants a user update's arguments
+// need beyond the tool's own users:update, as REST UpdateUser and gRPC
+// requireUserUpdateArguments do:
+//   - an explicit roles list, even an empty one or one equal to the roles the
+//     user holds now, REPLACES the user's roles, so it both assigns and
+//     unassigns (roles:assign and roles:unassign). An equality exemption
+//     decided on an earlier read would let a concurrent revocation be undone
+//     by this write;
+//   - authorization attributes are a role assignment (roles:assign);
+//   - a lifecycle change to active enables the user (users:enable), and any
+//     other lifecycle state disables it (users:disable).
+func (r *ToolRegistry) authorizeUserUpdateArguments(ctx context.Context, req *service.IAMUpdateUserRequest) error {
+	if req.Roles != nil {
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, roleAssignmentAction); err != nil {
+			return err
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, roleAssignmentResource, "unassign"); err != nil {
+			return err
+		}
+	} else if req.Attributes != nil {
+		if err := r.authorizeRoleAssignment(ctx, req.TenantID); err != nil {
+			return err
+		}
+	}
+	if req.Lifecycle != nil {
+		action := "disable"
+		if *req.Lifecycle == iam.LifecycleActive {
+			action = "enable"
+		}
+		if err := r.authorizeUserWrite(ctx, req.TenantID, "users", action); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Role assignment is the "roles:assign" permission, the one the role-assign
 // tool and the REST AssignRole route declare.
 const (
@@ -1647,14 +1681,51 @@ const (
 	roleAssignmentAction   = "assign"
 )
 
+// The causes authorizeUserWrite reports when it cannot reach a decision.
+var (
+	errUserWriteNoIdentity   = stderrors.New("authentication required")
+	errUserWriteNoAuthorizer = stderrors.New("no authorizer is configured")
+)
+
 // RoleAssignmentDeniedError is returned when a user create or update carries
-// roles and the caller may not assign them.
+// roles, attributes or a lifecycle change and the caller may not make it.
+// Permission names the grant that was asked ("roles:assign" when empty).
+// Cause is the authorizer's own error, so the tool layer classifies a PDP
+// denial as permission denied, a missing identity as authentication
+// required, and an authorizer that could not decide as unavailable.
 type RoleAssignmentDeniedError struct {
-	Reason string
+	Permission string
+	Reason     string
+	Cause      error
 }
 
 func (e *RoleAssignmentDeniedError) Error() string {
-	return "roles:assign denied: " + e.Reason
+	perm := e.Permission
+	if perm == "" {
+		perm = roleAssignmentResource + ":" + roleAssignmentAction
+	}
+	reason := e.Reason
+	if reason == "" && e.Cause != nil {
+		reason = e.Cause.Error()
+	}
+	return perm + " denied: " + reason
+}
+
+// Unwrap returns the authorizer's error.
+func (e *RoleAssignmentDeniedError) Unwrap() error { return e.Cause }
+
+// ErrorCode classifies the refusal for toolErrorCode (ClassifiedError).
+func (e *RoleAssignmentDeniedError) ErrorCode() qberrors.ErrorCode {
+	var rbacDenied *qrdbsdk.PermissionDeniedError
+	var abacDenied *qrdbsdk.ABACPolicyDeniedError
+	switch {
+	case stderrors.As(e.Cause, &rbacDenied), stderrors.As(e.Cause, &abacDenied):
+		return qberrors.ErrForbidden
+	case stderrors.Is(e.Cause, errUserWriteNoIdentity):
+		return qberrors.ErrUnauthorized
+	default:
+		return qberrors.ErrUnavailable
+	}
 }
 
 // SetRoleAssignmentAuthorizer installs the resolver of go-qrdb's RBAC
@@ -1680,20 +1751,31 @@ func (s *Server) SetRoleAssignmentAuthorizer(resolve func() qrdbsdk.Authorizer) 
 // could write the tenant Admin role into its own account. It fails closed:
 // with no identity or no authorizer, a role-bearing call is refused.
 func (r *ToolRegistry) authorizeRoleAssignment(ctx context.Context, tenantID string) error {
+	return r.authorizeUserWrite(ctx, tenantID, roleAssignmentResource, roleAssignmentAction)
+}
+
+// authorizeUserWrite reports whether the caller holds resource:action in
+// tenantID, on top of the tool's own permission. A user create or update that
+// writes roles, authorization attributes or a lifecycle state does what the
+// role and lifecycle tools do, so it needs the same grant (REST UpdateUser and
+// gRPC requireUserUpdateArguments ask the same ones). It fails closed: with no
+// identity or no authorizer, the write is refused.
+func (r *ToolRegistry) authorizeUserWrite(ctx context.Context, tenantID, resource, action string) error {
+	perm := resource + ":" + action
 	identity := qrdbsdk.IdentityFromContext(ctx)
 	if identity == nil {
-		return &RoleAssignmentDeniedError{Reason: "authentication required"}
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoIdentity}
 	}
 	var authz qrdbsdk.Authorizer
 	if r.roleAssignAuthz != nil {
 		authz = r.roleAssignAuthz()
 	}
 	if authz == nil {
-		return &RoleAssignmentDeniedError{Reason: "no authorizer is configured"}
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: errUserWriteNoAuthorizer}
 	}
 	tenantCtx := qrdbsdk.ContextWithTenant(ctx, tenantID)
-	if err := authz.Authorize(tenantCtx, identity, roleAssignmentResource, roleAssignmentAction); err != nil {
-		return &RoleAssignmentDeniedError{Reason: err.Error()}
+	if err := authz.Authorize(tenantCtx, identity, resource, action); err != nil {
+		return &RoleAssignmentDeniedError{Permission: perm, Cause: err}
 	}
 	return nil
 }

@@ -1760,6 +1760,8 @@ func TestExecuteIAMUserCreate_AttributesForwarded(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	// Attributes are a role assignment, so the caller holds roles:assign.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
 	args := map[string]interface{}{
 		"tenant_id":  "t1",
@@ -1768,7 +1770,7 @@ func TestExecuteIAMUserCreate_AttributesForwarded(t *testing.T) {
 		"attributes": map[string]interface{}{"department": "engineering"},
 	}
 
-	result, err := reg.executeIAMUserCreate(context.Background(), args)
+	result, err := reg.executeIAMUserCreate(callerContext(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, captured)
@@ -1832,6 +1834,8 @@ func TestExecuteIAMUserUpdate_AttributesReachTheServiceInTheStoreShape(t *testin
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	// Attributes are a role assignment, so the caller holds roles:assign.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
 	args := map[string]interface{}{
 		"tenant_id":  "t1",
@@ -1839,7 +1843,7 @@ func TestExecuteIAMUserUpdate_AttributesReachTheServiceInTheStoreShape(t *testin
 		"attributes": map[string]interface{}{"clearance": "public"},
 	}
 
-	result, err := reg.executeIAMUserUpdate(context.Background(), args)
+	result, err := reg.executeIAMUserUpdate(callerContext(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 
