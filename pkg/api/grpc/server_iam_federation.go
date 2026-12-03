@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -32,6 +33,24 @@ type FederationServer struct {
 	iampb.UnimplementedFederationServiceServer
 	federationManager iam.FederationManager
 	logger            *logger.Logger
+
+	// tenantAuthz and roleReader override the process decider and role
+	// reader (SetTenantAuthorizer, SetTenantRoleReader) when set.
+	tenantAuthz qrdbsdk.Authorizer
+	roleReader  RoleReaderFunc
+}
+
+// federationTenant resolves the tenant a Federation method names under the
+// cross-tenant admin rule (federationTargetTenant), with the method's own
+// permission as the second check. A method with no permission entry is
+// refused rather than lifted.
+func (s *FederationServer) federationTenant(ctx context.Context, fullMethod, tenantID string) (context.Context, error) {
+	resource, action, ok := grpcResourceAndAction(fullMethod)
+	if !ok {
+		return nil, status.Error(codes.Internal, "no permission is mapped for "+fullMethod)
+	}
+	lifted, _, err := s.federationTargetTenant(ctx, "grpc.Federation", tenantID, resource, action)
+	return lifted, err
 }
 
 // NewFederationServer creates a new Federation gRPC server.
@@ -56,8 +75,9 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_CreateProvider_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.Name == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider name is required")
@@ -67,6 +87,13 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	}
 
 	provider := convertProtoToExternalProvider(req)
+
+	// The caller must hold every permission the provider's roles grant, in
+	// the provider's tenant, with no exemption for the system admin (owner
+	// decision, #2866).
+	if err := s.checkProviderRoleCeiling(ctx, req.TenantId, provider); err != nil {
+		return nil, err
+	}
 
 	if err := s.federationManager.RegisterProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
@@ -85,8 +112,9 @@ func (s *FederationServer) GetProvider(ctx context.Context, req *iampb.GetProvid
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_GetProvider_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
@@ -112,8 +140,9 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_UpdateProvider_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
@@ -126,6 +155,13 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	}
 
 	provider := mergeProtoUpdateToExternalProvider(req, existing)
+
+	// The caller must hold every permission the updated provider's roles
+	// grant, in the provider's tenant, with no exemption for the system admin
+	// (owner decision, #2866).
+	if err := s.checkProviderRoleCeiling(ctx, req.TenantId, provider); err != nil {
+		return nil, err
+	}
 
 	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
@@ -150,8 +186,9 @@ func (s *FederationServer) DeleteProvider(ctx context.Context, req *iampb.Delete
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_DeleteProvider_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
@@ -171,8 +208,9 @@ func (s *FederationServer) ListProviders(ctx context.Context, req *iampb.ListPro
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_ListProviders_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 
 	limit := int(req.Limit)
@@ -302,8 +340,9 @@ func (s *FederationServer) LinkAccount(ctx context.Context, req *iampb.LinkAccou
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_LinkAccount_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
@@ -337,8 +376,9 @@ func (s *FederationServer) UnlinkAccount(ctx context.Context, req *iampb.UnlinkA
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_UnlinkAccount_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
@@ -368,8 +408,9 @@ func (s *FederationServer) GetUserLinks(ctx context.Context, req *iampb.GetUserL
 	if req.TenantId == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant_id is required")
 	}
-	if err := requireCallerTenant(ctx, "grpc.Federation", req.TenantId); err != nil {
-		return nil, err
+	ctx, liftErr := s.federationTenant(ctx, iampb.FederationService_GetUserLinks_FullMethodName, req.TenantId)
+	if liftErr != nil {
+		return nil, liftErr
 	}
 
 	userID, err := parseUserID("user_id", req.UserId)

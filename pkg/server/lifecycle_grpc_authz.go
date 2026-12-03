@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	ggrpc "google.golang.org/grpc"
 
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -103,6 +104,7 @@ func (e *AuthzGateConstructionError) Unwrap() error { return e.Cause }
 // scp -> permission decision, and the per-tenant liveness/revocation check. This
 // REPLACES the prior online qrdb role-PDP two-step on the gRPC transport.
 func (s *Server) grpcAuthorizationInterceptors() (ggrpc.UnaryServerInterceptor, ggrpc.StreamServerInterceptor, error) {
+	s.wireGRPCTenantAuthorizer()
 	if s.config == nil || !s.config.Security.RequireAuthz {
 		return nil, nil, nil
 	}
@@ -153,4 +155,57 @@ func (s *Server) grpcAuthorizationInterceptors() (ggrpc.UnaryServerInterceptor, 
 
 	return grpcapi.UnaryAuthorizationInterceptor(validator, grpcapi.WithSealedWindowAuthBypass(sealedBypass)),
 		grpcapi.StreamAuthorizationInterceptor(validator, grpcapi.WithSealedWindowAuthBypass(sealedBypass)), nil
+}
+
+// errGRPCIdentityStoreUnavailable is returned to the Federation role ceiling
+// when the identity store is not available; the ceiling then refuses.
+var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
+
+// grpcIdentityStoreGetter is the part of the service that yields the identity
+// store the Federation role ceiling reads roles from.
+type grpcIdentityStoreGetter interface {
+	GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+}
+
+// wireGRPCTenantAuthorizer installs, for the gRPC Federation service, the same
+// decider REST uses to answer a permission in a named tenant, and the identity
+// store as its role reader. With them a system-tenant admin may act in a named
+// tenant only after the second permission check there and inside the role
+// ceiling (owner decision, #2866). Until the node authorizer is captured the
+// decider refuses, so the service stays fail closed.
+func (s *Server) wireGRPCTenantAuthorizer() {
+	grpcapi.SetTenantAuthorizer(&grpcTenantScopeAuthorizer{server: s})
+	grpcapi.SetTenantRoleReader(func(ctx context.Context) (grpcapi.RoleReader, error) {
+		getter, ok := s.quicBaaSService.(grpcIdentityStoreGetter)
+		if !ok {
+			return nil, errGRPCIdentityStoreUnavailable
+		}
+		store, err := getter.GetIdentityStore(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if store == nil {
+			return nil, errGRPCIdentityStoreUnavailable
+		}
+		return store, nil
+	})
+}
+
+// errGRPCNodeAuthorizerUnavailable refuses a tenant decision asked before the
+// node authorizer is captured.
+var errGRPCNodeAuthorizerUnavailable = errors.New("qrdb node authorizer is not yet available")
+
+// grpcTenantScopeAuthorizer decides through the captured qrdb node authorizer,
+// the decider REST's tenant lift uses, without REST's build tag.
+type grpcTenantScopeAuthorizer struct {
+	server *Server
+}
+
+// Authorize decides resource:action for identity in the tenant bound to ctx.
+func (a *grpcTenantScopeAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	authz := a.server.capturedNodeAuthorizer()
+	if authz == nil {
+		return errGRPCNodeAuthorizerUnavailable
+	}
+	return authz.Authorize(ctx, identity, resource, action)
 }
