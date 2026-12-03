@@ -122,6 +122,34 @@ func TestOrchestratorHealthDecodesTheReport(t *testing.T) {
 	}
 }
 
+// A failed session lookup on the server sends no results list (null or
+// absent); only an empty list is a healthy, empty inventory.
+func TestOrchestratorHealthRefusesAReportWithoutResults(t *testing.T) {
+	ts := time.Date(2026, 10, 12, 8, 30, 15, 5, time.UTC).Format(time.RFC3339Nano)
+	for name, body := range map[string]string{
+		"null":   `{"unhealthy":0,"results":null,"timestamp":"` + ts + `"}`,
+		"absent": `{"unhealthy":0,"timestamp":"` + ts + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := newOrchestratorMCPHandler().transformResponse("Health", body)
+			if err == nil {
+				t.Fatalf("a report without results was accepted: %+v", out)
+			}
+		})
+	}
+	t.Run("empty list is healthy", func(t *testing.T) {
+		out, err := newOrchestratorMCPHandler().transformResponse("Health",
+			`{"unhealthy":0,"results":[],"timestamp":"`+ts+`"}`)
+		if err != nil {
+			t.Fatalf("transformResponse: %v", err)
+		}
+		resp, ok := out.(*orchestrator.HealthCheckReport)
+		if !ok || !resp.Healthy || resp.Status != "healthy" {
+			t.Fatalf("decoded %+v", out)
+		}
+	})
+}
+
 func TestOrchestratorHealthRefusesAnIncompleteReport(t *testing.T) {
 	stamp := `"timestamp":"` + time.Date(2026, 10, 12, 8, 30, 15, 5, time.UTC).Format(time.RFC3339Nano) + `"`
 	cases := map[string]string{
