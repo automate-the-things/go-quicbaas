@@ -41,15 +41,6 @@ func (s *ServicesServer) service() (service.ServicesService, error) {
 
 // Deploy verifies and launches a signed manifest.
 func (s *ServicesServer) Deploy(ctx context.Context, req *pb.DeployServiceRequest) (*pb.ServiceRecord, error) {
-	return s.deploy(ctx, req, false)
-}
-
-// Redeploy replaces a settled service's manifest.
-func (s *ServicesServer) Redeploy(ctx context.Context, req *pb.DeployServiceRequest) (*pb.ServiceRecord, error) {
-	return s.deploy(ctx, req, true)
-}
-
-func (s *ServicesServer) deploy(ctx context.Context, req *pb.DeployServiceRequest, redeploy bool) (*pb.ServiceRecord, error) {
 	svc, err := s.service()
 	if err != nil {
 		return nil, err
@@ -57,16 +48,31 @@ func (s *ServicesServer) deploy(ctx context.Context, req *pb.DeployServiceReques
 	if req == nil || req.Manifest == nil {
 		return nil, status.Error(codes.InvalidArgument, "manifest is required")
 	}
-	in := &service.DeployServiceRequest{Manifest: &serviceplane.SignedManifest{
+	rec, err := svc.Deploy(ctx, &service.DeployServiceRequest{Manifest: &serviceplane.SignedManifest{
 		Payload:   req.Manifest.Payload,
 		KeyID:     req.Manifest.KeyId,
 		Signature: req.Manifest.Signature,
-	}}
-	act := svc.Deploy
-	if redeploy {
-		act = svc.Redeploy
+	}})
+	if err != nil {
+		return nil, toProtoError(err)
 	}
-	rec, err := act(ctx, in)
+	return serviceRecordToProto(rec)
+}
+
+// Redeploy rolls a signed release out through the rollout controller.
+func (s *ServicesServer) Redeploy(ctx context.Context, req *pb.RedeployServiceRequest) (*pb.ServiceRecord, error) {
+	svc, err := s.service()
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || req.Release == nil {
+		return nil, status.Error(codes.InvalidArgument, "release is required")
+	}
+	rec, err := svc.Redeploy(ctx, &service.RedeployServiceRequest{Release: &serviceplane.SignedRelease{
+		Payload:   req.Release.Payload,
+		KeyID:     req.Release.KeyId,
+		Signature: req.Release.Signature,
+	}})
 	if err != nil {
 		return nil, toProtoError(err)
 	}

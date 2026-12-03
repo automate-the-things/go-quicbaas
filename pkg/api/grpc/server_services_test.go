@@ -31,6 +31,12 @@ func signedProto(sm *serviceplane.SignedManifest) *pb.DeployServiceRequest {
 	}}
 }
 
+func releaseProto(sr *serviceplane.SignedRelease) *pb.RedeployServiceRequest {
+	return &pb.RedeployServiceRequest{Release: &pb.SignedServiceRelease{
+		Payload: sr.Payload, KeyId: sr.KeyID, Signature: sr.Signature,
+	}}
+}
+
 func wantGRPCCode(t *testing.T, err error, code codes.Code) {
 	t.Helper()
 	if got := status.Code(err); got != code {
@@ -63,7 +69,7 @@ func TestServicesServer_TheSevenVerbs(t *testing.T) {
 			t.Fatalf("verb -> %+v, %v, want %s", rec, err, step.state)
 		}
 	}
-	if rec, err = srv.Redeploy(ctx, signedProto(rt.Sign(t, "acme", "web"))); err != nil || rec.Revision != 2 {
+	if rec, err = srv.Redeploy(ctx, releaseProto(rt.SignRelease(t, "acme", "web"))); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
 	list, err := srv.List(ctx, &pb.ListServicesRequest{})

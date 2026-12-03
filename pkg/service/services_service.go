@@ -21,7 +21,7 @@ import (
 // own services only.
 type ServicesService interface {
 	Deploy(ctx context.Context, req *DeployServiceRequest) (*ServiceRecord, error)
-	Redeploy(ctx context.Context, req *DeployServiceRequest) (*ServiceRecord, error)
+	Redeploy(ctx context.Context, req *RedeployServiceRequest) (*ServiceRecord, error)
 	Undeploy(ctx context.Context, req *ServiceNameRequest) error
 	Start(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
 	Stop(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
@@ -34,6 +34,11 @@ type ServicesService interface {
 // DeployServiceRequest carries a signed manifest to Deploy or Redeploy.
 type DeployServiceRequest struct {
 	Manifest *serviceplane.SignedManifest `json:"manifest"`
+}
+
+// RedeployServiceRequest carries the signed release a redeploy rolls out.
+type RedeployServiceRequest struct {
+	Release *serviceplane.SignedRelease `json:"release"`
 }
 
 // ServiceNameRequest names one of the caller tenant's services.
@@ -130,14 +135,6 @@ func (s *servicesService) plane(ctx context.Context) (*serviceplane.Plane, strin
 }
 
 func (s *servicesService) Deploy(ctx context.Context, req *DeployServiceRequest) (*ServiceRecord, error) {
-	return s.deploy(ctx, req, serviceplane.VerbDeploy)
-}
-
-func (s *servicesService) Redeploy(ctx context.Context, req *DeployServiceRequest) (*ServiceRecord, error) {
-	return s.deploy(ctx, req, serviceplane.VerbRedeploy)
-}
-
-func (s *servicesService) deploy(ctx context.Context, req *DeployServiceRequest, verb serviceplane.Verb) (*ServiceRecord, error) {
 	if req == nil || req.Manifest == nil {
 		return nil, ErrServicesNilRequest
 	}
@@ -146,13 +143,26 @@ func (s *servicesService) deploy(ctx context.Context, req *DeployServiceRequest,
 		return nil, err
 	}
 	// The plane checks the caller's tenant against the verified payload.
-	act := p.Deploy
-	if verb == serviceplane.VerbRedeploy {
-		act = p.Replace
-	}
-	svc, err := act(ctx, tenant, req.Manifest)
+	svc, err := p.Deploy(ctx, tenant, req.Manifest)
 	if err != nil {
-		return nil, servicesError("ServicesService."+string(verb), err)
+		return nil, servicesError("ServicesService.deploy", err)
+	}
+	return serviceRecord(svc), nil
+}
+
+// Redeploy rolls the signed release out through the plane's rollout
+// controller: appraisal, A/B slot staging and the rollout leader claim.
+func (s *servicesService) Redeploy(ctx context.Context, req *RedeployServiceRequest) (*ServiceRecord, error) {
+	if req == nil || req.Release == nil {
+		return nil, ErrServicesNilRequest
+	}
+	p, tenant, err := s.plane(ctx)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := p.Redeploy(ctx, tenant, req.Release)
+	if err != nil {
+		return nil, servicesError("ServicesService.redeploy", err)
 	}
 	return serviceRecord(svc), nil
 }

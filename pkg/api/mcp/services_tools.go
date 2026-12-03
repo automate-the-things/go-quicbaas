@@ -25,6 +25,16 @@ var servicesManifestSchema = InputSchema{
 	Required: []string{"manifest"},
 }
 
+// servicesReleaseSchema is the input of redeploy: the signed release, its
+// payload and signature base64-encoded as JSON bytes are.
+var servicesReleaseSchema = InputSchema{
+	Type: "object",
+	Properties: map[string]Property{
+		"release": {Type: "object", Description: "Signed service release: {payload, key_id, signature}, payload and signature base64-encoded"},
+	},
+	Required: []string{"release"},
+}
+
 // servicesNameSchema is the input of the verbs that address a service by name.
 var servicesNameSchema = InputSchema{
 	Type: "object",
@@ -37,7 +47,7 @@ var servicesNameSchema = InputSchema{
 // The service plane's tools (#1687): the seven lifecycle verbs, get and list.
 var (
 	ServicesDeployTool   = Tool{Name: "quicbaas_services_deploy", Description: "Deploy a service from a signed manifest: verify it, grant its identity, certificate, name, RBAC and secrets, and launch it", InputSchema: servicesManifestSchema}
-	ServicesRedeployTool = Tool{Name: "quicbaas_services_redeploy", Description: "Redeploy a settled service from a newer signed manifest", InputSchema: servicesManifestSchema}
+	ServicesRedeployTool = Tool{Name: "quicbaas_services_redeploy", Description: "Redeploy a service by rolling a signed release out through the rollout controller: appraisal, A/B slot staging and the rollout leader claim", InputSchema: servicesReleaseSchema}
 	ServicesUndeployTool = Tool{Name: "quicbaas_services_undeploy", Description: "Undeploy a settled service: halt it and revoke its grants", InputSchema: servicesNameSchema}
 	ServicesStartTool    = Tool{Name: "quicbaas_services_start", Description: "Start a stopped service", InputSchema: servicesNameSchema}
 	ServicesStopTool     = Tool{Name: "quicbaas_services_stop", Description: "Stop a running service", InputSchema: servicesNameSchema}

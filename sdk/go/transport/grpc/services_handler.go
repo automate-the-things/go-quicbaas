@@ -44,8 +44,7 @@ var servicesNameRPCs = map[string]servicesNameRPC{
 }
 
 var servicesManifestRPCs = map[string]servicesManifestRPC{
-	"Deploy":   pb.ServicesServiceClient.Deploy,
-	"Redeploy": pb.ServicesServiceClient.Redeploy,
+	"Deploy": pb.ServicesServiceClient.Deploy,
 }
 
 // handleServicesRequest converts a services SDK request into the generated
@@ -78,6 +77,18 @@ func handleServicesRequest(ctx context.Context, conn *grpc.ClientConn, method st
 		return servicesRecordFromProto(rec), nil
 	}
 	switch method {
+	case "Redeploy":
+		r, ok := req.(*servicesclient.RedeployRequest)
+		if !ok || r == nil || r.Release == nil {
+			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.RedeployRequest with a release")
+		}
+		rec, err := client.Redeploy(ctx, &pb.RedeployServiceRequest{Release: &pb.SignedServiceRelease{
+			Payload: r.Release.Payload, KeyId: r.Release.KeyID, Signature: r.Release.Signature,
+		}})
+		if err != nil {
+			return nil, convertGRPCError(err, op)
+		}
+		return servicesRecordFromProto(rec), nil
 	case "Undeploy":
 		r, ok := req.(*servicesclient.NameRequest)
 		if !ok || r == nil {

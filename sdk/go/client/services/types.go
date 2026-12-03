@@ -36,10 +36,29 @@ type SignedManifest struct {
 	Signature []byte `json:"signature"`
 }
 
-// DeployRequest carries the signed manifest of a deploy or redeploy.
+// DeployRequest carries the signed manifest of a deploy.
 type DeployRequest struct {
 	// Manifest is the signed manifest.
 	Manifest *SignedManifest `json:"manifest"`
+}
+
+// SignedRelease is a service release as signed: the payload exactly as the
+// signature covers it.
+type SignedRelease struct {
+	// Payload is the signed release JSON.
+	Payload []byte `json:"payload"`
+
+	// KeyID names the signing key in the server's keyring.
+	KeyID string `json:"key_id"`
+
+	// Signature is the signature over Payload.
+	Signature []byte `json:"signature"`
+}
+
+// RedeployRequest carries the signed release a redeploy rolls out.
+type RedeployRequest struct {
+	// Release is the signed release.
+	Release *SignedRelease `json:"release"`
 }
 
 // NameRequest addresses one of the caller tenant's services.

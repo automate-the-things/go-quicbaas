@@ -27,8 +27,9 @@ type Client interface {
 	// certificate, name, RBAC and secrets, and launches it.
 	Deploy(ctx context.Context, manifest *SignedManifest) (*Record, error)
 
-	// Redeploy moves a settled service to a newer signed manifest.
-	Redeploy(ctx context.Context, manifest *SignedManifest) (*Record, error)
+	// Redeploy rolls a signed release out through the server's rollout
+	// controller: appraisal, A/B slot staging and the rollout leader claim.
+	Redeploy(ctx context.Context, release *SignedRelease) (*Record, error)
 
 	// Undeploy halts a settled service and revokes its grants.
 	Undeploy(ctx context.Context, name string) error
@@ -61,8 +62,12 @@ func (c *client) Deploy(ctx context.Context, manifest *SignedManifest) (*Record,
 	return c.manifest(ctx, "Deploy", manifest)
 }
 
-func (c *client) Redeploy(ctx context.Context, manifest *SignedManifest) (*Record, error) {
-	return c.manifest(ctx, "Redeploy", manifest)
+func (c *client) Redeploy(ctx context.Context, release *SignedRelease) (*Record, error) {
+	const op = "services.Redeploy"
+	if release == nil || len(release.Payload) == 0 || len(release.Signature) == 0 || release.KeyID == "" {
+		return nil, errors.NewInvalidInput(op, "a signed release (payload, key_id, signature) is required")
+	}
+	return record(op)(c.t.Request(ctx, ServiceName, "Redeploy", &RedeployRequest{Release: release}))
 }
 
 func (c *client) Undeploy(ctx context.Context, name string) error {
