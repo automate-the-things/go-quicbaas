@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	stderrors "errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -219,5 +220,82 @@ func TestPromptSession_RefusesATurnQueuedBehindTheTurnThatSpentTheAccount(t *tes
 	}
 	if got := turns.Load(); got != 1 {
 		t.Errorf("backend ran %d turns, want 1 — the refused turn must not run", got)
+	}
+}
+
+// turnLockCount reports how many session turn locks s still keeps.
+func turnLockCount(s *agentServiceImpl) int {
+	s.turnLocksMu.Lock()
+	defer s.turnLocksMu.Unlock()
+	return len(s.turnLocks)
+}
+
+func TestLockSessionTurn_RemovesTheLockWhenNoTurnHoldsOrWaits(t *testing.T) {
+	s := &agentServiceImpl{}
+	for i := 0; i < 100; i++ {
+		unlock, err := s.lockSessionTurn(context.Background(), fmt.Sprintf("session-%d", i))
+		if err != nil {
+			t.Fatalf("lock session-%d: %v", i, err)
+		}
+		unlock()
+	}
+	if n := turnLockCount(s); n != 0 {
+		t.Fatalf("turn locks kept after every turn ended: got %d, want 0", n)
+	}
+}
+
+func TestLockSessionTurn_AQueuedTurnWaitsOnTheSameLock(t *testing.T) {
+	s := &agentServiceImpl{}
+	unlockHolder, err := s.lockSessionTurn(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("lock holder: %v", err)
+	}
+	acquired := make(chan func(), 1)
+	go func() {
+		unlock, err := s.lockSessionTurn(context.Background(), "s1")
+		if err != nil {
+			t.Errorf("lock waiter: %v", err)
+			close(acquired)
+			return
+		}
+		acquired <- unlock
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("the queued turn acquired the lock while another turn held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlockHolder()
+	var unlockWaiter func()
+	select {
+	case unlockWaiter = <-acquired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued turn did not acquire the lock after the holder released it")
+	}
+	if unlockWaiter == nil {
+		t.FailNow()
+	}
+	unlockWaiter()
+	unlockWaiter() // a second call must not release twice
+	if n := turnLockCount(s); n != 0 {
+		t.Fatalf("turn locks kept after every turn ended: got %d, want 0", n)
+	}
+}
+
+func TestLockSessionTurn_ACancelledWaiterLeavesNoEntry(t *testing.T) {
+	s := &agentServiceImpl{}
+	unlockHolder, err := s.lockSessionTurn(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("lock holder: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if _, err := s.lockSessionTurn(ctx, "s1"); !stderrors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled waiter: got %v, want context.Canceled", err)
+	}
+	unlockHolder()
+	if n := turnLockCount(s); n != 0 {
+		t.Fatalf("turn locks kept after every turn ended: got %d, want 0", n)
 	}
 }
