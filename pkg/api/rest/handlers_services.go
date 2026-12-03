@@ -48,10 +48,24 @@ func (s *Server) HandleServicesDeploy(w http.ResponseWriter, r *http.Request) {
 	s.handleServicesManifest(w, r, http.StatusCreated, func(svc service.ServicesService) servicesManifestVerb { return svc.Deploy })
 }
 
-// HandleServicesRedeploy redeploys a settled service from a newer signed
-// manifest.
+// HandleServicesRedeploy rolls a signed release out through the rollout
+// controller; the body is {"release": {...}}.
 func (s *Server) HandleServicesRedeploy(w http.ResponseWriter, r *http.Request) {
-	s.handleServicesManifest(w, r, http.StatusOK, func(svc service.ServicesService) servicesManifestVerb { return svc.Redeploy })
+	svc, ok := s.servicesService(w, r)
+	if !ok {
+		return
+	}
+	var req service.RedeployServiceRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		RespondBadRequest(w, r, "invalid JSON body")
+		return
+	}
+	rec, err := svc.Redeploy(r.Context(), &req)
+	if err != nil {
+		s.handleServiceError(w, r, err)
+		return
+	}
+	RespondJSON(w, r, http.StatusOK, rec)
 }
 
 type servicesManifestVerb func(context.Context, *service.DeployServiceRequest) (*service.ServiceRecord, error)

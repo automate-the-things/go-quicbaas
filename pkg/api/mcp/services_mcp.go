@@ -30,7 +30,7 @@ type servicesToolExecutor func(ctx context.Context, svc service.ServicesService,
 // servicesExecutors dispatches on the tool name.
 var servicesExecutors = map[string]servicesToolExecutor{
 	"quicbaas_services_deploy":   servicesManifestTool("services deploy", service.ServicesService.Deploy),
-	"quicbaas_services_redeploy": servicesManifestTool("services redeploy", service.ServicesService.Redeploy),
+	"quicbaas_services_redeploy": handleServicesRedeploy,
 	"quicbaas_services_undeploy": handleServicesUndeploy,
 	"quicbaas_services_start":    servicesNameTool("services start", service.ServicesService.Start),
 	"quicbaas_services_stop":     servicesNameTool("services stop", service.ServicesService.Stop),
@@ -104,6 +104,28 @@ func servicesNameTool(op string, verb func(service.ServicesService, context.Cont
 		}
 		return rec, nil
 	}
+}
+
+// handleServicesRedeploy rolls the signed release in the release argument
+// out through the rollout controller.
+func handleServicesRedeploy(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {
+	raw, ok := args["release"]
+	if !ok || raw == nil {
+		return nil, api.NewRequiredFieldError("release")
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, api.NewInvalidInputCauseError("release is not a signed service release", err)
+	}
+	var sr serviceplane.SignedRelease
+	if err := json.Unmarshal(encoded, &sr); err != nil {
+		return nil, api.NewInvalidInputCauseError("release is not a signed service release", err)
+	}
+	rec, err := svc.Redeploy(ctx, &service.RedeployServiceRequest{Release: &sr})
+	if err != nil {
+		return nil, api.NewOperationFailedError("services redeploy", err)
+	}
+	return rec, nil
 }
 
 func handleServicesUndeploy(ctx context.Context, svc service.ServicesService, args map[string]interface{}) (interface{}, error) {

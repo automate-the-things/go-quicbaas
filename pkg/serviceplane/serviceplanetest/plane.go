@@ -218,7 +218,47 @@ func (r *Runtime) Plane(t testing.TB) *serviceplane.Plane {
 	if err != nil {
 		t.Fatal(err)
 	}
+	plane.SetRoller(r.roller(plane))
 	return plane
+}
+
+// SignRelease signs a service release of Manifest(tenant, name) with the
+// runtime's key.
+func (r *Runtime) SignRelease(t testing.TB, tenant, name string) *serviceplane.SignedRelease {
+	t.Helper()
+	sr, err := serviceplane.SignRelease(&serviceplane.Release{
+		Kind:         serviceplane.ReleaseService,
+		Version:      "v2",
+		Manifest:     *Manifest(tenant, name),
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.example.internal/" + name,
+	}, KeyID, r.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sr
+}
+
+// roller stands in for the rollout controller: it verifies the release
+// against the runtime's keyring and replaces the service with the
+// release's manifest, with no appraisal and no second slot.
+func (r *Runtime) roller(plane *serviceplane.Plane) serviceplane.Roller {
+	return serviceplane.RollerFunc(func(ctx context.Context, tenant string, sr *serviceplane.SignedRelease) (string, error) {
+		rel, err := r.Verifier.VerifyRelease(sr)
+		if err != nil {
+			return "", &serviceplane.ServiceError{Op: string(serviceplane.VerbRedeploy), Tenant: tenant,
+				Sentinel: serviceplane.ErrSignature, Cause: err}
+		}
+		sm, err := serviceplane.Sign(&rel.Manifest, KeyID, r.Key)
+		if err != nil {
+			return "", err
+		}
+		svc, err := plane.Replace(ctx, tenant, sm)
+		if err != nil {
+			return "", err
+		}
+		return svc.Name, nil
+	})
 }
 
 // Resolver answers a resolver over a fresh plane, assignable to

@@ -44,6 +44,8 @@ func (f *fakeTransport) Healthy() bool     { return true }
 
 var signed = &SignedManifest{Payload: []byte("p"), KeyID: "k", Signature: []byte("s")}
 
+var release = &SignedRelease{Payload: []byte("p"), KeyID: "k", Signature: []byte("s")}
+
 func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	ctx := context.Background()
 	ft := &fakeTransport{reply: &Record{Name: "web", State: "running"}}
@@ -51,7 +53,7 @@ func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	if rec, err := c.Deploy(ctx, signed); err != nil || rec.Name != "web" {
 		t.Fatalf("deploy = %+v, %v", rec, err)
 	}
-	if _, err := c.Redeploy(ctx, signed); err != nil {
+	if _, err := c.Redeploy(ctx, release); err != nil {
 		t.Fatal(err)
 	}
 	for _, verb := range []func(context.Context, string) (*Record, error){c.Start, c.Stop, c.Resume, c.Restart, c.Get} {
@@ -71,6 +73,9 @@ func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	if r := ft.reqs[0].(*DeployRequest); r.Manifest != signed {
 		t.Fatalf("deploy request = %+v", r)
 	}
+	if r := ft.reqs[1].(*RedeployRequest); r.Release != release {
+		t.Fatalf("redeploy request = %+v", r)
+	}
 	if r := ft.reqs[2].(*NameRequest); r.Name != "web" {
 		t.Fatalf("start request = %+v", r)
 	}
@@ -88,6 +93,11 @@ func TestClient_RefusesBeforeTheWireAndChecksReplies(t *testing.T) {
 	for _, bad := range []*SignedManifest{nil, {KeyID: "k", Signature: []byte("s")}, {Payload: []byte("p"), Signature: []byte("s")}, {Payload: []byte("p"), KeyID: "k"}} {
 		if _, err := c.Deploy(ctx, bad); !errors.IsInvalidInput(err) {
 			t.Fatalf("deploy %+v = %v", bad, err)
+		}
+	}
+	for _, bad := range []*SignedRelease{nil, {KeyID: "k", Signature: []byte("s")}, {Payload: []byte("p"), Signature: []byte("s")}, {Payload: []byte("p"), KeyID: "k"}} {
+		if _, err := c.Redeploy(ctx, bad); !errors.IsInvalidInput(err) {
+			t.Fatalf("redeploy %+v = %v", bad, err)
 		}
 	}
 	if _, err := c.Start(ctx, ""); !errors.IsInvalidInput(err) {

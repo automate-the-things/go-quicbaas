@@ -81,7 +81,7 @@ func TestHandleServices_TheSevenVerbsOverTheRouteTable(t *testing.T) {
 	}
 
 	w = serveServices(t, h, "acme", http.MethodPut, "/api/v1/services",
-		&service.DeployServiceRequest{Manifest: rt.Sign(t, "acme", "web")})
+		&service.RedeployServiceRequest{Release: rt.SignRelease(t, "acme", "web")})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.EqualValues(t, 2, decodeServiceRecord(t, w).Revision)
 

@@ -56,8 +56,9 @@ type ServicesServiceClient interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
 	// certificate, name, RBAC and secrets, and launches it.
 	Deploy(ctx context.Context, in *DeployServiceRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
-	// Redeploy replaces a settled service's manifest with a newer signed one.
-	Redeploy(ctx context.Context, in *DeployServiceRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
+	// Redeploy rolls a signed release out through the rollout controller:
+	// appraisal, A/B slot staging and the rollout leader claim.
+	Redeploy(ctx context.Context, in *RedeployServiceRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
 	// Undeploy halts a settled service, revokes its grants and removes it.
 	Undeploy(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*UndeployServiceResponse, error)
 	// Start launches a stopped service.
@@ -92,7 +93,7 @@ func (c *servicesServiceClient) Deploy(ctx context.Context, in *DeployServiceReq
 	return out, nil
 }
 
-func (c *servicesServiceClient) Redeploy(ctx context.Context, in *DeployServiceRequest, opts ...grpc.CallOption) (*ServiceRecord, error) {
+func (c *servicesServiceClient) Redeploy(ctx context.Context, in *RedeployServiceRequest, opts ...grpc.CallOption) (*ServiceRecord, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ServiceRecord)
 	err := c.cc.Invoke(ctx, ServicesService_Redeploy_FullMethodName, in, out, cOpts...)
@@ -183,8 +184,9 @@ type ServicesServiceServer interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
 	// certificate, name, RBAC and secrets, and launches it.
 	Deploy(context.Context, *DeployServiceRequest) (*ServiceRecord, error)
-	// Redeploy replaces a settled service's manifest with a newer signed one.
-	Redeploy(context.Context, *DeployServiceRequest) (*ServiceRecord, error)
+	// Redeploy rolls a signed release out through the rollout controller:
+	// appraisal, A/B slot staging and the rollout leader claim.
+	Redeploy(context.Context, *RedeployServiceRequest) (*ServiceRecord, error)
 	// Undeploy halts a settled service, revokes its grants and removes it.
 	Undeploy(context.Context, *ServiceNameRequest) (*UndeployServiceResponse, error)
 	// Start launches a stopped service.
@@ -211,7 +213,7 @@ type UnimplementedServicesServiceServer struct{}
 func (UnimplementedServicesServiceServer) Deploy(context.Context, *DeployServiceRequest) (*ServiceRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Deploy not implemented")
 }
-func (UnimplementedServicesServiceServer) Redeploy(context.Context, *DeployServiceRequest) (*ServiceRecord, error) {
+func (UnimplementedServicesServiceServer) Redeploy(context.Context, *RedeployServiceRequest) (*ServiceRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Redeploy not implemented")
 }
 func (UnimplementedServicesServiceServer) Undeploy(context.Context, *ServiceNameRequest) (*UndeployServiceResponse, error) {
@@ -274,7 +276,7 @@ func _ServicesService_Deploy_Handler(srv interface{}, ctx context.Context, dec f
 }
 
 func _ServicesService_Redeploy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeployServiceRequest)
+	in := new(RedeployServiceRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
@@ -286,7 +288,7 @@ func _ServicesService_Redeploy_Handler(srv interface{}, ctx context.Context, dec
 		FullMethod: ServicesService_Redeploy_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ServicesServiceServer).Redeploy(ctx, req.(*DeployServiceRequest))
+		return srv.(ServicesServiceServer).Redeploy(ctx, req.(*RedeployServiceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }

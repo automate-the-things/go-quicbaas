@@ -47,6 +47,15 @@ func manifestArg(t *testing.T, sm *serviceplane.SignedManifest) map[string]inter
 	return map[string]interface{}{"manifest": m}
 }
 
+func releaseArg(t *testing.T, sr *serviceplane.SignedRelease) map[string]interface{} {
+	t.Helper()
+	raw, err := json.Marshal(sr)
+	require.NoError(t, err)
+	var m map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &m))
+	return map[string]interface{}{"release": m}
+}
+
 func qbCode(t *testing.T, err error) qberrors.ErrorCode {
 	t.Helper()
 	var qb *qberrors.QBError
@@ -73,7 +82,7 @@ func TestServicesTools_TheSevenVerbs(t *testing.T) {
 		require.NoError(t, err, step.tool)
 		assert.Equal(t, step.state, out.(*service.ServiceRecord).State, step.tool)
 	}
-	out, err = reg.executeServicesTool(ctx, "quicbaas_services_redeploy", manifestArg(t, rt.Sign(t, "acme", "web")))
+	out, err = reg.executeServicesTool(ctx, "quicbaas_services_redeploy", releaseArg(t, rt.SignRelease(t, "acme", "web")))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, out.(*service.ServiceRecord).Revision)
 

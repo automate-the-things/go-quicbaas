@@ -31,8 +31,9 @@ service ServicesService {
       option (qrdb.v1.permission) = "services:deploy";
   }
 
-  // Redeploy replaces a settled service's manifest with a newer signed one.
-  rpc Redeploy(DeployServiceRequest) returns (ServiceRecord) {
+  // Redeploy rolls a signed release out through the rollout controller:
+  // appraisal, A/B slot staging and the rollout leader claim.
+  rpc Redeploy(RedeployServiceRequest) returns (ServiceRecord) {
       option (qrdb.v1.permission) = "services:deploy";
   }
 
@@ -82,8 +83,21 @@ message SignedServiceManifest {
 }
 
 message DeployServiceRequest {
-  // Manifest is the signed manifest to deploy or redeploy.
+  // Manifest is the signed manifest to deploy.
   SignedServiceManifest manifest = 1;
+}
+
+// SignedServiceRelease is a release as signed: the payload exactly as the
+// signature covers it.
+message SignedServiceRelease {
+  bytes payload = 1;
+  string key_id = 2;
+  bytes signature = 3;
+}
+
+message RedeployServiceRequest {
+  // Release is the signed release to roll out.
+  SignedServiceRelease release = 1;
 }
 
 message ServiceNameRequest {
