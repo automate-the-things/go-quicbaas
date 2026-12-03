@@ -302,14 +302,48 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
 		return err
 	}
+	// The KV store has no compare-and-swap, so the taken check above and the
+	// index write are not one step: a concurrent create of the same external
+	// subject can overwrite the index between them. Read it back; when it no
+	// longer names this link, the other create won, and this one removes its
+	// own record (and nothing else) and reports the subject as taken.
+	owner, err := s.kv.Get(ctx, extKey)
+	if err != nil || string(owner) != link.ID {
+		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
+		if err != nil && !dberrors.IsNotFound(err) {
+			s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
+			return err
+		}
+		return &dberrors.QBError{
+			Code: dberrors.ErrAlreadyExists,
+			Op:   "iam.federation.link.create",
+			Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
+		}
+	}
 	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
 		// Best effort: remove what this write already stored, so the
-		// external subject is not left bound to a half-written link.
-		_ = s.kv.Delete(ctx, extKey)
+		// external subject is not left bound to a half-written link. The
+		// index is removed only while it still names this link: a
+		// concurrent create may have taken it since.
+		s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
 		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
 		return err
 	}
 	return nil
+}
+
+// deleteExternalIndexIfOwned removes the external-id index at extKey only
+// while it names linkID. A missing index, an index naming another link, or a
+// failed read leaves it as it is: a rollback never removes an index another
+// create wrote. Without a compare-and-swap in the KV store, a write landing
+// between the read and the delete is still possible; the window is the
+// read-delete gap, not the whole create.
+func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) {
+	owner, err := s.kv.Get(ctx, extKey)
+	if err != nil || string(owner) != linkID {
+		return
+	}
+	_ = s.kv.Delete(ctx, extKey)
 }
 
 // GetLink decodes the tenant from the link id and reads the record.
