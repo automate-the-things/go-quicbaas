@@ -2008,7 +2008,7 @@ func (s *Server) startService() error {
 		// the embedded engine handles routing internally. The node's SDK
 		// client already has barrier/ceremony/credential wired via its
 		// embedded transport — no duplicate construction needed here.
-		s.qrdbClient = newNodeBackedShardedClient(node)
+		s.publishQRDBClient(newNodeBackedShardedClient(node))
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
 		// Populate s.ceremonyServices from the node's services so that the

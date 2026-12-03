@@ -757,6 +757,11 @@ type Server struct {
 	// QRDB sharded client - manages per-shard SDK clients for multi-shard routing.
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
+	// qrdbClientMu guards the publication of qrdbClient: startService
+	// publishes it through publishQRDBClient while backup request
+	// goroutines, served before startService finishes, read it through
+	// backupLiveStore (liveQRDBClient).
+	qrdbClientMu sync.RWMutex
 
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
