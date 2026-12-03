@@ -36,7 +36,10 @@ import (
 // deletionCallerContext authenticates the caller as user userID of tenantID,
 // named by its account id, for a server built with userIDCallerAccounts.
 func deletionCallerContext(tenantID string, userID uint64) context.Context {
-	return sessionOwnerContext(tenantID, userID)
+	// The caller holds tenants:delete, which a request naming another user
+	// takes; tests of the refusal bind their own checker over this one.
+	allow := grantChecker(func(context.Context, string, string) error { return nil })
+	return context.WithValue(sessionOwnerContext(tenantID, userID), grantCheckerKey{}, allow)
 }
 
 // newGDPRDeletionServer serves the deletion RPCs from a real GDPR manager

@@ -433,7 +433,7 @@ func TestExecuteIAMGDPRExportRequest_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionRequest_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":    "t1",
