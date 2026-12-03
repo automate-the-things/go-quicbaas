@@ -1056,13 +1056,25 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	// A launch register the measurement log replays from reset is judged by
 	// the launch-log check, not by a fixed cumulative digest. A reference
 	// that names only such registers keeps the full comparison. A reference
-	// that names such a register lists the launches it approves: each logged
-	// launch's from-reset value, or the register's value after the launches
-	// logged up to it, must be one of them before the register's cumulative
-	// value is excluded.
+	// lists the launches it approves: each logged launch's from-reset value,
+	// or the register's value after the launches logged up to it, must be
+	// one of them before the register's cumulative value is excluded. A
+	// logged launch on a register the reference does not name is refused:
+	// log consistency alone does not authorize a launch. A register with no
+	// logged launch is only excluded.
 	for idx := range exclude {
+		if host == nil {
+			continue
+		}
 		listed, named := reference[idx]
-		if !named || host == nil {
+		if !named {
+			for i := range host.LaunchLog {
+				e := &host.LaunchLog[i]
+				if e.PCR == idx && e.Bank == host.PCRBank && e.Kind == orchestration.MeasurementLogLaunch {
+					return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
+						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"}, nil, nil
+				}
+			}
 			continue
 		}
 		register := make([]byte, bankHash.Size())
