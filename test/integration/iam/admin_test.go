@@ -188,12 +188,15 @@ func createTestAssignment(t *testing.T, cluster *testCluster, req AdminAssignmen
 const maxFreshTenantAttempts = 4
 
 // createFreshTenant creates a tenant as the system admin and returns its ID.
-// Only a retryable 503 (the JSON body says "retryable": true) is retried, and
-// with a fresh ID, never a replay: such an answer left nothing behind, so it
-// registers no cleanup. A best-effort delete is registered only for the
-// tenant this call created. Every other answer (a 500, a non-retryable 503, a
-// 409, an undecodable body) fails t at once and registers no cleanup: a
-// tenant it did not create is never deleted.
+// Only an explicit leader loss (a 503 whose JSON body carries the code
+// "leader_not_available" and "retryable": true) is retried, and with a fresh
+// ID, never a replay: the server answers that code only for a failure that
+// left nothing behind, so it registers no cleanup. Any other 503 (a request
+// timeout among them) may follow a durable tenant: it fails t at once, names
+// the ID left in place and registers no cleanup. A best-effort delete is
+// registered only for the tenant this call created. Every other answer (a
+// 500, a 409, an undecodable body) fails t at once and registers no cleanup:
+// a tenant it did not create is never deleted.
 func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 	t.Helper()
 
@@ -224,12 +227,18 @@ func createFreshTenant(t *testing.T, cluster *testCluster, name string) string {
 			return tenantID
 		case http.StatusServiceUnavailable:
 			var failure struct {
-				Retryable bool `json:"retryable"`
+				Code      string `json:"code"`
+				Retryable bool   `json:"retryable"`
 			}
-			if json.Unmarshal(respBody, &failure) == nil && failure.Retryable {
+			if json.Unmarshal(respBody, &failure) == nil &&
+				failure.Code == "leader_not_available" && failure.Retryable {
 				lastStatus, lastBody = resp.StatusCode, string(respBody)
 				continue
 			}
+			require.Failf(t, "create tenant failed",
+				"tenant %s may have been created and is left in place: HTTP %d: %s",
+				tenantID, resp.StatusCode, string(respBody))
+			return ""
 		}
 		require.Failf(t, "create tenant failed", "tenant %s: HTTP %d: %s", tenantID, resp.StatusCode, string(respBody))
 		return ""
