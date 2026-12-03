@@ -25,7 +25,8 @@ import { getSDKClient } from '../src/stores/sdkClient.ts';
 import { showToast } from '../src/stores/toast.svelte.ts';
 import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
-import { resetBackupOps } from '../src/stores/backupOps.svelte.ts';
+import { resetBackupOps, backupOps } from '../src/stores/backupOps.svelte.ts';
+import { flushSync } from 'svelte';
 
 const mockList = vi.fn();
 const mockCreate = vi.fn();
@@ -394,6 +395,51 @@ describe('BackupView', () => {
       expect(screen.getByText('backup-3')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
     });
+  });
+
+  function deferredLists() {
+    const settle: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const next = () => new Promise((resolve, reject) => { settle.push({ resolve, reject }); });
+    mockList.mockImplementationOnce(next).mockImplementationOnce(next);
+    return settle;
+  }
+
+  const WITH_THIRD = {
+    backups: [...BACKUPS, { ...BACKUPS[0], backup_id: 'backup-3' }],
+    total_count: 3,
+  };
+
+  it('an older list response does not overwrite a newer one', async () => {
+    const lists = deferredLists();
+    render(BackupView);
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
+    backupOps.listVersion += 1;
+    flushSync();
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+    lists[1].resolve(WITH_THIRD);
+    await waitFor(() => expect(screen.getByText('backup-3')).toBeInTheDocument());
+    lists[0].resolve({ backups: BACKUPS, total_count: 2 });
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen.getByText('backup-3')).toBeInTheDocument();
+    expect(screen.getByText(/3 backups/)).toBeInTheDocument();
+  });
+
+  it('an older list failure does not replace a newer result', async () => {
+    const lists = deferredLists();
+    render(BackupView);
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
+    backupOps.listVersion += 1;
+    flushSync();
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+    lists[1].resolve(WITH_THIRD);
+    await waitFor(() => expect(screen.getByText('backup-3')).toBeInTheDocument());
+    lists[0].reject(new Error('stale failure'));
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen.queryByText(/stale failure/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('backup-3')).toBeInTheDocument();
   });
 
   it('does not restore from an open dialog while a create runs', async () => {

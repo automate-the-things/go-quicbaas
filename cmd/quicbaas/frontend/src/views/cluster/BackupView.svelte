@@ -54,6 +54,8 @@
   let backups: BackupInfo[] = $state([]);
   let loading = $state(false);
   let error: string | null = $state(null);
+  // Generation of the newest list request; plain, not reactive.
+  let listGen = 0;
 
   /** PAGE is the server's default list limit. */
   const PAGE = 100;
@@ -86,25 +88,31 @@
   // ---------------------------------------------------------------------------
 
   async function loadBackups(): Promise<void> {
+    // Only the newest list request writes the view's state: an older one
+    // that finishes later must not replace a newer result or its error.
+    const gen = ++listGen;
     loading = true;
     error = null;
     try {
       const client = await getSDKClient();
+      if (gen !== listGen) return;
       if (!client.backups) { backups = []; error = UNAVAILABLE; return; }
       // The server has no offset and applies the limit before it drops
       // unreadable records, so a short first page does not mean the list is
       // complete. Ask again with limit set to total_count whenever it exceeds
       // the first limit.
       let resp = await client.backups.list({ limit: PAGE });
+      if (gen !== listGen) return;
       if (resp.total_count > PAGE) {
         resp = await client.backups.list({ limit: resp.total_count });
+        if (gen !== listGen) return;
       }
       backups = resp.backups ?? [];
       totalCount = resp.total_count ?? backups.length;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to load backups';
+      if (gen === listGen) error = e instanceof Error ? e.message : 'Failed to load backups';
     } finally {
-      loading = false;
+      if (gen === listGen) loading = false;
     }
   }
 
