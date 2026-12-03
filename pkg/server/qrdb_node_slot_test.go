@@ -69,7 +69,7 @@ func TestInitStandaloneQRDBNode_RefusesASecondNodeInTheProcess(t *testing.T) {
 	require.True(t, errors.As(err, &running), "second node must be refused, got %v", err)
 	require.Nil(t, srvB.getQRDBNode())
 
-	require.NoError(t, srvA.stopQRDBNode())
+	shutdownSlotHolder(t, srvA)
 
 	require.NoError(t, srvB.initStandaloneQRDBNode())
 	t.Cleanup(func() { _ = srvB.stopQRDBNode() })
@@ -89,7 +89,7 @@ func TestInitClusteredQRDBNode_RefusesASecondNodeInTheProcess(t *testing.T) {
 	requireNodeRunning(t, b.initClusteredQRDBNode())
 	require.Nil(t, b.getQRDBNode())
 
-	require.NoError(t, a.stopQRDBNode())
+	shutdownSlotHolder(t, a)
 
 	require.NoError(t, b.initClusteredQRDBNode())
 	t.Cleanup(func() { _ = b.stopQRDBNode() })
@@ -110,7 +110,7 @@ func TestEmbeddedNode_RefusedAcrossModes(t *testing.T) {
 		requireNodeRunning(t, b.initClusteredQRDBNode())
 		require.Nil(t, b.getQRDBNode())
 
-		require.NoError(t, a.stopQRDBNode())
+		shutdownSlotHolder(t, a)
 
 		require.NoError(t, b.initClusteredQRDBNode())
 		t.Cleanup(func() { _ = b.stopQRDBNode() })
@@ -127,7 +127,7 @@ func TestEmbeddedNode_RefusedAcrossModes(t *testing.T) {
 		requireNodeRunning(t, b.initStandaloneQRDBNode())
 		require.Nil(t, b.getQRDBNode())
 
-		require.NoError(t, a.stopQRDBNode())
+		shutdownSlotHolder(t, a)
 
 		require.NoError(t, b.initStandaloneQRDBNode())
 		t.Cleanup(func() { _ = b.stopQRDBNode() })
@@ -196,6 +196,35 @@ func TestEmbeddedNode_ShutdownBeforeStartClaimsNoSlot(t *testing.T) {
 	requireSlotFree(t, slot)
 }
 
+// TestEmbeddedNode_ShutdownClosesXKMSBeforeSlotRelease: Shutdown keeps the
+// node slot through the close of the process-global XKMS service, so a
+// successor cannot claim the slot while shared crypto is being torn down,
+// and frees it once Shutdown returns.
+func TestEmbeddedNode_ShutdownClosesXKMSBeforeSlotRelease(t *testing.T) {
+	slot := useRealNodeSlot(t)
+
+	srv := withTempServer(t)
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	srv.ownsXKMS = true
+
+	called := false
+	heldAtClose := false
+	prev := closeXKMSFn
+	closeXKMSFn = func() error {
+		called = true
+		slot.mu.Lock()
+		heldAtClose = slot.holder == srv
+		slot.mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { closeXKMSFn = prev })
+
+	shutdownSlotHolder(t, srv)
+	require.True(t, called, "Shutdown must close the XKMS service this server owns")
+	require.True(t, heldAtClose, "the slot must still be held while XKMS closes")
+	requireSlotFree(t, slot)
+}
+
 // useRealNodeSlot swaps a real, bounded slot in for the test and restores
 // the previous one when the test ends.
 func useRealNodeSlot(t *testing.T) *nodeSlot {
@@ -236,4 +265,13 @@ func requireSlotFree(t *testing.T, slot *nodeSlot) {
 	holder := slot.holder
 	slot.mu.Unlock()
 	require.Nil(t, holder, "a failed build must release the slot")
+}
+
+// shutdownSlotHolder shuts s down the way the daemon does. Shutdown, not
+// stopQRDBNode, frees the slot: it releases it as its last step.
+func shutdownSlotHolder(t *testing.T, s *Server) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, s.Shutdown(ctx))
 }

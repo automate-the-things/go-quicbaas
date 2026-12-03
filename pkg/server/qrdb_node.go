@@ -1153,9 +1153,10 @@ func (s *Server) stopQRDBNode() error {
 		}
 	}
 
-	// The node reference is cleared above, so the process's embedded-node
-	// slot is released whether or not a node existed or Close failed.
-	currentNodeSlot().release(s)
+	// The process's embedded-node slot stays held here: Shutdown releases
+	// it as its last step, after the process-global XKMS service this
+	// server may own is closed, so a successor never meets that service
+	// half torn down.
 
 	if closeErr != nil {
 		return &QRDBNodeError{Stage: "close", Cause: closeErr}
