@@ -44,7 +44,7 @@ func startOrchestratorListener(t *testing.T, callerTenant string) pb.Orchestrato
 
 	listener := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer(grpc.UnaryInterceptor(
-		UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: callerTenant})))
+		UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: callerTenant}, WithRBACAuthorizer(allowRBAC{}))))
 	pb.RegisterOrchestratorServiceServer(server, NewOrchestratorServer(agentSvc, log))
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)

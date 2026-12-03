@@ -85,7 +85,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "a caller holding %s must reach the handler", grant)
 			assert.Equal(t, grant, authorizer.lastPerm)
@@ -100,7 +100,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.NotEqual(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message(),
@@ -124,7 +124,7 @@ func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/LinkAccount"}
 
-	_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	assert.Equal(t, "tenants:create", authorizer.lastPerm)
@@ -145,7 +145,7 @@ func TestFederatedLoginGRPCStaysPublic(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(context.Background(), nil,
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(context.Background(), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "an anonymous caller must reach the handler")

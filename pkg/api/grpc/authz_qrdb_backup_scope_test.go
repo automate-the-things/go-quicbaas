@@ -38,7 +38,7 @@ var qrdbBackupMethods = []string{
 }
 
 func TestQRDBBackupRPCs_RefuseNonSystemTenantToken(t *testing.T) {
-	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: "acme"})
+	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: "acme"}, WithRBACAuthorizer(allowRBAC{}))
 	for _, method := range qrdbBackupMethods {
 		t.Run(method, func(t *testing.T) {
 			called := false
@@ -54,7 +54,7 @@ func TestQRDBBackupRPCs_RefuseNonSystemTenantToken(t *testing.T) {
 }
 
 func TestQRDBBackupRPCs_AdmitSystemTenantToken(t *testing.T) {
-	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: qrdbsdk.SystemTenantID})
+	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: qrdbsdk.SystemTenantID}, WithRBACAuthorizer(allowRBAC{}))
 	for _, method := range qrdbBackupMethods {
 		t.Run(method, func(t *testing.T) {
 			called := false

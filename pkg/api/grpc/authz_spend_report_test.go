@@ -51,7 +51,7 @@ func TestGetSpendReport_RequiresSpendReportRead(t *testing.T) {
 				grantedPerm: tc.granted,
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 

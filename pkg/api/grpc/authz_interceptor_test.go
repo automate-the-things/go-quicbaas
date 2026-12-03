@@ -175,7 +175,7 @@ func TestUnaryAuthorizationInterceptor_Allow(t *testing.T) {
 			Scopes:   []string{"kv:put"},
 		},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	var sawSubject bool
 	handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
@@ -232,7 +232,7 @@ func TestUnaryAuthorizationInterceptor_DenyUnpermitted(t *testing.T) {
 		grantedPerm: "kv:get", // not put
 		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
@@ -246,7 +246,7 @@ func TestUnaryAuthorizationInterceptor_DenyUnpermitted(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_PublicBypass(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	// No token at all; a public method must still be served without the validator.
 	resp, err := interceptor(context.Background(), nil,
@@ -259,7 +259,7 @@ func TestUnaryAuthorizationInterceptor_PublicBypass(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_MissingToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -276,7 +276,7 @@ func TestUnaryAuthorizationInterceptor_MissingToken(t *testing.T) {
 // an anonymous principal (fail-closed, no anonymous data-plane path).
 func TestUnaryAuthorizationInterceptor_EmptyBearerToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	_, err := interceptor(ctxWithBearer(""), nil,
@@ -292,7 +292,7 @@ func TestUnaryAuthorizationInterceptor_EmptyBearerToken(t *testing.T) {
 // failure (generic platform-token error) maps to Unauthenticated.
 func TestUnaryAuthorizationInterceptor_InvalidToken(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put"}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("bad"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -309,7 +309,7 @@ func TestUnaryAuthorizationInterceptor_InactiveToken(t *testing.T) {
 		grantedPerm: "kv:put",
 		denyErr:     &platformtoken.TokenInactiveError{Subject: "u1", JTI: "j1"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("good"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"},
@@ -327,7 +327,7 @@ func TestUnaryAuthorizationInterceptor_Misconfigured(t *testing.T) {
 		grantedPerm: "kv:put",
 		denyErr:     &platformtoken.ConfigError{Detail: "liveness checker required but absent"},
 	}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	called := false
 	_, err := interceptor(ctxWithBearer("good"), nil,
@@ -340,7 +340,7 @@ func TestUnaryAuthorizationInterceptor_Misconfigured(t *testing.T) {
 
 func TestUnaryAuthorizationInterceptor_UnmappedDenied(t *testing.T) {
 	authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-	interceptor := UnaryAuthorizationInterceptor(authorizer)
+	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	_, err := interceptor(ctxWithBearer("good"), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.orchestrator.v1.OrchestratorService/Spawn"},
@@ -362,7 +362,7 @@ func TestAuthorizeGRPCRequest_FederatedLoginIsPublic(t *testing.T) {
 	for _, method := range methods {
 		t.Run(method, func(t *testing.T) {
 			authorizer := &fakeValidatorAuthorizer{denyErr: &platformtoken.InvalidTokenError{Detail: "should never be called"}}
-			_, err := authorizeGRPCRequest(context.Background(), method, authorizer, authzInterceptorConfig{})
+			_, err := authorizeGRPCRequest(context.Background(), method, authorizer, authzInterceptorConfig{rbac: allowRBAC{}})
 			require.NoError(t, err)
 			assert.Equal(t, "", authorizer.lastPerm, "validator must not be consulted for a public method")
 		})
@@ -375,7 +375,7 @@ func TestStreamAuthorizationInterceptor_AllowAndDeny(t *testing.T) {
 		grantedPerm: "watch:watch",
 		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "system", Roles: []string{"admin"}},
 	}
-	interceptor := StreamAuthorizationInterceptor(authorizer)
+	interceptor := StreamAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	// Allow: Watch maps to watch:watch.
 	served := false
@@ -425,8 +425,8 @@ func TestAuthorizationInterceptor_IntegrationDataPlaneRole(t *testing.T) {
 		scp[perm] = true
 	}
 	authorizer := &scopeSetAuthorizer{token: "data-plane", scp: scp}
-	unary := UnaryAuthorizationInterceptor(authorizer)
-	stream := StreamAuthorizationInterceptor(authorizer)
+	unary := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
+	stream := StreamAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 	unaryMethods := []string{
 		"/quicbaas.v1.QuicBaaS/Get",

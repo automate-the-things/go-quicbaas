@@ -354,12 +354,13 @@ func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
 		metadata.New(map[string]string{"authorization": "Bearer " + token}))
 	putInfo := &ggrpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/Put"}
 
-	// The token is accepted: the validator's gate with no go-qrdb authorizer
-	// reaches the handler, so a refusal below comes from the authorizer.
+	// The token is accepted: the validator's gate with an allowing go-qrdb
+	// authorizer reaches the handler, so a refusal below comes from the
+	// server's authorizer. (With none at all the gate fails closed.)
 	validator, err := s.buildPlatformValidator(context.Background())
 	require.NoError(t, err)
 	reached := false
-	_, err = grpcapi.UnaryAuthorizationInterceptor(validator)(ctx, nil, putInfo,
+	_, err = grpcapi.UnaryAuthorizationInterceptor(validator, grpcapi.WithRBACAuthorizer(allowAllGRPCRBAC{}))(ctx, nil, putInfo,
 		func(context.Context, interface{}) (interface{}, error) {
 			reached = true
 			return "ok", nil
@@ -391,6 +392,14 @@ func TestGRPCAuthorizationInterceptors_InstallsQRDBAuthorizer(t *testing.T) {
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 		assert.False(t, reached, "the handler is not reached")
 	})
+}
+
+// allowAllGRPCRBAC allows every decision, so a test can isolate the token
+// validator: the gRPC gate refuses protected methods with no authorizer.
+type allowAllGRPCRBAC struct{}
+
+func (allowAllGRPCRBAC) Authorize(context.Context, *qrdbsdk.Identity, string, string) error {
+	return nil
 }
 
 // ctxServerStream is a ggrpc.ServerStream that only carries a context.
