@@ -159,7 +159,21 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 	if err != nil {
 		return nil, err
 	}
+	// applyProviderUpdate edits existing in place: keep the stored identity
+	// source to compare against.
+	before := *existing
+	if existing.ClaimMappings != nil {
+		mappings := *existing.ClaimMappings
+		before.ClaimMappings = &mappings
+	}
 	applyProviderUpdate(existing, r)
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked, so changing it needs the linking permission too.
+	if before.AllowLinking && iam.IdentitySourceChanged(&before, existing) {
+		if err := requireFederationLinkingPermission(ctx, svc, "UpdateProvider"); err != nil {
+			return nil, err
+		}
+	}
 	if err := mgr.UpdateProvider(ctx, existing); err != nil {
 		return nil, err
 	}
