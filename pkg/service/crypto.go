@@ -1469,16 +1469,21 @@ func (t *cryptoService) signPSS(ctx context.Context, signer interfaces.PSSSigner
 	return signer.SignPSS(ctx, keyID, digest, hash, req.PSSSaltLength)
 }
 
-// refuseNonRSAPKCS1v15 refuses an explicitly requested PKCS1V15 padding for
-// a key whose algorithm is known and is not RSA. A key that cannot be looked
-// up here is left to the signing call, which reports its own error.
+// refuseNonRSAPKCS1v15 refuses an explicitly requested PKCS1V15 padding
+// unless the key manager reports the key as RSA. It fails closed: a missing
+// key manager or an unknown algorithm is invalid input, and a failed key
+// lookup is returned (a missing key as not found).
 func (t *cryptoService) refuseNonRSAPKCS1v15(ctx context.Context, scopedKeyID string) error {
 	if t.kmsManager == nil {
-		return nil
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "crypto.Sign",
+			Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires a key manager that reports the key algorithm"},
+		}
 	}
 	keyInfo, err := t.kmsManager.GetKey(ctx, scopedKeyID)
 	if err != nil {
-		return nil
+		return keyOperationError(errors.ErrInternal, "crypto.Sign", "look up key", err)
 	}
 	var algorithm string
 	switch info := keyInfo.(type) {
@@ -1487,7 +1492,14 @@ func (t *cryptoService) refuseNonRSAPKCS1v15(ctx context.Context, scopedKeyID st
 	case map[string]interface{}:
 		algorithm, _ = info["algorithm"].(string)
 	}
-	if algorithm == "" || strings.HasPrefix(strings.ToUpper(algorithm), "RSA") {
+	if algorithm == "" {
+		return &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "crypto.Sign",
+			Err:  &api.InvalidInputError{Message: "PKCS1V15 padding requires an RSA key, key algorithm unknown"},
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(algorithm), "RSA") {
 		return nil
 	}
 	return &errors.QBError{
