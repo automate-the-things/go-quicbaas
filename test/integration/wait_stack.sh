@@ -159,7 +159,11 @@ http_status() {
         echo 000
         return 0
     fi
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" -X "$method" "$@" "$url" 2>/dev/null) || code=000
+    # The nodes serve TLS only: WAIT_STACK_CA names the CA that verifies them.
+    # Verification is never turned off.
+    local ca=()
+    [ -z "${WAIT_STACK_CA:-}" ] || ca=(--cacert "$WAIT_STACK_CA")
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" ${ca[@]+"${ca[@]}"} -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }
 
