@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,13 +98,21 @@ func TestTurnAdmission_LiveStaleAbandoned(t *testing.T) {
 	if n := stale(expired); n != 1 {
 		t.Fatalf("stale with an expired record = %d, want 1", n)
 	}
-	abandoned := now.Add(turnAdmissionTTL + turnAdmissionAbandonAfter + time.Second)
-	if n := stale(abandoned); n != 0 {
-		t.Fatalf("stale with an abandoned record = %d, want 0", n)
+	// Nothing is reclaimed by age: an hour on, the expired record still
+	// refuses and is counted, until its holder releases it.
+	abandoned := now.Add(turnAdmissionTTL + time.Hour + time.Second)
+	if n := stale(abandoned); n != 1 {
+		t.Fatalf("stale with an abandoned record = %d, want 1", n)
+	}
+	if _, err := store.AcquireTurnAdmission(ctx, tenant, account, session, "h3", abandoned); !stderrors.Is(err, errTurnAdmissionUnrecorded) {
+		t.Fatalf("acquire on an abandoned record = %v, want unrecorded", err)
+	}
+	if err := store.ReleaseTurnAdmission(ctx, tenant, account, session, held); err != nil {
+		t.Fatalf("h2 release of its expired record: %v", err)
 	}
 	reclaimed, err := store.AcquireTurnAdmission(ctx, tenant, account, session, "h3", abandoned)
 	if err != nil {
-		t.Fatalf("h3 reclaim of an abandoned record: %v", err)
+		t.Fatalf("h3 acquire after h2's release: %v", err)
 	}
 	if got := decodeAdmissionForTest(t, reclaimed).Holder; got != "h3" {
 		t.Fatalf("reclaimed holder = %q, want h3", got)
@@ -172,7 +181,7 @@ func TestTurnAdmission_UnrecordedNeverAgesOut(t *testing.T) {
 	}
 
 	// Long past the abandon age, the unrecorded record still blocks.
-	late := decodeAdmissionForTest(t, marked).ExpiresAt.Add(turnAdmissionAbandonAfter + time.Second)
+	late := decodeAdmissionForTest(t, marked).ExpiresAt.Add(time.Hour + time.Second)
 	if n, err := store.StaleTurnAdmissions(ctx, tenant, account, late); err != nil || n != 1 {
 		t.Fatalf("stale with an aged unrecorded record = %d, %v; want 1", n, err)
 	}
@@ -330,5 +339,97 @@ func TestTurnAdmission_KeepRefusesAnEntryOfAnotherTurn(t *testing.T) {
 		if raw, ok := storedAdmission(t, a); !ok || string(raw) != string(held) {
 			t.Fatalf("keep with another %s changed the record", name)
 		}
+	}
+}
+
+func TestTurnAdmission_AnExpiredAdmissionWithoutItsEntryFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	_, a, b := twoAdmissionNodes(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	held, err := a.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1", "node-a/turn-1", now)
+	if err != nil {
+		t.Fatalf("A acquire: %v", err)
+	}
+	// Node A never keeps nor releases it.
+
+	late := decodeAdmissionForTest(t, held).ExpiresAt.Add(time.Hour + time.Second)
+	if n, err := b.ReconcileTurnAdmissions(ctx, "tenant-a", "acct-1", late); err != nil || n != 1 {
+		t.Fatalf("B reconcile of an expired record whose turn is nowhere = %d, %v; want 1", n, err)
+	}
+	if n, err := b.StaleTurnAdmissions(ctx, "tenant-a", "acct-1", late); err != nil || n != 1 {
+		t.Fatalf("B stale = %d, %v; want 1", n, err)
+	}
+	if _, err := b.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1", "node-b/turn-2", late); !stderrors.Is(err, errTurnAdmissionUnrecorded) {
+		t.Fatalf("B acquire on the expired record = %v, want unrecorded — it must not be reclaimed by age", err)
+	}
+
+	// Once the turn's entry is in the ledger, the record is resolved.
+	if err := b.Record(ctx, admissionTurnEntry(now.Add(time.Second))); err != nil {
+		t.Fatalf("record turn-1: %v", err)
+	}
+	if n, err := b.ReconcileTurnAdmissions(ctx, "tenant-a", "acct-1", late); err != nil || n != 0 {
+		t.Fatalf("B reconcile once the turn is recorded = %d, %v; want 0", n, err)
+	}
+	if _, ok := storedAdmission(t, b); ok {
+		t.Fatal("the reconciled record is still stored")
+	}
+	if _, err := b.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1", "node-b/turn-2", late); err != nil {
+		t.Fatalf("B acquire after reconcile: %v", err)
+	}
+}
+
+// admissionScanFailingKV fails every Scan under the turn admission keyspace
+// and keeps the guarded verbs of the KV it wraps.
+type admissionScanFailingKV struct {
+	interfaces.KVStore
+}
+
+func (k admissionScanFailingKV) Scan(ctx context.Context, prefix string, fn func(string, []byte) error) error {
+	if strings.HasPrefix(prefix, turnAdmissionKeyspace) {
+		return stderrors.New("scan unavailable")
+	}
+	return k.KVStore.Scan(ctx, prefix, fn)
+}
+
+func (k admissionScanFailingKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return k.KVStore.(guardedCreator).PutIfAbsent(ctx, key, value)
+}
+
+func (k admissionScanFailingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return k.KVStore.(guardedDeleter).CompareAndDelete(ctx, key, expected)
+}
+
+func (k admissionScanFailingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(guardedSwapper).CompareAndSwap(ctx, key, expected, next)
+}
+
+func TestTurnAdmission_AnUnreadableAdmissionFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	kv, a, b := twoAdmissionNodes(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	key, err := a.turnAdmissionKey("tenant-a", "acct-1", "sess-1")
+	if err != nil {
+		t.Fatalf("admission key: %v", err)
+	}
+	if err := kv.Put(ctx, key, []byte("not an admission")); err != nil {
+		t.Fatalf("put garbage: %v", err)
+	}
+	if _, err := b.ReconcileTurnAdmissions(ctx, "tenant-a", "acct-1", now); err == nil {
+		t.Fatal("reconcile of an unreadable record succeeded")
+	}
+	if _, err := b.StaleTurnAdmissions(ctx, "tenant-a", "acct-1", now); err == nil {
+		t.Fatal("stale count over an unreadable record succeeded")
+	}
+	_, err = b.AcquireTurnAdmission(ctx, "tenant-a", "acct-1", "sess-1", "node-b/turn-2", now)
+	if err == nil || stderrors.Is(err, errTurnAdmissionBusy) || stderrors.Is(err, errTurnAdmissionUnrecorded) {
+		t.Fatalf("acquire over an unreadable record = %v, want a read error", err)
+	}
+
+	failing, ok := NewConsumptionLedger(admissionScanFailingKV{KVStore: NewMemoryTaskKV()}).(*kvConsumptionLedger)
+	if !ok {
+		t.Fatal("the KV ledger is not a *kvConsumptionLedger")
+	}
+	if _, err := failing.ReconcileTurnAdmissions(ctx, "tenant-a", "acct-1", now); err == nil {
+		t.Fatal("reconcile over a failing scan succeeded")
 	}
 }

@@ -335,6 +335,34 @@ func TestPromptSession_AdmissionStoreFaultRefusesTheTurnUncharged(t *testing.T) 
 	}
 }
 
+func TestPromptSession_AnUnreadableAdmissionStoreRefusesTheTurnUncharged(t *testing.T) {
+	harness := newTurnSpendHarness(t, true)
+	base, ok := harness.ledger.(*kvConsumptionLedger)
+	if !ok {
+		t.Fatalf("ledger %T is not the KV ledger", harness.ledger)
+	}
+	harness.service.SetConsumptionLedger(&kvConsumptionLedger{
+		kv:      admissionScanFailingKV{KVStore: base.kv},
+		creator: base.creator,
+		deleter: base.deleter,
+		swapper: base.swapper,
+	})
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+	sessionID := harness.spawn(t, ctx)
+
+	var turns atomic.Int32
+	harness.backend.beforePrompt = func() { turns.Add(1) }
+
+	err := harness.prompt(ctx, sessionID)
+	var unavailable *SpendCheckUnavailableError
+	if !stderrors.As(err, &unavailable) {
+		t.Fatalf("turn with unreadable admission records = %v, want a *SpendCheckUnavailableError", err)
+	}
+	if got := turns.Load(); got != 0 {
+		t.Errorf("backend ran %d turns, want 0 — a turn whose admissions cannot be read must not run", got)
+	}
+}
+
 // gatedAdmissionLedger holds its first AcquireTurnAdmission at a gate: the
 // node has finished its first pending flush and is about to acquire.
 type gatedAdmissionLedger struct {
