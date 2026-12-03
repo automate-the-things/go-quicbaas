@@ -13,8 +13,6 @@
 
 package iam
 
-import "errors"
-
 // ReplayUnsafe marks an error from an operation that committed, or
 // compensated, state a same-request replay would collide with: a record left
 // behind by a failed rollback, or an ID the rollback retired. Such an error
@@ -24,11 +22,44 @@ type ReplayUnsafe interface {
 	ReplayUnsafe() bool
 }
 
-// IsReplayUnsafe reports whether err's chain holds an error marked
-// ReplayUnsafe whose method returns true.
+// IsReplayUnsafe reports whether err's tree (single and joined unwraps)
+// holds an error marked ReplayUnsafe whose method returns true. A marker
+// returning false does not hide a true marker deeper in the tree.
 func IsReplayUnsafe(err error) bool {
-	var marker ReplayUnsafe
-	return errors.As(err, &marker) && marker.ReplayUnsafe()
+	found := false
+	walkErrorTree(err, func(e error) bool {
+		if m, ok := e.(ReplayUnsafe); ok && m.ReplayUnsafe() {
+			found = true
+		}
+		return found
+	})
+	return found
+}
+
+// walkErrorTree visits err and then its unwrapped children, depth first:
+// the Unwrap() error child, or each Unwrap() []error child in order. visit
+// returning true stops the walk.
+func walkErrorTree(err error, visit func(error) bool) {
+	var walk func(error) bool
+	walk = func(e error) bool {
+		if e == nil {
+			return false
+		}
+		if visit(e) {
+			return true
+		}
+		if u, ok := e.(interface{ Unwrap() error }); ok {
+			return walk(u.Unwrap())
+		} else if j, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, inner := range j.Unwrap() {
+				if walk(inner) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	walk(err)
 }
 
 // MarkReplayUnsafe marks err replay-unsafe without changing its text, for a
@@ -61,25 +92,13 @@ type OperatorDetail interface {
 // returns the OperatorDetail of each error implementing it, in tree order.
 func OperatorDetails(err error) []string {
 	var details []string
-	var walk func(error)
-	walk = func(e error) {
-		if e == nil {
-			return
-		}
+	walkErrorTree(err, func(e error) bool {
 		if d, ok := e.(OperatorDetail); ok {
 			if text := d.OperatorDetail(); text != "" {
 				details = append(details, text)
 			}
 		}
-		switch u := e.(type) {
-		case interface{ Unwrap() error }:
-			walk(u.Unwrap())
-		case interface{ Unwrap() []error }:
-			for _, inner := range u.Unwrap() {
-				walk(inner)
-			}
-		}
-	}
-	walk(err)
+		return false
+	})
 	return details
 }
