@@ -2288,6 +2288,111 @@ func TestObjectStorage_ArchiveOnlyIsNotAReplica(t *testing.T) {
 	assert.True(t, entry.NeedsMoreReplicas(), "the archive-only copy does not count toward MinReplicas")
 }
 
+// svcFailingArchiver is a write-only archive whose upload is always rejected.
+type svcFailingArchiver struct{}
+
+func (svcFailingArchiver) Put(_ string, data io.Reader) error {
+	_, _ = io.ReadAll(data)
+	return errors.New("archive upload rejected")
+}
+
+// A failed archive write must not mark the object archived: the object stays
+// active, so a later archive to a working backend is not refused.
+func TestObjectStorage_ArchiveWriteFailureIsNotArchived(t *testing.T) {
+	svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+	backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", svcFailingArchiver{}), &catalog.BackendConfig{
+		Type:    "glacier",
+		Enabled: true,
+		Tier:    catalog.TierCold,
+	})
+	good := &svcRecordingArchiver{}
+	backendMgr.AddBackend("arch2", config.NewArchiveStorage("glacier", good), &catalog.BackendConfig{
+		Type:    "glacier",
+		Enabled: true,
+		Tier:    catalog.TierCold,
+	})
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+
+	_, err := svc.PutObject(ctx, &PutObjectRequest{
+		Key:         "test:archfail",
+		Value:       []byte("archive data"),
+		ContentType: "text/plain",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	resp, err := svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+		Key:         "test:archfail",
+		TargetStore: "arch",
+		TenantID:    "tenant1",
+	})
+	require.Error(t, err, "a failed archive write must be reported")
+	assert.Nil(t, resp)
+
+	entry, err := catalogMgr.Get(ctx, "test:archfail")
+	require.NoError(t, err)
+	assert.NotEqual(t, catalog.StatusArchived, entry.Status, "a failed archive write must not mark the object archived")
+	assert.Nil(t, entry.ArchiveStore)
+
+	resp, err = svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+		Key:         "test:archfail",
+		TargetStore: "arch2",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err, "the archive can be retried after a failed write")
+	require.NotNil(t, resp)
+	require.Len(t, good.recorded(), 1)
+
+	entry, err = catalogMgr.Get(ctx, "test:archfail")
+	require.NoError(t, err)
+	require.NotNil(t, entry.ArchiveStore)
+	assert.Equal(t, "arch2", entry.ArchiveStore.Store)
+}
+
+// Default verification covers only readable copies: a write-only archive copy
+// is left out, and naming it explicitly reports a clear archive-only error.
+func TestObjectStorage_VerifySkipsArchiveOnlyCopy(t *testing.T) {
+	svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+	backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", &svcRecordingArchiver{}), &catalog.BackendConfig{
+		Type:    "glacier",
+		Enabled: true,
+		Tier:    catalog.TierCold,
+	})
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+
+	_, err := svc.PutObject(ctx, &PutObjectRequest{
+		Key:         "test:verifyarch",
+		Value:       []byte("archive data"),
+		ContentType: "text/plain",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+		Key:         "test:verifyarch",
+		TargetStore: "arch",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	entry, err := catalogMgr.Get(ctx, "test:verifyarch")
+	require.NoError(t, err)
+	primary := entry.PrimaryStore.Store
+
+	vresp, err := svc.VerifyObject(ctx, &VerifyObjectRequest{Key: "test:verifyarch", TenantID: "tenant1"})
+	require.NoError(t, err)
+	assert.True(t, vresp.Valid, "a write-only archive copy must not fail default verification: %+v", vresp.Results)
+	require.NotNil(t, vresp.Results[primary])
+	assert.True(t, vresp.Results[primary].Valid)
+	assert.Nil(t, vresp.Results["arch"], "default verification leaves the archive-only copy out")
+
+	vresp, err = svc.VerifyObject(ctx, &VerifyObjectRequest{Key: "test:verifyarch", TenantID: "tenant1", Stores: []string{"arch"}})
+	require.NoError(t, err)
+	assert.False(t, vresp.Valid)
+	require.NotNil(t, vresp.Results["arch"])
+	assert.Contains(t, vresp.Results["arch"].Error, "archive-only")
+}
+
 func TestArchiveObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())

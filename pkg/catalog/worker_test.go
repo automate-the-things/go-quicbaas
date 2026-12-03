@@ -2678,6 +2678,94 @@ func TestVerifyWorker_SkipsArchiveOnlyLocation(t *testing.T) {
 	}
 }
 
+// statusApplyingCatalog is the mock catalog with UpdateLocationStatus applied
+// to the stored entry, so a test can see which locations a worker marked.
+type statusApplyingCatalog struct {
+	*mockCatalogManager
+}
+
+func (c statusApplyingCatalog) UpdateLocationStatus(_ context.Context, key, store string, status LocationStatus) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok {
+		return nil
+	}
+	if e.PrimaryStore.Store == store {
+		e.PrimaryStore.Status = status
+	}
+	for i := range e.Replicas {
+		if e.Replicas[i].Store == store {
+			e.Replicas[i].Status = status
+		}
+	}
+	if e.ArchiveStore != nil && e.ArchiveStore.Store == store {
+		e.ArchiveStore.Status = status
+	}
+	return nil
+}
+
+// An archive-only location is skipped, not counted healthy, so it cannot
+// mask a corrupt primary: verification still fails and the primary is marked.
+func TestVerifyWorker_ArchiveOnlyDoesNotMaskCorruptPrimary(t *testing.T) {
+	logger := &mockLogger{}
+	catalog := statusApplyingCatalog{newMockCatalogManager()}
+	backends := newMockBackendManager()
+
+	storage := newMockStorage()
+	backends.addBackend("primary", storage)
+	backends.addBackend("arch", config.NewArchiveStorage("glacier", &workerRecordingArchiver{}))
+
+	checksum := sha256.Sum256([]byte("test data"))
+	storage.putRaw("obj-ref-1", []byte("corrupted"))
+
+	entry := &CatalogEntry{
+		Key:      "test-key",
+		Checksum: checksum[:],
+		Status:   StatusArchived,
+		PrimaryStore: StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+			Status:    LocationStatusActive,
+		},
+		ArchiveStore: &StoreLocation{
+			Store:     "arch",
+			ObjectRef: "arch-ref-1",
+			Status:    LocationStatusActive,
+		},
+	}
+	catalog.Put(context.Background(), entry)
+
+	cfg := &WorkerConfig{
+		Workers:                1,
+		BatchSize:              1,
+		PollInterval:           10 * time.Millisecond,
+		RetryBackoffMultiplier: 1.0,
+		TaskTimeout:            5 * time.Second,
+	}
+	w, err := NewVerifyWorker(catalog, backends, cfg, logger)
+	if err != nil {
+		t.Fatalf("NewVerifyWorker: %v", err)
+	}
+	w.Start(context.Background())
+	defer w.Stop()
+
+	if err := w.executeVerify(&VerifyTask{Key: "test-key"}); err == nil {
+		t.Fatal("executeVerify must fail when the only readable copy is corrupt")
+	}
+
+	got, err := catalog.Get(context.Background(), "test-key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.PrimaryStore.Status == LocationStatusActive {
+		t.Errorf("corrupt primary must not stay active")
+	}
+	if got.ArchiveStore == nil || got.ArchiveStore.Status != LocationStatusActive {
+		t.Errorf("archive location must stay active, got %+v", got.ArchiveStore)
+	}
+}
+
 // Test VerifyWorker with no checksum - should skip
 func TestVerifyWorker_NoChecksum(t *testing.T) {
 	logger := &mockLogger{}
