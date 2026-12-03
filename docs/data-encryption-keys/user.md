@@ -132,6 +132,7 @@ quicbaas dek tenant encrypt --plaintext 'card 4242' --aad order-17
 
 # Open it again (the same --aad it was sealed with).
 quicbaas dek tenant decrypt --ciphertext <base64> --aad order-17
+quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-17
 
 # Move a ciphertext onto the current version.
 quicbaas dek tenant rewrap --ciphertext <base64> --aad order-17
@@ -148,6 +149,9 @@ quicbaas dek tenant retire --version 1
   newline, so redirecting stdout to a file preserves the bytes. JSON and YAML
   output carry plaintext that is not valid UTF-8 base64-encoded, with
   `encoding: base64`.
+- **A long ciphertext can come from a file or stdin.** A ciphertext too long
+  for the command line can be given with `--ciphertext-file` or
+  `--ciphertext-stdin`, to both `decrypt` and `rewrap`.
 - **`retire` refuses the current version.** Rotate first, then retire the old
   one.
 - **Over REST and MCP, the data verbs need an https address.** `encrypt`,

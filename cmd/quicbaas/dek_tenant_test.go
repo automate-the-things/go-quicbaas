@@ -435,6 +435,62 @@ func TestDEKTenant_InvalidOutputMakesNoCall(t *testing.T) {
 	}
 }
 
+// TestDEKTenant_CiphertextSources pins that decrypt and rewrap take a
+// ciphertext too long for the command line from a file or stdin.
+func TestDEKTenant_CiphertextSources(t *testing.T) {
+	ct := bytes.Repeat([]byte{0xa5}, 200000)
+	encoded := base64.StdEncoding.EncodeToString(ct) + "\n"
+	writeCT := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "ct")
+		require.NoError(t, os.WriteFile(path, []byte(encoded), 0o600))
+		return path
+	}
+
+	t.Run("decrypt --ciphertext-file sends the file's ciphertext", func(t *testing.T) {
+		fc := &fakeTenantDEKClient{plaintext: []byte("p")}
+		withFakeTenantDEK(t, fc, nil)
+		_, err := runDEKTenantCLI(t, "decrypt", "--ciphertext-file", writeCT(t))
+		require.NoError(t, err)
+		require.Len(t, fc.decryptReqs, 1)
+		assert.Equal(t, ct, fc.decryptReqs[0].Ciphertext)
+	})
+
+	t.Run("rewrap --ciphertext-stdin sends the stdin ciphertext", func(t *testing.T) {
+		fc := &fakeTenantDEKClient{}
+		withFakeTenantDEK(t, fc, nil)
+		_, err := runDEKTenantCLIWithStdin(t, encoded, "rewrap", "--ciphertext-stdin")
+		require.NoError(t, err)
+		require.Len(t, fc.rewrapReqs, 1)
+		assert.Equal(t, ct, fc.rewrapReqs[0].Ciphertext)
+	})
+
+	t.Run("two ciphertext sources are refused", func(t *testing.T) {
+		fc := &fakeTenantDEKClient{}
+		withFakeTenantDEK(t, fc, nil)
+		_, err := runDEKTenantCLI(t, "decrypt", "--ciphertext", "Y3Q6eA==", "--ciphertext-file", writeCT(t))
+		require.Error(t, err)
+		assert.Empty(t, fc.calls)
+	})
+
+	t.Run("no ciphertext source is refused and names every flag", func(t *testing.T) {
+		fc := &fakeTenantDEKClient{}
+		withFakeTenantDEK(t, fc, nil)
+		_, err := runDEKTenantCLI(t, "rewrap")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--ciphertext-file")
+		assert.Empty(t, fc.calls)
+	})
+
+	t.Run("a missing --ciphertext-file is refused", func(t *testing.T) {
+		fc := &fakeTenantDEKClient{}
+		withFakeTenantDEK(t, fc, nil)
+		_, err := runDEKTenantCLI(t, "decrypt", "--ciphertext-file", filepath.Join(t.TempDir(), "missing"))
+		require.Error(t, err)
+		assert.Empty(t, fc.calls)
+	})
+}
+
 func withFakeTenantDEK(t *testing.T, fc *fakeTenantDEKClient, factoryErr error) {
 	t.Helper()
 	origFactory := sdkTenantDEKClientFactory
@@ -460,6 +516,8 @@ func withFakeTenantDEK(t *testing.T, fc *fakeTenantDEKClient, factoryErr error) 
 		dekTenantPlaintextStdin = false
 		dekTenantPlaintextFile = ""
 		dekTenantCiphertext = ""
+		dekTenantCiphertextStdin = false
+		dekTenantCiphertextFile = ""
 		dekTenantAAD = ""
 	})
 }

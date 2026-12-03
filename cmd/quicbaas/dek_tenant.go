@@ -23,6 +23,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 	"unicode/utf8"
@@ -52,8 +55,11 @@ var (
 	dekTenantPlaintextStdin bool
 	// dekTenantPlaintextFile reads the data to seal from a file.
 	dekTenantPlaintextFile string
-	dekTenantCiphertext    string
-	dekTenantAAD           string
+
+	dekTenantCiphertextStdin bool
+	dekTenantCiphertextFile  string
+	dekTenantCiphertext      string
+	dekTenantAAD             string
 )
 
 func createSDKTenantDEKClient() (quicbaas.QRDBDEKClient, error) {
@@ -75,8 +81,8 @@ Verbs:
   rotate   Create a new current keyring version
   retire   Retire one keyring version (--version N)
   encrypt  Seal data under the current version (--plaintext, --aad)
-  decrypt  Open a ciphertext (--ciphertext base64, --aad)
-  rewrap   Re-seal a ciphertext under the current version (--ciphertext, --aad)
+  decrypt  Open a ciphertext (--ciphertext, --ciphertext-file or --ciphertext-stdin, --aad)
+  rewrap   Re-seal a ciphertext under the current version (--ciphertext, --ciphertext-file or --ciphertext-stdin, --aad)
 
 The server acts only on the caller's own tenant.`,
 		Args: cobra.NoArgs,
@@ -170,15 +176,39 @@ func runDEKTenantCall[T any](cmd *cobra.Command, verb string,
 }
 
 // tenantDEKCiphertextFlag decodes the base64 --ciphertext flag of verb.
-func tenantDEKCiphertextFlag(verb string) ([]byte, error) {
-	if dekTenantCiphertext == "" {
-		return nil, formatError(&DEKFlagInvalidError{Verb: "tenant " + verb, Flag: "ciphertext", Reason: "is required (base64, as printed by dek tenant encrypt)"})
+func tenantDEKCiphertext(cmd *cobra.Command, verb string) ([]byte, error) {
+	text := dekTenantCiphertext
+	switch {
+	case dekTenantCiphertextStdin:
+		raw, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return nil, formatError(&DEKFlagInvalidError{Verb: "tenant " + verb, Flag: "ciphertext-stdin", Reason: "cannot be read: " + err.Error()})
+		}
+		text = string(raw)
+	case cmd.Flags().Changed("ciphertext-file"):
+		raw, err := os.ReadFile(filepath.Clean(dekTenantCiphertextFile))
+		if err != nil {
+			return nil, formatError(&DEKFlagInvalidError{Verb: "tenant " + verb, Flag: "ciphertext-file", Reason: "cannot be read: " + err.Error()})
+		}
+		text = string(raw)
 	}
-	ct, err := base64.StdEncoding.DecodeString(dekTenantCiphertext)
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, formatError(&DEKFlagInvalidError{Verb: "tenant " + verb, Flag: "ciphertext", Reason: "is required, or --ciphertext-file or --ciphertext-stdin (base64, as printed by dek tenant encrypt)"})
+	}
+	ct, err := base64.StdEncoding.DecodeString(text)
 	if err != nil {
 		return nil, formatError(&DEKFlagInvalidError{Verb: "tenant " + verb, Flag: "ciphertext", Reason: "must be base64: " + err.Error()})
 	}
 	return ct, nil
+}
+
+// addDEKTenantCiphertextSourceFlags adds the file and stdin ciphertext
+// sources that decrypt and rewrap accept besides --ciphertext.
+func addDEKTenantCiphertextSourceFlags(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&dekTenantCiphertextStdin, "ciphertext-stdin", false, "Read the base64 ciphertext from stdin")
+	cmd.Flags().StringVar(&dekTenantCiphertextFile, "ciphertext-file", "", "Read the base64 ciphertext from a file")
+	cmd.MarkFlagsMutuallyExclusive("ciphertext", "ciphertext-stdin", "ciphertext-file")
 }
 
 // tenantDEKAAD returns the --aad flag's bytes, nil when unset.
@@ -257,11 +287,13 @@ func newDEKTenantDecryptCommand() *cobra.Command {
 		Long: "Open a ciphertext sealed under the caller's tenant DEK keyring.\n\n" +
 			"The default output is the plaintext bytes exactly, with no newline added, so\n" +
 			"redirecting stdout to a file preserves them. JSON and YAML output carry\n" +
-			"plaintext that is not valid UTF-8 base64-encoded, with encoding: base64.",
-		Example: `  quicbaas dek tenant decrypt --ciphertext <base64> --aad order-42 > plain.bin`,
-		Args:    cobra.NoArgs,
+			"plaintext that is not valid UTF-8 base64-encoded, with encoding: base64.\n\n" +
+			"A ciphertext too long for the command line can be given with --ciphertext-file or --ciphertext-stdin.",
+		Example: `  quicbaas dek tenant decrypt --ciphertext <base64> --aad order-42 > plain.bin
+  quicbaas dek tenant decrypt --ciphertext-file ./card.ct --aad order-42 > plain.bin`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ct, err := tenantDEKCiphertextFlag("decrypt")
+			ct, err := tenantDEKCiphertext(cmd, "decrypt")
 			if err != nil {
 				return err
 			}
@@ -272,6 +304,7 @@ func newDEKTenantDecryptCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&dekTenantCiphertext, "ciphertext", "", "Base64 ciphertext from dek tenant encrypt (required)")
+	addDEKTenantCiphertextSourceFlags(cmd)
 	cmd.Flags().StringVar(&dekTenantAAD, "aad", "", "Associated data the ciphertext was sealed with")
 	return cmd
 }
@@ -282,11 +315,14 @@ func newDEKTenantRewrapCommand() *cobra.Command {
 		Short: "Re-seal a ciphertext under the caller's current tenant DEK version",
 		Long: `Re-seal a ciphertext under the current version of the caller's tenant DEK
 keyring, without returning its plaintext. Rewrap existing ciphertext after a
-rotate and before retiring the version it was sealed under.`,
-		Example: `  quicbaas dek tenant rewrap --ciphertext <base64> --aad order-42`,
-		Args:    cobra.NoArgs,
+rotate and before retiring the version it was sealed under.
+
+A ciphertext too long for the command line can be given with --ciphertext-file or --ciphertext-stdin.`,
+		Example: `  quicbaas dek tenant rewrap --ciphertext <base64> --aad order-42
+  quicbaas dek tenant rewrap --ciphertext-file ./card.ct --aad order-42`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			ct, err := tenantDEKCiphertextFlag("rewrap")
+			ct, err := tenantDEKCiphertext(cmd, "rewrap")
 			if err != nil {
 				return err
 			}
@@ -297,6 +333,7 @@ rotate and before retiring the version it was sealed under.`,
 		},
 	}
 	cmd.Flags().StringVar(&dekTenantCiphertext, "ciphertext", "", "Base64 ciphertext to move to the current version (required)")
+	addDEKTenantCiphertextSourceFlags(cmd)
 	cmd.Flags().StringVar(&dekTenantAAD, "aad", "", "Associated data the ciphertext was sealed with")
 	return cmd
 }
