@@ -1371,8 +1371,22 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 	if isLeaderLoss(err) {
 		var outer *errors.QBError
 		if !errors.As(err, &outer) {
-			RespondError(w, r, http.StatusServiceUnavailable,
-				errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
+			// The SDK transport's leader loss keeps its long-standing
+			// response, message included (the scheduler routes pin it).
+			var transportErr *qrdbtransport.NotLeaderError
+			if stderrors.As(err, &transportErr) {
+				RespondError(w, r, http.StatusServiceUnavailable,
+					errors.Wrap(err, errors.ErrLeaderNotAvailable, "rest.handleServiceError"))
+				return
+			}
+			// The embedded service's leader loss names engine internals
+			// (shard, peer): the operator gets the cause, the caller a
+			// stable sentence (go-quicbaas#427).
+			s.logServiceFailure(r, err)
+			RespondError(w, r, http.StatusServiceUnavailable, sanitizedServerError(&errors.QBError{
+				Code:  errors.ErrLeaderNotAvailable,
+				Retry: true,
+			}))
 			return
 		}
 		if !errors.DescribesRequest(outer.Code) {

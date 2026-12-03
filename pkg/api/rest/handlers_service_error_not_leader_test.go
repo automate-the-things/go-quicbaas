@@ -60,6 +60,7 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 		wantStatus int
 		wantRetry  bool
 		wantCode   string
+		wantMsg    string
 		notInBody  []string
 	}{
 		{
@@ -121,6 +122,8 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			wantStatus: http.StatusServiceUnavailable,
 			wantRetry:  true,
 			wantCode:   qberrors.ErrLeaderNotAvailable.String(),
+			wantMsg:    qberrors.ErrLeaderNotAvailable.String() + ": " + ErrMsgServerFailure,
+			notInBody:  []string{"not leader", "shard"},
 		},
 	}
 
@@ -149,6 +152,9 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 			}
 			if tt.wantCode != "" && resp.Code != tt.wantCode {
 				t.Errorf("code = %q, want %q", resp.Code, tt.wantCode)
+			}
+			if tt.wantMsg != "" && resp.Error != tt.wantMsg {
+				t.Errorf("error = %q, want %q", resp.Error, tt.wantMsg)
 			}
 			body := w.Body.String()
 			for _, secret := range tt.notInBody {
