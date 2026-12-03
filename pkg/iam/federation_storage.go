@@ -21,6 +21,7 @@ import (
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // Additional federation-specific error types for storage operations.
@@ -287,14 +288,16 @@ func (m *MemoryProviderStorage) ListProviders(ctx context.Context, tenantID stri
 type MemoryFederationStorage struct {
 	mu              sync.RWMutex
 	links           map[string]*FederatedIdentity   // key: linkID
-	linksByExternal map[string]*FederatedIdentity   // key: linkExternalKey(providerID, externalID)
+	linksByExternal map[string]*FederatedIdentity   // key: linkExternalKey(tenantID, providerID, externalID); one entry per tenant
 	linksByUser     map[uint64][]*FederatedIdentity // key: userID
 }
 
-// linkExternalKey is the linksByExternal key of (providerID, externalID). The
-// provider ID is length-prefixed, so no two distinct pairs share a key.
-func linkExternalKey(providerID, externalID string) string {
-	return strconv.Itoa(len(providerID)) + ":" + providerID + ":" + externalID
+// linkExternalKey is the linksByExternal key of (tenantID, providerID,
+// externalID). The tenant and provider IDs are length-prefixed, so no two
+// distinct triples share a key and two tenants never share an entry.
+func linkExternalKey(tenantID, providerID, externalID string) string {
+	return strconv.Itoa(len(tenantID)) + ":" + tenantID + ":" +
+		strconv.Itoa(len(providerID)) + ":" + providerID + ":" + externalID
 }
 
 // NewMemoryFederationStorage creates a new in-memory federation storage.
@@ -319,7 +322,7 @@ func (m *MemoryFederationStorage) CreateLink(ctx context.Context, link *Federate
 		return ErrLinkAlreadyExists
 	}
 
-	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 	if _, exists := m.linksByExternal[externalKey]; exists {
 		return &dberrors.QBError{
 			Code: dberrors.ErrAlreadyExists,
@@ -362,9 +365,23 @@ func (m *MemoryFederationStorage) GetLinkByExternal(ctx context.Context, provide
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	externalKey := linkExternalKey(providerID, externalID)
-	link, exists := m.linksByExternal[externalKey]
-	if !exists || link.ProviderID != providerID || link.ExternalID != externalID {
+	var link *FederatedIdentity
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		link = m.linksByExternal[linkExternalKey(tenantID, providerID, externalID)]
+	} else {
+		// No tenant bound: answer the pair's link only when exactly one
+		// tenant holds it.
+		for _, l := range m.linksByExternal {
+			if l.ProviderID != providerID || l.ExternalID != externalID {
+				continue
+			}
+			if link != nil {
+				return nil, ErrLinkNotFound
+			}
+			link = l
+		}
+	}
+	if link == nil || link.ProviderID != providerID || link.ExternalID != externalID {
 		return nil, ErrLinkNotFound
 	}
 
@@ -408,9 +425,9 @@ func (m *MemoryFederationStorage) UpdateLink(ctx context.Context, link *Federate
 	}
 
 	// Handle external ID change
-	if oldLink.ExternalID != link.ExternalID || oldLink.ProviderID != link.ProviderID {
-		oldExternalKey := linkExternalKey(oldLink.ProviderID, oldLink.ExternalID)
-		newExternalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+	if oldLink.ExternalID != link.ExternalID || oldLink.ProviderID != link.ProviderID || oldLink.TenantID != link.TenantID {
+		oldExternalKey := linkExternalKey(oldLink.TenantID, oldLink.ProviderID, oldLink.ExternalID)
+		newExternalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 
 		if _, exists := m.linksByExternal[newExternalKey]; exists && oldExternalKey != newExternalKey {
 			return &dberrors.QBError{
@@ -445,7 +462,7 @@ func (m *MemoryFederationStorage) UpdateLink(ctx context.Context, link *Federate
 	}
 
 	// Update in external map
-	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 	m.linksByExternal[externalKey] = &l
 
 	return nil
@@ -461,7 +478,7 @@ func (m *MemoryFederationStorage) DeleteLink(ctx context.Context, linkID string)
 		return ErrLinkNotFound
 	}
 
-	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 	delete(m.links, linkID)
 	delete(m.linksByExternal, externalKey)
 	m.removeFromUserLinks(link.UserID, linkID)
@@ -476,7 +493,7 @@ func (m *MemoryFederationStorage) DeleteUserLinks(ctx context.Context, userID ui
 
 	links := m.linksByUser[userID]
 	for _, link := range links {
-		externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+		externalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 		delete(m.links, link.ID)
 		delete(m.linksByExternal, externalKey)
 	}
