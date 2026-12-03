@@ -317,6 +317,12 @@ Examples:
 func runCryptoSignCommand(cmd *cobra.Command, args []string) error {
 	keyName := args[0]
 
+	// An unknown hash is a usage error: refuse it before any client is
+	// built rather than signing with a default hash.
+	if !isKnownSignHashAlgorithm(cryptoAlgorithm) {
+		return fmt.Errorf("unsupported hash algorithm %q: use one of SHA256, SHA384, SHA512, SHA3-256, SHA3-384, SHA3-512, BLAKE2B-256, BLAKE2B-512", cryptoAlgorithm)
+	}
+
 	client, err := cryptoClientFactory()
 	if err != nil {
 		return err
@@ -626,6 +632,17 @@ func executeCryptoDataKey(ctx stdcontext.Context, client CryptoClient, req *serv
 }
 
 // parseHashAlgorithm converts a CLI algorithm string to a service.HashAlgorithm.
+// isKnownSignHashAlgorithm reports whether alg names a signing hash,
+// matched case-insensitively as parseHashAlgorithm matches it.
+func isKnownSignHashAlgorithm(alg string) bool {
+	switch strings.ToUpper(alg) {
+	case "SHA256", "SHA384", "SHA512", "SHA3-256", "SHA3-384", "SHA3-512", "BLAKE2B-256", "BLAKE2B-512":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseHashAlgorithm(alg string) service.HashAlgorithm {
 	switch strings.ToUpper(alg) {
 	case "SHA256":
