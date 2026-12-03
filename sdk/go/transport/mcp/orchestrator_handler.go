@@ -461,7 +461,7 @@ func decodeMCPStartJob(raw []byte) (interface{}, error) {
 // unhealthy, one component per session, the instant in Unix nanoseconds.
 func decodeMCPOrchestratorHealth(raw []byte) (interface{}, error) {
 	var wire struct {
-		Unhealthy int `json:"unhealthy"`
+		Unhealthy *int `json:"unhealthy"`
 		Results   []struct {
 			SessionID string `json:"session_id"`
 			Healthy   bool   `json:"healthy"`
@@ -471,6 +471,16 @@ func decodeMCPOrchestratorHealth(raw []byte) (interface{}, error) {
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal,
 			"mcp.orchestrator.Health", "failed to decode MCP orchestrator health result")
+	}
+	// The server always sends the unhealthy count and the report's
+	// timestamp; a report without them cannot be read as healthy.
+	if wire.Unhealthy == nil || *wire.Unhealthy < 0 {
+		return nil, errors.NewInternal("mcp.orchestrator.Health",
+			"MCP orchestrator health result carries no valid unhealthy count")
+	}
+	if ts := strings.TrimSpace(string(wire.Timestamp)); ts == "" || ts == "null" || ts == `""` {
+		return nil, errors.NewInternal("mcp.orchestrator.Health",
+			"MCP orchestrator health result carries no timestamp")
 	}
 	nanos, err := mcpInstantNanos(wire.Timestamp)
 	if err != nil {
@@ -485,7 +495,7 @@ func decodeMCPOrchestratorHealth(raw []byte) (interface{}, error) {
 		}
 		components[r.SessionID] = state
 	}
-	healthy := wire.Unhealthy == 0
+	healthy := *wire.Unhealthy == 0
 	status := "healthy"
 	if !healthy {
 		status = "degraded"
