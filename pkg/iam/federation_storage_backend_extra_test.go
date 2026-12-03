@@ -17,9 +17,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -257,6 +261,14 @@ func (k *racingUserIdxKV) Put(ctx context.Context, key string, value []byte) err
 	return k.KVStore.Put(ctx, key, value)
 }
 
+func (k *racingUserIdxKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+func (k *racingUserIdxKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
+}
+
 func TestCreateLinkRollback_KeepsConcurrentCreatesExternalIndex(t *testing.T) {
 	base := newRoutingTestKV()
 	base.barrierTenant("acme")
@@ -320,23 +332,27 @@ func TestCreateLinkRollback_SingleFailureLeavesNothing(t *testing.T) {
 	}
 }
 
-// overwritingExtIdxKV lets the first external-index Put land, then has a
-// concurrent create overwrite it before the creator reads it back.
+// overwritingExtIdxKV has a concurrent create reserve the external index
+// first: the first guarded create of an external-index key finds the rival's
+// id already stored there, so the creator loses the race.
 type overwritingExtIdxKV struct {
 	interfaces.KVStore
 	otherID string
 	done    bool
 }
 
-func (k *overwritingExtIdxKV) Put(ctx context.Context, key string, value []byte) error {
-	if err := k.KVStore.Put(ctx, key, value); err != nil {
-		return err
-	}
+func (k *overwritingExtIdxKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if !k.done && strings.HasPrefix(key, keyPrefixLinkExternalIdx) {
 		k.done = true
-		return k.KVStore.Put(ctx, key, []byte(k.otherID))
+		if err := k.KVStore.Put(ctx, key, []byte(k.otherID)); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+func (k *overwritingExtIdxKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
 }
 
 func TestCreateLinkRollback_LostIndexRaceReportsTaken(t *testing.T) {
@@ -358,5 +374,159 @@ func TestCreateLinkRollback_LostIndexRaceReportsTaken(t *testing.T) {
 	owner, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-lost"))
 	if err != nil || string(owner) != otherID {
 		t.Fatalf("external index = %q, %v; want the winner's id", owner, err)
+	}
+}
+
+// takenCheckBarrierKV holds the first n reads of an external-index key until
+// all n have arrived, so every concurrent create passes its taken check
+// before any of them writes the index. Each store call runs under one lock,
+// as one step of a real store does (the shared fake is not safe for
+// concurrent use).
+type takenCheckBarrierKV struct {
+	*routingTestKV
+	opMu    sync.Mutex
+	mu      sync.Mutex
+	arrived int
+	n       int
+	release chan struct{}
+}
+
+func (k *takenCheckBarrierKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if strings.HasPrefix(key, keyPrefixLinkExternalIdx) {
+		k.mu.Lock()
+		hold := k.arrived < k.n
+		if hold {
+			k.arrived++
+			if k.arrived == k.n {
+				close(k.release)
+			}
+		}
+		k.mu.Unlock()
+		if hold {
+			<-k.release
+		}
+	}
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.Get(ctx, key)
+}
+
+func (k *takenCheckBarrierKV) Put(ctx context.Context, key string, value []byte) error {
+	runtime.Gosched()
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.Put(ctx, key, value)
+}
+
+func (k *takenCheckBarrierKV) Delete(ctx context.Context, key string) error {
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.Delete(ctx, key)
+}
+
+func (k *takenCheckBarrierKV) Exists(ctx context.Context, key string) (bool, error) {
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.Exists(ctx, key)
+}
+
+func (k *takenCheckBarrierKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	runtime.Gosched()
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.PutIfAbsent(ctx, key, value)
+}
+
+func (k *takenCheckBarrierKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.opMu.Lock()
+	defer k.opMu.Unlock()
+	return k.routingTestKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestCreateLink_ConcurrentSameSubjectOneWins pins that of concurrent creates
+// of one provider subject for different users exactly one succeeds: the
+// others are refused as taken, the external index names the winner, and no
+// loser's record is left.
+func TestCreateLink_ConcurrentSameSubjectOneWins(t *testing.T) {
+	const n = 16
+	base := newRoutingTestKV()
+	base.barrierTenant("acme")
+	kv := &takenCheckBarrierKV{routingTestKV: base, n: n, release: make(chan struct{})}
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	links := make([]*FederatedIdentity, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		links[i] = testLink("acme", uint64(31001+i), "lc"+strconv.Itoa(i), "p1", "ext-contended")
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = store.CreateLink(ctx, links[i])
+		}(i)
+	}
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			if winner >= 0 {
+				t.Fatalf("creates %d and %d both succeeded", winner, i)
+			}
+			winner = i
+			continue
+		}
+		var exists *LinkExternalExistsError
+		if !errors.As(err, &exists) {
+			t.Fatalf("create %d err = %v, want LinkExternalExistsError", i, err)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no create succeeded")
+	}
+	owner, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-contended"))
+	if err != nil || string(owner) != links[winner].ID {
+		t.Fatalf("external index = %q, %v; want the winner's id %q", owner, err, links[winner].ID)
+	}
+	for i, link := range links {
+		if i == winner {
+			continue
+		}
+		if _, err := store.GetLink(ctx, link.ID); !errors.Is(err, ErrLinkNotFound) {
+			t.Fatalf("loser %d kept its record: %v", i, err)
+		}
+	}
+}
+
+// unguardedKV hides the store's guarded-create verbs.
+type unguardedKV struct {
+	interfaces.KVStore
+}
+
+// TestCreateLink_RefusedWithoutGuardedCreate pins that a store that cannot
+// decide a conditional create is refused with a typed error, and nothing is
+// written.
+func TestCreateLink_RefusedWithoutGuardedCreate(t *testing.T) {
+	base := newRoutingTestKV()
+	base.barrierTenant("acme")
+	store := NewBackendFederationStorage(&unguardedKV{KVStore: base})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 30001, "la", "p1", "ext-unguarded")
+	err := store.CreateLink(ctx, link)
+	var qerr *dberrors.QBError
+	if !errors.As(err, &qerr) || qerr.Code != dberrors.ErrInternal {
+		t.Fatalf("CreateLink err = %v, want an internal QBError refusing the store", err)
+	}
+	var written []string
+	if err := base.Scan(ctx, KeyPrefixIAM, func(k string, _ []byte) error {
+		written = append(written, k)
+		return nil
+	}); err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if len(written) != 0 {
+		t.Fatalf("refused create wrote %v", written)
 	}
 }

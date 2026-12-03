@@ -1160,6 +1160,18 @@ func (k *linkCoverFailKV) Put(ctx context.Context, key string, value []byte) err
 	return k.KVStore.Put(ctx, key, value)
 }
 
+// PutIfAbsent is the store's guarded create; a "Put" failure covers it too.
+func (k *linkCoverFailKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if k.fails("Put", key) {
+		return false, errLinkCoverKV
+	}
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+func (k *linkCoverFailKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
+}
+
 func (k *linkCoverFailKV) Delete(ctx context.Context, key string) error {
 	if k.fails("Delete", key) {
 		return errLinkCoverKV

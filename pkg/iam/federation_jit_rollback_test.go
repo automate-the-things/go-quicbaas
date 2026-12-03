@@ -112,6 +112,19 @@ func (k *onceFailKV) Put(ctx context.Context, key string, value []byte) error {
 	return k.KVStore.Put(ctx, key, value)
 }
 
+// PutIfAbsent is the store's guarded create; it fails once like Put.
+func (k *onceFailKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if !k.failed && strings.HasPrefix(key, k.prefix) {
+		k.failed = true
+		return false, errOnceFailKV
+	}
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+func (k *onceFailKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
+}
+
 func TestJITLinkWriteFailsPartway_RollbackLeavesNoLinkAndRetrySucceeds(t *testing.T) {
 	ctx := context.Background()
 	kv := newRoutingTestKV()
