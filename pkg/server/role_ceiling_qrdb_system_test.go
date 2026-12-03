@@ -26,6 +26,14 @@ import (
 // go-qrdb decides each permission by its scope: a self-scoped permission is
 // lifted for the system tenant, a tenant-only one is denied to it even when
 // its role holds the permission.
+//
+// These tests are not a system-admin exemption. The owner decisions (#2866)
+// are: the role ceiling has no exemption for the system admin (a tenant's
+// first Admin is bound at provisioning and the tenant admin runs its own IAM
+// inside the ceiling), and a system-tenant admin may act in a named tenant
+// only subject to a second permission check in the target tenant and the
+// ceiling, on every transport. go-qrdb's scope decision in the target tenant,
+// pinned here, is that second check.
 
 // ceilingTenantOnlyPerm is held by the system admin role and is tenant-only in go-qrdb's
 // permission scope registry: the system tenant may not use it in another

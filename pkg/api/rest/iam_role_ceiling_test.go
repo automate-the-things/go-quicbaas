@@ -16,33 +16,39 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// ceilingAuthorizer grants exactly the "resource:action" strings in held, plus
-// roles:assign (the route permission a create naming roles asks), and the
-// strings in systemOnly only when the decision is bound to the system tenant.
-// It records every decision with the tenant it was bound to, and the identity
-// it was asked about in callers (parallel to decisions).
+// ceilingAuthorizer decides only from the grants the identity holds in the
+// decision tenant: newCeilingAuthorizer grants the "resource:action" strings
+// it is given, plus roles:assign (the route permission a create naming roles
+// asks), in tenant1, and grantIn adds grants in another tenant. There is no
+// system-admin exemption: a grant held in the system tenant counts only for a
+// decision bound to the system tenant (owner decision, #2866). It records
+// every decision with the tenant it was bound to, and the identity it was
+// asked about in callers (parallel to decisions).
 type ceilingAuthorizer struct {
-	mu           sync.Mutex
-	held         map[string]bool
-	systemOnly   map[string]bool
-	systemTenant string
-	decisions    []roleAssignDecision
-	callers      []qrdbsdk.Identity
+	mu        sync.Mutex
+	grants    map[string]map[string]bool
+	decisions []roleAssignDecision
+	callers   []qrdbsdk.Identity
 }
 
 func newCeilingAuthorizer(held ...string) *ceilingAuthorizer {
-	a := &ceilingAuthorizer{
-		held:         map[string]bool{"roles:assign": true},
-		systemOnly:   map[string]bool{},
-		systemTenant: tenantctx.SystemTenantID,
-	}
-	for _, h := range held {
-		a.held[h] = true
-	}
+	a := &ceilingAuthorizer{grants: map[string]map[string]bool{}}
+	a.grantIn("tenant1", append([]string{"roles:assign"}, held...)...)
 	return a
+}
+
+// grantIn gives the identity the perms in tenant.
+func (a *ceilingAuthorizer) grantIn(tenant string, perms ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.grants[tenant] == nil {
+		a.grants[tenant] = map[string]bool{}
+	}
+	for _, p := range perms {
+		a.grants[tenant][p] = true
+	}
 }
 
 func (a *ceilingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
@@ -55,11 +61,7 @@ func (a *ceilingAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Ide
 		caller = *identity
 	}
 	a.callers = append(a.callers, caller)
-	perm := resource + ":" + action
-	if a.held[perm] {
-		return nil
-	}
-	if a.systemOnly[perm] && tenant == a.systemTenant {
+	if a.grants[tenant][resource+":"+action] {
 		return nil
 	}
 	return errors.New("denied")
@@ -418,10 +420,12 @@ func systemAdminCeilingRequest(t *testing.T, method, path, body string, params m
 	return systemAdminLiftRequest(t, req, "tenants", "create")
 }
 
-// A system administrator acting for a tenant is bounded by its own grants in
-// that tenant: a permission it holds only in the system tenant does not
-// count, every decision is bound to the target tenant, and every decision is
-// asked about the system administrator's own identity.
+// A system administrator acting for a tenant has no exemption from the role
+// ceiling (owner decision, #2866): it passes only for the permissions it holds
+// in that tenant. A permission it holds only in the system tenant does not
+// count, a refusal leaves the store unchanged, every decision is bound to the
+// target tenant, and every decision is asked about the system administrator's
+// own identity.
 func TestRoleCeiling_SystemAdminActsForTenant(t *testing.T) {
 	admin := systemAdminIdentity(t)
 	userParams := map[string]string{"tenant_id": "tenant1", "user_id": "11"}
@@ -505,12 +509,10 @@ func TestRoleCeiling_SystemAdminActsForTenant(t *testing.T) {
 
 	for _, v := range verbs {
 		t.Run(v.name, func(t *testing.T) {
-			t.Run("denied in the target tenant", func(t *testing.T) {
+			t.Run("held only in the system tenant", func(t *testing.T) {
 				server, memStorage, handler := setupCeiling(t)
 				authz := newCeilingAuthorizer("tenants:create", "roles:assign")
-				for _, p := range v.perms {
-					authz.systemOnly[p] = true
-				}
+				authz.grantIn(admin.TenantID, v.perms...)
 				server.SetBarrierScopeAuthorizer(authz)
 				w := httptest.NewRecorder()
 

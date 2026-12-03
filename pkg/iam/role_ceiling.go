@@ -36,7 +36,9 @@ type PermissionDecider func(resource, action string) error
 // binding a role to a user requires the caller to hold every permission the
 // role grants. The decider must decide with the caller's own identity bound to
 // the target tenant, so a system administrator acting for a tenant is bounded
-// by its own grants there, exactly like any other caller.
+// by its own grants there, exactly like any other caller. The ceiling applies
+// to every caller, the system admin included, with no exemption (owner
+// decision, #2866).
 //
 // Permissions are trimmed, blanks skipped and duplicates asked once, in order.
 // Each permission is split into resource and action and passed to decide;

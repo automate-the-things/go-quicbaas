@@ -165,8 +165,9 @@ func (s *Server) authorizePermissionInTenant(w http.ResponseWriter, r *http.Requ
 // the caller holds in tenantID (#2866). It runs iam.CheckRoleCeiling, the one
 // check every transport shares, deciding each permission with the caller's
 // own identity bound to tenantID, so a system administrator acting for a
-// tenant is bounded by its own grants there. An empty set asks nothing. No
-// authorizer answers 503, no identity 401, a refusal 403 that names no
+// tenant is bounded by its own grants there. The ceiling applies to every
+// caller, the system admin included, with no exemption (owner decision,
+// #2866). An empty set asks nothing. No authorizer answers 503, no identity 401, a refusal 403 that names no
 // permission. It returns false once it has answered.
 func (s *Server) authorizeRoleCeiling(w http.ResponseWriter, r *http.Request, tenantID string, permissions []string) bool {
 	empty := true
