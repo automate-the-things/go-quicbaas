@@ -15,7 +15,7 @@ package orchestration
 
 import (
 	"context"
-	"fmt"
+	"sync"
 	"time"
 )
 
@@ -98,19 +98,56 @@ func (s *agentServiceImpl) authorizeTurnSpend(ctx context.Context, sessionID str
 //
 // A caller whose context ends while it waits gets the context's error and runs
 // nothing. An empty session ID is not locked: there is no session to share.
+//
+// Each lock is reference-counted: the turn holding it and every turn waiting
+// for it hold a reference, and the last to let go removes it from the map. So
+// queued turns always share one lock, and a session that has no turn running
+// or queued keeps no lock.
 func (s *agentServiceImpl) lockSessionTurn(ctx context.Context, sessionID string) (func(), error) {
 	if sessionID == "" {
 		return func() {}, nil
 	}
-	value, _ := s.turnLocks.LoadOrStore(sessionID, make(chan struct{}, 1))
-	slot, ok := value.(chan struct{})
-	if !ok {
-		return nil, fmt.Errorf("orchestration: turn lock for session %q has type %T", sessionID, value)
+	s.turnLocksMu.Lock()
+	if s.turnLocks == nil {
+		s.turnLocks = make(map[string]*sessionTurnLock)
 	}
+	entry, ok := s.turnLocks[sessionID]
+	if !ok {
+		entry = &sessionTurnLock{slot: make(chan struct{}, 1)}
+		s.turnLocks[sessionID] = entry
+	}
+	entry.refs++
+	s.turnLocksMu.Unlock()
+
 	select {
-	case slot <- struct{}{}:
-		return func() { <-slot }, nil
+	case entry.slot <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				<-entry.slot
+				s.releaseSessionTurn(sessionID, entry)
+			})
+		}, nil
 	case <-ctx.Done():
+		s.releaseSessionTurn(sessionID, entry)
 		return nil, ctx.Err()
+	}
+}
+
+// sessionTurnLock is one session's turn lock. slot holds a token while a turn
+// runs; refs counts the turn holding it and the turns waiting for it.
+type sessionTurnLock struct {
+	slot chan struct{}
+	refs int
+}
+
+// releaseSessionTurn drops one holder's or waiter's reference to entry and
+// removes entry from the map once nobody holds or waits for it.
+func (s *agentServiceImpl) releaseSessionTurn(sessionID string, entry *sessionTurnLock) {
+	s.turnLocksMu.Lock()
+	defer s.turnLocksMu.Unlock()
+	entry.refs--
+	if entry.refs == 0 && s.turnLocks[sessionID] == entry {
+		delete(s.turnLocks, sessionID)
 	}
 }

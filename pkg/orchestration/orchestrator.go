@@ -107,8 +107,10 @@ type agentServiceImpl struct {
 
 	// turnLocks holds one lock per session ID, so a session's turns run one
 	// at a time from the spend check to the usage record. See
-	// lockSessionTurn in turn_spend_gate.go.
-	turnLocks sync.Map
+	// lockSessionTurn in turn_spend_gate.go. An entry lives only while a turn
+	// holds or waits for it; turnLocksMu guards the map.
+	turnLocksMu sync.Mutex
+	turnLocks   map[string]*sessionTurnLock
 
 	// limitClassifier decides whether a failed turn was a provider limit.
 	// Nil selects the built-in heuristic (see NewAccountLimitClassifier).
