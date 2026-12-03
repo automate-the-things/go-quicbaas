@@ -1,0 +1,128 @@
+//go:build rest
+
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-quicbaas.
+//
+// go-quicbaas is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package rest
+
+import (
+	"encoding/json"
+	stderrors "errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
+)
+
+// tenantSeedChain rebuilds the error chain of go-quicbaas#3006: tenant
+// creation seeding a built-in role, whose quota read met a leader election.
+func tenantSeedChain(leaf error) error {
+	quota := qberrors.Wrapf(leaf, qberrors.ErrStorage, "iam.CheckQuota", "failed to get quota")
+	seed := &qrdbadapter.RoleSeedError{Role: "admin", TenantID: "t1", Cause: quota}
+	return qberrors.Wrapf(stderrors.Join(seed, nil), qberrors.ErrInternal,
+		"iam.CreateTenant", "failed to seed tenant built-in roles")
+}
+
+// TestHandleServiceError_LeaderLoss pins that a qrdb leader election answers
+// 503 retryable wherever it sits in a server-class chain, and that a
+// request-class error keeps its own status (go-quicbaas#3006).
+func TestHandleServiceError_LeaderLoss(t *testing.T) {
+	tests := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantRetry  bool
+		wantCode   string
+		notInBody  []string
+	}{
+		{
+			name:       "a_service_not_leader_in_internal_chain",
+			err:        tenantSeedChain(&qrdbservice.NotLeaderError{ShardID: 1}),
+			wantStatus: http.StatusServiceUnavailable,
+			wantRetry:  true,
+			wantCode:   qberrors.ErrLeaderNotAvailable.String(),
+			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader"},
+		},
+		{
+			name:       "b_transport_not_leader_in_internal_chain",
+			err:        tenantSeedChain(&qrdbtransport.NotLeaderError{ShardID: 1}),
+			wantStatus: http.StatusServiceUnavailable,
+			wantRetry:  true,
+			wantCode:   qberrors.ErrLeaderNotAvailable.String(),
+			notInBody:  []string{"t1", "CheckQuota", "CreateTenant", "not leader"},
+		},
+		{
+			name: "c_plain_internal_stays_500",
+			err: qberrors.Wrapf(stderrors.New("disk on fire"), qberrors.ErrInternal,
+				"iam.CreateTenant", "failed to seed tenant built-in roles"),
+			wantStatus: http.StatusInternalServerError,
+			wantRetry:  false,
+			wantCode:   qberrors.ErrInternal.String(),
+			notInBody:  []string{"disk on fire", "CreateTenant"},
+		},
+		{
+			name: "d_not_found_wrapping_not_leader_stays_404",
+			err: qberrors.Wrapf(&qrdbservice.NotLeaderError{ShardID: 1}, qberrors.ErrNotFound,
+				"iam.GetRole", "role not found"),
+			wantStatus: http.StatusNotFound,
+			wantRetry:  false,
+		},
+		{
+			name:       "e_bare_service_not_leader",
+			err:        &qrdbservice.NotLeaderError{ShardID: 1},
+			wantStatus: http.StatusServiceUnavailable,
+			wantRetry:  true,
+			wantCode:   qberrors.ErrLeaderNotAvailable.String(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, _, cleanup := setupMockServer(t)
+			defer cleanup()
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/api/v1/tenants", nil)
+			server.handleServiceError(w, r, tt.err)
+
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", w.Code, tt.wantStatus, w.Body.String())
+			}
+			var resp struct {
+				Error     string `json:"error"`
+				Code      string `json:"code"`
+				Retryable bool   `json:"retryable"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode response: %v (body %s)", err, w.Body.String())
+			}
+			if resp.Retryable != tt.wantRetry {
+				t.Errorf("retryable = %v, want %v (body %s)", resp.Retryable, tt.wantRetry, w.Body.String())
+			}
+			if tt.wantCode != "" && resp.Code != tt.wantCode {
+				t.Errorf("code = %q, want %q", resp.Code, tt.wantCode)
+			}
+			body := w.Body.String()
+			for _, secret := range tt.notInBody {
+				if strings.Contains(body, secret) {
+					t.Errorf("body discloses %q: %s", secret, body)
+				}
+			}
+		})
+	}
+}
