@@ -1831,6 +1831,17 @@ message ExternalProvider {
   reserved "default_groups";
   google.protobuf.Timestamp created_at = 18;
   google.protobuf.Timestamp updated_at = 19;
+  // allowed_email_domains lists the email domains whose verified addresses
+  // may be linked to an existing account; a provider that allows linking
+  // needs at least one.
+  repeated string allowed_email_domains = 20;
+}
+
+// EmailDomainList carries a provider's email domain list in an update, so
+// that an unset field (keep the stored list) differs from an empty list
+// (clear it).
+message EmailDomainList {
+  repeated string domains = 1;
 }
 
 // FederatedIdentity represents a link between a QuicBaaS user and an external identity
@@ -1870,6 +1881,9 @@ message CreateProviderRequest {
   // keeps no groups, and default_roles is the provisioning grant.
   reserved 17;
   reserved "default_groups";
+  // allowed_email_domains is the provider's email domain list; sending a
+  // non-empty list needs federation_linking:manage.
+  repeated string allowed_email_domains = 20;
 }
 
 // GetProviderRequest retrieves an external provider by ID
@@ -1900,6 +1914,10 @@ message UpdateProviderRequest {
   // keeps no groups, and default_roles is the provisioning grant.
   reserved 17;
   reserved "default_groups";
+  // allowed_email_domains, when set, replaces the stored list (an empty
+  // list clears it); unset keeps it. Setting it needs
+  // federation_linking:manage.
+  EmailDomainList allowed_email_domains = 20;
 }
 
 // DeleteProviderRequest removes an external provider
