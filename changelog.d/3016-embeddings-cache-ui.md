@@ -1,0 +1,3 @@
+### Added
+
+- Web UI: the Embeddings view shows the embedding cache statistics (entries, hit rate, hits, misses, evictions, memory) with a Clear Cache action behind a confirmation, and a provider's name opens a details dialog (limits, API URL, timeout, average latency, success and error counts, last error) with Set as Default and Enable/Disable; the TypeScript SDK gains `embeddings.getCacheStats()`, `embeddings.clearCache()` and `embeddings.getProvider()` over `GET /api/v1/embedding/cache/stats`, `DELETE /api/v1/embedding/cache` and `GET /api/v1/embedding/providers/{provider}` (go-quicbaas#3016).
