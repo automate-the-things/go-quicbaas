@@ -326,3 +326,20 @@ func TestServiceFailureFields_CarriesOperatorDetail(t *testing.T) {
 		t.Errorf("path = %v, want /api/v1/tenants", fields["path"])
 	}
 }
+
+// TestServiceFailureFields_CarriesEngineCleanupCause pins that the engine
+// deletion failure behind a tenant deletion reaches the server log, while
+// case a6 pins that the HTTP body carries neither the tenant nor the cause.
+func TestServiceFailureFields_CarriesEngineCleanupCause(t *testing.T) {
+	cause := &qrdbservice.NotLeaderError{ShardID: 1}
+	err := qberrors.Wrapf(&iam.TenantEngineCleanupError{TenantID: "t1", Err: cause},
+		qberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+	r := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/t1", nil)
+	fields := serviceFailureFields(r, err)
+	detail, _ := fields["operator_detail"].(string)
+	for _, want := range []string{"engine cleanup of tenant t1", cause.Error()} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("operator_detail = %q, want it to contain %q", detail, want)
+		}
+	}
+}

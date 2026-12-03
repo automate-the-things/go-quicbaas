@@ -526,11 +526,22 @@ func (e *TenantEngineCleanupError) Error() string {
 // Unwrap returns the engine deletion failure.
 func (e *TenantEngineCleanupError) Unwrap() error { return e.Err }
 
+// OperatorDetail names the tenant and the engine deletion failure for the
+// server log.
+func (e *TenantEngineCleanupError) OperatorDetail() string {
+	cause := "unknown error"
+	if e.Err != nil {
+		cause = e.Err.Error()
+	}
+	return "engine cleanup of tenant " + e.TenantID + " failed: " + cause
+}
+
 // ReplayUnsafe reports that the catalog record is already gone, so a replay
 // of the DELETE cannot finish the cleanup.
 func (e *TenantEngineCleanupError) ReplayUnsafe() bool { return true }
 
 var _ ReplayUnsafe = (*TenantEngineCleanupError)(nil)
+var _ OperatorDetail = (*TenantEngineCleanupError)(nil)
 
 // createRollbackMarker returns what a creation that failed with cause after
 // its first write must carry about its rollback: a *TenantRollbackError when
