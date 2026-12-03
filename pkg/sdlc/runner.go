@@ -1491,6 +1491,7 @@ func (s *runnerRun) refusedPush(err error) (orchestration.JobState, error) {
 	}
 	var trailer *AttributionTrailerError
 	if errors.As(err, &trailer) {
+		s.job.Audit(auditAttributionTrailer, "commit="+trailer.Commit+" line="+strconv.Quote(trailer.Line))
 		return s.park(orchestration.TaskBlockKindEscalated, attributionTrailerReason(trailer), orchestration.FaultUntrustedSigner), nil
 	}
 	return "", err
@@ -1509,10 +1510,11 @@ func untrustedSignerReason(unsigned *UnsignedCommitError) string {
 }
 
 // attributionTrailerReason is the escalation a person reads when a push was
-// refused for an AI attribution trailer: the commit, the line, and the way out.
+// refused for an AI attribution trailer: the commit, the rule, and the way out.
+// The trailer line itself is never published (it can carry a name or an email
+// address); it stays on the error and in the job's audit record.
 func attributionTrailerReason(trailer *AttributionTrailerError) string {
-	return "Commit `" + shortSHA(trailer.Commit) + "` carries an AI attribution trailer in its message (" +
-		strconv.Quote(trailer.Line) + "). The factory never rewrites a pushed branch. Replace the commit with one " +
+	return "Commit `" + shortSHA(trailer.Commit) + "` carries an AI attribution trailer in its message. The factory never rewrites a pushed branch. Replace the commit with one " +
 		"whose message carries no attribution trailer, then readmit the task."
 }
 
@@ -2991,6 +2993,11 @@ const auditNonAnswerReprompted = "sdlc:non_answer_reprompted"
 // auditMergeConflict records that an approved pull request conflicted with its
 // base and was sent back to the worker as a merge round.
 const auditMergeConflict = "sdlc:merge_conflict"
+
+// auditAttributionTrailer records the commit and the trailer line a push was
+// refused for. The line stays here and on the error; the public park reason
+// names only the commit and the rule.
+const auditAttributionTrailer = "sdlc:attribution_trailer"
 
 // auditVerificationSkipped records that the binding's verification commands
 // were not run because the worker changed no file.
