@@ -564,8 +564,14 @@ the host's own composition site instead.
 The route guard reports **only** conflicts a host module is party to. Overlap
 *between* the two already-mounted modules predates this seam and is nothing a
 downstream host can act on — reporting it here would newly fail a composition
-that boots today. (There is one such known overlap: `GET`/`POST
-/api/v1/tenants/`, tracked as issue #361.)
+that boots today. None remains: the last one, `GET`/`POST /api/v1/tenants/`
+(issue #361), is resolved by route ownership. QuicBaaS owns the
+`/api/v1/tenants/` subtree because `hostXKMSModule`
+(`pkg/server/qrdb_node.go`) wraps the mounted XKMS module with
+`apimodule.XKMSRouteExclusions` (`pkg/apimodule/route_precedence.go`), which
+excludes that subtree, `/api/v1/backups/` and `/api/v1/cluster/status` from it.
+`pkg/apimodule/module_http_xkms_collision_test.go` requires the two mounted
+modules to claim no route in common.
 
 **Not reporting an overlap is not the same as it being resolved.** Which of two
 overlapping surfaces serves a request must be a **stated precedence rule**,
@@ -588,9 +594,9 @@ fault when there are several, and the same `Owner` and `Module` in a
 `HostModuleRouteConflictError` (the owner is the claimant whose name sorts
 first). `pkg/server/module_host_order_test.go` runs the guard over every
 ordering of the module sets and requires a single outcome. A host-module overlap
-never reaches chi because construction fails. Only the pre-existing mounted
-overlap (#361) is still served in mount order, and it stays a defect to
-resolve.
+never reaches chi because construction fails, and the mounted modules have no
+overlap left to serve in mount order: the tenant routes are QuicBaaS's by the
+exclusions above, not by which module registered first.
 
 Every module route must be registered through the registrar's
 `Handle` (declaring its `resource:action` permission) or `HandlePublic`
