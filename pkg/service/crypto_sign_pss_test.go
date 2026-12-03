@@ -219,6 +219,59 @@ func TestCryptoSign_ExplicitPKCS1v15_RefusesNonRSAKey(t *testing.T) {
 	})
 }
 
+// generateRSASigningKeyForTest creates a 2048-bit RSA signing key through
+// the KMS service and returns the service.
+func generateRSASigningKeyForTest(t *testing.T, kmsSvc *kmsServiceImpl, keyName string) {
+	t.Helper()
+	_, err := kmsSvc.GenerateKey(systemTenantCtx(), &GenerateKeyRequest{
+		Name: keyName,
+		KeyAttributes: &xkmssdk.KeyAttributes{
+			CN:            keyName,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.RSA,
+			RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
+		},
+		Usage: []KeyUsage{KeyUsageSign},
+	})
+	require.NoError(t, err)
+}
+
+// TestCryptoSign_PSS_RefusesDisabledVersion checks that a key version whose
+// stored status is not enabled cannot sign with PSS.
+func TestCryptoSign_PSS_RefusesDisabledVersion(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "pss-disabled-version-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cryptoSvc.kmsSvc = kmsSvc
+	req := &SignRequest{
+		KeyID:         keyName,
+		Message:       []byte("sign me with RSA-PSS"),
+		HashAlgorithm: HashAlgSHA256,
+		Padding:       SignaturePaddingPSS,
+	}
+
+	_, err := kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusDisabled})
+	require.NoError(t, err)
+
+	resp, err := cryptoSvc.Sign(ctx, req)
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "got %v", err)
+
+	_, err = kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusEnabled})
+	require.NoError(t, err)
+
+	resp, err = cryptoSvc.Sign(ctx, req)
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Signature)
+}
+
 // TestCryptoSign_PSSAuto_RealSoftwareBackend is the server half of the
 // SDK-to-software-backend round trip for the automatic salt: the Go SDK sends
 // PSSSaltLengthAuto (-1) for rsa.PSSSaltLengthAuto, and the service signs it
