@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -465,6 +466,17 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
+
+	// In the system namespace a name is used unscoped, so a "tenant/..."
+	// name would address another tenant's keys and is refused, as it is
+	// when no tenant resolves. Inside a tenant the name is stored under the
+	// tenant's own prefix.
+	if strings.HasPrefix(req.Name, kmsTenantKeyPrefix) && (err != nil || qrdbsdk.IsSystemTenant(tenantID)) {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("invalid_input", "generate_key").Inc()
+		}
+		return nil, NewError(errors.ErrInvalidInput, "kms.GenerateKey", "key name uses the reserved tenant namespace")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1958,10 +1970,6 @@ func (k *kmsServiceImpl) validateGenerateKeyRequest(req *GenerateKeyRequest) err
 
 	if strings.TrimSpace(req.Name) == "" {
 		return NewError(errors.ErrInvalidInput, "kms.validateGenerateKeyRequest", "key name is required")
-	}
-
-	if strings.HasPrefix(req.Name, kmsTenantKeyPrefix) {
-		return NewError(errors.ErrInvalidInput, "kms.validateGenerateKeyRequest", "key name uses the reserved tenant namespace")
 	}
 
 	if !hasExplicitAlgorithm(req.KeyAttributes) {
