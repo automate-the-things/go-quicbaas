@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 func TestXKMSBackend_SignPSS_Software(t *testing.T) {
@@ -50,14 +51,14 @@ func TestXKMSBackend_SignPSS_Software(t *testing.T) {
 	digest := sum[:]
 
 	t.Run("salt 0 equals hash length", func(t *testing.T) {
-		sig, err := backend.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
+		sig, _, err := backend.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
 		require.NoError(t, err)
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig,
 			&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
 	})
 
 	t.Run("explicit salt 32", func(t *testing.T) {
-		sig, err := backend.SignPSS(ctx, rsaID, digest, crypto.SHA256, 32)
+		sig, _, err := backend.SignPSS(ctx, rsaID, digest, crypto.SHA256, 32)
 		require.NoError(t, err)
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig,
 			&rsa.PSSOptions{SaltLength: 32, Hash: crypto.SHA256}))
@@ -79,7 +80,7 @@ func TestXKMSBackend_SignPSS_Software(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, err = backend.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
+		_, _, err = backend.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
 		require.Error(t, err)
 		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
 	})
@@ -104,7 +105,7 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 		t.Run(string(bt), func(t *testing.T) {
 			backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: bt, Logger: &mockLogger{}})
 			require.NoError(t, err)
-			_, err = backend.SignPSS(context.Background(), "k", make([]byte, 32), crypto.SHA256, 0)
+			_, _, err = backend.SignPSS(context.Background(), "k", make([]byte, 32), crypto.SHA256, 0)
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
 		})
@@ -146,7 +147,7 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		sig, err := backend.SignPSS(ctx, aesID, digest, crypto.SHA256, 0)
+		sig, _, err := backend.SignPSS(ctx, aesID, digest, crypto.SHA256, 0)
 		require.Error(t, err)
 		assert.Nil(t, sig)
 		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
@@ -162,7 +163,7 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		sig, err := backend.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
+		sig, _, err := backend.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
 		require.Error(t, err)
 		assert.Nil(t, sig)
 		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
@@ -179,10 +180,48 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, released, "ownership record must exist before release")
 
-		sig, err := kb.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
+		sig, _, err := kb.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
 		require.Error(t, err)
 		assert.Nil(t, sig)
 	})
+}
+
+// TestXKMSBackend_SignPSS_SignsCurrentVersion proves a PSS signature after a
+// rotation comes from the newest key version and reports that version.
+func TestXKMSBackend_SignPSS_SignsCurrentVersion(t *testing.T) {
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-rotated"
+	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+	require.NoError(t, err)
+
+	publicKey := func(keyID string) *rsa.PublicKey {
+		signer, err := dbxkms.SignerByID(ctx, kb.buildSigningKeyID(keyID, AlgRSA2048))
+		require.NoError(t, err)
+		pub, ok := signer.Public().(*rsa.PublicKey)
+		require.True(t, ok)
+		return pub
+	}
+	sum := sha256.Sum256([]byte("rotated pss"))
+	digest := sum[:]
+	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+
+	sig, version, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, version)
+	require.NoError(t, rsa.VerifyPSS(publicKey(id), crypto.SHA256, digest, sig, opts))
+
+	_, err = kb.RotateKey(ctx, id)
+	require.NoError(t, err)
+
+	sig, version, err = kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 2, version)
+	require.NoError(t, rsa.VerifyPSS(publicKey(kb.buildVersionedKeyID(id, 2)), crypto.SHA256, digest, sig, opts),
+		"the signature must come from the version-2 key")
+	require.Error(t, rsa.VerifyPSS(publicKey(id), crypto.SHA256, digest, sig, opts),
+		"the signature must not come from the version-1 key")
 }
 
 // TestXKMSBackend_SignPSS_SaltLengths proves the software backend signs with
@@ -232,7 +271,7 @@ func TestXKMSBackend_SignPSS_SaltLengths(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sig, err := backend.SignPSS(ctx, rsaID, tc.digest, tc.hash, tc.salt)
+			sig, _, err := backend.SignPSS(ctx, rsaID, tc.digest, tc.hash, tc.salt)
 			require.NoError(t, err)
 
 			verifySalt := tc.salt
@@ -297,7 +336,7 @@ func TestXKMSBackend_SignPSSAuto_Software(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			sig, err := backend.SignPSS(ctx, rsaID, tc.digest, tc.hash, pssSaltLengthAuto)
+			sig, _, err := backend.SignPSS(ctx, rsaID, tc.digest, tc.hash, pssSaltLengthAuto)
 			require.NoError(t, err)
 			require.NoError(t, rsa.VerifyPSS(pub, tc.hash, tc.digest, sig,
 				&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: tc.hash}))
@@ -310,7 +349,7 @@ func TestXKMSBackend_SignPSSAuto_Software(t *testing.T) {
 	}
 
 	t.Run("other negative salt refused", func(t *testing.T) {
-		sig, err := backend.SignPSS(ctx, rsaID, s256[:], crypto.SHA256, -2)
+		sig, _, err := backend.SignPSS(ctx, rsaID, s256[:], crypto.SHA256, -2)
 		require.ErrorIs(t, err, ErrPSSSaltLength)
 		assert.Nil(t, sig)
 	})

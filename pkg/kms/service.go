@@ -1167,15 +1167,15 @@ func (s *KMSService) Sign(ctx context.Context, keyID string, digest []byte, algo
 
 // PSSBackend is implemented by backends that can sign with RSA-PSS padding.
 type PSSBackend interface {
-	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error)
+	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
 }
 
 // SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
 // A saltLength of 0 means the salt length equals the hash length and -1 lets
 // the signer choose (rsa.PSSSaltLengthAuto).
-func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, error) {
+func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
 	if keyID == "" {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "KMSService.SignPSS",
 			Err:  ErrKeyIDEmpty,
@@ -1183,7 +1183,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 	}
 
 	if len(digest) == 0 {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "KMSService.SignPSS",
 			Err:  ErrDigestEmpty,
@@ -1191,7 +1191,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 	}
 
 	if ctx.Err() != nil {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrTimeout,
 			Op:   "KMSService.SignPSS",
 			Err:  ctx.Err(),
@@ -1199,7 +1199,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 	}
 
 	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "KMSService.SignPSS",
 			Err:  err,
@@ -1208,21 +1208,21 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 
 	backend, err := s.getBackendByKeyID(ctx, keyID)
 	if err != nil {
-		return nil, api.NewBackendRoutingError("KMSService.SignPSS", err)
+		return nil, 0, api.NewBackendRoutingError("KMSService.SignPSS", err)
 	}
 
 	pssBackend, ok := backend.(PSSBackend)
 	if !ok {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "KMSService.SignPSS",
 			Err:  ErrPSSNotSupported,
 		}
 	}
 
-	signature, err := pssBackend.SignPSS(ctx, keyID, digest, hash, saltLength)
+	signature, version, err := pssBackend.SignPSS(ctx, keyID, digest, hash, saltLength)
 	if err != nil {
-		return nil, &errors.QBError{
+		return nil, 0, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "KMSService.SignPSS",
 			Err:  err,
@@ -1238,7 +1238,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 		}
 	}
 
-	return signature, nil
+	return signature, version, nil
 }
 
 // Verify validates a signature against the digest.

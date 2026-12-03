@@ -850,6 +850,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 	}
 
 	var signature []byte
+	keyVersion := uint64(1)
 	if req.Padding == SignaturePaddingPSS {
 		pssSigner, ok := t.kmsManager.(interfaces.PSSSigner)
 		if !ok {
@@ -861,7 +862,11 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 				Err:  &api.InvalidInputError{Message: "RSA-PSS signing is not supported by this key manager"},
 			}
 		}
-		signature, err = t.signPSS(ctx, pssSigner, scopedKeyID, req, hashAlg)
+		var pssVersion int
+		signature, pssVersion, err = t.signPSS(ctx, pssSigner, scopedKeyID, req, hashAlg)
+		if pssVersion > 1 {
+			keyVersion = uint64(pssVersion)
+		}
 	} else {
 		signature, err = t.cryptoManager.Sign(ctx, scopedKeyID, req.Message, hashAlg, req.PreHashed)
 	}
@@ -873,7 +878,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 
 	resp := &SignResponse{
 		KeyID:         req.KeyID,
-		KeyVersion:    1,
+		KeyVersion:    keyVersion,
 		Signature:     signature,
 		HashAlgorithm: req.HashAlgorithm,
 		Timestamp:     time.Now(),
@@ -1423,17 +1428,17 @@ func pssCryptoHash(alg HashAlgorithm) (crypto.Hash, bool) {
 
 // signPSS hashes the message unless it is pre-hashed and signs the digest
 // with RSA-PSS through the key manager.
-func (t *cryptoService) signPSS(ctx context.Context, signer interfaces.PSSSigner, keyID string, req *SignRequest, hashAlg string) ([]byte, error) {
+func (t *cryptoService) signPSS(ctx context.Context, signer interfaces.PSSSigner, keyID string, req *SignRequest, hashAlg string) ([]byte, int, error) {
 	hash, ok := pssCryptoHash(HashAlgorithm(hashAlg))
 	if !ok {
-		return nil, api.NewUnsupportedHashAlgorithmError("crypto.Sign", hashAlg)
+		return nil, 0, api.NewUnsupportedHashAlgorithmError("crypto.Sign", hashAlg)
 	}
 	digest := req.Message
 	if !req.PreHashed {
 		var err error
 		digest, err = t.cryptoManager.Hash(ctx, req.Message, hashAlg)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 	}
 	return signer.SignPSS(ctx, keyID, digest, hash, req.PSSSaltLength)
