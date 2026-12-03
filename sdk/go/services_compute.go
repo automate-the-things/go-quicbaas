@@ -15,12 +15,13 @@ package quicbaas
 
 import (
 	"net/http"
-	"strings"
 	"sync/atomic"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/embedded"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
 
 // ImagesClient is the OCI image registry client (sdk/go/client/images).
@@ -31,13 +32,14 @@ type ImagesClient = images.Client
 // with the service plane.
 type ComputeService interface {
 	// Images returns the client for the node's OCI registry. The client is
-	// built once per SDK client from the client's address (origin only) and
-	// TLS config, or from WithImagesURL, so it presents the caller's TLS
-	// client certificate and keeps any registry session across calls. A
-	// client without a TCP address (Unix socket, embedded, or an injected
-	// transport) needs WithImagesURL; without it Images returns an
-	// InvalidInput error. Client.Close releases the registry client's
-	// connections, and after Close Images returns an error.
+	// built once per SDK client and sends every registry request over the
+	// client's own transport: gRPC and Unix through
+	// OCIRegistryService.Exchange, REST and QUIC as the /v2 request itself.
+	// It therefore presents the same TLS identity as every other call and
+	// keeps any registry session across calls. An embedded or MCP client has
+	// no registry path, and Images returns an InvalidInput error. After
+	// Client.Close, Images and every request of a client obtained before it
+	// return an error.
 	Images() (*ImagesClient, error)
 }
 
@@ -52,30 +54,23 @@ func (s *computeService) Images() (*ImagesClient, error) { return s.c.images() }
 // images builds the OCI registry client once and returns the stored pair.
 func (c *client) images() (*ImagesClient, error) {
 	c.imagesOnce.Do(func() {
-		base, err := imagesBaseURL(c.address, c.opts)
-		if err != nil {
-			c.imagesErr = err
+		if !imagesSupported(c.transport, c.opts) {
+			c.imagesErr = sdkerrors.NewInvalidInput("Compute.Images",
+				"the OCI registry is not reachable over an embedded or MCP transport")
 			return
-		}
-		tlsCfg := resolveTLSConfig(c.opts)
-		if tlsCfg != nil {
-			tlsCfg = tlsCfg.Clone()
 		}
 		// No http.Client.Timeout: blob pulls are bounded by the caller's
 		// context.
-		tr := &http.Transport{
-			Proxy:             http.ProxyFromEnvironment,
-			TLSClientConfig:   tlsCfg,
-			ForceAttemptHTTP2: true,
-		}
-		hc := &http.Client{Transport: closedGuardTransport{next: tr, closed: &c.imagesClosed}}
-		ic, err := images.NewClient(base, images.WithHTTPClient(hc))
+		hc := &http.Client{Transport: closedGuardTransport{
+			next:   images.NewExchangeRoundTripper(c.transport),
+			closed: &c.imagesClosed,
+		}}
+		ic, err := images.NewClient(images.ExchangeBaseURL, images.WithHTTPClient(hc))
 		if err != nil {
 			c.imagesErr = err
 			return
 		}
 		c.imagesClient = ic
-		c.imagesTransport = tr
 	})
 	if c.imagesClosed.Load() {
 		return nil, errImagesClientClosed()
@@ -84,7 +79,7 @@ func (c *client) images() (*ImagesClient, error) {
 }
 
 // closedGuardTransport fails every request once closed is set, so an
-// *ImagesClient obtained before Client.Close opens no new connection.
+// *ImagesClient obtained before Client.Close sends nothing more.
 type closedGuardTransport struct {
 	next   http.RoundTripper
 	closed *atomic.Bool
@@ -106,19 +101,15 @@ func errImagesClientClosed() error {
 	return sdkerrors.NewConnection("Compute.Images", "client is closed")
 }
 
-// imagesBaseURL returns the base URL of the REST listener that serves the OCI
-// registry: opts.imagesURL when set, else the origin of address (the REST
-// server mounts the registry at its root /v2, so the address's path is not
-// used).
-func imagesBaseURL(address string, opts *clientOptions) (string, error) {
-	if opts == nil {
-		opts = defaultOptions()
+// imagesSupported reports whether the client's transport carries the OCI
+// registry exchange. The embedded and MCP transports have no registry path.
+func imagesSupported(t transport.Transport, opts *clientOptions) bool {
+	if opts != nil && (opts.transportType == TransportEmbedded || opts.transportType == TransportMCP) {
+		return false
 	}
-	if opts.imagesURL != "" {
-		return strings.TrimSuffix(opts.imagesURL, "/"), nil
+	switch t.(type) {
+	case nil, *embedded.Transport, *mcp.Transport:
+		return false
 	}
-	if address == "" || opts.transportType == TransportUnix || opts.transportType == TransportEmbedded {
-		return "", sdkerrors.NewInvalidInput("Compute.Images", "no REST listener address; set WithImagesURL")
-	}
-	return transport.HTTPBaseURL(address, resolveTLSConfig(opts) != nil), nil
+	return true
 }

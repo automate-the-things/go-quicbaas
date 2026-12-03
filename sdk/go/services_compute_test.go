@@ -32,6 +32,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/images"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
@@ -84,7 +85,7 @@ func TestCompute_Images_REST(t *testing.T) {
 	srv := httptest.NewTLSServer(rec)
 	t.Cleanup(srv.Close)
 
-	c, err := NewClient(srv.URL+"/api", WithTLSConfig(trustServer(srv)))
+	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
 
@@ -241,91 +242,10 @@ func TestCompute_Images_MutualTLS(t *testing.T) {
 	require.Equal(t, []string{"workload-compute-test"}, subjects[0])
 }
 
-func TestCompute_Images_WithImagesURL(t *testing.T) {
-	srvRec := &registryRecorder{}
-	srv := httptest.NewTLSServer(srvRec)
-	t.Cleanup(srv.Close)
-	otherRec := &registryRecorder{}
-	other := httptest.NewTLSServer(otherRec)
-	t.Cleanup(other.Close)
-
-	// Both httptest servers share one certificate, so one pool trusts both.
-	c, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)), WithImagesURL(other.URL))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = c.Close() })
-
-	ic, err := c.Compute().Images()
-	require.NoError(t, err)
-	require.NoError(t, ic.Ping(context.Background()))
-	require.Contains(t, otherRec.seen(), "/v2/")
-	require.NotContains(t, srvRec.seen(), "/v2/")
-
-	for _, bad := range []string{"", "ftp://x", "/relative", "http://[::1"} {
-		_, err := NewClient(srv.URL, WithTLSConfig(trustServer(srv)), WithImagesURL(bad))
-		require.Error(t, err, "WithImagesURL(%q)", bad)
-		require.True(t, sdkerrors.IsInvalidInput(err), "WithImagesURL(%q): %v", bad, err)
-	}
-}
-
-func TestCompute_ImagesBaseURL(t *testing.T) {
-	withType := func(tt TransportType) *clientOptions {
-		o := defaultOptions()
-		o.transportType = tt
-		return o
-	}
-	withURL := func(u string) *clientOptions {
-		o := defaultOptions()
-		o.imagesURL = u
-		return o
-	}
-	ok := []struct {
-		name    string
-		address string
-		opts    *clientOptions
-		want    string
-	}{
-		{"https with path", "https://h:8443/api/v1", withType(TransportREST), "https://h:8443"},
-		{"http", "http://127.0.0.1:9", withType(TransportREST), "http://127.0.0.1:9"},
-		{"bare grpc", "h:8443", withType(TransportGRPC), "https://h:8443"},
-		{"bare quic", "h:8443", withType(TransportQUIC), "https://h:8443"},
-		{"bare mcp", "h:8443", withType(TransportMCP), "https://h:8443"},
-		{"override", "h:8443", withURL("https://reg:9443/"), "https://reg:9443"},
-		{"override unix", "/run/q.sock", func() *clientOptions {
-			o := withURL("http://127.0.0.1:5000")
-			o.transportType = TransportUnix
-			return o
-		}(), "http://127.0.0.1:5000"},
-		{"override empty address", "", withURL("https://reg:9443"), "https://reg:9443"},
-	}
-	for _, tc := range ok {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := imagesBaseURL(tc.address, tc.opts)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
-	}
-
-	bad := []struct {
-		name    string
-		address string
-		opts    *clientOptions
-	}{
-		{"unix", "/run/q.sock", withType(TransportUnix)},
-		{"embedded", "embedded", withType(TransportEmbedded)},
-		{"empty address", "", defaultOptions()},
-	}
-	for _, tc := range bad {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := imagesBaseURL(tc.address, tc.opts)
-			require.Error(t, err)
-			require.True(t, sdkerrors.IsInvalidInput(err), "%v", err)
-			require.Contains(t, err.Error(), "WithImagesURL")
-		})
-	}
-}
-
 func TestCompute_Images_Unsupported(t *testing.T) {
-	c := &client{transport: &mockTransport{}, opts: defaultOptions()}
+	opts := defaultOptions()
+	opts.transportType = TransportMCP
+	c := &client{transport: &mockTransport{}, opts: opts}
 
 	ic, err := c.Compute().Images()
 	require.Nil(t, ic)
@@ -335,4 +255,66 @@ func TestCompute_Images_Unsupported(t *testing.T) {
 	ic2, err2 := c.Compute().Images()
 	require.Nil(t, ic2)
 	require.Equal(t, err, err2)
+}
+
+func TestCompute_Images_EmbeddedUnsupported(t *testing.T) {
+	opts := defaultOptions()
+	opts.transportType = TransportEmbedded
+	var calls atomic.Int32
+	c := &client{transport: &mockTransport{
+		requestFn: func(context.Context, string, string, interface{}) (interface{}, error) {
+			calls.Add(1)
+			return nil, nil
+		},
+	}, opts: opts}
+
+	ic, err := c.Compute().Images()
+	require.Nil(t, ic)
+	require.Error(t, err)
+	require.True(t, sdkerrors.IsInvalidInput(err), "%v", err)
+
+	ic2, err2 := c.Compute().Images()
+	require.Nil(t, ic2)
+	require.Equal(t, err, err2)
+	require.Zero(t, calls.Load(), "an embedded client sent a registry request")
+}
+
+func TestCompute_Images_UsesClientTransport(t *testing.T) {
+	type call struct {
+		service, method string
+		req             *images.ExchangeRequest
+	}
+	var (
+		mu    sync.Mutex
+		calls []call
+	)
+	mt := &mockTransport{
+		requestFn: func(_ context.Context, service, method string, req interface{}) (interface{}, error) {
+			r, _ := req.(*images.ExchangeRequest)
+			mu.Lock()
+			calls = append(calls, call{service: service, method: method, req: r})
+			mu.Unlock()
+			return &images.ExchangeResponse{
+				Status: http.StatusOK,
+				Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body:   []byte(`{"repositories":["team/app"]}`),
+			}, nil
+		},
+	}
+	c := &client{transport: mt, opts: defaultOptions()}
+
+	ic, err := c.Compute().Images()
+	require.NoError(t, err)
+	repos, err := ic.Catalog(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, []string{"team/app"}, repos)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, calls, 1)
+	require.Equal(t, images.ServiceName, calls[0].service)
+	require.Equal(t, images.ExchangeMethod, calls[0].method)
+	require.NotNil(t, calls[0].req)
+	require.Equal(t, http.MethodGet, calls[0].req.Method)
+	require.Equal(t, "/v2/_catalog", calls[0].req.Path)
 }
