@@ -296,6 +296,8 @@ func (h *IAMHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 
 // GetTenant handles GET /api/v1/tenants/{tenant_id} - Get a specific tenant.
 func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
 	tenantID := chi.URLParam(r, "tenant_id")
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
@@ -303,14 +305,6 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.tenantByIDAllowed(w, r, tenantID) {
-		return
-	}
-
-	// A tenant caller may name only its own tenant; the system admin names
-	// any tenant. A caller with no tenant bound is refused.
-	ctx, tenantID, err := tenantctx.AdminTarget(r.Context(), "rest.IAM", tenantID)
-	if err != nil {
-		h.server.handleServiceError(w, r, err)
 		return
 	}
 
