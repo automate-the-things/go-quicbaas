@@ -1454,3 +1454,24 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	_, err = links.GetLinkByExternal(ctx, provider.ID, "ext-2")
 	assert.ErrorIs(t, err, ErrLinkNotFound)
 }
+
+// A failed external-index delete keeps the link record, so the link stays
+// findable and a retry of the delete finishes the cleanup.
+func TestLinkKeyCover_BackendDeleteLink_IndexDeleteErrorKeepsRecord(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	link := testLink("acme", 1, "l-x", "p", "x")
+	require.NoError(t, store.CreateLink(ctx, link))
+
+	fail.failOn("Delete", linkExternalIdxKey("p", "x"))
+	require.ErrorIs(t, store.DeleteLink(ctx, link.ID), errLinkCoverKV)
+	fail.failOn("", "")
+
+	got, err := store.GetLinkByExternal(ctx, "p", "x")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	_, err = store.GetLinkByExternal(ctx, "p", "x")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 2, "l-y", "p", "x")))
+}
