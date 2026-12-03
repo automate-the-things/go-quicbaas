@@ -1952,8 +1952,15 @@ func (s *Server) GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer {
 
 // GetQRDBAuditSink returns the node's go-qrdb audit sink, the logger that
 // backs go-qrdb's audit service. It is nil before the node starts.
+//
+// The server owns the sink. The returned handle is borrowed: it forwards
+// Emit and Query to the live sink, and its Close is a no-op, so a caller
+// that closes it does not stop auditing for the whole server.
 func (s *Server) GetQRDBAuditSink() qrdbsdk.NodeAuditLogger {
-	return s.qrdbAuditSink
+	if s.qrdbAuditSink == nil {
+		return nil
+	}
+	return newQRDBAuditSinkProxy(s)
 }
 
 // GetWatchBridge returns the WatchBridge (nil if not enabled).
