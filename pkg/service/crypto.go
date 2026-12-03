@@ -871,6 +871,19 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 				Err:  &api.InvalidInputError{Message: "RSA-PSS signing is not supported by this key manager"},
 			}
 		}
+		// PSS signs version 1 of the key: refuse when that version's stored
+		// status is not enabled.
+		if t.kmsSvc != nil {
+			if status, _ := t.kmsSvc.getVersionStatus(ctx, scopedKeyID, 1); status != "" && status != KeyStatusEnabled {
+				t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+				t.metrics.errorsByType.With("validation_error").Inc()
+				return nil, &errors.QBError{
+					Code: errors.ErrInvalidInput,
+					Op:   "crypto.Sign",
+					Err:  &api.InvalidInputError{Message: "key version 1 is not enabled"},
+				}
+			}
+		}
 		var pssVersion int
 		signature, pssVersion, err = t.signPSS(ctx, pssSigner, scopedKeyID, req, hashAlg)
 		if pssVersion > 1 {
