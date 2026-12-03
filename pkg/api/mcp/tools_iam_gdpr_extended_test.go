@@ -182,7 +182,7 @@ func TestExecuteIAMGDPRExportGenerate_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionRequest_WithCategories(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	result, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
 		"tenant_id":           "t1",
@@ -200,7 +200,7 @@ func TestExecuteIAMGDPRDeletionRequest_WithCategories(t *testing.T) {
 func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create deletion request
 	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
@@ -231,7 +231,7 @@ func TestExecuteIAMGDPRDeletionCancel_Success(t *testing.T) {
 func TestExecuteIAMGDPRDeletionProcess_GracePeriodActive(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create a deletion request (default 30-day grace period)
 	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{
@@ -257,7 +257,7 @@ func TestExecuteIAMGDPRDeletionProcess_GracePeriodActive(t *testing.T) {
 func TestExecuteIAMGDPRDeletionStatus_Success(t *testing.T) {
 	log := newTestLogger(t)
 	mock := newGDPRMockWithManager(t)
-	reg := &ToolRegistry{service: mock, logger: log}
+	reg := &ToolRegistry{service: mock, logger: log, grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 
 	// Create deletion request
 	delResult, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50100), map[string]interface{}{

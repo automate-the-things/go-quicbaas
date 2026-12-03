@@ -41,7 +41,7 @@ func TestExecuteIAMGDPRDeletionRequest_ZeroGracePeriodTakesDefault(t *testing.T)
 		{name: "omitted", value: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t)}
+			reg := &ToolRegistry{service: newGDPRMockWithManager(t), logger: newTestLogger(t), grantAuthorizer: &deletionGrantAuthorizer{allow: true}}
 			args := map[string]interface{}{
 				"tenant_id":    "t1",
 				"user_id":      "30001",
