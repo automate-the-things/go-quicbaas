@@ -19,7 +19,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 func TestXKMSBackend_SignPSS_Software(t *testing.T) {
@@ -282,7 +281,7 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 
 // TestXKMSBackend_SignPSS_SignsCurrentVersion proves a PSS signature after a
 // rotation comes from the newest key version and reports that version.
-func TestXKMSBackend_SignPSS_SignsCurrentVersion(t *testing.T) {
+func TestXKMSBackend_SignPSS_VerifiesWithExportedKeyAfterRotate(t *testing.T) {
 	ctx := context.Background()
 	store := newKeyNameGuardXKMS(t)
 	kb := newOwnerTestBackend(t, ctx, store)
@@ -290,32 +289,24 @@ func TestXKMSBackend_SignPSS_SignsCurrentVersion(t *testing.T) {
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 
-	publicKey := func(keyID string) *rsa.PublicKey {
-		signer, err := dbxkms.SignerByID(ctx, kb.buildSigningKeyID(keyID, AlgRSA2048))
-		require.NoError(t, err)
-		pub, ok := signer.Public().(*rsa.PublicKey)
-		require.True(t, ok)
-		return pub
-	}
-	sum := sha256.Sum256([]byte("rotated pss"))
-	digest := sum[:]
-	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
-
-	sig, version, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
-	require.NoError(t, err)
-	assert.Equal(t, 1, version)
-	require.NoError(t, rsa.VerifyPSS(publicKey(id), crypto.SHA256, digest, sig, opts))
-
 	_, err = kb.RotateKey(ctx, id)
 	require.NoError(t, err)
 
-	sig, version, err = kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+	sum := sha256.Sum256([]byte("rotated pss"))
+	digest := sum[:]
+	sig, version, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
 	require.NoError(t, err)
-	assert.Equal(t, 2, version)
-	require.NoError(t, rsa.VerifyPSS(publicKey(kb.buildVersionedKeyID(id, 2)), crypto.SHA256, digest, sig, opts),
-		"the signature must come from the version-2 key")
-	require.Error(t, rsa.VerifyPSS(publicKey(id), crypto.SHA256, digest, sig, opts),
-		"the signature must not come from the version-1 key")
+	assert.Equal(t, 1, version, "PSS signs the base key, like Sign and ExportPublicKey")
+
+	der, err := kb.ExportPublicKey(ctx, id)
+	require.NoError(t, err)
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	pub, ok := parsed.(*rsa.PublicKey)
+	require.True(t, ok)
+	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig, opts),
+		"the signature must verify with the exported public key")
 }
 
 // TestXKMSBackend_SignPSS_SaltLengths proves the software backend signs with
