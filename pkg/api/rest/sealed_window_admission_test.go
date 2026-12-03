@@ -210,3 +210,52 @@ func TestRESTSealedWindowAdmission_TimedOutHandlerKeepsAdmission(t *testing.T) {
 		t.Fatal("admission was not released when the unseal handler returned")
 	}
 }
+
+// TestRESTSealedWindowAdmission_TimedOutWhileWaitingNeverRoutes: a request
+// that times out while it waits for admission returns without routing, and
+// the admission it is granted late is released, not leaked.
+func TestRESTSealedWindowAdmission_TimedOutWhileWaitingNeverRoutes(t *testing.T) {
+	s := newSealedGateRESTServer(t, &restSealedProbe{sealed: true})
+	s.config.RequestTimeout = 50 * time.Millisecond
+	var ran atomic.Bool
+	s.SetBarrierService(&fakeBarrierService{unsealFn: func(context.Context, []byte) error {
+		ran.Store(true)
+		return nil
+	}})
+	var admission qrdbsealedwindow.Admission
+	listener := &admissionListener{admission: &admission}
+	listener.sealed.Store(true)
+	s.SetSealedWindowAdmission(listener)
+
+	hold := admission.Admit(true) // an exclusive transition in flight
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/barrier/unseal", strings.NewReader("{}")))
+		done <- rec
+	}()
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-done:
+	case <-time.After(2 * time.Second):
+		hold()
+		t.Fatal("the request waiting for admission did not time out")
+	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	hold()
+
+	// The late admission is released: an exclusive admission is granted again.
+	again := make(chan struct{})
+	go func() {
+		release := admission.Admit(true)
+		release()
+		close(again)
+	}()
+	select {
+	case <-again:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the timed-out request's late admission was never released")
+	}
+	<-waitBriefly()
+	require.False(t, ran.Load(), "the handler ran after its request timed out")
+}
