@@ -25,11 +25,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // ---------------------------------------------------------------------------
@@ -898,21 +901,34 @@ func TestNewAL_LegacySIEMConfigBackwardCompat(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAL_AutoFlushStopsOnClose(t *testing.T) {
+	var flushes atomic.Int64
+	hook := func() { flushes.Add(1) }
+	autoFlushHook.Store(&hook)
+	t.Cleanup(func() { autoFlushHook.Store(nil) })
+
+	const interval = 20 * time.Millisecond
 	logFile := filepath.Join(t.TempDir(), "flush.log")
 	log := createTestLogger(t)
 	al, err := NewAuditLogger(&AuditConfig{
-		Enabled: true, File: logFile, FlushInterval: 50 * time.Millisecond,
+		Enabled: true, File: logFile, FlushInterval: interval,
 	}, log)
 	require.NoError(t, err)
 
 	require.NoError(t, al.Log(context.Background(), &AuditEvent{Action: ActionRead, Resource: "d", Result: ResultSuccess}))
 
-	// Close stops the flusher whether or not a tick has fired yet (no tick
-	// has an observable effect beyond fsync), and the event is on disk.
+	// The ticker flushes while the logger is open.
+	poll.Until(t, 5*time.Second, func() bool { return flushes.Load() >= 1 },
+		"a periodic flush while the audit logger is open")
+
+	// Close stops the flusher: at most one tick already in flight lands after it.
 	assert.NoError(t, al.Close())
+	c := flushes.Load()
+	time.Sleep(5 * interval)
+	assert.LessOrEqual(t, flushes.Load(), c+1, "the periodic flush kept running after Close")
+
 	data, err := os.ReadFile(logFile)
 	require.NoError(t, err)
-	assert.NotEmpty(t, data, "the logged event never reached the audit file")
+	assert.Contains(t, string(data), `"resource":"d"`, "the logged event never reached the audit file")
 }
 
 // ---------------------------------------------------------------------------
