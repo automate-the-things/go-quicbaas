@@ -329,6 +329,65 @@ func TestCryptoSign_ExplicitPKCS1v15_FailsClosed(t *testing.T) {
 	})
 }
 
+// stubPSSKMSManager is a key manager whose SignPSS returns a fixed error.
+type stubPSSKMSManager struct {
+	*mockKMSManager
+	err error
+}
+
+func (m *stubPSSKMSManager) SignPSS(context.Context, string, []byte, crypto.Hash, int) ([]byte, int, error) {
+	return nil, 0, m.err
+}
+
+// TestCryptoSign_PSS_ErrorCodes checks that an unsupported PSS key or
+// backend is invalid input, not an encryption error.
+func TestCryptoSign_PSS_ErrorCodes(t *testing.T) {
+	ctx := systemTenantCtx()
+	digest := sha256.Sum256([]byte("pss error codes"))
+	sign := func(t *testing.T, err error) error {
+		t.Helper()
+		manager := &stubPSSKMSManager{mockKMSManager: &mockKMSManager{}, err: err}
+		cryptoSvc := newCryptoService(&mockCryptoManager{}, manager, newMockLogger(), nil)
+		resp, signErr := cryptoSvc.Sign(ctx, &SignRequest{
+			KeyID:         "pss-stub-key",
+			Message:       digest[:],
+			HashAlgorithm: HashAlgSHA256,
+			PreHashed:     true,
+			Padding:       SignaturePaddingPSS,
+		})
+		require.Error(t, signErr)
+		require.Nil(t, resp)
+		return signErr
+	}
+	code := func(t *testing.T, err error) errors.ErrorCode {
+		t.Helper()
+		var qbErr *errors.QBError
+		require.True(t, stderrors.As(err, &qbErr), "got %T %v", err, err)
+		return qbErr.Code
+	}
+
+	t.Run("unsupported PSS is invalid input", func(t *testing.T) {
+		err := sign(t, kms.ErrPSSNotSupported)
+		assert.Equal(t, errors.ErrInvalidInput, code(t, err), "got %v", err)
+	})
+	t.Run("invalid salt length is invalid input", func(t *testing.T) {
+		err := sign(t, kms.ErrPSSSaltLength)
+		assert.Equal(t, errors.ErrInvalidInput, code(t, err), "got %v", err)
+	})
+	t.Run("invalid input from the key service stays invalid input", func(t *testing.T) {
+		err := sign(t, &errors.QBError{Code: errors.ErrInvalidInput, Op: "kms.SignPSS", Err: stderrors.New("unsupported")})
+		assert.Equal(t, errors.ErrInvalidInput, code(t, err), "got %v", err)
+	})
+	t.Run("another error is an encryption error", func(t *testing.T) {
+		err := sign(t, stderrors.New("hardware fault"))
+		assert.Equal(t, errors.ErrEncryption, code(t, err), "got %v", err)
+	})
+	t.Run("missing key is not found", func(t *testing.T) {
+		err := sign(t, kms.ErrKeyNotFound)
+		assert.Equal(t, errors.ErrNotFound, code(t, err), "got %v", err)
+	})
+}
+
 // TestCryptoSign_PSSAuto_RealSoftwareBackend is the server half of the
 // SDK-to-software-backend round trip for the automatic salt: the Go SDK sends
 // PSSSaltLengthAuto (-1) for rsa.PSSSaltLengthAuto, and the service signs it
