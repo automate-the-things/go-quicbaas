@@ -3011,11 +3011,19 @@ func TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode(t *testing.T) {
 	cfg.Logging.Format = "json"
 	cfg.Logging.Output = "stdout"
 
+	// Keep the WAL under the test's data dir so configuration validation
+	// passes and Start reaches the CA step.
+	cfg.Storage.WALDir = filepath.Join(tempDir, "wal")
+
 	// A regular file at "<data dir>/certs" makes Start fail in the CA step,
 	// after the embedded node was built and its slot claimed.
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "certs"), []byte("blocking"), 0o644))
 
-	require.Error(t, runDaemon("test-start-fail-release"))
+	// The start must fail on the injected certificate-storage error, not on
+	// an earlier configuration or listener error.
+	startErr := runDaemon("test-start-fail-release")
+	require.ErrorContains(t, startErr, "create cert storage")
+	require.ErrorContains(t, startErr, filepath.Join(tempDir, "certs"))
 
 	savedCfg := cfg
 	cfg = config.Default()
