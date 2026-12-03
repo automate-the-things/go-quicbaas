@@ -6,6 +6,7 @@
 # gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
 # which runs every scan nightly on main. merge_group keeps its full run: it
 # is the only pre-merge run of the integration tier.
+# v1.80 gitleaks (#3021): the template's PR-diff secret scan job, CI Gate class diff.
 # v1.68 to v1.70 (handbook 61df783 and 02f7a05, delta port; the CUSTOMIZE
 # blocks and the #2427 event rule are kept): v1.68, on a merge_group run
 # CI_QUEUE_RUNNER_LABEL replaces each self-hosted list's pool label
@@ -2708,6 +2709,76 @@ jobs:
   # testdata/job-output-handoff-tests.py H1 to H5 holds the rule; run it
   # with a copy's path to check that copy.
 
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
+  # the pull request, on its diff only. A leaked secret cannot be taken back
+  # once it is public, and the scan takes seconds. On a pull_request run it
+  # reads the commits the PR adds (the merge commit's second parent back to
+  # its first; the event's base and head when the checkout is not a merge),
+  # on a merge_group run the commits from the queue's base to its head,
+  # merges excluded (their content is in the commits scanned). A pinned
+  # gitleaks release is downloaded and its SHA-256 checked before it runs;
+  # a mismatch fails the job. Any finding fails it, with the secret redacted
+  # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
+  # root are read; a change to either is reviewed like code. Hosted on
+  # github.com, with a read-only token and no credentials persisted. CI Gate
+  # checks it as `diff`: required on pull_request and merge_group, skipped
+  # on every other event.
+  # go-quicbaas (#3021): runs-on is ubuntu-latest, which the template's
+  # expression gives on github.com (the runner rule, ci_runners_test.go),
+  # and the `if:` has no mq_skip term: the merge-queue proof is not ported.
+  gitleaks:
+    name: Gitleaks [pull request diff]
+    needs: [preflight]
+    runs-on: ubuntu-latest   # v1.80: hosted
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            base=$MQ_BASE head=$MQ_HEAD
+          elif git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
+
   # The single required check (devops.md §1). Every job above must appear in
   # BOTH the needs list and the results check — a gate that can pass vacuously
   # is worse than no gate. Do not use join(needs.*.result); it evaluates empty
@@ -2743,7 +2814,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -2788,6 +2859,8 @@ jobs:
           PROOF: ${{ needs.preflight.outputs.proof }}
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only == 'true' }}
           LINT_GATES_SEL: ${{ needs.preflight.outputs.lint_gates != 'false' }}
+          # v1.80: gitleaks runs on pull_request and merge_group (a `diff` job).
+          DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -2798,12 +2871,14 @@ jobs:
           fi
           BAD=0
           echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}"
-          check() { # <job> <result> <pr|code|scoped|full|nightly>
+          check() { # <job> <result> <pr|code|scoped|full|nightly|diff>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 if [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (tree proven by run ${PROOF})"
+                elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
+                  echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
@@ -2842,4 +2917,6 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
           check integration "${{ needs.integration.result }}" full
+          # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
+          check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
