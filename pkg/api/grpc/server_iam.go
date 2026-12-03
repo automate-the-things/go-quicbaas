@@ -207,15 +207,31 @@ func (s *IAMServer) SetArgumentAuthorizer(resolve func() qrdbsdk.Authorizer) {
 // checked here against the identity's verified scope, with the validator's
 // wildcard rules, before the authorizer is asked. The scope is read from this
 // identity, before the authorizer's own copy drops it.
+//
+// On the unified path the method's own permission (users:create,
+// users:update) is asked here too, first, under the same scope ceiling and
+// through the same authorizer. go-qrdb's descriptor check counts the scopes
+// granted at token issuance as grants, while the authorizer decides on the
+// user's current stored roles, so a grant revoked since issuance no longer
+// authorizes even a profile-only write. On the legacy path the interceptor
+// has already passed the method permission, and a request with no argument
+// permissions asks nothing more.
 func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID string, req interface{}) error {
 	perms, err := grpcArgumentPermissionsFor(fullMethod, req)
 	if err != nil {
 		return status.Error(codes.PermissionDenied, "permission denied")
 	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity != nil {
+		resource, action, ok := grpcResourceAndAction(fullMethod)
+		if !ok {
+			return status.Error(codes.PermissionDenied, "permission denied")
+		}
+		perms = append([]string{resource + ":" + action}, perms...)
+	}
 	if len(perms) == 0 {
 		return nil
 	}
-	identity := qrdbsdk.IdentityFromContext(ctx)
 	if identity != nil {
 		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
 		for _, perm := range perms {
