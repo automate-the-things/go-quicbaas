@@ -16,6 +16,7 @@ package ociregistry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -221,7 +222,7 @@ func (s *QuicBaaSStorage) GetBlob(ctx context.Context, digest string) ([]byte, e
 	}
 
 	key := s.blobKey(digest)
-	content, found, err := s.client.Get(ctx, entityTypeBlob, key)
+	content, found, err := s.getObject(ctx, entityTypeBlob, key)
 	if err != nil {
 		return nil, ErrStorageError{Operation: "get_blob", Key: digest, Cause: err}
 	}
@@ -264,7 +265,7 @@ func (s *QuicBaaSStorage) BlobLinked(ctx context.Context, name, digest string) (
 		return false, RegistryClosedError{}
 	}
 
-	_, found, err := s.client.Get(ctx, entityTypeBlobRepo, s.blobRepoKey(name, digest))
+	_, found, err := s.getObject(ctx, entityTypeBlobRepo, s.blobRepoKey(name, digest))
 	if err != nil {
 		return false, ErrStorageError{Operation: "blob_linked", Key: digest, Cause: err}
 	}
@@ -304,7 +305,7 @@ func (s *QuicBaaSStorage) BlobExists(ctx context.Context, digest string) (bool, 
 	}
 
 	key := s.blobKey(digest)
-	_, found, err := s.client.Get(ctx, entityTypeBlob, key)
+	_, found, err := s.getObject(ctx, entityTypeBlob, key)
 	if err != nil {
 		return false, ErrStorageError{Operation: "blob_exists", Key: digest, Cause: err}
 	}
@@ -370,7 +371,7 @@ func (s *QuicBaaSStorage) GetManifest(ctx context.Context, ref string) (*ImageMa
 	}
 
 	key := s.manifestKey(ref)
-	data, found, err := s.client.Get(ctx, entityTypeManifest, key)
+	data, found, err := s.getObject(ctx, entityTypeManifest, key)
 	if err != nil {
 		return nil, ErrStorageError{Operation: "get_manifest", Key: ref, Cause: err}
 	}
@@ -424,7 +425,7 @@ func (s *QuicBaaSStorage) ManifestExists(ctx context.Context, ref string) (bool,
 	}
 
 	key := s.manifestKey(ref)
-	_, found, err := s.client.Get(ctx, entityTypeManifest, key)
+	_, found, err := s.getObject(ctx, entityTypeManifest, key)
 	if err != nil {
 		return false, ErrStorageError{Operation: "manifest_exists", Key: ref, Cause: err}
 	}
@@ -472,7 +473,9 @@ func (s *QuicBaaSStorage) ListManifests(ctx context.Context, opts ListOptions) (
 			continue
 		}
 		if !found {
-			// Deleted since it was listed: it references nothing.
+			// A catalog miss: the manifest was deleted since it was
+			// listed, so it references nothing. Bytes missing behind a
+			// live catalog entry are an error, handled above.
 			continue
 		}
 
@@ -502,6 +505,18 @@ func (s *QuicBaaSStorage) Close() error {
 // Helper methods
 
 // blobKey generates the storage key for a blob.
+// getObject reads one object for a single-object lookup, where a
+// catalog entry whose bytes are missing from the backend reads as not
+// found, as a deleted object does. Listings call s.client.Get directly,
+// so a Strict listing fails on missing bytes instead of omitting them.
+func (s *QuicBaaSStorage) getObject(ctx context.Context, entityType, key string) ([]byte, bool, error) {
+	data, found, err := s.client.Get(ctx, entityType, key)
+	if errors.As(err, &ObjectBytesMissingError{}) {
+		return nil, false, nil
+	}
+	return data, found, err
+}
+
 func (s *QuicBaaSStorage) blobKey(digest string) string {
 	return s.namespace + "/blobs/" + normalizeDigest(digest)
 }
