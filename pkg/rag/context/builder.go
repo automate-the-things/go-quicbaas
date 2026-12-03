@@ -96,8 +96,17 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 
 	switch b.config.TruncationStrategy {
 	case TruncationSmart:
-		results = SmartTruncate(results, maxTokens, b.tokenizer)
-		truncated = truncated || len(results) < originalCount
+		kept := SmartTruncate(results, maxTokens, b.tokenizer)
+		truncated = truncated || len(kept) < originalCount
+		// SmartTruncate keeps a prefix; a kept result whose content was
+		// shortened is a truncation even when none was dropped.
+		for i := range kept {
+			if kept[i].Content != results[i].Content {
+				truncated = true
+				break
+			}
+		}
+		results = kept
 
 	case TruncationHard:
 		// Calculate how many results fit
