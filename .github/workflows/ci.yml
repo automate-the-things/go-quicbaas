@@ -2394,7 +2394,7 @@ jobs:
   # PR, or a verdict that is not `run`), which CI Gate reads as before.
   unit-passes:
     name: Unit tests [checks, Go SDK, tag passes, tooling]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}
+    runs-on: ubuntu-latest   # v1.80 (#3009): a hosted aggregator; it only reads needs.unit-pass.result
     timeout-minutes: 5
     needs: [preflight, unit-pass]
     if: ${{ !cancelled() && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
@@ -2743,7 +2743,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -2837,6 +2837,7 @@ jobs:
           check image       "${{ needs.image.result }}" code
           check unit        "${{ needs.unit.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
+          check unit-pass   "${{ needs.unit-pass.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
