@@ -181,6 +181,7 @@ func (p *remoteBackendPool) newTokenSource() *centralOAuth2TokenSource {
 	ts.ownCA = p.tokenURLIsOwn
 	ts.operatorCert = p.tokenOperatorCert
 	ts.operatorCAFile = p.tokenOperatorCAFile
+	ts.caBundle = p.tokenCABundle
 	return ts
 }
 
@@ -192,6 +193,16 @@ func (s *Server) configureTokenTrust(p *remoteBackendPool) {
 	p.tokenURLIsOwn = true
 	p.tokenOperatorCert = s.operatorListenerCert
 	p.tokenOperatorCAFile = s.operatorListenerCAFile
+	// The embedded CA writes the listener's chain to Security.TLSCAFile, so
+	// that file, when set, is the chain the token endpoint is served from.
+	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" {
+		p.caCertPath = ca
+	}
+	// An injected CA signs the listener but is not in the system roots or,
+	// necessarily, in TLSCAFile: trust its bundle as well.
+	if s.opts.externalCA != nil {
+		p.tokenCABundle = s.opts.externalCA.CABundle
+	}
 }
 
 // =============================================================================
@@ -222,6 +233,9 @@ type remoteBackendPool struct {
 	// server's CA chain.
 	tokenOperatorCert   bool
 	tokenOperatorCAFile string
+	// tokenCABundle returns the PEM bundle of a CA injected with WithCA,
+	// which signs the listener; nil when the server runs its own CA.
+	tokenCABundle func() ([]byte, error)
 
 	// hostAffinityCfg carries the operator-level enforcement default for
 	// host_affinity hints. Per-request HostAffinityStrict overrides via
@@ -1092,6 +1106,9 @@ type centralOAuth2TokenSource struct {
 	// roots plus operatorCAFile (empty when the operator configured none).
 	operatorCert   bool
 	operatorCAFile string
+	// caBundle, when set, returns the PEM bundle of a CA injected with
+	// WithCA; the operator exchange trusts it as well.
+	caBundle func() ([]byte, error)
 
 	// mu guards cached and flight and is never held across the network
 	// call: a caller that finds a fetch in flight waits on it outside the
@@ -1190,7 +1207,7 @@ func (t *centralOAuth2TokenSource) refresh(ctx context.Context) (*oauth2.Token, 
 
 	client := t.client
 	if t.operatorCert {
-		opClient, opErr := operatorTrustedClient(t.operatorCAFile)
+		opClient, opErr := operatorTrustedClient(t.operatorCAFile, t.caBundle)
 		if opErr != nil {
 			return nil, &ServerCauseError{Message: "operator token client", Cause: opErr}
 		}
@@ -1266,7 +1283,8 @@ func isLoopback(rawURL string) bool {
 // load the on-disk ca-chain.crt explicitly rather than skip verification.
 //
 // The caCertPath is set on the remoteBackendPool at construction time from
-// the server config's data-dir/certs/ca-chain.crt. Empty path returns an
+// the server config's Security.TLSCAFile (data-dir/certs/ca-chain.crt when
+// unset; see configureTokenTrust). Empty path returns an
 // error — there is no fallback to insecure mode.
 func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 	if caCertPath == "" {
@@ -1295,10 +1313,19 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 // listener serves an operator-provided certificate: it trusts the system
 // roots plus the operator's CA file when one is configured. It is never
 // insecure; the hostname is still verified.
-func operatorTrustedClient(caFile string) (*http.Client, error) {
+func operatorTrustedClient(caFile string, caBundle func() ([]byte, error)) (*http.Client, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
+	}
+	if caBundle != nil {
+		bundlePEM, bundleErr := caBundle()
+		if bundleErr != nil {
+			return nil, &ServerCauseError{Message: "read injected CA bundle", Cause: bundleErr}
+		}
+		if !pool.AppendCertsFromPEM(bundlePEM) {
+			return nil, &ServerMessageError{Message: "no PEM certs in injected CA bundle"}
+		}
 	}
 	if caFile != "" {
 		caPEM, readErr := os.ReadFile(caFile)

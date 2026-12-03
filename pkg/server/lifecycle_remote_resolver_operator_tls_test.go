@@ -150,3 +150,56 @@ func TestServer_TokenTrustExternalCAKeepsSystemRoots(t *testing.T) {
 	require.NoError(t, srv.initializeCA())
 	assert.Equal(t, caFile, srv.operatorListenerCAFile)
 }
+
+// TestServer_TokenTrustOwnCAUsesTLSCAFile checks that the token refresh on
+// this server's own CA trusts the CA bundle the listener was served from
+// (Security.TLSCAFile), not a fixed data-dir path.
+func TestServer_TokenTrustOwnCAUsesTLSCAFile(t *testing.T) {
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+
+	tokenURL, certFile := operatorTokenServer(t)
+	srv.config.Security.TLSCAFile = certFile
+	srv.operatorListenerCert = false
+	srv.operatorListenerCAFile = ""
+
+	p := newRemoteBackendPool(nil, &OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"},
+		tokenURL, filepath.Join(cfg.Storage.DataDir, "certs", "ca-chain.crt"),
+		config.SchedulerHostAffinityConfig{}, nil)
+	srv.configureTokenTrust(p)
+	tok, err := p.newTokenSource().Token(context.Background())
+	require.NoError(t, err, "the token refresh must trust the listener's CA file")
+	assert.Equal(t, "abc.def", tok.AccessToken)
+}
+
+// TestServer_TokenTrustExternalCATrustsItsBundle checks that on the WithCA
+// path the token refresh trusts the injected CA's bundle, which signed the
+// listener, besides the system roots and TLSCAFile.
+func TestServer_TokenTrustExternalCATrustsItsBundle(t *testing.T) {
+	cfg := createTestConfig(t)
+	t.Cleanup(func() { cleanupTestData(t, cfg) })
+	cfg.Security.TLSEnabled = true
+	cfg.Security.TLSCAFile = ""
+
+	tokenURL, certFile := operatorTokenServer(t)
+	bundle, err := os.ReadFile(certFile)
+	require.NoError(t, err)
+	ca := newFakeTrustedCA(t)
+	ca.bundlePEM = bundle
+
+	srv, err := NewServer(cfg, WithCA(ca), WithTLSCertificate(&tls.Certificate{}))
+	require.NoError(t, err)
+	require.NoError(t, srv.initializeCA())
+
+	p := newRemoteBackendPool(nil, &OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"},
+		tokenURL, filepath.Join(cfg.Storage.DataDir, "certs", "ca-chain.crt"),
+		config.SchedulerHostAffinityConfig{}, nil)
+	srv.configureTokenTrust(p)
+	ts := p.newTokenSource()
+	require.True(t, ts.operatorCert)
+	tok, err := ts.Token(context.Background())
+	require.NoError(t, err, "the token refresh must trust the injected CA's bundle")
+	assert.Equal(t, "abc.def", tok.AccessToken)
+}
