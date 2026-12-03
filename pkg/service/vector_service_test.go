@@ -1480,6 +1480,63 @@ func TestIndexDistanceMetric(t *testing.T) {
 	}
 }
 
+func TestLoadNamespaces_PopulatesIndexFromStorage(t *testing.T) {
+	newStorage := func(scanErr error) (*vecMockStorage, *[]string) {
+		storage := newVecMockStorage()
+		storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+			return []interfaces.VectorNamespaceInfo{{Name: "ns-a", Dimension: 3, DistanceMetric: "COSINE"}}, nil
+		}
+		scanned := &[]string{}
+		storage.scanNamespaceFn = func(_ context.Context, namespace string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			*scanned = append(*scanned, namespace)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			return []*interfaces.VectorValue{
+				{ID: 1, Embedding: []float32{1, 0, 0}},
+				{ID: 2, Embedding: []float32{0, 1, 0}},
+			}, nil
+		}
+		return storage, scanned
+	}
+
+	t.Run("stored vectors are inserted", func(t *testing.T) {
+		storage, scanned := newStorage(nil)
+		mockIndex := newVecMockVectorIndex()
+		var inserted []uint64
+		mockIndex.insertFn = func(id uint64, _ []float32) error {
+			inserted = append(inserted, id)
+			return nil
+		}
+		svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorIndexFactory(newVecMockVectorIndexFactory(mockIndex)))
+		require.NoError(t, err)
+		vs := svc.(*vectorService)
+
+		assert.ElementsMatch(t, []uint64{1, 2}, inserted)
+		assert.Equal(t, []string{"ns-a"}, *scanned)
+
+		index, err := vs.ensureIndex(tenantctx.WithSystem(context.Background()), "ns-a")
+		require.NoError(t, err)
+		assert.Same(t, mockIndex, index)
+		assert.Equal(t, []string{"ns-a"}, *scanned, "a cached index is not scanned again")
+	})
+
+	t.Run("scan failure still publishes the index", func(t *testing.T) {
+		storage, scanned := newStorage(errors.New("scan failed"))
+		mockIndex := newVecMockVectorIndex()
+		svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorIndexFactory(newVecMockVectorIndexFactory(mockIndex)))
+		require.NoError(t, err)
+		vs := svc.(*vectorService)
+
+		assert.Equal(t, []string{"ns-a"}, *scanned)
+		vs.indexMu.RLock()
+		index, ok := vs.indexes["ns-a"]
+		vs.indexMu.RUnlock()
+		require.True(t, ok)
+		assert.Same(t, mockIndex, index)
+	})
+}
+
 func TestCreateNamespace_SDKSuccess(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 128)
 
