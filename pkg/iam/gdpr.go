@@ -762,6 +762,20 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 		PreserveCategories: preserveCategories,
 		GracePeriodDays:    gracePeriodDays,
 	}
+	// The transport decided the grant before calling here: the subject
+	// itself, or tenants:delete for another user. The record is stored with
+	// the request; the deletion worker refuses a request without it.
+	grant := DeletionGrantTenantsDelete
+	if requestedBy == userID {
+		grant = DeletionGrantSelf
+	}
+	opts.Authorization = &DeletionAuthorization{
+		SubjectUserID: userID,
+		TenantID:      tenantID,
+		RequestedBy:   requestedBy,
+		Grant:         grant,
+		RecordedAt:    time.Now(),
+	}
 
 	request, err := m.deps.DeletionStorage.CreateDeletionRequest(ctx, opts)
 	if err != nil {
@@ -822,7 +836,9 @@ func (m *GDPRManager) CancelDeletion(ctx context.Context, deletionID, cancelledB
 	return nil
 }
 
-// ProcessDeletion executes a deletion request after grace period.
+// ProcessDeletion executes a deletion request after grace period. A request
+// without a stored authorization record matching it is refused with
+// ErrDeletionNotAuthorized, marked failed and never erased.
 func (m *GDPRManager) ProcessDeletion(ctx context.Context, deletionID string) (*DeletionSummary, error) {
 	return m.processDeletion(ctx, deletionID, time.Now(), false)
 }
@@ -835,7 +851,10 @@ const abandonedDeletionAfter = time.Hour
 
 // processDeletion claims and runs a deletion at now. With reclaim false it
 // claims a pending request whose grace period is over; with reclaim true it
-// claims a request abandoned in processing and resumes its erasure.
+// claims a request abandoned in processing and resumes its erasure. Before
+// any other check it requires the request's stored authorization record
+// (deletionAuthorized); a request is never authorized from its RequestedBy
+// alone. A failed read returns before any write.
 func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, now time.Time, reclaim bool) (*DeletionSummary, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -852,6 +871,28 @@ func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, no
 		claimable = func(c *DataDeletionRequest) bool {
 			return c.Status == DeletionStatusProcessing && c.StartedAt != nil && now.Sub(*c.StartedAt) > abandonedDeletionAfter
 		}
+	}
+
+	// Refuse a request without a stored authorization record before any
+	// other check passes it on. The failed status lands only while the
+	// request is still claimable, so a cancel or another claim wins.
+	if !deletionAuthorized(request) {
+		request.Status = DeletionStatusFailed
+		request.ErrorMessage = "deletion request has no stored authorization record"
+		completedAt := time.Now()
+		request.CompletedAt = &completedAt
+		_, _ = m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, claimable)
+		if m.deps.AuditLogger != nil {
+			_ = m.deps.AuditLogger.LogGDPREvent(ctx, request.TenantID, strconv.FormatUint(request.RequestedBy, 10), "data_deletion.refused", map[string]interface{}{
+				"deletion_id":     deletionID,
+				"subject_user_id": strconv.FormatUint(request.UserID, 10),
+				"reason":          "no stored authorization record",
+			})
+		}
+		return nil, ErrDeletionNotAuthorized
+	}
+
+	if reclaim {
 		if !claimable(request) {
 			return nil, api.NewInvalidInputError("deletion request is not an abandoned processing request")
 		}
@@ -924,6 +965,24 @@ func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, no
 	return summary, nil
 }
 
+// deletionAuthorized reports whether request carries a stored authorization
+// record that matches it: same subject, tenant and requester, and the grant
+// that requester needs (self for the subject, tenants:delete for anyone
+// else). RequestedBy alone never authorizes a request.
+func deletionAuthorized(request *DataDeletionRequest) bool {
+	a := request.Authorization
+	if a == nil {
+		return false
+	}
+	if a.SubjectUserID != request.UserID || a.TenantID != request.TenantID || a.RequestedBy != request.RequestedBy {
+		return false
+	}
+	if request.RequestedBy == request.UserID {
+		return a.Grant == DeletionGrantSelf
+	}
+	return a.Grant == DeletionGrantTenantsDelete
+}
+
 // ExpiredDeletionReport counts the outcome of one ProcessExpiredDeletions
 // pass. Processed is the number of requests erased and marked completed;
 // Failed is the number of expired requests the pass could not finish. A
@@ -953,6 +1012,8 @@ type deletionTenantLister interface {
 // listing error is returned before any request is processed; a cancelled
 // context ends the pass with the counts so far. A request processing for
 // longer than abandonedDeletionAfter is reclaimed and its erasure re-run.
+// A request without a stored authorization record is refused, marked
+// failed and counted as failed; nothing of its subject is erased.
 func (m *GDPRManager) ProcessExpiredDeletions(ctx context.Context, now time.Time) (ExpiredDeletionReport, error) {
 	var report ExpiredDeletionReport
 
