@@ -1305,7 +1305,8 @@ message SignRequest {
   // padding selects the RSA signature padding; UNSPECIFIED means PKCS#1 v1.5.
   SignaturePadding padding = 5;
   // pss_salt_length is the RSA-PSS salt length in bytes; 0 means equal to the
-  // hash length. Only valid with SIGNATURE_PADDING_PSS.
+  // hash length; -1 means automatic (the signer chooses, capped at the hash
+  // length in FIPS mode). Only valid with SIGNATURE_PADDING_PSS.
   int32 pss_salt_length = 6;
   // mgf1_hash is the RSA-PSS MGF1 hash; it must be UNSPECIFIED or equal to
   // hash_algorithm. Only valid with SIGNATURE_PADDING_PSS.
