@@ -1,6 +1,7 @@
 package quicbaas
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -149,6 +150,69 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 		}
 		if !req.PreHashed {
 			t.Error("PreHashed = false, want true")
+		}
+	})
+}
+
+// fakeSignClient answers Sign with a fixed signature through
+// Security().Crypto(); every other method is left unimplemented.
+type fakeSignClient struct {
+	Client
+	sig []byte
+}
+
+func (f *fakeSignClient) Security() SecurityService { return fakeSignSecurity{sig: f.sig} }
+
+type fakeSignSecurity struct {
+	SecurityService
+	sig []byte
+}
+
+func (f fakeSignSecurity) Crypto() CryptoClient { return fakeSignCrypto{sig: f.sig} }
+
+type fakeSignCrypto struct {
+	sdkcrypto.Client
+	sig []byte
+}
+
+func (f fakeSignCrypto) Sign(_ context.Context, _ *sdkcrypto.SignRequest) (*sdkcrypto.SignResponse, error) {
+	return &sdkcrypto.SignResponse{Signature: f.sig}, nil
+}
+
+// TestQuicBaaSSigner_PSSVerifiesSignature proves the signer checks an RSA-PSS
+// signature against its public key before returning it.
+func TestQuicBaaSSigner_PSSVerifiesSignature(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("pss message"))
+	opts := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+
+	t.Run("wrong signature is refused", func(t *testing.T) {
+		s := &QuicBaaSSigner{client: &fakeSignClient{sig: make([]byte, 256)}, keyID: "k", publicKey: &priv.PublicKey}
+		sig, err := s.Sign(rand.Reader, sum[:], opts)
+		if sig != nil {
+			t.Fatalf("expected no signature, got %d bytes", len(sig))
+		}
+		var verr *ErrSignatureVerification
+		if !errors.As(err, &verr) {
+			t.Fatalf("expected ErrSignatureVerification, got %v", err)
+		}
+	})
+
+	t.Run("valid signature is returned", func(t *testing.T) {
+		good, err := rsa.SignPSS(rand.Reader, priv, crypto.SHA256, sum[:], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &QuicBaaSSigner{client: &fakeSignClient{sig: good}, keyID: "k", publicKey: &priv.PublicKey}
+		sig, err := s.Sign(rand.Reader, sum[:], opts)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(sig) != string(good) {
+			t.Fatal("signature changed")
 		}
 	})
 }

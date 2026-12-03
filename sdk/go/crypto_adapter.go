@@ -158,6 +158,24 @@ func (e *ErrUnsupportedKeyType) Error() string {
 // This enables QuicBaaS keys to be used with Go's standard library
 // for TLS, x509 certificate signing, and other cryptographic operations
 // that accept a crypto.Signer.
+// ErrSignatureVerification is returned by QuicBaaSSigner.Sign when the
+// signature the service returned does not verify against the key's public
+// key, so a wrong signature is never handed to the caller.
+type ErrSignatureVerification struct {
+	KeyID string
+	Err   error
+}
+
+func (e *ErrSignatureVerification) Error() string {
+	msg := "signature from key " + e.KeyID + " does not verify"
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *ErrSignatureVerification) Unwrap() error { return e.Err }
+
 type QuicBaaSSigner struct {
 	client    Client
 	keyID     string
@@ -197,6 +215,17 @@ func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts
 	resp, err := s.client.Security().Crypto().Sign(context.Background(), req)
 	if err != nil {
 		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
+	}
+
+	// An RSA-PSS signature is checked against the key before it is returned,
+	// with the same salt rule the request asked for.
+	if pss, ok := opts.(*rsa.PSSOptions); ok {
+		if pub, ok := s.publicKey.(*rsa.PublicKey); ok {
+			verifyOpts := &rsa.PSSOptions{SaltLength: pss.SaltLength, Hash: pss.HashFunc()}
+			if err := rsa.VerifyPSS(pub, pss.HashFunc(), digest, resp.Signature, verifyOpts); err != nil {
+				return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: err}
+			}
+		}
 	}
 
 	return resp.Signature, nil
