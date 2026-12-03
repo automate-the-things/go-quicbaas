@@ -15,6 +15,7 @@ package ociregistry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strconv"
@@ -130,6 +131,29 @@ func newObjectStoreRegistry(t *testing.T) (*Registry, service.ObjectStorageServi
 	return reg, objects
 }
 
+// TestObjectStorage_DigestReferenceRoundTrip pushes an image by digest
+// reference (name@sha256:...) through the registry into the real
+// object-storage service and pulls it back by the same reference.
+func TestObjectStorage_DigestReferenceRoundTrip(t *testing.T) {
+	reg, _ := newObjectStoreRegistry(t)
+	ctx := context.Background()
+
+	layer := []byte("digest layer")
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", signTestImage(nil, layer), PushOptions{}))
+	stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+	require.NoError(t, err)
+	body, err := json.Marshal(stored)
+	require.NoError(t, err)
+	digest := sha256Digest(body)
+
+	ref := "apps/web@" + digest
+	require.NoError(t, reg.Push(ctx, ref, signTestImage(nil, layer), PushOptions{}))
+	img, err := reg.Pull(ctx, ref, PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, img.Layers, 1)
+	assert.Equal(t, layer, img.Layers[0].Content)
+}
+
 // TestObjectStorage_RegistryRoundTrip pushes blobs and manifests through
 // the registry into the object-storage service and reads them back:
 // blobs (an empty one included), manifests by tag and by digest, tags,
@@ -234,6 +258,8 @@ func TestObjectPathEscape(t *testing.T) {
 		"registry/blobs/sha256/" + repeat64("b"),
 		"registry/tags/my_app:v_1",
 		"a_c", "a:", "a_u", "a_",
+		"registry/manifests/apps/web@sha256:" + repeat64("a"),
+		"a@", "a_a",
 	}
 	seen := map[string]string{}
 	for _, k := range keys {
