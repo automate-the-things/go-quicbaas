@@ -437,6 +437,8 @@ func convertProtoToExternalProvider(req *iampb.CreateProviderRequest) *iam.Exter
 		AutoProvision: req.AutoProvision,
 		AllowLinking:  req.AllowLinking,
 		DefaultRoles:  req.DefaultRoles,
+
+		AllowedEmailDomains: req.AllowedEmailDomains,
 	}
 
 	if req.ClaimMappings != nil {
@@ -508,6 +510,11 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 	if req.ClaimMappings != nil {
 		provider.ClaimMappings = mergeProtoClaimMappings(req.ClaimMappings, existing.ClaimMappings)
 	}
+	// A set domain list replaces the stored one (an empty list clears it);
+	// an unset field keeps it.
+	if req.AllowedEmailDomains != nil {
+		provider.AllowedEmailDomains = append([]string(nil), req.AllowedEmailDomains.GetDomains()...)
+	}
 
 	return &provider
 }
@@ -567,8 +574,10 @@ func convertExternalProviderToProto(p *iam.ExternalProvider) *iampb.ExternalProv
 		AutoProvision: p.AutoProvision,
 		AllowLinking:  p.AllowLinking,
 		DefaultRoles:  p.DefaultRoles,
-		CreatedAt:     timestamppb.New(p.Created),
-		UpdatedAt:     timestamppb.New(p.Updated),
+
+		AllowedEmailDomains: p.AllowedEmailDomains,
+		CreatedAt:           timestamppb.New(p.Created),
+		UpdatedAt:           timestamppb.New(p.Updated),
 	}
 
 	// Don't return client secret in responses

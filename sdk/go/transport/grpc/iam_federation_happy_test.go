@@ -15,13 +15,13 @@ package grpc
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // fakeFederationServer implements FederationServiceServer.
@@ -144,28 +144,119 @@ func TestIAMFederation_ServerError(t *testing.T) {
 // TestIAMFederation_RefusesExplicitEmailDomains: the gRPC provider messages
 // carry no allowed email domain list, so any explicit list, an empty one
 // included, is refused instead of being dropped.
-func TestIAMFederation_RefusesExplicitEmailDomains(t *testing.T) {
-	h := newFederationHandler(t, false)
+func TestIAMFederation_SendsEmailDomains(t *testing.T) {
+	capture := &capturingFederationServer{}
+	srv := newHandlerServer(t, func(s *grpc.Server) {
+		iampb.RegisterFederationServiceServer(s, capture)
+	})
+	h := newIAMHandler(srv.dial(t))
 	const svc = "quicbaas.IAM.Federation"
-	refused := []struct {
-		name   string
-		method string
-		req    interface{}
-	}{
-		{"typed update with an empty list", "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1", AllowedEmailDomains: []string{}}},
-		{"map update with an empty list", "UpdateProvider", map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": []string{}}},
-		{"typed create with an empty list", "CreateProvider", &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AllowedEmailDomains: []string{}}},
-	}
-	for _, tc := range refused {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.handleRequest(context.Background(), svc, tc.method, tc.req); !errors.IsInvalidInput(err) {
-				t.Fatalf("%s = %v, want invalid input", tc.method, err)
-			}
-		})
-	}
-	t.Run("typed update without a list succeeds", func(t *testing.T) {
-		if _, err := h.handleRequest(context.Background(), svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1"}); err != nil {
-			t.Fatalf("UpdateProvider = %v, want success", err)
+	ctx := context.Background()
+
+	t.Run("typed create sends the list", func(t *testing.T) {
+		opts := &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AllowLinking: true, AllowedEmailDomains: []string{"example.com", "example.org"}}
+		if _, err := h.handleRequest(ctx, svc, "CreateProvider", opts); err != nil {
+			t.Fatalf("CreateProvider = %v", err)
+		}
+		got := capture.lastCreate().GetAllowedEmailDomains()
+		if len(got) != 2 || got[0] != "example.com" || got[1] != "example.org" {
+			t.Fatalf("create sent domains %v, want [example.com example.org]", got)
 		}
 	})
+	t.Run("map create sends the list", func(t *testing.T) {
+		req := map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "name": "Okta", "allowed_email_domains": []string{"example.net"}}
+		if _, err := h.handleRequest(ctx, svc, "CreateProvider", req); err != nil {
+			t.Fatalf("CreateProvider = %v", err)
+		}
+		if got := capture.lastCreate().GetAllowedEmailDomains(); len(got) != 1 || got[0] != "example.net" {
+			t.Fatalf("create sent domains %v, want [example.net]", got)
+		}
+	})
+	t.Run("typed update without a list sends no field", func(t *testing.T) {
+		if _, err := h.handleRequest(ctx, svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1"}); err != nil {
+			t.Fatalf("UpdateProvider = %v", err)
+		}
+		if got := capture.lastUpdate().GetAllowedEmailDomains(); got != nil {
+			t.Fatalf("update sent %v, want no domain field", got)
+		}
+	})
+	t.Run("typed update with an empty list sends an empty list", func(t *testing.T) {
+		if _, err := h.handleRequest(ctx, svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1", AllowedEmailDomains: []string{}}); err != nil {
+			t.Fatalf("UpdateProvider = %v", err)
+		}
+		got := capture.lastUpdate().GetAllowedEmailDomains()
+		if got == nil || len(got.GetDomains()) != 0 {
+			t.Fatalf("update sent %v, want an empty EmailDomainList", got)
+		}
+	})
+	t.Run("map update with an empty list sends an empty list", func(t *testing.T) {
+		req := map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": []string{}}
+		if _, err := h.handleRequest(ctx, svc, "UpdateProvider", req); err != nil {
+			t.Fatalf("UpdateProvider = %v", err)
+		}
+		got := capture.lastUpdate().GetAllowedEmailDomains()
+		if got == nil || len(got.GetDomains()) != 0 {
+			t.Fatalf("update sent %v, want an empty EmailDomainList", got)
+		}
+	})
+	t.Run("typed update with a list sends it", func(t *testing.T) {
+		if _, err := h.handleRequest(ctx, svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1", AllowedEmailDomains: []string{"example.com"}}); err != nil {
+			t.Fatalf("UpdateProvider = %v", err)
+		}
+		got := capture.lastUpdate().GetAllowedEmailDomains().GetDomains()
+		if len(got) != 1 || got[0] != "example.com" {
+			t.Fatalf("update sent domains %v, want [example.com]", got)
+		}
+	})
+	t.Run("the response carries the list", func(t *testing.T) {
+		resp, err := h.handleRequest(ctx, svc, "GetProvider", map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1"})
+		if err != nil {
+			t.Fatalf("GetProvider = %v", err)
+		}
+		p, ok := resp.(*cli.Provider)
+		if !ok || len(p.AllowedEmailDomains) != 1 || p.AllowedEmailDomains[0] != "example.com" {
+			t.Fatalf("GetProvider = %#v, want domains [example.com]", resp)
+		}
+	})
+}
+
+// capturingFederationServer records the provider create and update requests
+// it receives, and answers GetProvider with a provider carrying a domain list.
+type capturingFederationServer struct {
+	fakeFederationServer
+	mu     sync.Mutex
+	create *iampb.CreateProviderRequest
+	update *iampb.UpdateProviderRequest
+}
+
+func (c *capturingFederationServer) CreateProvider(_ context.Context, r *iampb.CreateProviderRequest) (*iampb.ExternalProvider, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.create = r
+	return sampleProvider(), nil
+}
+
+func (c *capturingFederationServer) UpdateProvider(_ context.Context, r *iampb.UpdateProviderRequest) (*iampb.ExternalProvider, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.update = r
+	return sampleProvider(), nil
+}
+
+func (c *capturingFederationServer) GetProvider(context.Context, *iampb.GetProviderRequest) (*iampb.ExternalProvider, error) {
+	p := sampleProvider()
+	p.AllowedEmailDomains = []string{"example.com"}
+	return p, nil
+}
+
+func (c *capturingFederationServer) lastCreate() *iampb.CreateProviderRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.create
+}
+
+func (c *capturingFederationServer) lastUpdate() *iampb.UpdateProviderRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.update
 }

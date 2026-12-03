@@ -49,9 +49,6 @@ func (h *iamHandler) handleCreateProvider(ctx context.Context, client iampb.Fede
 	if !ok {
 		return nil, errors.NewInvalidInput("handleCreateProvider", "invalid request type")
 	}
-	if err := refuseEmailDomains(req, reqMap, "handleCreateProvider"); err != nil {
-		return nil, err
-	}
 
 	tenantID, _ := getString(reqMap, "tenant_id")
 	providerID, _ := getString(reqMap, "provider_id")
@@ -77,6 +74,8 @@ func (h *iamHandler) handleCreateProvider(ctx context.Context, client iampb.Fede
 		AutoProvision: autoProvision,
 		AllowLinking:  allowLinking,
 		DefaultRoles:  defaultRoles,
+
+		AllowedEmailDomains: createEmailDomains(req, reqMap),
 	}
 
 	resp, err := client.CreateProvider(ctx, pbReq)
@@ -118,9 +117,6 @@ func (h *iamHandler) handleUpdateProvider(ctx context.Context, client iampb.Fede
 	if !ok {
 		return nil, errors.NewInvalidInput("handleUpdateProvider", "invalid request type")
 	}
-	if err := refuseEmailDomains(req, reqMap, "handleUpdateProvider"); err != nil {
-		return nil, err
-	}
 
 	tenantID, _ := getString(reqMap, "tenant_id")
 	providerID, _ := getString(reqMap, "provider_id")
@@ -160,6 +156,7 @@ func (h *iamHandler) handleUpdateProvider(ctx context.Context, client iampb.Fede
 	if defaultRoles, ok := getStringSlice(reqMap, "default_roles"); ok {
 		pbReq.DefaultRoles = defaultRoles
 	}
+	pbReq.AllowedEmailDomains = updateEmailDomains(req, reqMap)
 
 	resp, err := client.UpdateProvider(ctx, pbReq)
 	if err != nil {
@@ -169,29 +166,42 @@ func (h *iamHandler) handleUpdateProvider(ctx context.Context, client iampb.Fede
 	return convertProtoProviderToSDK(resp), nil
 }
 
-// refuseEmailDomains refuses a request that names allowed email domains: the
-// gRPC provider messages have no field for them, and dropping the list would
-// silently configure a different provider than the caller asked for. Any
-// explicit list refuses, an empty one included (clearing the list is a change
-// too): a non-nil list on the typed options, whose JSON tag drops an empty
-// slice before reqMap is built, or the key's presence in a map request.
-func refuseEmailDomains(req interface{}, reqMap map[string]interface{}, op string) error {
-	explicit := false
+// createEmailDomains is the email domain list a create request sends: the
+// typed options' list, or the map's "allowed_email_domains" entry.
+func createEmailDomains(req interface{}, reqMap map[string]interface{}) []string {
+	switch r := req.(type) {
+	case *cli.CreateProviderOptions:
+		if r != nil && r.AllowedEmailDomains != nil {
+			return r.AllowedEmailDomains
+		}
+	case cli.CreateProviderOptions:
+		if r.AllowedEmailDomains != nil {
+			return r.AllowedEmailDomains
+		}
+	}
+	domains, _ := getStringSlice(reqMap, "allowed_email_domains")
+	return domains
+}
+
+// updateEmailDomains is the email domain list an update request sends, nil
+// when the request names none (the stored list is kept). Any explicit list
+// is sent, an empty one included (it clears the stored list): a non-nil list
+// on the typed options, whose JSON tag drops an empty slice before reqMap is
+// built, or the key's presence in a map request.
+func updateEmailDomains(req interface{}, reqMap map[string]interface{}) *iampb.EmailDomainList {
 	switch r := req.(type) {
 	case *cli.UpdateProviderOptions:
-		explicit = r != nil && r.AllowedEmailDomains != nil
+		if r != nil && r.AllowedEmailDomains != nil {
+			return &iampb.EmailDomainList{Domains: r.AllowedEmailDomains}
+		}
 	case cli.UpdateProviderOptions:
-		explicit = r.AllowedEmailDomains != nil
-	case *cli.CreateProviderOptions:
-		explicit = r != nil && r.AllowedEmailDomains != nil
-	case cli.CreateProviderOptions:
-		explicit = r.AllowedEmailDomains != nil
+		if r.AllowedEmailDomains != nil {
+			return &iampb.EmailDomainList{Domains: r.AllowedEmailDomains}
+		}
 	}
 	if _, ok := reqMap["allowed_email_domains"]; ok {
-		explicit = true
-	}
-	if explicit {
-		return errors.NewInvalidInput(op, "allowed email domains cannot be set over the gRPC transport")
+		domains, _ := getStringSlice(reqMap, "allowed_email_domains")
+		return &iampb.EmailDomainList{Domains: domains}
 	}
 	return nil
 }
@@ -288,6 +298,8 @@ func convertProtoProviderToSDK(p *iampb.ExternalProvider) *cli.Provider {
 		AutoProvision: p.AutoProvision,
 		AllowLinking:  p.AllowLinking,
 		DefaultRoles:  p.DefaultRoles,
+
+		AllowedEmailDomains: p.AllowedEmailDomains,
 	}
 
 	if p.CreatedAt != nil {
