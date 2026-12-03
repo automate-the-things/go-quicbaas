@@ -232,6 +232,11 @@ func (h *IAMHandler) CreateTenant(w http.ResponseWriter, r *http.Request) {
 // response carries the signed certificate; in invite mode the admin is
 // created pending and the response carries a one-time invite token for PIV
 // activation. Authorized as tenants:create, the same grant CreateTenant needs.
+//
+// Provisioning creates the tenant and binds its first Admin; that is the path
+// every tenant takes, and the tenant admin then runs the tenant's IAM inside
+// the role ceiling (owner decision, #2866). Atomic first-Admin binding at
+// tenant creation waits on go-qrdb#1876.
 func (h *IAMHandler) ProvisionTenant(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 

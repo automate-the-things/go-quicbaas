@@ -86,6 +86,13 @@ func (s *Server) newTenantProvisioner(c *iamComponents) *tenantProvisioner {
 //
 // A failure after qrdb has provisioned is not rolled back: provisioning is
 // idempotent, so the caller re-runs it and gets the same admin back.
+//
+// Provisioning creates the tenant and binds its first Admin; that is the path
+// every tenant takes, and from then on the tenant admin runs the tenant's own
+// IAM inside the role ceiling, with no exemption for the system admin (owner
+// decision, #2866). go-qrdb's ProvisionTenant writes the tenant, its roles and
+// the bound admin in separate steps; making the first-Admin binding atomic
+// with tenant creation waits on go-qrdb#1876 and is not worked around here.
 func (p *tenantProvisioner) Provision(ctx context.Context, req *service.IAMProvisionTenantRequest) (*service.IAMProvisionTenantResponse, error) {
 	if req == nil {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, tenantProvisionOp, "request is required")
