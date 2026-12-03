@@ -41,7 +41,34 @@ vi.mock('../src/stores/toast.svelte.ts', () => ({
   showToast: vi.fn(),
 }));
 
+// ECharts needs a real canvas; mock the tree-shaken modules the chart uses.
+vi.mock('echarts/core', () => ({
+  use: vi.fn(),
+  init: vi.fn(() => ({
+    setOption: vi.fn(),
+    resize: vi.fn(),
+    dispose: vi.fn(),
+  })),
+}));
+vi.mock('echarts/charts', () => ({ LineChart: {} }));
+// jsdom has no ResizeObserver; the chart observes its container.
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  },
+);
+vi.mock('echarts/renderers', () => ({ CanvasRenderer: {} }));
+vi.mock('echarts/components', () => ({
+  TooltipComponent: {},
+  LegendComponent: {},
+  GridComponent: {},
+}));
+
 import TimeSeriesView from '../src/views/data/TimeSeriesView.svelte';
+import { pointsToCSV } from '../src/lib/timeseries.ts';
 import { getSDKClient } from '../src/stores/sdkClient.ts';
 
 // ---------------------------------------------------------------------------
@@ -254,5 +281,63 @@ describe('TimeSeriesView', () => {
     await fireEvent.click(await screen.findByRole('button', { name: /^Delete$/, hidden: true }));
     await waitFor(() => expect(ts.deleteSeries).toHaveBeenCalledTimes(1));
     expect(ts.deleteSeries.mock.calls[0][0]).toBe('cpu.usage');
+  });
+
+  it('renders the ts-chart only after a query returns points', async () => {
+    render(TimeSeriesView);
+    await waitFor(() => screen.getByText('cpu.usage'));
+    expect(screen.queryByTestId('ts-chart')).not.toBeInTheDocument();
+    await clickQuery();
+    await waitFor(() => expect(screen.getByTestId('ts-chart')).toBeInTheDocument());
+  });
+
+  it('pointsToCSV writes a header and one row per point', () => {
+    const lines = pointsToCSV(mockPoints).split('\n');
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe('timestamp,metric,value,tags');
+    expect(lines[1].startsWith('2025-01-01T00:00:00Z,cpu.usage,42.1,')).toBe(true);
+    expect(lines[1]).toBe('2025-01-01T00:00:00Z,cpu.usage,42.1,host=web-01');
+  });
+
+  it('pointsToCSV quotes a tag value holding a comma or quote', () => {
+    const csv = pointsToCSV([
+      { metric: 'cpu.usage', timestamp: '2025-01-01T00:00:00Z', value: 1, tags: { zone: 'a,b' } },
+      { metric: 'cpu.usage', timestamp: '2025-01-01T00:01:00Z', value: 2, tags: { note: 'say "hi"' } },
+    ]);
+    const lines = csv.split('\n');
+    expect(lines[1]).toBe('2025-01-01T00:00:00Z,cpu.usage,1,"zone=a,b"');
+    expect(lines[2]).toBe('2025-01-01T00:01:00Z,cpu.usage,2,"note=say ""hi"""');
+  });
+
+  it('Download CSV builds a text/csv Blob of the results', async () => {
+    const createObjectURL = vi.fn(() => 'blob:ts');
+    const revokeObjectURL = vi.fn();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createObjectURL as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL as unknown as typeof URL.revokeObjectURL;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(TimeSeriesView);
+      await clickQuery();
+      await fireEvent.click(await screen.findByRole('button', { name: /Download CSV/ }));
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const blob = (createObjectURL.mock.calls[0] as unknown[])[0] as Blob;
+      expect(blob).toBeInstanceOf(Blob);
+      expect(blob.type).toBe('text/csv');
+      // jsdom's Blob has no text(); read it through FileReader.
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      expect(text.split('\n')).toHaveLength(3);
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:ts');
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });
