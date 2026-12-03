@@ -5,6 +5,7 @@ package crypto
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	svc "github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -528,6 +529,31 @@ func TestClient_Sign_PSSFields(t *testing.T) {
 				t.Errorf("MGF1Hash = %q, want %q", captured.MGF1Hash, tc.wantMGF1)
 			}
 		})
+	}
+}
+
+// TestClient_Sign_MapResponse proves Sign decodes the generic map the MCP
+// transport returns, with the signature base64-encoded.
+func TestClient_Sign_MapResponse(t *testing.T) {
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			return map[string]interface{}{
+				"key_id":         "k",
+				"key_version":    float64(2),
+				"signature":      base64.StdEncoding.EncodeToString([]byte("map-sig")),
+				"hash_algorithm": "SHA256",
+			}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA256})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if string(resp.Signature) != "map-sig" {
+		t.Errorf("Signature = %q, want %q", resp.Signature, "map-sig")
+	}
+	if resp.KeyVersion != 2 {
+		t.Errorf("KeyVersion = %d, want 2", resp.KeyVersion)
 	}
 }
 

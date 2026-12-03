@@ -15,6 +15,7 @@ package crypto
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -454,6 +455,21 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 		return &SignResponse{
 			Signature:  r.Signature,
 			KeyVersion: int(r.KeyVersion),
+		}, nil
+	case map[string]interface{}:
+		// The MCP transport returns the tool result as a generic map; the
+		// signature in it is base64, as encoding/json writes []byte.
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
+		}
+		var decoded service.SignResponse
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
+		}
+		return &SignResponse{
+			Signature:  decoded.Signature,
+			KeyVersion: int(decoded.KeyVersion),
 		}, nil
 	default:
 		return nil, errors.NewInternal("crypto.Sign", "invalid response type")
