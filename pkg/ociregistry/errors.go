@@ -143,6 +143,20 @@ type ErrStorageError struct {
 	Cause     error
 }
 
+func (e ErrStorageError) Error() string {
+	if e.Key != "" && e.Cause != nil {
+		return fmt.Sprintf("registry: storage error during %s for %s: %v", e.Operation, e.Key, e.Cause)
+	}
+	if e.Cause != nil {
+		return fmt.Sprintf("registry: storage error during %s: %v", e.Operation, e.Cause)
+	}
+	return fmt.Sprintf("registry: storage error during %s", e.Operation)
+}
+
+func (e ErrStorageError) Unwrap() error {
+	return e.Cause
+}
+
 // ObjectBytesMissingError is returned when the object store's catalog
 // still holds an entry for (EntityType, Key) but the backend no longer
 // has its bytes: the object was not deleted, its content is lost.
@@ -158,18 +172,14 @@ func (e ObjectBytesMissingError) Error() string {
 
 func (e ObjectBytesMissingError) Unwrap() error { return e.Cause }
 
-func (e ErrStorageError) Error() string {
-	if e.Key != "" && e.Cause != nil {
-		return fmt.Sprintf("registry: storage error during %s for %s: %v", e.Operation, e.Key, e.Cause)
-	}
-	if e.Cause != nil {
-		return fmt.Sprintf("registry: storage error during %s: %v", e.Operation, e.Cause)
-	}
-	return fmt.Sprintf("registry: storage error during %s", e.Operation)
+// InvalidRepositoryNameError is returned for a repository name outside
+// the OCI distribution-spec grammar.
+type InvalidRepositoryNameError struct {
+	Name string
 }
 
-func (e ErrStorageError) Unwrap() error {
-	return e.Cause
+func (e InvalidRepositoryNameError) Error() string {
+	return fmt.Sprintf("registry: invalid repository name %q", e.Name)
 }
 
 // RegistryNotInitializedError is returned when operations are attempted

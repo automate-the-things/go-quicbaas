@@ -40,6 +40,9 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 	if err := r.checkState(); err != nil {
 		return err
 	}
+	if err := checkRepositoryName(name); err != nil {
+		return err
+	}
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "PutBlob"}
 	}
@@ -57,6 +60,9 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 // holds it.
 func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, error) {
 	if err := r.checkState(); err != nil {
+		return nil, err
+	}
+	if err := checkRepositoryName(name); err != nil {
 		return nil, err
 	}
 	if r.storage == nil {
@@ -77,6 +83,9 @@ func (r *Registry) BlobExists(ctx context.Context, name, digest string) (bool, e
 	if err := r.checkState(); err != nil {
 		return false, err
 	}
+	if err := checkRepositoryName(name); err != nil {
+		return false, err
+	}
 	if r.storage == nil {
 		return false, StorageNotConfiguredError{Op: "BlobExists"}
 	}
@@ -93,6 +102,9 @@ func (r *Registry) BlobExists(ctx context.Context, name, digest string) (bool, e
 // reference for the artifact.
 func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType string, content []byte) (string, error) {
 	if err := r.checkState(); err != nil {
+		return "", err
+	}
+	if err := checkRepositoryName(name); err != nil {
 		return "", err
 	}
 	if r.storage == nil {
@@ -151,6 +163,9 @@ func (r *Registry) GetManifest(ctx context.Context, name, reference string) (str
 	if err := r.checkState(); err != nil {
 		return "", nil, err
 	}
+	if err := checkRepositoryName(name); err != nil {
+		return "", nil, err
+	}
 	if r.storage == nil {
 		return "", nil, StorageNotConfiguredError{Op: "GetManifest"}
 	}
@@ -178,6 +193,9 @@ func (r *Registry) GetManifest(ctx context.Context, name, reference string) (str
 // fast and not cascade.
 func (r *Registry) DeleteManifest(ctx context.Context, name, reference string) error {
 	if err := r.checkState(); err != nil {
+		return err
+	}
+	if err := checkRepositoryName(name); err != nil {
 		return err
 	}
 	if r.storage == nil {
@@ -297,6 +315,9 @@ func (r *Registry) ListTags(ctx context.Context, name string) ([]string, error) 
 	if err := r.checkState(); err != nil {
 		return nil, err
 	}
+	if err := checkRepositoryName(name); err != nil {
+		return nil, err
+	}
 	if r.storage == nil {
 		return nil, StorageNotConfiguredError{Op: "ListTags"}
 	}
@@ -336,6 +357,9 @@ func (r *Registry) ListTags(ctx context.Context, name string) ([]string, error) 
 // never hides an existing artifact.
 func (r *Registry) ListReferrers(ctx context.Context, name, digest, artifactType string) ([]Descriptor, error) {
 	if err := r.checkState(); err != nil {
+		return nil, err
+	}
+	if err := checkRepositoryName(name); err != nil {
 		return nil, err
 	}
 	if r.storage == nil {
@@ -392,6 +416,17 @@ func referrerArtifactType(m *ImageManifest) string {
 		return m.ArtifactType
 	}
 	return m.Config.MediaType
+}
+
+// checkRepositoryName refuses a repository name outside the OCI
+// distribution-spec grammar before any storage reference is built from
+// it: a name such as "repo:sha256" would otherwise join with a tag into
+// the storage key of a digest reference and bypass its digest check.
+func checkRepositoryName(name string) error {
+	if !ValidRepositoryName(name) {
+		return InvalidRepositoryNameError{Name: name}
+	}
+	return nil
 }
 
 // refJoin joins (name, tag) into the colon-delimited form used by

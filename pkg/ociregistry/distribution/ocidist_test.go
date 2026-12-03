@@ -382,6 +382,28 @@ func TestOCIDist_ManifestRoundTrip(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// TestOCIDist_NameInvalid pins that a repository name outside the
+// distribution-spec grammar answers 400 NAME_INVALID before the backend
+// is reached: "repo:sha256" with a hex tag would alias a digest key.
+func TestOCIDist_NameInvalid(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+	manifest := []byte(`{"schemaVersion":2,"config":{}}`)
+
+	rec := do(router, http.MethodPut, "/v2/repo:sha256/manifests/"+strings.Repeat("a", 64), manifest, nil)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), `"NAME_INVALID"`)
+	backend.mu.Lock()
+	assert.Empty(t, backend.manifests, "PutManifest must not be called")
+	backend.mu.Unlock()
+
+	for _, path := range []string{"/v2/Apps/tags/list", "/v2/a@b/manifests/v1", "/v2/a__b-/blobs/sha256:" + strings.Repeat("a", 64)} {
+		rec = do(router, http.MethodGet, path, nil, nil)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, path)
+		assert.Contains(t, rec.Body.String(), `"NAME_INVALID"`, path)
+	}
+}
+
 func TestOCIDist_ManifestErrors(t *testing.T) {
 	backend := newFakeOCIBackend()
 	router := newTestRouter(t, backend, openGates(), OCIDistLimits{MaxManifestBytes: 32})
