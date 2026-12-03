@@ -190,18 +190,49 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 // without touching the name index.
 func (s *BackendProviderStorage) SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error {
 	ctx = withTenant(ctx, tenantID)
-	stored, err := s.GetProvider(ctx, tenantID, providerID)
-	if err != nil {
-		return err
+	// The marker is written with the store's compare-and-swap against the
+	// record it read, so it never writes back a provider changed or deleted
+	// since: a lost swap reads the record again, and a deleted provider
+	// stays deleted. A store without a compare-and-swap refuses the marker.
+	swapper, ok := s.kv.(deletionSwapper)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update",
+			Err: &IAMMessageError{Message: "the provider deletion marker needs a store that can decide a conditional write"}}
 	}
-	stored.DeletePending = pending
-	stored.Updated = time.Now()
-	data, err := json.Marshal(stored)
-	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+	key := providerRecKey(providerID)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return ErrProviderNotFound
+			}
+			return err
+		}
+		var stored ExternalProvider
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		}
+		stored.DeletePending = pending
+		stored.Updated = time.Now()
+		data, err := json.Marshal(&stored)
+		if err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		}
+		swapped, err := swapper.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
-	return s.kv.Put(ctx, providerRecKey(providerID), data)
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.update",
+		Err: &IAMMessageError{Message: "the provider kept changing while its deletion marker was written"}}
 }
+
+// providerMarkerAttempts bounds the reads SetProviderDeletePending makes
+// when its compare-and-swap keeps losing to concurrent provider writes.
+const providerMarkerAttempts = 5
 
 // DeleteProvider routes by tenantID and removes the record plus name index.
 func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
