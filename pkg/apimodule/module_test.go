@@ -18,6 +18,8 @@ import (
 	"crypto"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -54,7 +56,7 @@ type stubKMSManager struct{}
 func (stubKMSManager) GenerateKey(context.Context, *xkmstypes.KeyAttributes) (interface{}, error) {
 	return nil, nil
 }
-func (stubKMSManager) ImportKey(context.Context, string, []byte, string) (interface{}, error) {
+func (stubKMSManager) ImportKey(context.Context, string, []byte, string, bool) (interface{}, error) {
 	return nil, nil
 }
 func (stubKMSManager) GetKey(context.Context, string) (interface{}, error)  { return nil, nil }
@@ -194,13 +196,13 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.KeyManagement_ServiceDesc,
 		&pb.DEKManagement_ServiceDesc,
 		&pb.Crypto_ServiceDesc,
-		&pb.AttestationService_ServiceDesc,
 		&pb.VectorDB_ServiceDesc,
 		&pb.VectorAdmin_ServiceDesc,
 		&pb.PromptService_ServiceDesc,
 		&pb.AgentCatalogService_ServiceDesc,
 		&pb.SDLCService_ServiceDesc,
 		&pb.RegistryService_ServiceDesc,
+		&pb.AttestationService_ServiceDesc,
 		&iampb.FederationService_ServiceDesc,
 		&iampb.SessionService_ServiceDesc,
 		&iampb.IAMService_ServiceDesc,
@@ -292,6 +294,21 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
 }
 
+// TestModule_RegisterGRPC_ServesAttestationVerifier proves the node's network
+// gRPC port serves quicbaas.attestation.v1: the pinned go-xkms ServiceModule
+// has no endorsement or reference-values RPC, so without this registration
+// the SDK's attestation client gets Unimplemented.
+func TestModule_RegisterGRPC_ServesAttestationVerifier(t *testing.T) {
+	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
+	require.NoError(t, err)
+
+	server := grpc.NewServer()
+	m.RegisterGRPC(server)
+	info, ok := server.GetServiceInfo()[pb.AttestationService_ServiceDesc.ServiceName]
+	require.True(t, ok, "AttestationService must be registered on the quicbaas module")
+	assert.Len(t, info.Methods, len(pb.AttestationService_ServiceDesc.Methods))
+}
+
 // startBufconnModule registers the module on a bufconn-backed gRPC server and
 // returns the client connection.
 func startBufconnModule(t *testing.T, m *Module, opts ...grpc.ServerOption) *grpc.ClientConn {
@@ -310,6 +327,35 @@ func startBufconnModule(t *testing.T, m *Module, opts ...grpc.ServerOption) *grp
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return listener.DialContext(ctx)
 		}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	return conn
+}
+
+// startUnixSocketModule serves the module's gRPC registrations on a real
+// Unix socket and dials it, so the server sees a "unix" peer: the legacy
+// xkms wrappers (unixOnly in grpcRegistrations) answer only such a peer. The
+// socket lives under a short temp dir to stay inside the sun_path limit.
+func startUnixSocketModule(t *testing.T, m *Module, opts ...grpc.ServerOption) *grpc.ClientConn {
+	t.Helper()
+
+	dir, err := os.MkdirTemp("", "qbm")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "g.sock")
+
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	server := grpc.NewServer(opts...)
+	m.RegisterGRPC(server)
+	go func() {
+		_ = server.Serve(listener)
+	}()
+	t.Cleanup(server.Stop)
+
+	conn, err := grpc.NewClient("unix://"+socket,
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
@@ -713,7 +759,7 @@ func TestModule_Crypto_LateBinding(t *testing.T) {
 	}, testLogger(t))
 	require.NoError(t, err)
 
-	client := pb.NewCryptoClient(startBufconnModule(t, m))
+	client := pb.NewCryptoClient(startUnixSocketModule(t, m))
 	ctx := context.Background()
 	req := &pb.CryptoEncryptRequest{KeyId: "app-key", Plaintext: []byte("hello")}
 
@@ -744,7 +790,7 @@ func TestModule_Crypto_DisabledAnswersUnavailable(t *testing.T) {
 	m, err := NewModule(func() service.QuicBaaS { return &mocks.MockQuicBaaS{} }, testLogger(t))
 	require.NoError(t, err)
 
-	client := pb.NewCryptoClient(startBufconnModule(t, m))
+	client := pb.NewCryptoClient(startUnixSocketModule(t, m))
 	_, err = client.Encrypt(context.Background(), &pb.CryptoEncryptRequest{KeyId: "app-key", Plaintext: []byte("x")})
 	requireUnavailable(t, err, "the node's gRPC service")
 }
