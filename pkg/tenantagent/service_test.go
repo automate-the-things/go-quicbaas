@@ -662,6 +662,94 @@ func TestSign_RefusesAnAppointmentThatIsNotActive(t *testing.T) {
 	}
 }
 
+// staleReadStore returns a deterministic stale read: its first
+// GetTenantAgent reads the record, then lets after change it, then returns
+// what it read before the change.
+type staleReadStore struct {
+	orchestration.TenantAgentStore
+	once  sync.Once
+	after func(ctx context.Context, tenant string)
+}
+
+func (s *staleReadStore) GetTenantAgent(ctx context.Context, tenant string) (*orchestration.TenantAgent, error) {
+	held, err := s.TenantAgentStore.GetTenantAgent(ctx, tenant)
+	s.once.Do(func() { s.after(ctx, tenant) })
+	return held, err
+}
+
+func TestAppoint_ReappointmentKeepsANewerActivation(t *testing.T) {
+	t.Parallel()
+
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	cert := newCert(t, cn)
+	if err := f.store.CreateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
+		Agent: orchestration.AgentRefTo("lead-1"), Principal: cn, SigningKeyID: tenantagent.SigningKeyFor(tenant),
+		State: orchestration.TenantAgentEnrolling, ClaimID: "claim-a",
+	}); err != nil {
+		t.Fatalf("CreateTenantAgent() error = %v", err)
+	}
+	if _, err := f.identity.EnrollTenantAgentIdentity(ctx, tenant, cert); err != nil {
+		t.Fatalf("EnrollTenantAgentIdentity() error = %v", err)
+	}
+	store := &staleReadStore{TenantAgentStore: f.store, after: func(ctx context.Context, tenant string) {
+		if _, err := f.store.ActivateTenantAgent(ctx, tenant, "claim-a"); err != nil {
+			t.Errorf("ActivateTenantAgent() error = %v", err)
+		}
+	}}
+	svc := f.newService(t, store)
+
+	if _, err := svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert}); err != nil {
+		t.Fatalf("Appoint() error = %v", err)
+	}
+	got, err := f.store.GetTenantAgent(ctx, tenant)
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	if got.State != orchestration.TenantAgentActive {
+		t.Fatalf("state = %q, want %q: re-appointment undid the activation", got.State, orchestration.TenantAgentActive)
+	}
+	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); err != nil {
+		t.Fatalf("Sign() error = %v", err)
+	}
+}
+
+func TestAppoint_ReappointmentDoesNotUndoARetirement(t *testing.T) {
+	t.Parallel()
+
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	cert := newCert(t, cn)
+	if _, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert}); err != nil {
+		t.Fatalf("Appoint() error = %v", err)
+	}
+	store := &staleReadStore{TenantAgentStore: f.store, after: func(ctx context.Context, tenant string) {
+		if _, err := f.store.BeginRetireTenantAgent(ctx, tenant, time.Time{}); err != nil {
+			t.Errorf("BeginRetireTenantAgent() error = %v", err)
+		}
+	}}
+	svc := f.newService(t, store)
+
+	if _, err := svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert}); !errors.Is(err, orchestration.ErrTenantAgentExists) {
+		t.Fatalf("Appoint() during retirement error = %v, want ErrTenantAgentExists", err)
+	}
+	got, err := f.store.GetTenantAgent(ctx, tenant)
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	if got.State != orchestration.TenantAgentRetiring {
+		t.Fatalf("state = %q, want %q: re-appointment undid the retirement", got.State, orchestration.TenantAgentRetiring)
+	}
+	if err := f.svc.Retire(ctx, tenant); err != nil {
+		t.Fatalf("Retire() error = %v", err)
+	}
+	if _, err := f.store.GetTenantAgent(ctx, tenant); !errors.Is(err, orchestration.ErrTenantAgentUnknown) {
+		t.Fatalf("GetTenantAgent() after Retire error = %v, want no record", err)
+	}
+}
+
 func TestRetire_TakesOverAnAbandonedEnrollment(t *testing.T) {
 	t.Parallel()
 

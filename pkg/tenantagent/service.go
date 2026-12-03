@@ -141,7 +141,9 @@ type AppointRequest struct {
 // stores the appointment. A tenant has one Tenant Agent: appointing a second
 // principal is refused (*orchestration.TenantAgentExistsError) before anything
 // is enrolled, while re-appointing the standing principal converges it and
-// rebinds the Agent ref.
+// rebinds the Agent ref. Re-appointment changes only the Agent ref, and only
+// on the record it observed; it never writes the appointment's state, and a
+// retiring appointment is refused.
 //
 // Appoint claims the tenant's one record first, through the store's guarded
 // create, which decides between concurrent callers on any node, and enrolls
@@ -220,22 +222,19 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 		if _, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate); err != nil {
 			return nil, err
 		}
-		// The record keeps its state and claim: an enrollment in flight is
-		// still the one that activates it.
-		err = s.store.UpdateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
-			Agent:        req.Agent,
-			Principal:    principal,
-			SigningKeyID: SigningKeyFor(tenant),
-			State:        held.State,
-			ClaimID:      held.ClaimID,
-		})
+		// Only the Agent ref changes, and only while the record is still the
+		// one observed above: its state and claim are never written here, so
+		// an enrollment in flight is still the one that activates it, and an
+		// activation or retirement since the read is never undone. A changed
+		// record is read again, and a retiring one is refused above.
+		rebound, err := s.store.RebindTenantAgent(ctx, tenant, held, req.Agent)
 		switch {
-		case errors.Is(err, orchestration.ErrTenantAgentUnknown):
+		case errors.Is(err, orchestration.ErrTenantAgentUnknown), errors.Is(err, orchestration.ErrTenantAgentClaimLost):
 			continue
 		case err != nil:
 			return nil, err
 		}
-		return s.store.GetTenantAgent(ctx, tenant)
+		return rebound, nil
 	}
 	// The appointment kept changing under the call.
 	return nil, &orchestration.TenantAgentExistsError{TenantID: tenant}
