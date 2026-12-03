@@ -71,6 +71,9 @@ func (c *QRDBDEKClient) call(ctx context.Context, method, tool string, args map[
 	if err != nil {
 		return qrdbDEKHopErr(op, err)
 	}
+	if result == nil {
+		return errors.NewInternal(op, "empty tool result")
+	}
 	return decodeQRDBToolResult(op, result, out)
 }
 
@@ -162,6 +165,9 @@ func (c *QRDBDEKClient) TenantDEKEncrypt(ctx context.Context, req *qrdbtransport
 	if err := c.call(ctx, "TenantDEKEncrypt", "qrdb_dek_encrypt", qrdbDEKDataArgs(req.TenantID, "plaintext", req.Plaintext, req.AAD), &resp, true); err != nil {
 		return nil, err
 	}
+	if len(resp.Ciphertext) == 0 {
+		return nil, errors.NewInternal("mcp.QRDBDEK.TenantDEKEncrypt", "tool result carries no ciphertext")
+	}
 	return &resp, nil
 }
 
@@ -185,6 +191,9 @@ func (c *QRDBDEKClient) TenantDEKRewrap(ctx context.Context, req *qrdbtransport.
 	var resp qrdbtransport.TenantDEKRewrapResponse
 	if err := c.call(ctx, "TenantDEKRewrap", "qrdb_dek_rewrap", qrdbDEKDataArgs(req.TenantID, "ciphertext", req.Ciphertext, req.AAD), &resp, true); err != nil {
 		return nil, err
+	}
+	if len(resp.Ciphertext) == 0 {
+		return nil, errors.NewInternal("mcp.QRDBDEK.TenantDEKRewrap", "tool result carries no ciphertext")
 	}
 	return &resp, nil
 }
