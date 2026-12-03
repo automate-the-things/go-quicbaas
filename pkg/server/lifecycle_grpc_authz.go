@@ -238,7 +238,7 @@ var errGRPCIdentityStoreUnavailable = errors.New("identity store unavailable")
 // Subject and TenantID are kept.
 func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk.Identity) (*qrdbsdk.Identity, error) {
 	if identity == nil {
-		return identity, nil
+		return nil, nil
 	}
 	uid := auth.SubjectFromIdentity(identity).UserID
 	if uid == 0 {
