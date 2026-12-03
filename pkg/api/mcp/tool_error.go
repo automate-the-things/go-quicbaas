@@ -18,6 +18,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -189,22 +190,23 @@ var domainSentinelClasses = []struct {
 // for any other error.
 func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 	var (
-		accessDenied  *service.ProjectAccessDeniedError
-		notFound      *service.ProjectNotFoundError
-		unresolved    *service.ProjectUnresolvedError
-		alreadyExists *service.ProjectAlreadyExistsError
-		bound         *service.ProjectBoundError
-		invalid       *service.ProjectInvalidError
-		roleInvalid   *service.ProjectRoleInvalidError
-		forge         *sdlc.ForgeNotRegisteredError
-		strategy      *sdlc.StrategyNotRegisteredError
-		redirectURI   *iam.InvalidRedirectURIError
-		appMetadata   *iam.AppMetadataError
-		auditDryRun   *iamsdk.AuditDeleteDryRunUnsupportedError
-		auditTypes    *iamsdk.AuditDeleteEventTypesUnsupportedError
-		caSerial      *xkmsca.XKMSCAInvalidSerialError
-		caRequest     *xkmsca.XKMSCAInvalidRequestError
-		caNotFound    *xkmsca.XKMSCANotFoundError
+		accessDenied   *service.ProjectAccessDeniedError
+		notFound       *service.ProjectNotFoundError
+		unresolved     *service.ProjectUnresolvedError
+		alreadyExists  *service.ProjectAlreadyExistsError
+		bound          *service.ProjectBoundError
+		invalid        *service.ProjectInvalidError
+		roleInvalid    *service.ProjectRoleInvalidError
+		forge          *sdlc.ForgeNotRegisteredError
+		strategy       *sdlc.StrategyNotRegisteredError
+		redirectURI    *iam.InvalidRedirectURIError
+		appMetadata    *iam.AppMetadataError
+		auditDryRun    *iamsdk.AuditDeleteDryRunUnsupportedError
+		auditTypes     *iamsdk.AuditDeleteEventTypesUnsupportedError
+		caSerial       *xkmsca.XKMSCAInvalidSerialError
+		caRequest      *xkmsca.XKMSCAInvalidRequestError
+		caNotFound     *xkmsca.XKMSCANotFoundError
+		unsupportedAlg *api.UnsupportedKeyAlgorithmError
 	)
 	switch {
 	case stderrors.As(err, &accessDenied):
@@ -223,6 +225,7 @@ func domainErrorClass(err error) (qberrors.ErrorCode, bool) {
 		stderrors.As(err, &redirectURI), stderrors.As(err, &appMetadata),
 		stderrors.As(err, &auditDryRun), stderrors.As(err, &auditTypes),
 		stderrors.As(err, &caSerial), stderrors.As(err, &caRequest),
+		stderrors.As(err, &unsupportedAlg),
 		stderrors.Is(err, xkmsca.ErrXKMSCAMissingSerial):
 		return qberrors.ErrInvalidInput, true
 	}

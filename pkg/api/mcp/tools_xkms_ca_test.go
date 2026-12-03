@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
@@ -132,6 +133,20 @@ func TestCAService_SetterRacesWithGetter(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Zero(t, bad.Load(), "caService returned (nil, nil) or (svc, err)")
+}
+
+func TestXKMSCAIssueCert_UnsupportedAlgorithmIsInvalidInput(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca-alg"), "example.test"))
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	_, err := registry.ExecuteTool(ctx, "xkms.ca.issueCert", map[string]interface{}{
+		"profile": "client", "common_name": "bob", "validity_days": 1,
+		"tenant_id": "tenant-a", "algorithm": "rot13-9000",
+	})
+	require.Error(t, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrInvalidInput), toolErrorCode(err),
+		"an unsupported key algorithm is the caller's input, not an internal fault: %v", err)
 }
 
 func mustMarshalResult(t *testing.T, v interface{}) interface{} {
