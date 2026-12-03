@@ -1288,6 +1288,15 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 	if err != nil {
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.SignPSS", err)
 	}
+	// PSS is an RSA scheme: refuse any other key before a signer is looked
+	// up, since an unknown algorithm would otherwise resolve to the RSA
+	// signing identity of the same name.
+	if kb.isSymmetricAlgorithm(meta.Algorithm) || !strings.HasPrefix(strings.ToUpper(meta.Algorithm), "RSA") {
+		return nil, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
+	}
+	if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
+		return nil, err
+	}
 
 	kid := kb.buildSigningKeyID(keyID, meta.Algorithm)
 

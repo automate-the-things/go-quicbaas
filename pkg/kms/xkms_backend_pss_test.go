@@ -119,6 +119,72 @@ func TestXKMSBackend_SignPSS_RefusesUnverifiedBackends(t *testing.T) {
 	})
 }
 
+// TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys proves SignPSS signs
+// only with an RSA key this backend owns: a symmetric or ECDSA key is refused
+// as not supported, and an RSA key without its ownership record is refused,
+// before any signer is looked up.
+func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      &mockLogger{},
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	sum := sha256.Sum256([]byte("rsa-pss ownership"))
+	digest := sum[:]
+
+	t.Run("AES-256 key refuses PSS", func(t *testing.T) {
+		aesID := "pss-aes-256"
+		_, err := backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+			CN:                 aesID,
+			SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+			KeyType:            xkmssdk.KeyTypeEncryption,
+		})
+		require.NoError(t, err)
+
+		sig, err := backend.SignPSS(ctx, aesID, digest, crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
+	})
+
+	t.Run("ECDSA key refuses PSS", func(t *testing.T) {
+		ecID := "pss-own-ecdsa-p256"
+		_, err := backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+			CN:            ecID,
+			KeyType:       xkmssdk.KeyTypeSigning,
+			KeyAlgorithm:  x509.ECDSA,
+			ECCAttributes: &xkmssdk.ECCAttributes{Curve: elliptic.P256()},
+		})
+		require.NoError(t, err)
+
+		sig, err := backend.SignPSS(ctx, ecID, digest, crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
+	})
+
+	t.Run("RSA key without ownership record is refused", func(t *testing.T) {
+		store := newKeyNameGuardXKMS(t)
+		kb := newOwnerTestBackend(t, ctx, store)
+		rsaID := "tenant/acme/pss-unowned"
+		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(rsaID, AlgRSA2048))
+		require.NoError(t, err)
+
+		released, err := kb.releaseXKMSKey(ctx, kb.xkmsKeyAttributes(rsaID, AlgRSA2048))
+		require.NoError(t, err)
+		require.True(t, released, "ownership record must exist before release")
+
+		sig, err := kb.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
+		require.Error(t, err)
+		assert.Nil(t, sig)
+	})
+}
+
 // TestXKMSBackend_SignPSS_SaltLengths proves the software backend signs with
 // the requested hash and the exact salt length.
 func TestXKMSBackend_SignPSS_SaltLengths(t *testing.T) {
