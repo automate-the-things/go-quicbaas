@@ -24,8 +24,13 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
-  import type { MessagingChannel } from '@quicbaas/sdk';
-  import { Megaphone, Plus, Send, RefreshCw, Trash2, X } from 'lucide-svelte';
+  import type {
+    MessagingChannel,
+    MessagingStats,
+    MessagingChannelStats,
+    MessagingDedupStats,
+  } from '@quicbaas/sdk';
+  import { Megaphone, Plus, Send, RefreshCw, Trash2, X, Eye } from 'lucide-svelte';
   import EmptyState from '../../components/core/EmptyState.svelte';
   import { formatDateTime, formatTimeOnly } from '../../lib/time.ts';
 
@@ -46,13 +51,28 @@
   let loading = $state(false);
   let loadError = $state('');
 
+  // Service-wide stats; a failure here never hides the channel list.
+  let stats = $state<MessagingStats | null>(null);
+  let statsUnavailable = $state(false);
+
   async function fetchChannels(): Promise<void> {
     loading = true;
     loadError = '';
     try {
       const client = await getSDKClient();
-      const resp = await client.messaging.listChannels({ limit: 100 });
-      const raw = resp.channels ?? [];
+      const [channelsResult, statsResult] = await Promise.allSettled([
+        client.messaging.listChannels({ limit: 100 }),
+        client.messaging.getStats(),
+      ]);
+      if (statsResult.status === 'fulfilled') {
+        stats = statsResult.value;
+        statsUnavailable = false;
+      } else {
+        stats = null;
+        statsUnavailable = true;
+      }
+      if (channelsResult.status === 'rejected') throw channelsResult.reason;
+      const raw = channelsResult.value.channels ?? [];
       const seen = new Set<string>();
       channels = raw.filter((ch) => {
         if (seen.has(ch.name)) return false;
@@ -139,6 +159,71 @@
     } finally {
       deletingChannel = false;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Channel stats modal (channel stats + dedup stats)
+  // ---------------------------------------------------------------------------
+
+  let statsChannel = $state<string | null>(null);
+  let channelStats = $state<MessagingChannelStats | null>(null);
+  let channelStatsError = $state('');
+  let dedupStats = $state<MessagingDedupStats | null>(null);
+  let dedupDisabled = $state(false);
+  let dedupError = $state('');
+  let loadingChannelStats = $state(false);
+
+  function errorStatus(err: unknown): number | undefined {
+    return (err as { status?: number } | null)?.status;
+  }
+
+  function errorMessage(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async function openChannelStats(name: string): Promise<void> {
+    statsChannel = name;
+    channelStats = null;
+    channelStatsError = '';
+    dedupStats = null;
+    dedupDisabled = false;
+    dedupError = '';
+    loadingChannelStats = true;
+    try {
+      const client = await getSDKClient();
+      const [chResult, dedupResult] = await Promise.allSettled([
+        client.messaging.getChannelStats(name),
+        client.messaging.getDedupStats(name),
+      ]);
+      if (statsChannel !== name) return;
+      if (chResult.status === 'fulfilled') {
+        channelStats = chResult.value;
+      } else {
+        channelStatsError = `Failed to load channel stats: ${errorMessage(chResult.reason)}`;
+      }
+      if (dedupResult.status === 'fulfilled') {
+        dedupStats = dedupResult.value;
+      } else {
+        const status = errorStatus(dedupResult.reason);
+        if (status === 400 || status === 501) {
+          dedupDisabled = true;
+        } else {
+          dedupError = `Failed to load dedup stats: ${errorMessage(dedupResult.reason)}`;
+        }
+      }
+    } catch (err: unknown) {
+      channelStatsError = `Failed to load channel stats: ${errorMessage(err)}`;
+    } finally {
+      loadingChannelStats = false;
+    }
+  }
+
+  function closeChannelStats(): void {
+    statsChannel = null;
+  }
+
+  function formatUnixSeconds(sec: number): string {
+    return sec ? formatDateTime(new Date(sec * 1000).toISOString()) : '—';
   }
 
   // ---------------------------------------------------------------------------
@@ -230,6 +315,46 @@
 
   <div class="flex flex-1 flex-col gap-6 overflow-y-auto p-6">
 
+    <!-- Service Stats Summary -->
+    <section class="card bg-base-200 shadow-sm" aria-label="Messaging stats">
+      <div class="card-body py-4">
+        {#if stats}
+          <div class="stats stats-vertical lg:stats-horizontal bg-base-100 shadow-sm">
+            <div class="stat py-2">
+              <div class="stat-title">Channels</div>
+              <div class="stat-value text-lg">{stats.total_channels}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Subscriptions</div>
+              <div class="stat-value text-lg">{stats.total_subscriptions}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Published</div>
+              <div class="stat-value text-lg">{stats.messages_published}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Delivered</div>
+              <div class="stat-value text-lg">{stats.messages_delivered}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Dedup hits</div>
+              <div class="stat-value text-lg">{stats.dedup_hits}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Dropped</div>
+              <div class="stat-value text-lg">{stats.dropped_messages}</div>
+            </div>
+            <div class="stat py-2">
+              <div class="stat-title">Buffer utilization</div>
+              <div class="stat-value text-lg">{`${((stats.buffer_utilization ?? 0) * 100).toFixed(1)}%`}</div>
+            </div>
+          </div>
+        {:else if statsUnavailable}
+          <p class="text-xs text-base-content/50">Stats unavailable</p>
+        {/if}
+      </div>
+    </section>
+
     <!-- Channel Table -->
     <section class="card bg-base-200 shadow-sm">
       <div class="card-body">
@@ -281,6 +406,15 @@
                   {formatDateTime(ch.created_at)}
                 </td>
                 <td class="text-right">
+                  <button
+                    class="btn btn-xs btn-ghost gap-1 mr-1"
+                    onclick={() => { void openChannelStats(ch.name); }}
+                    aria-label={`View stats for ${ch.name}`}
+                    title={`View stats for ${ch.name}`}
+                  >
+                    <Eye class="h-3 w-3" />
+                    Stats
+                  </button>
                   <button
                     class="btn btn-xs btn-ghost gap-1"
                     onclick={() => openPublishDialog(ch.name)}
@@ -343,6 +477,78 @@
       </div>
     </div>
     <div class="modal-backdrop" onclick={() => { channelToDelete = null; }}></div>
+  </div>
+{/if}
+
+<!-- Channel Stats Dialog -->
+{#if statsChannel}
+  <div class="modal modal-open" role="dialog" aria-modal="true" aria-label="Channel stats">
+    <div class="modal-box">
+      <div class="mb-4 flex items-center justify-between">
+        <h3 class="text-base font-semibold">
+          Stats for <span class="font-mono text-primary">{statsChannel}</span>
+        </h3>
+        <button class="btn btn-ghost btn-square btn-sm" onclick={closeChannelStats} aria-label="Close">
+          <X class="h-4 w-4" />
+        </button>
+      </div>
+
+      {#if loadingChannelStats}
+        <div class="flex justify-center py-6">
+          <span class="loading loading-spinner loading-md"></span>
+        </div>
+      {:else}
+        <div class="flex flex-col gap-4">
+          {#if channelStatsError}
+            <div class="alert alert-error text-sm">{channelStatsError}</div>
+          {:else if channelStats}
+            <dl class="grid grid-cols-2 gap-2 text-sm">
+              <dt class="text-base-content/60">Subscribers</dt>
+              <dd class="font-mono">{channelStats.subscribers}</dd>
+              <dt class="text-base-content/60">Messages published</dt>
+              <dd class="font-mono">{channelStats.messages_published}</dd>
+            </dl>
+          {/if}
+
+          <div>
+            <h4 class="mb-2 text-sm font-semibold">Deduplication</h4>
+            {#if dedupDisabled}
+              <p class="text-sm text-base-content/60">Dedup not enabled for this channel.</p>
+            {:else if dedupError}
+              <div class="alert alert-error text-sm">{dedupError}</div>
+            {:else if dedupStats}
+              <dl class="grid grid-cols-2 gap-2 text-sm">
+                <dt class="text-base-content/60">Total messages</dt>
+                <dd class="font-mono">{dedupStats.total_messages}</dd>
+                <dt class="text-base-content/60">Total duplicates</dt>
+                <dd class="font-mono">{dedupStats.total_duplicates}</dd>
+              </dl>
+              {#if dedupStats.top_duplicates.length > 0}
+                <table class="table table-xs mt-2" aria-label="Top duplicates">
+                  <thead>
+                    <tr><th>Message ID</th><th>Count</th><th>Last seen</th></tr>
+                  </thead>
+                  <tbody>
+                    {#each dedupStats.top_duplicates as dup (dup.message_id)}
+                      <tr>
+                        <td class="font-mono text-xs">{dup.message_id}</td>
+                        <td>{dup.count}</td>
+                        <td class="text-xs">{formatUnixSeconds(dup.last_seen)}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              {/if}
+            {/if}
+          </div>
+        </div>
+      {/if}
+
+      <div class="modal-action">
+        <button class="btn btn-ghost" onclick={closeChannelStats}>Close</button>
+      </div>
+    </div>
+    <div class="modal-backdrop" onclick={closeChannelStats}></div>
   </div>
 {/if}
 
