@@ -106,7 +106,8 @@ type SignRequest struct {
 	// Padding selects the RSA signature padding; empty means PKCS#1 v1.5.
 	Padding service.SignaturePadding
 	// PSSSaltLength is the RSA-PSS salt length in bytes; 0 means equal to
-	// the hash length. Only valid with service.SignaturePaddingPSS.
+	// the hash length and service.PSSSaltLengthAuto (-1) lets the server's
+	// signer choose. Only valid with service.SignaturePaddingPSS.
 	PSSSaltLength int
 	// MGF1Hash is the RSA-PSS MGF1 hash; nil means the signing hash. When set
 	// it must equal HashAlg. A pointer because HashAlgorithm's zero value is
