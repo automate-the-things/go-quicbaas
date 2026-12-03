@@ -103,7 +103,7 @@ func TestLinkExternalKeys_DistinctPairsDistinctKeys(t *testing.T) {
 	for _, p := range pairs {
 		assert.NotEqual(t, linkExternalIdxKey(p.a[0], p.a[1]), linkExternalIdxKey(p.b[0], p.b[1]),
 			"backend keys of %v and %v", p.a, p.b)
-		assert.NotEqual(t, linkExternalKey(p.a[0], p.a[1]), linkExternalKey(p.b[0], p.b[1]),
+		assert.NotEqual(t, linkExternalKey("t", p.a[0], p.a[1]), linkExternalKey("t", p.b[0], p.b[1]),
 			"memory keys of %v and %v", p.a, p.b)
 	}
 

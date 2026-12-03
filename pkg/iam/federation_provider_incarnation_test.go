@@ -246,3 +246,75 @@ func TestBackendLinkStore_StaleLinkCleanupRetriesAfterIndexDeleteError(t *testin
 	require.NoError(t, err)
 	assert.Equal(t, uint64(10), link.UserID)
 }
+
+// tenantProbeLinkStore answers every external lookup with one fixed link and
+// counts DeleteLink calls.
+type tenantProbeLinkStore struct {
+	*MemoryFederationStorage
+	answer  *FederatedIdentity
+	deletes int
+}
+
+func (s *tenantProbeLinkStore) GetLinkByExternal(_ context.Context, _, _ string) (*FederatedIdentity, error) {
+	l := *s.answer
+	return &l, nil
+}
+
+func (s *tenantProbeLinkStore) DeleteLink(ctx context.Context, linkID string) error {
+	s.deletes++
+	return s.MemoryFederationStorage.DeleteLink(ctx, linkID)
+}
+
+// Two tenants registering the same provider ID and linking the same external
+// subject each keep their own link: the stale-link cleanup of one never
+// removes the other's, and each lookup answers its own tenant's link.
+func TestFederationManager_StaleCleanupNeverCrossesTenants(t *testing.T) {
+	ctx := WithInProcessCaller(context.Background())
+	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowB := nowA.Add(time.Minute)
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	mgrA := newIncarnationTestManager(t, providers, links, nowA)
+	mgrB := newIncarnationTestManager(t, providers, links, nowB)
+
+	ctxA := tenantctx.WithTenant(ctx, "acme")
+	ctxG := tenantctx.WithTenant(ctx, "globex")
+	require.NoError(t, mgrA.RegisterProvider(ctxA, linksTestProvider("acme", "p")))
+	require.NoError(t, mgrB.RegisterProvider(ctxG, linksTestProvider("globex", "p")))
+	pa, err := providers.GetProvider(ctxA, "acme", "p")
+	require.NoError(t, err)
+	pg, err := providers.GetProvider(ctxG, "globex", "p")
+	require.NoError(t, err)
+	require.False(t, pa.Created.Equal(pg.Created))
+
+	require.NoError(t, mgrA.createLinkForCurrentProvider(ctxA, "acme", pa, "test", &FederatedIdentity{
+		ID: "l-a", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowA, Updated: nowA,
+	}))
+	require.NoError(t, mgrB.createLinkForCurrentProvider(ctxG, "globex", pg, "test", &FederatedIdentity{
+		ID: "l-g", UserID: 8, TenantID: "globex", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+	}))
+
+	_, err = links.GetLink(ctx, "l-a")
+	require.NoError(t, err, "the other tenant's link must survive")
+	la, err := mgrA.linkByExternal(ctxA, pa, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, "l-a", la.ID)
+	lg, err := mgrB.linkByExternal(ctxG, pg, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, "l-g", lg.ID)
+
+	t.Run("manager ignores a link of another tenant", func(t *testing.T) {
+		store := &tenantProbeLinkStore{
+			MemoryFederationStorage: NewMemoryFederationStorage(),
+			answer: &FederatedIdentity{
+				ID: "l-a", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+				ProviderCreated: pa.Created,
+			},
+		}
+		mgr := newIncarnationTestManager(t, providers, store, nowB)
+		require.NoError(t, mgr.removeStaleIncarnationLink(ctxG, pg, "ext-1", "test"))
+		assert.Zero(t, store.deletes, "no link of another tenant is removed")
+		_, err := mgr.linkByExternal(ctxG, pg, "ext-1")
+		require.ErrorIs(t, err, ErrLinkNotFound)
+	})
+}

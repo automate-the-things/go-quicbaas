@@ -216,7 +216,7 @@ func (m *MemoryFederationStorage) DeleteLinksForProvider(_ context.Context, tena
 		if link.ProviderID != providerID || link.TenantID != tenantID {
 			continue
 		}
-		externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
+		externalKey := linkExternalKey(link.TenantID, link.ProviderID, link.ExternalID)
 		if indexed, ok := m.linksByExternal[externalKey]; ok && indexed.ID == id {
 			delete(m.linksByExternal, externalKey)
 		}

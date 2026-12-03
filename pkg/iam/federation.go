@@ -1359,13 +1359,14 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 // never resolve a login or a link request through another provider. A link
 // stamped with another incarnation of the provider (another Created time) is
 // treated the same, so a link written for a deleted provider never resolves
-// under one registered again with its ID; an unstamped link is accepted.
+// under one registered again with its ID; an unstamped link is accepted. A
+// link of another tenant than the provider's is no link either.
 func (m *DefaultFederationManager) linkByExternal(ctx context.Context, provider *ExternalProvider, externalID string) (*FederatedIdentity, error) {
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	if err != nil {
 		return nil, err
 	}
-	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID {
+	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID || link.TenantID != provider.TenantID {
 		return nil, ErrLinkNotFound
 	}
 	if !link.ProviderCreated.IsZero() && !link.ProviderCreated.Equal(provider.Created) {
@@ -1443,8 +1444,9 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 // when it is stamped with another incarnation of the provider. Such a link
 // can never resolve again (linkByExternal), so it is removed before the
 // current link is written instead of holding the subject. A legacy link
-// without a stamp is kept, and CreateLink decides. A failed read or removal
-// refuses the write.
+// without a stamp is kept, and CreateLink decides. A link of another tenant
+// than the provider's is never removed. A failed read or removal refuses the
+// write.
 func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, provider *ExternalProvider, externalID, op string) error {
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	// coded-sentinel-ok: the CLASS is the intent; nothing to remove.
@@ -1455,7 +1457,7 @@ func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Contex
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to read the existing identity link", err)
 	}
 	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID ||
-		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
+		link.TenantID != provider.TenantID || link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
 	}
 	// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
