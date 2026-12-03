@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"strconv"
 
@@ -381,6 +382,46 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 		if err := e.factors.Remove(ctx, f.ID, false); err != nil {
 			return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
 		}
+	}
+	return nil
+}
+
+// RevokeBoundCertFactor revokes the mtls login factor indexed under the SPKI
+// key the canonical thumbprint names (base64url of SHA-256(SPKI)), by a point
+// lookup that fails closed: unlike List, which may skip an unreadable factor,
+// a lookup that cannot read the factor returns an error. An empty thumbprint
+// (nothing bound), a missing factor and an already revoked one are not errors.
+// The factor must belong to userID. The revocation is forced: the bound
+// factor may be the user's only one, and its successor is enrolled after it.
+func (e *CertLoginFactorEnroller) RevokeBoundCertFactor(ctx context.Context, userID uint64, thumbprint string) error {
+	if e == nil || e.factors == nil {
+		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	if thumbprint == "" {
+		return nil
+	}
+	key, err := base64.RawURLEncoding.DecodeString(thumbprint)
+	if err != nil || len(key) != sha256.Size {
+		return &CertLoginFactorConfigError{Field: "Thumbprint"}
+	}
+	f, err := e.factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, key)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrFactorNotFound) || errors.As(err, new(*qrdbsdk.FactorRevokedError)) {
+			return nil
+		}
+		return &CertLoginFactorRemoveError{Cause: err}
+	}
+	if f == nil {
+		return nil
+	}
+	if f.UserID != userID {
+		return &CertLoginFactorOwnerMismatchError{RequestedUserID: userID, EnrolledUserID: f.UserID, FactorID: f.ID}
+	}
+	if err := e.factors.Remove(ctx, f.ID, true); err != nil {
+		return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
 	}
 	return nil
 }

@@ -635,3 +635,92 @@ func TestCertLoginFactorEnroller_RevokeSupersededCertFactors_FailsClosed(t *test
 		}
 	})
 }
+
+// lookupFailingFactors is a factor store whose credential-key lookups always
+// fail, as a store that cannot read the indexed factor does.
+type lookupFailingFactors struct {
+	*testutil.MemoryUserAuthFactors
+}
+
+func (lookupFailingFactors) LookupByCredentialKey(context.Context, qrdbsdk.AuthFactorType, []byte) (*qrdbsdk.AuthFactor, error) {
+	return nil, errors.New("injected lookup failure")
+}
+
+// TestCertLoginFactorEnroller_RevokeBoundCertFactor covers the strict point
+// revocation of the factor a bound thumbprint names: it revokes the factor,
+// treats a missing or already revoked one as done, and fails closed on a
+// lookup it cannot read, another user's factor or a malformed thumbprint.
+func TestCertLoginFactorEnroller_RevokeBoundCertFactor(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("revokes the bound factor", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		oldCert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, "first_boot_admin_cert")
+
+		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(oldCert)); err != nil {
+			t.Fatalf("RevokeBoundCertFactor: %v", err)
+		}
+		mustBeRevoked(t, factors, iam.MTLSCredentialKey(oldCert), "bound cert by cert key")
+		mustBeRevoked(t, factors, iam.MTLSSPKICredentialKey(oldCert), "bound cert by SPKI key")
+	})
+
+	t.Run("nothing bound or already gone is not an error", func(t *testing.T) {
+		enroller, _ := newTestEnroller(t)
+		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, ""); err != nil {
+			t.Fatalf("empty thumbprint: %v, want nil", err)
+		}
+		never := newTestCert(t, "admin", nil)
+		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(never)); err != nil {
+			t.Fatalf("never-enrolled cert: %v, want nil", err)
+		}
+		cert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, cert, "first_boot_admin_cert")
+		thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
+		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, thumbprint); err != nil {
+			t.Fatalf("first revocation: %v", err)
+		}
+		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, thumbprint); err != nil {
+			t.Fatalf("second revocation: %v, want nil for an already revoked factor", err)
+		}
+	})
+
+	t.Run("an unreadable factor fails closed", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		cert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, cert, "first_boot_admin_cert")
+		failing, err := iam.NewCertLoginFactorEnroller(lookupFailingFactors{factors})
+		if err != nil {
+			t.Fatalf("NewCertLoginFactorEnroller: %v", err)
+		}
+		err = failing.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(cert))
+		if !errors.As(err, new(*iam.CertLoginFactorRemoveError)) {
+			t.Fatalf("error = %v, want *CertLoginFactorRemoveError", err)
+		}
+		mustResolve(t, factors, iam.MTLSSPKICredentialKey(cert), "factor after a failed lookup")
+	})
+
+	t.Run("another user's factor fails closed", func(t *testing.T) {
+		enroller, factors := newTestEnroller(t)
+		cert := newTestCert(t, "other", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID+1, cert, "first_boot_admin_cert")
+		err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(cert))
+		var mismatch *iam.CertLoginFactorOwnerMismatchError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("error = %v, want *CertLoginFactorOwnerMismatchError", err)
+		}
+		if mismatch.RequestedUserID != testAdminQRDBUserID || mismatch.EnrolledUserID != testAdminQRDBUserID+1 {
+			t.Fatalf("mismatch = %+v, want requested %d / enrolled %d", mismatch, testAdminQRDBUserID, testAdminQRDBUserID+1)
+		}
+		mustResolve(t, factors, iam.MTLSSPKICredentialKey(cert), "another user's factor")
+	})
+
+	t.Run("a malformed thumbprint fails closed", func(t *testing.T) {
+		enroller, _ := newTestEnroller(t)
+		err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, "not-a-thumbprint")
+		var cfgErr *iam.CertLoginFactorConfigError
+		if !errors.As(err, &cfgErr) || cfgErr.Field != "Thumbprint" {
+			t.Fatalf("error = %v, want *CertLoginFactorConfigError on Thumbprint", err)
+		}
+	})
+}
