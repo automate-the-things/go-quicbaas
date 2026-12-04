@@ -7,6 +7,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -118,4 +120,20 @@ func TestKeyring_RefusesAnUnknownField(t *testing.T) {
 	sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
 	_, err := Keyring{"k1": pub}.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
 	wantErr(t, err, ErrInvalidManifest)
+}
+
+func TestKeyring_RefusesTrailingData(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	body, err := json.Marshal(validManifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := append(body, []byte("{}")...)
+	sig := ed25519.Sign(key, append([]byte(manifestDomain), payload...))
+	_, err = Keyring{"k1": pub}.Verify(&SignedManifest{Payload: payload, KeyID: "k1", Signature: sig})
+	wantErr(t, err, ErrInvalidManifest)
+	var me *ManifestError
+	if !errors.As(err, &me) || !strings.Contains(me.Reason, "trailing data") {
+		t.Fatalf("trailing data = %v", err)
+	}
 }

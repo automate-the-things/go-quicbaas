@@ -135,3 +135,24 @@ func TestRelease_VerifyRefusesUnknownFields(t *testing.T) {
 		t.Fatalf("unknown field = %v", err)
 	}
 }
+
+func TestRelease_VerifyRefusesTrailingData(t *testing.T) {
+	key, ring := releaseKey(t)
+	sr, err := SignRelease(validRelease(), "release", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := append(append([]byte(nil), sr.Payload...), []byte("{}")...)
+	data, opts, err := digestFor(key.Public(), append([]byte(releaseDomain), payload...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := key.Sign(rand.Reader, data, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relErr *ReleaseError
+	if _, err := ring.VerifyRelease(&SignedRelease{Payload: payload, KeyID: "release", Signature: sig}); !errors.As(err, &relErr) || !strings.Contains(relErr.Reason, "trailing data") {
+		t.Fatalf("trailing data = %v", err)
+	}
+}

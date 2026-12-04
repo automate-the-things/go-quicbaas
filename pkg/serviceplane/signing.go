@@ -10,7 +10,9 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -77,6 +79,9 @@ func (k Keyring) Verify(sm *SignedManifest) (*Manifest, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
 		return nil, &ManifestError{Field: "manifest", Reason: "does not decode: " + err.Error()}
+	}
+	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
+		return nil, &ManifestError{Field: "manifest", Reason: "trailing data after the manifest"}
 	}
 	if err := m.Validate(); err != nil {
 		return nil, err
