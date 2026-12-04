@@ -113,6 +113,26 @@ func TestNodeUnixSocket_CallWritesAuditDecision_TT(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, codes.Unauthenticated, status.Code(err), "a call with no bearer is unauthenticated")
 
+	// (d2) An authenticated caller without audit:query: refused by
+	// authorization, so authentication alone never opens the audit trail.
+	plain, err := identities.CreateUser(ctx, qrdbsdk.SystemTenantID, iam.CreateUserOptions{
+		Email:     "audit-nogrant@example.com",
+		Username:  "audit-nogrant",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err, "a plain user with no roles is created in the system tenant")
+	plainToken, _, err := provider.IssueSessionToken(ctx, iam.SessionIdentity{
+		Subject:    plain.Username,
+		TenantID:   qrdbsdk.SystemTenantID,
+		AuthMethod: "mtls",
+	})
+	require.NoError(t, err, "the plain user obtains a session bearer")
+	plainCtx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+plainToken)
+	denied, err := client.Query(plainCtx, &qrdbv1.AuditQueryRequest{})
+	require.Error(t, err, "a caller without audit:query must not read the audit trail")
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a caller without the grant is denied")
+	assert.Nil(t, denied)
+
 	// (e) The sink cannot write: the call fails closed.
 	before := len(successes())
 	sink.fail.Store(true)
