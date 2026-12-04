@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-qrdb/pkg/rag/chunker"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/pkg/server"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
@@ -255,41 +256,50 @@ func qrdbRAGPendingCleanup(ctx context.Context, kv qrdbrag.KVStore, namespace, d
 	return m.Through, nil
 }
 
-// qrdbRAGDocLocks serializes this node's mutations of one document: the
-// wrapper's delete and the ingestor take the same per-document lock, so a
-// delete never acts on a chunk count an ingest is replacing. The key omits the
-// tenant scope (resolved from ctx inside go-qrdb), which only makes the lock
-// coarser, never unsafe. Entries are reference-counted and an idle document's
-// entry is removed on unlock.
+// qrdbRAGDocLocks serialises the wrapper's ingest and delete of one document
+// on this node. The key is the caller's scope as go-qrdb resolves it (tenant
+// ID, empty when none is bound, and database) plus the namespace and
+// document ID, so the same document name in another tenant or database never
+// waits on it. A waiter whose context ends leaves the queue.
 type qrdbRAGDocLocks struct {
 	mu sync.Mutex
-	m  map[string]*qrdbRAGDocLock
+	m  map[qrdbRAGDocLockKey]*qrdbRAGDocLock
 }
 
-// qrdbRAGDocLock is one document's lock and the number of holders and waiters.
+// qrdbRAGDocLockKey names one document in one tenant and database.
+type qrdbRAGDocLockKey struct {
+	tenantID, database, namespace, docID string
+}
+
+// qrdbRAGDocLock is one document's lock: the holder owns the channel's one
+// slot, and refs counts the holder and its waiters.
 type qrdbRAGDocLock struct {
-	mu   sync.Mutex
+	ch   chan struct{}
 	refs int
 }
 
 // lock takes the document's lock and returns its unlock.
-func (l *qrdbRAGDocLocks) lock(namespace, docID string) (unlock func()) {
-	key := namespace + "\x00" + docID
+func (l *qrdbRAGDocLocks) lock(ctx context.Context, namespace, docID string) (unlock func(), err error) {
+	tenantID, _ := tenant.IDFromContext(ctx)
+	key := qrdbRAGDocLockKey{
+		tenantID:  tenantID,
+		database:  tenant.DatabaseFromContext(ctx),
+		namespace: namespace,
+		docID:     docID,
+	}
 	l.mu.Lock()
 	if l.m == nil {
-		l.m = map[string]*qrdbRAGDocLock{}
+		l.m = map[qrdbRAGDocLockKey]*qrdbRAGDocLock{}
 	}
 	d := l.m[key]
 	if d == nil {
-		d = &qrdbRAGDocLock{}
+		d = &qrdbRAGDocLock{ch: make(chan struct{}, 1)}
 		l.m[key] = d
 	}
 	d.refs++
 	l.mu.Unlock()
 
-	d.mu.Lock()
-	return func() {
-		d.mu.Unlock()
+	release := func() {
 		l.mu.Lock()
 		d.refs--
 		if d.refs == 0 {
@@ -297,6 +307,20 @@ func (l *qrdbRAGDocLocks) lock(namespace, docID string) (unlock func()) {
 		}
 		l.mu.Unlock()
 	}
+	if err := context.Cause(ctx); err != nil {
+		release()
+		return nil, err
+	}
+	select {
+	case d.ch <- struct{}{}:
+	case <-ctx.Done():
+		release()
+		return nil, context.Cause(ctx)
+	}
+	return func() {
+		<-d.ch
+		release()
+	}, nil
 }
 
 // qrdbRAGLeaseKV is the guarded part of go-qrdb's KV (qrdbservice.KVServicer)
@@ -661,7 +685,11 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 	if req == nil {
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
 	}
-	defer s.locks.lock(req.Namespace, req.DocumentID)()
+	unlock, err := s.locks.lock(ctx, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
+	defer unlock()
 	// The cluster-wide lease keeps another node's ingest or delete of the
 	// document out between reading its chunk count and removing them.
 	opCtx, release, err := s.leases.acquire(ctx, req.Namespace, req.DocumentID)
@@ -752,7 +780,11 @@ func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDoc
 	// Missing metadata is a new document: nothing to replace. Unreadable
 	// metadata stops the ingest before anything is written. The document's
 	// lock keeps this node's delete of it out until the ingest is done.
-	defer a.locks.lock(req.Namespace, req.DocumentID)()
+	unlock, err := a.locks.lock(ctx, req.Namespace, req.DocumentID)
+	if err != nil {
+		return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
+	}
+	defer unlock()
 	// The cluster-wide lease keeps another node's delete or ingest of the
 	// document out until this one is done.
 	opCtx, release, err := a.leases.acquire(ctx, req.Namespace, req.DocumentID)
