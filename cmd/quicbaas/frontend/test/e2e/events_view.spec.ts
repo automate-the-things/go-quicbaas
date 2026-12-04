@@ -10,8 +10,11 @@
  *  POST   /api/v1/orchestrator/jobs {tenant_id, description,
  *         project_id, max_iterations}                           → 201 {job_id}
  *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=system        → the job, polled
- *         until its `events` hold at least one audit line
+ *         until its `events` hold two event types
  *  DELETE /api/v1/orchestrator/jobs/{id}?tenant_id=system        (cancel)
+ *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=system        → polled until
+ *         the cancelled job reaches a terminal state (completed or failed),
+ *         then its audit lines are recorded
  *  DELETE /api/v1/projects/{id}?tenant_id=system                 (afterAll)
  *
  * Flows:
@@ -141,7 +144,7 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
   test.describe.configure({ mode: 'serial' });
 
   test.beforeAll(async () => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
 
     const proj = await authFetch(`${serverBase()}/api/v1/projects`, {
       method: 'POST',
@@ -168,15 +171,17 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
     jobID = (JSON.parse(startText) as { job_id?: string }).job_id ?? '';
     expect(jobID).toBeTruthy();
 
-    // The job's run writes its audit lines as it goes; wait for the first.
+    // The job's run writes its audit lines as it goes; wait until they hold
+    // two event types, so the type filter (test 4) has something to narrow.
     await expect
-      .poll(async () => viewableLines(await readJob(jobID)).length, {
-        message: `job ${jobID} wrote no audit line`,
-        timeout: 15_000,
+      .poll(async () => new Set(viewableLines(await readJob(jobID)).map((e) => e.type)).size, {
+        message: `job ${jobID} wrote fewer than two event types`,
+        timeout: 30_000,
       })
-      .toBeGreaterThan(0);
+      .toBeGreaterThanOrEqual(2);
 
-    // Cancel it so it stops where it is, then record what it left behind.
+    // Cancel it so it stops where it is, wait for a terminal state, then
+    // record what it left behind.
     const cancel = await authFetch(jobURL(jobID), { method: 'DELETE' });
     if (!cancel.ok && cancel.status !== 404 && cancel.status !== 409) {
       test.info().annotations.push({
@@ -184,6 +189,14 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
         description: `DELETE job ${jobID} answered ${cancel.status}: ${await cancel.text()}`,
       });
     }
+    // Wait for the cancel to land (CancelJob persists `failed`), so the trail
+    // recorded below is the one the app loads.
+    await expect
+      .poll(async () => String((await readJob(jobID)).state ?? '').toLowerCase(), {
+        message: `job ${jobID} did not reach a terminal state after the cancel`,
+        timeout: 20_000,
+      })
+      .toMatch(/^(completed|failed)$/);
     seededEvents = viewableLines(await readJob(jobID));
     seededTypes = Array.from(new Set(seededEvents.map((e) => e.type))).sort();
     test.info().annotations.push({
