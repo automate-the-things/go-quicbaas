@@ -1401,18 +1401,6 @@ func loopbackTrustedClientFromPEM(caCertPath string, caPEM []byte) (*http.Client
 	}, nil
 }
 
-// operatorTrustedClient returns an http.Client for a token endpoint whose
-// listener serves an operator-provided certificate: it trusts the system
-// roots plus the operator's CA file when one is configured. It is never
-// insecure; the hostname is still verified.
-func operatorTrustedClient(caFile string, caBundle func() ([]byte, error)) (*http.Client, error) {
-	bundlePEM, filePEM, err := readOperatorTrustPEM(caFile, caBundle)
-	if err != nil {
-		return nil, err
-	}
-	return operatorTrustedClientFromPEM(caFile, bundlePEM, filePEM)
-}
-
 // readOperatorTrustPEM reads the injected CA bundle (when caBundle is set)
 // and the operator CA file (when caFile is set). A nil result means that
 // source is not configured.
