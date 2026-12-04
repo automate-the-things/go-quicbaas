@@ -44,6 +44,10 @@ func manifestSigningPayload(ref string, m *ImageManifest) ([]byte, error) {
 	unsigned.Annotations = withoutSignatureAnnotations(m.Annotations)
 	unsigned.CreatedAt = time.Time{}
 	unsigned.UpdatedAt = time.Time{}
+	// The content digest and size describe the encoded body, which
+	// carries the signature itself; publication sets them after signing.
+	unsigned.ContentDigest = ""
+	unsigned.ContentSize = 0
 	return json.Marshal(&unsigned)
 }
 

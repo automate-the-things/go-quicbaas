@@ -50,6 +50,14 @@ type wireManifest struct {
 
 func wireRegistry(t *testing.T) http.Handler {
 	t.Helper()
+	h, _ := wireRegistryAndBackend(t)
+	return h
+}
+
+// wireRegistryAndBackend returns the wire handler and the registry behind
+// it, so a test can push through Registry.Push and pull through /v2/.
+func wireRegistryAndBackend(t *testing.T) (http.Handler, *ociregistry.Registry) {
+	t.Helper()
 	storage := newWireObjectStorage(t)
 	cfg := ociregistry.DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
@@ -73,7 +81,7 @@ func wireRegistry(t *testing.T) http.Handler {
 		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
 	require.NoError(t, err)
-	return h
+	return h, reg
 }
 
 // wireAttestor is a no-op attestor: attestation is off on the wire registry.
