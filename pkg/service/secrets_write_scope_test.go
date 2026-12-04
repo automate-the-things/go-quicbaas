@@ -218,6 +218,50 @@ func TestEnsureSecret_TenantNamespaceIsolated(t *testing.T) {
 	}
 }
 
+// TestGetSecret_ReadsEnsuredSecretOnlyInOwnTenant pins that GetSecret returns
+// a value EnsureSecret created for the caller's tenant, and that another
+// tenant reading the same name never receives it.
+func TestGetSecret_ReadsEnsuredSecretOnlyInOwnTenant(t *testing.T) {
+	svc := newServiceForScopeTest(t)
+	const (
+		owner = "automatethethings"
+		other = "burnin"
+		name  = "db-pass"
+	)
+
+	ensured, err := svc.EnsureSecret(secretsScopeCtx(owner), &EnsureSecretRequest{
+		SecretID: name,
+		Length:   16,
+		Encoding: secrets.EncodingHex,
+		TenantID: owner,
+	})
+	if err != nil {
+		t.Fatalf("owner EnsureSecret: %v", err)
+	}
+	if len(ensured.Data) == 0 {
+		t.Fatalf("EnsureSecret returned no data")
+	}
+
+	got, err := svc.GetSecret(secretsScopeCtx(owner), &GetSecretRequest{SecretID: name})
+	if err != nil {
+		t.Fatalf("owner GetSecret of an ensured secret: %v", err)
+	}
+	if string(got.Data) != string(ensured.Data) {
+		t.Fatalf("owner GetSecret = %q, want the ensured value %q", got.Data, ensured.Data)
+	}
+
+	foreign, err := svc.GetSecret(secretsScopeCtx(other), &GetSecretRequest{SecretID: name})
+	if err == nil {
+		if foreign != nil && string(foreign.Data) == string(ensured.Data) {
+			t.Fatalf("tenant %q read tenant %q's ensured secret", other, owner)
+		}
+		t.Fatalf("tenant %q GetSecret of a name only %q ensured must fail, got %+v", other, owner, foreign)
+	}
+	if foreign != nil && string(foreign.Data) == string(ensured.Data) {
+		t.Fatalf("tenant %q received tenant %q's ensured secret alongside an error", other, owner)
+	}
+}
+
 // TestStoreSecret_SystemIdentityBehaviourPinned records exactly what the
 // system tenant keeps at the service layer:
 //
