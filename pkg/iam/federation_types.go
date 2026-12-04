@@ -14,7 +14,7 @@
 package iam
 
 import (
-	"strings"
+	"fmt"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -606,21 +606,19 @@ func (p *ExternalProvider) Validate() error {
 			return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate", "issuer URL is required for OIDC providers", nil)
 		}
 	}
-	if p.AllowLinking && !hasEmailDomain(p.AllowedEmailDomains) {
+	// Every allowlist entry must be a domain the login check can match, so a
+	// provider never enables linking with an allowlist that matches nothing.
+	for _, d := range p.AllowedEmailDomains {
+		if _, ok := normalizeEmailDomain(d); !ok {
+			return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate",
+				fmt.Sprintf("allowed email domain %q is not a valid domain", d), nil)
+		}
+	}
+	if p.AllowLinking && len(p.AllowedEmailDomains) == 0 {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate",
 			"account linking requires at least one allowed email domain", nil)
 	}
 	return nil
-}
-
-// hasEmailDomain reports whether domains names at least one non-blank domain.
-func hasEmailDomain(domains []string) bool {
-	for _, d := range domains {
-		if strings.TrimSpace(d) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // ApplyDefaults applies default values to the provider configuration.
