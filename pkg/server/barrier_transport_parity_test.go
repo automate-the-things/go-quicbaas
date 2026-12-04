@@ -57,7 +57,9 @@ import (
 //	gRPC + unix   pkg/api/grpc handler_barrier.go    (unix serves the same
 //	                                                  gRPC wire over a UDS)
 //	MCP           pkg/api/mcp  tools_barrier.go
-//	QUIC + embedded + the qrdb.v1 gRPC/unix surface
+//	qrdb.v1 servicer adapter (called directly here; the real QUIC and
+//	embedded SDK paths are covered in sdk/go qrdb_quic_h3_test.go and
+//	qrdb_embedded_test.go)
 //	              pkg/server grpc_qrdb_barrier_adapter.go, which reaches the
 //	              same platform-shard BarrierClient
 // =============================================================================
@@ -148,8 +150,9 @@ func barrierStatusOverMCP(t *testing.T, svc service.BarrierServicer) map[string]
 	return body
 }
 
-// barrierStatusOverQRDBServicer drives the qrdb.v1 BarrierServicer adapter —
-// the surface the QUIC, embedded, and qrdb-wire gRPC/unix transports reach.
+// barrierStatusOverQRDBServicer calls the qrdb.v1 BarrierServicer adapter
+// directly, in process. It is not a QUIC or embedded dispatch; those SDK
+// paths are exercised in sdk/go (qrdb_quic_h3_test.go, qrdb_embedded_test.go).
 // The adapter yields a time.Time; it is rendered with the same format the
 // other transports use so the comparison is like for like.
 func barrierStatusOverQRDBServicer(t *testing.T, client qrdbtransport.BarrierClient) map[string]any {
@@ -183,10 +186,10 @@ func TestBarrierStatus_IsIdenticalOnEveryTransport(t *testing.T) {
 	svc := service.NewBarrierService(client)
 
 	answers := map[string]map[string]any{
-		"rest":          barrierStatusOverREST(t, svc),
-		"grpc+unix":     barrierStatusOverGRPC(t, svc),
-		"mcp":           barrierStatusOverMCP(t, svc),
-		"quic+embedded": barrierStatusOverQRDBServicer(t, client),
+		"rest":                  barrierStatusOverREST(t, svc),
+		"grpc+unix":             barrierStatusOverGRPC(t, svc),
+		"mcp":                   barrierStatusOverMCP(t, svc),
+		"qrdb-servicer-adapter": barrierStatusOverQRDBServicer(t, client),
 	}
 
 	// The fields go-quicbaas#405 names, with the value the stub reported.
@@ -214,7 +217,7 @@ func TestBarrierStatus_IsIdenticalOnEveryTransport(t *testing.T) {
 // TestBarrierStatus_CarriesGoQrdbShamirQuorum pins the re-export (row #1650):
 // every transport carries the Shamir quorum go-qrdb reports to the caller.
 // Before, REST and MCP's own status mapper, gRPC's BarrierStatusResponse and
-// the QUIC/embedded servicer adapter all dropped shamir_threshold and
+// the qrdb.v1 servicer adapter all dropped shamir_threshold and
 // shamir_total.
 func TestBarrierStatus_CarriesGoQrdbShamirQuorum(t *testing.T) {
 	client := &stubBarrierClient{statusResp: &qrdbtransport.BarrierStatusResponse{
@@ -227,10 +230,10 @@ func TestBarrierStatus_CarriesGoQrdbShamirQuorum(t *testing.T) {
 	svc := service.NewBarrierService(client)
 
 	answers := map[string]map[string]any{
-		"rest":          barrierStatusOverREST(t, svc),
-		"grpc+unix":     barrierStatusOverGRPC(t, svc),
-		"mcp":           barrierStatusOverMCP(t, svc),
-		"quic+embedded": barrierStatusOverQRDBServicer(t, client),
+		"rest":                  barrierStatusOverREST(t, svc),
+		"grpc+unix":             barrierStatusOverGRPC(t, svc),
+		"mcp":                   barrierStatusOverMCP(t, svc),
+		"qrdb-servicer-adapter": barrierStatusOverQRDBServicer(t, client),
 	}
 	for transport, got := range answers {
 		raw, err := json.Marshal(got)
@@ -329,7 +332,7 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("qrdb BarrierServicer adapter BarrierRekey: %v", err)
 		}
-		answers["quic+embedded"] = qrdbtransport.BarrierRekeyResponse{
+		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierRekeyResponse{
 			Threshold: q.Threshold, TotalShares: q.TotalShares, ShareCount: q.ShareCount,
 		}
 
@@ -363,7 +366,7 @@ func TestBarrierRekeyAndRecovery_CarryGoQrdbShareCount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("qrdb BarrierServicer adapter BarrierGenerateRecoveryKeys: %v", err)
 		}
-		answers["quic+embedded"] = qrdbtransport.BarrierRecoveryKeysResponse{
+		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierRecoveryKeysResponse{
 			Threshold: q.Threshold, Total: q.Total, ShareCount: q.ShareCount,
 		}
 
@@ -412,7 +415,7 @@ func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("qrdb BarrierServicer adapter BarrierUnsealWithShare: %v", err)
 		}
-		answers["quic+embedded"] = qrdbtransport.BarrierUnsealShareResponse{
+		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierUnsealShareResponse{
 			Required: q.Required, Submitted: q.Submitted, Complete: q.Complete,
 		}
 
@@ -444,7 +447,7 @@ func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("qrdb BarrierServicer adapter BarrierGenerateRootToken: %v", err)
 		}
-		answers["quic+embedded"] = qrdbtransport.BarrierRootTokenResponse{
+		answers["qrdb-servicer-adapter"] = qrdbtransport.BarrierRootTokenResponse{
 			Token: q.Token, CreatedAt: q.CreatedAt.UTC().Format(time.RFC3339),
 		}
 
@@ -469,10 +472,10 @@ func TestBarrierStatus_SealedIsIdenticalOnEveryTransport(t *testing.T) {
 	svc := service.NewBarrierService(client)
 
 	answers := map[string]map[string]any{
-		"rest":          barrierStatusOverREST(t, svc),
-		"grpc+unix":     barrierStatusOverGRPC(t, svc),
-		"mcp":           barrierStatusOverMCP(t, svc),
-		"quic+embedded": barrierStatusOverQRDBServicer(t, client),
+		"rest":                  barrierStatusOverREST(t, svc),
+		"grpc+unix":             barrierStatusOverGRPC(t, svc),
+		"mcp":                   barrierStatusOverMCP(t, svc),
+		"qrdb-servicer-adapter": barrierStatusOverQRDBServicer(t, client),
 	}
 
 	want := map[string]any{
