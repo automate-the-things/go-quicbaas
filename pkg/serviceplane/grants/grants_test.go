@@ -285,12 +285,13 @@ func TestName_RedeployMovesThePort(t *testing.T) {
 	slottedLease, addr, slot, err := parseNameRef(slotted)
 	require.NoError(t, err)
 	assert.NotEqual(t, movedLease, slottedLease, "a slot change registers a new lease")
-	assert.Equal(t, "web.acme.svc.example:9443", addr)
+	assert.Equal(t, "b.web.acme.svc.example:9443", addr)
 	assert.Equal(t, "b", slot)
 	got, _, err = e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "b", got[0].Metadata["slot"])
+	assert.Equal(t, "b.web.acme.svc.example:9443", got[0].Address)
 	_, err = e.reg.Renew(acme, movedLease)
 	assert.Error(t, err, "the prior lease is deregistered")
 	moved = slotted
@@ -349,6 +350,81 @@ func TestPlane_SwitchSlotMovesTheRegisteredName(t *testing.T) {
 	_, err = plane.RenewNames(ctx)
 	require.NoError(t, err)
 	named("a", onA)
+}
+
+// TestPlane_RequestRoutesToTheActiveSlot resolves the service name after each
+// slot switch and follows the address to the launcher: the request reaches
+// the instance of the slot the rollout switched to.
+func TestPlane_RequestRoutesToTheActiveSlot(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	svc, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+
+	// route resolves the name, as a client would, and returns the address
+	// and the release version of the instance a request to it reaches.
+	route := func(t *testing.T) (string, string) {
+		t.Helper()
+		names, _, err := e.reg.Resolve(acme, "web")
+		require.NoError(t, err)
+		require.Len(t, names, 1)
+		addr := names[0].Address
+		hostport, _, _ := strings.Cut(addr, ":")
+		host, ok := strings.CutSuffix(hostport, ".svc.example")
+		require.True(t, ok, "address %q is not under the domain", addr)
+		version, ok := rt.Launcher.Serving(host)
+		require.True(t, ok, "no instance serves %q", host)
+		return addr, version
+	}
+
+	addr, _ := route(t)
+	assert.True(t, strings.HasPrefix(addr, "web.acme.svc.example"), "the deployed instance keeps the service host: %s", addr)
+
+	relB := &serviceplane.Release{Kind: serviceplane.ReleaseService, Version: "2.0.0", Manifest: svc.Manifest}
+	require.NoError(t, plane.FillSlot(ctx, 1, "b", relB))
+	require.NoError(t, plane.SwitchSlot(ctx, 1, "acme", "web", "b"))
+	addr, version := route(t)
+	assert.Equal(t, "2.0.0", version)
+	assert.True(t, strings.HasPrefix(addr, "b.web.acme."), addr)
+
+	relA := &serviceplane.Release{Kind: serviceplane.ReleaseService, Version: "3.0.0", Manifest: svc.Manifest}
+	require.NoError(t, plane.FillSlot(ctx, 2, "a", relA))
+	require.NoError(t, plane.SwitchSlot(ctx, 2, "acme", "web", "a"))
+	addr, version = route(t)
+	assert.Equal(t, "3.0.0", version)
+	assert.True(t, strings.HasPrefix(addr, "a.web.acme."), addr)
+
+	// The lease runs out; the renewal registers the name again for slot a.
+	got, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	lease, _, _, err := parseNameRef(got.Grants[serviceplane.GrantName])
+	require.NoError(t, err)
+	require.NoError(t, e.reg.Deregister(acme, lease))
+	_, err = plane.RenewNames(ctx)
+	require.NoError(t, err)
+	_, version = route(t)
+	assert.Equal(t, "3.0.0", version)
+}
+
+func TestName_RefusesASlotThatIsNotADNSLabel(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	g := e.grant(serviceplane.GrantName)
+	ctx := context.Background()
+
+	_, err := g.Grant(serviceplane.WithSlot(ctx, "B_bad"), m, "")
+	var cfg *ConfigError
+	require.True(t, errors.As(err, &cfg), "got %v", err)
+	got, _, err := e.reg.Resolve(tenantctx.WithTenant(ctx, "acme"), "web")
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 func TestPlane_DeployRefusesAPrefixWithExistingSecrets(t *testing.T) {
