@@ -2076,6 +2076,11 @@ func buildQRDBTransaction(req *TransactionRequest, keyOf keyBuilder) (*qrdbtrans
 			return nil, invalidTransaction(err)
 		}
 		compares = append(compares, compare)
+		// qrdb ANDs Compares: a version or value compare also needs the key
+		// to exist, so on an absent key it takes the failure branch.
+		if cmp.Target == CompareTargetVersion || cmp.Target == CompareTargetValue {
+			compares = append(compares, existenceGuard(compare.Key))
+		}
 	}
 	success, err := qrdbTransactionOps(req.Success, keyOf)
 	if err != nil {
@@ -2086,6 +2091,12 @@ func buildQRDBTransaction(req *TransactionRequest, keyOf keyBuilder) (*qrdbtrans
 		return nil, invalidTransaction(err)
 	}
 	return &qrdbtransport.TransactionRequest{Compares: compares, SuccessOps: success, FailureOps: failure}, nil
+}
+
+// existenceGuard is the compare that holds only when key exists: qrdb gives
+// an absent key version 0.
+func existenceGuard(key []byte) qrdbtransport.Compare {
+	return qrdbtransport.Compare{Key: key, Target: qrdbtransport.CompareVersion, Result: qrdbtransport.CompareGreater, Version: 0}
 }
 
 // invalidTransaction wraps a translation failure as invalid input, keeping
@@ -2109,6 +2120,9 @@ var compareResults = map[CompareOperator]qrdbtransport.CompareResult{
 // qrdbCompare translates one compare condition. qrdb gives a present key
 // version 1 and an absent key version 0, so "exists" is a version compare
 // against 0, and the inclusive version operators shift the bound by one.
+// A version or value compare alone could hold on an absent key (version 0
+// satisfies "version <= 1"), where every such compare used to evaluate
+// false: buildQRDBTransaction pairs each with existenceGuard.
 func qrdbCompare(cmp *CompareCondition, keyOf keyBuilder) (qrdbtransport.Compare, error) {
 	if cmp == nil {
 		return qrdbtransport.Compare{}, &api.NilInputError{Name: "compare"}
