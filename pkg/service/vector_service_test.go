@@ -2012,7 +2012,7 @@ func TestGetRebuildProgress_Failed(t *testing.T) {
 	resp, err := svc.GetRebuildProgress(tenantctx.WithSystem(context.Background()), &GetRebuildProgressRequest{JobID: "jf"})
 	require.NoError(t, err)
 	assert.Equal(t, "failed", resp.Status)
-	assert.Equal(t, "failed", resp.Error)
+	assert.Equal(t, "index rebuild failed", resp.Error, "the cause is not reported")
 }
 
 func TestGetRebuildProgress_WithEstimate(t *testing.T) {
@@ -2210,7 +2210,7 @@ func TestGetCompactionProgress_WithError(t *testing.T) {
 
 	resp, err := svc.GetCompactionProgress(tenantctx.WithSystem(context.Background()), &GetCompactionProgressRequest{OperationID: "oe"})
 	require.NoError(t, err)
-	assert.Equal(t, "disk full", resp.Error)
+	assert.Equal(t, "compaction failed", resp.Error, "the cause is not reported")
 }
 
 func TestGetCompactionProgress_ByNamespace(t *testing.T) {
@@ -3108,4 +3108,19 @@ func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
 	svc.indexMu.RLock()
 	defer svc.indexMu.RUnlock()
 	assert.Same(t, oldIndex, svc.indexes[vectorIndexKey("acme", scoped)])
+}
+
+func TestGetRebuildProgress_FailedJobHidesCause(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	svc, _, _, _ := newVecSvcWithSDK(t, scoped, 3)
+	now := time.Now()
+	job := &RebuildJobState{JobID: "jf", Namespace: scoped, Tenant: "acme", StartedAt: now, CompletedAt: &now, Error: errors.New("/var/secret/path: io error")}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jf"] = job
+	svc.jobMu.Unlock()
+
+	progress, err := svc.GetRebuildProgress(tenantctx.WithTenant(context.Background(), "acme"), &GetRebuildProgressRequest{JobID: "jf"})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", progress.Status)
+	assert.Equal(t, "index rebuild failed", progress.Error)
 }

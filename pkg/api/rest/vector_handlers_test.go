@@ -1912,6 +1912,27 @@ func TestHandleGetIndexProgress(t *testing.T) {
 			},
 		},
 		{
+			name:        "a failed job reports the stable text, not the cause",
+			namespace:   "test-ns",
+			queryParams: "?operation_id=job-err",
+			setupMock: func(m *MockVectorService) {
+				m.On("GetRebuildProgress", mock.Anything, mock.Anything).Return(&service.GetRebuildProgressResponse{
+					JobID:     "job-err",
+					Namespace: "test-ns",
+					Status:    "failed",
+					Error:     "index rebuild failed",
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp IndexProgressResponse
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+				assert.Equal(t, "failed", resp.Status)
+				assert.Equal(t, "index rebuild failed", resp.ErrorMessage)
+				assert.NotContains(t, resp.ErrorMessage, "/var/secret/path")
+			},
+		},
+		{
 			name:        "a job of another tenant is not found",
 			namespace:   "test-ns",
 			queryParams: "?operation_id=job-other",
