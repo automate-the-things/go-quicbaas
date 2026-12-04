@@ -2585,12 +2585,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {shard: cli, minutes: 90}
+          - {shard: cli1, minutes: 90}
+          - {shard: cli2, minutes: 90}
           - {shard: iam, minutes: 60}
           - {shard: core, minutes: 90}
-          - {shard: rest, minutes: 90}
+          - {shard: secrets, minutes: 60}
+          - {shard: rest1, minutes: 90}
+          - {shard: rest2, minutes: 90}
     # CUSTOMIZE: setup takes about 17 minutes, plus the shard's per-package
     # limits in test/integration/run_packages.sh.
+    # Seven shards (#3002): cli1 and cli2 split the cli package by test name,
+    # iam, core, secrets, and rest1 (the catch-all) and rest2 halve the rest;
+    # the test binaries are pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
     if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
