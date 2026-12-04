@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -337,18 +338,20 @@ func WithFederationLinkTargetGuard(g LinkTargetGuard) FederationManagerOption {
 
 // Link refusal reasons recorded by the manager itself, next to the guard's.
 const (
-	linkRefusalMissingEmail   = "email_missing"
-	linkRefusalUnverified     = "email_not_verified"
-	linkRefusalEmailMismatch  = "email_mismatch"
-	linkRefusalDomain         = "email_domain_not_allowed"
-	linkRefusalAlreadyLinked  = "already_linked"
-	linkRefusalLinkWrite      = "link_write_failed"
-	linkRefusalRoleSync       = "role_sync_failed"
-	linkRefusalAdminRoleGrant = "role_sync_grants_administrative_permission"
-	linkRefusalDisabled       = "linking_disabled"
-	linkRefusalClaims         = "claims_unavailable"
-	linkRefusalMissingSubject = "subject_missing"
-	linkRefusalLookup         = "link_lookup_failed"
+	linkRefusalMissingEmail        = "email_missing"
+	linkRefusalUnverified          = "email_not_verified"
+	linkRefusalEmailMismatch       = "email_mismatch"
+	linkRefusalDomain              = "email_domain_not_allowed"
+	linkRefusalAlreadyLinked       = "already_linked"
+	linkRefusalLinkWrite           = "link_write_failed"
+	linkRefusalRoleSync            = "role_sync_failed"
+	linkRefusalAdminRoleGrant      = "role_sync_grants_administrative_permission"
+	linkRefusalDisabled            = "linking_disabled"
+	linkRefusalClaims              = "claims_unavailable"
+	linkRefusalMissingSubject      = "subject_missing"
+	linkRefusalLookup              = "link_lookup_failed"
+	linkRefusalUserNotFound        = "user_not_found"
+	linkRefusalProviderUnavailable = "provider_unavailable"
 )
 
 // auditLinkRefusal writes the audit event for a refused link and returns err.
@@ -358,6 +361,18 @@ func (m *DefaultFederationManager) auditLinkRefusal(ctx context.Context, tenantI
 	m.logLinkEvent(ctx, tenantID, user, provider, "link", false, map[string]interface{}{
 		"reason":           reason,
 		"external_subject": externalID,
+	})
+	return err
+}
+
+// auditPreResolutionLinkRefusal records a link refused before the user or the
+// provider could be resolved, naming the requested IDs, and returns err. The
+// external token is never recorded.
+func (m *DefaultFederationManager) auditPreResolutionLinkRefusal(ctx context.Context, tenantID string, user *User, userID uint64, providerID, reason string, err error) error {
+	m.logLinkEvent(ctx, tenantID, user, nil, "link", false, map[string]interface{}{
+		"reason":            reason,
+		"requested_user_id": strconv.FormatUint(userID, 10),
+		"provider_id":       providerID,
 	})
 	return err
 }

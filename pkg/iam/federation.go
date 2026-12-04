@@ -707,18 +707,21 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// Verify user exists
 	user, err := m.identityStore.GetUser(ctx, tenantID, userID)
 	if err != nil {
-		return NewIAMError(ErrUserNotFound, "iam.federation.link",
-			"user not found", err)
+		return m.auditPreResolutionLinkRefusal(ctx, tenantID, nil, userID, providerID, linkRefusalUserNotFound,
+			NewIAMError(ErrUserNotFound, "iam.federation.link",
+				"user not found", err))
 	}
 
 	// Get provider
 	provider, err := m.providerStorage.GetProvider(ctx, tenantID, providerID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
-			return ErrProviderNotFound
+			return m.auditPreResolutionLinkRefusal(ctx, tenantID, user, userID, providerID, linkRefusalProviderUnavailable,
+				ErrProviderNotFound)
 		}
-		return NewIAMError(ErrProviderInvalid, "iam.federation.link",
-			"failed to get provider", err)
+		return m.auditPreResolutionLinkRefusal(ctx, tenantID, user, userID, providerID, linkRefusalProviderUnavailable,
+			NewIAMError(ErrProviderInvalid, "iam.federation.link",
+				"failed to get provider", err))
 	}
 
 	if !provider.AllowLinking {
