@@ -197,5 +197,5 @@ func mustUpdateProvider(t *testing.T, h *callbackHarness) {
 	if err := h.manager.providerStorage.UpdateProvider(h.ctx, h.provider); err != nil {
 		t.Fatalf("update provider: %v", err)
 	}
-	h.manager.invalidateClientCache(h.provider.ID)
+	h.manager.invalidateClientCache(h.provider.TenantID, h.provider.ID)
 }
