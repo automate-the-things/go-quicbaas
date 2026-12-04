@@ -1029,18 +1029,31 @@ no TOTP factor. The routes are per user under
 |---|---|---|---|
 | `GET …/mfa/` | `GetMFAStatus` | → `MFAStatus` | `users:read` |
 | `DELETE …/mfa/` | `DisableMFA` | — | `users:delete` |
-| `POST …/mfa/enroll` | `BeginMFAEnrollment` | `MFAEnrollRequest` → `MFAEnrollResponse` (`enrollment_id`, `qr_code_uri`, `secret`, `expires_at`) | `users:update` |
-| `POST …/mfa/verify` | `CompleteMFAEnrollment` | `MFAVerifyRequest` (`code`, `enrollment_id`) → `MFAVerifyResponse` | `users:update` |
+| `POST …/mfa/enroll` | `BeginMFAEnrollment` | `MFAEnrollRequest` → `MFAEnrollResponse` (`enrollment_id`, `qr_code_uri`, `secret`, `expires_at`) | `users:update`, plus `tenants:create` for another user's account |
+| `POST …/mfa/verify` | `CompleteMFAEnrollment` | `MFAVerifyRequest` (`code`, `enrollment_id`) → `MFAVerifyResponse` | `users:update`, plus `tenants:create` for another user's account |
 | `DELETE …/mfa/enroll/{enrollment_id}` | `CancelMFAEnrollment` | — | `users:delete` |
 | `POST …/mfa/challenge` | `BeginMFAChallenge` | → `MFAChallenge` | `users:update` |
 | `POST …/mfa/verify-challenge` | `VerifyMFAChallenge` | `MFAVerifyRequest` (`code`, `challenge_id`, `use_backup_code`) → `MFAVerifyResponse` | `users:update` |
 | `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
-| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `users:update` |
+| `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `tenants:create` |
 
-Each route takes a `users:*` grant because it operates on a user's
-credentials. A `tenants:*` grant never reaches a route under
-`…/users/`; `TestTenantUserRoutesNeverTakeATenantPermission` holds every
-route there to that rule (#341).
+A route under `…/users/` takes a `users:*` grant, with the exceptions of
+owner ruling 361c: the routes that administer a credential or bulk personal
+data keep the tenant-admin grant, so a `users:*` profile editor or reader
+cannot reach them. They are account-link creation (`POST …/links/`,
+`tenants:create`), backup-code generation (`POST …/mfa/backup-codes`,
+`tenants:create`), GDPR export (`POST …/gdpr/export`, `tenants:create`) and
+reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
+`tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
+other route there to the `users:*` rule (#341).
+
+Two handlers also check a tenant grant beyond the route's. Enrolling
+(`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
+another user's account also needs `tenants:create` in the URL tenant, because
+enrollment hands out that account's TOTP secret; a user acting on their own
+account needs only `users:update`. Admin session creation
+(`POST …/sessions/`, `CreateSession`) needs `tenants:create` in the URL tenant
+for every caller.
 
 The types are in `pkg/iam/mfa_types.go`.
 
