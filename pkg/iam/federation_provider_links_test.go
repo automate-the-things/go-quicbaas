@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -589,3 +590,75 @@ func TestRequireCallerGrant(t *testing.T) {
 
 // memoryLinks returns a fresh in-memory link store.
 func memoryLinks() FederationStorage { return NewMemoryFederationStorage() }
+
+// crossTenantProviderStorage answers a fixed provider record for every
+// GetProvider, whichever tenant the caller asked for.
+type crossTenantProviderStorage struct {
+	*MemoryProviderStorage
+	answer *ExternalProvider
+}
+
+func (s *crossTenantProviderStorage) GetProvider(_ context.Context, _, _ string) (*ExternalProvider, error) {
+	return s.answer, nil
+}
+
+func TestDeleteProvider_RefusesProviderOfAnotherTenant(t *testing.T) {
+	ctx := withRolesAssign(context.Background())
+	mem := NewMemoryProviderStorage()
+	acmeP := linksTestProvider("acme", "p1")
+	globexP := linksTestProvider("globex", "p1")
+	require.NoError(t, mem.CreateProvider(ctx, acmeP))
+	require.NoError(t, mem.CreateProvider(ctx, globexP))
+	links := NewMemoryFederationStorage()
+	for _, l := range []*FederatedIdentity{
+		testLink("acme", 1, "la", "p1", "ext-a"),
+		testLink("globex", 2, "lg", "p1", "ext-g"),
+	} {
+		require.NoError(t, links.CreateLink(ctx, l))
+	}
+	manager, err := NewFederationManager(
+		WithProviderStorage(&crossTenantProviderStorage{MemoryProviderStorage: mem, answer: globexP}),
+		WithLinkStorage(links),
+		WithStateStorage(NewMemoryStateStorage()),
+		WithFederationIdentityStore(NewIdentityStore(IdentityStoreOptions{
+			UserStorage: newMockUserStorage(),
+			RoleStorage: newMockRoleStorage(),
+		})),
+	)
+	require.NoError(t, err)
+
+	err = manager.DeleteProvider(ctx, "acme", "p1")
+	require.ErrorIs(t, err, ErrProviderNotFound)
+
+	for _, tenant := range []string{"acme", "globex"} {
+		linked, err := links.HasLinksForProvider(ctx, tenant, "p1")
+		require.NoError(t, err)
+		assert.True(t, linked, "the links of %s must stay", tenant)
+		_, err = mem.GetProvider(ctx, tenant, "p1")
+		require.NoError(t, err, "the provider record of %s must stay", tenant)
+	}
+}
+
+func TestBackendDeleteLinksForProvider_SkipsLinkOfAnotherTenant(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	links := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	l1 := testLink("acme", 40001, "l1", "p1", "ext-1")
+	require.NoError(t, links.CreateLink(ctx, l1))
+	data, err := kv.Get(ctx, linkRecKey(l1.ID))
+	require.NoError(t, err)
+	var rec FederatedIdentity
+	require.NoError(t, json.Unmarshal(data, &rec))
+	rec.TenantID = "globex"
+	data, err = json.Marshal(&rec)
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, linkRecKey(l1.ID), data))
+
+	removed, err := links.DeleteLinksForProvider(ctx, "acme", "p1")
+	require.NoError(t, err)
+	assert.Empty(t, removed)
+	_, err = kv.Get(ctx, linkRecKey(l1.ID))
+	require.NoError(t, err, "a record of another tenant must not be removed")
+}

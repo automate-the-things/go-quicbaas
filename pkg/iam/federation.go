@@ -482,6 +482,11 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to get provider", err)
 	}
+	// A record of another tenant or provider is never acted on, whatever
+	// the storage answered.
+	if provider == nil || provider.ID != providerID || provider.TenantID != tenantID {
+		return ErrProviderNotFound
+	}
 
 	// Removing linked accounts takes roles:assign from the caller, decided
 	// here so every transport that reaches this delete carries it.

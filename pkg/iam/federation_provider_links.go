@@ -266,7 +266,8 @@ func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, provid
 // no login resolves through the link once its removal starts, then the user
 // index entry and the record. An index entry whose record is missing resolves
 // no login and is dropped. The link of a provider whose ID extends providerID
-// is left alone. It returns the links removed before any error.
+// is left alone, and so is a record whose TenantID is not tenantID. It
+// returns the links removed before any error.
 func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, tenantID, providerID string) ([]*FederatedIdentity, error) {
 	ctx = withTenant(ctx, tenantID)
 	entries, err := s.providerLinkIndex(ctx, providerID)
@@ -286,7 +287,7 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 			}
 			continue
 		}
-		if link.ProviderID != providerID {
+		if link.ProviderID != providerID || link.TenantID != tenantID {
 			continue
 		}
 		// The external index entries drive the scan above, so they go
