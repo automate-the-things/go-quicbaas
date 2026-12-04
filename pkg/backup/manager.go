@@ -1392,8 +1392,13 @@ func (m *BackupManager) uploadBackup(ctx context.Context, backup *Backup, reader
 	}
 
 	if err := m.backend.PutWithContext(ctx, m.metadataKey(backup.ID), bytes.NewReader(metadataBytes)); err != nil {
-		// Try to clean up data if metadata upload fails
-		if cleanupErr := m.backend.DeleteWithContext(ctx, m.dataKey(backup.ID)); cleanupErr != nil {
+		// Try to clean up data if metadata upload fails. The cleanup runs on
+		// a context of its own: the metadata Put may have failed because
+		// ctx was canceled, and a delete on that ctx would return at once
+		// and leave an orphan data object.
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if cleanupErr := m.backend.DeleteWithContext(cctx, m.dataKey(backup.ID)); cleanupErr != nil {
 			m.logger.WithError(cleanupErr).Warn("Failed to clean up backup data after metadata upload failure")
 		}
 		return api.NewOperationFailedError("upload backup metadata", err)

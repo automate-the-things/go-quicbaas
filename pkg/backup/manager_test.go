@@ -2094,3 +2094,46 @@ func TestBackupManager_Persistent(t *testing.T) {
 	defer local.Close()
 	assert.True(t, local.Persistent())
 }
+
+// cancelOnDataPutStorage cancels the caller's context during the data Put,
+// fails the metadata Put with context.Canceled, and honours a canceled
+// context on Delete, as a real provider does.
+type cancelOnDataPutStorage struct {
+	*MockStorage
+	cancel  context.CancelFunc
+	metaKey string
+}
+
+func (s *cancelOnDataPutStorage) PutWithContext(ctx context.Context, key string, r io.Reader) error {
+	if key == s.metaKey {
+		return context.Canceled
+	}
+	err := s.MockStorage.PutWithContext(ctx, key, r)
+	s.cancel()
+	return err
+}
+
+func (s *cancelOnDataPutStorage) DeleteWithContext(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.MockStorage.DeleteWithContext(ctx, key)
+}
+
+// TestUploadBackup_CanceledMetadataPutCleansUpData pins that a metadata Put
+// failed by a canceled caller still removes the data object it uploaded.
+func TestUploadBackup_CanceledMetadataPutCleansUpData(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancelOnDataPutStorage{MockStorage: NewMockStorage(), cancel: cancel}
+	manager.backend = store
+
+	b := &Backup{ID: "bk-cancel"}
+	store.metaKey = manager.metadataKey(b.ID)
+	err := manager.uploadBackup(ctx, b, bytes.NewReader([]byte("payload")))
+	require.Error(t, err)
+	exists, err := store.Exists(context.Background(), manager.dataKey(b.ID))
+	require.NoError(t, err)
+	assert.False(t, exists, "the data object must be cleaned up after a failed metadata Put")
+}
