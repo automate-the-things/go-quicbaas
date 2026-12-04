@@ -400,15 +400,16 @@ The Go floors are applied in one `go get`, so a floor that requires another
 listed module above that module's floor fails the build instead of lowering it
 (x/net v0.63.0 requires x/text v0.44.0).
 npm's own bundled packages are raised with `NPM_BUNDLED_DEPENDENCY_FLOORS`.
-npm 12.2.3 bundles fixed copies of brace-expansion and undici, so the list is
-empty (it has no line in `toolchain.mk`) until a future npm bundles a copy
-with a fixable HIGH and needs a floor again. With entries, after the npm upgrade, the build `npm pack`s each
+npm 12.2.3 bundles tar 7.5.22, whose HIGH findings are fixed only in tar 8, so
+the list floors tar at 8.0.2 (go-quicbaas#3041). With entries, after the npm upgrade, the build `npm pack`s each
 `name@version=integrity` entry through the same registry as the rest of the npm
 layer, checks the tarball against the pinned registry integrity, and unpacks
-it over npm's copy. It fails if npm already bundles the floor or newer, no
-longer bundles the package, or the floor is more than a patch release of npm's
-copy. The probe "npm's bundled dependencies meet their floors" checks every
-bundled copy and has npm glob through the replacements, offline.
+it over npm's copy. It fails if npm already bundles the floor or newer,
+or no longer bundles the package. A floor may cross npm's own major; the
+language-server install and the probe prove npm still packs and installs.
+The probe "npm's bundled dependencies meet their floors" checks every
+bundled copy and has npm glob, pack and install a tarball through the
+replacements, offline.
 trivy also reads the base image's own OS packages (openssl's libssl3/libcrypto3,
 go-quicbaas#1161), which is why the final stage runs `apt-get upgrade` before
 anything else is added, and `build-worker-image` builds with `--pull` so a

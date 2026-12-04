@@ -627,7 +627,7 @@ func TestNpmBundledFloorSpecs_EmptyOrUnpinnedInput(t *testing.T) {
 }
 
 // TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment pins the
-// probe that holds npm's own brace-expansion and undici at their floors: it
+// probe that holds npm's own bundled packages (tar, toolchain.mk) at their floors: it
 // reads the floors from its environment, checks every bundled copy, and runs
 // with no network, as a sandboxed lane would.
 func TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment(t *testing.T) {
@@ -640,7 +640,7 @@ func TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment(t *testing.T
 	if floors == nil || !floors.NetworkNone {
 		t.Fatalf("want an offline probe reading $%s, got %+v", EnvExpectedNpmBundledFloors, floors)
 	}
-	for _, want := range []string{`npm root -g`, `find "$modules"`, `sort -V`, `npm pack --dry-run`} {
+	for _, want := range []string{`npm root -g`, `find "$modules"`, `sort -V`, `npm pack --dry-run`, `npm install --offline`} {
 		if !strings.Contains(floors.Script, want) {
 			t.Errorf("the npm floors probe does not run %q", want)
 		}
@@ -650,8 +650,9 @@ func TestProbes_NpmBundledFloorsAreCheckedOfflineFromTheEnvironment(t *testing.T
 // TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse proves the
 // floors are applied after the npm upgrade (which would otherwise restore the
 // vulnerable copies) and before the language-server install that proves npm
-// still works, and that the step verifies what it fetched and refuses a floor
-// npm already meets.
+// still works, that the step verifies what it fetched and refuses a floor
+// npm already meets, and that it no longer limits a floor to a patch release
+// of npm's copy (tar 8 floors npm 12's tar 7).
 func TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse(t *testing.T) {
 	dockerfile := string(Dockerfile)
 	upgradeAt := strings.Index(dockerfile, `npm install -g "npm@${NPM_VERSION}"`)
@@ -665,10 +666,12 @@ func TestDockerfile_RaisesNpmBundledDependenciesBetweenUpgradeAndUse(t *testing.
 		`if [ "$actual" != "$integrity" ]; then`,
 		`at or above the floor $want: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS.`,
 		`no longer bundles $name: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS.`,
-		`is not a patch release of npm's bundled $have.`,
 	} {
 		if !strings.Contains(dockerfile, want) {
 			t.Errorf("the npm floors step is missing %q", want)
 		}
+	}
+	if strings.Contains(dockerfile, `is not a patch release`) {
+		t.Errorf("the npm floors step still refuses a floor past a patch release of npm's copy")
 	}
 }
