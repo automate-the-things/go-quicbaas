@@ -51,7 +51,7 @@ func DoWithLeaderRetry(client *http.Client, newReq func() (*http.Request, error)
 			return 0, nil, attempts, err
 		}
 		body, err = io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return resp.StatusCode, nil, attempts, err
 		}
