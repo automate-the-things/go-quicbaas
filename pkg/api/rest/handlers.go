@@ -1348,16 +1348,18 @@ func serviceFailureFields(r *http.Request, err error) map[string]interface{} {
 // failureLogPath returns the path a service failure log names: the matched
 // route pattern when chi routed the request, otherwise the request path with
 // the segment after "invites" replaced, so an unspent invite token never
-// reaches the log.
+// reaches the log. Matching reads the original path, so a replaced segment
+// never hides the next "invites".
 func failureLogPath(r *http.Request) string {
 	if rctx := chi.RouteContext(r.Context()); rctx != nil {
 		if pattern := rctx.RoutePattern(); pattern != "" {
 			return pattern
 		}
 	}
-	segments := strings.Split(r.URL.Path, "/")
-	for i := 0; i+1 < len(segments); i++ {
-		if segments[i] == "invites" && segments[i+1] != "" {
+	orig := strings.Split(r.URL.Path, "/")
+	segments := append([]string(nil), orig...)
+	for i := 0; i+1 < len(orig); i++ {
+		if orig[i] == "invites" && orig[i+1] != "" {
 			segments[i+1] = "{token}"
 		}
 	}

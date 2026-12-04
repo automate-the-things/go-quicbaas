@@ -47,7 +47,13 @@ import (
 // server. The qrdb proto surface lives in the qrdb.v1 namespace, so it can
 // coexist with the quicbaas.v1 services already registered on the same
 // grpc.Server. Sub-services are conditionally wired based on which
-// implementations are available.
+// implementations are available. The data services (KV, MVCC, batch,
+// transaction, collections and index) resolve the embedded node's
+// per-(tenant, database) registry on each call, and fail closed while the
+// node is absent or sealed. go-qrdb keeps the service registry option
+// appended last, so the data proxy is the registry it uses and it also
+// serves time-series, through the same scoped holder as the time-series
+// registry buildQRDBRegisterOptions supplies.
 //
 // It also registers go-qrdb's qrdb.v1.AuditService (audit query), so the
 // local-only Unix socket, which this server serves when network protocols
@@ -56,9 +62,10 @@ import (
 // registration; go-qrdb confines every query to the caller's tenant.
 func (s *Server) registerQRDBService(grpcServer *ggrpc.Server) {
 	opts := s.buildQRDBRegisterOptions()
+	opts = append(opts, qrdbgrpc.WithRegisterServiceRegistry(newQRDBDataRegistryProxy(s)))
 	qrdbsdk.RegisterGRPCService(grpcServer, nil, nil, opts...)
 	qrdbgrpc.RegisterAuditService(grpcServer, newQRDBAuditSinkProxy(s))
-	s.logger.Info("Registered qrdb.v1.QRDBService (credential/barrier/ceremony/user/user-auth-factor/backup surface) and qrdb.v1.AuditService (audit query) on gRPC server")
+	s.logger.Info("Registered qrdb.v1.QRDBService (data/time-series/credential/barrier/ceremony/user/user-auth-factor/backup surface) and qrdb.v1.AuditService (audit query) on gRPC server")
 }
 
 // buildQRDBRegisterOptions assembles the qrdbsdk.GRPCRegisterOption slice from

@@ -44,11 +44,15 @@ const (
 	// overflowRunnerGate is ci-template v1.48's runs-on for CI Gate: the
 	// preflight `runner` output on github.com, and ci-gate elsewhere.
 	overflowRunnerGate = `${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
-	// preflightRunner is preflight's runs-on (ci-template v1.66): the v1.63
+	// preflightRunner is preflight's runs-on (ci-template v1.76 (b)):
+	// ubuntu-latest on every event. The v1.65/v1.66 CI_RUNNER_POOL=balanced
+	// placement and the CI_PREFLIGHT_RUNS_ON fallback are withdrawn.
+	preflightRunner = hostedRunner
+	// preflightRunnerV166 is the v1.66 expression v1.76 withdrew: the v1.63
 	// expression with the main-only label's value no longer read
-	// (preflightV166Body) when CI_RUNNER_POOL is `balanced`, and the
-	// GitHub-hosted default on every event otherwise, as in v1.64.
-	preflightRunner = "${{ vars.CI_RUNNER_POOL == 'balanced' && (" + preflightV166Body + ") || 'ubuntu-latest' }}"
+	// (preflightV166Body) under CI_RUNNER_POOL=balanced. The mutation tests
+	// put it back to show it is caught.
+	preflightRunnerV166 = "${{ vars.CI_RUNNER_POOL == 'balanced' && (" + preflightV166Body + ") || 'ubuntu-latest' }}"
 	// preflightRunnerV163 is the v1.63 expression: the main-only label for a
 	// push to main with both main labels set, else CI_PREFLIGHT_RUNS_ON or
 	// bigdisk for a push to main and a same-repository pull_request, else
@@ -136,10 +140,9 @@ func runnerProblems(body []byte) []string {
 				problems = append(problems, where+" "+p)
 			}
 		case j.name == "preflight":
-			// v1.66: preflight takes the v1.63 expression, main label unread, under
-			// CI_RUNNER_POOL=balanced and the hosted default otherwise.
+			// v1.76: preflight runs on ubuntu-latest on every event.
 			if j.runsOn.Value != preflightRunner {
-				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; preflight runs on the ci-template v1.66 expression (the v1.63 one with the main label unread under CI_RUNNER_POOL=balanced, else ubuntu-latest)")
+				problems = append(problems, where+" runs on "+strconv.Quote(j.runsOn.Value)+"; preflight runs on ubuntu-latest on every event (ci-template v1.76)")
 			}
 		case isOverflowRunner(j.runsOn.Value):
 		case strings.Contains(j.runsOn.Value, "${{"):
@@ -240,13 +243,13 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"preflight's v1.63 runs-on on another job", coverage(preflightRunnerV163), "job coverage runs on an expression"},
 		{"preflight's v1.63 runs-on put back", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", preflightRunnerV163)
-		}, "; preflight runs on the ci-template v1.66 expression"},
-		{"preflight's v1.64 ubuntu-latest put back", func(b string) string {
-			return replaceJobRunner(t, b, "preflight", "ubuntu-latest")
-		}, "job preflight runs on \"ubuntu-latest\"; preflight runs on the ci-template v1.66 expression"},
+		}, "; preflight runs on ubuntu-latest on every event"},
+		{"preflight's v1.66 runs-on put back", func(b string) string {
+			return replaceJobRunner(t, b, "preflight", preflightRunnerV166)
+		}, "; preflight runs on ubuntu-latest on every event (ci-template v1.76)"},
 		{"preflight on a waived self-hosted label", func(b string) string {
 			return replaceJobRunner(t, b, "preflight", "bigdisk  "+selfHostedWaiver+"oversize: measured 40 GB of disk")
-		}, "job preflight runs on \"bigdisk\"; preflight runs on the ci-template v1.66 expression"},
+		}, "job preflight runs on \"bigdisk\"; preflight runs on ubuntu-latest on every event"},
 		{"a bare waiver", coverage("bigdisk  " + selfHostedWaiver + "needs a big disk"), "names no category"},
 		{"a credential waiver", coverage("bigdisk  " + selfHostedWaiver + "credential: the token is here"), "credential: waiver"},
 		{"a waiver with an empty reason", coverage("bigdisk  " + selfHostedWaiver + "hardware: "), "hardware: waiver with an empty reason"},
@@ -361,10 +364,10 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
 		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
-		// v1.65: preflight's runs-on is preflightRunner; both the bare v1.63
-		// expression and the v1.64 literal ubuntu-latest are regressions.
+		// v1.76: preflight's runs-on is ubuntu-latest; the bare v1.63
+		// expression and the withdrawn v1.66 one are regressions.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},
-		{"preflight", hostedRunner, "job preflight runs on \"ubuntu-latest\""},
+		{"preflight", preflightRunnerV166, "job preflight runs on \"${{ vars.CI_RUNNER_POOL"},
 	} {
 		t.Run(c.job, func(t *testing.T) {
 			mutated := replaceJobRunner(t, body, c.job, c.runsOn)
@@ -782,99 +785,17 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
 		t.Fatal("ci.yml's preflight job has no scalar runs-on")
 	}
-	if !strings.Contains(runsOn.LineComment, "v1.66") {
-		t.Errorf("preflight's runs-on comment is %q; want it to name v1.66", runsOn.LineComment)
+	if !strings.Contains(runsOn.LineComment, "v1.76") {
+		t.Errorf("preflight's runs-on comment is %q; want it to name v1.76", runsOn.LineComment)
 	}
-	// v1.65: without CI_RUNNER_POOL=balanced every row takes ubuntu-latest
-	// (as in v1.64), with CI_PREFLIGHT_RUNS_ON and both main runner labels
-	// set. Under balanced each row takes the v1.63 result in its balanced
-	// column: ubuntu-latest on a push to main with both main labels set
-	// (v1.66: the label's value is never read here), CI_PREFLIGHT_RUNS_ON on
-	// a same-repository pull request, ubuntu-latest everywhere else, merge_group
-	// included (the Dells' runner image refuses it).
-	const hosted = `"ubuntu-latest"`
-	type row struct {
-		name                     string
-		server, event, ref, head string
-		balanced                 string
+	// v1.76 (b): ubuntu-latest on every event, whatever CI_RUNNER_POOL,
+	// CI_PREFLIGHT_RUNS_ON or the main runner labels say; the runs-on reads
+	// no variable at all.
+	if runsOn.Value != hostedRunner {
+		t.Errorf("preflight runs on %q, want %q (ci-template v1.76)", runsOn.Value, hostedRunner)
 	}
-	rows := []row{
-		{"github.com push to main", githubCom, "push", mainRef, "", hosted},
-		{"github.com push to another branch", githubCom, "push", "refs/heads/feature", "", hosted},
-		{"github.com push of a tag", githubCom, "push", "refs/tags/v1.0.0", "", hosted},
-		{"github.com dispatch", githubCom, "workflow_dispatch", mainRef, "", hosted},
-		{"github.com schedule", githubCom, "schedule", mainRef, "", hosted},
-		{"github.com merge_group", githubCom, "merge_group", "refs/heads/gh-readonly-queue/main/pr-7-abc", "", hosted},
-		{"github.com same-repository pull request", githubCom, "pull_request", prRef, "o/r", bigdiskJSON},
-		{"github.com fork pull request", githubCom, "pull_request", prRef, "fork/r", hosted},
-		{"github.com deleted fork pull request", githubCom, "pull_request", prRef, "", hosted},
-		{"github.com same-repository pull_request_target", githubCom, "pull_request_target", mainRef, "o/r", hosted},
-		{"github.com fork pull_request_target", githubCom, "pull_request_target", mainRef, "fork/r", hosted},
-		{"github.com deleted fork pull_request_target", githubCom, "pull_request_target", mainRef, "", hosted},
-		{"off github.com", forge, "push", mainRef, "", hosted},
-	}
-	// eval evaluates runs-on for c with CI_PREFLIGHT_RUNS_ON and both main
-	// labels set, then the override applied (a nil value unsets the key).
-	eval := func(t *testing.T, server, event, ref, head string, override map[string]any) string {
-		t.Helper()
-		ctx := ghContext(server, event, ref, head)
-		vars := ctx["vars"].(map[string]any)
-		vars["CI_PREFLIGHT_RUNS_ON"] = bigdiskJSON
-		vars["CI_MAIN_RUNNER_LABEL"] = "main-l"
-		vars["CI_MAIN_RUNNER_LABEL_DOCKER"] = "main-ld"
-		for k, v := range override {
-			if v == nil {
-				delete(vars, k)
-			} else {
-				vars[k] = v
-			}
-		}
-		v, err := ghEval(runsOn.Value, ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := json.Marshal(v)
-		return string(got)
-	}
-	for _, c := range rows {
-		t.Run("CI_RUNNER_POOL unset/"+c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, nil); got != hosted {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.64, kept by v1.65 without CI_RUNNER_POOL=balanced)", got, hosted)
-			}
-		})
-		t.Run("CI_RUNNER_POOL balanced/"+c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, map[string]any{"CI_RUNNER_POOL": "balanced"}); got != c.balanced {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.66 under CI_RUNNER_POOL=balanced)", got, c.balanced)
-			}
-		})
-	}
-	// Balanced-only rows that vary the vars, so the CI_PREFLIGHT_RUNS_ON and
-	// bigdisk arms are both reached, and a pool other than balanced.
-	const other = `["self-hosted","linux","x64","other"]`
-	for _, c := range []struct {
-		name                     string
-		server, event, ref, head string
-		vars                     map[string]any
-		want                     string
-	}{
-		{"push to main, no main labels, CI_PREFLIGHT_RUNS_ON set", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": nil, "CI_MAIN_RUNNER_LABEL_DOCKER": nil, "CI_PREFLIGHT_RUNS_ON": other}, other},
-		{"push to main, no main labels, CI_PREFLIGHT_RUNS_ON unset", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": nil, "CI_MAIN_RUNNER_LABEL_DOCKER": nil, "CI_PREFLIGHT_RUNS_ON": nil}, bigdiskJSON},
-		{"push to main, only CI_MAIN_RUNNER_LABEL set", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL_DOCKER": nil}, bigdiskJSON},
-		{"same-repository pull request, both main labels, CI_PREFLIGHT_RUNS_ON unset", githubCom, "pull_request", prRef, "o/r",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_PREFLIGHT_RUNS_ON": nil}, bigdiskJSON},
-		{"push to main, both main labels, an invalid label value", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "balanced", "CI_MAIN_RUNNER_LABEL": `bad","label`}, hosted},
-		{"CI_RUNNER_POOL hosted, push to main", githubCom, "push", mainRef, "",
-			map[string]any{"CI_RUNNER_POOL": "hosted"}, hosted},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if got := eval(t, c.server, c.event, c.ref, c.head, c.vars); got != c.want {
-				t.Errorf("preflight runs on %s, want %s (ci-template v1.66)", got, c.want)
-			}
-		})
+	if strings.Contains(runsOn.Value, "${{") {
+		t.Errorf("preflight's runs-on is an expression: %q", runsOn.Value)
 	}
 }
 
