@@ -14,6 +14,7 @@
 package buildgates
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,100 @@ var nonGatingJobs = map[string]bool{
 	"publish-images": true,
 }
 
+// ci-template v1.81's failure-issue job is a reusable-workflow caller
+// (`uses:`) that runs failure-issue.yml on a github.com schedule run, after
+// every other job, CI Gate included. GitHub allows a caller job no runs-on
+// and no timeout-minutes, and since it needs CI Gate it cannot be in CI
+// Gate's needs or checks. Only this job, calling exactly
+// failureIssueWorkflow, is exempt from the gate-needs, check-line, runner
+// and timeout rules; failureIssueProblems holds it to its own.
+const (
+	failureIssueJob      = "failure-issue"
+	failureIssueWorkflow = "./.github/workflows/failure-issue.yml"
+	failureIssueIf       = "${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}"
+	// failureIssueUsesLine is the caller's `uses:` line in ci.yml, which the
+	// refusal cases mutate.
+	failureIssueUsesLine = "    uses: " + failureIssueWorkflow + "\n"
+)
+
+var (
+	jobUsesRe    = regexp.MustCompile(`(?m)^    uses:\s*(.*?)\s*$`)
+	jobIfLineRe  = regexp.MustCompile(`(?m)^    if: (.*)$`)
+	jobRunsOnRe  = regexp.MustCompile(`(?m)^    runs-on:`)
+	jobTimeoutRe = regexp.MustCompile(`(?m)^    timeout-minutes:`)
+)
+
+// isFailureIssueCaller reports whether a job is ci-template v1.81's
+// failure-issue job calling failure-issue.yml; no other job is exempt.
+func isFailureIssueCaller(name, uses string) bool {
+	return name == failureIssueJob && uses == failureIssueWorkflow
+}
+
+// jobUses returns a job body's one job-level `uses:` value, or "" when it
+// has none or more than one.
+func jobUses(body string) string {
+	m := jobUsesRe.FindAllStringSubmatch(body, -1)
+	if len(m) != 1 {
+		return ""
+	}
+	return m[0][1]
+}
+
+// failureIssueProblems holds ci.yml's v1.81 failure-issue job to its rules:
+// it calls exactly failure-issue.yml, runs on a github.com schedule run only
+// (after every job, whatever they returned), carries no runs-on and no
+// timeout-minutes, and needs every other job once, CI Gate included.
+func failureIssueProblems(order []string, bodies map[string]string) []string {
+	body, ok := bodies[failureIssueJob]
+	if !ok {
+		return []string{fmt.Sprintf("ci.yml has no %s job (ci-template v1.81): a failed schedule run would raise no issue", failureIssueJob)}
+	}
+	var bad []string
+	if u := jobUses(body); u != failureIssueWorkflow {
+		bad = append(bad, fmt.Sprintf("job %s calls %q; want exactly one job-level `uses: %s`", failureIssueJob, u, failureIssueWorkflow))
+	}
+	cond := ""
+	if m := jobIfLineRe.FindStringSubmatch(body); m != nil {
+		cond = m[1]
+	}
+	if cond != failureIssueIf {
+		bad = append(bad, fmt.Sprintf("job %s: if is %q; want %s (a github.com schedule run only)", failureIssueJob, cond, failureIssueIf))
+	}
+	if jobRunsOnRe.MatchString(body) {
+		bad = append(bad, fmt.Sprintf("job %s has a runs-on; a `uses:` caller takes none (failure-issue.yml's own job is hosted)", failureIssueJob))
+	}
+	if jobTimeoutRe.MatchString(body) {
+		bad = append(bad, fmt.Sprintf("job %s has a timeout-minutes; a `uses:` caller takes none (failure-issue.yml's own job carries it)", failureIssueJob))
+	}
+	var others []string
+	for _, j := range order {
+		if j != failureIssueJob {
+			others = append(others, j)
+		}
+	}
+	sort.Strings(others)
+	var needs []string
+	if m := gateNeedsRe.FindAllStringSubmatch(body, -1); len(m) == 1 {
+		needs = splitNeeds(m[0][1])
+	}
+	sort.Strings(needs)
+	if !slices.Equal(needs, others) {
+		bad = append(bad, fmt.Sprintf("job %s: needs %v; want every other job once, %s included: %v", failureIssueJob, needs, gateJobName, others))
+	}
+	return bad
+}
+
+// splitNeeds splits the inside of a `needs: [...]` list.
+func splitNeeds(list string) []string {
+	var needs []string
+	for _, n := range strings.Split(list, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			needs = append(needs, n)
+		}
+	}
+	return needs
+}
+
 // gateNeeds returns the jobs listed in the gate job's `needs: [...]` line.
 func gateNeeds(t *testing.T, gate string) []string {
 	t.Helper()
@@ -75,13 +170,7 @@ func gateNeeds(t *testing.T, gate string) []string {
 		t.Fatalf("%s has no `needs: [...]` line. A gate that depends on nothing "+
 			"reports success the moment the workflow starts.", gateJobName)
 	}
-	var needs []string
-	for _, n := range strings.Split(m[1], ",") {
-		if n = strings.TrimSpace(n); n != "" {
-			needs = append(needs, n)
-		}
-	}
-	return needs
+	return splitNeeds(m[1])
 }
 
 // readFile returns a file's contents or fails the test.
@@ -101,6 +190,17 @@ func readFile(t *testing.T, path string) string {
 // across a blank line.
 func ciJobs(t *testing.T, body string) ([]string, map[string]string) {
 	t.Helper()
+	order, bodies := parseCIJobs(body)
+	if len(order) < 2 {
+		t.Fatalf("found %d jobs in %s; discovery has broken and every assertion "+
+			"below would pass over an empty set", len(order), ciWorkflowPath)
+	}
+	return order, bodies
+}
+
+// parseCIJobs is ciJobs without the test: the jobs in file order and their
+// bodies, for checks that also run on a mutated ci.yml.
+func parseCIJobs(body string) ([]string, map[string]string) {
 	var order []string
 	bodies := map[string]string{}
 	inJobs := false
@@ -137,10 +237,6 @@ func ciJobs(t *testing.T, body string) ([]string, map[string]string) {
 		}
 	}
 	flush()
-	if len(order) < 2 {
-		t.Fatalf("found %d jobs in %s; discovery has broken and every assertion "+
-			"below would pass over an empty set", len(order), ciWorkflowPath)
-	}
 	return order, bodies
 }
 
@@ -166,28 +262,58 @@ func gateChecks(gate string) map[string]string {
 //     (always() on a pull request, !cancelled() otherwise), so an unchecked
 //     dependency is decorative.
 func TestCIGateDependsOnEveryJobAndChecksEveryDependency(t *testing.T) {
-	order, bodies := ciJobs(t, readFile(t, ciWorkflowPath))
+	for _, p := range gateDependencyProblems(readFile(t, ciWorkflowPath)) {
+		t.Error(p)
+	}
+}
+
+// gateDependencyProblems is TestCIGateDependsOnEveryJobAndChecksEveryDependency's
+// check on ci.yml's text. ci-template v1.81: the failure-issue caller of
+// failure-issue.yml (isFailureIssueCaller) needs CI Gate, so it is the one
+// job outside CI Gate's needs and checks besides nonGatingJobs, and
+// failureIssueProblems holds it to its own rules.
+func gateDependencyProblems(body string) []string {
+	order, bodies := parseCIJobs(body)
+	if len(order) < 2 {
+		return []string{fmt.Sprintf("found %d jobs in %s; discovery has broken and every assertion "+
+			"below would pass over an empty set", len(order), ciWorkflowPath)}
+	}
 	gate, ok := bodies[gateJobName]
 	if !ok {
-		t.Fatalf("ci.yml has no %q job. Branch protection requires the single "+
-			"context it publishes (CI / CI Gate).", gateJobName)
+		return []string{fmt.Sprintf("ci.yml has no %q job. Branch protection requires the single "+
+			"context it publishes (CI / CI Gate).", gateJobName)}
 	}
+	m := gateNeedsRe.FindStringSubmatch(gate)
+	if m == nil {
+		return []string{fmt.Sprintf("%s has no `needs: [...]` line. A gate that depends on nothing "+
+			"reports success the moment the workflow starts.", gateJobName)}
+	}
+	needs := splitNeeds(m[1])
+	checks := gateChecks(gate)
 
+	var bad []string
 	var substantive []string
 	for _, j := range order {
+		if isFailureIssueCaller(j, jobUses(bodies[j])) {
+			if slices.Contains(needs, j) {
+				bad = append(bad, fmt.Sprintf("job %s is in %s's needs; it needs %s itself (ci-template v1.81), so it must stay out", j, gateJobName, gateJobName))
+			}
+			if _, ok := checks[j]; ok {
+				bad = append(bad, fmt.Sprintf("job %s has a check line in %s; it runs after %s (ci-template v1.81), so it must have none", j, gateJobName, gateJobName))
+			}
+			continue
+		}
 		if j != gateJobName && !nonGatingJobs[j] {
 			substantive = append(substantive, j)
 		}
 	}
 
-	needs := gateNeeds(t, gate)
-
 	var checked []string
-	for j := range gateChecks(gate) {
+	for j := range checks {
 		checked = append(checked, j)
 	}
 	if len(checked) == 0 {
-		t.Fatal("the CI Gate job runs no `check` lines at all; it passes unconditionally")
+		bad = append(bad, "the CI Gate job runs no `check` lines at all; it passes unconditionally")
 	}
 
 	sort.Strings(substantive)
@@ -195,20 +321,78 @@ func TestCIGateDependsOnEveryJobAndChecksEveryDependency(t *testing.T) {
 	sort.Strings(checked)
 
 	if diff := missing(substantive, needs); len(diff) > 0 {
-		t.Errorf("jobs exist in ci.yml but are NOT in %s's needs: %v\n\n"+
+		bad = append(bad, fmt.Sprintf("jobs exist in ci.yml but are NOT in %s's needs: %v\n\n"+
 			"The gate would report success while these are red. Add each to `needs` "+
-			"AND to a `check` line.", gateJobName, diff)
+			"AND to a `check` line.", gateJobName, diff))
 	}
 	if diff := missing(needs, checked); len(diff) > 0 {
-		t.Errorf("jobs are in %s's needs but have NO `check` line: %v\n\n"+
+		bad = append(bad, fmt.Sprintf("jobs are in %s's needs but have NO `check` line: %v\n\n"+
 			"`needs` only orders execution. The gate's `if:` (always() on a pull request, "+
 			"!cancelled() otherwise) runs it whatever the dependency did, so an unchecked "+
-			"dependency gates nothing.", gateJobName, diff)
+			"dependency gates nothing.", gateJobName, diff))
 	}
 	if diff := missing(checked, needs); len(diff) > 0 {
-		t.Errorf("jobs have a `check` line but are NOT in %s's needs: %v\n\n"+
+		bad = append(bad, fmt.Sprintf("jobs have a `check` line but are NOT in %s's needs: %v\n\n"+
 			"`needs.<job>.result` is empty for a job that is not a dependency, so the "+
-			"check never matches `success` and fails the gate permanently.", gateJobName, diff)
+			"check never matches `success` and fails the gate permanently.", gateJobName, diff))
+	}
+	return append(bad, failureIssueProblems(order, bodies)...)
+}
+
+// TestCIGateFailureIssue_RefusesWhatItMustRefuse shows the v1.81
+// failure-issue exemption is that job's alone, calling failure-issue.yml,
+// and that gateDependencyProblems and gateTierProblems refuse each way out
+// of its rules.
+func TestCIGateFailureIssue_RefusesWhatItMustRefuse(t *testing.T) {
+	src := readFile(t, ciWorkflowPath)
+	if p := gateDependencyProblems(src); len(p) != 0 {
+		t.Fatalf("ci.yml itself has problems: %v", p)
+	}
+	const (
+		gateNeedsLine = "    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]\n"
+		callerNeeds   = "    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, ci-gate]\n"
+		callerUses    = "    uses: " + failureIssueWorkflow + "\n"
+		callerIf      = "    if: " + failureIssueIf + "\n"
+	)
+	for _, c := range []struct{ name, old, new, want string }{
+		{"gate needs failure-issue", gateNeedsLine, strings.Replace(gateNeedsLine, "integration]", "integration, failure-issue]", 1), "job failure-issue is in ci-gate's needs"},
+		{"failure-issue does not need ci-gate", callerNeeds, strings.Replace(callerNeeds, ", ci-gate]", "]", 1), "job failure-issue: needs"},
+		{"failure-issue misses a job", callerNeeds, strings.Replace(callerNeeds, " lint-gates,", "", 1), "job failure-issue: needs"},
+		{"failure-issue needs a job twice", callerNeeds, strings.Replace(callerNeeds, ", ci-gate]", ", ci-gate, lint]", 1), "job failure-issue: needs"},
+		{"failure-issue off the schedule", callerIf, "    if: ${{ always() }}\n", "job failure-issue: if"},
+		{"failure-issue on any github.com event", callerIf, "    if: ${{ always() && github.server_url == 'https://github.com' }}\n", "job failure-issue: if"},
+		{"failure-issue calls another workflow", callerUses, "    uses: ./.github/workflows/scans.yml\n", "NOT in ci-gate's needs: [failure-issue]"},
+		{"failure-issue calls another workflow (own rule)", callerUses, "    uses: ./.github/workflows/scans.yml\n", "job failure-issue calls"},
+		{"failure-issue calls it twice", callerUses, callerUses + callerUses, "NOT in ci-gate's needs: [failure-issue]"},
+		{"failure-issue renamed", "\n  failure-issue:\n", "\n  failure-issue-x:\n", "NOT in ci-gate's needs: [failure-issue-x]"},
+		{"failure-issue dropped", "\n  failure-issue:\n", "\n  failure-issue-x:\n", "has no failure-issue job"},
+		{"failure-issue on a runner", callerUses, "    runs-on: ubuntu-latest\n" + callerUses, "job failure-issue has a runs-on"},
+		{"failure-issue with a timeout", callerUses, "    timeout-minutes: 5\n" + callerUses, "job failure-issue has a timeout-minutes"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if strings.Count(src, c.old) != 1 {
+				t.Fatalf("ci.yml holds %q %d times, want once; update this case", c.old, strings.Count(src, c.old))
+			}
+			p := gateDependencyProblems(strings.Replace(src, c.old, c.new, 1))
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
+	}
+	// The tier check exempts the same caller only.
+	if p := gateTierProblems(src); len(p) != 0 {
+		t.Fatalf("ci.yml itself has tier problems: %v", p)
+	}
+	for _, c := range []struct{ name, old, new string }{
+		{"failure-issue calls another workflow", callerUses, "    uses: ./.github/workflows/scans.yml\n"},
+		{"failure-issue renamed", "\n  failure-issue:\n", "\n  failure-issue-x:\n"},
+	} {
+		t.Run("tiers/"+c.name, func(t *testing.T) {
+			p := gateTierProblems(strings.Replace(src, c.old, c.new, 1))
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, `check line in ci-gate has class ""`) }) {
+				t.Fatalf("want the job's missing class reported, got %v", p)
+			}
+		})
 	}
 }
 
@@ -420,57 +604,70 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 //   - full: the ci-template's full-tier `if:` (fullTierIf).
 //   - nightly: schedule and workflow_dispatch only.
 func TestCIGateTiersMatchTheJobs(t *testing.T) {
-	body := readFile(t, ciWorkflowPath)
-	order, bodies := ciJobs(t, body)
+	for _, p := range gateTierProblems(readFile(t, ciWorkflowPath)) {
+		t.Error(p)
+	}
+}
+
+// gateTierProblems is TestCIGateTiersMatchTheJobs's check on ci.yml's text.
+// ci-template v1.81: the failure-issue caller of failure-issue.yml has no
+// check line and so no class; gateDependencyProblems holds it to its rules.
+func gateTierProblems(body string) []string {
+	order, bodies := parseCIJobs(body)
+	if len(order) < 2 {
+		return []string{fmt.Sprintf("found %d jobs in %s; discovery has broken", len(order), ciWorkflowPath)}
+	}
 	gate := bodies[gateJobName]
+	var bad []string
 
 	if !strings.Contains(body, "\n  CI_FULL_TIER: ${{ "+fullTierExpr+" }}\n") {
-		t.Errorf("ci.yml's env.CI_FULL_TIER is not the ci-template's full tier %q", fullTierExpr)
+		bad = append(bad, fmt.Sprintf("ci.yml's env.CI_FULL_TIER is not the ci-template's full tier %q", fullTierExpr))
 	}
 	if !strings.Contains(gate, "FULL_TIER: ${{ env.CI_FULL_TIER }}") {
-		t.Errorf("%s's FULL_TIER does not read env.CI_FULL_TIER", gateJobName)
+		bad = append(bad, fmt.Sprintf("%s's FULL_TIER does not read env.CI_FULL_TIER", gateJobName))
 	}
 
 	const verdictRun = "needs.preflight.outputs.verdict == 'run'"
 	tiers := gateChecks(gate)
 	for _, j := range order {
-		if j == gateJobName || nonGatingJobs[j] {
+		if j == gateJobName || nonGatingJobs[j] || isFailureIssueCaller(j, jobUses(bodies[j])) {
 			continue
 		}
 		cond := ""
-		if m := regexp.MustCompile(`(?m)^    if: (.*)$`).FindStringSubmatch(bodies[j]); m != nil {
+		if m := jobIfLineRe.FindStringSubmatch(bodies[j]); m != nil {
 			cond = m[1]
 		}
 		switch tiers[j] {
 		case "pr":
 			for _, term := range []string{"docs_only", "lint_gates", "event_name"} {
 				if strings.Contains(cond, term) {
-					t.Errorf("job %q is PR tier but its `if:` tests %s (if: %s); a PR-tier "+
-						"job runs on every event, and %s fails it when skipped", j, term, cond, gateJobName)
+					bad = append(bad, fmt.Sprintf("job %q is PR tier but its `if:` tests %s (if: %s); a PR-tier "+
+						"job runs on every event, and %s fails it when skipped", j, term, cond, gateJobName))
 				}
 			}
 		case "code":
 			if !strings.Contains(cond, "needs.preflight.outputs.docs_only != 'true'") || !strings.Contains(cond, verdictRun) {
-				t.Errorf("job %q is tagged code but its `if:` (%s) does not skip it on a "+
-					"docs-only pull request and on any verdict but run", j, cond)
+				bad = append(bad, fmt.Sprintf("job %q is tagged code but its `if:` (%s) does not skip it on a "+
+					"docs-only pull request and on any verdict but run", j, cond))
 			}
 		case "scoped":
 			if !strings.Contains(cond, "needs.preflight.outputs.lint_gates != 'false'") || !strings.Contains(cond, verdictRun) {
-				t.Errorf("job %q is tagged scoped but its `if:` (%s) is not the lint-gates scope", j, cond)
+				bad = append(bad, fmt.Sprintf("job %q is tagged scoped but its `if:` (%s) is not the lint-gates scope", j, cond))
 			}
 		case "full":
 			if !strings.Contains(cond, fullTierIf) {
-				t.Errorf("job %q is tagged full in %s but its `if:` lacks %s", j, gateJobName, fullTierIf)
+				bad = append(bad, fmt.Sprintf("job %q is tagged full in %s but its `if:` lacks %s", j, gateJobName, fullTierIf))
 			}
 		case "nightly":
 			if !strings.Contains(cond, "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')") {
-				t.Errorf("job %q is tagged nightly but its `if:` (%s) is not schedule and dispatch only", j, cond)
+				bad = append(bad, fmt.Sprintf("job %q is tagged nightly but its `if:` (%s) is not schedule and dispatch only", j, cond))
 			}
 		default:
-			t.Errorf("job %q's check line in %s has class %q; want pr, code, scoped, full or nightly",
-				j, gateJobName, tiers[j])
+			bad = append(bad, fmt.Sprintf("job %q's check line in %s has class %q; want pr, code, scoped, full or nightly",
+				j, gateJobName, tiers[j]))
 		}
 	}
+	return bad
 }
 
 // TestCIIgnoresLabelChanges pins ci.yml's pull_request types without
@@ -518,7 +715,62 @@ const (
 	mainRunKey    = "github.ref == 'refs/heads/main' && github.sha"
 	ciMainPushKey = "github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha)"
 	ciMainRunKey  = "github.ref == 'refs/heads/main' && format('main-{0}', github.event_name)"
+	// ciCancelInProgress is ci.yml's cancel-in-progress since ci-template
+	// v1.81: true on a pull request only, so a superseded pull request run is
+	// cancelled and a push, merge_group or schedule run never is. v1.80's
+	// literal true is refused in ci.yml.
+	ciCancelInProgress = "${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}"
+	// ciConcurrencyBlock is ci.yml's canonical block: the v1.61 group (one
+	// per push to main, one per other main event, one per schedule
+	// repository, one per other ref) and v1.81's cancel-in-progress.
+	ciConcurrencyBlock = "concurrency:\n" +
+		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainPushKey + " || " + ciMainRunKey + " || github.ref }}\n" +
+		"  cancel-in-progress: " + ciCancelInProgress + "\n"
 )
+
+// ciConcurrencyProblems checks ci.yml's text for ciConcurrencyBlock and the
+// v1.61 order of its main keys.
+func ciConcurrencyProblems(body string) []string {
+	var bad []string
+	if !strings.Contains(body, "\n"+ciConcurrencyBlock) {
+		bad = append(bad, fmt.Sprintf("%s lacks the ci-template's (v1.61 group, v1.81 cancel-in-progress) concurrency block:\n%s", ciWorkflowPath, ciConcurrencyBlock))
+	}
+	if _, rest, ok := strings.Cut(body, "\nconcurrency:\n"); ok {
+		group, _, _ := strings.Cut(rest, "\n")
+		push, event := strings.Index(group, ciMainPushKey), strings.Index(group, ciMainRunKey)
+		if push < 0 || event < 0 || push >= event {
+			bad = append(bad, fmt.Sprintf("%s's main concurrency group must give a push to main main-push-{sha} before main-{event} (ci-template v1.61): %s", ciWorkflowPath, group))
+		}
+	}
+	return bad
+}
+
+// TestCIConcurrency_RefusesWhatItMustRefuse: ci.yml's v1.81 cancel is the
+// one accepted; v1.80's literal true, which cancels a merge_group or
+// schedule run, and any expression that drops an event are refused.
+func TestCIConcurrency_RefusesWhatItMustRefuse(t *testing.T) {
+	src := readFile(t, ciWorkflowPath)
+	if p := ciConcurrencyProblems(src); len(p) != 0 {
+		t.Fatalf("ci.yml itself has problems: %v", p)
+	}
+	const cancel = "  cancel-in-progress: " + ciCancelInProgress + "\n"
+	for _, c := range []struct{ name, new string }{
+		{"v1.80 literal true", "  cancel-in-progress: true\n"},
+		{"cancels a schedule run", "  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' }}\n"},
+		{"cancels a merge_group run", "  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}\n"},
+		{"cancels a push run", "  cancel-in-progress: ${{ github.event_name != 'merge_group' && github.event_name != 'schedule' }}\n"},
+		{"never cancels", "  cancel-in-progress: false\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if strings.Count(src, cancel) != 1 {
+				t.Fatalf("ci.yml holds %q %d times, want once; update this case", cancel, strings.Count(src, cancel))
+			}
+			if p := ciConcurrencyProblems(strings.Replace(src, cancel, c.new, 1)); len(p) == 0 {
+				t.Fatal("no problem; want a refusal")
+			}
+		})
+	}
+}
 
 func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 	// The DS-3161 block: Gitea does not evaluate an expression in
@@ -527,24 +779,13 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 	const want = "concurrency:\n" +
 		"  group: ${{ github.workflow }}-${{ github.ref }}-${{ " + mainRunKey + " || 'latest' }}\n" +
 		"  cancel-in-progress: true\n"
-	// ci.yml carries the ci-template's canonical block (v1.61): one group per
-	// push to main, one per other main event, one per schedule repository,
-	// one per other ref.
-	const ciWant = "concurrency:\n" +
-		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainPushKey + " || " + ciMainRunKey + " || github.ref }}\n" +
-		"  cancel-in-progress: true\n"
 	for _, path := range workflowFiles(t) {
 		body := readFile(t, path)
 		if path == ciWorkflowPath {
-			if !strings.Contains(body, "\n"+ciWant) {
-				t.Errorf("%s lacks the ci-template's concurrency block:\n%s", path, ciWant)
-			}
-			if _, rest, ok := strings.Cut(body, "\nconcurrency:\n"); ok {
-				group, _, _ := strings.Cut(rest, "\n")
-				push, event := strings.Index(group, ciMainPushKey), strings.Index(group, ciMainRunKey)
-				if push < 0 || event < 0 || push >= event {
-					t.Errorf("%s's main concurrency group must give a push to main main-push-{sha} before main-{event} (ci-template v1.61): %s", path, group)
-				}
+			// ci.yml carries ciConcurrencyBlock (ci-template v1.61 group,
+			// v1.81 cancel-in-progress).
+			for _, p := range ciConcurrencyProblems(body) {
+				t.Error(p)
 			}
 			continue
 		}
