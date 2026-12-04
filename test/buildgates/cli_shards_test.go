@@ -20,12 +20,17 @@ type cliTestScope int
 
 const (
 	cliInScope    cliTestScope = iota // exactly `integration`: one cli shard runs it
-	cliOutOfScope                     // run outside the cli shards (rag, ollama)
+	cliOutOfScope                     // run outside the cli shards (rag, ollama, untagged unit tests)
 )
 
 // cliOutOfScopeConstraints are the constraints whose cli tests no cli shard
 // runs: the rag and Ollama phases run them with their own -run.
 var cliOutOfScopeConstraints = []string{"integration && rag", "integration && ollama"}
+
+// cliUnitConstraint is what cliFileScope reports for a file with no
+// //go:build line: a unit test of the harness's untagged code, which the unit
+// passes run and no cli shard runs.
+const cliUnitConstraint = "<none>"
 
 // cliFileScope reads the //go:build line of a parsed cli test file.
 func cliFileScope(t *testing.T, path string, f *ast.File) cliTestScope {
@@ -46,13 +51,17 @@ func cliFileScope(t *testing.T, path string, f *ast.File) cliTestScope {
 			expr = e
 		}
 	}
-	got := "<none>"
+	got := cliUnitConstraint
 	if expr != nil {
 		got = expr.String()
 	}
 	switch {
 	case got == "integration":
 		return cliInScope
+	case got == cliUnitConstraint:
+		// No constraint: a unit test of the harness (call_deadline_test.go),
+		// which the unit passes run; no cli shard may run it.
+		return cliOutOfScope
 	case slices.Contains(cliOutOfScopeConstraints, got):
 		return cliOutOfScope
 	}
@@ -193,6 +202,6 @@ func TestCLIShardsCoverEveryTest(t *testing.T) {
 	}
 	sort.Strings(leaked)
 	if len(leaked) > 0 {
-		t.Errorf("rag or Ollama cli tests matched by a cli shard:\n  %s", strings.Join(leaked, "\n  "))
+		t.Errorf("rag, Ollama or untagged unit cli tests matched by a cli shard:\n  %s", strings.Join(leaked, "\n  "))
 	}
 }
