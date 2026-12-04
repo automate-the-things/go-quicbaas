@@ -897,7 +897,8 @@ RUN set -eux; \
     tar -xzf "/tmp/$tarball" -C /tmp/opencode; \
     install -m 0755 /tmp/opencode/opencode /usr/local/bin/opencode; \
     rm -rf "/tmp/$tarball" /tmp/opencode; \
-    test "$(opencode --version)" = "${OPENCODE_VERSION#v}"
+    # opencode 2.x prints "opencode vX.Y.Z"; the check strips that prefix and the v.
+    test "$(opencode --version | sed -e 's/^opencode //' -e 's/^v//')" = "${OPENCODE_VERSION#v}"
 
 # GH, the GitHub CLI, for the GitHub mirror and release work an agent does in
 # this image. FROM THE RELEASE TARBALL, as opencode above: the version and each
