@@ -168,6 +168,23 @@ func TestReadProjectStatus_RedMain(t *testing.T) {
 	assert.Equal(t, statusBinding().Onboarding.Branch(), status.MainBranch)
 }
 
+func TestProjectStatus_FailedBaseCheckWhileOtherRuns(t *testing.T) {
+	now := statusNow()
+	forge := newFakeForge()
+	forge.checks[fakeForgeHeadSHA] = []ForgeCheckRun{
+		{ID: "1", Name: "lint", Status: "completed", Conclusion: "failure", Completed: now},
+		{ID: "2", Name: "test", Status: "in_progress", Started: now},
+	}
+	src, _, _ := statusSources(forge)
+
+	status, err := ReadProjectStatus(context.Background(), src, statusTenant, statusBinding(), now)
+	require.NoError(t, err)
+
+	// Admission has already stopped work on this base; status must say so.
+	assert.Equal(t, CIFailure, status.Main)
+	assert.Contains(t, status.Line(), "main="+string(CIFailure))
+}
+
 func TestReadProjectStatus_GreenMain(t *testing.T) {
 	now := statusNow()
 	forge := newFakeForge()
