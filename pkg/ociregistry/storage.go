@@ -440,7 +440,10 @@ func (s *QuicBaaSStorage) ManifestExists(ctx context.Context, ref string) (bool,
 	}
 
 	key := s.manifestKey(ref)
-	_, found, err := s.getObject(ctx, entityTypeManifest, key)
+	// Read through the client, not getObject: a live record whose bytes
+	// are missing exists, and the no-overwrite guard must not take it as
+	// absent and replace it.
+	_, found, err := s.client.Get(ctx, entityTypeManifest, key)
 	if err != nil {
 		return false, ErrStorageError{Operation: "manifest_exists", Key: ref, Cause: err}
 	}

@@ -1346,3 +1346,45 @@ func TestGetBlob_RefusesBytesThatDoNotMatchTheirDigest(t *testing.T) {
 	_, err = reg.Pull(ctx, "apps/web:v1", PullOptions{})
 	require.Error(t, err)
 }
+
+// bytesMissingManifestClient reports a live manifest record whose bytes are
+// gone once missing is set.
+type bytesMissingManifestClient struct {
+	*mockStorageClient
+	missing atomic.Bool
+}
+
+func (c *bytesMissingManifestClient) Get(ctx context.Context, entityType, key string) ([]byte, bool, error) {
+	if entityType == entityTypeManifest && c.missing.Load() {
+		return nil, false, ObjectBytesMissingError{EntityType: entityType, Key: key, Cause: errors.New("bytes missing")}
+	}
+	return c.mockStorageClient.Get(ctx, entityType, key)
+}
+
+func TestManifestExists_MissingBytesIsAnErrorNotAbsent(t *testing.T) {
+	client := &bytesMissingManifestClient{mockStorageClient: newMockStorageClient()}
+	storage, err := NewQuicBaaSStorage(client)
+	require.NoError(t, err)
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := context.Background()
+
+	const ref = "apps/web:v1"
+	require.NoError(t, reg.Push(ctx, ref, digestImage("first layer", "cfg"), PushOptions{}))
+	before, ok, err := client.mockStorageClient.Get(ctx, entityTypeManifest, storage.manifestKey(ref))
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	client.missing.Store(true)
+	exists, err := storage.ManifestExists(ctx, ref)
+	require.Error(t, err)
+	require.False(t, exists)
+
+	err = reg.Push(ctx, ref, digestImage("second layer", "cfg"), PushOptions{})
+	require.Error(t, err)
+	after, ok, err := client.mockStorageClient.Get(ctx, entityTypeManifest, storage.manifestKey(ref))
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, before, after, "a refused push must not replace the record")
+}
