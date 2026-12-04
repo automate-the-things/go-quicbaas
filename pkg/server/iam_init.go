@@ -709,6 +709,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			c, _ := s.GetQRDBUserAuthFactorServicer().(qrdbsdk.ActiveFactorChecker)
 			return c
 		},
+		Admins: linkGuardAdmins(adminManager),
 	})
 
 	// Create federation manager
@@ -1197,6 +1198,16 @@ func hasSystemAdministrator(ctx context.Context, c *iamComponents, assignments [
 		return false, &FirstBootBootstrapError{Op: "verify bootstrap administrator", Cause: lookupErr}
 	}
 	return false, nil
+}
+
+// linkGuardAdmins hands the link guard the admin-assignment lister. A nil
+// manager stays a nil interface, so the guard fails closed instead of
+// calling a nil pointer.
+func linkGuardAdmins(m *iam.AdminManager) iam.LinkTargetAdminLister {
+	if m == nil {
+		return nil
+	}
+	return m
 }
 
 // reportUnusableAdministrators names every system super-admin grant and why it

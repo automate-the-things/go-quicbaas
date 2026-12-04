@@ -82,6 +82,16 @@ type LinkTargetGuardConfig struct {
 	// is resolved on every check because the store comes up independently
 	// of IAM. A nil resolver, or one returning nil, refuses every link.
 	Factors func() qrdbsdk.ActiveFactorChecker
+	// Admins lists the account's delegated admin assignments. An account with
+	// an active assignment, in any tenant scope, is never linked. Nil refuses
+	// every link.
+	Admins LinkTargetAdminLister
+}
+
+// LinkTargetAdminLister lists delegated admin assignments. AdminManager
+// satisfies it.
+type LinkTargetAdminLister interface {
+	ListAssignments(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error)
 }
 
 // linkTargetGuard refuses a link to the tenant owner, to an account holding a
@@ -183,7 +193,7 @@ func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, 
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 	cfg := g.cfg
-	if cfg.Users == nil || cfg.RoleNames == nil || cfg.Roles == nil || cfg.MFA == nil {
+	if cfg.Users == nil || cfg.RoleNames == nil || cfg.Roles == nil || cfg.MFA == nil || cfg.Admins == nil {
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 	lookupCtx := tenantctx.WithTenant(ctx, tenantID)
@@ -229,6 +239,17 @@ func (g *linkTargetGuard) checkPrivilege(ctx context.Context, tenantID string, u
 			if isAdministrativePermission(admin, p) {
 				return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
 			}
+		}
+	}
+	// Delegated admin assignments grant administrative access outside the
+	// account's roles; any active one refuses the link.
+	assignments, err := g.cfg.Admins.ListAssignments(ctx, ListAdminAssignmentsOptions{UserID: user.ID, ActiveOnly: true})
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalAdministrator, Cause: err}
+	}
+	for _, a := range assignments {
+		if a != nil && a.UserID == user.ID {
+			return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
 		}
 	}
 	return nil
