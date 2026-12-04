@@ -3,6 +3,7 @@ package orchestration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -59,9 +60,10 @@ func (r *TPMAttestingRuntime) readRegister(pcr int, bank string) ([]byte, error)
 // restoreMeasurementLog adopts the stored log once, if it replays to the
 // TPM's current PCR values, and with it the stored launch bindings, so a
 // container launched before a restart is attested with the configuration it
-// was launched with. A load error is returned and retried by the next
-// launch; a log that does not verify or replay is dropped with its
-// bindings (their containers belong to an earlier boot).
+// was launched with. A load error, or a TPM read error while checking the
+// replay, is returned and retried by the next call; only a log that does not
+// verify or replay is dropped with its bindings (their containers belong to
+// an earlier boot).
 func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 	if r.logStore == nil {
 		return nil
@@ -80,7 +82,14 @@ func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 		return fmt.Errorf("load the launch bindings: %w", err)
 	}
 	if len(entries) > 0 {
-		if reason := r.replaysCurrentPCRs(entries); reason != nil {
+		reason := r.replaysCurrentPCRs(entries)
+		var readErr *pcrReadError
+		if errors.As(reason, &readErr) {
+			// The TPM could not be read: the log is not judged, and
+			// the next call retries the restore.
+			return fmt.Errorf("restore the measurement log: %w", reason)
+		}
+		if reason != nil {
 			r.logger.Warnf("measured launch: stored measurement log dropped (%v); measured launches are refused until the launch register is at its reset value", reason)
 		} else if !r.log.adopt(entries) {
 			r.logger.Warnf("measured launch: stored measurement log not restored: the node log already holds entries")
@@ -161,7 +170,7 @@ func (r *TPMAttestingRuntime) replaysCurrentPCRs(entries []MeasurementLogEntry) 
 		}
 		got, err := r.readRegister(reg.pcr, reg.bank)
 		if err != nil {
-			return err
+			return &pcrReadError{PCR: reg.pcr, Bank: reg.bank, Err: err}
 		}
 		if !bytes.Equal(want, got) {
 			return fmt.Errorf("PCR %d (%s) does not replay: a reboot or an unsaved launch", reg.pcr, reg.bank)
@@ -169,6 +178,21 @@ func (r *TPMAttestingRuntime) replaysCurrentPCRs(entries []MeasurementLogEntry) 
 	}
 	return nil
 }
+
+// pcrReadError is a failure to read a register while checking a stored log:
+// the log is not judged by it, so restoreMeasurementLog keeps the log and
+// retries rather than dropping it.
+type pcrReadError struct {
+	PCR  int
+	Bank string
+	Err  error
+}
+
+func (e *pcrReadError) Error() string {
+	return fmt.Sprintf("read PCR %d (%s): %v", e.PCR, e.Bank, e.Err)
+}
+
+func (e *pcrReadError) Unwrap() error { return e.Err }
 
 // saveMeasurementLog writes the whole log. Saves are serialized and each
 // takes its snapshot inside the lock, so a later save never writes an

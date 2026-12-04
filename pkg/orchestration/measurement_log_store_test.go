@@ -150,6 +150,41 @@ func TestMeasurementLogStore_RestartKeepsTheLog(t *testing.T) {
 	replaysTPM(t, store.stored(t), tpm)
 }
 
+func TestMeasurementLogStore_TransientReadRetriesRestore(t *testing.T) {
+	ctx := context.Background()
+	tpm := newFakeHostTPM()
+	store := &memoryLogStore{}
+	rt, _ := newStoredLogRuntime(t, tpm, store)
+	id, err := rt.Run(ctx, configuredTestSpec("configured"))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stored := len(store.stored(t))
+
+	restarted, _ := newStoredLogRuntime(t, tpm, store)
+	tpm.mu.Lock()
+	tpm.readErr = errors.New("transient TPM read failure")
+	tpm.mu.Unlock()
+	if err := restarted.restoreMeasurementLog(ctx); err == nil {
+		t.Fatal("a restore that cannot read the TPM must return the error")
+	}
+	if restarted.logLoaded {
+		t.Fatal("a failed read must leave the restore to be retried")
+	}
+	tpm.mu.Lock()
+	tpm.readErr = nil
+	tpm.mu.Unlock()
+	if err := restarted.restoreMeasurementLog(ctx); err != nil {
+		t.Fatalf("retried restore: %v", err)
+	}
+	if got := len(restarted.log.Entries()); got != stored {
+		t.Fatalf("the restored log holds %d entries, want the stored %d", got, stored)
+	}
+	if _, ok := restarted.launchedConfig(id); !ok {
+		t.Fatal("the retried restore must adopt the stored launch bindings")
+	}
+}
+
 func TestMeasurementLogStore_AttestRestoresBeforeAnyLaunch(t *testing.T) {
 	tpm := newFakeHostTPM()
 	store := &memoryLogStore{}
