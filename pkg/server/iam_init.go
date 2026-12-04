@@ -1966,6 +1966,13 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	}
 	iamServer := grpcapi.NewIAMServer(iamAdapter, s.logger)
 	iamServer.SetInviteOrigin(s.inviteOrigin())
+	// UpdateUser asks this validator for roles:assign when a request names
+	// roles, on every gRPC listener. Without it such requests are refused.
+	if validator, err := s.buildPlatformValidator(ctx); err != nil {
+		s.logger.WithError(err).Warn("IAM gRPC role assignment disabled: platform-token validator unavailable")
+	} else {
+		iamServer.SetRoleAuthorizer(validator)
+	}
 	// The deletion RPCs record the caller's own account as the actor, so they
 	// resolve it the way the REST routes do; without a resolver they refuse.
 	if callers, ok := s.quicBaaSServiceRef().(service.CallerAccountResolver); ok {

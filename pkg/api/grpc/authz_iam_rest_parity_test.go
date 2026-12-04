@@ -55,6 +55,14 @@ var iamRESTParityGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
 	// POST .../policies/validate
 	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
+	// POST .../users/{user_id}/roles. Differs from the REST route grant on
+	// purpose: REST's tenants:create is system-scope, so the gRPC RPC takes
+	// the tenant-scoped roles:assign grant a tenant admin holds.
+	"/quicbaas.iam.v1.IAMService/AssignRole": {"roles", "assign"},
+	// DELETE .../users/{user_id}/roles/{role}. Differs from the REST route
+	// grant on purpose: REST's tenants:delete is system-scope, so the gRPC RPC
+	// takes the tenant-scoped roles:unassign grant a tenant admin holds.
+	"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles", "unassign"},
 	// POST /api/v1/admin/impersonation/start
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
 	// POST .../users/{user_id}/gdpr/consent
@@ -71,6 +79,9 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+	// users:update, as GetUser, ListUsers and DeleteUser take their users
+	// grant; a request naming roles also takes roles:assign.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
