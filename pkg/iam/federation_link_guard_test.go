@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -759,6 +760,71 @@ func assertOneLinkEvent(t *testing.T, l *federationTestAuditLogger, outcome Audi
 	if e.Details["external_subject"] != subject {
 		t.Fatalf("external_subject = %v, want %q", e.Details["external_subject"], subject)
 	}
+}
+
+// TestLinkAccount_PreResolutionRefusalAudited: a link refused because the user
+// or the provider cannot be resolved is still audited, naming the requested
+// IDs and never the external token.
+func TestLinkAccount_PreResolutionRefusalAudited(t *testing.T) {
+	ctx := context.Background()
+	const token = "secret-external-token-xyz"
+
+	assertNoToken := func(t *testing.T, e *AuditEvent) {
+		t.Helper()
+		for k, v := range e.Details {
+			if strings.Contains(fmt.Sprint(v), token) {
+				t.Fatalf("audit detail %q carries the external token", k)
+			}
+		}
+	}
+	oneFailure := func(t *testing.T, l *federationTestAuditLogger, reason string) *AuditEvent {
+		t.Helper()
+		events := linkEvents(l)
+		if len(events) != 1 {
+			t.Fatalf("link audit events = %d, want 1", len(events))
+		}
+		e := events[0]
+		if e.Outcome != AuditOutcomeFailure {
+			t.Fatalf("outcome = %v, want failure", e.Outcome)
+		}
+		if e.Details["reason"] != reason {
+			t.Fatalf("reason = %v, want %q", e.Details["reason"], reason)
+		}
+		assertNoToken(t, e)
+		return e
+	}
+
+	t.Run("unknown user", func(t *testing.T) {
+		m, p, _ := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		l := captureLinkAudit(m)
+		err := m.LinkAccount(ctx, 987654321, "tenant1", p.ID, token)
+		if !errors.Is(err, ErrUserNotFound) {
+			t.Fatalf("error = %v, want ErrUserNotFound", err)
+		}
+		e := oneFailure(t, l, linkRefusalUserNotFound)
+		if e.Details["requested_user_id"] != "987654321" {
+			t.Fatalf("requested_user_id = %v", e.Details["requested_user_id"])
+		}
+		if e.Actor != nil {
+			t.Fatalf("actor = %+v, want none for an unresolved user", e.Actor)
+		}
+	})
+
+	t.Run("unknown provider", func(t *testing.T) {
+		m, _, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		l := captureLinkAudit(m)
+		err := m.LinkAccount(ctx, u.ID, "tenant1", "no-such-provider", token)
+		if !errors.Is(err, ErrProviderNotFound) {
+			t.Fatalf("error = %v, want ErrProviderNotFound", err)
+		}
+		e := oneFailure(t, l, linkRefusalProviderUnavailable)
+		if e.Details["provider_id"] != "no-such-provider" {
+			t.Fatalf("provider_id = %v", e.Details["provider_id"])
+		}
+		if e.Actor == nil || e.Actor.UserID != strconv.FormatUint(u.ID, 10) {
+			t.Fatalf("actor = %+v, want user %d", e.Actor, u.ID)
+		}
+	})
 }
 
 func TestLinkAudit_LinkAccount(t *testing.T) {
