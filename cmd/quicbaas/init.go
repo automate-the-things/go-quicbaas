@@ -562,7 +562,7 @@ func runInitSignCSRCommand(cmd *cobra.Command, _ []string) error {
 	}
 	pins, release, err := resolvePINs(cmd, "init.sign-csr", soPINInput(&initSOPin))
 	if err != nil {
-		return err
+		return formatError(err)
 	}
 	defer release()
 	if !pins.has(0) {

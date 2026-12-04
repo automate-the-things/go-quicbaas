@@ -615,8 +615,6 @@ var barrierToolNames = map[string]struct{}{
 	"qrdb_tenant_update_entitlements":       {},
 }
 
-// isBarrierTool reports whether the given tool name belongs to the barrier
-// surface. Called from ToolRegistry.ExecuteTool's default branch.
 // barrierSOPinSchema and barrierUserPinSchema declare the optional PIN
 // arguments the SDK MCP client sends on the PIN-gated barrier verbs. They
 // are forwarded unchanged into the go-qrdb request.
@@ -631,6 +629,8 @@ var (
 	}
 )
 
+// isBarrierTool reports whether the given tool name belongs to the barrier
+// surface. Called from ToolRegistry.ExecuteTool's default branch.
 func isBarrierTool(name string) bool {
 	_, ok := barrierToolNames[name]
 	return ok
