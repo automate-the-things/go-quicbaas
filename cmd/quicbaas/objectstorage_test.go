@@ -185,10 +185,12 @@ func TestBuildSDKClientOptions_EmbeddedTransport_NoServer(t *testing.T) {
 	defer func() {
 		transport = savedTransport
 		globalTimeout = savedTimeout
-		embeddedServerHolder.Store(nil)
+		// buildSDKClientOptions may start a real embedded server: shut it
+		// down so it frees the process's node slot for later tests.
+		_ = shutdownEmbeddedServer()
 	}()
 
-	embeddedServerHolder.Store(nil)
+	require.NoError(t, shutdownEmbeddedServer())
 	transport = "embedded"
 	globalTimeout = 5 * time.Second
 
