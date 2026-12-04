@@ -293,6 +293,36 @@ func TestQRDBDEKClient_HTTPSRoundTrip(t *testing.T) {
 	}
 }
 
+// TestQRDBDEKClient_RefusesResponseWithoutCiphertext proves encrypt and
+// rewrap return an error, never a zero response, when a 200 carries JSON
+// null or an object with no ciphertext.
+func TestQRDBDEKClient_RefusesResponseWithoutCiphertext(t *testing.T) {
+	for _, body := range []string{"null", "{}"} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		for trName, tr := range tenantRedirectTransports(t, srv) {
+			t.Run(body+"/"+trName, func(t *testing.T) {
+				dek := tr.QRDBDEK()
+				enc, err := dek.TenantDEKEncrypt(context.Background(), &qrdbtransport.TenantDEKEncryptRequest{Plaintext: []byte("p")})
+				if err == nil || enc != nil {
+					t.Errorf("TenantDEKEncrypt on %s = (%v, %v), want (nil, error)", body, enc, err)
+				}
+				rw, err := dek.TenantDEKRewrap(context.Background(), &qrdbtransport.TenantDEKRewrapRequest{Ciphertext: []byte("c")})
+				if err == nil || rw != nil {
+					t.Errorf("TenantDEKRewrap on %s = (%v, %v), want (nil, error)", body, rw, err)
+				}
+			})
+		}
+		srv.Close()
+	}
+}
+
 // qrdbDEKRoundTrip runs the six verbs against TestQRDBDEKClient_HTTPSRoundTrip's
 // server and checks every response body.
 func qrdbDEKRoundTrip(t *testing.T, c *QRDBDEKClient) {
