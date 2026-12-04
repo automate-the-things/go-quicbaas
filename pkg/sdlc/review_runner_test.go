@@ -401,7 +401,7 @@ func TestEvaluateReviewGate_ADraftNeverClears(t *testing.T) {
 	// The gate's half of the same property: even fully approved and green, a
 	// draft may not land.
 	in := GateInput{
-		Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 		AuthorModelFamilies: []string{ModelFamilyAnthropic},
 		Reviews:             []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 		Checks:              []CheckRecord{green("ci", "h")},

@@ -68,6 +68,11 @@ const (
 	// approval never counts, so only another reviewer can clear it.
 	GateBlockedSelfApproval GateBlockReason = "self_approval"
 
+	// GateBlockedOpenerUnknown is an approval on a pull request whose opener
+	// is unknown: the self-approval rule cannot be applied, so it is not
+	// counted.
+	GateBlockedOpenerUnknown GateBlockReason = "opener_unknown"
+
 	// GateBlockedReviewerNotIndependent is an approval from the author's family.
 	GateBlockedReviewerNotIndependent GateBlockReason = "reviewer_not_independent"
 
@@ -223,6 +228,15 @@ func EvaluateReviewGate(in GateInput) GateDecision {
 		}
 	}
 
+	// AN APPROVAL IS NEVER COUNTED WITHOUT A KNOWN OPENER. The self-approval
+	// refusal compares each approver with the account that opened the pull
+	// request; with no opener that comparison cannot be made, so the gate
+	// fails closed rather than counting what might be the author's own.
+	if strings.TrimSpace(in.AuthorLogin) == "" && hasApproval(verdicts) {
+		decision.Reason = GateBlockedOpenerUnknown
+		decision.Detail = "the account that opened the pull request is unknown, so no approval is counted"
+		return decision
+	}
 	independent, excluded, self := countIndependentApprovals(verdicts, in.Policy, in.AuthorModelFamilies, in.AuthorLogin)
 	decision.Approvals = independent
 	if independent < in.Policy.RequiredApprovals {
@@ -387,6 +401,16 @@ func countIndependentApprovals(verdicts []ReviewRecord, policy ReviewPolicy, aut
 		independent++
 	}
 	return independent, excluded, self
+}
+
+// hasApproval reports whether any operative verdict is an approval.
+func hasApproval(verdicts []ReviewRecord) bool {
+	for _, review := range verdicts {
+		if review.Verdict == VerdictApprove {
+			return true
+		}
+	}
+	return false
 }
 
 // latestVerdictsForHead reduces the reviews bound to one head to each
