@@ -119,7 +119,7 @@ type Pins struct {
 	// NpmBundledDependencyFloors raises packages npm bundles in its own
 	// node_modules past a fixed CVE (toolchain.mk's
 	// NPM_BUNDLED_DEPENDENCY_FLOORS): space-separated name@version=integrity
-	// entries, each a patch release of the bundled package, verified against
+	// entries, each newer than npm's bundled copy, verified against
 	// its registry integrity. A build INPUT, so it carries no label.
 	NpmBundledDependencyFloors string
 

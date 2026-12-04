@@ -733,14 +733,14 @@ RUN set -eux; \
 # its own default registry. It is eval'd in every RUN that installs from npm.
 #
 # NPM_BUNDLED_DEPENDENCY_FLOORS replaces packages npm bundles in its own
-# node_modules with the patch release that fixes a CVE the trivy gate reads
+# node_modules with the release that fixes a CVE the trivy gate reads
 # there (toolchain.mk). Each name@version=integrity entry is fetched with
 # `npm pack` -- through the same registry as every other npm fetch here -- its
 # tarball checked against the pinned registry integrity, and unpacked over
 # npm's copy. The build fails when npm already bundles the floor or newer, or
 # no longer bundles the package, so a stale floor cannot outlive the npm
-# release that fixed it; and when a floor is more than a patch release of
-# npm's copy, so npm keeps the major and minor its own dependents declared.
+# release that fixed it.
+# A floor may cross npm's own major (tar 8 under npm 12); the language-server install below and the image probe prove npm still packs and installs.
 # An empty NPM_BUNDLED_DEPENDENCY_FLOORS means npm bundles no copy that needs
 # a floor.
 # The language-server install that follows is the proof npm still works.
@@ -776,10 +776,6 @@ RUN set -eux; \
         have="$(node -p 'require(process.argv[1]).version' "$npm_modules/$name/package.json")"; \
         if [ "$(printf '%s\n%s\n' "$want" "$have" | sort -V | tail -n 1)" = "$have" ]; then \
             echo "npm ${NPM_VERSION} bundles $name $have, at or above the floor $want: drop it from NPM_BUNDLED_DEPENDENCY_FLOORS." >&2; \
-            exit 1; \
-        fi; \
-        if [ "${have%.*}" != "${want%.*}" ]; then \
-            echo "The $name floor $want is not a patch release of npm's bundled $have." >&2; \
             exit 1; \
         fi; \
         tarball="$floors_dir/$(npm pack --silent --pack-destination "$floors_dir" "$spec")"; \

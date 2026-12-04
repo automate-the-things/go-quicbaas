@@ -401,12 +401,13 @@ printf "%s\n" 'package main' '' '// #cgo pkg-config: libcrypto libusb-1.0' '// #
 CGO_ENABLED=1 GOFLAGS=-mod=mod go run . || { echo "a cgo program including openssl/aes.h and libusb-1.0/libusb.h did not build"; exit 1; }`
 
 // npmBundledFloorsProbe proves the build's replacement of npm's own
-// brace-expansion and undici took (toolchain.mk's
+// bundled packages (tar, toolchain.mk) took (toolchain.mk's
 // NPM_BUNDLED_DEPENDENCY_FLOORS): every copy of each floored package under
 // npm's node_modules is at or above its floor, since the trivy gate reads
 // every copy. Then npm itself runs on the replacements: undici loads, and
 // `npm pack` expands a brace glob in "files" (minimatch, through
-// brace-expansion) to exactly the files it names.
+// brace-expansion) to exactly the files it names, then packs and installs a
+// tarball offline (tar).
 const npmBundledFloorsProbe = `modules="$(npm root -g)/npm/node_modules"
 for floor in $EXPECTED_NPM_BUNDLED_DEPENDENCY_FLOORS; do
   name="${floor%@*}"; want="${floor##*@}"
@@ -423,7 +424,11 @@ printf '%s\n' '{"name": "npmprobe", "version": "1.0.0", "files": ["*.{js,md}"]}'
 touch index.js notes.md left-out.txt
 packed="$(npm pack --dry-run --json)"
 case "$packed" in *'"index.js"'*'"notes.md"'*) ;; *) echo "npm pack did not expand *.{js,md}: $packed"; exit 1;; esac
-case "$packed" in *left-out.txt*) echo "npm pack packed a file *.{js,md} excludes: $packed"; exit 1;; esac`
+case "$packed" in *left-out.txt*) echo "npm pack packed a file *.{js,md} excludes: $packed"; exit 1;; esac
+npm pack --silent >/dev/null
+case "$(tar -tzf npmprobe-1.0.0.tgz)" in *package/index.js*) ;; *) echo "npm pack wrote no package/index.js"; exit 1;; esac
+npm install --offline --no-audit --no-fund --prefix /tmp/npmprobe/inst ./npmprobe-1.0.0.tgz >/dev/null || { echo "npm could not install its own packed tarball offline"; exit 1; }
+test -f /tmp/npmprobe/inst/node_modules/npmprobe/index.js || { echo "npm installed npmprobe without index.js"; exit 1; }`
 
 // installProofPackage is the package fullControlProbe installs to prove a
 // worker can install one. It must be a package the image does not carry, or
