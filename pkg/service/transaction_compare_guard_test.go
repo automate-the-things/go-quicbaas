@@ -1,13 +1,24 @@
 package service
 
 import (
+	stderrors "errors"
 	"strconv"
 	"testing"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
+
+// requireQBCode asserts that err is a *errors.QBError carrying code.
+func requireQBCode(t *testing.T, err error, code qberrors.ErrorCode) {
+	t.Helper()
+	var qbErr *qberrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "expected a *errors.QBError, got %T: %v", err, err)
+	assert.Equal(t, code, qbErr.Code, "error: %v", err)
+}
 
 func guardTestKeyOf(entityType string, id uint64) ([]byte, error) {
 	return []byte(entityType + "/" + strconv.FormatUint(id, 10)), nil
