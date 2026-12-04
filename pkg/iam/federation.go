@@ -1263,8 +1263,29 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 	// No existing link - try to link by email if allowed
 	if provider.AllowLinking && email != "" {
-		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, email)
+		// Look the account up by the canonical form of the address the IdP
+		// verified. An address that has no canonical form cannot be linked.
+		lookup, ok := canonicalLinkEmail(email)
+		if !ok {
+			return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, linkRefusalDomain,
+				NewIAMError(ErrLinkTargetIneligible, "iam.federation.process",
+					"the IdP email address cannot be linked", &LinkTargetIneligibleError{}))
+		}
+		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, lookup)
+		if err != nil && !IsUserNotFound(err) && !dberrors.IsNotFound(err) {
+			// Only a confirmed not-found may fall through to provisioning.
+			return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, linkRefusalLookup,
+				NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
+					"failed to look up the account to link", err))
+		}
 		if err == nil && user != nil && user.TenantID == state.TenantID {
+			// The store compares addresses case-insensitively; link only the
+			// mailbox the IdP named, never another spelling of it.
+			if !sameLinkEmail(email, user.Email) {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalEmailMismatch,
+					NewIAMError(ErrLinkTargetIneligible, "iam.federation.process",
+						"the IdP email address does not match the account", &LinkTargetIneligibleError{}))
+			}
 			// Linking by email needs an explicit domain list and an eligible
 			// account, and the role sync below must not make the account
 			// administrative. A refusal ends the login; it never falls

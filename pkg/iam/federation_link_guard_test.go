@@ -1297,3 +1297,81 @@ func TestLink_MappedEmailMustMatchVerifiedEmail(t *testing.T) {
 		}
 	})
 }
+
+// failingEmailLookup fails every lookup by email with an error that is not a
+// not-found.
+type failingEmailLookup struct {
+	UserStorage
+}
+
+func (failingEmailLookup) GetUserByEmail(context.Context, string, string) (*User, error) {
+	return nil, errors.New("user store unavailable")
+}
+
+// loginWithEmail runs a callback whose verified email is the given address.
+func loginWithEmail(t *testing.T, h *callbackHarness, email string) (*FederationResult, error) {
+	t.Helper()
+	stateToken, nonce := h.begin(t)
+	h.idp.idTokenFn = func(issuer string) string {
+		return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) {
+			c["email"] = email
+		})
+	}
+	return h.manager.HandleCallback(h.ctx, stateToken, "auth-code")
+}
+
+func TestCallback_LocalPartCaseDoesNotSelectAnotherMailbox(t *testing.T) {
+	h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
+	l := captureLinkAudit(h.manager)
+
+	res, err := loginWithEmail(t, h, "Alice@acme.com")
+	if !isLinkTargetIneligible(err) {
+		t.Fatalf("HandleCallback err = %v, want ErrLinkTargetIneligible", err)
+	}
+	assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalEmailMismatch, user, "idp|user-1")
+	assertNoLinkByEmail(t, h, user, res)
+}
+
+func TestCallback_IDNALookupLinksPunycodeUser(t *testing.T) {
+	h := newCallbackHarness(t, nil, []string{"role-default"})
+	h.provider.AllowedEmailDomains = []string{"xn--bcher-kva.example"}
+	mustUpdateProvider(t, h)
+	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
+	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
+		ID:       "alice",
+		Email:    "alice@xn--bcher-kva.example",
+		Username: "alice",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	res, err := loginWithEmail(t, h, "alice@bücher.example")
+	if err != nil {
+		t.Fatalf("HandleCallback: %v", err)
+	}
+	if res == nil || res.User == nil || res.User.ID != user.ID || res.Provisioned {
+		t.Fatalf("result = %+v, want a link to user %d", res, user.ID)
+	}
+}
+
+func TestCallback_LinkLookupFailureEndsLogin(t *testing.T) {
+	h := newCallbackHarness(t, nil, []string{"role-default"})
+	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
+	real := h.identityStore.userStorage
+	h.identityStore.userStorage = failingEmailLookup{UserStorage: real}
+	l := captureLinkAudit(h.manager)
+
+	res, err := loginWithEmail(t, h, "alice@acme.com")
+	if err == nil || res != nil {
+		t.Fatalf("HandleCallback = %+v, %v; want an error and no result", res, err)
+	}
+	events := linkEvents(l)
+	if len(events) != 1 || events[0].Details["reason"] != linkRefusalLookup {
+		t.Fatalf("link events = %+v, want one %q refusal", events, linkRefusalLookup)
+	}
+	h.identityStore.userStorage = real
+	if _, err := h.identityStore.GetUserByEmail(h.ctx, h.provider.TenantID, "alice@acme.com"); err == nil {
+		t.Fatal("a failed lookup must provision no user")
+	}
+}

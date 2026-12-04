@@ -327,6 +327,7 @@ const (
 	linkRefusalDisabled       = "linking_disabled"
 	linkRefusalClaims         = "claims_unavailable"
 	linkRefusalMissingSubject = "subject_missing"
+	linkRefusalLookup         = "link_lookup_failed"
 )
 
 // auditLinkRefusal writes the audit event for a refused link and returns err.
