@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -175,9 +176,19 @@ func handleIAMFederationDeleteProvider(ctx context.Context, svc service.QuicBaaS
 	if err != nil {
 		return nil, err
 	}
-	// The embedded transport is not an authorization boundary: the host
-	// process calls the manager directly, so the further grant a linked
-	// provider's delete takes is held.
+	// A call carrying an authenticated subject (one that reached the
+	// embedded dispatcher from a remote caller) takes the further grant a
+	// linked provider's delete needs from that subject's policy. Only the
+	// host's own call, with no subject bound, holds the grant in-process.
+	if _, bound := auth.SubjectFromContext(ctx); bound {
+		decided := iam.WithCallerGrantDecider(ctx, func(ctx context.Context, resource, action string) error {
+			return requireAdminPermission(ctx, svc, "DeleteProvider", resource, action)
+		})
+		if err := mgr.DeleteProvider(decided, tenantID, providerID); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	if err := mgr.DeleteProvider(iam.WithInProcessCaller(ctx), tenantID, providerID); err != nil {
 		return nil, err
 	}
