@@ -379,6 +379,24 @@ func (e *qrdbBackupInvalidError) Error() string {
 	return "backup failed verification: " + strings.Join(e.Errors, "; ")
 }
 
+// qrdbBackupListIncompleteError refuses a durable list in which some
+// backups' metadata could not be read: a partial list would look complete.
+// Its class is Unavailable, so a client may retry.
+type qrdbBackupListIncompleteError struct {
+	Listed, Total int
+}
+
+// Error implements error.
+func (e *qrdbBackupListIncompleteError) Error() string {
+	return fmt.Sprintf("backup list: the metadata of %d of %d backups could not be read; the list is incomplete",
+		e.Total-e.Listed, e.Total)
+}
+
+// ErrorClass maps the refusal to Unavailable.
+func (*qrdbBackupListIncompleteError) ErrorClass() errclass.Class {
+	return errclass.Unavailable
+}
+
 // ListBackups lists the node's durable backups when a durable manager is
 // configured, and otherwise delegates to the node's backup service.
 func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservice.BackupInfo, error) {
@@ -386,6 +404,12 @@ func (p *qrdbBackupServicerProxy) ListBackups(ctx context.Context) ([]qrdbservic
 		list, err := mgr.ListBackups(ctx, 0)
 		if err != nil {
 			return nil, err
+		}
+		// The manager skips backups whose metadata it cannot read but
+		// counts them in TotalCount: answer an error rather than a
+		// partial list a client would take as complete.
+		if list != nil && list.TotalCount > len(list.Backups) {
+			return nil, &qrdbBackupListIncompleteError{Listed: len(list.Backups), Total: list.TotalCount}
 		}
 		infos := []qrdbservice.BackupInfo{}
 		if list != nil {

@@ -311,6 +311,7 @@ type stubDurableBackups struct {
 	opts     []*backup.RestoreOptions
 
 	list       []*backup.Backup
+	listTotal  int // ListBackups' TotalCount when > 0, else len(list)
 	verify     *backup.VerificationResult
 	listErr    error
 	getErr     error
@@ -349,7 +350,11 @@ func (s *stubDurableBackups) ListBackups(_ context.Context, _ int) (*backup.Back
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
-	return &backup.BackupList{Backups: s.list, TotalCount: len(s.list)}, nil
+	total := len(s.list)
+	if s.listTotal > 0 {
+		total = s.listTotal
+	}
+	return &backup.BackupList{Backups: s.list, TotalCount: total}, nil
 }
 
 func (s *stubDurableBackups) GetBackup(_ context.Context, backupID string) (*backup.Backup, error) {
@@ -1149,4 +1154,20 @@ func TestQRDBBackupServicerProxy_ValidateFirstStorageErrorIsNotChecksumMismatch(
 	assert.Equal(t, "bk-1", restoreErr.BackupID)
 	assert.ErrorIs(t, err, cause)
 	assert.Empty(t, durable.restores)
+}
+
+// TestQRDBBackupServicerProxy_ListIncompleteIsAnError pins that a durable
+// list missing backups whose metadata could not be read fails as
+// Unavailable instead of answering a partial list.
+func TestQRDBBackupServicerProxy_ListIncompleteIsAnError(t *testing.T) {
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1"}, {ID: "bk-2"}}, listTotal: 3}
+	p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+
+	got, err := p.ListBackups(context.Background())
+	assert.Nil(t, got)
+	var incomplete *qrdbBackupListIncompleteError
+	require.True(t, errors.As(err, &incomplete), "got %v", err)
+	assert.Equal(t, 2, incomplete.Listed)
+	assert.Equal(t, 3, incomplete.Total)
+	assert.Equal(t, errclass.Unavailable, errclass.Classify(err))
 }
