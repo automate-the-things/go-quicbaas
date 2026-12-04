@@ -118,3 +118,58 @@ func TestSecretsService_ServiceBindingGuardsTheServicesCredentials(t *testing.T)
 		require.NoError(t, err)
 	})
 }
+
+// A network-authenticated system-tenant principal addresses every tenant's
+// secrets by storage path; tenant/<t>/services/<name>/ is checked against
+// tenant <t>'s binding exactly as a caller of <t> is.
+func TestSecretsService_ServiceBindingCoversSystemTenantQualifiedIDs(t *testing.T) {
+	t.Parallel()
+
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	require.NoError(t, err)
+	svc := newSecretsService(mgr, newMockLogger())
+
+	system := tenantctx.WithSystem(context.Background())
+	const web = "spiffe://example.org/tenant/acme/svc/web"
+	seed := func(id string, meta map[string]string) {
+		require.NoError(t, mgr.Store(system, secretsTenantScopedID("acme", id), map[string][]byte{"data": []byte("k-" + id)}, meta))
+	}
+	seed("services/web/binding", map[string]string{serviceBindingMeta: web})
+	seed("services/web/tls", nil)
+	const qualified = "tenant/acme/services/web/tls"
+
+	operator := auth.SubjectIntoContext(system, interfaces.Subject{ID: "operator", Authenticated: true})
+	require.False(t, auth.IsSystemContext(operator))
+
+	t.Run("a system-tenant principal is refused the tenant's service credentials", func(t *testing.T) {
+		_, err := svc.GetSecret(operator, &GetSecretRequest{SecretID: qualified})
+		requireBindingForbidden(t, err)
+		_, err = svc.GetSecret(operator, &GetSecretRequest{SecretID: "/" + qualified})
+		requireBindingForbidden(t, err)
+	})
+
+	t.Run("a system-tenant listing hides them", func(t *testing.T) {
+		for _, prefix := range []string{"", "tenant/", "tenant/acme/", "tenant/acme/services/"} {
+			got, err := svc.ListSecrets(operator, &ListSecretsRequest{Prefix: prefix})
+			if err != nil {
+				continue
+			}
+			for _, s := range got.Secrets {
+				require.False(t, strings.Contains(s.SecretID, "services/web/"), "prefix %q listed %s", prefix, s.SecretID)
+			}
+		}
+	})
+
+	t.Run("the bound workload of the tenant still reads them", func(t *testing.T) {
+		acme := auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "acme"), interfaces.Subject{ID: web, Authenticated: true})
+		got, err := svc.GetSecret(acme, &GetSecretRequest{SecretID: "services/web/tls"})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+	})
+
+	t.Run("an in-process system context still reads them", func(t *testing.T) {
+		got, err := svc.GetSecret(auth.NewSystemContext(system), &GetSecretRequest{SecretID: qualified})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+	})
+}

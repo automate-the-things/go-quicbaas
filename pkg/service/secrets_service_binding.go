@@ -17,6 +17,8 @@ import (
 	"context"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
@@ -55,6 +57,26 @@ func serviceSecretName(secretID string) (name, rel string, ok bool) {
 	return name, rel, name != ""
 }
 
+// serviceBindingScope names the tenant and tenant-relative ID a binding
+// check runs against. A system-tenant caller addresses every tenant's
+// secrets by their storage path, so tenant/<t>/services/<name>/... from it
+// is checked as tenant <t>'s services/<name>/..., exactly as a caller of
+// tenant <t> is.
+func serviceBindingScope(tenantID, secretID string) (string, string) {
+	if !qrdbsdk.IsSystemTenant(tenantID) {
+		return tenantID, secretID
+	}
+	rest, under := strings.CutPrefix(strings.TrimLeft(secretID, "/"), secretsTenantPrefix)
+	if !under {
+		return tenantID, secretID
+	}
+	owner, id, ok := strings.Cut(rest, secretsTenantSeparator)
+	if !ok || owner == "" {
+		return tenantID, secretID
+	}
+	return owner, id
+}
+
 // enforceServiceBinding refuses a verb on a secret under services/<name>/
 // unless the caller is the workload the service's binding names, or an
 // in-process system call. A prefix with no binding is the plane's alone. A
@@ -62,6 +84,7 @@ func serviceSecretName(secretID string) (name, rel string, ok bool) {
 // certificate) is refused to the workload too. secretID is
 // tenant-relative.
 func (s *secretsService) enforceServiceBinding(ctx context.Context, tenantID, secretID, operation string, write bool) error {
+	tenantID, secretID = serviceBindingScope(tenantID, secretID)
 	name, rel, ok := serviceSecretName(secretID)
 	if !ok || auth.IsSystemContext(ctx) {
 		return nil
