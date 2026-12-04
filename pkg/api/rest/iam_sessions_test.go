@@ -2065,7 +2065,7 @@ func TestIAM91_DisableMFA_ServiceNotAvailable(t *testing.T) {
 	req := systemRequest(http.MethodDelete, "/mfa", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	handler.DisableMFA(w, req)
+	handler.DisableMFA(w, asAccountOwner(req))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 

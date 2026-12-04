@@ -339,6 +339,12 @@ func (h *IAMHandler) DisableMFA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Removing another account's second factor keeps the tenant-admin
+	// grant main's route had; a user acting on their own account needs
+	// only the route's users:delete.
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "delete") {
+		return
+	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
 		return

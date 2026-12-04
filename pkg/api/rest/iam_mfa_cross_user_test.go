@@ -33,6 +33,7 @@ type crossUserMFAManager struct {
 	MFAManager
 	begun     int
 	completed int
+	disabled  int
 }
 
 func (m *crossUserMFAManager) BeginEnrollment(_ context.Context, _ uint64, _ string, _ iam.MFAMethod) (*iam.MFAEnrollResponse, error) {
@@ -42,6 +43,11 @@ func (m *crossUserMFAManager) BeginEnrollment(_ context.Context, _ uint64, _ str
 
 func (m *crossUserMFAManager) CompleteEnrollment(_ context.Context, _ uint64, _, _, _ string) error {
 	m.completed++
+	return nil
+}
+
+func (m *crossUserMFAManager) DisableMFA(_ context.Context, _ uint64, _ string) error {
+	m.disabled++
 	return nil
 }
 
@@ -223,4 +229,41 @@ func TestCreateSession_UnwiredAuthorizerIsUnavailable(t *testing.T) {
 
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 	assert.Empty(t, f.svc.sessions.created)
+}
+
+func TestDisableMFA_CrossUserWithUsersDeleteOnlyIsForbidden(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.DisableMFA(w, f.request(crossUserTargetID, ""))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.disabled, "DisableMFA must not run for a refused caller")
+	made := f.authz.made()
+	require.NotEmpty(t, made)
+	sawTenantsDelete := false
+	for _, d := range made {
+		assert.NotEqual(t, "users", d.resource, "the handler must not settle for users:*")
+		if d.resource == "tenants" && d.action == "delete" {
+			sawTenantsDelete = true
+		}
+	}
+	assert.True(t, sawTenantsDelete, "decisions = %+v, want tenants:delete", made)
+}
+
+func TestDisableMFA_CrossUserWithTenantsDeletePasses(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	w := httptest.NewRecorder()
+	f.handler.DisableMFA(w, f.request(crossUserTargetID, ""))
+
+	assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.disabled)
+}
+
+func TestDisableMFA_SelfPassesWithoutTenantsDelete(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.DisableMFA(w, f.request(selfUserID(), ""))
+
+	assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.disabled)
 }

@@ -321,7 +321,7 @@ func TestDisableMFA(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.DisableMFA(w, req)
+		handler.DisableMFA(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "MFA service not available")
