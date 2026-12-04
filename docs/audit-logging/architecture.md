@@ -432,8 +432,10 @@ When limit is reached, oldest events are automatically evicted (FIFO).
 
 - REST list/query requires `audit:query`; the single-event read requires
   `audit:read` (both self-scoped, mapped by the REST PEP). The gRPC
-  `AuditService` methods carry no PEP mapping and are default-deny under
-  `RequireAuthz`
+  `AuditService` methods are mapped by the gRPC PEP onto the same self-scoped
+  permissions (`QueryAuditEvents` `audit:query`, `GetAuditEvent`
+  `audit:read`, `RecordAuditEvent` `audit_events:record`), and go-qrdb's
+  `AuditService/Query` onto `audit:query` in the caller's tenant
 - Export operations require `audit:export` permission
 - Deletion operations require `audit_events:delete` permission (super_admin only by default)
 - Audit events are immutable after creation
