@@ -14,6 +14,7 @@
 package ociregistry
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -665,4 +666,13 @@ func (e *WrappedError) Error() string {
 // Unwrap returns the wrapped cause.
 func (e *WrappedError) Unwrap() error {
 	return e.Err
+}
+
+// IsNotFound reports whether err says a blob, manifest or image does not
+// exist, as opposed to a storage failure while looking for it.
+func IsNotFound(err error) bool {
+	var blob BlobNotFoundError
+	var manifest ManifestNotFoundError
+	var image ImageNotFoundError
+	return errors.As(err, &blob) || errors.As(err, &manifest) || errors.As(err, &image)
 }
