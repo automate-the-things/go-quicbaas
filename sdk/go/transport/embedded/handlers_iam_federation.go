@@ -15,10 +15,9 @@ package embedded
 
 import (
 	"context"
-
 	"fmt"
-	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
