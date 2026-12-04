@@ -350,8 +350,9 @@ func TestExecuteIAMFederationUpdateProvider(t *testing.T) {
 	minimalArgs := map[string]interface{}{"id": "google", "tenant_id": "t1"}
 	runFederationToolCases(t, (*ToolRegistry).executeIAMFederationUpdateProvider, []federationToolCase{
 		{
-			name: "success with every field",
-			mgr:  &mockFederationManager{},
+			name:    "every field without roles:assign is refused",
+			wantErr: true,
+			mgr:     &mockFederationManager{},
 			args: map[string]interface{}{
 				"id":             "google",
 				"tenant_id":      "t1",
