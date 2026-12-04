@@ -1751,8 +1751,8 @@ jobs:
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
           # release, publish or nightly workflow in .github/workflows/. Here also ci,
           # which holds the required CI Gate, and worker-image and
-          # worker-image-variants, which publish the worker images CI runs on.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants"]
+          # worker-image-variants, which publish the worker images CI runs on, and toolchain-image (v1.77), which publishes the toolchain image.
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
@@ -2460,8 +2460,8 @@ jobs:
           # (InfoSec Y-3): the review workflow(s), the automerge workflow and every
           # release, publish or nightly workflow in .github/workflows/. Here also ci,
           # which holds the required CI Gate, and worker-image and
-          # worker-image-variants, which publish the worker images CI runs on.
-          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants"]
+          # worker-image-variants, which publish the worker images CI runs on, and toolchain-image (v1.77), which publishes the toolchain image.
+          PROTECTED = ["code-review", "qwen-review", "automerge", "release", "nightly", "ci", "worker-image", "worker-image-variants", "toolchain-image"]
           # CI_FILE and GATE_JOB: the CI workflow and its gate job, whose `needs` list
           # on main must still name jobs that exist at the head (InfoSec Y-4).
           CI_FILE = ".github/workflows/ci.yml"
