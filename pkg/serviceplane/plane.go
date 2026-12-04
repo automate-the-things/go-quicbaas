@@ -270,9 +270,11 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		next.Grants[k] = ref
 	}
 	next.Cleanup, next.UpdatedAt = true, p.now()
+	// Each settlement write gets its own settleCtx: a slow revoke between
+	// them must not spend the bound of the next write.
 	sctx, cancel := settleCtx(ctx)
-	defer cancel()
 	cur, err = p.store.swap(sctx, string(VerbUndeploy), cur, &next)
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -299,7 +301,9 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 			}
 		}
 		step.UpdatedAt = p.now()
+		sctx, cancel := settleCtx(ctx)
 		st, err := p.store.swap(sctx, string(VerbUndeploy), cur, &step)
+		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("revoke %s: checkpoint: %w", k, err))
 			break
@@ -311,6 +315,8 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 		// record out of start, resume and restart.
 		return p.settleNext(ctx, VerbUndeploy, cur, &next, ErrGrant, errors.Join(errs...))
 	}
+	sctx, cancel = settleCtx(ctx)
+	defer cancel()
 	return p.store.remove(sctx, string(VerbUndeploy), &next)
 }
 
@@ -807,8 +813,9 @@ func (p *Plane) checkpoint(ctx context.Context, verb Verb, cur *stored, base *Se
 	return p.store.swap(sctx, string(verb), cur, &next)
 }
 
-// settleTimeout bounds a cleanup or settlement write.
-const settleTimeout = 10 * time.Second
+// settleTimeout bounds a cleanup or settlement write. A variable only so a
+// test can shorten it.
+var settleTimeout = 10 * time.Second
 
 // settleCtx is the context cleanup and settlement run on: ctx's values
 // without its cancellation, bounded by settleTimeout, so a request cancelled

@@ -516,6 +516,24 @@ func TestUndeploy_HaltsRevokesInReverseAndRemoves(t *testing.T) {
 	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrNotFound)
 }
 
+func TestUndeploy_SlowRevokesDoNotSpendTheNextWritesBound(t *testing.T) {
+	prev := settleTimeout
+	settleTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { settleTimeout = prev })
+
+	f := newFixture(t)
+	f.deploy(t, "web")
+	for _, k := range GrantKinds {
+		f.grants[k].revokeDelay = 2 * settleTimeout
+	}
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy with revokes slower than the settle bound: %v", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", "web"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("undeployed service still stored: %v", err)
+	}
+}
+
 func TestUndeploy_AFailedRevokeKeepsTheServiceHalted(t *testing.T) {
 	f := newFixture(t)
 	f.deploy(t, "web")
