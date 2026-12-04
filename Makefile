@@ -1468,11 +1468,14 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # runs DEVCONTAINER_BUILD's compose and plain docker build paths the same way.
 # scripts/reap-stale-ci-stacks_test.sh proves the reaper removes a cancelled
 # run's orphaned stack volumes and that the Integration job tears its stack
-# down through the integration compose file.
+# down through the integration compose file. scripts/ci-buildx-builder_test.sh
+# proves the self-hosted image builder pins BuildKit by digest, is named per
+# job, and is removed at the end of every job that creates it, even on failure.
 check-ci-image-cache: ## Prove ci-image-cache.sh's registry cache path against stub docker
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
+	@bash scripts/ci-buildx-builder_test.sh
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
