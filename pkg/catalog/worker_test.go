@@ -5055,8 +5055,9 @@ func TestRetention_DeleteFromLocation_DeleteError(t *testing.T) {
 	defer w.Stop()
 
 	// A failed location delete is returned and the catalog entry stays,
-	// so the next scan retries.
-	err = w.ProcessRetentionTask("test-key")
+	// so the next scan retries. ProcessRetentionTask only logs the
+	// failure, so executeRetention is called for the error.
+	err = w.executeRetention(&RetentionTask{Key: "test-key"})
 	if err == nil {
 		t.Fatal("expected the location delete error to be returned")
 	}
@@ -5114,7 +5115,9 @@ func TestRetention_ArchiveOnlyCopyKeepsEntry(t *testing.T) {
 	w.Start(ctx)
 	defer w.Stop()
 
-	if err := w.ProcessRetentionTask("test-key"); err == nil {
+	// ProcessRetentionTask only logs a failed task; executeRetention
+	// returns the error.
+	if err := w.executeRetention(&RetentionTask{Key: "test-key"}); err == nil {
 		t.Fatal("retention of an entry with an archive-only copy must fail")
 	}
 	if _, err := catalog.Get(ctx, "test-key"); err != nil {
