@@ -973,9 +973,15 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, err
 	}
 
-	if _, err := prepareTenantContext(ctx); err != nil {
+	tenantID, err := prepareTenantContext(ctx)
+	if err != nil {
 		return nil, err
 	}
+
+	// A tenant caller repairs only its own objects: its key is scoped to its
+	// tenant like every object method, so another tenant's object is not
+	// found. The system scope ("") uses the key as given.
+	catalogKey := osTenantScopedKey(tenantID, req.Key)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -986,7 +992,7 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 	}).Debug("repairing object")
 
 	// Get catalog entry
-	entry, err := s.catalogMgr.Get(ctx, req.Key)
+	entry, err := s.catalogMgr.Get(ctx, catalogKey)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("repair_object", "not_found").Inc()

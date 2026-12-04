@@ -1237,6 +1237,50 @@ func TestRepairObject_ServiceClosed(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestRepairObject_OtherTenantObjectIsNotFound(t *testing.T) {
+	svc, catalogMgr, backendMgr := createTestAdminService(t)
+
+	// Different bytes, so a repair would overwrite the replica.
+	storage1 := newObjstoreMockStorage()
+	storage1.objects["obj-ref-1"] = []byte("good")
+
+	storage2 := newObjstoreMockStorage()
+	storage2.objects["obj-ref-2"] = []byte("stale")
+
+	backendMgr.AddBackend("primary", storage1, &catalog.BackendConfig{Type: "local", Enabled: true})
+	backendMgr.AddBackend("replica", storage2, &catalog.BackendConfig{Type: "local", Enabled: true})
+
+	catalogMgr.entries["tenant/tenant-b/shared-key"] = &catalog.CatalogEntry{
+		Key: "tenant/tenant-b/shared-key",
+		PrimaryStore: catalog.StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+		},
+		Replicas: []catalog.StoreLocation{
+			{Store: "replica", ObjectRef: "obj-ref-2"},
+		},
+	}
+
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	for _, key := range []string{"tenant/tenant-b/shared-key", "shared-key"} {
+		resp, err := svc.RepairObject(ctxA, &RepairObjectRequest{Key: key})
+		require.Error(t, err, key)
+		assert.Nil(t, resp, key)
+		var qbErr *dberrors.QBError
+		require.ErrorAs(t, err, &qbErr, key)
+		assert.Equal(t, dberrors.ErrNotFound, qbErr.Code, key)
+	}
+	assert.Equal(t, []byte("stale"), storage2.objects["obj-ref-2"])
+
+	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	resp, err := svc.RepairObject(ctxB, &RepairObjectRequest{Key: "shared-key"})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Success)
+	assert.Equal(t, "shared-key", resp.Key)
+	assert.Contains(t, resp.RepairedLocations, "replica")
+}
+
 // =============================================================================
 // CompactBackend Tests
 // =============================================================================
