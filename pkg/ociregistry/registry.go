@@ -417,7 +417,7 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	// Refuse an existing reference before encrypting or signing; the check
 	// is repeated under the reference locks before anything is published.
 	if !opts.AllowOverwrite {
-		exists, err := r.storage.ManifestExists(ctx, ref)
+		exists, err := r.storage.ManifestExists(ctx, pinnedStorageRef(ref))
 		if err != nil {
 			return err
 		}
@@ -499,6 +499,13 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 		return err
 	}
 	name, tagRef := splitPushRef(ref)
+	// A digest-pinned reference names its manifest: refuse a body that
+	// hashes to anything else before any lock, blob or record write.
+	if want := pushRefDigest(ref); want != "" {
+		if got := sha256Digest(body); got != want {
+			return DigestMismatchError{Expected: want, Actual: got}
+		}
+	}
 	unlockDigest := r.refLocks.lock(refJoin(name, sha256Digest(body)))
 	defer unlockDigest()
 	if tagRef != "" {
@@ -566,6 +573,27 @@ func splitPushRef(ref string) (name, tagRef string) {
 	}
 	name, _ = splitOCIRef(ref)
 	return name, ref
+}
+
+// pushRefDigest returns the digest a push reference pins
+// (name@sha256:<hex> or name:sha256:<hex>), or "" for a tag reference.
+func pushRefDigest(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		return ref[i+1:]
+	}
+	if i := strings.Index(ref, ":sha256:"); i >= 0 {
+		return ref[i+1:]
+	}
+	return ""
+}
+
+// pinnedStorageRef maps name@sha256:<hex> to the digest record's key,
+// name:sha256:<hex>; any other reference is returned unchanged.
+func pinnedStorageRef(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		return refJoin(ref[:i], ref[i+1:])
+	}
+	return ref
 }
 
 // signManifest signs m's signing payload for ref with keyID (the default
@@ -672,6 +700,8 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 	if err := validateImageRef(ref); err != nil {
 		return nil, err
 	}
+	// A digest-pinned name@sha256:<hex> is stored as name:sha256:<hex>.
+	ref = pinnedStorageRef(ref)
 	if r.storage == nil {
 		return nil, StorageNotConfiguredError{Op: "Pull"}
 	}

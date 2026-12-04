@@ -15,7 +15,6 @@ package ociregistry
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strconv"
@@ -199,12 +198,13 @@ func TestObjectStorage_DigestReferenceRoundTrip(t *testing.T) {
 	require.NoError(t, reg.Push(ctx, "apps/web:v1", signTestImage(nil, layer), PushOptions{}))
 	stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
 	require.NoError(t, err)
-	body, err := json.Marshal(stored)
-	require.NoError(t, err)
-	digest := sha256Digest(body)
+	// The pinned reference names the digest of the published body.
+	digest := stored.ContentDigest
+	require.NotEmpty(t, digest)
 
 	ref := "apps/web@" + digest
-	require.NoError(t, reg.Push(ctx, ref, signTestImage(nil, layer), PushOptions{}))
+	// The tag push already wrote this digest record; republish it.
+	require.NoError(t, reg.Push(ctx, ref, signTestImage(nil, layer), PushOptions{AllowOverwrite: true}))
 	img, err := reg.Pull(ctx, ref, PullOptions{})
 	require.NoError(t, err)
 	require.Len(t, img.Layers, 1)

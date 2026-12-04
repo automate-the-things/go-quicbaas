@@ -959,6 +959,32 @@ func TestPutManifestByTag_ListsTagOnceAndFindsReferrer(t *testing.T) {
 	assert.Equal(t, referrerDigest, refs[0].Digest)
 }
 
+// A digest-pinned push publishes only the manifest that digest names.
+func TestRegistryPush_PinnedDigestMustMatchManifest(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+
+	wrong := "apps/web@sha256:" + strings.Repeat("0", 64)
+	err := reg.Push(ctx, wrong, digestImage("pinned layer", "cfg"), PushOptions{})
+	var mismatch DigestMismatchError
+	require.True(t, errors.As(err, &mismatch), "got %v", err)
+	assert.Equal(t, "sha256:"+strings.Repeat("0", 64), mismatch.Expected)
+	_, err = reg.Pull(ctx, wrong, PullOptions{})
+	require.Error(t, err)
+
+	// The same image pushed by tag names the right digest.
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", digestImage("pinned layer", "cfg"), PushOptions{}))
+	stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+	require.NoError(t, err)
+	require.Equal(t, mismatch.Actual, stored.ContentDigest)
+
+	pinned := "apps/web@" + stored.ContentDigest
+	require.NoError(t, reg.Push(ctx, pinned, digestImage("pinned layer", "cfg"), PushOptions{AllowOverwrite: true}))
+	img, err := reg.Pull(ctx, pinned, PullOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, stored.ContentDigest, img.Manifest.ContentDigest)
+}
+
 func TestRegistryClose_PushBlockedOnSemaphore(t *testing.T) {
 	cfg := validTestConfig()
 	cfg.MaxConcurrentPushes = 1
