@@ -406,8 +406,11 @@ func TestObjectStoreClient_BackendKeyNotFound(t *testing.T) {
 	digest := sha256Digest([]byte("x"))
 	_, err = storage.GetBlob(ctx, digest)
 	assert.ErrorAs(t, err, &BlobNotFoundError{})
+	// A catalog entry whose bytes are missing is not an absent manifest:
+	// the no-overwrite guard must not replace it.
 	exists, err := storage.ManifestExists(ctx, "apps/web:v2")
-	require.NoError(t, err)
+	assert.ErrorAs(t, err, &ErrStorageError{})
+	assert.ErrorAs(t, err, &ObjectBytesMissingError{})
 	assert.False(t, exists)
 	exists, err = storage.BlobExists(ctx, digest)
 	require.NoError(t, err)
