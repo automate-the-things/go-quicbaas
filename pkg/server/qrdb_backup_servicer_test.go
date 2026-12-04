@@ -310,14 +310,16 @@ type stubDurableBackups struct {
 	restores []string
 	opts     []*backup.RestoreOptions
 
-	list       []*backup.Backup
-	listTotal  int // ListBackups' TotalCount when > 0, else len(list)
-	verify     *backup.VerificationResult
-	listErr    error
-	getErr     error
-	deleteErr  error
-	verifyErr  error
-	restoreErr error
+	list      []*backup.Backup
+	listTotal int // ListBackups' TotalCount when > 0, else len(list)
+
+	compression backup.CompressionType // DefaultCompression's answer; "" means none
+	verify      *backup.VerificationResult
+	listErr     error
+	getErr      error
+	deleteErr   error
+	verifyErr   error
+	restoreErr  error
 
 	data       map[string]bool // HasBackupData's answer per ID
 	hasDataErr error           // HasBackupData's error
@@ -343,6 +345,13 @@ func (s *stubDurableBackups) RestoreBackup(_ context.Context, backupID string, o
 	s.restores = append(s.restores, backupID)
 	s.opts = append(s.opts, opts)
 	return s.restoreErr
+}
+
+func (s *stubDurableBackups) DefaultCompression() backup.CompressionType {
+	if s.compression == "" {
+		return backup.CompressionNone
+	}
+	return s.compression
 }
 
 func (s *stubDurableBackups) ListBackups(_ context.Context, _ int) (*backup.BackupList, error) {
@@ -1170,4 +1179,27 @@ func TestQRDBBackupServicerProxy_ListIncompleteIsAnError(t *testing.T) {
 	assert.Equal(t, 2, incomplete.Listed)
 	assert.Equal(t, 3, incomplete.Total)
 	assert.Equal(t, errclass.Unavailable, errclass.Classify(err))
+}
+
+// TestQRDBBackupServicerProxy_CreateCompressionHonouredOrRefused pins that a
+// requested compression other than the manager's is refused and writes no
+// object, and that the manager's own compression is honoured.
+func TestQRDBBackupServicerProxy_CreateCompressionHonouredOrRefused(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.config.Backup.DefaultCompression = "zstd"
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+	ctx := context.Background()
+	storeDir := filepath.Join(srv.config.Storage.DataDir, "backups")
+
+	_, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{Compression: qrdbservice.CompressionNone})
+	var optErr *qrdbBackupOptionUnsupportedError
+	require.True(t, errors.As(err, &optErr), "got %v", err)
+	assert.Equal(t, "compression", optErr.Option)
+	assert.Zero(t, countBackupFiles(t, storeDir), "a refused create must write no object")
+
+	info, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{Compression: qrdbservice.CompressionType("zstd")})
+	require.NoError(t, err)
+	assert.NotEmpty(t, info.ID)
 }
