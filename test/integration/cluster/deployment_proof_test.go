@@ -144,7 +144,7 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 
 	// Smoke: a write on node1 is read back from the other two.
 	key := fmt.Sprintf("deployment-proof-%d", time.Now().UnixNano())
-	value := []byte("one build, " + commit)
+	value := dpSmokeValue(commit)
 	kvPut(t, urls[0], key, value)
 	for _, url := range urls[1:] {
 		waitForKey(t, url, key)
@@ -208,10 +208,15 @@ func TestDeploymentProof_AfterLeaderStop(t *testing.T) {
 		newLeader, newLeaderURL, state.leaderNodeID)
 
 	// The write made before the stop survives on both survivors.
-	want := kvGet(t, survivors[0], state.key)
-	require.NotNil(t, want, "key %s written before the stop is gone from %s", state.key, survivors[0])
-	waitForKey(t, survivors[1], state.key)
-	assert.Equal(t, want, kvGet(t, survivors[1], state.key), "the survivors serve different values for %s", state.key)
+	// The expected bytes are the ones the formation phase wrote, so two
+	// survivors agreeing on a wrong value still fail.
+	commit := os.Getenv(deploymentProofCommitEnv)
+	require.NotEmpty(t, commit, "%s must be set; run 'make integration-test-cluster-failover'", deploymentProofCommitEnv)
+	want := dpSmokeValue(commit)
+	for _, url := range survivors {
+		waitForKey(t, url, state.key)
+		assert.Equal(t, want, kvGet(t, url, state.key), "survivor %s serves another value for %s", url, state.key)
+	}
 
 	// The survivors accept and replicate a new write.
 	key := fmt.Sprintf("deployment-proof-after-stop-%d", time.Now().UnixNano())
@@ -240,6 +245,13 @@ func dpNodeURLs(t *testing.T) []string {
 		urls = append(urls, url)
 	}
 	return urls
+}
+
+// dpSmokeValue is the value the formation phase writes and the leader-stop
+// phase expects back: the formation phase asserts that commit equals
+// QUICBAAS_EXPECTED_COMMIT, so both phases derive it from that variable.
+func dpSmokeValue(commit string) []byte {
+	return []byte("one build, " + commit)
 }
 
 // dpGetJSON decodes one GET response from a node into out.
