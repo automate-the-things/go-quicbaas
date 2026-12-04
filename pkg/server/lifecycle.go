@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1651,9 +1652,22 @@ func (s *Server) startBackupManager() error {
 	// the manager creates its own scratch subdirectory; on close the
 	// manager removes only that subdirectory, never the work directory, so
 	// backups an earlier release kept there survive.
-	storageConfig := map[string]string{
-		"path":   filepath.Join(s.config.Storage.DataDir, "backups"),
-		"prefix": "backups",
+	//
+	// backup.storage_backend names an entry of object_storage.backends when
+	// one exists: that entry's type and settings (bucket, credentials, path)
+	// are used. Otherwise the name is itself the backend type.
+	storageConfig := map[string]string{}
+	if named := s.config.ObjectStorage.Backends[storageBackend]; named != nil {
+		storageBackend = named.Type
+		if named.Config != nil {
+			storageConfig = maps.Clone(named.Config)
+		}
+	}
+	if storageConfig["prefix"] == "" {
+		storageConfig["prefix"] = "backups"
+	}
+	if strings.EqualFold(storageBackend, "local") && storageConfig["path"] == "" {
+		storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
 	}
 
 	// Determine compression type
