@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
@@ -314,4 +316,83 @@ func TestCreateUser_WithoutRolesNeedsNoRolesAssign(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, created.Roles)
 	assert.Empty(t, f.authz.made(), "a create that assigns no role consulted roles:assign")
+}
+
+// createVictim stores a second user in acme for the cross-user tests; the
+// fixture's caller, mallory, is not them.
+func (f *roleAssignFixture) createVictim(t *testing.T) *iam.User {
+	t.Helper()
+	victim, err := f.identity.CreateUser(context.Background(), "acme",
+		iam.CreateUserOptions{Email: "victim@acme.com", Username: "victim", AuthMethods: []string{"piv"}})
+	require.NoError(t, err)
+	return victim
+}
+
+// updateUserID updates userID as mallory, authenticated by user ID, so the
+// self-or-tenant-admin check can tell self from another user.
+func (f *roleAssignFixture) updateUserID(userID uint64, body string) *httptest.ResponseRecorder {
+	req := f.request(http.MethodPut, body,
+		map[string]string{"tenant_id": "acme", "user_id": strconv.FormatUint(userID, 10)})
+	ctx := auth.SubjectIntoContext(req.Context(), interfaces.Subject{
+		ID:            "mallory",
+		Authenticated: true,
+		UserID:        f.user.ID,
+		IDKind:        interfaces.SubjectIDUserID,
+	})
+	w := httptest.NewRecorder()
+	f.handler.UpdateUser(w, req.WithContext(ctx))
+	return w
+}
+
+func (f *roleAssignFixture) storedUser(t *testing.T, userID uint64) *iam.User {
+	t.Helper()
+	user, err := f.identity.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	return user
+}
+
+func TestUpdateUser_CrossUserAuthMethodsWithoutTenantsCreateIsForbidden(t *testing.T) {
+	f := newRoleAssignFixture(t, true)
+	victim := f.createVictim(t)
+
+	w := f.updateUserID(victim.ID, `{"auth_methods":["webauthn"]}`)
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Equal(t, []string{"piv"}, f.storedUser(t, victim.ID).AuthMethods)
+}
+
+func TestUpdateUser_CrossUserEmailWithoutTenantsCreateIsForbidden(t *testing.T) {
+	f := newRoleAssignFixture(t, true)
+	victim := f.createVictim(t)
+
+	w := f.updateUserID(victim.ID, `{"email":"mallory2@acme.com"}`)
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Equal(t, "victim@acme.com", f.storedUser(t, victim.ID).Email)
+}
+
+func TestUpdateUser_CrossUserAuthMethodsWithTenantsCreatePasses(t *testing.T) {
+	f := newRoleAssignFixture(t, false)
+	victim := f.createVictim(t)
+
+	w := f.updateUserID(victim.ID, `{"auth_methods":["webauthn"]}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, []string{"webauthn"}, f.storedUser(t, victim.ID).AuthMethods)
+}
+
+func TestUpdateUser_SelfEmailPassesWithoutTenantsCreate(t *testing.T) {
+	f := newRoleAssignFixture(t, true)
+
+	w := f.updateUserID(f.user.ID, `{"email":"mallory2@acme.com"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "mallory2@acme.com", f.storedUser(t, f.user.ID).Email)
+	assert.Empty(t, f.authz.made(), "a self email change consulted the authorizer")
+}
+
+func TestUpdateUser_CrossUserNameNeedsNoTenantsCreate(t *testing.T) {
+	f := newRoleAssignFixture(t, true)
+	victim := f.createVictim(t)
+
+	w := f.updateUserID(victim.ID, `{"name":"Victim"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "Victim", f.storedUser(t, victim.ID).Name)
+	assert.Empty(t, f.authz.made(), "a name-only update consulted the authorizer")
 }

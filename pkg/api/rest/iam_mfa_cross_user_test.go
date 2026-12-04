@@ -34,6 +34,24 @@ type crossUserMFAManager struct {
 	begun     int
 	completed int
 	disabled  int
+	cancelled int
+	started   int
+	verified  int
+}
+
+func (m *crossUserMFAManager) CancelEnrollment(_ context.Context, _ uint64, _, _ string) error {
+	m.cancelled++
+	return nil
+}
+
+func (m *crossUserMFAManager) BeginChallenge(_ context.Context, _ uint64, _, _ string) (*iam.MFAChallenge, error) {
+	m.started++
+	return &iam.MFAChallenge{ID: "chal", ExpiresAt: time.Now().Add(time.Minute)}, nil
+}
+
+func (m *crossUserMFAManager) VerifyChallenge(_ context.Context, _ uint64, _, _, _ string) (*iam.MFAVerifyResponse, error) {
+	m.verified++
+	return &iam.MFAVerifyResponse{Success: true}, nil
 }
 
 func (m *crossUserMFAManager) BeginEnrollment(_ context.Context, _ uint64, _ string, _ iam.MFAMethod) (*iam.MFAEnrollResponse, error) {
@@ -266,4 +284,113 @@ func TestDisableMFA_SelfPassesWithoutTenantsDelete(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
 	assert.Equal(t, 1, f.svc.mfa.disabled)
+}
+
+const (
+	crossUserChallengeBody = `{"session_token":"tok"}`
+	crossUserVerifyBody    = `{"challenge_id":"chal","code":"123456"}`
+)
+
+// cancelRequest is f.request with the enrollment ID the cancel route carries.
+func (f *crossUserFixture) cancelRequest(userID string) *http.Request {
+	req := f.request(userID, "")
+	chi.RouteContext(req.Context()).URLParams.Add("enrollment_id", "enr")
+	return req
+}
+
+// requireDecision asserts the authorizer was asked for resource:action.
+func requireDecision(t *testing.T, f *crossUserFixture, resource, action string) {
+	t.Helper()
+	made := f.authz.made()
+	require.NotEmpty(t, made)
+	for _, d := range made {
+		if d.resource == resource && d.action == action {
+			return
+		}
+	}
+	t.Fatalf("decisions = %+v, want %s:%s", made, resource, action)
+}
+
+func TestCancelMFAEnrollment_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.CancelMFAEnrollment(w, f.cancelRequest(crossUserTargetID))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.cancelled, "CancelEnrollment must not run for a refused caller")
+	requireDecision(t, f, "tenants", "delete")
+}
+
+func TestCancelMFAEnrollment_CrossUserWithTenantsDeletePasses(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	w := httptest.NewRecorder()
+	f.handler.CancelMFAEnrollment(w, f.cancelRequest(crossUserTargetID))
+
+	assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.cancelled)
+}
+
+func TestCancelMFAEnrollment_SelfPassesWithoutTenantsDelete(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.CancelMFAEnrollment(w, f.cancelRequest(selfUserID()))
+
+	assert.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.cancelled)
+}
+
+func TestBeginMFAChallenge_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.started, "BeginChallenge must not run for a refused caller")
+	requireDecision(t, f, "tenants", "create")
+}
+
+func TestBeginMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	w := httptest.NewRecorder()
+	f.handler.BeginMFAChallenge(w, f.request(crossUserTargetID, crossUserChallengeBody))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.started)
+}
+
+func TestBeginMFAChallenge_SelfPassesWithoutTenantsCreate(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.BeginMFAChallenge(w, f.request(selfUserID(), crossUserChallengeBody))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.started)
+}
+
+func TestVerifyMFAChallenge_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.VerifyMFAChallenge(w, f.request(crossUserTargetID, crossUserVerifyBody))
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.verified, "VerifyChallenge must not run for a refused caller")
+	requireDecision(t, f, "tenants", "create")
+}
+
+func TestVerifyMFAChallenge_CrossUserWithTenantsCreatePasses(t *testing.T) {
+	f := newCrossUserFixture(t, false)
+	w := httptest.NewRecorder()
+	f.handler.VerifyMFAChallenge(w, f.request(crossUserTargetID, crossUserVerifyBody))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.verified)
+}
+
+func TestVerifyMFAChallenge_SelfPassesWithoutTenantsCreate(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	w := httptest.NewRecorder()
+	f.handler.VerifyMFAChallenge(w, f.request(selfUserID(), crossUserVerifyBody))
+
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.svc.mfa.verified)
 }

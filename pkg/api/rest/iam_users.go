@@ -446,6 +446,12 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if disables && !h.authorizeUserWrite(w, r, tenantID, "users", "disable") {
 		return
 	}
+	// Changing another user's email or sign-in methods is a credential change,
+	// which needs the tenant admin grant; a user may change their own.
+	if (req.Email != nil || req.AuthMethods != nil) &&
+		!h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
 
 	// Update user
 	opts := iam.UpdateUserOptions{

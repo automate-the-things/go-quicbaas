@@ -1071,11 +1071,7 @@ func (k *kvService) Get(ctx context.Context, req *GetRequest) (*GetResponse, err
 			k.svc.metrics.requestsTotal.With("Get", "error").Inc()
 			k.svc.metrics.errorsByType.With("raft_error").Inc()
 		}
-		return nil, &errors.QBError{
-			Code: errors.ErrRaft,
-			Op:   "service.Get",
-			Err:  err,
-		}
+		return nil, qrdbFailure("service.Get", err)
 	}
 
 	// Parse result
