@@ -224,7 +224,7 @@ func TestCancelMFAEnrollment(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.CancelMFAEnrollment(w, req)
+		handler.CancelMFAEnrollment(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "tenant ID, user ID, and enrollment ID are required")
@@ -243,7 +243,7 @@ func TestCancelMFAEnrollment(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.CancelMFAEnrollment(w, req)
+		handler.CancelMFAEnrollment(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "MFA service not available")
@@ -343,7 +343,7 @@ func TestBeginMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.BeginMFAChallenge(w, req)
+		handler.BeginMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "tenant ID and user ID are required")
@@ -362,7 +362,7 @@ func TestBeginMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.BeginMFAChallenge(w, req)
+		handler.BeginMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid JSON")
@@ -382,7 +382,7 @@ func TestBeginMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.BeginMFAChallenge(w, req)
+		handler.BeginMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "session_token is required")
@@ -402,7 +402,7 @@ func TestBeginMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.BeginMFAChallenge(w, req)
+		handler.BeginMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "MFA service not available")
@@ -424,7 +424,7 @@ func TestVerifyMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.VerifyMFAChallenge(w, req)
+		handler.VerifyMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "tenant ID and user ID are required")
@@ -443,7 +443,7 @@ func TestVerifyMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.VerifyMFAChallenge(w, req)
+		handler.VerifyMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "invalid JSON")
@@ -463,7 +463,7 @@ func TestVerifyMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.VerifyMFAChallenge(w, req)
+		handler.VerifyMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "challenge_id and code are required")
@@ -483,7 +483,7 @@ func TestVerifyMFAChallenge(t *testing.T) {
 		req = req.WithContext(callerRouteContext(req.Context(), rctx))
 		w := httptest.NewRecorder()
 
-		handler.VerifyMFAChallenge(w, req)
+		handler.VerifyMFAChallenge(w, asAccountOwner(req))
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "MFA service not available")

@@ -348,6 +348,26 @@ func TestBatchGet_WithoutKVGetIsRefusedNotNotFound(t *testing.T) {
 	assert.Nil(t, resp, "a refusal must never be reported as Found:false")
 }
 
+func TestGet_WithoutKVGetIsForbiddenNotRaft(t *testing.T) {
+	tr := newAuthorizingTransport()
+	tr.data["user:1"] = []byte("one")
+	svc := newAuthorizingService(t, tr)
+
+	resp, err := svc.Get(tenantctx.WithSystem(context.Background()), &GetRequest{EntityType: "user", ID: 1})
+	requirePermissionRefusal(t, err)
+	assert.Nil(t, resp)
+}
+
+func TestGet_WithKVGetReadsValue(t *testing.T) {
+	tr := newAuthorizingTransport(permKVGet)
+	tr.data["user:1"] = []byte("one")
+	svc := newAuthorizingService(t, tr)
+
+	resp, err := svc.Get(tenantctx.WithSystem(context.Background()), &GetRequest{EntityType: "user", ID: 1})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("one"), resp.Data)
+}
+
 func TestBatchGet_KVGetGrantAloneReads(t *testing.T) {
 	// The caller holds kv:get only: each key is read with go-qrdb's KV Get,
 	// never through an atomic batch.

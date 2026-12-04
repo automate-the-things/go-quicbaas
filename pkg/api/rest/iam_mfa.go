@@ -259,6 +259,9 @@ func (h *IAMHandler) CancelMFAEnrollment(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "delete") {
+		return
+	}
 
 	mfaMgr, err := h.getMFAManager(ctx)
 	if err != nil {
@@ -384,6 +387,9 @@ func (h *IAMHandler) BeginMFAChallenge(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
 
 	var req MFAChallengeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -435,6 +441,9 @@ func (h *IAMHandler) VerifyMFAChallenge(w http.ResponseWriter, r *http.Request) 
 	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
 		return
 	}
 

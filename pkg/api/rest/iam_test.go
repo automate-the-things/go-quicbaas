@@ -1397,7 +1397,7 @@ func TestDeep_CancelMFAEnrollment_NilManager(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/mfa/enroll", strings.NewReader(`{"user_id":"u1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001", "enrollment_id": "e1"})
 	w := httptest.NewRecorder()
-	h.CancelMFAEnrollment(w, r)
+	h.CancelMFAEnrollment(w, asAccountOwner(r))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -1407,7 +1407,7 @@ func TestDeep_CancelMFAEnrollment_ManagerError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/mfa/enroll", strings.NewReader(`{"user_id":"u1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001", "enrollment_id": "e1"})
 	w := httptest.NewRecorder()
-	h.CancelMFAEnrollment(w, r)
+	h.CancelMFAEnrollment(w, asAccountOwner(r))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 
@@ -1457,7 +1457,7 @@ func TestDeep_BeginMFAChallenge_NilManager(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/mfa/challenge", strings.NewReader(`{"session_token":"tok1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.BeginMFAChallenge(w, r)
+	h.BeginMFAChallenge(w, asAccountOwner(r))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -1467,7 +1467,7 @@ func TestDeep_BeginMFAChallenge_ManagerError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/mfa/challenge", strings.NewReader(`{"session_token":"tok1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.BeginMFAChallenge(w, r)
+	h.BeginMFAChallenge(w, asAccountOwner(r))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 
@@ -1477,7 +1477,7 @@ func TestDeep_VerifyMFAChallenge_NilManager(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/mfa/verify", strings.NewReader(`{"challenge_id":"ch1","code":"123456"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.VerifyMFAChallenge(w, r)
+	h.VerifyMFAChallenge(w, asAccountOwner(r))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -1487,7 +1487,7 @@ func TestDeep_VerifyMFAChallenge_ManagerError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/mfa/verify", strings.NewReader(`{"challenge_id":"ch1","code":"123456"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.VerifyMFAChallenge(w, r)
+	h.VerifyMFAChallenge(w, asAccountOwner(r))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 
