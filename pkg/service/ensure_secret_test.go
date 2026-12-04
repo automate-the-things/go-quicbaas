@@ -88,6 +88,30 @@ func TestServiceEnsureSecret_GenerateThenRead(t *testing.T) {
 	}
 }
 
+// TestServiceEnsureSecret_PlainGetReadsEnsuredValue proves a plain GetSecret
+// returns the bytes EnsureSecret generated and stored under its own field.
+func TestServiceEnsureSecret_PlainGetReadsEnsuredValue(t *testing.T) {
+	svc := newServiceForEnsureTest(t)
+	ctx := systemTenantCtx()
+
+	const id = "tenants/test/nodes/n1/secrets/platform/plain-read"
+	ensured, err := svc.EnsureSecret(ctx, &EnsureSecretRequest{
+		SecretID: id,
+		Length:   16,
+		Encoding: secrets.EncodingNumeric,
+	})
+	if err != nil {
+		t.Fatalf("EnsureSecret: %v", err)
+	}
+	got, err := svc.GetSecret(ctx, &GetSecretRequest{SecretID: id})
+	if err != nil {
+		t.Fatalf("GetSecret after EnsureSecret: %v", err)
+	}
+	if string(got.Data) != string(ensured.Data) {
+		t.Fatalf("GetSecret returned %q, want the ensured %q", got.Data, ensured.Data)
+	}
+}
+
 // TestServiceEnsureSecret_SpecMismatch verifies that a follow-up call
 // with a different length or encoding is a hard error, not a silent
 // rotation.
