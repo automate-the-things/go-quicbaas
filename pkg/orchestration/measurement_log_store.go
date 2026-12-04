@@ -89,11 +89,12 @@ func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 			// the next call retries the restore.
 			return fmt.Errorf("restore the measurement log: %w", reason)
 		}
-		if reason != nil {
+		switch {
+		case reason != nil:
 			r.logger.Warnf("measured launch: stored measurement log dropped (%v); measured launches are refused until the launch register is at its reset value", reason)
-		} else if !r.log.adopt(entries) {
+		case !r.log.adopt(entries):
 			r.logger.Warnf("measured launch: stored measurement log not restored: the node log already holds entries")
-		} else {
+		default:
 			r.adoptLaunchBindings(bindings)
 		}
 	}
