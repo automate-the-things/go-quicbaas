@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 
+	authmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
@@ -98,6 +99,8 @@ type fakeModuleTokenAuthorizer struct {
 	subject   string
 	userID    uint64
 	tenant    string
+	// err, when set, is returned by Validate instead of checking the token.
+	err error
 }
 
 func (f *fakeModuleTokenAuthorizer) authenticate(token string) (*platformtoken.AuthorizedContext, error) {
@@ -125,6 +128,9 @@ func (f *fakeModuleTokenAuthorizer) Authorize(_ context.Context, token, required
 }
 
 func (f *fakeModuleTokenAuthorizer) Validate(_ context.Context, token, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	return f.authenticate(token)
 }
 
@@ -432,6 +438,66 @@ func TestServer_AuthenticateHTTP_GarbageToken(t *testing.T) {
 	var invalid *platformtoken.InvalidTokenError
 	if !errors.As(err, &invalid) {
 		t.Errorf("error = %v, want *platformtoken.InvalidTokenError", err)
+	}
+	if identity != nil {
+		t.Errorf("identity = %+v, want nil", identity)
+	}
+}
+
+// TestServer_AuthenticateHTTP_LivenessUnavailable pins that a token liveness
+// check which could not reach the store is refused as a retryable "store
+// unavailable" (503), while a revoked or disabled token stays a 401.
+func TestServer_AuthenticateHTTP_LivenessUnavailable(t *testing.T) {
+	srv := newModuleSupportServer(t)
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "good-token", subject: "alice", tenant: "tenant-a",
+		err: &platformtoken.LivenessCheckError{Cause: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrLeaderNotAvailable}},
+	}
+
+	req := httptest.NewRequest("GET", "/api/v1/kms/keys", nil)
+	req.Header.Set("Authorization", "Bearer good-token")
+
+	identity, err := srv.AuthenticateHTTP(req)
+	if err == nil {
+		t.Fatal("expected an error when the liveness store is unavailable")
+	}
+	var unavailable *authmw.StoreUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Errorf("error = %T %v, want *authmw.StoreUnavailableError", err, err)
+	}
+	if got := authmw.ClassifyAuthError(err); got != authmw.AuthFailureUnavailable {
+		t.Errorf("ClassifyAuthError = %v, want AuthFailureUnavailable", got)
+	}
+	if identity != nil {
+		t.Errorf("identity = %+v, want nil", identity)
+	}
+
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "good-token", subject: "alice", tenant: "tenant-a",
+		err: &platformtoken.TokenInactiveError{Subject: "alice"},
+	}
+	identity, err = srv.AuthenticateHTTP(req)
+	if err == nil {
+		t.Fatal("expected an error for an inactive token")
+	}
+	if errors.As(err, &unavailable) {
+		t.Errorf("inactive token error = %v, must not be *authmw.StoreUnavailableError", err)
+	}
+	if identity != nil {
+		t.Errorf("identity = %+v, want nil", identity)
+	}
+
+	// A liveness check that found the tenant gone is a refusal, not an outage.
+	srv.moduleAuthorizer = &fakeModuleTokenAuthorizer{
+		wantToken: "good-token", subject: "alice", tenant: "tenant-a",
+		err: &platformtoken.LivenessCheckError{Cause: &qrdbsdk.QRDBError{Code: qrdbsdk.ErrNotFound}},
+	}
+	identity, err = srv.AuthenticateHTTP(req)
+	if err == nil {
+		t.Fatal("expected an error for a not-found liveness cause")
+	}
+	if errors.As(err, &unavailable) {
+		t.Errorf("not-found liveness error = %v, must not be *authmw.StoreUnavailableError", err)
 	}
 	if identity != nil {
 		t.Errorf("identity = %+v, want nil", identity)

@@ -23,9 +23,9 @@ GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
 GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
-TRIVY_VERSION := v0.76.2
-TRIVY_SHA256_X86_64 := bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
-TRIVY_SHA256_AARCH64 := ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+TRIVY_VERSION := v0.77.0
+TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
 GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
@@ -34,13 +34,13 @@ SHELLCHECK_VERSION := v0.11.0
 SHELLCHECK_SHA256_X86_64 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_AARCH64 := 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
 # opencode, the ACP agent CLI the worker image carries; the SHA-256s of its release tarballs change with its version.
-OPENCODE_VERSION := v1.19.6
-OPENCODE_SHA256_X86_64 := 47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057
-OPENCODE_SHA256_AARCH64 := 5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac
+OPENCODE_VERSION := v2.4.4
+OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
+OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
 # gh, the GitHub CLI the worker image carries.
-GH_VERSION := v2.106.0
-GH_SHA256_X86_64 := a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
-GH_SHA256_AARCH64 := 5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
+GH_VERSION := v2.106.1
+GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
@@ -49,17 +49,17 @@ PROTOC_SHA256_AARCH64 := 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f
 PROTOC_GEN_GO_VERSION := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
-SERENA_DEPENDENCY_FLOORS := urllib3>=2.8.0 filelock>=4.2.1 mcp>=1.30.0,<2
+SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
 # Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
-NODE_VERSION := v26.10.0
-NODE_SHA256_X86_64 := ca70e9e349de048b9522abb3adc05b3bd6f43c5ffd3ec57916c7da292f59f022
-NODE_SHA256_AARCH64 := 7a6353f63eb3d04765004b4adf172616243e4522434635cb1d26288658b04ab5
+NODE_VERSION := v26.14.0
+NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
 # Optional floors for packages npm bundles; empty when absent.
-UV_VERSION := 0.13.10
-UV_SHA256_X86_64 := bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
-UV_SHA256_AARCH64 := 14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
+UV_VERSION := 0.13.12
+UV_SHA256_X86_64 := 0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+UV_SHA256_AARCH64 := 33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
 
 # The language servers Serena drives, baked into the image.
 PYRIGHT_VERSION := 1.1.414
