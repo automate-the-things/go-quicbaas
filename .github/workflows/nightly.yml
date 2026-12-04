@@ -1,4 +1,13 @@
 # nightly-template: v1.0 (customized). Known-red and long-horizon jobs, off the push path.
+# nightly-template v1.14 changes taken (2026-12-04, Tenant Agent order 12:40Z,
+# ci-template v1.81): a failed job is never silent. The new `failure-issue`
+# job needs every other job and, on every schedule or dispatch run on main on
+# github.com, calls failure-issue.yml v1: a failed run opens or updates the
+# workflow's ONE issue, labelled `main-fix` and `task:ready`, on the milestone
+# "Dev complete"; the next green run closes it.
+# This repository's nightly has no `scans` job (its scans.yml keeps its own
+# schedule), so no scan issue is linked.
+# `issues: write` is on that job only. The other jobs are unchanged.
 
 name: Nightly
 
@@ -128,3 +137,14 @@ jobs:
 
       - name: Run the Go SDK integration harness
         run: make integration-test-sdk-go
+
+  # v1.14: a failed nightly job is never silent (failure-issue.yml v1).
+  failure-issue:
+    name: Failure issue
+    needs: [fips, trivy, worker-toolchain-currency, sdk-go-integration]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
