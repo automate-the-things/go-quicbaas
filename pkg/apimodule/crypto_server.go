@@ -56,6 +56,12 @@ var errNodeSignUnserved = status.Error(codes.Unimplemented,
 // requested KeyVersion, so serving them would newly expose signing on a
 // stale key. Until the backend resolves the signing key version, the node
 // answers both RPCs Unimplemented.
+//
+// None of this applies to a Unix-socket peer (isUnixPeer). Crypto was served
+// to Unix-socket peers by the plain grpcapi.CryptoServer before it was mounted
+// for TCP peers, and the Unix SDK calls every one of these methods, so a
+// Unix-socket peer is served each of them by the embedded server unchanged.
+// The refusals above cover only the peers that reach Crypto over TCP gRPC.
 type nodeCryptoServer struct {
 	*grpcapi.CryptoServer
 }
@@ -66,17 +72,17 @@ type nodeCryptoServer struct {
 var errNodeDataKeyContextUnsupported = status.Error(codes.InvalidArgument,
 	"context (additional authenticated data) is not supported for data-key generation on the node")
 
-// GenerateDataKey refuses a non-empty context; see nodeCryptoServer.
+// GenerateDataKey is served to Unix-socket peers as before; any other peer gets InvalidArgument for a non-empty context; see nodeCryptoServer.
 func (s nodeCryptoServer) GenerateDataKey(ctx context.Context, req *pb.GenerateDataKeyRequest) (*pb.GenerateDataKeyResponse, error) {
-	if len(req.GetContext()) > 0 {
+	if len(req.GetContext()) > 0 && !isUnixPeer(ctx) {
 		return nil, errNodeDataKeyContextUnsupported
 	}
 	return s.CryptoServer.GenerateDataKey(ctx, req)
 }
 
-// GenerateWrappedDataKey refuses a non-empty context; see nodeCryptoServer.
+// GenerateWrappedDataKey is served to Unix-socket peers as before; any other peer gets InvalidArgument for a non-empty context; see nodeCryptoServer.
 func (s nodeCryptoServer) GenerateWrappedDataKey(ctx context.Context, req *pb.GenerateWrappedDataKeyRequest) (*pb.GenerateWrappedDataKeyResponse, error) {
-	if len(req.GetContext()) > 0 {
+	if len(req.GetContext()) > 0 && !isUnixPeer(ctx) {
 		return nil, errNodeDataKeyContextUnsupported
 	}
 	return s.CryptoServer.GenerateWrappedDataKey(ctx, req)
@@ -84,23 +90,35 @@ func (s nodeCryptoServer) GenerateWrappedDataKey(ctx context.Context, req *pb.Ge
 
 var _ pb.CryptoServer = nodeCryptoServer{}
 
-// GenerateHMAC is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) GenerateHMAC(context.Context, *pb.HMACRequest) (*pb.HMACResponse, error) {
+// GenerateHMAC is served to Unix-socket peers as before; any other peer gets Unimplemented; see nodeCryptoServer.
+func (s nodeCryptoServer) GenerateHMAC(ctx context.Context, req *pb.HMACRequest) (*pb.HMACResponse, error) {
+	if isUnixPeer(ctx) {
+		return s.CryptoServer.GenerateHMAC(ctx, req)
+	}
 	return nil, errNodeHMACUnserved
 }
 
-// VerifyHMAC is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) VerifyHMAC(context.Context, *pb.VerifyHMACRequest) (*pb.VerifyHMACResponse, error) {
+// VerifyHMAC is served to Unix-socket peers as before; any other peer gets Unimplemented; see nodeCryptoServer.
+func (s nodeCryptoServer) VerifyHMAC(ctx context.Context, req *pb.VerifyHMACRequest) (*pb.VerifyHMACResponse, error) {
+	if isUnixPeer(ctx) {
+		return s.CryptoServer.VerifyHMAC(ctx, req)
+	}
 	return nil, errNodeHMACUnserved
 }
 
-// Sign is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) Sign(context.Context, *pb.SignRequest) (*pb.SignResponse, error) {
+// Sign is served to Unix-socket peers as before; any other peer gets Unimplemented; see nodeCryptoServer.
+func (s nodeCryptoServer) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
+	if isUnixPeer(ctx) {
+		return s.CryptoServer.Sign(ctx, req)
+	}
 	return nil, errNodeSignUnserved
 }
 
-// Verify is not served on the node; see nodeCryptoServer.
-func (nodeCryptoServer) Verify(context.Context, *pb.VerifyRequest) (*pb.VerifyResponse, error) {
+// Verify is served to Unix-socket peers as before; any other peer gets Unimplemented; see nodeCryptoServer.
+func (s nodeCryptoServer) Verify(ctx context.Context, req *pb.VerifyRequest) (*pb.VerifyResponse, error) {
+	if isUnixPeer(ctx) {
+		return s.CryptoServer.Verify(ctx, req)
+	}
 	return nil, errNodeSignUnserved
 }
 
@@ -108,9 +126,13 @@ func (nodeCryptoServer) Verify(context.Context, *pb.VerifyRequest) (*pb.VerifyRe
 var errNodeRewrapUnserved = status.Error(codes.Unimplemented,
 	"Rewrap is not served on the node: the crypto service does not report the key versions it used")
 
-// Rewrap is not served on the node: the crypto service does not report the
-// key versions it decrypted and re-encrypted with, so the response could not
-// name them.
-func (nodeCryptoServer) Rewrap(context.Context, *pb.RewrapRequest) (*pb.RewrapResponse, error) {
+// Rewrap is served to Unix-socket peers as before; any other peer gets
+// Unimplemented: the crypto service does not report the key versions it
+// decrypted and re-encrypted with, so the response could not name them; see
+// nodeCryptoServer.
+func (s nodeCryptoServer) Rewrap(ctx context.Context, req *pb.RewrapRequest) (*pb.RewrapResponse, error) {
+	if isUnixPeer(ctx) {
+		return s.CryptoServer.Rewrap(ctx, req)
+	}
 	return nil, errNodeRewrapUnserved
 }

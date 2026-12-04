@@ -824,9 +824,10 @@ func (m *Module) bind() (*grpcServers, error) {
 	// Crypto is quicbaas-native for the same reason (package doc): the pinned
 	// go-xkms serves no quicbaas.kms.v1 name. It is gated on Crypto() exactly
 	// as pkg/server/lifecycle.go gates it on the legacy transport.
-	// nodeCryptoServer withholds GenerateHMAC/VerifyHMAC: the crypto backend
-	// has no stable MAC key; and Sign/Verify: it does not resolve the signing
-	// key version (crypto_server.go).
+	// For TCP gRPC peers nodeCryptoServer withholds GenerateHMAC/VerifyHMAC
+	// (the crypto backend has no stable MAC key), Sign/Verify (it does not
+	// resolve the signing key version), Rewrap and context-bound data keys;
+	// Unix-socket peers are served every method as before (crypto_server.go).
 	if c := svc.Crypto(); c != nil {
 		built.crypto = nodeCryptoServer{CryptoServer: grpcapi.NewCryptoServer(c, m.log)}
 	}
