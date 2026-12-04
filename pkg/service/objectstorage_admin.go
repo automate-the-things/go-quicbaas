@@ -1000,6 +1000,18 @@ func (s *objectStorageAdminService) RepairObject(ctx context.Context, req *Repai
 		return nil, api.NewNotFoundWithCauseError("admin.RepairObject", "object", err)
 	}
 
+	// A tenant caller repairs only entries it owns: refuse before any backend
+	// is read or written. The system scope ("") repairs any entry.
+	if tenantID != "" && entry.TenantID != tenantID {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("repair_object", "forbidden").Inc()
+		}
+		s.logger.WithFields(map[string]interface{}{
+			"key": req.Key,
+		}).Warn("repair refused: catalog entry owned by another tenant")
+		return nil, api.NewCrossTenantAccessError("admin.RepairObject")
+	}
+
 	// Get all locations
 	allLocations := entry.GetAllLocations()
 	if len(allLocations) < 2 {
