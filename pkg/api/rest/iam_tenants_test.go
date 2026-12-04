@@ -17,6 +17,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -247,8 +248,9 @@ func TestGetTenant(t *testing.T) {
 	})
 }
 
-// catalogTenantManager records the tenant bound on the context its GetTenant
-// is called with.
+// catalogTenantManager records the tenant bound on the context the handler
+// passes to GetTenant. The handler passes the caller's own context; the
+// storage layer, not the handler, selects the system tenant catalog.
 type catalogTenantManager struct {
 	iam.TenantManager
 	calls     int
@@ -270,7 +272,7 @@ func (s *catalogTenantService) GetTenantManager(context.Context) (TenantManager,
 	return s.tenants, nil
 }
 
-func TestGetTenant_CatalogReadInSystemNamespace(t *testing.T) {
+func TestGetTenant_ScopeGuardPassesTheCallerContext(t *testing.T) {
 	newHandler := func(t *testing.T) (*IAMHandler, *catalogTenantManager) {
 		t.Helper()
 		log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
@@ -300,13 +302,22 @@ func TestGetTenant_CatalogReadInSystemNamespace(t *testing.T) {
 		return w
 	}
 	acme := func(ctx context.Context) context.Context { return tenantctx.WithTenant(ctx, "acme") }
+	bodyID := func(t *testing.T, w *httptest.ResponseRecorder) string {
+		t.Helper()
+		var got struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got), w.Body.String())
+		return got.ID
+	}
 
-	t.Run("tenant caller reads its own tenant from the system namespace", func(t *testing.T) {
+	t.Run("tenant caller reads its own tenant with its own binding", func(t *testing.T) {
 		h, tenants := newHandler(t)
 		w := get(h, acme, "acme")
 		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "acme", bodyID(t, w))
 		assert.Equal(t, 1, tenants.calls)
-		assert.Equal(t, tenantctx.SystemTenantID, tenants.seenBound)
+		assert.Equal(t, "acme", tenants.seenBound)
 	})
 
 	t.Run("tenant caller naming another tenant is refused", func(t *testing.T) {
@@ -327,6 +338,7 @@ func TestGetTenant_CatalogReadInSystemNamespace(t *testing.T) {
 		h, tenants := newHandler(t)
 		w := get(h, tenantctx.WithSystem, "acme")
 		assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		assert.Equal(t, "acme", bodyID(t, w))
 		assert.Equal(t, 1, tenants.calls)
 		assert.Equal(t, tenantctx.SystemTenantID, tenants.seenBound)
 	})

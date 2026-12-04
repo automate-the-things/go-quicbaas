@@ -330,7 +330,7 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get tenant
-	tenant, err := mgr.GetTenant(tenantctx.WithSystem(ctx), tenantID) // the tenant catalog lives in the system namespace
+	tenant, err := mgr.GetTenant(ctx, tenantID)
 	if err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
