@@ -407,3 +407,56 @@ func TestRegistryPull_VerifySignature(t *testing.T) {
 		assertVerifyFailed(t, err)
 	})
 }
+
+func TestRegistryPull_RequiresTheExpectedSigningKey(t *testing.T) {
+	ctx := context.Background()
+	reg, sdkKMS := newSigningTestRegistry(t)
+	sdkKMS.addECDSAKey(t, "other-key", elliptic.P256(), kms.AlgorithmECDSAP256)
+	WithVerifier(ecdsaTestVerifier{t: t, sdkKMS: sdkKMS})(reg)
+
+	const otherRef = "apps/web:other"
+	if err := reg.Push(ctx, otherRef, signTestImage(nil, []byte("layer-one")), PushOptions{SignImage: true, SigningKeyID: "other-key"}); err != nil {
+		t.Fatalf("Push signed with other-key: %v", err)
+	}
+	_, err := reg.Pull(ctx, otherRef, PullOptions{VerifySignature: true})
+	var target SignatureVerificationFailedError
+	if !errors.As(err, &target) {
+		t.Fatalf("Pull with the default key = %v, want SignatureVerificationFailedError", err)
+	}
+	img, err := reg.Pull(ctx, otherRef, PullOptions{VerifySignature: true, SigningKeyID: "other-key"})
+	if err != nil {
+		t.Fatalf("Pull with SigningKeyID other-key: %v", err)
+	}
+	if !bytes.Equal(img.Layers[0].Content, []byte("layer-one")) {
+		t.Fatalf("pulled layer = %q", img.Layers[0].Content)
+	}
+
+	const defaultRef = "apps/web:default"
+	if err := reg.Push(ctx, defaultRef, signTestImage(nil, []byte("layer-two")), PushOptions{SignImage: true}); err != nil {
+		t.Fatalf("Push signed with the default key: %v", err)
+	}
+	if _, err := reg.Pull(ctx, defaultRef, PullOptions{VerifySignature: true}); err != nil {
+		t.Fatalf("Pull of a default-key image with default options: %v", err)
+	}
+}
+
+func TestPutManifest_RefusesSignatureAnnotations(t *testing.T) {
+	ctx := context.Background()
+	reg, _ := newSigningTestRegistry(t)
+	zero := "sha256:" + hex.EncodeToString(func() []byte { s := sha256.Sum256(nil); return s[:] }())
+	body := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` +
+		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + zero + `","size":0},` +
+		`"layers":[],` +
+		`"annotations":{"` + ManifestAnnotationSigned + `":"true","` + ManifestAnnotationSigningKeyID + `":"attacker-key"}}`)
+	_, err := reg.PutManifest(ctx, "apps/web", "v1", "application/vnd.oci.image.manifest.v1+json", body)
+	var invalid InvalidManifestError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("PutManifest = %v, want InvalidManifestError", err)
+	}
+	if _, _, err := reg.GetManifest(ctx, "apps/web", "v1"); err == nil {
+		t.Fatal("GetManifest found a manifest the refused PUT should not have stored")
+	}
+	if _, _, err := reg.GetManifest(ctx, "apps/web", sha256Digest(body)); err == nil {
+		t.Fatal("GetManifest by digest found a manifest the refused PUT should not have stored")
+	}
+}
