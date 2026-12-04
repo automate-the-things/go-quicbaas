@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -644,10 +645,10 @@ func (h *vectorHandler) handleGetIndexProgress(ctx context.Context, req interfac
 			"invalid request type, expected *vector.GetIndexProgressRequest")
 	}
 
-	url := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/namespaces/" +
-		sdkReq.Namespace + "/index/progress"
+	reqURL := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/namespaces/" +
+		url.PathEscape(sdkReq.Namespace) + "/index/progress?operation_id=" + url.QueryEscape(sdkReq.OperationID)
 
-	resp, err := h.doRequest(ctx, http.MethodGet, url, nil)
+	resp, err := h.doRequest(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -707,9 +708,10 @@ func (h *vectorHandler) handleGetCompactionProgress(ctx context.Context, req int
 			"invalid request type, expected *vector.GetCompactionProgressRequest")
 	}
 
-	url := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/admin/compact/progress"
+	reqURL := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/admin/compact/progress?operation_id=" +
+		url.QueryEscape(sdkReq.OperationID)
 
-	resp, err := h.doRequest(ctx, http.MethodGet, url, nil)
+	resp, err := h.doRequest(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
