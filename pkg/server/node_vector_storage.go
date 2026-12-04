@@ -24,8 +24,11 @@ import (
 	"sync"
 	"time"
 
+	qrdberrors "github.com/jeremyhahn/go-qrdb/pkg/errors"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -459,9 +462,10 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 
 // verifyScannedVectors re-reads every vector of a finished scan from storage,
 // one point read each with no vector or metadata payload. It reports false
-// on the first vector that is gone, cannot be read, or no longer has the
-// version and update time it was listed with, so the caller scans again; it
-// fails only when ctx ends. The pinned go-qrdb writes every upsert at
+// on the first vector that is gone (not found) or no longer has the version
+// and update time it was listed with, so the caller scans again. Any other
+// read error, such as a storage or permission failure, fails the scan at
+// once with that error, as does the end of ctx. The pinned go-qrdb writes every upsert at
 // version 1, so the update time is what shows a re-write.
 func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns string, all []*qrdbtransport.VectorData) (bool, error) {
 	for _, v := range all {
@@ -473,13 +477,22 @@ func verifyScannedVectors(ctx context.Context, vc qrdbtransport.VectorClient, ns
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return false, ctxErr
 			}
-			return false, nil
+			if isVectorNotFound(err) {
+				return false, nil
+			}
+			return false, fmt.Errorf("verify vector %d of namespace %q: %w", v.ID, ns, err)
 		}
-		if resp == nil || resp.ID != v.ID || resp.Version != v.Version || resp.UpdatedAt != v.UpdatedAt {
+		if resp == nil || !resp.Found || resp.ID != v.ID || resp.Version != v.Version || resp.UpdatedAt != v.UpdatedAt {
 			return false, nil
 		}
 	}
 	return true, nil
+}
+
+// isVectorNotFound reports whether a point read failed because the vector is
+// gone, as a go-qrdb not-found error or a gRPC NotFound status.
+func isVectorNotFound(err error) bool {
+	return qrdberrors.IsNotFound(err) || status.Code(err) == codes.NotFound
 }
 
 // listVectorsForListing reads the whole namespace of req ordered by ID for an
