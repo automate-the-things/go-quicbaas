@@ -1356,7 +1356,9 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
 		// The user was provisioned for this link only; a refused link removes
-		// it, so a retry through the current provider can provision it again.
+		// it while no other link names it, so a retry through the current
+		// provider can provision it again. A user a concurrent login has
+		// linked meanwhile is kept.
 		// A link write that failed part-way may have left the link behind,
 		// so it goes first.
 		if identity.ID != "" {
@@ -1364,6 +1366,16 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			// coded-sentinel-ok: the CLASS is the intent; the link may never have been written.
 			if rbErr != nil && !errors.Is(rbErr, ErrLinkNotFound) && !dberrors.IsNotFound(rbErr) {
 				err = errors.Join(err, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process", "failed to remove the link of a refused link write", rbErr))
+			}
+		}
+		others, lerr := m.linkStorage.GetLinksByUser(ctx, user.ID)
+		if lerr != nil {
+			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process",
+				"kept the provisioned user: its links could not be read", lerr))
+		}
+		for _, other := range others {
+			if other != nil && other.TenantID == state.TenantID && other.ID != identity.ID {
+				return nil, err
 			}
 		}
 		if rbErr := m.identityStore.DeleteUser(ctx, state.TenantID, user.ID); rbErr != nil {
