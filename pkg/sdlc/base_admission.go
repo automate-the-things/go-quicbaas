@@ -65,7 +65,20 @@ func readBaseState(ctx context.Context, forge ForgeBackend, repo RepoRef, branch
 // nor skipped), even while other checks still run, so a known-broken base
 // is not masked by a pending one; otherwise the merge gate's ciStateOf.
 func baseCIStateOf(runs []ForgeCheckRun, headSHA string, now time.Time) CIState {
-	for _, check := range checkRecordsFor(runs, headSHA, now) {
+	records := checkRecordsFor(runs, headSHA, now)
+	// A cancelled check is void, as the CI classifier reads it: a
+	// cancellation (capacity, a superseded run) is an act from outside the
+	// tests, never their verdict on the base. It is dropped before both the
+	// red scan and the fall-through, so it neither turns the base red nor
+	// reads as a failure through evaluateChecks.
+	judged := make([]CheckRecord, 0, len(records))
+	for _, check := range records {
+		if check.Status == CheckCancelled {
+			continue
+		}
+		judged = append(judged, check)
+	}
+	for _, check := range judged {
 		if check.HeadSHA != headSHA || !check.Status.Finished() {
 			continue
 		}
@@ -73,7 +86,8 @@ func baseCIStateOf(runs []ForgeCheckRun, headSHA string, now time.Time) CIState 
 			return CIFailure
 		}
 	}
-	return ciStateOf(runs, headSHA, now)
+	reason, _ := evaluateChecks(judged, headSHA)
+	return ciStates[reason]
 }
 
 // admitOnBase reports whether an issue with labels may be adopted on base.
