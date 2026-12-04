@@ -100,6 +100,7 @@ type qrdbDurableBackups interface {
 	DeleteBackup(ctx context.Context, backupID string) error
 	HasBackupData(ctx context.Context, backupID string) (bool, error)
 	VerifyBackup(ctx context.Context, backupID string) (*backup.VerificationResult, error)
+	DefaultCompression() backup.CompressionType
 }
 
 var (
@@ -296,6 +297,11 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 		}
 		return nil, &qrdbBackupNotDurableError{}
 	}
+	// The manager writes every backup with its configured compression, so
+	// a requested compression is honoured only when it is that one.
+	if opts.Compression != "" && string(opts.Compression) != string(mgr.DefaultCompression()) {
+		return nil, &qrdbBackupOptionUnsupportedError{Option: "compression"}
+	}
 	if p.createGuard != nil {
 		if err := p.createGuard(); err != nil {
 			return nil, err
@@ -321,8 +327,6 @@ func qrdbBackupUnhonouredOption(opts qrdbservice.BackupOptions) string {
 		return "shard IDs"
 	case len(opts.Metadata) > 0:
 		return "metadata"
-	case opts.Compression != "" && opts.Compression != qrdbservice.CompressionNone:
-		return "compression"
 	}
 	return ""
 }
