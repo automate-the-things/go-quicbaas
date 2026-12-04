@@ -2288,6 +2288,73 @@ func TestObjectStorage_ArchiveOnlyIsNotAReplica(t *testing.T) {
 	assert.True(t, entry.NeedsMoreReplicas(), "the archive-only copy does not count toward MinReplicas")
 }
 
+func TestObjectStorage_DeleteRefusedWithArchiveOnlyCopy(t *testing.T) {
+	svc, catalogMgr, backendMgr, _ := createObjstoreTestService(t)
+	fake := &svcRecordingArchiver{}
+	backendMgr.AddBackend("arch", config.NewArchiveStorage("glacier", fake), &catalog.BackendConfig{
+		Type:    "glacier",
+		Enabled: true,
+		Tier:    catalog.TierCold,
+	})
+	ctx := tenantctx.WithTenant(context.Background(), "tenant1")
+
+	_, err := svc.PutObject(ctx, &PutObjectRequest{
+		Key:         "test:archdelete",
+		Value:       []byte("archive data"),
+		ContentType: "text/plain",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	_, err = svc.ArchiveObject(ctx, &ArchiveObjectRequest{
+		Key:         "test:archdelete",
+		TargetStore: "arch",
+		TenantID:    "tenant1",
+	})
+	require.NoError(t, err)
+
+	resp, err := svc.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:archdelete", TenantID: "tenant1"})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+
+	entry, err := catalogMgr.Get(ctx, "test:archdelete")
+	require.NoError(t, err, "the catalog entry is the only record of the archive copy")
+	require.NotNil(t, entry.ArchiveStore)
+	assert.Equal(t, "arch", entry.ArchiveStore.Store)
+
+	got, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:archdelete", TenantID: "tenant1"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("archive data"), got.Value)
+}
+
+func TestDeleteObject_BackendDeleteErrorKeepsCatalogEntry(t *testing.T) {
+	svc, catalogMgr, _, storage := createObjstoreTestService(t)
+	storage.deleteWithContextFn = func(context.Context, string) error { return errors.New("injected delete failure") }
+	ctx := tenantctx.WithSystem(context.Background())
+
+	testData := []byte("data to keep")
+	objectRef := "keep-ref"
+	require.NoError(t, storage.PutWithContext(ctx, objectRef, bytes.NewReader(testData)))
+
+	entry := catalog.NewCatalogEntry("test:deletefail", int64(len(testData)), nil)
+	entry.PrimaryStore = catalog.StoreLocation{
+		Store:     "local",
+		ObjectRef: objectRef,
+		Status:    catalog.LocationStatusActive,
+	}
+	require.NoError(t, catalogMgr.Put(ctx, entry))
+
+	resp, err := svc.DeleteObject(ctx, &DeleteObjectRequest{Key: "test:deletefail"})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qe *dberrors.QBError
+	require.True(t, errors.As(err, &qe))
+	assert.Equal(t, dberrors.ErrUnavailable, qe.Code)
+
+	_, err = catalogMgr.Get(ctx, "test:deletefail")
+	require.NoError(t, err, "the catalog entry stays so a retry can finish the delete")
+}
+
 // svcFailingArchiver is a write-only archive whose upload is always rejected.
 type svcFailingArchiver struct{}
 
