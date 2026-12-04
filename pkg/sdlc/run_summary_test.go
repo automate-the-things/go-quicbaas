@@ -182,6 +182,21 @@ func TestRunSummary_ClassifiesEachTypedError(t *testing.T) {
 	}
 }
 
+// TestSummarizeRun_MergeConflictCarriesExitCode: a conflict summary reports
+// git's real exit status, not a hard-coded zero.
+func TestSummarizeRun_MergeConflictCarriesExitCode(t *testing.T) {
+	s := summarizeRun(runSummaryInput{Err: &MergeResultConflictError{Paths: []string{"a"}, Output: "CONFLICT", ExitCode: 1}})
+	if s.Git == nil || s.Git.ExitCode != 1 {
+		t.Fatalf("git = %+v, want exit code 1", s.Git)
+	}
+	if err := validateRunSummary(s); err != nil {
+		t.Fatalf("a summary the runner built does not validate: %v", err)
+	}
+	if strings.Contains((&MergeResultConflictError{Paths: []string{"a"}, ExitCode: 1}).Error(), "exit") {
+		t.Fatal("Error() renders the exit code")
+	}
+}
+
 func TestRunSummary_ProgramIsTheCommandsBaseName(t *testing.T) {
 	cases := map[string]string{
 		"make test":               "make",
