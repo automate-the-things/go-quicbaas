@@ -65,6 +65,37 @@ func sigkillAck(kind string, id uint64) {
 	_, _ = fmt.Fprintf(os.Stdout, "ACK %s %d\n", kind, id)
 }
 
+// sigkillNoSyncEnv is the server's opt-out of PebbleDB fsync
+// (pkg/server/qrdb_node.go). The child never inherits it: with it set, an
+// acknowledged write need not be on disk, and the test would not check fsync.
+const sigkillNoSyncEnv = "QRDB_NOSYNC_WRITES"
+
+// sigkillChildEnviron is the child's environment: the parent's, without
+// sigkillNoSyncEnv or an inherited sigkillChildEnv, plus sigkillChildEnv set
+// to dataDir.
+func sigkillChildEnviron(parent []string, dataDir string) []string {
+	env := make([]string, 0, len(parent)+1)
+	for _, kv := range parent {
+		if strings.HasPrefix(kv, sigkillNoSyncEnv+"=") || strings.HasPrefix(kv, sigkillChildEnv+"=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, sigkillChildEnv+"="+dataDir)
+}
+
+// TestSIGKILLChildEnvironDropsNoSync checks the child runs with fsync on and
+// the parent's data directory, whatever the parent's environment holds.
+func TestSIGKILLChildEnvironDropsNoSync(t *testing.T) {
+	got := sigkillChildEnviron([]string{
+		"PATH=/bin",
+		sigkillNoSyncEnv + "=1",
+		sigkillChildEnv + "=/stale",
+		"QRDB_NOSYNC_WRITES_EXTRA=kept",
+	}, "/data")
+	assert.Equal(t, []string{"PATH=/bin", "QRDB_NOSYNC_WRITES_EXTRA=kept", sigkillChildEnv + "=/data"}, got)
+}
+
 // TestSIGKILLChild is the child half of TestSIGKILLAcknowledgedWritesSurvive.
 // It runs only when the parent sets QUICBAAS_SIGKILL_CHILD to a data dir.
 func TestSIGKILLChild(t *testing.T) {
@@ -118,7 +149,7 @@ func TestSIGKILLAcknowledgedWritesSurvive(t *testing.T) {
 	dataDir := t.TempDir()
 
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSIGKILLChild$", "-test.v")
-	cmd.Env = append(os.Environ(), sigkillChildEnv+"="+dataDir)
+	cmd.Env = sigkillChildEnviron(os.Environ(), dataDir)
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
@@ -173,7 +204,12 @@ func TestSIGKILLAcknowledgedWritesSurvive(t *testing.T) {
 	require.NoError(t, cmd.Process.Signal(syscall.SIGKILL), "SIGKILL child")
 	waitErr := cmd.Wait()
 	exited = true
-	require.Error(t, waitErr, "child must die by the signal")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, waitErr, &exitErr, "child must die by the signal")
+	ws, ok := exitErr.Sys().(syscall.WaitStatus)
+	require.True(t, ok, "child wait status %T", exitErr.Sys())
+	require.True(t, ws.Signaled() && ws.Signal() == syscall.SIGKILL,
+		"child must die by SIGKILL, not exit on its own (wait status %v)", waitErr)
 
 	srv := bootServer(t, dataDir)
 	defer shutdownServer(t, srv)

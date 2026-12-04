@@ -19,10 +19,12 @@ package iam_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,6 +238,25 @@ func assertDeletionRequester(t *testing.T, result DeletionResponse) {
 	require.NotEmpty(t, result.RequestedBy, "Deletion should record its requester")
 	_, err := strconv.ParseUint(result.RequestedBy, 10, 64)
 	assert.NoError(t, err, "Requester should be an account id")
+}
+
+// bearerAccountID returns the account ID a quicbaas bearer names in its
+// signed uid claim.
+func bearerAccountID(t *testing.T, bearer string) string {
+	t.Helper()
+	parts := strings.Split(bearer, ".")
+	require.Len(t, parts, 3, "the bearer is a JWT")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err, "decode the bearer payload")
+	var claims struct {
+		UID string `json:"uid"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &claims), "parse the bearer claims")
+	require.NotEmpty(t, claims.UID, "the bearer carries its uid claim")
+	id, err := strconv.ParseUint(claims.UID, 10, 64)
+	require.NoError(t, err, "the uid claim is a decimal account ID")
+	require.NotZero(t, id, "the uid claim names an account")
+	return claims.UID
 }
 
 func generateGDPRUserID() string {
@@ -1243,6 +1264,10 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	userID = createTestUser(t, cluster, tenantID, userID)
 	// Writes run as the system admin, reads as the tenant's admin.
 	cluster = cluster.asGDPRCaller(t, tenantID)
+	adminBearer, err := cluster.bearer(context.Background())
+	require.NoError(t, err, "tenant admin bearer")
+	adminID := bearerAccountID(t, adminBearer)
+	require.NotEqual(t, userID, adminID, "the tenant admin is not the target user")
 
 	// Request deletion with a zero grace period (takes the default window)
 	deletionReq := DeletionRequest{
@@ -1270,6 +1295,8 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	require.NotEmpty(t, deletionID)
 	require.Equal(t, "pending", result.Status)
 	assertDeletionRequester(t, result)
+	require.NotEqual(t, result.RequestedBy, adminID,
+		"the system admin submits the request, not the tenant admin")
 
 	// Nothing processes the request on submission: for a short while it
 	// stays pending, with no processing timestamps.
@@ -1295,7 +1322,8 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	}
 
 	// Cancel it, naming another canceller in the query: the record names
-	// the authenticated caller instead.
+	// the authenticated caller instead. The DELETE runs as the tenant's
+	// admin (asGDPRCaller sends only POST and PUT as the system admin).
 	req, err := http.NewRequest(http.MethodDelete, deletionURL+"?cancelled_by="+userID, nil)
 	require.NoError(t, err)
 
@@ -1311,15 +1339,21 @@ func TestGDPR_CancelDeletion_AfterProcessing(t *testing.T) {
 	assert.Equal(t, deletionID, cancelResult.ID)
 	assert.Equal(t, "cancelled", cancelResult.Status)
 	assert.NotNil(t, cancelResult.CancelledAt)
-	// The DELETE runs as the tenant admin (only POST and PUT carry the
-	// system admin's bearer), so the canceller is the tenant admin's
-	// account, not the requester.
-	assert.Equal(t, cluster.tenantAdminAccountID(t, tenantID), cancelResult.CancelledBy,
-		"Cancellation should record the authenticated caller")
-	_, err = strconv.ParseUint(cancelResult.CancelledBy, 10, 64)
-	assert.NoError(t, err, "Canceller should be an account id")
+	assert.Equal(t, adminID, cancelResult.CancelledBy, "Cancellation should record the tenant admin who sent the DELETE")
 	assert.NotEqual(t, userID, cancelResult.CancelledBy,
 		"Cancellation should not record the canceller named in the query")
+
+	// The stored request records the same canceller.
+	resp, err = cluster.rawGet(deletionURL)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	var storedResult DeletionResponse
+	err = json.NewDecoder(resp.Body).Decode(&storedResult)
+	require.NoError(t, err)
+	assert.Equal(t, "cancelled", storedResult.Status)
+	assert.Equal(t, adminID, storedResult.CancelledBy, "The stored request should record the tenant admin as canceller")
 
 	// The request is no longer pending, so it cannot be cancelled again.
 	req, err = http.NewRequest(http.MethodDelete, deletionURL, nil)
