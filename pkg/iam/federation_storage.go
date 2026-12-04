@@ -68,6 +68,20 @@ type ProviderStorage interface {
 	ListProviders(ctx context.Context, tenantID string, opts ListOptions) ([]*ExternalProvider, error)
 }
 
+// ProviderConditionalUpdater is a provider storage that can write an update
+// only over the record a caller read: UpdateProviderIf refuses with an
+// ErrConflict QBError when the stored provider is no longer base (another
+// update, or a delete and re-register under the ID, came between).
+type ProviderConditionalUpdater interface {
+	UpdateProviderIf(ctx context.Context, base, provider *ExternalProvider) error
+}
+
+// providerUpdateConflict is the refusal of an update whose base is stale.
+func providerUpdateConflict() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.update",
+		Err: &IAMMessageError{Message: "the provider changed since it was read; read it again and retry"}}
+}
+
 // FederationStorage manages federated identity links.
 // This interface provides fine-grained identity link operations.
 type FederationStorage interface {
@@ -242,6 +256,47 @@ func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *Ex
 	nameKey := makeKey(provider.TenantID, provider.Name)
 	m.providersByName[nameKey] = &p
 
+	return nil
+}
+
+// UpdateProviderIf writes provider only while the stored record is still
+// the one base was read from (same Created and Updated); otherwise it is an
+// ErrConflict.
+func (m *MemoryProviderStorage) UpdateProviderIf(ctx context.Context, base, provider *ExternalProvider) error {
+	if err := provider.Validate(); err != nil {
+		return err
+	}
+	if base == nil || base.ID != provider.ID || base.TenantID != provider.TenantID {
+		return providerUpdateConflict()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := makeKey(provider.TenantID, provider.ID)
+	oldProvider, exists := m.providers[key]
+	if !exists {
+		return ErrProviderNotFound
+	}
+	if !oldProvider.Created.Equal(base.Created) || !oldProvider.Updated.Equal(base.Updated) {
+		return providerUpdateConflict()
+	}
+	if oldProvider.Name != provider.Name {
+		newNameKey := makeKey(provider.TenantID, provider.Name)
+		if _, exists := m.providersByName[newNameKey]; exists {
+			return &dberrors.QBError{
+				Code: dberrors.ErrAlreadyExists,
+				Op:   "iam.federation.provider.update",
+				Err:  &ProviderNameExistsError{Name: provider.Name},
+			}
+		}
+		delete(m.providersByName, makeKey(provider.TenantID, oldProvider.Name))
+	}
+
+	p := *provider
+	p.Updated = time.Now()
+	m.providers[key] = &p
+	m.providersByName[makeKey(provider.TenantID, provider.Name)] = &p
 	return nil
 }
 

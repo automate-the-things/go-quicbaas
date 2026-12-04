@@ -146,7 +146,9 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 		return nil, err
 	}
 
-	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
+	// The update is written only over the provider the grants were decided
+	// on; one changed since is refused as a conflict, never retried here.
+	if err := iam.UpdateProviderFrom(ctx, s.federationManager, existing, provider); err != nil {
 		return nil, convertFederationError(err)
 	}
 
