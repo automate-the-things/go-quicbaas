@@ -174,8 +174,6 @@ type RebuildJobState struct {
 	mu             sync.RWMutex
 }
 
-// vectorIndexDistanceMetric maps a namespace's stored distance metric to the
-// index config's metric name; anything unrecognised gives l2.
 // vectorIndexKey is the key of a namespace's in-memory index. The scoped
 // namespace alone is not unique: the system tenant's namespace
 // "tenant/acme/docs" and tenant acme's "docs" scope to the same string while
@@ -188,12 +186,17 @@ func vectorIndexKey(tenantID, scopedNamespace string) string {
 	return tenantID + "\x00" + scopedNamespace
 }
 
+// vectorIndexDistanceMetric maps a namespace's stored distance metric to the
+// index config's metric name. It keeps cosine, dot_product and manhattan;
+// l2 and anything unrecognised give l2.
 func vectorIndexDistanceMetric(stored string) string {
 	switch stored {
 	case "COSINE", "cosine":
 		return "cosine"
 	case "DOT_PRODUCT", "dot_product":
 		return "dot_product"
+	case "MANHATTAN", "manhattan":
+		return "manhattan"
 	default:
 		return "l2"
 	}
