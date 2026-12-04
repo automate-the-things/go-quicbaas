@@ -21,6 +21,12 @@
 #                  the images, with no --load on any build line
 #   network=host   the build reaches what the host reaches (a module proxy on
 #                  the host's loopback, DEVCACHE_GOPROXY), as a dockerd build
+#   image          BUILDKIT_IMAGE, the BuildKit image pinned by tag and digest,
+#                  so no job runs an unreviewed BuildKit from a moving tag
+#
+# The name is unique to the job (run, attempt, job id and matrix leg).
+# create writes it to $GITHUB_ENV before it creates the builder, so the
+# job's always() rm step removes it even when create fails part way.
 #
 # The builder starts with an empty cache: every layer a job builds is built
 # from scratch, where dockerd's layer cache could skip it. The toolchain image
@@ -36,6 +42,9 @@
 set -euo pipefail
 
 name_re='^[A-Za-z0-9_-]+$'
+# BuildKit v0.35.1, pinned by digest. A bump changes both parts together and
+# scripts/ci-buildx-builder_test.sh with them.
+BUILDKIT_IMAGE='moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c'
 
 case ${1:-} in
 create)
@@ -44,7 +53,7 @@ create)
 	name=${name//[^A-Za-z0-9_-]/-}
 	cgroup_parent=${CI_CGROUP_PARENT-ci.slice}
 	cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
-	opts=(--driver-opt default-load=true --driver-opt network=host)
+	opts=(--driver-opt "image=$BUILDKIT_IMAGE" --driver-opt default-load=true --driver-opt network=host)
 	if [ -n "$cgroup_parent" ]; then
 		if ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
 			echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
@@ -54,8 +63,8 @@ create)
 	else
 		echo "::notice::CI_CGROUP_PARENT is empty; the builder runs with no cgroup parent"
 	fi
-	docker buildx create --name "$name" --driver docker-container "${opts[@]}" --bootstrap
 	echo "BUILDX_BUILDER=$name" >>"${GITHUB_ENV:?}"
+	docker buildx create --name "$name" --driver docker-container "${opts[@]}" --bootstrap
 	echo "image builds use the docker-container builder $name"
 	;;
 rm)
