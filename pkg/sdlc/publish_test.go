@@ -500,6 +500,31 @@ func TestPublisher_TrailersAreCheckedWithoutSigning(t *testing.T) {
 	}
 }
 
+// A trailer log that carries fewer commits than the range holds was cut
+// short, so a commit nobody read could carry a tool trailer: the push is
+// refused, naming the range and the rule, without echoing commit text.
+func TestVerifyTrailers_TruncatedLogIsRefused(t *testing.T) {
+	container := &fakeContainer{ahead: true, head: "head-worker", outgoingCount: 3, outgoing: []outgoingCommit{
+		{SHA: "worker-1", Status: "G", Signer: testSigningFingerprint, Message: "first secret body\n"},
+		{SHA: "worker-2", Status: "G", Signer: testSigningFingerprint, Message: "second secret body\n"},
+	}}
+	pub := newTestPublisher(container, &SigningSession{PublicKey: testSigningKey})
+	_, err := pub.Push(testPublishPlan())
+	var cmdErr *PublishCommandError
+	if !errors.As(err, &cmdErr) {
+		t.Fatalf("err = %v, want *PublishCommandError", err)
+	}
+	if !strings.Contains(err.Error(), "outgoing log incomplete") || !strings.Contains(err.Error(), "..refs/heads/") {
+		t.Fatalf("err = %q, want the range and the rule named", err)
+	}
+	if strings.Contains(err.Error(), "secret body") {
+		t.Fatalf("err = %q, must not carry commit text", err)
+	}
+	if len(container.pushes) != 0 {
+		t.Fatalf("pushes = %+v, want none", container.pushes)
+	}
+}
+
 // TestPublisher_PushItselfVerifies: a caller that goes straight to Push (the
 // teardown publish of a failed attempt does) is held to the same check.
 func TestPublisher_PushItselfVerifies(t *testing.T) {

@@ -502,11 +502,35 @@ func (p *publisher) VerifyTrailers(plan publishPlan) error {
 // verifyTrailersRange refuses the first commit in rangeSpec whose message
 // carries an AI attribution trailer, with *AttributionTrailerError.
 func (p *publisher) verifyTrailersRange(workDir, rangeSpec string) error {
+	// THE SCAN MUST SEE EVERY OUTGOING COMMIT. The exec layer keeps only the
+	// tail of a long stdout, so a log cut short would pass a range holding a
+	// commit nobody read. The commits are counted first, and a log that does
+	// not carry exactly that many complete records refuses the push.
+	counted, err := p.git(publishPlan{WorkDir: workDir}, "rev-list", "--count", rangeSpec)
+	if err != nil {
+		return err
+	}
+	want, convErr := strconv.Atoi(strings.TrimSpace(counted.Output()))
+	if convErr != nil {
+		return &PublishCommandError{TaskID: p.taskID, Command: "rev-list --count " + rangeSpec,
+			Output: "outgoing log incomplete: the commit count did not parse"}
+	}
 	result, err := p.git(publishPlan{WorkDir: workDir}, "log", verifyTrailersFormat, rangeSpec)
 	if err != nil {
 		return err
 	}
-	for _, record := range strings.Split(result.Output(), "\x1e") {
+	records := strings.Split(result.Output(), "\x1e")
+	complete := 0
+	for _, record := range records {
+		if strings.Contains(record, "\x1f") {
+			complete++
+		}
+	}
+	if complete != want {
+		return &PublishCommandError{TaskID: p.taskID, Command: "log " + rangeSpec,
+			Output: "outgoing log incomplete: " + strconv.Itoa(complete) + " of " + strconv.Itoa(want) + " commits read"}
+	}
+	for _, record := range records {
 		sha, body, found := strings.Cut(record, "\x1f")
 		if !found {
 			continue
