@@ -153,7 +153,9 @@ func ReadProjectStatus(ctx context.Context, src ProjectStatusSources, tenantID s
 		return nil, err
 	}
 	status.MainSHA = branch.SHA
-	status.Main = ciStateOf(runs, branch.SHA, now)
+	// The base state admission reads, so status, admission and the
+	// department rollup agree: one failed check is red while others run.
+	status.Main = baseCIStateOf(runs, branch.SHA, now)
 	return status, nil
 }
 
