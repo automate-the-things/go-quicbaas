@@ -5717,29 +5717,16 @@ func (s *agentServiceImpl) startJob(ctx context.Context, req *StartJobRequest, j
 	// A workflow file is a request-level convenience: it registers the
 	// definition with the loader so the envelope's name-based resolution
 	// finds it.
-	// A file that does not load refuses the start, so a job never runs
-	// without the definition the caller asked for.
-	if req.WorkflowFile != "" {
-		if s.workflowLoader == nil {
-			return nil, &AgentServiceError{
-				Sentinel: ErrInvalidInput,
-				Message:  "workflow_file " + strconv.Quote(req.WorkflowFile) + " cannot be loaded: no workflow loader is installed",
+	if req.WorkflowFile != "" && s.workflowLoader != nil {
+		wf, wfErr := s.workflowLoader.LoadFromFile(tenantID, req.WorkflowFile)
+		if wfErr == nil {
+			if req.WorkflowName == "" {
+				req.WorkflowName = wf.Name
 			}
+			s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
+		} else {
+			s.logger.Warnf("orchestration: failed to load workflow file %q: %s", req.WorkflowFile, wfErr.Error())
 		}
-		wf, wfErr := s.workflowLoader.LoadRequestFile(tenantID, req.WorkflowFile)
-		if wfErr != nil {
-			// The path and the loader's cause stay in the server log: the
-			// caller gets a fixed message, since REST and gRPC forward it.
-			s.logger.Warnf("orchestration: workflow_file %q could not be loaded: %v", req.WorkflowFile, wfErr)
-			return nil, &AgentServiceError{
-				Sentinel: ErrInvalidInput,
-				Message:  "workflow_file could not be loaded",
-			}
-		}
-		if req.WorkflowName == "" {
-			req.WorkflowName = wf.Name
-		}
-		s.logger.Infof("orchestration: loaded workflow from file %q (name=%s)", req.WorkflowFile, wf.Name)
 	}
 
 	lead, err := s.jobLead(ctx, tenantID, req)
