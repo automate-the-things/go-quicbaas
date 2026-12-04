@@ -17,6 +17,8 @@ package server
 
 import (
 	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -643,4 +645,118 @@ func TestNodeVectorStorage_Compact_ClientClosed(t *testing.T) {
 	require.NoError(t, client.Close())
 
 	assert.Error(t, vs.Compact(context.Background(), "ns"))
+}
+
+// countingVectorClient passes every call to the real vector client and
+// counts the ListVectors requests.
+type countingVectorClient struct {
+	qrdbtransport.VectorClient
+	lists atomic.Int64
+}
+
+func (c *countingVectorClient) ListVectors(ctx context.Context, req *qrdbtransport.ListVectorsRequest) (*qrdbtransport.ListVectorsResponse, error) {
+	c.lists.Add(1)
+	return c.VectorClient.ListVectors(ctx, req)
+}
+
+// newCountedVectorStorage returns a node storage over a fresh embedded node
+// whose ListVectors requests are counted, with namespace ns holding the IDs
+// 1..n.
+func newCountedVectorStorage(t *testing.T, ns string, n int) (*nodeVectorStorage, *countingVectorClient) {
+	t.Helper()
+	client := newEmbeddedVectorClient(t)
+	counter := &countingVectorClient{VectorClient: client.Vector()}
+	vs := newNodeVectorStorage(client).(*nodeVectorStorage)
+	vs.vc = counter
+	ctx := tenantctx.WithSystem(context.Background())
+	require.NoError(t, vs.CreateNamespace(ctx, &interfaces.VectorNamespaceInfo{Name: ns, Dimension: 2, DistanceMetric: "cosine", IndexType: "flat"}))
+	for start := 1; start <= n; start += 500 {
+		var batch []*interfaces.VectorValue
+		for id := start; id < start+500 && id <= n; id++ {
+			batch = append(batch, &interfaces.VectorValue{ID: uint64(id), Embedding: []float32{float32(id), 1}})
+		}
+		require.NoError(t, vs.BatchUpsertVectors(ctx, ns, batch))
+	}
+	return vs, counter
+}
+
+func idRange(from, to uint64) []uint64 {
+	ids := make([]uint64, 0, to-from+1)
+	for id := from; id <= to; id++ {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// TestNodeVectorStorage_ScanNamespace_FirstPageReusesRead: a repeated first
+// page reuses the read of the namespace while it is unchanged, and a write
+// through the storage makes the next first page read again.
+func TestNodeVectorStorage_ScanNamespace_FirstPageReusesRead(t *testing.T) {
+	const ns = "reuse-first"
+	vs, counter := newCountedVectorStorage(t, ns, 1500)
+
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	reads := counter.lists.Load()
+	require.Positive(t, reads)
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	assert.Equal(t, idRange(102, 202), scanIDs(t, vs, ns, 101, 101))
+	assert.Equal(t, reads, counter.lists.Load(), "an unchanged namespace must not be read again for its first page")
+
+	require.NoError(t, vs.UpsertVector(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorValue{ID: 2000, Embedding: []float32{2000, 1}}))
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	assert.Greater(t, counter.lists.Load(), reads, "a write must make the first page read again")
+	assert.Equal(t, []uint64{2000}, scanIDs(t, vs, ns, 1500, 101))
+}
+
+// TestNodeVectorStorage_ScanNamespace_ReadKeepsOnlyWindow: an offset page
+// keeps only the window it needs, not the whole namespace.
+func TestNodeVectorStorage_ScanNamespace_ReadKeepsOnlyWindow(t *testing.T) {
+	const ns = "window"
+	vs, _ := newCountedVectorStorage(t, ns, 2500)
+
+	assert.Equal(t, idRange(1, 101), scanIDs(t, vs, ns, 0, 101))
+	vs.snapshots.mu.Lock()
+	held := -1
+	for k, e := range vs.snapshots.entries {
+		if k.namespace == ns && len(e.all) > held {
+			held = len(e.all)
+		}
+	}
+	vs.snapshots.mu.Unlock()
+	require.GreaterOrEqual(t, held, 101, "the first page's read must be stored")
+	assert.LessOrEqual(t, held, nodeScanPageSize, "the stored read must hold only the page's window")
+
+	assert.Equal(t, idRange(2301, 2401), scanIDs(t, vs, ns, 2300, 101))
+}
+
+// TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead:
+// concurrent first pages of an unread namespace share one read.
+func TestNodeVectorStorage_ScanNamespace_ConcurrentFirstPagesShareRead(t *testing.T) {
+	const ns = "shared"
+	vs, counter := newCountedVectorStorage(t, ns, 500)
+
+	const callers = 8
+	start := make(chan struct{})
+	results := make([][]uint64, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			page, err := vs.ScanNamespace(tenantctx.WithSystem(context.Background()), ns, &interfaces.VectorScanOptions{Offset: 0, Limit: 101, IncludeVectors: true})
+			errs[i] = err
+			for _, v := range page {
+				results[i] = append(results[i], v.ID)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	for i := 0; i < callers; i++ {
+		require.NoError(t, errs[i])
+		assert.Equal(t, idRange(1, 101), results[i])
+	}
+	assert.Equal(t, int64(1), counter.lists.Load(), "concurrent first pages must share one read")
 }
