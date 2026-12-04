@@ -845,6 +845,9 @@ func (m *testMockInviteClient) ActivatePIV(ctx context.Context, tenantID, token,
 
 // testMockIAMClient implements iam.Client for testing.
 type testMockIAMClient struct {
+	// LastUpdateProviderOpts records the options of the last UpdateProvider call.
+	LastUpdateProviderOpts *cli.UpdateProviderOptions
+
 	adminClient   *testMockAdminClient
 	tenantClient  *testMockTenantClient
 	userClient    *testMockUserClient
@@ -909,6 +912,7 @@ func (m *testMockIAMClient) GetProvider(ctx context.Context, tenantID, providerI
 }
 
 func (m *testMockIAMClient) UpdateProvider(ctx context.Context, opts *cli.UpdateProviderOptions) (*cli.Provider, error) {
+	m.LastUpdateProviderOpts = opts
 	if m.UpdateProviderFunc != nil {
 		return m.UpdateProviderFunc(ctx, opts)
 	}
