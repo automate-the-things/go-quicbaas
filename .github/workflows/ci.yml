@@ -1,4 +1,11 @@
-# ci-template: v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.80 (#3009, delta port of the rules, not the template file): the
+# unit-passes job is one matrix leg per COVERAGE_PASSES target plus a checks
+# leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
+# tooling]` context (job id unit-passes, read by CI Gate unchanged); `make
+# gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
+# which runs every scan nightly on main. merge_group keeps its full run: it
+# is the only pre-merge run of the integration tier.
 # v1.73, v1.76 and v1.77 (delta port, as go-luks2 #535 took them; the
 # CUSTOMIZE blocks, the docs-only.sh step and the #2427 event rule are kept):
 # v1.77 (owner order 2026-12-02 21:45Z via the Tenant Agent): the toolchain
@@ -1670,11 +1677,11 @@ jobs:
   # alone, so they run beside build and the unit jobs. The PR tier runs
   # `make gosec` here; the full tier runs gosec in the image job's
   # `make security`, so it runs once per event. It runs on a docs-only PR.
-  # v1.42 (ruling 742 (1)): `make gosec` runs here on every event but a
-  # docs-only PR, and deps-check left this job for scans.yml, so every step
-  # reads only the tree.
+  # v1.42 (ruling 742 (1)): deps-check left this job for scans.yml, so every
+  # step reads only the tree. v1.80: `make gosec` left it too; scans.yml runs
+  # it nightly on main.
   lint:
-    name: Lint [lint, gosec, build tags]
+    name: Lint [lint, build tags]
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: preflight   # v1.34
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
@@ -1912,13 +1919,9 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.GO_BUILD_TAGS != '' && needs.preflight.outputs.docs_only != 'true' }}
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "GO_BUILD_TAGS='$GO_BUILD_TAGS' sh scripts/assert-build-tags.sh"
 
-      # v1.30 (fix 5): gosec on the PR tier, through the developers' target,
-      # with no network. v1.42 (ruling 742 (1)): make security left the image
-      # job, so gosec runs here on every event but a docs-only PR. It reads
-      # only the tree, so the gate stays hermetic.
-      - name: make gosec
-        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make gosec GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+      # v1.80: `make gosec` left this job for scans.yml, which runs it
+      # nightly on main and opens or updates the `security` issue on a
+      # finding. golangci-lint (`make lint`) stays here.
 
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
       # module proxy, so its answer changes with no change to the tree;
@@ -2125,8 +2128,8 @@ jobs:
       # v1.42 (ruling 742 (1)): `make security` (gosec, govulncheck, go mod
       # verify, trivy fs) and `trivy image (integration image)` left this job.
       # Both read an advisory database that changes with no change to the
-      # tree. scans.yml runs them on dispatch on main and opens or updates
-      # ONE issue on a finding; gosec runs in the lint job on every event.
+      # tree. scans.yml runs them nightly and on dispatch on main and opens
+      # or updates ONE issue on a finding; v1.80: gosec runs there too.
 
       - name: Tear down
         if: always()
@@ -2347,24 +2350,35 @@ jobs:
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
   # The rest of the test stage: the TEST_CHECKS validations, the Go SDK
-  # (-race), the minimal, standard and lean tag passes and the tooling tests,
-  # through `make coverage-passes`. None is under -race in the root module, so
-  # one job holds them; they used to share the unsharded run's hour with it.
-  unit-passes:
-    name: Unit tests [checks, Go SDK, tag passes, tooling]
+  # (-race), the minimal, standard and lean tag passes and the tooling tests.
+  # v1.80 (#3009): one matrix leg per `make coverage-passes` target, in
+  # parallel, instead of one job running them in series (median 42.5 min).
+  # The `checks` leg runs TEST_CHECKS and fails when this matrix and the
+  # Makefile's COVERAGE_PASSES differ, so a pass added to the Makefile cannot
+  # be left out of CI. The `unit-passes` job below aggregates the legs behind
+  # the one context CI Gate and branch protection already read.
+  unit-pass:
+    name: Unit tests [${{ matrix.pass }}]
     # #2427 (owner order): the preflight runner_docker pool, as unit:
     # ubuntu-latest, or the Dells' bigdisk-docker when the balanced selector
     # picks them. On either it builds the toolchain image and runs the target
     # in it; the native setup-go steps of the bigdisk pool are gone, and only
     # the disk cleanup is hosted-only.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
-    timeout-minutes: 180
+    timeout-minutes: 90
     needs: [preflight]   # v1.34
     if: ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # CUSTOMIZE: `checks` plus every target in the Makefile's
+        # COVERAGE_PASSES; the checks leg fails on any difference.
+        pass: [checks, test-sdk-go, test-minimal, test-standard, test-lean, test-awskms, test-tooling, test-software-factory-worker]
     env:
       DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
+      UNIT_PASSES: test-sdk-go test-minimal test-standard test-lean test-awskms test-tooling test-software-factory-worker
       # #2427: 16g on a self-hosted runner, as unit (the Go SDK runs under
       # -race); no cap only on a GitHub-hosted runner (the preflight
       # runner_docker output is "ubuntu-latest").
@@ -2423,13 +2437,57 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      - name: make coverage-passes
+      # v1.80 (#3009): the matrix covers COVERAGE_PASSES exactly.
+      - name: Check the matrix against COVERAGE_PASSES
+        if: ${{ matrix.pass == 'checks' }}
+        run: |
+          want=$(make -s print-COVERAGE_PASSES | tr -s ' \t' '\n' | sed '/^$/d' | sort)
+          have=$(tr -s ' ' '\n' <<<"$UNIT_PASSES" | sed '/^$/d' | sort)
+          if [ "$want" != "$have" ]; then
+            echo "::error::the unit-pass matrix differs from the Makefile's COVERAGE_PASSES"
+            diff <(echo "$have") <(echo "$want") || true
+            exit 1
+          fi
+          echo "OK the matrix runs every COVERAGE_PASSES target"
+
+      - name: make ${{ matrix.pass }}
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-passes GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        env:
+          PASS: ${{ matrix.pass }}
+        run: |
+          if [ "$PASS" = checks ]; then
+            targets=$(make -s print-TEST_CHECKS)
+          else
+            targets=$PASS
+          fi
+          echo "make $targets"
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make $targets GO_BUILD_TAGS='$GO_BUILD_TAGS'"
 
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+  # v1.80 (#3009): the aggregated context. It keeps the job id and the name
+  # `Unit tests [checks, Go SDK, tag passes, tooling]`, so CI Gate and any
+  # required-check list read it unchanged. It succeeds only when every
+  # unit-pass leg succeeded; it skips exactly when the legs skip (a docs-only
+  # PR, or a verdict that is not `run`), which CI Gate reads as before.
+  unit-passes:
+    name: Unit tests [checks, Go SDK, tag passes, tooling]
+    runs-on: ubuntu-latest   # v1.80 (#3009): a hosted aggregator; it only reads needs.unit-pass.result
+    timeout-minutes: 5
+    needs: [preflight, unit-pass]
+    if: ${{ !cancelled() && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    steps:
+      - name: Every unit-pass leg succeeded
+        env:
+          LEGS: ${{ needs.unit-pass.result }}
+        run: |
+          if [ "$LEGS" != success ]; then
+            echo "FAIL unit-pass legs: $LEGS"
+            exit 1
+          fi
+          echo "OK unit-pass legs: $LEGS"
 
   # v1.27 (Company Agent m1192 (6), item 27): a repository's `make lint-gates`
   # (its own gates beside `make lint`: script, workflow, generated-code and
@@ -2789,7 +2847,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -2888,6 +2946,7 @@ jobs:
           check image       "${{ needs.image.result }}" code
           check unit        "${{ needs.unit.result }}" code
           check coverage    "${{ needs.coverage.result }}" code
+          check unit-pass   "${{ needs.unit-pass.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).

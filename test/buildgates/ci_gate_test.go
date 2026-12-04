@@ -825,7 +825,10 @@ func TestMakeStageTagCheckCatchesALostTagArgument(t *testing.T) {
 // ruling 2026-10-15, go-quicbaas#1385).
 // nightly.yml runs on a daily schedule at 04:05 UTC by the owner order of
 // 2026-11-22, which supersedes the 2026-10-11 rule for that workflow only.
-var scheduleExempt = map[string]bool{"worker-image.yml": true, "nightly.yml": true}
+// scans.yml runs the security scans nightly on main (ci-template v1.80,
+// #3009): they read advisory databases and the module proxy, so they are off
+// the pull request pipeline.
+var scheduleExempt = map[string]bool{"worker-image.yml": true, "nightly.yml": true, "scans.yml": true}
 
 // TestNoWorkflowRunsOnASchedule pins the owner ruling of 2026-10-11: the
 // coordinator dispatches the nightly full tier, no workflow schedules itself,
