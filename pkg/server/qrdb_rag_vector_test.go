@@ -28,6 +28,7 @@ import (
 
 	qrdbrag "github.com/jeremyhahn/go-qrdb/pkg/rag"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -990,4 +991,54 @@ func TestQRDBRAG_ExpiredLeaseTakeoverDoesNotInterleave(t *testing.T) {
 	}
 	assert.Equal(t, wantKeys, snapshot(), "doc-1's keys are the ones node B's ingest wrote")
 	assert.ElementsMatch(t, wantVectors, qrdbRAGTestVectorIDs(vec), "doc-1's vectors are the ones node B's ingest wrote")
+}
+
+// A waiter on a held document lock leaves the queue when its context ends,
+// and the entry goes once the holder unlocks.
+func TestQRDBRAG_DocLockWaiterHonoursCancel(t *testing.T) {
+	locks := &qrdbRAGDocLocks{}
+	ctx := tenant.WithDatabase(tenant.WithTenantID(context.Background(), "t-a"), "db1")
+	unlock, err := locks.lock(ctx, "docs", "doc-1")
+	require.NoError(t, err)
+
+	waitCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	second, err := locks.lock(waitCtx, "docs", "doc-1")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Nil(t, second)
+	assert.Less(t, time.Since(start), time.Second)
+
+	unlock()
+	locks.mu.Lock()
+	n := len(locks.m)
+	locks.mu.Unlock()
+	assert.Zero(t, n, "the lock map keeps no entry once the holder unlocks")
+}
+
+// The document lock is per tenant and database: holding tenant A's lock on a
+// document does not block tenant B's, or another database's, on the same name.
+func TestQRDBRAG_DocLockIsPerScope(t *testing.T) {
+	locks := &qrdbRAGDocLocks{}
+	base := context.Background()
+	ctxA := tenant.WithDatabase(tenant.WithTenantID(base, "t-a"), "db1")
+	ctxB := tenant.WithDatabase(tenant.WithTenantID(base, "t-b"), "db1")
+	ctxA2 := tenant.WithDatabase(tenant.WithTenantID(base, "t-a"), "db2")
+	unlockA, err := locks.lock(ctxA, "docs", "doc-1")
+	require.NoError(t, err)
+	defer unlockA()
+
+	for name, ctx := range map[string]context.Context{"tenant": ctxB, "database": ctxA2} {
+		waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+		unlock, err := locks.lock(waitCtx, "docs", "doc-1")
+		cancel()
+		require.NoError(t, err, "another %s's lock on the same document must not wait", name)
+		unlock()
+	}
+
+	// The same scope still waits.
+	waitCtx, cancel := context.WithTimeout(ctxA, 50*time.Millisecond)
+	defer cancel()
+	_, err = locks.lock(waitCtx, "docs", "doc-1")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
