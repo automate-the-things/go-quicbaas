@@ -35,6 +35,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/iamtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -415,6 +416,8 @@ func TestIAMHandler_GetTenant_Success(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/tenant1", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
+	// GetTenant refuses a caller with no tenant bound; the system admin names any tenant.
+	req = req.WithContext(tenantctx.WithSystem(req.Context()))
 	w := httptest.NewRecorder()
 
 	handler.GetTenant(w, req)

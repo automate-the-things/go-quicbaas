@@ -170,7 +170,19 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 
 	if err := e.syncABAC(ctx); err != nil {
 		// Reject the write: compensate by deleting what was just created.
-		_ = e.storage.DeletePolicy(ctx, tenantID, policy.Metadata.Name)
+		if delErr := e.storage.DeletePolicy(ctx, tenantID, policy.Metadata.Name); delErr != nil {
+			if e.cache != nil {
+				e.cache.InvalidateAll(tenantID)
+			}
+			// The policy may survive: a replay would meet it, so the
+			// failure is terminal. The sync error's text stays the one a
+			// caller sees; the rollback cause goes to the operator.
+			return joinIntoQBError(err, &PolicyRollbackError{
+				TenantID: tenantID,
+				Name:     policy.Metadata.Name,
+				Err:      delErr,
+			})
+		}
 		if e.cache != nil {
 			e.cache.InvalidateAll(tenantID)
 		}
@@ -183,6 +195,35 @@ func (e *PolicyEngine) CreatePolicy(ctx context.Context, tenantID string, policy
 	}
 
 	return nil
+}
+
+// PolicyRollbackError reports that undoing a failed policy creation itself
+// failed, so the stored policy may survive. A caller must treat it as
+// terminal: replaying the creation can meet the leftover policy. Unwrap
+// returns the rollback failure.
+type PolicyRollbackError struct {
+	TenantID string
+	Name     string
+	Err      error
+}
+
+// Error names the policy and the rollback failure.
+func (e *PolicyRollbackError) Error() string {
+	return "rollback of policy " + e.TenantID + "/" + e.Name + " failed: " + e.Err.Error()
+}
+
+// Unwrap returns the rollback failure.
+func (e *PolicyRollbackError) Unwrap() error {
+	return e.Err
+}
+
+// ReplayUnsafe reports true: the policy the rollback failed to remove may
+// survive, so a replayed creation would meet it.
+func (e *PolicyRollbackError) ReplayUnsafe() bool { return true }
+
+// OperatorDetail names the policy and the rollback failure for the server log.
+func (e *PolicyRollbackError) OperatorDetail() string {
+	return "rollback of policy " + e.TenantID + "/" + e.Name + " failed: " + e.Err.Error()
 }
 
 // GetPolicy retrieves a policy by name.
