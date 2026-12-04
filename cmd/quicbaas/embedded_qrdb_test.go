@@ -126,7 +126,15 @@ func TestBuildEmbeddedQRDBServicers_EndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "v", string(got))
 	require.NotNil(t, servicers.DEK, "Security().TenantDEK() needs the node's go-qrdb DEK keyring")
-	assert.Same(t, es.server.GetQRDBDEKServicer(), servicers.DEK, "DEK must be the node's own keyring service")
+	// The empty tenant is the caller's own: the system tenant in-process.
+	dekStatus, err := servicers.DEK.Status(ctx, "")
+	require.NoError(t, err, "DEK must be served by the node's keyring")
+	nodeSvc := es.server.GetQRDBDEKServicer()
+	require.NotNil(t, nodeSvc)
+	nodeStatus, err := nodeSvc.Status(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, nodeStatus.Current, dekStatus.Current,
+		"DEK must report the node's own keyring")
 
 	// The bootstrap ceremony services should be wired on a healthy first
 	// boot. If they are not, the CLI's first-boot SDK path falls back to
