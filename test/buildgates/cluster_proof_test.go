@@ -218,6 +218,33 @@ func TestClusterConfigBindsTheFixtureAdmin(t *testing.T) {
 	}
 }
 
+// TestClusterConfigEnablesFixturePIVLogin pins the iam.piv_login block the
+// cluster proof logs in through: without it /api/v1/iam/login/piv answers 401
+// and the proof's first authenticated call fails.
+func TestClusterConfigEnablesFixturePIVLogin(t *testing.T) {
+	var config map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "quicbaas-cluster.yaml")), &config); err != nil {
+		t.Fatalf("parse quicbaas-cluster.yaml: %v", err)
+	}
+	iam, ok := config["iam"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no iam block")
+	}
+	piv, ok := iam["piv_login"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no iam.piv_login block")
+	}
+	if got := piv["enabled"]; got != true {
+		t.Errorf("iam.piv_login.enabled = %v, want true", got)
+	}
+	if got := piv["ca_file"]; got != "/etc/quicbaas/certs/ca.crt" {
+		t.Errorf("iam.piv_login.ca_file = %v, want /etc/quicbaas/certs/ca.crt", got)
+	}
+	if got := piv["allow_unattested"]; got != true {
+		t.Errorf("iam.piv_login.allow_unattested = %v, want true", got)
+	}
+}
+
 // TestClusterProofKeepsTheTenantForTheNextPhase checks that the formation
 // phase keeps its tenant and hands its tenant operator to the leader-stop
 // phase, which runs as another go test process.
