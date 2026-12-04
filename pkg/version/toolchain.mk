@@ -49,7 +49,7 @@ PROTOC_SHA256_AARCH64 := 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f
 PROTOC_GEN_GO_VERSION := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
-SERENA_DEPENDENCY_FLOORS := urllib3>=2.8.0 filelock>=4.2.1 mcp>=1.30.0,<2
+SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
 # Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
 NODE_VERSION := v26.10.0
