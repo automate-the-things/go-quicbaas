@@ -107,6 +107,9 @@ func decodeMCPAuthSession(method string, resp interface{}) (interface{}, error) 
 		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.auth."+method,
 			"failed to decode session view")
 	}
+	if view.ID == "" {
+		return nil, errors.NewInternal("mcp.auth."+method, "session id missing")
+	}
 	return service.NewAuthSession(&view), nil
 }
 
@@ -118,15 +121,23 @@ func decodeMCPAuthSessionList(method string, resp interface{}) (interface{}, err
 		return nil, err
 	}
 	var envelope struct {
-		Sessions []iam.SessionView `json:"sessions"`
+		Sessions *[]iam.SessionView `json:"sessions"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.auth."+method,
 			"failed to decode session list")
 	}
-	sessions := make([]service.AuthSession, 0, len(envelope.Sessions))
-	for i := range envelope.Sessions {
-		sessions = append(sessions, *service.NewAuthSession(&envelope.Sessions[i]))
+	// An absent or null list is a malformed reply, not an empty one.
+	if envelope.Sessions == nil {
+		return nil, errors.NewInternal("mcp.auth."+method, "session list missing")
+	}
+	views := *envelope.Sessions
+	sessions := make([]service.AuthSession, 0, len(views))
+	for i := range views {
+		if views[i].ID == "" {
+			return nil, errors.NewInternal("mcp.auth."+method, "session list missing")
+		}
+		sessions = append(sessions, *service.NewAuthSession(&views[i]))
 	}
 	return &service.AuthListSessionsResponse{Sessions: sessions}, nil
 }
