@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -93,20 +94,14 @@ func (b *BarrierClient) doJSONResult(ctx context.Context, verb, method, path str
 		return err
 	}
 	if resp.StatusCode >= 400 {
-		// Keep the verb and the HTTP status beside the server's message,
-		// as go-qrdb's REST sub-client did: the CLI prints them (a
-		// token-less seal must still read "status 401: ..."), and a 501
-		// stays the capability refusal every other transport returns.
-		sdkErr := b.t.parseErrorResponse(resp.StatusCode, resp.Body)
-		var cause error = sdkErr
-		if resp.StatusCode == http.StatusNotImplemented {
-			msg := sdkErr.Error()
-			if qbErr, ok := sdkErr.(*errors.QBError); ok {
-				msg = qbErr.Message
-			}
-			cause = &qrdbtransport.CapabilityUnsupportedError{Message: msg}
-		}
-		return &qrdbtransport.RequestError{Method: verb, StatusCode: resp.StatusCode, Err: cause}
+		return b.serverError(verb, resp)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		// A barrier verb answers 200 or 204. Anything else (a 3xx the
+		// client did not follow, a 1xx/2xx the server never sends) must
+		// not read as success: a seal that was redirected did not seal.
+		return errors.New(errors.CodeInternal, "rest.BarrierClient",
+			verb+": unexpected HTTP status "+strconv.Itoa(resp.StatusCode)+" from "+path)
 	}
 	if result == nil {
 		return nil
@@ -120,6 +115,29 @@ func (b *BarrierClient) doJSONResult(ctx context.Context, verb, method, path str
 			"failed to decode response")
 	}
 	return nil
+}
+
+// serverError turns a barrier response of 400 or more into the same shape
+// tenantServerError returns: a QBError carrying the SDK code, wrapping a
+// RequestError that keeps the verb and HTTP status (the CLI prints
+// "status 401: ..."). A 501 stays the capability refusal every other
+// transport returns, classified CodeUnimplemented.
+func (b *BarrierClient) serverError(verb string, resp *rawResponse) error {
+	status := resp.StatusCode
+	sdkErr := b.t.parseErrorResponse(status, resp.Body)
+	msg := sdkErr.Error()
+	code := b.t.statusCodeToErrorCode(status)
+	if qbErr, ok := sdkErr.(*errors.QBError); ok {
+		msg = qbErr.Message
+		code = qbErr.Code
+	}
+	var inner error = sdkErr
+	if status == http.StatusNotImplemented {
+		inner = &qrdbtransport.CapabilityUnsupportedError{Message: msg}
+		code = errors.CodeUnimplemented
+	}
+	return errors.Wrap(&qrdbtransport.RequestError{Method: verb, StatusCode: status, Err: inner},
+		code, "rest.BarrierClient", verb+": "+msg)
 }
 
 // doJSONResult sends a JSON request through t and decodes the response into
