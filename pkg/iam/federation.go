@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -832,6 +833,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 				"failed to create identity link", err))
 	}
+	if err := m.recheckLinkTarget(ctx, tenantID, user, provider, identity, "iam.federation.link"); err != nil {
+		return err
+	}
 
 	m.auditLinkSuccess(ctx, tenantID, user, provider, identity)
 
@@ -1332,12 +1336,6 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				return nil, err
 			}
 
-			// Re-sync roles from the current IdP groups. The check above
-			// refused any sync that grants an administrative permission.
-			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
-				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
-			}
-
 			// Link to existing user
 			identity = &FederatedIdentity{
 				ID:            uuid.New().String(),
@@ -1357,6 +1355,20 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalLinkWrite,
 					NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
 						"failed to create identity link", err))
+			}
+			if err := m.recheckLinkTarget(ctx, state.TenantID, user, provider, identity, "iam.federation.process"); err != nil {
+				return nil, err
+			}
+
+			// Re-sync roles from the current IdP groups, only once the link
+			// is written and the account re-checked. The role-sync check
+			// above refused any sync that grants an administrative
+			// permission.
+			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
+				if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to delete identity link %s after the role sync failed: %w", identity.ID, delErr))
+				}
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
 			}
 			m.auditLinkSuccess(ctx, state.TenantID, user, provider, identity)
 

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -824,6 +825,88 @@ func TestLinkAccount_PreResolutionRefusalAudited(t *testing.T) {
 		if e.Actor == nil || e.Actor.UserID != strconv.FormatUint(u.ID, 10) {
 			t.Fatalf("actor = %+v, want user %d", e.Actor, u.ID)
 		}
+	})
+}
+
+// allowOnceLinkGuard allows its first CheckLinkTarget call and refuses every
+// later one, as if the account became administrative after the first check.
+type allowOnceLinkGuard struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (g *allowOnceLinkGuard) CheckLinkTarget(context.Context, string, *User) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls++
+	if g.calls == 1 {
+		return nil
+	}
+	return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
+}
+
+// failingDeleteLinkStorage fails every DeleteLink.
+type failingDeleteLinkStorage struct{ FederationStorage }
+
+func (failingDeleteLinkStorage) DeleteLink(context.Context, string) error {
+	return errors.New("link store down")
+}
+
+// TestLink_EligibilityChangedAfterGuardRollsBack: an account that becomes
+// ineligible between the guard check and the link write is not left linked.
+func TestLink_EligibilityChangedAfterGuardRollsBack(t *testing.T) {
+	ctx := context.Background()
+
+	assertRefusedOnly := func(t *testing.T, l *federationTestAuditLogger) {
+		t.Helper()
+		events := linkEvents(l)
+		if len(events) != 1 {
+			t.Fatalf("link audit events = %d, want 1", len(events))
+		}
+		if events[0].Outcome != AuditOutcomeFailure {
+			t.Fatalf("outcome = %v, want failure", events[0].Outcome)
+		}
+		if events[0].Details["reason"] != linkRefusalAdministrator {
+			t.Fatalf("reason = %v, want %q", events[0].Details["reason"], linkRefusalAdministrator)
+		}
+	}
+
+	t.Run("LinkAccount", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		m.linkGuard = &allowOnceLinkGuard{}
+		l := captureLinkAudit(m)
+		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
+		if !errors.Is(err, ErrLinkTargetIneligible) {
+			t.Fatalf("error = %v, want ErrLinkTargetIneligible", err)
+		}
+		assertNoLinkAccount(t, m, u)
+		assertRefusedOnly(t, l)
+	})
+
+	t.Run("callback", func(t *testing.T) {
+		h, user := newLinkByEmailHarness(t, &allowOnceLinkGuard{})
+		l := captureLinkAudit(h.manager)
+		res, err := runLinkByEmailLogin(t, h)
+		if !errors.Is(err, ErrLinkTargetIneligible) {
+			t.Fatalf("error = %v, want ErrLinkTargetIneligible", err)
+		}
+		assertNoLinkByEmail(t, h, user, res)
+		assertRefusedOnly(t, l)
+	})
+
+	t.Run("failed delete is named", func(t *testing.T) {
+		m, p, u := newLinkAccountFixture(t, verifiedLinkClaims, []string{"example.com"})
+		m.linkGuard = &allowOnceLinkGuard{}
+		m.linkStorage = failingDeleteLinkStorage{m.linkStorage}
+		l := captureLinkAudit(m)
+		err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token")
+		if !errors.Is(err, ErrLinkTargetIneligible) {
+			t.Fatalf("error = %v, want ErrLinkTargetIneligible", err)
+		}
+		if !strings.Contains(err.Error(), "failed to delete identity link") {
+			t.Fatalf("error %q does not name the failed delete", err)
+		}
+		assertRefusedOnly(t, l)
 	})
 }
 
