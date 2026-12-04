@@ -937,6 +937,8 @@ func (m *mockSDKClientWithVector) QRDBMembership() (quicbaas.QRDBMembershipClien
 func (m *mockSDKClientWithVector) QRDBRebalance() (quicbaas.QRDBRebalanceClient, error) {
 	return nil, nil
 }
+func (m *mockSDKClientWithVector) QRDBData() (quicbaas.QRDBDataService, error) { return nil, nil }
+
 func (m *mockSDKClientWithVector) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 
 func (m *mockSDKClientWithVector) Vector() quicbaas.VectorClient {
@@ -1304,6 +1306,8 @@ func (m *testSDKClientForVector) Storage() quicbaas.StorageService { return nil 
 func (m *testSDKClientForVector) Async() quicbaas.AsyncService { return nil }
 
 func (m *testSDKClientForVector) AI() quicbaas.AIService { return nil }
+
+func (m *testSDKClientForVector) QRDBData() (quicbaas.QRDBDataService, error) { return nil, nil }
 
 func (m *testSDKClientForVector) DataStore() (quicbaas.QRDBKVStore, error) { return nil, nil }
 

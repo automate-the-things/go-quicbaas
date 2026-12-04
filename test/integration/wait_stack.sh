@@ -162,7 +162,10 @@ http_status() {
     # The nodes serve TLS only: WAIT_STACK_CA names the CA that verifies them.
     # Verification is never turned off.
     local ca=()
-    [ -z "${WAIT_STACK_CA:-}" ] || ca=(--cacert "$WAIT_STACK_CA")
+    # A stack that publishes its CA in QUICBAAS_INTEGRATION_CA_FILE is verified
+    # against it when WAIT_STACK_CA is not set.
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" ${ca[@]+"${ca[@]}"} -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }

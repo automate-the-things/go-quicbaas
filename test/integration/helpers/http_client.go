@@ -90,8 +90,9 @@ func IntegrationTLSConfig() (*tls.Config, error) {
 }
 
 // NewHTTPClient returns an HTTP client configured for integration tests with
-// explicit CA trust. The CA is loaded from IntegrationCAPath; if it cannot
-// be loaded the returned client returns errors on every request.
+// explicit CA trust. The CA is loaded from IntegrationCAPath, or from the
+// file IntegrationCAFileEnv names when that is set; if it cannot be loaded
+// the returned client returns errors on every request.
 func NewHTTPClient(timeout time.Duration) *http.Client {
 	tlsCfg, err := IntegrationTLSConfig()
 	if err != nil {
