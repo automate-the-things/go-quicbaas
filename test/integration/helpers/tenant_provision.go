@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -76,6 +77,11 @@ type ProvisionedTenant struct {
 	AdminBearer string
 }
 
+// tenantProvisionRetryTimeout bounds ProvisionTenant's 503 retries when the
+// caller's context has no deadline of its own. It is a var so a test can
+// shorten it.
+var tenantProvisionRetryTimeout = 2 * time.Minute
+
 // ProvisionTenant provisions tenantID the way an operator does and logs in
 // as its admin. The system admin (systemBearer) calls
 // POST /api/v1/tenants/{tenant_id}/provision in cert mode with a CSR whose
@@ -83,7 +89,14 @@ type ProvisionedTenant struct {
 // admin certificate. A PIV login with that certificate yields a bearer bound
 // to tenantID, which is what every tenant-scoped route requires: a
 // system-bound bearer may not act for another tenant.
+//
+// Both steps retry a 503 under one shared deadline: the caller's own, or
+// tenantProvisionRetryTimeout when ctx has none (AuthDataPlane passes
+// context.Background()), so a persistent outage fails setup instead of
+// hanging until the package timeout.
 func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
+	ctx, cancel := withDefaultDeadline(ctx, tenantProvisionRetryTimeout)
+	defer cancel()
 	baseURL = strings.TrimRight(baseURL, "/")
 
 	csrPEM, keyPEM, err := newTenantAdminCSR()
