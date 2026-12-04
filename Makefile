@@ -1462,14 +1462,18 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
 
 .PHONY: check-ci-image-cache
-# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh against stub
-# docker and make binaries, so the CI_IMAGE_REGISTRY cache path is proven
-# without a daemon or a registry (#2503); scripts/devcontainer-build_test.sh
+# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v5 against
+# stub make, docker and curl binaries, without a daemon, a registry or the
+# network: on github.com, pull resolves ghcr.io/<owner>/<repo>/toolchain by
+# digest with GHCR_TOKEN and publish runs only on a push to main; on a forge,
+# pull reads <host>/<CI_IMAGE_NAMESPACE>/<tag>-main; with no forge both are a
+# no-op; `push` is a usage error, and ci.yml has the three v1.77 pull steps
+# and no push step (#2503, #3004); scripts/devcontainer-build_test.sh
 # runs DEVCONTAINER_BUILD's compose and plain docker build paths the same way.
 # scripts/reap-stale-ci-stacks_test.sh proves the reaper removes a cancelled
 # run's orphaned stack volumes and that the Integration job tears its stack
 # down through the integration compose file.
-check-ci-image-cache: ## Prove ci-image-cache.sh's registry cache path against stub docker
+check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
@@ -2335,7 +2339,8 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	QUICBAAS_NODE2_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node2" \
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
 	QUICBAAS_NODE4_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node4" \
-	$(GOTEST) -v -tags integration -timeout 300s ./test/integration/cluster/...; \
+	QUICBAAS_CLUSTER_CONTAINERS="$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE ps -q quicbaas-node1 quicbaas-node2 quicbaas-node3 quicbaas-node4 | tr '\n' ' ')" \
+	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
@@ -3482,8 +3487,13 @@ HARDWARE_VET_SCAN = git grep -lE '^//go:build(.*[ (&|])?(pkcs11|gpu|tpm2)([ )&|]
 # before them, go-quicbaas#982) left it with their fixes (go-quicbaas#690), so a
 # change that breaks one of them now fails this gate instead of rotting unseen.
 
-.PHONY: vet-integration
-vet-integration: ## Typecheck every integration- and hardware-tagged package (the tags no unit gate compiles)
+# vet-integration is split (#3000) so CI runs the three passes as parallel
+# jobs; `vet-integration` is their composition, in the same order with the
+# same exit codes.
+.PHONY: vet-integration vet-integration-tree vet-integration-hardware vet-integration-sdk
+vet-integration: vet-integration-tree vet-integration-hardware vet-integration-sdk ## Typecheck every integration- and hardware-tagged package (the tags no unit gate compiles)
+
+vet-integration-tree: ## Typecheck the integration tree and the integration-tagged packages outside ./test
 	@echo "$(BLUE)Running go vet (integration tree)...$(NC)"
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS)' ./test/...
 	@echo "$(BLUE)Running go vet (integration-tagged packages outside ./test)...$(NC)"
@@ -3492,6 +3502,8 @@ vet-integration: ## Typecheck every integration- and hardware-tagged package (th
 	scope=$$(printf '%s\n' "$$pkgs" | sed 's|^|./|; s|$$|/...|' | tr '\n' ' '); \
 	echo "  $$scope"; \
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS)' $$scope
+
+vet-integration-hardware: ## Typecheck the hardware-tagged unit and integration packages
 	@echo "$(BLUE)Running go vet (hardware tags: $(HARDWARE_VET_TAGS))...$(NC)"
 	@pkgs=$$($(HARDWARE_VET_SCAN) | xargs -n1 dirname | sort -u); \
 	unit=$$(printf '%s\n' "$$pkgs" | grep -v '^test/' | sed 's|^|./|' | tr '\n' ' '); \
@@ -3501,6 +3513,8 @@ vet-integration: ## Typecheck every integration- and hardware-tagged package (th
 	$(GOCMD) vet -tags '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $$unit || exit 1; \
 	echo "  integration: $$integ"; \
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS) $(HARDWARE_VET_TAGS)' $$integ
+
+vet-integration-sdk: ## Typecheck the Go SDK integration tree
 	@echo "$(BLUE)Running go vet (Go SDK integration tree)...$(NC)"
 	@# sdk/go is its own module, so its integration tree needs its own pass:
 	@# the main module's `./...` cannot name it, and `make test-sdk-go` runs
@@ -3548,6 +3562,13 @@ actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 # 205 s wall on the same node right after lint-pre (load average 59-65,
 # warm lint cache). A cold lint cache is far slower; see the --timeout note.
 lint-go: ## Run golangci-lint alone (the second half of `make lint`)
+	$(GOLANGCI_LINT_RECIPE)
+
+.PHONY: lint-core
+# #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
+# lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
+# the checks of `make lint`.
+lint-core: fmt-check verify-naming check-nolint actionlint ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
@@ -3687,6 +3708,42 @@ coverage-merge: ## Join the SHARDS coverage-shard profiles and fail below COVER_
 .PHONY: coverage-passes
 coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: the TEST_CHECKS validations, the Go SDK, the minimal/standard/lean tag passes, the AWS KMS seal pass, the tooling tests and the worker image package tests
 	@$(MAKE) --no-print-directory $(COVERAGE_PASSES)
+
+# CI's unit-pass matrix runs the work of coverage-passes: a `checks` leg (the
+# TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
+# `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
+# and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
+# same order.
+# The race shards (coverage-shard) already test every COVER_PKGS package
+# under TEST_TAGS with -race, so a tag pass over a package whose test binary
+# compiles from the same files repeats that run exactly. A tag leg tests only
+# the packages scripts/tagpasspkgs prints: those whose test binary (the
+# package, its tests, or any non-standard dependency) compiles differently
+# under the leg's tags than under TEST_TAGS with -race, plus those the race
+# run does not test (only under the leg's tags, or /proto). An empty list is a
+# pass: every package compiles as in the race run. The filter itself fails on
+# any go list error. make coverage and coverage-passes still run the
+# unfiltered passes; the coverage profile comes only from the race shards.
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
+
+.PHONY: unit-pass-list
+unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)
+	@echo $(UNIT_PASSES)
+
+# tag_pass_packages is a recipe fragment for $(call tag_pass_packages,TAGS):
+# it leaves in the shell variable pkgs the COVER_PKGS packages to test under
+# TAGS (see above), or exits 1, naming the target, when the filter fails.
+tag_pass_packages = pkgs=$$(CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOCMD) run ./scripts/tagpasspkgs -ref-tags '$(TEST_TAGS)' -ref-race -ref-exclude '/proto$$' -tags '$(1)' $(COVER_PKGS)) || { echo "$(RED)$@: tagpasspkgs failed$(NC)"; exit 1; }
+
+.PHONY: unit-pass-minimal unit-pass-standard unit-pass-lean
+unit-pass-minimal: ## CI unit-passes leg: the minimal tag pass over the packages that compile differently from the -race run
+	@$(call tag_pass_packages,$(MINIMAL_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs; fi
+
+unit-pass-standard: ## CI unit-passes leg: the standard tag pass over the packages that compile differently from the -race run
+	@$(call tag_pass_packages,$(STANDARD_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs; fi
+
+unit-pass-lean: ## CI unit-passes leg: the lean tag pass over the packages that compile differently from the -race run
+	@$(call tag_pass_packages,$(LEAN_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs; fi
 
 # shard-packages prints shard SHARD of SHARDS of SHARD_PKGS under the tags
 # SHARD_TAGS, one import path per line, for a workflow that runs go test
@@ -4176,7 +4233,8 @@ test-worker-image: build-worker-image ## Build the worker image and run its prob
 
 # The worker image's Go package -- its Dockerfile, pins, labels, probes and
 # fixtures -- unit-tested without an engine. test-% reaches only pkg/ and cmd/.
-# CI runs it through COVERAGE_PASSES.
+# CI runs it as its own unit-pass matrix leg; make coverage runs it through
+# COVERAGE_PASSES.
 .PHONY: test-software-factory-worker
 test-software-factory-worker: ## Run the worker image package's unit tests (no container engine)
 	$(TEST_CPU_ENV) $(GOTEST) -v $(TEST_CPU_FLAGS) -timeout=5m ./$(WORKER_IMAGE_DIR)/...
