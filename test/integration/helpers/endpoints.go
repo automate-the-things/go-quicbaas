@@ -169,6 +169,45 @@ func GetRESTEndpoints() []string {
 	return []string{node1, node2, node3}
 }
 
+// RebindNodeURLs points the suite's QUICBAAS_NODE1_URL .. QUICBAAS_NODE4_URL
+// at the URLs a container restart published. before[i] and after[i] are one
+// container's REST URL before and after the restart; each variable is matched
+// by its old URL, because the container order need not be the node order.
+// Unset variables stay unset. A set variable that matches no old URL is an
+// error, and on any error the environment is left unchanged.
+func RebindNodeURLs(before, after []string) error {
+	if len(before) != len(after) {
+		return fmt.Errorf("rebind node URLs: before has length %d, after has length %d", len(before), len(after))
+	}
+
+	updates := make(map[string]string, 4)
+	for n := 1; n <= 4; n++ {
+		name := fmt.Sprintf("QUICBAAS_NODE%d_URL", n)
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		matched := false
+		for i, old := range before {
+			if old == value {
+				updates[name] = after[i]
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("rebind node URLs: %s=%q matches no container's old URL", name, value)
+		}
+	}
+
+	for name, value := range updates {
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("rebind node URLs: set %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // GetQUICEndpoints returns all QUIC endpoints for testing. QUIC is HTTP/3
 // on the node's REST port (UDP), so the defaults are the REST port 8080.
 func GetQUICEndpoints() []string {
