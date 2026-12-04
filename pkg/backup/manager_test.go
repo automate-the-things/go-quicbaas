@@ -2167,3 +2167,28 @@ func TestVerifyBackup_ZeroShardBackupIsInvalid(t *testing.T) {
 	err = manager.RestoreBackup(ctx, b.ID, nil)
 	assert.True(t, errors.As(err, new(*NoShardsError)), "restore: got %v", err)
 }
+
+// TestVerifyBackup_StorageFailureSetsStorageError pins that a backup that
+// cannot be read reports the storage failure in StorageError.
+func TestVerifyBackup_StorageFailureSetsStorageError(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx := context.Background()
+
+	// The metadata is there but the data object is not: a download failure.
+	store := NewMockStorageWithErrors()
+	manager.backend = store
+	meta, err := json.Marshal(&Backup{ID: "bk-nodata", Checksum: "c"})
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, manager.metadataKey("bk-nodata"), bytes.NewReader(meta)))
+	vr, err := manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError, "a download failure sets StorageError")
+
+	// Every read fails.
+	store.SetGetError(errors.New("access denied"))
+	vr, err = manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError)
+}

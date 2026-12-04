@@ -173,6 +173,11 @@ type VerificationResult struct {
 
 	// Errors contains any verification errors encountered.
 	Errors []string
+
+	// StorageError is the storage failure (metadata, download or read)
+	// that stopped verification, or nil. It is not a verdict on the
+	// backup's contents, so callers report it as a storage failure.
+	StorageError error `json:"-"`
 }
 
 // RetentionPolicy defines backup retention rules.
