@@ -46,6 +46,7 @@ type fakeOCIBackend struct {
 	blobs     map[string][]byte
 	manifests map[string]fakeManifest
 	failPut   error
+	failGet   error // returned by every blob and manifest lookup
 	failList  error
 	// onPutBlob, when set, runs at the start of every PutBlob.
 	onPutBlob func(digest string, content []byte)
@@ -77,16 +78,22 @@ func (f *fakeOCIBackend) PutBlob(_ context.Context, name, digest string, content
 }
 
 func (f *fakeOCIBackend) GetBlob(_ context.Context, name, digest string) ([]byte, error) {
+	if err := f.failGet; err != nil {
+		return nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.blobs[blobRepoKey(name, digest)]
 	if !ok {
-		return nil, &MessageError{Msg: "blob unknown"}
+		return nil, ociregistry.BlobNotFoundError{Digest: digest}
 	}
 	return b, nil
 }
 
 func (f *fakeOCIBackend) BlobExists(_ context.Context, name, digest string) (bool, error) {
+	if err := f.failGet; err != nil {
+		return false, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, ok := f.blobs[blobRepoKey(name, digest)]
@@ -104,11 +111,14 @@ func (f *fakeOCIBackend) PutManifest(_ context.Context, name, reference, mediaTy
 }
 
 func (f *fakeOCIBackend) GetManifest(_ context.Context, name, reference string) (string, []byte, error) {
+	if err := f.failGet; err != nil {
+		return "", nil, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	m, ok := f.manifests[name+":"+reference]
 	if !ok {
-		return "", nil, &MessageError{Msg: "manifest unknown"}
+		return "", nil, ociregistry.ManifestNotFoundError{Reference: name + ":" + reference}
 	}
 	return m.mediaType, m.content, nil
 }
@@ -117,7 +127,7 @@ func (f *fakeOCIBackend) DeleteManifest(_ context.Context, name, reference strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.manifests[name+":"+reference]; !ok {
-		return &MessageError{Msg: "manifest unknown"}
+		return ociregistry.ManifestNotFoundError{Reference: name + ":" + reference}
 	}
 	delete(f.manifests, name+":"+reference)
 	return nil
@@ -951,4 +961,28 @@ func TestOCIDist_AppendAfterReleaseIsRefused(t *testing.T) {
 	writeBodyError(rec, err, "BLOB_UPLOAD_INVALID")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), "BLOB_UPLOAD_UNKNOWN")
+}
+
+// A storage outage is a server error, not a missing blob or manifest, and
+// its detail stays out of the response; a miss is still 404.
+func TestOCIDist_LookupErrorsAreNotMisses(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+	digest := sha256Of([]byte("absent"))
+
+	require.Equal(t, http.StatusNotFound, do(router, http.MethodHead, "/v2/repo/blobs/"+digest, nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, do(router, http.MethodGet, "/v2/repo/blobs/"+digest, nil, nil).Code)
+	require.Equal(t, http.StatusNotFound, do(router, http.MethodGet, "/v2/repo/manifests/latest", nil, nil).Code)
+
+	backend.failGet = errors.New("backend disk on fire")
+	for _, target := range []struct{ method, path string }{
+		{http.MethodHead, "/v2/repo/blobs/" + digest},
+		{http.MethodGet, "/v2/repo/blobs/" + digest},
+		{http.MethodGet, "/v2/repo/manifests/latest"},
+		{http.MethodHead, "/v2/repo/manifests/latest"},
+	} {
+		rec := do(router, target.method, target.path, nil, nil)
+		require.Equal(t, http.StatusInternalServerError, rec.Code, "%s %s", target.method, target.path)
+		require.NotContains(t, rec.Body.String(), "disk on fire")
+	}
 }

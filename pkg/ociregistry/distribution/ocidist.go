@@ -407,7 +407,7 @@ func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	mediaType, body, err := h.backend.GetManifest(r.Context(), vars["name"], vars["reference"])
 	if err != nil {
-		writeOCIError(w, http.StatusNotFound, "MANIFEST_UNKNOWN", err.Error())
+		h.writeLookupError(w, r, err, "MANIFEST_UNKNOWN")
 		return
 	}
 	w.Header().Set("Content-Type", mediaType)
@@ -420,7 +420,7 @@ func (h *OCIDistHandlers) getManifest(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	mediaType, body, err := h.backend.GetManifest(r.Context(), vars["name"], vars["reference"])
 	if err != nil {
-		writeOCIError(w, http.StatusNotFound, "MANIFEST_UNKNOWN", err.Error())
+		h.writeLookupError(w, r, err, "MANIFEST_UNKNOWN")
 		return
 	}
 	w.Header().Set("Content-Type", mediaType)
@@ -512,7 +512,7 @@ func manifestSubject(body []byte) string {
 func (h *OCIDistHandlers) deleteManifest(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	if err := h.backend.DeleteManifest(r.Context(), vars["name"], vars["reference"]); err != nil {
-		writeOCIError(w, http.StatusNotFound, "MANIFEST_UNKNOWN", err.Error())
+		h.writeLookupError(w, r, err, "MANIFEST_UNKNOWN")
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -521,13 +521,17 @@ func (h *OCIDistHandlers) deleteManifest(w http.ResponseWriter, r *http.Request)
 func (h *OCIDistHandlers) headBlob(w http.ResponseWriter, r *http.Request) {
 	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
 	exists, err := h.backend.BlobExists(r.Context(), name, digest)
-	if err != nil || !exists {
+	if err != nil {
+		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
+		return
+	}
+	if !exists {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", "blob does not exist")
 		return
 	}
 	data, err := h.backend.GetBlob(r.Context(), name, digest)
 	if err != nil {
-		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", err.Error())
+		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
@@ -539,7 +543,7 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
 	data, err := h.backend.GetBlob(r.Context(), name, digest)
 	if err != nil {
-		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", err.Error())
+		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -1045,4 +1049,20 @@ func writeOCIError(w http.ResponseWriter, status int, code, message string) {
 			"message": message,
 		}},
 	})
+}
+
+// writeLookupError answers a failed lookup: a miss is 404 with code, a
+// malformed digest is 400 DIGEST_INVALID, and anything else is a server
+// error whose backend detail is logged, not sent.
+func (h *OCIDistHandlers) writeLookupError(w http.ResponseWriter, r *http.Request, err error, code string) {
+	var badDigest ociregistry.InvalidDigestError
+	switch {
+	case ociregistry.IsNotFound(err):
+		writeOCIError(w, http.StatusNotFound, code, err.Error())
+	case errors.As(err, &badDigest):
+		writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
+	default:
+		h.logger.Error("registry lookup failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
+	}
 }

@@ -221,3 +221,29 @@ func hasReferrer(ds []images.Descriptor, digest string) bool {
 	}
 	return false
 }
+
+// A registry that fails a blob lookup does not tell the SDK the blob is
+// absent: BlobExists returns the error, and a 404 is still false.
+func TestSDKImagesWire_BlobExistsServerErrorIsAnError(t *testing.T) {
+	backendFails := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if backendFails {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := images.NewClient(srv.URL, images.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	digest := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	exists, err := c.BlobExists(context.Background(), "apps/web", digest)
+	require.NoError(t, err)
+	require.False(t, exists)
+
+	backendFails = true
+	exists, err = c.BlobExists(context.Background(), "apps/web", digest)
+	require.Error(t, err)
+	require.False(t, exists)
+}
