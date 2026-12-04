@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -300,10 +301,28 @@ func TestTransactionService_Transaction_UnboundContextRefused(t *testing.T) {
 	resp, err := svc.Transaction(context.Background(), req)
 	require.Error(t, err)
 	assert.Nil(t, resp)
+	requireQBCode(t, err, qberrors.ErrForbidden)
 
 	reads, writes := kv.accessCount()
 	assert.Zero(t, reads, "an unbound context must not read the store")
 	assert.Zero(t, writes, "an unbound context must not write the store")
+}
+
+// TestBatchGet_UnboundContextRefused covers the batch read path: the
+// resolver's classified ErrForbidden for an unbound tenant reaches the
+// caller rather than being reported as invalid input.
+func TestBatchGet_UnboundContextRefused(t *testing.T) {
+	svc, kv := newKVMapTestService(t)
+
+	resp, err := svc.BatchGet(context.Background(), &BatchGetRequest{
+		Requests: []*GetRequest{{EntityType: "user", ID: 1}},
+	})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	requireQBCode(t, err, qberrors.ErrForbidden)
+
+	reads, _ := kv.accessCount()
+	assert.Zero(t, reads, "an unbound context must not read the store")
 }
 
 // The pinned go-qrdb transaction encoder encodes only Put and Delete, so a
