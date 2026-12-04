@@ -341,6 +341,12 @@ func (kb *XKMSBackend) readXKMSKeyOwnerProof(ctx context.Context, identity, pare
 // used. A key that is not owned or whose material is absent is
 // ErrKeyNotFound; a read error is returned unchanged.
 func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm string) (crypto.Signer, error) {
+	return kb.ownedXKMSSignerAs(ctx, keyID, algorithm, "")
+}
+
+// ownedXKMSSignerAs is ownedXKMSSigner for key material claimed with a parent
+// key ID, such as a rotated version of that key.
+func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, parent string) (crypto.Signer, error) {
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
 	identity := kb.xkmsKeyIdentity(attrs)
 	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
@@ -350,7 +356,7 @@ func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm str
 		}
 		return signer, nil
 	}
-	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, "")
+	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +375,17 @@ func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm str
 		return nil, ErrKeyNotFound
 	}
 	return signer, nil
+}
+
+// ownedXKMSVersionSigner returns the signer of version of keyID: version 1
+// is the base key, a later version is the "<id>_v<n>" material this backend
+// claimed as keyID's version during RotateKey. Ownership is proved with the
+// signer that is returned. A version that is not owned is ErrKeyNotFound.
+func (kb *XKMSBackend) ownedXKMSVersionSigner(ctx context.Context, keyID string, version int, algorithm string) (crypto.Signer, error) {
+	if version <= 1 {
+		return kb.ownedXKMSSigner(ctx, keyID, algorithm)
+	}
+	return kb.ownedXKMSSignerAs(ctx, kb.buildVersionedKeyID(keyID, version), algorithm, keyID)
 }
 
 // claimXKMSKey records that this backend wrote the key attrs describe, so it

@@ -971,11 +971,30 @@ func (k *kmsServiceImpl) GetPublicKey(ctx context.Context, req *GetPublicKeyRequ
 		algorithm = km.Algorithm
 	}
 
+	// A requested version returns that version's public key, so a signature
+	// verifies with the key of the version that made it. Version 0 is the
+	// base key, as PKCS#1 v1.5 Sign, Verify and ExportPublicKey use it.
+	respVersion := currentVersion
+	if req.Version > 0 {
+		if req.Version > currentVersion {
+			return nil, NewError(errors.ErrNotFound, "kms.GetPublicKey", "key version not found")
+		}
+		if exporter, ok := k.kmsManager.(interfaces.PublicKeyVersionExporter); ok {
+			publicKeyBytes, err = exporter.GetPublicKeyVersion(ctx, scopedKeyID, conv.ClampUint64ToInt(req.Version))
+			if err != nil {
+				return nil, WrapError(err, managerErrorCode(err, errors.ErrNotFound), "kms.GetPublicKey", "failed to get public key version")
+			}
+		} else if req.Version != 1 {
+			return nil, NewError(errors.ErrInvalidInput, "kms.GetPublicKey", "this key manager does not export key versions")
+		}
+		respVersion = req.Version
+	}
+
 	resp := &GetPublicKeyResponse{
 		KeyID:     req.KeyID,
 		PublicKey: publicKeyBytes,
 		Algorithm: algorithm,
-		Version:   currentVersion,
+		Version:   respVersion,
 		Timestamp: time.Now(),
 	}
 

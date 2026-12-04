@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto"
 	stderrors "errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -871,30 +872,47 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 				Err:  &api.InvalidInputError{Message: "RSA-PSS signing is not supported by this key manager"},
 			}
 		}
-		// PSS signs version 1 of the key: refuse when that version's stored
-		// status is not enabled.
-		if t.kmsSvc != nil {
-			status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, 1)
+		// PSS signs the key's current version: refuse when that version's
+		// stored status is not enabled.
+		refuseDisabled := func(version uint64) error {
+			if t.kmsSvc == nil {
+				return nil
+			}
+			status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, version)
 			if err != nil {
 				// An unknown status fails closed: nothing is signed.
 				t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
 				t.metrics.errorsByType.With("sign_error").Inc()
-				return nil, err
+				return err
 			}
 			if status != "" && status != KeyStatusEnabled {
 				t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
 				t.metrics.errorsByType.With("validation_error").Inc()
-				return nil, &errors.QBError{
+				return &errors.QBError{
 					Code: errors.ErrInvalidInput,
 					Op:   "crypto.Sign",
-					Err:  &api.InvalidInputError{Message: "key version 1 is not enabled"},
+					Err:  &api.InvalidInputError{Message: fmt.Sprintf("key version %d is not enabled", version)},
 				}
 			}
+			return nil
+		}
+		pssKeyVersion := t.keyVersion(ctx, scopedKeyID)
+		if err := refuseDisabled(pssKeyVersion); err != nil {
+			return nil, err
 		}
 		var pssVersion int
 		signature, pssVersion, err = t.signPSS(ctx, pssSigner, scopedKeyID, req, hashAlg)
-		if pssVersion > 1 {
-			keyVersion = uint64(pssVersion)
+		if err == nil {
+			if pssVersion > 0 {
+				keyVersion = uint64(pssVersion)
+			}
+			// A rotation between the check and the signature: the version
+			// that signed must be enabled too, or the signature is dropped.
+			if pssVersion > 0 && keyVersion != pssKeyVersion {
+				if err := refuseDisabled(keyVersion); err != nil {
+					return nil, err
+				}
+			}
 		}
 	} else {
 		signature, err = t.cryptoManager.Sign(ctx, scopedKeyID, req.Message, hashAlg, req.PreHashed)

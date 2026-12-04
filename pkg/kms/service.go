@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	stderrors "errors"
+	"fmt"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -515,6 +516,52 @@ func (s *KMSService) GetPublicKey(ctx context.Context, keyID string) ([]byte, er
 			Op:   "KMSService.GetPublicKey",
 			Err:  err,
 		}
+	}
+
+	return publicKey, nil
+}
+
+// PublicKeyVersionBackend is implemented by backends that export the public
+// key of a specific key version.
+type PublicKeyVersionBackend interface {
+	ExportPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error)
+}
+
+// GetPublicKeyVersion returns the DER-encoded public key of one version of
+// an asymmetric key.
+func (s *KMSService) GetPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error) {
+	const op = "KMSService.GetPublicKeyVersion"
+	if keyID == "" {
+		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: op, Err: ErrKeyIDEmpty}
+	}
+
+	// Check for context cancellation
+	if ctx.Err() != nil {
+		return nil, &errors.QBError{Code: errors.ErrTimeout, Op: op, Err: ctx.Err()}
+	}
+
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return nil, api.NewBackendRoutingError(op, err)
+	}
+
+	var publicKey []byte
+	if vb, ok := backend.(PublicKeyVersionBackend); ok {
+		publicKey, err = vb.ExportPublicKeyVersion(ctx, keyID, version)
+	} else if version == 1 {
+		publicKey, err = backend.ExportPublicKey(ctx, keyID)
+	} else {
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   op,
+			Err:  fmt.Errorf("backend does not export key version %d", version),
+		}
+	}
+	if err != nil {
+		if stderrors.Is(err, ErrKeyNotFound) {
+			return nil, &errors.QBError{Code: errors.ErrNotFound, Op: op, Err: err}
+		}
+		return nil, &errors.QBError{Code: errors.ErrInternal, Op: op, Err: err}
 	}
 
 	return publicKey, nil

@@ -1268,6 +1268,8 @@ func pssSaltLengthOption(saltLength int) (int, error) {
 // signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
 // refused with ErrPSSSaltLength. Non-RSA keys, and backends
 // pssBackendSupported does not list, are refused with ErrPSSNotSupported.
+// It signs with the key's current version (the base key until RotateKey adds
+// a version) and returns that version.
 func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
 	salt, err := pssSaltLengthOption(saltLength)
 	if err != nil {
@@ -1292,9 +1294,12 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 		return nil, 0, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
 	}
 
-	// Sign with the base key, as Sign, Verify and ExportPublicKey do, so a
-	// PSS signature always verifies with the exported public key.
-	const version = 1
+	// Sign with the key's current version, so a rotated key keeps signing
+	// and its retired versions can be disabled.
+	version := meta.Version
+	if version < 1 {
+		version = 1
+	}
 	// The backend check follows key resolution so that a missing key is
 	// reported as missing on every backend. Nothing is signed on such a
 	// backend, so resolving ownership alone is enough there.
@@ -1306,7 +1311,7 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 	}
 
 	// The ownership proof and the signature use the same signer instance.
-	signer, err := kb.ownedXKMSSigner(ctx, keyID, meta.Algorithm)
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1440,6 +1445,41 @@ func (kb *XKMSBackend) ExportPublicKey(ctx context.Context, keyID string) ([]byt
 		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKey", err)
 	}
 
+	return derBytes, nil
+}
+
+// ExportPublicKeyVersion exports the DER-encoded public key of one version of
+// an asymmetric key: version 1 is the base key, a later version the material
+// RotateKey created. A version above the key's current version, or one this
+// backend does not own as keyID's version, is ErrKeyNotFound.
+func (kb *XKMSBackend) ExportPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error) {
+	if !kb.IsAvailable(ctx) {
+		return nil, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.ExportPublicKeyVersion", keyID); err != nil {
+		return nil, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return nil, ErrKeyNotFound
+	}
+	if kb.isSymmetricAlgorithm(meta.Algorithm) {
+		return nil, api.NewNoPublicComponentError("XKMSBackend.ExportPublicKeyVersion")
+	}
+
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+
+	derBytes, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
 	return derBytes, nil
 }
 

@@ -74,9 +74,16 @@ type BackupManager interface {
 
 // PSSSigner is implemented by KMS managers that can sign a pre-hashed digest
 // with RSA-PSS padding. A saltLength of 0 means the salt length equals the
-// hash length and -1 lets the signer choose (rsa.PSSSaltLengthAuto).
+// hash length and -1 lets the signer choose (rsa.PSSSaltLengthAuto). SignPSS
+// signs with the key's current version and returns that version.
 type PSSSigner interface {
 	SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error)
+}
+
+// PublicKeyVersionExporter is implemented by KMS managers that export the
+// public key of a specific key version.
+type PublicKeyVersionExporter interface {
+	GetPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error)
 }
 
 // KMSManager defines the interface for Key Management Service operations.
