@@ -2008,7 +2008,7 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	if !result.Succeeded {
 		ops = req.Failure
 	}
-	responses := transactionOpResponses(ops, result.Responses)
+	responses := t.transactionOpResponses(ctx, shardID, ops, result.Responses)
 
 	resp := &TransactionResponse{
 		Succeeded: result.Succeeded,
@@ -2179,23 +2179,25 @@ var transactionOpTypes = map[TransactionOpType]qrdbtransport.OpType{
 	TransactionOpTypeDelete: qrdbtransport.OpDelete,
 }
 
-// qrdbTransactionOps translates one branch of a transaction.
+// qrdbTransactionOps translates the puts and deletes of one branch of a
+// transaction into qrdb ops. A Get is checked through keyOf but is not sent
+// to qrdb: transactionOpResponses answers it with a KV read after the commit.
 func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport.Op, error) {
 	out := make([]qrdbtransport.Op, 0, len(ops))
 	for _, op := range ops {
 		if op == nil {
 			return nil, &api.NilInputError{Name: "transaction operation"}
 		}
-		if op.OpType == TransactionOpTypeGet {
-			return nil, &api.InvalidInputError{Message: "a transaction cannot carry a get: the pinned go-qrdb transaction encoder supports only put and delete; read with a KV get"}
-		}
 		opType, ok := transactionOpTypes[op.OpType]
-		if !ok {
+		if !ok && op.OpType != TransactionOpTypeGet {
 			return nil, &api.InvalidInputError{Message: "unsupported transaction operation type"}
 		}
 		key, err := keyOf(op.EntityType, op.ID)
 		if err != nil {
 			return nil, err
+		}
+		if op.OpType == TransactionOpTypeGet {
+			continue
 		}
 		qrdbOp := qrdbtransport.Op{Type: opType, Key: key}
 		if opType == qrdbtransport.OpPut {
@@ -2208,20 +2210,54 @@ func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport
 
 // transactionOpResponses pairs the executed branch with qrdb's per-operation
 // results, which arrive in the branch's order.
-func transactionOpResponses(ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
+func (t *transactionService) transactionOpResponses(ctx context.Context, shardID uint64, ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
 	timestamp := time.Now().UnixNano()
 	responses := make([]*TransactionOpResponse, 0, len(ops))
-	for i, op := range ops {
+	next := 0
+	for _, op := range ops {
+		if op.OpType == TransactionOpTypeGet {
+			resp := t.executeGetOp(ctx, shardID, op)
+			resp.Timestamp = timestamp
+			responses = append(responses, resp)
+			continue
+		}
 		resp := &TransactionOpResponse{
 			OpType:     op.OpType,
 			EntityType: op.EntityType,
 			ID:         op.ID,
-			Success:    i < len(results) && results[i].Succeeded,
+			Success:    next < len(results) && results[next].Succeeded,
 			Timestamp:  timestamp,
 		}
+		next++
 		responses = append(responses, resp)
 	}
 	return responses
+}
+
+// executeGetOp answers one Get of a transaction branch with a KV read. The
+// key is built by the keyspace resolver, so the read stays in the caller's
+// tenant keyspace. A failed read is reported on the response, not returned.
+func (t *transactionService) executeGetOp(ctx context.Context, shardID uint64, op *TransactionOp) *TransactionOpResponse {
+	resp := &TransactionOpResponse{OpType: op.OpType, EntityType: op.EntityType, ID: op.ID}
+	key, err := t.svc.keyspaceResolver.BuildKey(ctx, op.EntityType, op.ID)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	client, err := t.svc.qrdbForShard(shardID)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	data, err := client.KV().Get(ctx, string(key))
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.Data = data
+	resp.Version = 1
+	resp.Success = true
+	return resp
 }
 
 func (t *transactionService) validateTransactionRequest(req *TransactionRequest) error {

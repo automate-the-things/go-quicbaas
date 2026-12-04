@@ -689,12 +689,14 @@ func TestTransactionService_Transaction_GetOperation(t *testing.T) {
 		},
 	}
 
-	// The pinned go-qrdb transaction encoder encodes only Put and Delete, so
-	// a Get is refused before qrdb is called.
+	// A Get is not sent in the atomic qrdb transaction; it is answered with
+	// a KV read after the commit, one response in branch order.
 	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	assert.Contains(t, err.Error(), "a transaction cannot carry a get")
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Responses, 1)
+	assert.Equal(t, TransactionOpTypeGet, resp.Responses[0].OpType)
+	assert.Equal(t, uint64(1), resp.Responses[0].ID)
 }
 
 func TestTransactionService_Transaction_DeleteOperation(t *testing.T) {
