@@ -2591,7 +2591,9 @@ func TestGetCompactionProgress_OperationOfAnotherNamespaceIsNotFound(t *testing.
 }
 
 // vecFullScanStorage is a vecMockStorage that also reads a whole namespace in
-// one call, as interfaces.VectorFullScanner.
+// one call, as vectorFullScanner.
+var _ vectorFullScanner = (*vecFullScanStorage)(nil)
+
 type vecFullScanStorage struct {
 	*vecMockStorage
 	fullScans int
@@ -2610,7 +2612,7 @@ func (s *vecFullScanStorage) ScanAllVectors(_ context.Context, _ string, opts *i
 }
 
 // TestPerformIndexRebuild_UsesFullScanner checks a rebuild reads a storage
-// that implements VectorFullScanner once, not page by page.
+// that implements vectorFullScanner once, not page by page.
 func TestPerformIndexRebuild_UsesFullScanner(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 2)
 	const total = 2500
