@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -2104,6 +2105,15 @@ func TestWrapKeyWithECDHES_NotInitialized(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
+// requireJWEGCMFIPSRefusal asserts the FIPS 140-only refusal of go-xkms's JWE
+// AES-GCM content encryption, which takes a caller-chosen IV; FIPS 140-only
+// mode refuses GCM with arbitrary IVs.
+func requireJWEGCMFIPSRefusal(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not allowed in FIPS 140-only mode")
+}
+
 func TestWrapKeyWithECDHES_Success(t *testing.T) {
 	setupFullTestXKMS(t)
 	attrs, _ := createTestECDSAKey(t, "ecdh-wrap-test")
@@ -2120,6 +2130,10 @@ func TestWrapKeyWithECDHES_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		return
+	}
 	require.NoError(t, err)
 	assert.NotEmpty(t, jweStr)
 }
@@ -2165,6 +2179,10 @@ func TestWrapKeyWithECDHES_AlgorithmMapping(t *testing.T) {
 			encrypter, err := xkmssdk.NewJWEEncrypter(tc.algorithm, tc.expectedEnc, ecPublicKey)
 			require.NoError(t, err)
 			jweStr, err := encrypter.Encrypt([]byte("test-material"))
+			if fips140.Enforced() {
+				requireJWEGCMFIPSRefusal(t, err)
+				return
+			}
 			require.NoError(t, err)
 			assert.NotEmpty(t, jweStr)
 		})
@@ -2191,6 +2209,10 @@ func TestUnwrapKeyWithECDHES_Success(t *testing.T) {
 	encrypter, err := xkmssdk.NewJWEEncrypter("ECDH-ES+A256KW", "A256GCM", ecPublicKey)
 	require.NoError(t, err)
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap directly using JWE decrypter
@@ -2971,6 +2993,10 @@ func TestWrapKeyWithECDHES_FullAPISuccess(t *testing.T) {
 	keyMaterial := []byte("secret-key-material-32-bytes!!")
 
 	wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, keyMaterial, "ECDH-ES+A256KW")
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		return
+	}
 	require.NoError(t, err)
 	require.NotNil(t, wrapped)
 	assert.NotEmpty(t, wrapped.JWE)
@@ -3008,6 +3034,10 @@ func TestWrapKeyWithECDHES_FullAPIAlgorithmVariants(t *testing.T) {
 			keyMaterial := []byte("test-material-32-bytes-long!!!")
 
 			wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, keyMaterial, alg.algorithm)
+			if fips140.Enforced() {
+				requireJWEGCMFIPSRefusal(t, err)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, alg.algorithm, wrapped.Algorithm)
 			assert.Equal(t, alg.expectedEnc, wrapped.ContentEncryption)
@@ -3033,6 +3063,10 @@ func TestUnwrapKeyWithECDHES_FullAPISoftwareKeySuccess(t *testing.T) {
 	encrypter, err := xkmssdk.NewJWEEncrypter("ECDH-ES+A256KW", "A256GCM", ecPublicKey)
 	require.NoError(t, err)
 	jweStr, err := encrypter.Encrypt(keyMaterial)
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap through the package API
@@ -3061,6 +3095,10 @@ func TestWrapUnwrapKeyWithECDHES_RoundTrip(t *testing.T) {
 
 	// Wrap
 	wrapped, err := WrapKeyWithECDHES(context.Background(), fullKeyID, originalMaterial, "ECDH-ES+A256KW")
+	if fips140.Enforced() {
+		requireJWEGCMFIPSRefusal(t, err)
+		return
+	}
 	require.NoError(t, err)
 
 	// Unwrap
