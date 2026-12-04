@@ -17,7 +17,7 @@ Handbook doc 00 (L1 amendment of 2026-10-01) splits attestation by role:
 
 1. **Statement verification** — `Verify`, `VerifyChain`, `VerifyImageSignature`
    (client-side over `Verify`): a pure verifier over go-xkms's attestation
-   verifier ([Attestation Verifier — Architecture](../../../go-xkms/docs/attestation-verifier/architecture.md)).
+   verifier ([Attestation Verifier — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md)).
 2. **Container attestation seam** — `AttestContainer` forwards to a registered
    `ContainerAttestor` (`WithContainerAttestor`).
 3. **The Verifier** — endorsements, signed reference values and quote
@@ -26,8 +26,8 @@ Handbook doc 00 (L1 amendment of 2026-10-01) splits attestation by role:
 The evidence primitives the Verifier calls (`evidence.VerifyAKCertificate`,
 `evidence.VerifyQuote`, `evidence.VerifyEventLog`, `refvalue.VerifySigned`) are
 documented once, in go-xkms:
-[Attestation Evidence — Architecture](../../../go-xkms/docs/attestation-evidence/architecture.md)
-and [API](../../../go-xkms/docs/attestation-evidence/api.md). This feature
+[Attestation Evidence — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/architecture.md)
+and [API](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/api.md). This feature
 documents only the Verifier built on them.
 
 ## The Verifier

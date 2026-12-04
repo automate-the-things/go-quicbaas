@@ -526,7 +526,7 @@ quicbaas kms describe-key --name user-data-key
 - **Audit Logging** - `pkg/audit/`
 
 ### Documentation
-- **KMS Design** - [Key Management — Architecture](../../../go-xkms/docs/key-management/architecture.md) (go-xkms); QuicBaaS's surface: [../kms/architecture.md](../kms/architecture.md)
+- **KMS Design** - [Key Management — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md) (go-xkms); QuicBaaS's surface: [../kms/architecture.md](../kms/architecture.md)
 - **Secrets Management** - `../features/SECRETS.md`
 - **Security Features** - `../features/SECURITY_FEATURES.md`
 

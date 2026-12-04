@@ -4,7 +4,7 @@
 > The capability on every transport, with permissions. Feature folder: `docs/kms/`.
 
 The KMS API is go-xkms's and is documented there:
-[Key Management — API](../../../go-xkms/docs/key-management/api.md). This page
+[Key Management — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md). This page
 records only how QuicBaaS's `sdk/go` reaches it on each transport, and with
 which permission.
 
@@ -98,10 +98,10 @@ MCP tools: `quicbaas_crypto_datakey`, `quicbaas_crypto_datakey_wrapped`, `quicba
 
 The key, crypto and backend operations, their fields, algorithms and errors
 are go-xkms's and are documented there:
-[Key Management — API](../../../go-xkms/docs/key-management/api.md),
-[Symmetric Encryption & AEAD — API](../../../go-xkms/docs/symmetric-aead/api.md),
-[Signing — API](../../../go-xkms/docs/signing/api.md),
-[Crypto Backends — API](../../../go-xkms/docs/crypto-backends/api.md).
+[Key Management — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/api.md),
+[Symmetric Encryption & AEAD — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/symmetric-aead/api.md),
+[Signing — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/signing/api.md),
+[Crypto Backends — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/api.md).
 
 The bodies QuicBaaS's own `/api/v1/kms` and `/api/v1/crypto` routes accept
 today belong to the implementation being removed; they are defined by
