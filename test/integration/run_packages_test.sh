@@ -11,7 +11,9 @@
 # fails the run exits 1 but every package still runs.
 # A cli top-level test that runs past CLI_TEST_LIMIT_SECONDS is named and
 # stopped with SIGQUIT (a fail), a finished test is not, and other packages
-# get no per-test watchdog.
+# get no per-test watchdog. A cli-N QUICBAAS_TEST_SHARD runs the cli package
+# with shard_packages.sh --run's pattern unless FLAGS holds a -run, and a
+# failing --run fails the package without running it.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -269,6 +271,56 @@ STUB_GO_HANG_login=done STUB_GO_HANG_SECONDS=4 CLI_TEST_LIMIT_SECONDS=2 TEST_WAT
 if grep -q '^run_packages: test ' "$tmp/out"; then
 	fail "login no watchdog: the watchdog fired: '$(cat "$tmp/out")'"
 fi
+
+# run_shard SHARD FLAGS runs run_packages.sh (the script $script_under_test,
+# default $script) over a cli package with QUICBAAS_TEST_SHARD=SHARD (unset
+# when SHARD is -), storing the go command lines in $tmp/ran.args.
+run_shard() {
+	rm -f "$tmp/ran" "$tmp/ran.args" "$tmp/ran.timeout" "$tmp/ran.prebuild" "$tmp/log"
+	: >"$tmp/ran"
+	: >"$tmp/ran.args"
+	if [ "$1" = - ]; then
+		PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" env -u QUICBAAS_TEST_SHARD \
+			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" example/integration/cli >"$tmp/out" 2>&1
+	else
+		PATH="$tmp/bin:$PATH" STUB_RAN="$tmp/ran" QUICBAAS_TEST_SHARD="$1" \
+			sh "${script_under_test:-$script}" "$tmp/log" integration "$2" example/integration/cli >"$tmp/out" 2>&1
+	fi
+}
+
+# (xviii) A cli-N shard runs the cli package with that shard's -run, built by
+# shard_packages.sh next to run_packages.sh.
+run_shard cli-2 "" || fail "cli-2 shard: exit $?, want 0"
+grep -qF -- ' -run ^(Test' "$tmp/ran.args" || fail "cli-2 shard: ran '$(cat "$tmp/ran.args")', want -run ^(Test"
+want_run=$(sh "$here/shard_packages.sh" --run cli-2)
+grep -qF -- " -run $want_run example/integration/cli" "$tmp/ran.args" ||
+	fail "cli-2 shard: go test did not carry shard_packages.sh --run cli-2"
+
+# (xix) Shard rest, and no shard, run the cli package with no -run.
+for s in rest -; do
+	run_shard "$s" "" || fail "shard '$s': exit $?, want 0"
+	if grep -qF -- '-run' "$tmp/ran.args"; then
+		fail "shard '$s': a -run flag was passed: '$(cat "$tmp/ran.args")'"
+	fi
+done
+
+# (xx) FLAGS that hold a -run keep it, and only it.
+run_shard cli-2 "-run TestX" || fail "cli-2 with -run TestX: exit $?, want 0"
+[ "$(grep -oF -- '-run' "$tmp/ran.args" | wc -l | tr -d ' ')" = 1 ] ||
+	fail "cli-2 with -run TestX: ran '$(cat "$tmp/ran.args")', want one -run"
+grep -qF -- ' -run TestX example/integration/cli' "$tmp/ran.args" ||
+	fail "cli-2 with -run TestX: ran '$(cat "$tmp/ran.args")', want -run TestX"
+
+# (xxi) When shard_packages.sh --run fails (here a cli/ dir missing the
+# shard's files), the package fails and the whole cli package is never run.
+mkdir "$tmp/fx" "$tmp/fx/cli"
+cp "$script" "$here/shard_packages.sh" "$tmp/fx/"
+status=0
+script_under_test=$tmp/fx/run_packages.sh run_shard cli-2 "" || status=$?
+[ "$status" = 1 ] || fail "cli-2 without its files: exit $status, want 1"
+[ "$(ran)" = "" ] || fail "cli-2 without its files: go test ran '$(ran)'"
+grep -q '^package example/integration/cli: [0-9]*s fail$' "$tmp/out" ||
+	fail "cli-2 without its files: cli not reported as fail: '$(cat "$tmp/out")'"
 
 # Too few arguments are refused, in both modes.
 if sh "$script" --filter "$tmp/log" integration 2>/dev/null; then
