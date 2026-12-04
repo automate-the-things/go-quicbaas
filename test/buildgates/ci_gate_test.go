@@ -244,8 +244,9 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 // ciGateIf is CI Gate's job-level `if:` (ci-template v1.67; v1.53 plus
 // merge_group, which runs on always() as a pull request does, and v1.67's
 // pull request on !cancelled() when the repository variable CI_MERGE_QUEUE
-// is `true`).
-const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// is `true`; v1.73: under that merge queue a draft pull request's held run
+// skips CI Gate).
+const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
@@ -321,6 +322,44 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, c.mergeQueue, v, c.want)
 		}
 	}
+	// v1.73: under the merge queue a draft's held pull_request run skips CI
+	// Gate (whether or not the run was cancelled); with no merge queue it
+	// still runs it, and a held run that is not a draft, a draft reason from
+	// a failed preflight, an unheld run and a merge_group run all run it.
+	for _, c := range []struct {
+		event, verdict, hold, result, mergeQueue string
+		cancelled, want                          bool
+	}{
+		{"pull_request", "held", "draft", "success", "true", false, false},
+		{"pull_request", "held", "draft", "success", "true", true, false},
+		{"pull_request", "held", "draft, label needs-owner", "success", "true", false, false},
+		{"pull_request", "held", "draft", "success", "", false, true},
+		{"pull_request", "held", "draft", "success", "", true, true},
+		{"pull_request", "held", "label needs-owner", "success", "true", false, true},
+		{"pull_request", "held", "draft", "failure", "true", false, true},
+		{"pull_request", "run", "draft", "success", "true", false, true},
+		{"merge_group", "held", "draft", "success", "true", false, true},
+	} {
+		ctx := map[string]any{
+			"github": map[string]any{"event_name": c.event},
+			"needs": map[string]any{"preflight": map[string]any{
+				"result":  c.result,
+				"outputs": map[string]any{"verdict": c.verdict, "hold": c.hold},
+			}},
+			"__cancelled": c.cancelled,
+		}
+		if c.mergeQueue != "" {
+			ctx["vars"] = map[string]any{"CI_MERGE_QUEUE": c.mergeQueue}
+		}
+		v, err := ghEval(ciGateIf, ctx)
+		if err != nil {
+			t.Errorf("v1.73 %s, verdict %s, hold %q, preflight %s, cancelled %v, CI_MERGE_QUEUE %q: %v", c.event, c.verdict, c.hold, c.result, c.cancelled, c.mergeQueue, err)
+			continue
+		}
+		if got, ok := v.(bool); !ok || got != c.want {
+			t.Errorf("v1.73 %s, verdict %s, hold %q, preflight %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.hold, c.result, c.cancelled, c.mergeQueue, v, c.want)
+		}
+	}
 	// The ci-template's check(): only success passes, a skip passes only for
 	// its class's reason (a proven tree, a docs-only PR for `code`, no
 	// lint-gates path for `scoped`, below the full tier for `full`, off the
@@ -329,6 +368,8 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		"            case \"$2\" in\n              success) echo \"OK   $1\";;\n              skipped)\n",
 		"                elif [ \"$3\" = code ] && [ \"${DOCS_ONLY}\" = true ]; then\n",
 		"                elif [ \"$3\" = scoped ] && [ \"${LINT_GATES_SEL}\" != true ]; then\n",
+		// v1.76: a ci:full pull request whose diff misses INTEGRATION_PATTERN.
+		"                elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
 		"                elif [ \"$3\" = full ] && [ \"${FULL_TIER}\" != true ]; then\n",
 		"                  echo \"FAIL $1 (skipped)\"; BAD=1\n",
 		"          if [ \"${DRAFT}\" = true ]; then\n",
@@ -613,6 +654,20 @@ var stageInvocations = []struct {
 		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?$`), tags: singleQuotedTags},
 		{role: "tooling go test", count: 1, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./scripts/\.\.\. \./test/buildgates/\.\.\.$`), tags: singleQuotedTags},
 	}},
+	// The CI unit-passes tag legs (#3001): the package filter and the
+	// filtered go test both take the leg's tag set.
+	{target: "unit-pass-minimal", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
+	{target: "unit-pass-standard", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
+	{target: "unit-pass-lean", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
 	{target: "lint", invocations: []stageInvocation{
 		{role: "go vet integration tree", count: 1, cmd: regexp.MustCompile(`^go vet .*\./test/\.\.\.$`), tags: singleQuotedTags},
 		{role: "go vet integration-tagged", count: 1, cmd: regexp.MustCompile(`^go vet .*\$scope$`), tags: singleQuotedTags},
@@ -741,6 +796,10 @@ func TestMakeStageTagCheckCatchesALostTagArgument(t *testing.T) {
 		{target: "coverage", role: "coverage go test", from: "-timeout=$(RACE_TIMEOUT) -tags '$(TEST_TAGS)' -coverprofile=", to: "-timeout=$(RACE_TIMEOUT) -coverprofile="},
 		{target: "coverage", role: "tag-pass go test", from: "$(TEST_CPU_FLAGS) -tags '$(MINIMAL_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT)", to: "$(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT)"},
 		{target: "coverage", role: "tooling go test", from: "$(TEST_CPU_FLAGS) -tags '$(TEST_TAGS)' -timeout=10m ./scripts/...", to: "$(TEST_CPU_FLAGS) -timeout=10m ./scripts/..."},
+		{target: "unit-pass-minimal", role: "tag-pass package filter", from: "-tags '$(1)' $(COVER_PKGS)", to: "$(COVER_PKGS)"},
+		{target: "unit-pass-minimal", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
+		{target: "unit-pass-standard", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
+		{target: "unit-pass-lean", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
 		{target: "lint", role: "go vet integration tree", from: "vet -tags '$(INTEGRATION_VET_TAGS)' ./test/...", to: "vet ./test/..."},
 		{target: "lint", role: "go vet integration-tagged", from: "vet -tags '$(INTEGRATION_VET_TAGS)' $$scope", to: "vet $$scope"},
 		{target: "lint", role: "go vet hardware unit", from: "vet -tags '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $$unit", to: "vet $$unit"},
