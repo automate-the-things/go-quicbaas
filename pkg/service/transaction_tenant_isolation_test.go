@@ -180,6 +180,14 @@ func putUser(data string) *TransactionRequest {
 	}
 }
 
+func getUser() *TransactionRequest {
+	return &TransactionRequest{
+		Success: []*TransactionOp{
+			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
+		},
+	}
+}
+
 func deleteUser() *TransactionRequest {
 	return &TransactionRequest{
 		Success: []*TransactionOp{
