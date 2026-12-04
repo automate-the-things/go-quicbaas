@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -141,6 +142,9 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
 		return nil, &ReleaseError{Field: "release", Reason: "does not decode: " + err.Error()}
+	}
+	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
+		return nil, &ReleaseError{Field: "release", Reason: "trailing data after the release"}
 	}
 	if err := r.Validate(); err != nil {
 		return nil, err
