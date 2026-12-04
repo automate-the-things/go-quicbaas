@@ -1336,6 +1336,14 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				return nil, err
 			}
 
+			// Snapshot the roles so a failed sync can be undone.
+			rolesBefore, err := m.userRoleIDs(ctx, state.TenantID, user.ID)
+			if err != nil {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync,
+					NewIAMError(ErrUserInvalid, "iam.federation.process",
+						"failed to read the account's roles", err))
+			}
+
 			// Link to existing user
 			identity = &FederatedIdentity{
 				ID:            uuid.New().String(),
@@ -1365,6 +1373,10 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			// above refused any sync that grants an administrative
 			// permission.
 			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
+				// Undo the partial sync, then the link.
+				if restoreErr := m.restoreUserRoles(ctx, state.TenantID, user.ID, rolesBefore); restoreErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to restore roles after the role sync failed: %w", restoreErr))
+				}
 				if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil {
 					err = errors.Join(err, fmt.Errorf("failed to delete identity link %s after the role sync failed: %w", identity.ID, delErr))
 				}
