@@ -482,7 +482,7 @@ func (h *OCIDistHandlers) putManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	digest, err := h.backend.PutManifest(r.Context(), vars["name"], vars["reference"], mediaType, body)
 	if err != nil {
-		writeOCIError(w, http.StatusInternalServerError, "MANIFEST_INVALID", err.Error())
+		h.writePutManifestError(w, r, err)
 		return
 	}
 	w.Header().Set("Location", fmt.Sprintf("/v2/%s/manifests/%s", vars["name"], vars["reference"]))
@@ -1065,4 +1065,20 @@ func (h *OCIDistHandlers) writeLookupError(w http.ResponseWriter, r *http.Reques
 		h.logger.Error("registry lookup failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 	}
+}
+
+// writePutManifestError answers a refused manifest PUT: a body that is not
+// a valid manifest, or whose digest does not match, is 400
+// MANIFEST_INVALID; anything else is a server error whose detail is
+// logged, not sent.
+func (h *OCIDistHandlers) writePutManifestError(w http.ResponseWriter, r *http.Request, err error) {
+	var invalid ociregistry.InvalidManifestError
+	var mismatch ociregistry.DigestMismatchError
+	var badDigest ociregistry.InvalidDigestError
+	if errors.As(err, &invalid) || errors.As(err, &mismatch) || errors.As(err, &badDigest) {
+		writeOCIError(w, http.StatusBadRequest, "MANIFEST_INVALID", err.Error())
+		return
+	}
+	h.logger.Error("registry manifest put failed", "path", r.URL.Path, "error", err)
+	writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 }

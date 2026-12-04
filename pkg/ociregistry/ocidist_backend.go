@@ -14,6 +14,7 @@
 package ociregistry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sort"
@@ -496,11 +497,16 @@ func splitOCIRef(ref string) (string, string) {
 // since ImageManifest mirrors the OCI structure.
 func decodeOCIManifest(body []byte, mediaType string) (*ImageManifest, error) {
 	if len(body) == 0 {
-		return nil, &MessageError{Msg: "registry: empty manifest body"}
+		return nil, InvalidManifestError{Reason: "empty manifest body"}
+	}
+	// A manifest is a JSON object: null, arrays and scalars decode into a
+	// zero ImageManifest without error and are refused here.
+	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, InvalidManifestError{Reason: "manifest is not a JSON object"}
 	}
 	var m ImageManifest
 	if err := jsonUnmarshal(body, &m); err != nil {
-		return nil, &WrappedError{Msg: "registry: decode manifest", Err: err}
+		return nil, InvalidManifestError{Reason: "decode manifest: " + err.Error()}
 	}
 	// The body's mediaType is what GetManifest serves as Content-Type, so
 	// it must be a manifest type and agree with the push's header: a
@@ -521,7 +527,110 @@ func decodeOCIManifest(body []byte, mediaType string) (*ImageManifest, error) {
 	if !isManifestMediaType(m.MediaType) {
 		return nil, InvalidManifestError{Reason: "unsupported manifest mediaType: " + m.MediaType}
 	}
+	if err := checkManifestShape(body, m.MediaType); err != nil {
+		return nil, err
+	}
 	return &m, nil
+}
+
+// ociShapeDescriptor is a descriptor as the body carries it; Size is a
+// pointer so a missing size is told apart from zero.
+type ociShapeDescriptor struct {
+	MediaType string `json:"mediaType"`
+	Digest    string `json:"digest"`
+	Size      *int64 `json:"size"`
+}
+
+// ociShape holds the fields checkManifestShape needs; pointers tell a
+// missing key from an empty value.
+type ociShape struct {
+	SchemaVersion *int                  `json:"schemaVersion"`
+	Config        *ociShapeDescriptor   `json:"config"`
+	Layers        []ociShapeDescriptor  `json:"layers"`
+	Manifests     *[]ociShapeDescriptor `json:"manifests"`
+}
+
+// checkManifestShape refuses a body that is not an OCI (or Docker v2)
+// image manifest or index: schemaVersion 2, and for a manifest a config
+// descriptor and valid layer descriptors, for an index a manifests list
+// of valid descriptors.
+func checkManifestShape(body []byte, mediaType string) error {
+	var s ociShape
+	if err := jsonUnmarshal(body, &s); err != nil {
+		return InvalidManifestError{Reason: "decode manifest: " + err.Error()}
+	}
+	if s.SchemaVersion == nil || *s.SchemaVersion != 2 {
+		return InvalidManifestError{Reason: "schemaVersion must be 2"}
+	}
+	if isIndexMediaType(mediaType) {
+		if s.Manifests == nil {
+			return InvalidManifestError{Reason: "index has no manifests"}
+		}
+		for i := range *s.Manifests {
+			if err := checkShapeDescriptor("manifests", &(*s.Manifests)[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if s.Config == nil {
+		return InvalidManifestError{Reason: "manifest has no config descriptor"}
+	}
+	if err := checkShapeDescriptor("config", s.Config); err != nil {
+		return err
+	}
+	for i := range s.Layers {
+		if err := checkShapeDescriptor("layers", &s.Layers[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkShapeDescriptor(field string, d *ociShapeDescriptor) error {
+	if d.MediaType == "" {
+		return InvalidManifestError{Reason: field + " descriptor has no mediaType"}
+	}
+	if !validDescriptorDigest(d.Digest) {
+		return InvalidManifestError{Reason: field + " descriptor has an invalid digest: " + d.Digest}
+	}
+	if d.Size == nil || *d.Size < 0 {
+		return InvalidManifestError{Reason: field + " descriptor has no valid size"}
+	}
+	return nil
+}
+
+// validDescriptorDigest accepts sha256:<64 hex> and sha512:<128 hex>.
+func validDescriptorDigest(digest string) bool {
+	algorithm, encoded, ok := strings.Cut(digest, ":")
+	if !ok {
+		return false
+	}
+	want := 0
+	switch algorithm {
+	case "sha256":
+		want = 64
+	case "sha512":
+		want = 128
+	default:
+		return false
+	}
+	if len(encoded) != want {
+		return false
+	}
+	for _, c := range encoded {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// isIndexMediaType reports whether a manifest media type is an image
+// index (OCI) or manifest list (Docker).
+func isIndexMediaType(mediaType string) bool {
+	base := manifestBaseType(mediaType)
+	return strings.HasSuffix(base, ".index.v1+json") || strings.HasSuffix(base, ".manifest.list.v2+json")
 }
 
 // defaultManifestMediaType is served for a manifest that names no type.
