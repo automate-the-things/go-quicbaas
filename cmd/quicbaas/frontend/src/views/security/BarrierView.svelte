@@ -115,8 +115,10 @@
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const adaptStatus = async (raw: BarrierStatusResponse | any): Promise<BarrierStatus> => {
       const strategy = classifyStrategy(raw.strategy ?? raw.mode);
-      const threshold = Number(raw.threshold ?? 0);
-      const totalShares = Number(raw.total_shares ?? 0);
+      // The wire names are shamir_threshold / shamir_total; the short
+      // names are kept as a fallback for older daemons.
+      const threshold = Number(raw.shamir_threshold ?? raw.threshold ?? 0);
+      const totalShares = Number(raw.shamir_total ?? raw.total_shares ?? 0);
       const sharesProvided = Number(raw.shares_provided ?? 0);
       return {
         strategy,
@@ -330,17 +332,9 @@
              Strategy: shamir
              =================================================================== -->
         {:else if status.strategy === 'shamir'}
-          {#if !status.initialized}
-            <div class="space-y-3" data-testid="barrier-strategy-shamir-init">
-              <p class="text-sm text-base-content/70">
-                Initialize the Shamir barrier. Choose how many shares to mint and
-                the threshold required to unseal. Each share is sealed to an enrolled
-                officer, who claims it; no share is shown here.
-              </p>
-              {#if initError !== null}
-                <div class="alert alert-error text-sm" role="alert">{initError}</div>
-              {/if}
-              {#if initResult !== null}
+          <!-- The init result stays on screen after the status refresh
+               reports the barrier initialized. -->
+          {#if initResult !== null}
                 <div class="alert alert-info text-sm" role="status" data-testid="shamir-init-result">
                   <div>
                     <div class="font-semibold mb-1">Barrier initialized</div>
@@ -351,7 +345,18 @@
                     </div>
                   </div>
                 </div>
-              {:else}
+          {/if}
+          {#if !status.initialized}
+            <div class="space-y-3" data-testid="barrier-strategy-shamir-init">
+              <p class="text-sm text-base-content/70">
+                Initialize the Shamir barrier. Choose how many shares to mint and
+                the threshold required to unseal. Each share is sealed to an enrolled
+                officer, who claims it; no share is shown here.
+              </p>
+              {#if initError !== null}
+                <div class="alert alert-error text-sm" role="alert">{initError}</div>
+              {/if}
+              {#if initResult === null}
                 <div class="grid grid-cols-2 gap-3">
                   <div class="form-control">
                     <label class="label label-text" for="shamir-init-threshold">Threshold</label>
