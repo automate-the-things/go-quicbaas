@@ -94,7 +94,10 @@ type RegistryAttestationConfig struct {
 	// NonceValidityDuration is how long attestation nonces remain valid
 	NonceValidityDuration time.Duration `yaml:"nonce_validity_duration" json:"nonce_validity_duration"`
 
-	// QuoteMaxAge is the maximum age of a TPM quote before it is rejected
+	// QuoteMaxAge is the maximum age of a TPM quote before it is rejected.
+	// A quote is made over a challenge nonce, so it is enforced by issuing
+	// each nonce with a lifetime of at most QuoteMaxAge (the shorter of it
+	// and NonceValidityDuration).
 	QuoteMaxAge time.Duration `yaml:"quote_max_age" json:"quote_max_age"`
 
 	// CacheSessionDuration is how long authenticated sessions are cached
