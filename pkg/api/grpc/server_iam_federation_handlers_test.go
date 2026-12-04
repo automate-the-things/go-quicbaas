@@ -135,7 +135,14 @@ func TestFederationServer_CreateProvider_Success(t *testing.T) {
 
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
 
-	resp, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{
+	// The provisioning settings below take roles:assign; this caller holds it.
+	ctx := context.WithValue(callerContext("t1"), grantCheckerKey{}, grantChecker(func(_ context.Context, resource, action string) error {
+		if resource == "roles" && action == "assign" {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, "not granted")
+	}))
+	resp, err := srv.CreateProvider(ctx, &iampb.CreateProviderRequest{
 		TenantId:      "t1",
 		Name:          "google",
 		ClientId:      "client-123",

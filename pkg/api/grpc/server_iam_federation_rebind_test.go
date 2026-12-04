@@ -227,3 +227,59 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		assert.Equal(t, []iam.GroupRoleMapping{{Group: "admins", RoleID: "role-admin"}}, saved.ClaimMappings.GroupRoleMappings)
 	})
 }
+
+// TestFederationGRPCCreateProviderSettingsFailClosed pins that the handler
+// itself takes roles:assign for the provisioning settings, so a path that
+// reaches it without the authorization interceptor cannot create or update
+// a provider that grants roles.
+func TestFederationGRPCCreateProviderSettingsFailClosed(t *testing.T) {
+	settings := map[string]func(*iampb.CreateProviderRequest){
+		"auto_provision": func(r *iampb.CreateProviderRequest) { r.AutoProvision = true },
+		"allow_linking":  func(r *iampb.CreateProviderRequest) { r.AllowLinking = true },
+		"default_roles":  func(r *iampb.CreateProviderRequest) { r.DefaultRoles = []string{"role-user"} },
+	}
+	for name, set := range settings {
+		t.Run(name, func(t *testing.T) {
+			srv, mgr := newTestFederationServer(t)
+			req := &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c"}
+			set(req)
+			_, err := srv.CreateProvider(callerContext("t1"), req)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			mgr.AssertNotCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+		})
+	}
+
+	t.Run("no settings", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c"})
+		require.NoError(t, err)
+	})
+
+	t.Run("auto_provision through the interceptor with roles:assign", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"tenants:create": true, "roles:assign": true}}
+		handler := func(ctx context.Context, r interface{}) (interface{}, error) {
+			return srv.CreateProvider(ctx, r.(*iampb.CreateProviderRequest))
+		}
+		ctx := tenantctx.WithTenant(ctxWithBearer("tok"), "t1")
+		req := &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c", AutoProvision: true}
+		_, err := UnaryAuthorizationInterceptor(authz)(ctx, req,
+			&grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/CreateProvider"}, handler)
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("update auto_provision", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(rebindStoredProvider(), nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+			TenantId: "t1", ProviderId: "p1", Enabled: true, AutoProvision: true,
+		})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+}
