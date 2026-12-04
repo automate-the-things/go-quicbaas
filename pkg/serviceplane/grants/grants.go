@@ -70,7 +70,14 @@ type SecretStore interface {
 	Store(ctx context.Context, path string, data map[string][]byte, metadata map[string]string) error
 	Get(ctx context.Context, path string) (map[string][]byte, map[string]string, error)
 	Destroy(ctx context.Context, path string) error
+	// List answers the paths stored under prefix.
+	List(ctx context.Context, prefix string) ([]string, error)
 }
+
+// ErrSecretsInUse refuses a secrets grant whose namespace already holds
+// secrets the service did not hold it for, or is bound to another identity:
+// binding it would hand them to the new workload.
+var ErrSecretsInUse = errors.New("the secret namespace is in use")
 
 // NameRegistry is the slice of pkg/registry the name grant uses.
 // *registry.Registry satisfies it.
@@ -634,18 +641,30 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 		return "", err
 	}
 	tctx := tenantCtx(ctx, m)
-	if prior == SecretPrefix(m) {
-		// Keep the binding only while it is in the store, bound to this
-		// identity: a revoked one (an undeploy that failed part way) is
-		// bound anew.
-		data, _, err := g.Secrets.Get(tctx, bindingPath(m))
-		if err == nil && string(data["spiffe_id"]) == id {
+	data, _, err := g.Secrets.Get(tctx, bindingPath(m))
+	if err != nil && !qberrors.IsNotFound(err) {
+		return "", fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
+	}
+	if err == nil {
+		bound := string(data["spiffe_id"])
+		if bound != id {
+			return "", fmt.Errorf("secrets %s: bound to %s: %w", SecretPrefix(m), bound, ErrSecretsInUse)
+		}
+		if prior == SecretPrefix(m) {
 			return prior, nil
 		}
-		if err != nil && !qberrors.IsNotFound(err) {
-			return "", fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
+	}
+	if prior != SecretPrefix(m) {
+		// A namespace this service did not hold: binding it would hand
+		// whatever is under it (left by an earlier service of the name,
+		// or written by the plane) to this workload. Only the plane's own
+		// credentials for it may be there.
+		if err := g.vacant(tctx, m); err != nil {
+			return "", err
 		}
 	}
+	// A revoked binding of a namespace the service held (an undeploy that
+	// failed part way) is bound anew.
 	err = g.Secrets.Store(tctx, bindingPath(m),
 		map[string][]byte{"spiffe_id": []byte(id)},
 		map[string]string{"bound_to": id, "namespace": SecretPrefix(m)})
@@ -653,6 +672,28 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 		return "", fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
 	}
 	return SecretPrefix(m), nil
+}
+
+// vacant answers ErrSecretsInUse when m's namespace holds anything other
+// than the plane's own entries for it: the binding, the SVID and the TLS
+// leaf.
+func (g *Secrets) vacant(ctx context.Context, m *serviceplane.Manifest) error {
+	prefix := secretPath(m, SecretPrefix(m))
+	paths, err := g.Secrets.List(ctx, prefix)
+	if err != nil {
+		return fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
+	}
+	own := map[string]bool{bindingPath(m): true, svidPath(m): true, tlsPath(m): true}
+	for _, p := range paths {
+		full := p
+		if !strings.HasPrefix(full, prefix) {
+			full = prefix + strings.TrimPrefix(p, "/")
+		}
+		if !own[full] {
+			return fmt.Errorf("secrets %s: holds %s: %w", SecretPrefix(m), p, ErrSecretsInUse)
+		}
+	}
+	return nil
 }
 
 // Revoke removes the binding. A binding already gone is removed.
