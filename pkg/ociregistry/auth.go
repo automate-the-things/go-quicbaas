@@ -233,6 +233,17 @@ func (e *AttestationRestrictionMismatchError) Error() string {
 // every entry cfg.AllowedAIKs also allows. An empty restriction in cfg
 // imposes nothing. h is not changed.
 func (h *RegistryAuthHandler) CheckAttestationRestrictions(cfg RegistryAttestationConfig) error {
+	// The policy and lifetimes the config names are the handler's own: the
+	// gates authenticate through h, so a value h does not use never holds.
+	if cfg.AttestationPolicy != "" && cfg.AttestationPolicy != h.policyName {
+		return &AttestationRestrictionMismatchError{Restriction: "attestation_policy", Reason: fmt.Sprintf("the handler evaluates policy %q", h.policyName)}
+	}
+	if cfg.NonceValidityDuration > 0 && cfg.NonceValidityDuration != h.challengeTTL {
+		return &AttestationRestrictionMismatchError{Restriction: "nonce_validity_duration", Reason: fmt.Sprintf("the handler issues challenges valid for %s", h.challengeTTL)}
+	}
+	if cfg.CacheSessionDuration > 0 && cfg.CacheSessionDuration != h.sessionDuration {
+		return &AttestationRestrictionMismatchError{Restriction: "cache_session_duration", Reason: fmt.Sprintf("the handler issues sessions valid for %s", h.sessionDuration)}
+	}
 	for index, want := range cfg.RequiredPCRs {
 		have, ok := h.requiredPCRs[index]
 		if !ok {
