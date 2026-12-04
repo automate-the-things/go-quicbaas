@@ -400,3 +400,92 @@ func TestGRPC_UpdateUserRoleAssignByUserIDKeepsTheTenantCheck(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"viewer"}, stored.Roles)
 }
+
+// seedPendingUser creates a pending account in acme, the state ApproveUser
+// activates.
+func seedPendingUser(t *testing.T, srv *IAMServer, mem *iam.MemoryStorage) (string, uint64) {
+	t.Helper()
+	store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
+	created, err := store.CreateUser(callerContext("acme"), "acme", iam.CreateUserOptions{
+		Email: "pending@acme.test", Username: "pending", Name: "Pending", Lifecycle: iam.LifecyclePending,
+	})
+	require.NoError(t, err)
+	userID := created.ID
+	stored, err := mem.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	require.Equal(t, iam.LifecyclePending, stored.Lifecycle)
+	return strconv.FormatUint(userID, 10), userID
+}
+
+// A caller holding users:update but not users:enable cannot activate an
+// account through UpdateUser: that is ApproveUser's grant.
+func TestGRPC_UpdateUserActivationWithUsersUpdateOnlyIsDenied(t *testing.T) {
+	srv, mem := newRealIAMGRPCStack(t)
+	id, userID := seedPendingUser(t, srv, mem)
+	authz := &grantSetAuthorizer{token: updateUserAuthzToken, subject: updateUserAuthzSubject, tenantID: "acme", granted: map[string]bool{"users:update": true}}
+	srv.SetRoleAuthorizer(authz)
+
+	_, err := srv.UpdateUser(updateUserAuthzContext("acme"), &iampb.UpdateUserRequest{
+		TenantId: "acme", UserId: id, Lifecycle: string(iam.LifecycleActive),
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, []string{"users:enable"}, authz.asked)
+
+	stored, err := mem.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecyclePending, stored.Lifecycle, "a denied update activated the account")
+}
+
+func TestGRPC_UpdateUserActivationWithUsersEnableSucceeds(t *testing.T) {
+	srv, mem := newRealIAMGRPCStack(t)
+	id, userID := seedPendingUser(t, srv, mem)
+	authz := &grantSetAuthorizer{token: updateUserAuthzToken, subject: updateUserAuthzSubject, tenantID: "acme", granted: map[string]bool{"users:update": true, "users:enable": true}}
+	srv.SetRoleAuthorizer(authz)
+
+	_, err := srv.UpdateUser(updateUserAuthzContext("acme"), &iampb.UpdateUserRequest{
+		TenantId: "acme", UserId: id, Lifecycle: string(iam.LifecycleActive),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"users:enable"}, authz.asked)
+
+	stored, err := mem.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecycleActive, stored.Lifecycle)
+}
+
+// Taking an account out of service through UpdateUser needs users:disable,
+// REST's reject grant.
+func TestGRPC_UpdateUserDeactivationWithUsersUpdateOnlyIsDenied(t *testing.T) {
+	srv, mem := newRealIAMGRPCStack(t)
+	id, userID := seedUpdateUserAuthz(t, srv, mem)
+	authz := &grantSetAuthorizer{token: updateUserAuthzToken, subject: updateUserAuthzSubject, tenantID: "acme", granted: map[string]bool{"users:update": true, "users:enable": true}}
+	srv.SetRoleAuthorizer(authz)
+
+	_, err := srv.UpdateUser(updateUserAuthzContext("acme"), &iampb.UpdateUserRequest{
+		TenantId: "acme", UserId: id, Lifecycle: string(iam.LifecycleDisabled),
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, []string{"users:disable"}, authz.asked)
+
+	stored, err := mem.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecycleActive, stored.Lifecycle, "a denied update disabled the account")
+}
+
+// Without an authorizer a lifecycle write is refused, never let through.
+func TestGRPC_UpdateUserLifecycleWithoutAuthorizerIsRefused(t *testing.T) {
+	srv, mem := newRealIAMGRPCStack(t)
+	id, userID := seedPendingUser(t, srv, mem)
+
+	_, err := srv.UpdateUser(updateUserAuthzContext("acme"), &iampb.UpdateUserRequest{
+		TenantId: "acme", UserId: id, Lifecycle: string(iam.LifecycleActive),
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+
+	stored, err := mem.GetUser(context.Background(), "acme", userID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecyclePending, stored.Lifecycle)
+}

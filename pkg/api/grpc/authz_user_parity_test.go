@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
@@ -211,5 +212,62 @@ func TestUserGRPCUpdateWithRolesRequiresRolesAssign(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		assert.False(t, called)
+	})
+}
+
+// A lifecycle write through UpdateUser takes ApproveUser's users:enable (to
+// activate) or reject's users:disable (any other state), on top of
+// users:update.
+func TestUserGRPCUpdateLifecycleRequiresLifecycleGrant(t *testing.T) {
+	const method = "/quicbaas.iam.v1.IAMService/UpdateUser"
+	info := &grpc.UnaryServerInfo{FullMethod: method}
+
+	run := func(t *testing.T, granted []string, req interface{}) (*grantSetAuthorizer, bool, error) {
+		t.Helper()
+		authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{}}
+		for _, p := range granted {
+			authz.granted[p] = true
+		}
+		called := false
+		handler := func(context.Context, interface{}) (interface{}, error) {
+			called = true
+			return "ok", nil
+		}
+		_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req, info, handler)
+		return authz, called, err
+	}
+
+	t.Run("users:update only, activation", func(t *testing.T) {
+		authz, called, err := run(t, []string{"users:update"},
+			&iampb.UpdateUserRequest{Lifecycle: string(iam.LifecycleActive)})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, called, "handler must not run without users:enable")
+		assert.Equal(t, []string{"users:update", "users:enable"}, authz.asked)
+	})
+
+	t.Run("users:update and users:enable, activation", func(t *testing.T) {
+		authz, called, err := run(t, []string{"users:update", "users:enable"},
+			&iampb.UpdateUserRequest{Lifecycle: string(iam.LifecycleActive)})
+		require.NoError(t, err)
+		assert.True(t, called)
+		assert.Equal(t, []string{"users:update", "users:enable"}, authz.asked)
+	})
+
+	t.Run("users:update and users:enable, disabling", func(t *testing.T) {
+		authz, called, err := run(t, []string{"users:update", "users:enable"},
+			&iampb.UpdateUserRequest{Lifecycle: string(iam.LifecycleDisabled)})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, called, "handler must not run without users:disable")
+		assert.Equal(t, []string{"users:update", "users:disable"}, authz.asked)
+	})
+
+	t.Run("users:update and users:disable, disabling", func(t *testing.T) {
+		authz, called, err := run(t, []string{"users:update", "users:disable"},
+			&iampb.UpdateUserRequest{Lifecycle: string(iam.LifecycleDisabled)})
+		require.NoError(t, err)
+		assert.True(t, called)
+		assert.Equal(t, []string{"users:update", "users:disable"}, authz.asked)
 	})
 }

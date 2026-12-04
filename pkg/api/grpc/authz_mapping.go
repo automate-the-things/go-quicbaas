@@ -242,10 +242,17 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		// Attributes carry authorization data (go-qrdb's
 		// AuthorizeRoleAssignmentWrite gates attribute writes on roles:assign
 		// too), so an attributes-only update needs it as well.
+		var perms []methodPermission
 		if len(r.GetRoles()) > 0 || len(r.GetAttributes()) > 0 {
-			return []methodPermission{{"roles", "assign"}}, nil
+			perms = append(perms, methodPermission{"roles", "assign"})
 		}
-		return nil, nil
+		// A lifecycle write activates or deactivates the account, which REST
+		// gates on users:enable (approve) and users:disable (reject); without
+		// this, users:update alone would reach the ApproveUser storage path.
+		if lc := r.GetLifecycle(); lc != "" {
+			perms = append(perms, lifecyclePermission(lc))
+		}
+		return perms, nil
 	},
 }
 
