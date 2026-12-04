@@ -100,6 +100,25 @@ func TestReadBaseState_AFailedCheckIsRedWhileOthersRun(t *testing.T) {
 	}
 }
 
+func TestBaseCIStateOf_CancelledCheckIsNotRed(t *testing.T) {
+	now := time.Now().UTC()
+	runs := []ForgeCheckRun{
+		baseCheck("lint", "completed", "cancelled", now),
+		baseCheck("test", "completed", "success", now),
+	}
+	state := baseCIStateOf(runs, fakeForgeHeadSHA, now)
+	if state == CIFailure {
+		t.Fatalf("a cancelled check turned the base red: %s", state)
+	}
+	base := BaseState{Branch: "main", HeadSHA: fakeForgeHeadSHA, CI: state}
+	if base.Red() {
+		t.Fatalf("base = %+v, want not red", base)
+	}
+	if !admitOnBase(base, []string{"feature"}, DefaultMainFixLabel) {
+		t.Fatal("an unlabelled issue was refused on a base whose only non-success check was cancelled")
+	}
+}
+
 func TestReadBaseState_SuccessPendingAndNoChecks(t *testing.T) {
 	now := time.Now().UTC()
 	cases := map[CIState][]ForgeCheckRun{
