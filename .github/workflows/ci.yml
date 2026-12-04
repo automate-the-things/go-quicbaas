@@ -2589,7 +2589,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {shard: cli, minutes: 90}
+          - {shard: cli-1, minutes: 90}
+          - {shard: cli-2, minutes: 90}
+          - {shard: cli-3, minutes: 90}
           - {shard: iam, minutes: 60}
           - {shard: core, minutes: 90}
           - {shard: rest, minutes: 90}
