@@ -374,6 +374,58 @@ func TestBarrierClient_ErrorKeepsVerbAndStatus(t *testing.T) {
 	})
 }
 
+// statusServer answers every non-health request with status and an optional
+// JSON error body; it never sets a Location header.
+func statusServer(t *testing.T, status int, body string) *BarrierClient {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if body != "" {
+			_, _ = w.Write([]byte(body))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	tr, err := New(&transport.Config{Address: srv.URL, TLSConfig: trustServer(srv), MaxRetries: 0})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return tr.Barrier()
+}
+
+func TestBarrierClient_RedirectIsNotSuccess(t *testing.T) {
+	err := statusServer(t, http.StatusTemporaryRedirect, "").BarrierSeal(context.Background())
+	if err == nil {
+		t.Fatal("BarrierSeal returned nil on a 307 without Location, want an error")
+	}
+	if !strings.Contains(err.Error(), "307") {
+		t.Fatalf("error %q does not name the status", err.Error())
+	}
+}
+
+func TestBarrierClient_501KeepsUnimplemented(t *testing.T) {
+	err := statusServer(t, http.StatusNotImplemented, `{"error":"no hsm"}`).BarrierSeal(context.Background())
+	var reqErr *qrdbtransport.RequestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusNotImplemented {
+		t.Fatalf("got %v, want a RequestError with status 501", err)
+	}
+	var capErr *qrdbtransport.CapabilityUnsupportedError
+	if !errors.As(err, &capErr) {
+		t.Fatalf("got %v, want a CapabilityUnsupportedError inside", err)
+	}
+	if got := sdkerrors.Code(err); got != sdkerrors.CodeUnimplemented {
+		t.Fatalf("Code = %v, want CodeUnimplemented", got)
+	}
+	if !sdkerrors.IsUnimplemented(err) {
+		t.Fatal("IsUnimplemented = false, want true")
+	}
+}
+
 // recordingHandler answers every barrier request with an empty JSON object
 // and counts the requests that reached it (the /health probe is not counted).
 func recordingHandler(hits *atomic.Int32) http.HandlerFunc {
