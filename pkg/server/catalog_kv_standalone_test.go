@@ -11,7 +11,6 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
@@ -112,22 +111,22 @@ func (d *deadTransactor) ExecuteTransaction(context.Context, *transport.Transact
 	return nil, errNoTransactionPlane
 }
 
-// TestCatalogTransactor_StandaloneWithoutPlaneCommitsLocally: a standalone
-// node whose transaction handle does not answer still gets a working catalog,
-// through the in-process transactor over the node's own KV.
-func TestCatalogTransactor_StandaloneWithoutPlaneCommitsLocally(t *testing.T) {
+// TestCatalogTransactor_StandaloneWithoutPlaneCommitsThroughBatch: a
+// standalone node whose transaction handle does not answer still gets a
+// working catalog, committed atomically through the node's batch plane.
+func TestCatalogTransactor_StandaloneWithoutPlaneCommitsThroughBatch(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeStandalone)
 	client := node.Client()
 
 	dead := &deadTransactor{}
-	txn, err := s.catalogTransactor(context.Background(), dead, client.KV())
+	txn, err := s.catalogTransactor(context.Background(), dead, client.Batch())
 	if err != nil {
 		t.Fatalf("catalogTransactor() error = %v", err)
 	}
-	if _, ok := txn.(*cas.LocalTransactor); !ok {
-		t.Fatalf("catalogTransactor() = %T, want *cas.LocalTransactor", txn)
+	if _, ok := txn.(*catalogBatchTransactor); !ok {
+		t.Fatalf("catalogTransactor() = %T, want *catalogBatchTransactor", txn)
 	}
 	callsAfterProbe := dead.calls
 
@@ -148,7 +147,7 @@ func TestCatalogTransactor_LivePlaneIsUsed(t *testing.T) {
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeStandalone)
 	tx := node.Client().Transaction()
-	txn, err := s.catalogTransactor(context.Background(), tx, node.Client().KV())
+	txn, err := s.catalogTransactor(context.Background(), tx, node.Client().Batch())
 	if err != nil {
 		t.Fatalf("catalogTransactor() error = %v", err)
 	}
@@ -163,11 +162,40 @@ func TestCatalogTransactor_ClusterWithoutPlaneRefuses(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
 	t.Cleanup(func() { closeBindingTestNode(t, node) })
 	s := standaloneServer(t, node, config.ServerModeCluster)
-	_, err := s.catalogTransactor(context.Background(), &deadTransactor{}, node.Client().KV())
+	_, err := s.catalogTransactor(context.Background(), &deadTransactor{}, node.Client().Batch())
 	if !errors.Is(err, errNoTransactionPlane) {
 		t.Fatalf("catalogTransactor() error = %v, want the plane's error", err)
 	}
-	if _, err := s.catalogTransactor(context.Background(), nil, node.Client().KV()); !errors.Is(err, ErrCatalogNeedsQRDB) {
+	if _, err := s.catalogTransactor(context.Background(), nil, node.Client().Batch()); !errors.Is(err, ErrCatalogNeedsQRDB) {
 		t.Fatalf("catalogTransactor(nil) error = %v, want ErrCatalogNeedsQRDB", err)
+	}
+}
+
+// TestCatalogTransactor_StandaloneBatchIsAllOrNothing: on a real standalone
+// node, a batch whose second op the node rejects leaves nothing of the first.
+func TestCatalogTransactor_StandaloneBatchIsAllOrNothing(t *testing.T) {
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { closeBindingTestNode(t, node) })
+	s := standaloneServer(t, node, config.ServerModeStandalone)
+	client := node.Client()
+	ctx := context.Background()
+
+	txn, err := s.catalogTransactor(ctx, &deadTransactor{}, client.Batch())
+	if err != nil {
+		t.Fatalf("catalogTransactor() error = %v", err)
+	}
+	const k1 = "__sys:catalog/atomic-test/k1"
+	req := &transport.TransactionRequest{SuccessOps: []transport.Op{
+		{Type: transport.OpPut, Key: []byte(k1), Value: []byte("v1")},
+		{Type: transport.OpPut, Key: []byte{}, Value: []byte("v2")},
+	}}
+	resp, err := txn.ExecuteTransaction(ctx, req)
+	if err == nil {
+		t.Fatalf("ExecuteTransaction() = %+v, want an error for the rejected op", resp)
+	}
+	_, err = client.KV().Get(ctx, k1)
+	var notFound *transport.KeyNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("Get(k1) after a failed batch error = %v, want not found", err)
 	}
 }
