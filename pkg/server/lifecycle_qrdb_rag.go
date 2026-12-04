@@ -137,14 +137,28 @@ func newQRDBRAGService(emb qrdbrag.EmbedProvider, binding *qrdbservice.RAGBindin
 // shrinking re-ingest leaves behind.
 func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, kv qrdbrag.KVStore, store *qrdbservice.ScopedRAGStore, vectors qrdbRAGVectorDeleter, leases *qrdbRAGDocLeases) qrdbservice.RAGServicer {
 	locks := &qrdbRAGDocLocks{}
+	// The mutations write through the fenced stores, which re-read the
+	// document lease before each write; with no lease store the fence passes.
+	var fencedVec qrdbrag.VectorStore = vec
+	var fencedKV qrdbrag.KVStore = kv
+	var fencedVectors = vectors
+	if vec != nil {
+		fencedVec = qrdbRAGFencedVectors{vec}
+	}
+	if kv != nil {
+		fencedKV = qrdbRAGFencedKV{kv}
+	}
+	if vectors != nil {
+		fencedVectors = qrdbRAGFencedVectorDeleter{vectors}
+	}
 	return &qrdbRAGService{
 		RAGServicer: qrdbservice.NewRAGService(
-			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, vec, kv, qrdbRAGMaxDocSize), kv: kv, vectors: vectors, locks: locks, leases: leases},
+			&qrdbRAGIngestor{in: qrdbrag.NewIngestor(emb, fencedVec, fencedKV, qrdbRAGMaxDocSize), kv: fencedKV, vectors: fencedVectors, locks: locks, leases: leases},
 			&qrdbRAGRetriever{r: qrdbrag.NewRetriever(emb, vec, kv)},
 			store,
 		),
-		kv:      kv,
-		vectors: vectors,
+		kv:      fencedKV,
+		vectors: fencedVectors,
 		locks:   locks,
 		leases:  leases,
 	}
@@ -415,7 +429,11 @@ type qrdbRAGLeaseRecord struct {
 // The mutation runs under a context the lease cancels when a renewal finds
 // another holder, when a renewal fails, and when a renewal cannot finish
 // before the lease would expire, so a holder that lost its lease, or cannot
-// confirm it still holds it, stops writing.
+// confirm it still holds it, stops writing. Every write of a mutation also
+// re-reads the lease first and is refused once the lease is lost or about to
+// expire, which narrows the window of a holder that stalled after its last
+// check to that one read; a fully atomic fence needs a conditional write in
+// the store.
 type qrdbRAGDocLeases struct {
 	kv   qrdbRAGLeaseKVFunc
 	ttl  time.Duration
@@ -530,6 +548,38 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 		}
 		return time.Unix(0, r.Expires).Sub(now()) - margin
 	}
+	// The fence: every write of the mutation re-reads the lease first and is
+	// refused once the lease names another holder or is about to expire, so
+	// a holder that stalled past its last context check does not write over
+	// the mutation of a node that took the lease over.
+	leaseCtx := opCtx
+	check := func(wctx context.Context) error {
+		if cause := context.Cause(leaseCtx); cause != nil {
+			return qrdbRAGLeaseErr(leaseCtx, cause)
+		}
+		cur, err := kv.Get(wctx, key)
+		var nf *qrdbservice.KeyNotFoundError
+		if err != nil && !errors.As(err, &nf) {
+			return fmt.Errorf("%w: fence read failed: %w", errQRDBRAGLeaseLost, err)
+		}
+		var lost error
+		var r qrdbRAGLeaseRecord
+		switch {
+		case err != nil || cur == nil:
+			lost = fmt.Errorf("%w: lease record is gone", errQRDBRAGLeaseLost)
+		case json.Unmarshal(cur, &r) != nil:
+			lost = fmt.Errorf("%w: lease record is unreadable", errQRDBRAGLeaseLost)
+		case r.Holder != holder:
+			lost = fmt.Errorf("%w: lease is held by another node", errQRDBRAGLeaseLost)
+		case r.Expires-int64(margin) <= now().UnixNano():
+			lost = fmt.Errorf("%w: lease is about to expire", errQRDBRAGLeaseLost)
+		default:
+			return nil
+		}
+		cancel(lost)
+		return lost
+	}
+	opCtx = context.WithValue(opCtx, qrdbRAGFenceKey{}, check)
 	expiry := time.AfterFunc(confirmed(held), func() {
 		cancel(fmt.Errorf("%w: lease expiry reached without a confirmed renewal", errQRDBRAGLeaseLost))
 	})
@@ -589,6 +639,93 @@ func qrdbRAGLeaseErr(ctx context.Context, err error) error {
 		return cause
 	}
 	return err
+}
+
+// qrdbRAGFenceKey keys the lease fence check a mutation context carries.
+type qrdbRAGFenceKey struct{}
+
+// qrdbRAGFence checks the document lease of the mutation ctx belongs to. A
+// context with no lease (no shared storage) carries no fence and passes.
+func qrdbRAGFence(ctx context.Context) error {
+	check, ok := ctx.Value(qrdbRAGFenceKey{}).(func(context.Context) error)
+	if !ok || check == nil {
+		return nil
+	}
+	return check(ctx)
+}
+
+// qrdbRAGFencedKV refuses a KV write once the mutation's lease is lost.
+type qrdbRAGFencedKV struct {
+	qrdbrag.KVStore
+}
+
+func (f qrdbRAGFencedKV) Put(ctx context.Context, key string, value []byte) error {
+	if err := qrdbRAGFence(ctx); err != nil {
+		return err
+	}
+	return f.KVStore.Put(ctx, key, value)
+}
+
+func (f qrdbRAGFencedKV) Delete(ctx context.Context, key string) error {
+	if err := qrdbRAGFence(ctx); err != nil {
+		return err
+	}
+	return f.KVStore.Delete(ctx, key)
+}
+
+// qrdbRAGFencedVectors refuses a vector write once the mutation's lease is
+// lost.
+type qrdbRAGFencedVectors struct {
+	qrdbrag.VectorStore
+}
+
+func (f qrdbRAGFencedVectors) UpsertVector(ctx context.Context, req *qrdbrag.UpsertVecRequest) (*qrdbrag.UpsertVecResponse, error) {
+	if err := qrdbRAGFence(ctx); err != nil {
+		return nil, err
+	}
+	return f.VectorStore.UpsertVector(ctx, req)
+}
+
+func (f qrdbRAGFencedVectors) EnsureNamespace(ctx context.Context, namespace string, dimension int, metric string) error {
+	if err := qrdbRAGFence(ctx); err != nil {
+		return err
+	}
+	return f.VectorStore.EnsureNamespace(ctx, namespace, dimension, metric)
+}
+
+// qrdbRAGFencedVectorDeleter refuses a vector delete once the mutation's
+// lease is lost.
+type qrdbRAGFencedVectorDeleter struct {
+	qrdbRAGVectorDeleter
+}
+
+func (f qrdbRAGFencedVectorDeleter) DeleteVectors(ctx context.Context, namespace string, ids []uint64) error {
+	if err := qrdbRAGFence(ctx); err != nil {
+		return err
+	}
+	return f.qrdbRAGVectorDeleter.DeleteVectors(ctx, namespace, ids)
+}
+
+// qrdbRAGInvalidIDError refuses a namespace or document ID with a colon: the
+// colon separates them in every chunk key and scan prefix, so such an ID
+// would share keys with another document.
+type qrdbRAGInvalidIDError struct {
+	Field, Value string
+}
+
+func (e *qrdbRAGInvalidIDError) Error() string {
+	return fmt.Sprintf("rag %s %q must not contain a colon", e.Field, e.Value)
+}
+
+// qrdbRAGCheckIDs refuses a namespace or document ID with a colon.
+func qrdbRAGCheckIDs(namespace, docID string) error {
+	if strings.Contains(namespace, ":") {
+		return &qrdbRAGInvalidIDError{Field: "namespace", Value: namespace}
+	}
+	if strings.Contains(docID, ":") {
+		return &qrdbRAGInvalidIDError{Field: "document ID", Value: docID}
+	}
+	return nil
 }
 
 // qrdbRAGVectorDeleter removes a document's chunk vectors. A vector that is
@@ -714,6 +851,9 @@ func (s *qrdbRAGService) DeleteDocument(ctx context.Context, req *qrdbservice.De
 	if req == nil {
 		req = &qrdbservice.DeleteRAGDocumentRequest{}
 	}
+	if err := qrdbRAGCheckIDs(req.Namespace, req.DocumentID); err != nil {
+		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
+	}
 	unlock, err := s.locks.lock(ctx, req.Namespace, req.DocumentID)
 	if err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
@@ -802,6 +942,9 @@ var _ qrdbservice.RAGIngestor = (*qrdbRAGIngestor)(nil)
 // the new count it records the old one in the document's cleanup marker, and
 // it removes the marker only once the stale ordinals are gone.
 func (a *qrdbRAGIngestor) Ingest(ctx context.Context, req *qrdbservice.IngestDocumentRequest) (*qrdbservice.RAGIngestResult, error) {
+	if err := qrdbRAGCheckIDs(req.Namespace, req.DocumentID); err != nil {
+		return nil, err
+	}
 	ragReq := &qrdbrag.IngestRequest{
 		Document: &qrdbrag.Document{
 			ID:       req.DocumentID,
