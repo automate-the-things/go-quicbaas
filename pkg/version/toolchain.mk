@@ -23,9 +23,9 @@ GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
 GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
-TRIVY_VERSION := v0.76.2
-TRIVY_SHA256_X86_64 := bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
-TRIVY_SHA256_AARCH64 := ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+TRIVY_VERSION := v0.77.0
+TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
 GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.

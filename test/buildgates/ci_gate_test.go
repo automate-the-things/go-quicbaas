@@ -244,8 +244,9 @@ func TestNonGatingJobsCannotHideAJob(t *testing.T) {
 // ciGateIf is CI Gate's job-level `if:` (ci-template v1.67; v1.53 plus
 // merge_group, which runs on always() as a pull request does, and v1.67's
 // pull request on !cancelled() when the repository variable CI_MERGE_QUEUE
-// is `true`).
-const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}"
+// is `true`; v1.73: under that merge queue a draft pull request's held run
+// skips CI Gate).
+const ciGateIf = "${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}"
 
 // TestCIGateRunsEvenWhenADependencyFails pins the gate's `if:` and the
 // fail-closed comparison.
@@ -321,6 +322,44 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 			t.Errorf("%s, verdict %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.cancelled, c.mergeQueue, v, c.want)
 		}
 	}
+	// v1.73: under the merge queue a draft's held pull_request run skips CI
+	// Gate (whether or not the run was cancelled); with no merge queue it
+	// still runs it, and a held run that is not a draft, a draft reason from
+	// a failed preflight, an unheld run and a merge_group run all run it.
+	for _, c := range []struct {
+		event, verdict, hold, result, mergeQueue string
+		cancelled, want                          bool
+	}{
+		{"pull_request", "held", "draft", "success", "true", false, false},
+		{"pull_request", "held", "draft", "success", "true", true, false},
+		{"pull_request", "held", "draft, label needs-owner", "success", "true", false, false},
+		{"pull_request", "held", "draft", "success", "", false, true},
+		{"pull_request", "held", "draft", "success", "", true, true},
+		{"pull_request", "held", "label needs-owner", "success", "true", false, true},
+		{"pull_request", "held", "draft", "failure", "true", false, true},
+		{"pull_request", "run", "draft", "success", "true", false, true},
+		{"merge_group", "held", "draft", "success", "true", false, true},
+	} {
+		ctx := map[string]any{
+			"github": map[string]any{"event_name": c.event},
+			"needs": map[string]any{"preflight": map[string]any{
+				"result":  c.result,
+				"outputs": map[string]any{"verdict": c.verdict, "hold": c.hold},
+			}},
+			"__cancelled": c.cancelled,
+		}
+		if c.mergeQueue != "" {
+			ctx["vars"] = map[string]any{"CI_MERGE_QUEUE": c.mergeQueue}
+		}
+		v, err := ghEval(ciGateIf, ctx)
+		if err != nil {
+			t.Errorf("v1.73 %s, verdict %s, hold %q, preflight %s, cancelled %v, CI_MERGE_QUEUE %q: %v", c.event, c.verdict, c.hold, c.result, c.cancelled, c.mergeQueue, err)
+			continue
+		}
+		if got, ok := v.(bool); !ok || got != c.want {
+			t.Errorf("v1.73 %s, verdict %s, hold %q, preflight %s, cancelled %v, CI_MERGE_QUEUE %q: the gate's if = %v, want %v", c.event, c.verdict, c.hold, c.result, c.cancelled, c.mergeQueue, v, c.want)
+		}
+	}
 	// The ci-template's check(): only success passes, a skip passes only for
 	// its class's reason (a proven tree, a docs-only PR for `code`, no
 	// lint-gates path for `scoped`, below the full tier for `full`, off the
@@ -329,6 +368,8 @@ func TestCIGateRunsEvenWhenADependencyFails(t *testing.T) {
 		"            case \"$2\" in\n              success) echo \"OK   $1\";;\n              skipped)\n",
 		"                elif [ \"$3\" = code ] && [ \"${DOCS_ONLY}\" = true ]; then\n",
 		"                elif [ \"$3\" = scoped ] && [ \"${LINT_GATES_SEL}\" != true ]; then\n",
+		// v1.76: a ci:full pull request whose diff misses INTEGRATION_PATTERN.
+		"                elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n",
 		"                elif [ \"$3\" = full ] && [ \"${FULL_TIER}\" != true ]; then\n",
 		"                  echo \"FAIL $1 (skipped)\"; BAD=1\n",
 		"          if [ \"${DRAFT}\" = true ]; then\n",

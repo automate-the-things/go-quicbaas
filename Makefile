@@ -1462,14 +1462,18 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 	@MAKE='$(MAKE)' sh scripts/touched-packages_test.sh
 
 .PHONY: check-ci-image-cache
-# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh against stub
-# docker and make binaries, so the CI_IMAGE_REGISTRY cache path is proven
-# without a daemon or a registry (#2503); scripts/devcontainer-build_test.sh
+# scripts/ci-image-cache_test.sh drives scripts/ci-image-cache.sh v5 against
+# stub make, docker and curl binaries, without a daemon, a registry or the
+# network: on github.com, pull resolves ghcr.io/<owner>/<repo>/toolchain by
+# digest with GHCR_TOKEN and publish runs only on a push to main; on a forge,
+# pull reads <host>/<CI_IMAGE_NAMESPACE>/<tag>-main; with no forge both are a
+# no-op; `push` is a usage error, and ci.yml has the three v1.77 pull steps
+# and no push step (#2503, #3004); scripts/devcontainer-build_test.sh
 # runs DEVCONTAINER_BUILD's compose and plain docker build paths the same way.
 # scripts/reap-stale-ci-stacks_test.sh proves the reaper removes a cancelled
 # run's orphaned stack volumes and that the Integration job tears its stack
 # down through the integration compose file.
-check-ci-image-cache: ## Prove ci-image-cache.sh's registry cache path against stub docker
+check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
