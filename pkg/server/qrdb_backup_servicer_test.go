@@ -1021,3 +1021,37 @@ func TestQRDBBackupOverQuicBaaSGRPC_RefusesNonDurableCreate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, resp.GetBackups(), "a refused create must not leave a backup behind")
 }
+
+// TestQRDBBackupServicerProxy_RejectsPathEscapingIDs pins that an ID that is
+// not a single path component is refused as InvalidArgument before the
+// durable manager is called, on every by-ID operation.
+func TestQRDBBackupServicerProxy_RejectsPathEscapingIDs(t *testing.T) {
+	stub := &stubBackupServicer{}
+	durable := &stubDurableBackups{
+		list: []*backup.Backup{{ID: "bk-1"}},
+		data: map[string]bool{"../x": true, "a/b": true, "..": true},
+	}
+	p := &qrdbBackupServicerProxy{resolve: func() qrdbservice.BackupServicer { return stub }, durable: durable.resolver()}
+	ctx := context.Background()
+
+	for _, id := range []string{"../x", "a/b", ".."} {
+		checkRefused := func(op string, err error) {
+			t.Helper()
+			var invalid *qrdbBackupInvalidIDError
+			require.True(t, errors.As(err, &invalid), "%s of %q: got %v", op, id, err)
+			assert.Equal(t, errclass.InvalidArgument, invalid.ErrorClass())
+		}
+		_, err := p.GetBackup(ctx, id)
+		checkRefused("get", err)
+		checkRefused("delete", p.DeleteBackup(ctx, id))
+		_, err = p.RestoreBackup(ctx, qrdbservice.RestoreOptions{BackupID: id, ValidateFirst: true})
+		checkRefused("restore", err)
+		_, err = p.VerifyBackup(ctx, id)
+		checkRefused("verify", err)
+	}
+	assert.Zero(t, durable.lists, "no invalid ID may reach the manager's GetBackup")
+	assert.Empty(t, durable.deletes)
+	assert.Empty(t, durable.restores)
+	assert.Empty(t, durable.verifies)
+	assert.Empty(t, stub.calls)
+}

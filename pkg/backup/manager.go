@@ -510,6 +510,10 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
+
 	if opts == nil {
 		opts = &RestoreOptions{
 			VerifyChecksum: true,
@@ -708,6 +712,10 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
+
 	m.logger.WithField("backup_id", backupID).Info("Starting backup verification")
 
 	result := &VerificationResult{
@@ -885,6 +893,9 @@ func (m *BackupManager) GetBackup(ctx context.Context, backupID string) (*Backup
 	}
 	m.mu.RUnlock()
 
+	if err := ValidateBackupID(backupID); err != nil {
+		return nil, err
+	}
 	return m.getBackupMetadata(ctx, backupID)
 }
 
@@ -896,6 +907,10 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 		return &ManagerClosedError{Op: "DeleteBackup"}
 	}
 	m.mu.RUnlock()
+
+	if err := ValidateBackupID(backupID); err != nil {
+		return err
+	}
 
 	m.logger.WithField("backup_id", backupID).Info("Deleting backup")
 
@@ -920,6 +935,10 @@ func (m *BackupManager) HasBackupData(ctx context.Context, backupID string) (boo
 		return false, &ManagerClosedError{Op: "HasBackupData"}
 	}
 	m.mu.RUnlock()
+
+	if err := ValidateBackupID(backupID); err != nil {
+		return false, err
+	}
 
 	reader, err := m.backend.GetWithContext(ctx, m.dataKey(backupID))
 	if err != nil {
@@ -1264,6 +1283,18 @@ func readUint32(r io.Reader) (uint32, error) {
 }
 
 // Storage helper methods over the backup ObjectStore
+
+// ValidateBackupID refuses a backup ID that is not a single path component:
+// "", ".", "..", any ID holding a slash or backslash, and any ID that
+// path.Clean would change. Keys are built with path.Join(prefix, id, ...),
+// so such an ID would reach keys outside the manager's prefix.
+func ValidateBackupID(id string) error {
+	if id == "" || id == "." || id == ".." ||
+		strings.ContainsAny(id, `/\`) || path.Clean(id) != id {
+		return &InvalidBackupIDError{ID: id}
+	}
+	return nil
+}
 
 // dataKey returns the storage key for backup data.
 func (m *BackupManager) dataKey(backupID string) string {
