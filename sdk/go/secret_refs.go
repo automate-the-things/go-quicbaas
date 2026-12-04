@@ -19,6 +19,7 @@ import (
 
 	cfgsecrets "github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
 
 // SecretValue is a resolved secret reference, as returned by
@@ -79,7 +80,9 @@ func (r sdkKMSResolver) CanResolve(raw string) bool {
 func (r sdkKMSResolver) Resolve(ctx context.Context, raw string) (*SecretValue, error) {
 	a := &sdkSecretsAdapter{c: r.c}
 	defer a.wipe()
-	return cfgsecrets.NewLocalKMSResolver(a).Resolve(ctx, raw)
+	// Over REST the hop marker makes the transport refuse a plaintext or
+	// redirected hop before the bearer or the secret crosses it.
+	return cfgsecrets.NewLocalKMSResolver(a).Resolve(rest.WithSecretReferenceHop(ctx), raw)
 }
 
 // sdkSecretsAdapter adapts the SDK secrets client to the config-secrets

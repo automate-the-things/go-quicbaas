@@ -16,8 +16,12 @@ package quicbaas
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
@@ -164,5 +168,64 @@ func TestSecretResolverRegistry_LiteralVerbatim(t *testing.T) {
 	}
 	if got := v.String(); got != "plain-value" {
 		t.Fatalf("value = %q, want %q", got, "plain-value")
+	}
+}
+
+// TestSecretResolverRegistry_REST_RefusesPlaintextHTTP proves kms://
+// resolution over REST never sends the bearer to, or reads a secret from,
+// a plain http:// origin, for both a read and an ensure reference.
+func TestSecretResolverRegistry_REST_RefusesPlaintextHTTP(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []byte("leaked")})
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t"))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Close()
+	reg := NewSecretResolverRegistry(c.Security().Secrets())
+	for _, ref := range []string{
+		"kms://app/db/password",
+		"kms://app/db/password?ensure=true&len=16&enc=base64",
+	} {
+		v, err := reg.Resolve(context.Background(), ref)
+		if err == nil {
+			t.Fatalf("Resolve(%q) over plain http returned no error (value %v)", ref, v)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("plain http server saw %d requests, want 0", n)
+	}
+}
+
+// TestSecretResolverRegistry_REST_ResolvesOverHTTPS proves a configured
+// https origin still resolves a kms:// reference.
+func TestSecretResolverRegistry_REST_ResolvesOverHTTPS(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "unexpected", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"secret_id": "app/db/password", "version": 1, "data": []byte("s3cret")})
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t"), WithTLSConfig(stubTLSConfig(t, srv)))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Close()
+	reg := NewSecretResolverRegistry(c.Security().Secrets())
+	v, err := reg.Resolve(context.Background(), "kms://app/db/password")
+	if err != nil {
+		t.Fatalf("Resolve over https: %v", err)
+	}
+	if v == nil || string(v.Bytes()) != "s3cret" {
+		t.Fatalf("Resolve over https returned %v, want s3cret", v)
 	}
 }
