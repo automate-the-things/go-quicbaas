@@ -17,12 +17,14 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
@@ -666,6 +668,12 @@ func (p *OIDCProvider) TokenLiveness(ctx context.Context, tenantID, subject stri
 
 	revoked, err := p.tokenService.storage.IsTokenRevoked(ctx, jti)
 	if err != nil {
+		// A deleted tenant ends its tokens. The tenant and its accounts
+		// are gone, so the token is inactive, not a store failure.
+		var deleted *qrdbsdk.TenantDeletedError
+		if IsTenantNotFound(err) || errors.As(err, &deleted) {
+			return false, nil
+		}
 		return false, err
 	}
 	if revoked {
