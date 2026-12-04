@@ -117,4 +117,34 @@ func TestEmbeddedFederationLinkingNeedsPermission(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, store.providers["tenant-a/p2"].AllowLinking)
 	})
+
+	t.Run("identity source change on a linking provider needs the permission", func(t *testing.T) {
+		linking := func() *iam.ExternalProvider {
+			return &iam.ExternalProvider{
+				ID: "p1", TenantID: "tenant-a", Name: "corp", Type: "oidc",
+				IssuerURL: "https://idp.acme.com", AllowLinking: true,
+				AllowedEmailDomains: []string{"acme.com"},
+			}
+		}
+		issuer := "https://evil.example"
+
+		svc, store := newFederationPolicyMock()
+		store.providers["tenant-a/p1"] = linking()
+		_, err := handleIAMFederationUpdateProvider(linkingSubject("viewer"), svc, &cli.UpdateProviderOptions{
+			TenantID: "tenant-a", ProviderID: "p1", IssuerURL: &issuer,
+		})
+		var denied *PermissionDeniedError
+		require.ErrorAs(t, err, &denied)
+		stored := *store.providers["tenant-a/p1"]
+		assert.Equal(t, "https://idp.acme.com", stored.IssuerURL, "a refused update leaves the issuer")
+
+		svc, store = newFederationPolicyMock()
+		store.providers["tenant-a/p1"] = linking()
+		_, err = handleIAMFederationUpdateProvider(linkingSubject("admin"), svc, &cli.UpdateProviderOptions{
+			TenantID: "tenant-a", ProviderID: "p1", IssuerURL: &issuer,
+		})
+		require.NoError(t, err)
+		stored = *store.providers["tenant-a/p1"]
+		assert.Equal(t, issuer, stored.IssuerURL)
+	})
 }

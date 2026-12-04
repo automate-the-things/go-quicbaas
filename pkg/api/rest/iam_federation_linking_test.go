@@ -86,3 +86,71 @@ func TestFederationProviderRESTCannotEnableLinking(t *testing.T) {
 		assert.Empty(t, stored.AllowedEmailDomains)
 	})
 }
+
+// TestFederationProviderRESTIdentitySourceOnLinkingProvider checks that REST,
+// which carries no linking permission, cannot change the identity source of a
+// link-enabled provider, while other fields still update.
+func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
+	newStored := func() *iam.ExternalProvider {
+		return &iam.ExternalProvider{
+			ID:                  "prov_corp",
+			TenantID:            "tenant123",
+			Name:                "corp",
+			Type:                "oidc",
+			Enabled:             true,
+			ClientID:            "cid",
+			IssuerURL:           "https://idp.acme.com",
+			TokenURL:            "https://idp.acme.com/token",
+			AllowLinking:        true,
+			AllowedEmailDomains: []string{"acme.com"},
+			Created:             time.Now().UTC(),
+			Updated:             time.Now().UTC(),
+		}
+	}
+	put := func(t *testing.T, fedMgr *mockFederationManager, body string) int {
+		t.Helper()
+		handler, _ := createFederationTestHandler(fedMgr)
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant123/providers/prov_corp", bytes.NewReader([]byte(body)))
+		req.Header.Set("Content-Type", "application/json")
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("tenant_id", "tenant123")
+		rctx.URLParams.Add("provider_id", "prov_corp")
+		req = req.WithContext(callerRouteContext(req.Context(), rctx))
+		rec := httptest.NewRecorder()
+		handler.UpdateProvider(rec, req)
+		return rec.Code
+	}
+
+	refused := []struct {
+		name string
+		body string
+	}{
+		{"issuer", `{"issuer":"https://evil.example"}`},
+		{"client_id", `{"client_id":"other"}`},
+		{"token_url", `{"token_url":"https://evil.example/token"}`},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			fedMgr := newMockFederationManager()
+			fedMgr.providers["prov_corp"] = newStored()
+			want := newStored()
+
+			assert.Equal(t, http.StatusForbidden, put(t, fedMgr, tc.body))
+			stored := *fedMgr.providers["prov_corp"]
+			assert.Equal(t, want.IssuerURL, stored.IssuerURL)
+			assert.Equal(t, want.ClientID, stored.ClientID)
+			assert.Equal(t, want.TokenURL, stored.TokenURL)
+			assert.True(t, stored.AllowLinking)
+		})
+	}
+
+	t.Run("name", func(t *testing.T) {
+		fedMgr := newMockFederationManager()
+		fedMgr.providers["prov_corp"] = newStored()
+
+		assert.Equal(t, http.StatusOK, put(t, fedMgr, `{"name":"renamed"}`))
+		stored := *fedMgr.providers["prov_corp"]
+		assert.Equal(t, "renamed", stored.Name)
+		assert.Equal(t, "https://idp.acme.com", stored.IssuerURL)
+	})
+}

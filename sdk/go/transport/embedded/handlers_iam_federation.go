@@ -166,6 +166,14 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 		mappings := *existing.ClaimMappings
 		before.ClaimMappings = &mappings
 	}
+	// Apply the update to a copy: the manager may return the provider it
+	// holds, and a refused update must leave that untouched.
+	working := before
+	if before.ClaimMappings != nil {
+		mappings := *before.ClaimMappings
+		working.ClaimMappings = &mappings
+	}
+	existing = &working
 	applyProviderUpdate(existing, r)
 	// On a link-enabled provider the identity source decides which accounts
 	// can be linked, so changing it needs the linking permission too.
