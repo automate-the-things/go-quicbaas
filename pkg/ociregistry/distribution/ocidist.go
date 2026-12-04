@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -617,6 +618,11 @@ func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 		writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "no such upload")
 		return
 	}
+	rng, err := parseContentRange(r.Header.Get("Content-Range"))
+	if err != nil {
+		writeOCIError(w, http.StatusBadRequest, "BLOB_UPLOAD_INVALID", err.Error())
+		return
+	}
 	res, err := h.reserveChunk(r)
 	if err != nil {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
@@ -628,7 +634,15 @@ func (h *OCIDistHandlers) patchUpload(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
 	}
-	bufferedLen, err := h.appendReserved(vars["uuid"], sess, body, res)
+	bufferedLen, err := h.appendReserved(vars["uuid"], sess, body, res, rng)
+	var mismatch *RangeMismatchError
+	if errors.As(err, &mismatch) {
+		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", sess.name, vars["uuid"]))
+		w.Header().Set("Range", fmt.Sprintf("0-%d", mismatch.Current-1))
+		w.Header().Set("Docker-Upload-UUID", vars["uuid"])
+		writeOCIError(w, http.StatusRequestedRangeNotSatisfiable, "BLOB_UPLOAD_INVALID", err.Error())
+		return
+	}
 	if err != nil {
 		writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 		return
@@ -668,7 +682,7 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(tail) > 0 {
-			if _, err := h.appendReserved(vars["uuid"], sess, tail, res); err != nil {
+			if _, err := h.appendReserved(vars["uuid"], sess, tail, res, chunkRange{}); err != nil {
 				res.release()
 				writeBodyError(w, err, "BLOB_UPLOAD_INVALID")
 				return
@@ -753,18 +767,26 @@ func (h *OCIDistHandlers) appendChunk(uuid string, sess *uploadSession, chunk []
 		return 0, err
 	}
 	defer res.release()
-	return h.appendReserved(uuid, sess, chunk, res)
+	return h.appendReserved(uuid, sess, chunk, res, chunkRange{})
 }
 
 // appendReserved is appendChunk for a chunk whose bytes res already
 // counts in flight: len(chunk) of the reservation moves to the session
 // and the caller releases the rest.
-func (h *OCIDistHandlers) appendReserved(uuid string, sess *uploadSession, chunk []byte, res *inFlightReservation) (int, error) {
+func (h *OCIDistHandlers) appendReserved(uuid string, sess *uploadSession, chunk []byte, res *inFlightReservation, rng chunkRange) (int, error) {
 	n := int64(len(chunk))
 	sess.mu.Lock()
 	if sess.released {
 		sess.mu.Unlock()
 		return 0, &UploadUnknownError{}
+	}
+	// A chunk sent with Content-Range must start where the buffer ends
+	// and carry exactly the bytes its range names: a retried chunk is
+	// refused rather than appended twice.
+	if rng.set && (rng.start != int64(len(sess.buffer)) || rng.end-rng.start+1 != n) {
+		current := len(sess.buffer)
+		sess.mu.Unlock()
+		return 0, &RangeMismatchError{Current: current}
 	}
 	if int64(len(sess.buffer))+n > h.limits.MaxBlobBytes {
 		sess.mu.Unlock()
@@ -780,6 +802,32 @@ func (h *OCIDistHandlers) appendReserved(uuid string, sess *uploadSession, chunk
 	buffered := len(sess.buffer)
 	sess.mu.Unlock()
 	return buffered, nil
+}
+
+// chunkRange is a PATCH's Content-Range: the inclusive byte offsets of
+// the chunk in the blob. A zero chunkRange (set false) is a PATCH
+// without the header, which appends wherever the buffer ends.
+type chunkRange struct {
+	set        bool
+	start, end int64
+}
+
+// parseContentRange parses a chunked upload's Content-Range, "START-END"
+// in decimal with START <= END. An absent header is a zero chunkRange.
+func parseContentRange(v string) (chunkRange, error) {
+	if v == "" {
+		return chunkRange{}, nil
+	}
+	startS, endS, ok := strings.Cut(strings.TrimSpace(v), "-")
+	if !ok {
+		return chunkRange{}, &MessageError{Msg: "malformed Content-Range " + strconv.Quote(v)}
+	}
+	start, err1 := strconv.ParseInt(startS, 10, 64)
+	end, err2 := strconv.ParseInt(endS, 10, 64)
+	if err1 != nil || err2 != nil || start < 0 || end < start {
+		return chunkRange{}, &MessageError{Msg: "malformed Content-Range " + strconv.Quote(v)}
+	}
+	return chunkRange{set: true, start: start, end: end}, nil
 }
 
 // releaseSession removes the session from the table, returns its buffer
