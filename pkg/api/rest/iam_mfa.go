@@ -135,6 +135,11 @@ func (h *IAMHandler) BeginMFAEnrollment(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	// Enrolling another account's second factor hands out its TOTP secret:
+	// that keeps the tenant-admin grant (owner ruling 361c).
+	if !h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
+		return
+	}
 
 	// Parse optional request body
 	var req MFAEnrollRequest
@@ -198,6 +203,11 @@ func (h *IAMHandler) CompleteMFAEnrollment(w http.ResponseWriter, r *http.Reques
 	}
 	userID, ok := requireUserIDParam(w, r)
 	if !ok {
+		return
+	}
+	// Completing another account's enrollment keeps the tenant-admin grant
+	// (owner ruling 361c).
+	if !h.server.requireSelfOrPermissionInTenant(w, r, callerTenant, "user_id", "tenants", "create") {
 		return
 	}
 
