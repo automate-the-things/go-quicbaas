@@ -652,7 +652,13 @@ type Server struct {
 	// (P5.2 of the login-plane plan). Retained here so Shutdown can close it
 	// after the node (no in-flight emit races the close) and so the audit
 	// read-back path can Query it directly.
-	qrdbAuditSink qrdbsdk.NodeAuditLogger
+	//
+	// Guarded by qrdbAuditSinkMu: the audit query proxy reads it on every
+	// request while node start, IAM init and node stop write it. Read and
+	// write it only through loadQRDBAuditSink, setQRDBAuditSink,
+	// ensureQRDBAuditSink and takeQRDBAuditSink.
+	qrdbAuditSink   qrdbsdk.NodeAuditLogger
+	qrdbAuditSinkMu sync.RWMutex
 
 	// raftClusterAdvertiser is the running Noise NK bootstrap server started
 	// during Raft cluster-TLS auto-enrollment on the first node of a new
@@ -1965,10 +1971,47 @@ func (s *Server) GetQRDBEmbeddingServicer() qrdbservice.EmbeddingServicer {
 // Emit and Query to the live sink, and its Close is a no-op, so a caller
 // that closes it does not stop auditing for the whole server.
 func (s *Server) GetQRDBAuditSink() qrdbsdk.NodeAuditLogger {
-	if s.qrdbAuditSink == nil {
+	if s.loadQRDBAuditSink() == nil {
 		return nil
 	}
 	return newQRDBAuditSinkProxy(s)
+}
+
+// loadQRDBAuditSink returns the node's audit sink, or nil when none is
+// installed.
+func (s *Server) loadQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.RLock()
+	defer s.qrdbAuditSinkMu.RUnlock()
+	return s.qrdbAuditSink
+}
+
+// setQRDBAuditSink installs l as the node's audit sink (nil clears it).
+func (s *Server) setQRDBAuditSink(l qrdbsdk.NodeAuditLogger) {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	s.qrdbAuditSink = l
+}
+
+// ensureQRDBAuditSink returns the node's audit sink, building it with
+// newQRDBAuditSink first when none is installed, so node start and IAM init
+// share one sink instance.
+func (s *Server) ensureQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	if s.qrdbAuditSink == nil {
+		s.qrdbAuditSink = s.newQRDBAuditSink()
+	}
+	return s.qrdbAuditSink
+}
+
+// takeQRDBAuditSink clears the node's audit sink and returns the one that
+// was installed, for the caller to close.
+func (s *Server) takeQRDBAuditSink() qrdbsdk.NodeAuditLogger {
+	s.qrdbAuditSinkMu.Lock()
+	defer s.qrdbAuditSinkMu.Unlock()
+	sink := s.qrdbAuditSink
+	s.qrdbAuditSink = nil
+	return sink
 }
 
 // GetWatchBridge returns the WatchBridge (nil if not enabled).

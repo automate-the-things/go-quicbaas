@@ -63,7 +63,7 @@ func (p *qrdbAuditSinkProxy) sink() qrdbsdk.NodeAuditLogger {
 	if p == nil || p.s == nil {
 		return nil
 	}
-	return p.s.qrdbAuditSink
+	return p.s.loadQRDBAuditSink()
 }
 
 // Emit records ev on the node's audit sink.

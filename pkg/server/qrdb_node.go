@@ -657,10 +657,8 @@ func (s *Server) unifiedModuleServerOptions(serverOpts []qrdbsdk.ServerOption, s
 	// emit qrdbsdk.NodeAuditEvent onto this SAME sink via the node's
 	// Client().Audit(), instead of a parallel per-tenant KV logger or an
 	// in-memory gRPC fallback.
-	if s.qrdbAuditSink == nil {
-		s.qrdbAuditSink = s.newQRDBAuditSink()
-	}
-	serverOpts = append(serverOpts, qrdbsdk.WithAuditLogger(s.qrdbAuditSink))
+	sink := s.ensureQRDBAuditSink()
+	serverOpts = append(serverOpts, qrdbsdk.WithAuditLogger(sink))
 
 	// The caller's options come after the node's own, so this replaces the
 	// node's tenant servicer for REST, gRPC, QUIC, Unix and MCP, and
@@ -1150,9 +1148,7 @@ func (s *Server) stopQRDBNode() error {
 	//
 	// Closing the sink AFTER the node preserves the original ordering
 	// guarantee: no in-flight emit races the close.
-	if s.qrdbAuditSink != nil {
-		sink := s.qrdbAuditSink
-		s.qrdbAuditSink = nil
+	if sink := s.takeQRDBAuditSink(); sink != nil {
 		if err := sink.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
