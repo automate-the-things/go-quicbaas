@@ -14,13 +14,9 @@
 package buildgates
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io/fs"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -96,22 +92,22 @@ func shardScript(t *testing.T, stdin string, args ...string) string {
 	return string(out)
 }
 
-// TestIntegrationShardsPartitionTodaysSuite proves the seven integration
+// TestIntegrationShardsPartitionTodaysSuite proves the eight integration
 // shards (#3002) run today's suite exactly once: every package in exactly one
-// shard except the cli package, which cli1 and cli2 share and split by
-// top-level test name, each shard drawn from one of the four former shards,
-// and the cli split's -run and -skip patterns complements over every cli test.
+// shard except the cli package, which cli-1, cli-2 and cli-3 share and split
+// by test file (checked by cli_shards_test.go), and each shard drawn from one
+// of the four former shards.
 func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	pkgs := integrationPackages(t)
 	cliPkg := integrationModule + "/test/integration/cli"
 
 	names := strings.Fields(shardScript(t, "", "--list"))
-	wantNames := []string{"cli1", "cli2", "iam", "core", "secrets", "rest1", "rest2"}
+	wantNames := []string{"cli-1", "cli-2", "cli-3", "iam", "core", "secrets", "rest1", "rest2"}
 	if !slices.Equal(names, wantNames) {
 		t.Fatalf("shard_packages.sh --list = %v; want %v", names, wantNames)
 	}
 	from := map[string]string{
-		"cli1": "cli", "cli2": "cli", "iam": "iam", "core": "core",
+		"cli-1": "cli", "cli-2": "cli", "cli-3": "cli", "iam": "iam", "core": "core",
 		"secrets": "rest", "rest1": "rest", "rest2": "rest",
 	}
 
@@ -132,8 +128,8 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 	for _, p := range pkgs {
 		got := selectedBy[p]
 		if p == cliPkg {
-			if !slices.Equal(got, []string{"cli1", "cli2"}) {
-				t.Errorf("%s is selected by %v; want exactly [cli1 cli2]", p, got)
+			if !slices.Equal(got, []string{"cli-1", "cli-2", "cli-3"}) {
+				t.Errorf("%s is selected by %v; want exactly [cli-1 cli-2 cli-3]", p, got)
 			}
 			continue
 		}
@@ -147,67 +143,12 @@ func TestIntegrationShardsPartitionTodaysSuite(t *testing.T) {
 		}
 	}
 
-	// The cli split: cli1 runs -run=RE, cli2 -skip=RE with the same RE.
-	cli1 := strings.TrimSpace(shardScript(t, "", "--flags", "cli1"))
-	cli2 := strings.TrimSpace(shardScript(t, "", "--flags", "cli2"))
-	re, ok := strings.CutPrefix(cli1, "-run=")
-	if !ok || re == "" {
-		t.Fatalf("--flags cli1 = %q; want -run=RE", cli1)
-	}
-	if skip, ok := strings.CutPrefix(cli2, "-skip="); !ok || skip != re {
-		t.Fatalf("--flags cli2 = %q; want -skip=%s (cli1's pattern)", cli2, re)
-	}
-	if strings.Contains(re, "/") {
-		t.Fatalf("cli split pattern %q holds a /; it must filter top-level tests only", re)
-	}
-	rx, err := regexp.Compile(re)
-	if err != nil {
-		t.Fatalf("cli split pattern %q: %v", re, err)
-	}
-	files, err := filepath.Glob(filepath.Join(repoRoot, "test", "integration", "cli", "*_test.go"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("glob test/integration/cli/*_test.go: %d files, %v", len(files), err)
-	}
-	topLevel := regexp.MustCompile(`^Test[^a-z]`)
-	var inCli1, inCli2 int
-	fset := token.NewFileSet()
-	for _, f := range files {
-		af, err := parser.ParseFile(fset, f, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", f, err)
-		}
-		for _, d := range af.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Recv != nil || fn.Type.Params == nil || len(fn.Type.Params.List) != 1 ||
-				len(fn.Type.Params.List[0].Names) > 1 {
-				continue
-			}
-			name := fn.Name.Name
-			if name != "TestMain" && (name == "Test" || topLevel.MatchString(name)) {
-				// go test -run=RE runs name when RE matches; -skip=RE runs it when RE does not.
-				runs1 := rx.MatchString(name)
-				runs2 := !rx.MatchString(name)
-				if runs1 == runs2 {
-					t.Errorf("cli test %s runs in cli1=%v and cli2=%v; want exactly one", name, runs1, runs2)
-				}
-				if runs1 {
-					inCli1++
-				} else {
-					inCli2++
-				}
-			}
-		}
-	}
-	if inCli1 < 40 || inCli2 < 400 {
-		t.Errorf("cli split: %d tests in cli1, %d in cli2; want at least 40 and 400", inCli1, inCli2)
-	}
-
 	for _, name := range names {
-		if name == "cli1" || name == "cli2" {
+		if strings.HasPrefix(name, "cli-") {
 			continue
 		}
-		if f := strings.TrimSpace(shardScript(t, "", "--flags", name)); f != "" {
-			t.Errorf("--flags %s = %q; want none", name, f)
+		if f := strings.TrimSpace(shardScript(t, "", "--run", name)); f != "" {
+			t.Errorf("--run %s = %q; want none", name, f)
 		}
 	}
 }
