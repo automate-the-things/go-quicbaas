@@ -352,15 +352,22 @@ func TestTransactionService_Transaction_GetRefused(t *testing.T) {
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
-			svc, kv := newKVMapTestService(t)
+			svc, _ := newKVMapTestService(t)
 
+			// A Get is no longer refused: it is answered, in branch order,
+			// with a read in the caller's tenant keyspace after the commit.
 			resp, err := svc.Transaction(ctx, req)
-			require.Error(t, err)
-			assert.Nil(t, resp)
-
-			reads, writes := kv.accessCount()
-			assert.Zero(t, reads, "a refused transaction must not read the store")
-			assert.Zero(t, writes, "a refused transaction must not write the store")
+			require.NoError(t, err)
+			require.NotNil(t, resp)
+			branch := req.Success
+			if !resp.Succeeded {
+				branch = req.Failure
+			}
+			require.Len(t, resp.Responses, len(branch))
+			for i, op := range branch {
+				assert.Equal(t, op.OpType, resp.Responses[i].OpType)
+				assert.Equal(t, op.ID, resp.Responses[i].ID)
+			}
 		})
 	}
 }
