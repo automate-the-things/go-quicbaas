@@ -15,7 +15,9 @@ package embedded
 
 import (
 	"context"
+
 	"fmt"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -66,6 +68,12 @@ const (
 )
 
 func requireFederationLinkingPermission(ctx context.Context, svc service.QuicBaaS, method string) error {
+	// requireAdminPermission lets a subjectless in-process call through; a
+	// linking change always needs an authenticated subject.
+	if _, bound := auth.SubjectFromContext(ctx); !bound {
+		return NewPermissionDeniedError(federationServiceName, method,
+			"the federation linking permission needs an authenticated subject")
+	}
 	return requireAdminPermission(ctx, svc, method, federationLinkingResource, federationLinkingAction)
 }
 
