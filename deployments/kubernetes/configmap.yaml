@@ -17,6 +17,8 @@ data:
     server:
       mode: cluster
       host: 0.0.0.0
+      # Must stay below the StatefulSet's terminationGracePeriodSeconds.
+      shutdown_timeout: 30s
       rest:
         enabled: true
         port: 8080

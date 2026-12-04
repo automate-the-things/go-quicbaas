@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -535,6 +536,31 @@ func TestKubernetesUnixSocketIsOnAWritableMount(t *testing.T) {
 		return
 	}
 	t.Errorf("volume %s is not in the pod spec", volume)
+}
+
+// TestKubernetesGracePeriodExceedsShutdownTimeout pins that the kubelet waits
+// longer than the daemon's drain before it sends SIGKILL, so a stopping
+// replica finishes its shutdown instead of being killed mid-drain.
+func TestKubernetesGracePeriodExceedsShutdownTimeout(t *testing.T) {
+	_, objs := kubernetesManifests(t)
+	cfg := nodeConfig(t, objs)
+	raw, _ := dig(cfg, "server", "shutdown_timeout").(string)
+	if raw == "" {
+		t.Fatal("ConfigMap sets no server.shutdown_timeout: the daemon default would silently decide the drain")
+	}
+	shutdown, err := time.ParseDuration(raw)
+	if err != nil {
+		t.Fatalf("server.shutdown_timeout %q: %v", raw, err)
+	}
+	sts := findObject(t, objs, "StatefulSet", "quicbaas")
+	grace, ok := dig(sts, "spec", "template", "spec", "terminationGracePeriodSeconds").(int)
+	if !ok {
+		t.Fatalf("StatefulSet sets no integer terminationGracePeriodSeconds: %v",
+			dig(sts, "spec", "template", "spec", "terminationGracePeriodSeconds"))
+	}
+	if time.Duration(grace)*time.Second <= shutdown {
+		t.Errorf("terminationGracePeriodSeconds %d does not exceed server.shutdown_timeout %s", grace, shutdown)
+	}
 }
 
 // TestKubernetesGuideRenewsRaftCertificatesOnTheirKey holds the guide to the
