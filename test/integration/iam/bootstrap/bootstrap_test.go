@@ -19,7 +19,7 @@
 // an activation URL and create a pending admin user. On the second boot it
 // must be silent (no second invite).
 
-package iam_test
+package bootstrap_test
 
 import (
 	"bytes"
@@ -390,10 +390,19 @@ func startBootstrapServer(t *testing.T, cfg *config.Config) (*server.Server, err
 	}
 
 	if cfg.Server.Embedded {
+		// A failed embedded start still holds the process node slot until
+		// Shutdown; release it so later tests in the package can start.
+		shutdown := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(ctx)
+		}
 		if err := srv.Start(); err != nil {
+			shutdown()
 			return nil, fmt.Errorf("Start: %w", err)
 		}
 		if err := waitForStarted(t, srv, nil, false); err != nil {
+			shutdown()
 			return nil, err
 		}
 		return srv, nil
