@@ -5054,9 +5054,75 @@ func TestRetention_DeleteFromLocation_DeleteError(t *testing.T) {
 	w.Start(ctx)
 	defer w.Stop()
 
-	// This should log warning but still delete from catalog
+	// A failed location delete is returned and the catalog entry stays,
+	// so the next scan retries.
 	err = w.ProcessRetentionTask("test-key")
-	// The delete error is logged but catalog delete still happens
+	if err == nil {
+		t.Fatal("expected the location delete error to be returned")
+	}
+	if _, err := catalog.Get(ctx, "test-key"); err != nil {
+		t.Fatalf("catalog entry must stay after a failed delete: %v", err)
+	}
+}
+
+func TestRetention_ArchiveOnlyCopyKeepsEntry(t *testing.T) {
+	logger := &mockLogger{}
+	catalog := newMockCatalogManager()
+	backends := newMockBackendManager()
+
+	storage := newMockStorage()
+	backends.addBackend("primary", storage)
+	backends.addBackend("arch", config.NewArchiveStorage("glacier", &workerRecordingArchiver{}))
+	storage.putRaw("obj-ref-1", []byte("data to keep"))
+
+	entry := &CatalogEntry{
+		Key:       "test-key",
+		Status:    StatusActive,
+		CreatedAt: time.Now().Add(-100 * 24 * time.Hour).Unix(),
+		PrimaryStore: StoreLocation{
+			Store:     "primary",
+			ObjectRef: "obj-ref-1",
+			Status:    LocationStatusActive,
+		},
+		ArchiveStore: &StoreLocation{Store: "arch", ObjectRef: "arch-ref", Status: LocationStatusActive},
+		RetentionPolicy: &RetentionPolicy{
+			Enabled:       true,
+			RetentionDays: 30,
+		},
+	}
+	catalog.Put(context.Background(), entry)
+
+	cfg := &RetentionWorkerConfig{
+		WorkerConfig: &WorkerConfig{
+			Workers:                1,
+			BatchSize:              1,
+			PollInterval:           10 * time.Millisecond,
+			MaxRetries:             1,
+			RetryDelay:             1 * time.Millisecond,
+			RetryBackoffMultiplier: 1.0,
+			TaskTimeout:            5 * time.Second,
+		},
+		ScanInterval: time.Hour,
+	}
+
+	w, err := NewRetentionWorker(catalog, backends, cfg, logger)
+	if err != nil {
+		t.Fatalf("failed to create worker: %v", err)
+	}
+
+	ctx := context.Background()
+	w.Start(ctx)
+	defer w.Stop()
+
+	if err := w.ProcessRetentionTask("test-key"); err == nil {
+		t.Fatal("retention of an entry with an archive-only copy must fail")
+	}
+	if _, err := catalog.Get(ctx, "test-key"); err != nil {
+		t.Fatalf("catalog entry must stay as the record of the archive copy: %v", err)
+	}
+	if ok, err := storage.Exists(ctx, "obj-ref-1"); err != nil || !ok {
+		t.Fatalf("primary copy must not be deleted: exists=%v err=%v", ok, err)
+	}
 }
 
 // TestTriggerRepairReplication_EnqueueError tests when enqueue fails.

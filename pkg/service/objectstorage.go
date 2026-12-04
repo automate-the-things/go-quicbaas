@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -570,9 +571,23 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	size := entry.Size
+	allLocations := entry.GetAllLocations()
+
+	// An archive-only backend (Glacier, Azure Archive) cannot delete what it
+	// stores, so the delete is refused before any copy or the catalog entry
+	// is removed. Nothing is deleted on this path.
+	for _, loc := range allLocations {
+		backend, err := s.backendMgr.GetBackend(loc.Store)
+		if err == nil && config.IsArchiveOnly(backend) {
+			if s.metrics != nil && s.metrics.operationErrors != nil {
+				s.metrics.operationErrors.WithLabelValues("delete_object", "archive_only").Inc()
+			}
+			return nil, api.NewUnsupportedOperationError("objectstorage.DeleteObject", "delete an object whose archive copy is on an archive-only backend", loc.Store)
+		}
+	}
 
 	// Delete from all backends
-	allLocations := entry.GetAllLocations()
+	var deleteErrs []error
 	for _, loc := range allLocations {
 		backend, err := s.backendMgr.GetBackend(loc.Store)
 		if err != nil {
@@ -590,7 +605,17 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to delete object from backend")
+			deleteErrs = append(deleteErrs, fmt.Errorf("%s: %w", loc.Store, err))
 		}
+	}
+
+	// Keep the catalog entry when any copy failed to delete, so a retry can
+	// finish the job instead of orphaning the remaining bytes.
+	if len(deleteErrs) > 0 {
+		if s.metrics != nil && s.metrics.operationErrors != nil {
+			s.metrics.operationErrors.WithLabelValues("delete_object", "backend_error").Inc()
+		}
+		return nil, api.NewBackendUnavailableError("objectstorage.DeleteObject", errors.Join(deleteErrs...))
 	}
 
 	// Delete catalog entry

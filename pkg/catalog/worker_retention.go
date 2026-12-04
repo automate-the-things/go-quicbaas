@@ -17,6 +17,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -276,6 +277,16 @@ func (w *RetentionWorker) executeRetention(task *RetentionTask) error {
 		return nil
 	}
 
+	// An archive-only backend (Glacier, Azure Archive) cannot delete what
+	// it stores, so retention is refused before any copy or the catalog
+	// entry is removed: the entry stays the only record of the archive.
+	for _, loc := range entry.GetAllLocations() {
+		backend, err := w.backends.GetBackend(loc.Store)
+		if err == nil && config.IsArchiveOnly(backend) {
+			return NewRetentionError(task.Key, NewBackendArchiveOnlyError(loc.Store))
+		}
+	}
+
 	// Delete from all locations
 	var firstErr error
 	for _, loc := range entry.GetAllLocations() {
@@ -293,12 +304,18 @@ func (w *RetentionWorker) executeRetention(task *RetentionTask) error {
 		}
 	}
 
+	// Keep the catalog entry when any copy failed to delete, so the next
+	// scan retries instead of orphaning the remaining bytes.
+	if firstErr != nil {
+		return firstErr
+	}
+
 	// Remove from catalog
 	if err := w.catalog.Delete(ctx, entry.Key); err != nil {
 		return NewRetentionError(task.Key, err)
 	}
 
-	return firstErr
+	return nil
 }
 
 // deleteFromLocation deletes data from a single storage location.
