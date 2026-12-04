@@ -171,6 +171,52 @@ func TestHandleIAMUserCreate_MetadataRequiresRolesAssign(t *testing.T) {
 	}
 }
 
+// attributeDenyAuthorizer stands for qrdb's RBAC decision decorated with
+// ABAC: roles:assign is granted by role, but a deny policy selected by the
+// subject attribute clearance=revoked overrides it.
+type attributeDenyAuthorizer struct{}
+
+func (attributeDenyAuthorizer) Authorize(_ context.Context, subject *iam.Subject, resource, action string) error {
+	if v, ok := subject.Attributes["clearance"]; ok && v == "revoked" {
+		return errRoleAssignNotGranted
+	}
+	if resource == adminResourceRoles && action == adminActionAssign {
+		for _, role := range subject.Roles {
+			if role == "assigner" {
+				return nil
+			}
+		}
+	}
+	return errRoleAssignNotGranted
+}
+
+// TestRequireSubjectPermission_AttributeDenyMatchesEmbeddedCaller covers the
+// PDP subject an embedded caller is checked as: it carries the caller's
+// attributes, so an attribute-selected deny policy refuses a caller whose
+// role alone would allow roles:assign.
+func TestRequireSubjectPermission_AttributeDenyMatchesEmbeddedCaller(t *testing.T) {
+	base, _ := newIAMTestService()
+	svc := &mockQuicBaaSForIAMWithPolicy{
+		mockQuicBaaSForIAM: base,
+		policy:             iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: attributeDenyAuthorizer{}}),
+	}
+	check := func(attrs map[string]interface{}) error {
+		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+			ID: "caller", TenantID: "t-1", Roles: []string{"assigner"}, Attributes: attrs,
+		})
+		return requireSubjectPermission(ctx, svc, "quicbaas.IAM.User", "Create", adminResourceRoles, adminActionAssign)
+	}
+
+	if err := check(nil); err != nil {
+		t.Fatalf("the role grants roles:assign without the attribute, got %v", err)
+	}
+	err := check(map[string]interface{}{"clearance": "revoked"})
+	var denied *PermissionDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("an attribute-selected deny must refuse the caller, got %T: %v", err, err)
+	}
+}
+
 // TestHandleIAMUserCreate_RolesFailClosedWithoutPolicyEngine proves a bound
 // caller's create with roles is refused, not allowed, when no policy engine
 // is wired to decide roles:assign.
