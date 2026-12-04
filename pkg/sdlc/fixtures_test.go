@@ -1623,6 +1623,10 @@ type fakeContainer struct {
 	// lists it here.
 	outgoing []outgoingCommit
 
+	// outgoingCount, when set, is what "rev-list --count" answers for the
+	// pushed range instead of len(outgoing): a log that lost commits.
+	outgoingCount int
+
 	// logErr makes "git log" exit 128, which is git failing to answer rather
 	// than answering "unsigned".
 	logErr error
@@ -2184,6 +2188,15 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		// other would make every branch that is merely ahead look behind.
 		if strings.HasPrefix(args[len(args)-1], "HEAD..") {
 			return &orchestration.ExecResult{Stdout: itoa(c.behind) + "\n"}, nil
+		}
+		// The trailer check counts the commits it is about to read: the
+		// outgoing commits the trailer log answers with, unless a test
+		// models a log cut short by scripting a larger count.
+		if strings.Contains(args[len(args)-1], "..refs/heads/") && len(c.outgoing) > 0 {
+			if c.outgoingCount > 0 {
+				return &orchestration.ExecResult{Stdout: itoa(c.outgoingCount) + "\n"}, nil
+			}
+			return &orchestration.ExecResult{Stdout: itoa(len(c.outgoing)) + "\n"}, nil
 		}
 		if c.ahead {
 			return &orchestration.ExecResult{Stdout: "1\n"}, nil
