@@ -29,6 +29,7 @@ import (
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -254,29 +255,9 @@ func (kb *XKMSBackend) ownsXKMSKeyAs(ctx context.Context, name, identity string,
 		return true, nil
 	}
 	record := xkmsKeyOwnerRecord(identity)
-	ok, err := kb.keyNames.Exists(ctx, record)
-	if err != nil {
-		return false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
-	}
-	if !ok {
-		return false, nil
-	}
-	raw, err := kb.keyNames.Get(ctx, record)
-	if err != nil {
-		if errors.Is(err, kctypes.ErrStorageNotFound) {
-			return false, nil
-		}
-		return false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
-	}
-	if len(raw) == 0 {
-		return false, nil
-	}
-	var proof xkmsKeyOwnerProof
-	if err := json.Unmarshal(raw, &proof); err != nil {
-		return false, nil
-	}
-	if proof.Parent != parent {
-		return false, nil
+	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, parent)
+	if err != nil || !found {
+		return false, err
 	}
 	if !symmetric {
 		if proof.PublicKeySHA256 == "" {
@@ -319,6 +300,75 @@ func (kb *XKMSBackend) ownsXKMSKeyAs(ctx context.Context, name, identity string,
 		return false, &XKMSKeyOwnershipError{Op: "verify", Name: identity, Err: err}
 	}
 	return bytes.Equal(plaintext, xkmsKeyOwnerCheckPlaintext), nil
+}
+
+// readXKMSKeyOwnerProof reads the ownership record of identity and decodes
+// its proof. found is false when there is no record, the record is empty or
+// does not decode, or it names another parent; a storage failure other than
+// not-found is returned as an XKMSKeyOwnershipError.
+func (kb *XKMSBackend) readXKMSKeyOwnerProof(ctx context.Context, identity, parent string) (*xkmsKeyOwnerProof, bool, error) {
+	record := xkmsKeyOwnerRecord(identity)
+	ok, err := kb.keyNames.Exists(ctx, record)
+	if err != nil {
+		return nil, false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	raw, err := kb.keyNames.Get(ctx, record)
+	if err != nil {
+		if errors.Is(err, kctypes.ErrStorageNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, &XKMSKeyOwnershipError{Op: "read", Name: identity, Err: err}
+	}
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	var proof xkmsKeyOwnerProof
+	if err := json.Unmarshal(raw, &proof); err != nil {
+		return nil, false, nil
+	}
+	if proof.Parent != parent {
+		return nil, false, nil
+	}
+	return &proof, true, nil
+}
+
+// ownedXKMSSigner returns the signer of an asymmetric key after proving,
+// with that same signer instance, that this backend owns its material. The
+// signer is fetched once, so material replaced after the proof cannot be
+// used. A key that is not owned or whose material is absent is
+// ErrKeyNotFound; a read error is returned unchanged.
+func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm string) (crypto.Signer, error) {
+	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
+	identity := kb.xkmsKeyIdentity(attrs)
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+		signer, err := xkms.SignerByID(ctx, identity)
+		if err != nil {
+			return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		}
+		return signer, nil
+	}
+	proof, found, err := kb.readXKMSKeyOwnerProof(ctx, identity, "")
+	if err != nil {
+		return nil, err
+	}
+	if !found || proof.PublicKeySHA256 == "" {
+		return nil, ErrKeyNotFound
+	}
+	signer, err := xkms.SignerByID(ctx, identity)
+	if err != nil {
+		if isXKMSMaterialAbsent(err) {
+			return nil, ErrKeyNotFound
+		}
+		return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+	}
+	fp, err := xkmsPublicKeySHA256(signer)
+	if err != nil || fp != proof.PublicKeySHA256 {
+		return nil, ErrKeyNotFound
+	}
+	return signer, nil
 }
 
 // claimXKMSKey records that this backend wrote the key attrs describe, so it

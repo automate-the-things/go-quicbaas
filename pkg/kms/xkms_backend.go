@@ -1295,22 +1295,20 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 	// Sign with the base key, as Sign, Verify and ExportPublicKey do, so a
 	// PSS signature always verifies with the exported public key.
 	const version = 1
-	signingKeyID := keyID
-	if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
-		return nil, 0, err
-	}
-
 	// The backend check follows key resolution so that a missing key is
-	// reported as missing on every backend.
+	// reported as missing on every backend. Nothing is signed on such a
+	// backend, so resolving ownership alone is enough there.
 	if !pssBackendSupported(kb.backendType) {
+		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
+			return nil, 0, err
+		}
 		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
 	}
 
-	kid := kb.buildSigningKeyID(signingKeyID, meta.Algorithm)
-
-	signer, err := xkms.SignerByID(ctx, kid)
+	// The ownership proof and the signature use the same signer instance.
+	signer, err := kb.ownedXKMSSigner(ctx, keyID, meta.Algorithm)
 	if err != nil {
-		return nil, 0, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
+		return nil, 0, err
 	}
 
 	if _, ok := signer.Public().(*rsa.PublicKey); !ok {

@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 func TestXKMSBackend_SignPSS_Software(t *testing.T) {
@@ -307,6 +308,56 @@ func TestXKMSBackend_SignPSS_VerifiesWithExportedKeyAfterRotate(t *testing.T) {
 	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
 	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig, opts),
 		"the signature must verify with the exported public key")
+}
+
+// SignPSS proves ownership with the signer it signs with: an owned tenant
+// key signs, and a key whose material was replaced natively after the claim
+// is not found.
+func TestXKMSBackend_SignPSS_SignsWithOwnedSigner(t *testing.T) {
+	ctx := context.Background()
+	sum := sha256.Sum256([]byte("owned pss signer"))
+	digest := sum[:]
+
+	t.Run("owned tenant key signs", func(t *testing.T) {
+		kb := newOwnerTestBackend(t, ctx, newKeyNameGuardXKMS(t))
+		id := "tenant/acme/pss-owned"
+		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+		require.NoError(t, err)
+
+		sig, _, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+		require.NoError(t, err)
+		der, err := kb.ExportPublicKey(ctx, id)
+		require.NoError(t, err)
+		parsed, err := x509.ParsePKIXPublicKey(der)
+		require.NoError(t, err)
+		pub, ok := parsed.(*rsa.PublicKey)
+		require.True(t, ok)
+		opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig, opts))
+	})
+
+	t.Run("natively replaced material is not found", func(t *testing.T) {
+		kb := newOwnerTestBackend(t, ctx, newKeyNameGuardXKMS(t))
+		id := "tenant/acme/pss-replaced"
+		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+		require.NoError(t, err)
+		_, err = kb.ExportPublicKey(ctx, id)
+		require.NoError(t, err)
+
+		attrs := kb.xkmsKeyAttributes(id, AlgRSA2048)
+		attrs.StoreType = xkmssdk.StoreType(string(config.BackendTypeSoftware))
+		require.NoError(t, dbxkms.DeleteKey(ctx, attrs))
+		_, err = dbxkms.GenerateKeyWithBackend(ctx, "software", attrs)
+		require.NoError(t, err)
+
+		signer, err := kb.ownedXKMSSigner(ctx, id, AlgRSA2048)
+		require.ErrorIs(t, err, ErrKeyNotFound)
+		assert.Nil(t, signer)
+
+		sig, _, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+		require.ErrorIs(t, err, ErrKeyNotFound)
+		assert.Nil(t, sig)
+	})
 }
 
 // TestXKMSBackend_SignPSS_SaltLengths proves the software backend signs with
