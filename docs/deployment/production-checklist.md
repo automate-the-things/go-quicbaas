@@ -383,7 +383,7 @@ through the leader; it never bootstraps.
 ([kubernetes.md](kubernetes.md) is the guide):
 
 - [ ] `kustomization.yaml`'s `newTag` is set to a release that serves REST (not `0.16.0-alpha` or `0.16.1-alpha`)
-- [ ] Secrets `quicbaas-raft-tls` (CA and member identities), `quicbaas-raft-keys` (one certificate and key per pod) and `quicbaas-seal`, and ConfigMap `quicbaas-identity` (the SPIFFE trust domain), created first
+- [ ] Secrets `quicbaas-raft-tls` (CA and member identities), `quicbaas-raft-keys` (one certificate and key per pod), `quicbaas-server-tls` (the REST/gRPC serving certificate, a `kubernetes.io/tls` Secret with `tls.crt` and `tls.key`) and `quicbaas-seal`, and ConfigMap `quicbaas-identity` (the SPIFFE trust domain), created first
 - [ ] The three pods land on three distinct nodes (required anti-affinity)
 - [ ] The PodDisruptionBudget (`minAvailable: 2`) is in place before any node drain
 - [ ] Upgrades apply the new `newTag`, then run `deployments/kubernetes/rolling-upgrade.sh`; no pod is deleted by hand
