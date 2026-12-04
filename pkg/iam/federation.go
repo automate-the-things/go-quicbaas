@@ -756,12 +756,14 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	return result, nil
 }
 
-// LinkAccount links an existing user account to an external provider.
+// LinkAccount links an existing user account to an external provider. Its
+// lookups and writes run in tenantID, whatever tenant the context binds.
 func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
 	if userID == 0 || tenantID == "" || providerID == "" || externalToken == "" {
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"user ID, tenant ID, provider ID, and external token are required", nil)
 	}
+	ctx = withTenant(ctx, tenantID)
 
 	// Verify user exists
 	user, err := m.identityStore.GetUser(ctx, tenantID, userID)
@@ -1182,6 +1184,9 @@ func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provide
 // processAuthentication handles user provisioning, account linking, and
 // per-login role synchronization from the IdP claims.
 func (m *DefaultFederationManager) processAuthentication(ctx context.Context, provider *ExternalProvider, claims map[string]interface{}, state *FederationCallbackState) (*FederationResult, error) {
+	// Every lookup and write below runs in the tenant the login state was
+	// issued for, whatever tenant the request context binds.
+	ctx = withTenant(ctx, state.TenantID)
 	// Extract claims using mappings
 	externalID := m.extractClaim(claims, provider.ClaimMappings.Subject, DefaultSubjectClaim)
 	email := m.extractClaim(claims, provider.ClaimMappings.Email, DefaultEmailClaim)

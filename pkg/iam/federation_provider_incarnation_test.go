@@ -318,3 +318,41 @@ func TestFederationManager_StaleCleanupNeverCrossesTenants(t *testing.T) {
 		require.ErrorIs(t, err, ErrLinkNotFound)
 	})
 }
+
+// TestProcessAuthentication_ReturningUserResolvesWithoutBoundTenant pins that
+// the callback resolves a returning user's link in the state's tenant even
+// when the request context binds none and another tenant holds the same
+// provider ID and external ID.
+func TestProcessAuthentication_ReturningUserResolvesWithoutBoundTenant(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+	loaded := map[string]*ExternalProvider{}
+	users := map[string]*User{}
+	for _, tenant := range []string{"acme", "globex"} {
+		p := createTestProvider(tenant, "idp")
+		p.ID = "p"
+		p.ApplyDefaults()
+		loaded[tenant] = persistTestProvider(t, providers, p)
+		u, err := identityStore.CreateUser(ctx, tenant, CreateUserOptions{
+			ID: "user-" + tenant, Email: "u@" + tenant + ".example.com", Username: "u-" + tenant,
+		})
+		require.NoError(t, err)
+		users[tenant] = u
+		now := time.Now()
+		require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+			ID: "l-" + tenant, UserID: u.ID, TenantID: tenant, ProviderID: "p", ExternalID: "ext-1",
+			ProviderCreated: loaded[tenant].Created, Created: now, Updated: now,
+		}))
+	}
+
+	claims := map[string]interface{}{"sub": "ext-1", "email": "u@acme.example.com", "email_verified": true}
+	res, err := manager.processAuthentication(ctx, loaded["acme"], claims,
+		&FederationCallbackState{TenantID: "acme", ProviderID: "p", Nonce: "n"})
+	require.NoError(t, err)
+	require.NotNil(t, res.FederatedIdentity)
+	assert.Equal(t, "l-acme", res.FederatedIdentity.ID)
+	assert.Equal(t, users["acme"].ID, res.User.ID)
+}
