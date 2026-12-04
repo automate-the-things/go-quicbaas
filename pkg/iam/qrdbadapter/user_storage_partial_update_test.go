@@ -66,8 +66,20 @@ func TestIdentityStore_UpdateUser_DoesNotRestoreAConcurrentRevoke(t *testing.T) 
 	})
 
 	newName := "Alice Renamed"
-	if _, err := store.UpdateUser(ctx, testTenant, id, iam.UpdateUserOptions{Name: &newName}); err != nil {
+	returned, err := store.UpdateUser(ctx, testTenant, id, iam.UpdateUserOptions{Name: &newName})
+	if err != nil {
 		t.Fatalf("UpdateUser: %v", err)
+	}
+	// The caller is answered with the committed record, not the pre-write
+	// snapshot that still held the revoked role and the enabled lifecycle.
+	if len(returned.Roles) != 0 {
+		t.Errorf("returned Roles = %v, want the concurrently revoked roles absent", returned.Roles)
+	}
+	if string(returned.Lifecycle) != string(qrdbsdk.LifecycleDisabled) {
+		t.Errorf("returned Lifecycle = %q, want %q", returned.Lifecycle, qrdbsdk.LifecycleDisabled)
+	}
+	if returned.Name != newName {
+		t.Errorf("returned Name = %q, want %q", returned.Name, newName)
 	}
 
 	got := fake.users[id]
@@ -100,23 +112,33 @@ func TestIdentityStore_UpdateUser_DoesNotRestoreAConcurrentRevoke(t *testing.T) 
 // between their read and their write stays.
 func TestIdentityStore_RoleChange_DoesNotUndoAConcurrentDisable(t *testing.T) {
 	cases := []struct {
-		name      string
-		change    func(ctx context.Context, store *iam.IdentityStore, id uint64) error
+		name string
+		// change returns the user the store answered with, or nil when the
+		// operation returns none.
+		change    func(ctx context.Context, store *iam.IdentityStore, id uint64) (*iam.User, error)
 		wantRoles []string
 	}{
 		{
 			name: "assign",
-			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) error {
-				return store.AssignRole(ctx, testTenant, id, "role-ops")
+			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) (*iam.User, error) {
+				return nil, store.AssignRole(ctx, testTenant, id, "role-ops")
 			},
 			wantRoles: []string{"role-admin", "role-ops"},
 		},
 		{
 			name: "revoke",
-			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) error {
-				return store.RevokeRole(ctx, testTenant, id, "role-admin")
+			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) (*iam.User, error) {
+				return nil, store.RevokeRole(ctx, testTenant, id, "role-admin")
 			},
 			wantRoles: nil,
+		},
+		{
+			name: "update roles",
+			change: func(ctx context.Context, store *iam.IdentityStore, id uint64) (*iam.User, error) {
+				roles := []string{"role-ops"}
+				return store.UpdateUser(ctx, testTenant, id, iam.UpdateUserOptions{Roles: &roles})
+			},
+			wantRoles: []string{"role-ops"},
 		},
 	}
 	for _, tc := range cases {
@@ -142,8 +164,12 @@ func TestIdentityStore_RoleChange_DoesNotUndoAConcurrentDisable(t *testing.T) {
 				fake.users[id].Lifecycle = qrdbsdk.LifecycleDisabled
 			}
 
-			if err := tc.change(ctx, store, id); err != nil {
+			returned, err := tc.change(ctx, store, id)
+			if err != nil {
 				t.Fatalf("role change: %v", err)
+			}
+			if returned != nil && string(returned.Lifecycle) != string(qrdbsdk.LifecycleDisabled) {
+				t.Errorf("returned Lifecycle = %q, want the concurrent disable %q", returned.Lifecycle, qrdbsdk.LifecycleDisabled)
 			}
 
 			got := fake.users[id]
@@ -173,7 +199,7 @@ func TestQRDBUserStorage_UpdateUserFields_SendsOnlyNamedFields(t *testing.T) {
 	}
 	user.Roles = []string{"role-admin", "role-viewer"}
 
-	if err := storage.UpdateUserFields(ctx, user, iam.UserFieldRoles); err != nil {
+	if _, err := storage.UpdateUserFields(ctx, user, iam.UserFieldRoles); err != nil {
 		t.Fatalf("UpdateUserFields: %v", err)
 	}
 

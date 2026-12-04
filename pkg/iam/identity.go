@@ -759,7 +759,11 @@ func (s *IdentityStore) UpdateUser(ctx context.Context, tenantID string, userID 
 	var writeErr error
 	if p, ok := s.userStorage.(PartialUserUpdater); ok {
 		if fields != 0 {
-			writeErr = p.UpdateUserFields(ctx, user, fields)
+			var committed *User
+			committed, writeErr = p.UpdateUserFields(ctx, user, fields)
+			if writeErr == nil && committed != nil {
+				user = committed
+			}
 		}
 	} else {
 		writeErr = s.userStorage.UpdateUser(ctx, user)
@@ -1281,7 +1285,8 @@ func (s *IdentityStore) ReconcileBuiltInRoles(ctx context.Context, tenantID stri
 // role-list changes can still race: the later write's list wins.
 func (s *IdentityStore) writeUserRoles(ctx context.Context, user *User) error {
 	if p, ok := s.userStorage.(PartialUserUpdater); ok {
-		return p.UpdateUserFields(ctx, user, UserFieldRoles)
+		_, err := p.UpdateUserFields(ctx, user, UserFieldRoles)
+		return err
 	}
 	return s.userStorage.UpdateUser(ctx, user)
 }

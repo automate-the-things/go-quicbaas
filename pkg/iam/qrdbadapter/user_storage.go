@@ -306,18 +306,19 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 // is a partial update (an empty string or nil slice/map means no change), so
 // every field left out keeps the value the store holds: a role revoked or an
 // account disabled since u was read is not written back. LastAuth is never
-// sent from here.
-func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) error {
+// sent from here. It returns the record qrdb committed, or u when qrdb
+// returns none.
+func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fields iam.UserFields) (*iam.User, error) {
 	svc, err := s.servicer(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	core, err := FromIAMUser(u)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if core.ID == 0 {
-		return iam.ErrUserNotFound
+		return nil, iam.ErrUserNotFound
 	}
 
 	req := &qrdbsdk.UpdateUserRequest{ID: core.ID}
@@ -347,10 +348,14 @@ func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fie
 	}
 
 	tctx := qrdbsdk.ContextWithTenant(ctx, u.TenantID)
-	if _, err := svc.UpdateUser(tctx, req); err != nil {
-		return mapQRDBUserError("update", err)
+	updated, err := svc.UpdateUser(tctx, req)
+	if err != nil {
+		return nil, mapQRDBUserError("update", err)
 	}
-	return nil
+	if updated == nil {
+		return u, nil
+	}
+	return ToIAMUser(*updated), nil
 }
 
 // MarkUserDeleting claims the record for deletion.
