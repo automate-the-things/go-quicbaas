@@ -401,28 +401,45 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 	return newIndex, nil
 }
 
-// loadIndexVectors inserts every vector stored in namespace into index and
-// returns how many were scanned. A scan or insert failure is logged and
-// does not stop the index from being used.
+// loadIndexVectors pages through every vector stored in namespace, inserts
+// each distinct vector into index and returns how many it loaded. Paging
+// stops at a short page, or at a page that holds no vector not already
+// loaded, so a store that repeats vectors across pages cannot loop forever.
+// A scan failure stops the load at the pages read so far; scan and insert
+// failures are logged and do not stop the index from being used.
 func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) int {
-	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
-	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("failed to scan vectors for index rebuild")
-		return 0
-	}
-	for _, vec := range vectors {
-		if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+	opts := &interfaces.VectorScanOptions{Limit: 1000, IncludeVectors: true}
+	loaded := make(map[uint64]struct{})
+	for offset := 0; ; {
+		opts.Offset = offset
+		page, err := v.storage.ScanNamespace(ctx, namespace, opts)
+		if err != nil {
 			v.logger.WithFields(map[string]interface{}{
 				"namespace": namespace,
-				"vector_id": vec.ID,
 				"error":     err,
-			}).Warn("failed to insert vector into index")
+			}).Warn("failed to scan vectors for index rebuild")
+			return len(loaded)
+		}
+		added := 0
+		for _, vec := range page {
+			if _, seen := loaded[vec.ID]; seen {
+				continue
+			}
+			loaded[vec.ID] = struct{}{}
+			added++
+			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+				v.logger.WithFields(map[string]interface{}{
+					"namespace": namespace,
+					"vector_id": vec.ID,
+					"error":     err,
+				}).Warn("failed to insert vector into index")
+			}
+		}
+		offset += len(page)
+		if len(page) < opts.Limit || added == 0 {
+			return len(loaded)
 		}
 	}
-	return len(vectors)
 }
 
 // =============================================================================
