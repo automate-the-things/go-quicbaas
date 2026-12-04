@@ -235,3 +235,62 @@ func TestDeleteProvider_RetryClearsOrphanExternalIndex(t *testing.T) {
 		ID: "l-2", UserID: 8, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: now, Updated: now,
 	}), "the subject must be free for the provider registered again")
 }
+
+// TestDeleteProvider_LinkRemovalFails_ClearsDeletePending pins that a delete
+// refused because the provider's links could not be removed reopens the
+// provider to links.
+func TestDeleteProvider_LinkRemovalFails_ClearsDeletePending(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	failing := &failFirstDeleteKV{KVStore: kv, key: linkExternalIdxKey("p", "ext-1")}
+	links := NewBackendFederationStorage(failing)
+	providers := NewMemoryProviderStorage()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mgr := newIncarnationTestManager(t, providers, links, now)
+	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	granted := WithCallerGrantDecider(ctx, func(_ context.Context, resource, action string) error {
+		if resource == "roles" && action == "assign" {
+			return nil
+		}
+		return errors.New("denied")
+	})
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-1", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created, Created: now, Updated: now,
+	}))
+
+	require.Error(t, mgr.DeleteProvider(granted, "acme", "p"), "the delete fails on the link removal")
+	require.True(t, failing.failed)
+	stored, err := mgr.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err, "a refused delete keeps the provider")
+	require.False(t, stored.DeletePending, "a refused delete clears its marker")
+}
+
+// TestDeleteProvider_RecordDeleteFails_ClearsDeletePending pins the same for
+// a delete whose provider record could not be removed.
+func TestDeleteProvider_RecordDeleteFails_ClearsDeletePending(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	failing := &failFirstDeleteKV{KVStore: kv, key: providerRecKey("p")}
+	providers := NewBackendProviderStorage(failing)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mgr := newIncarnationTestManager(t, providers, NewMemoryFederationStorage(), now)
+	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	granted := WithCallerGrantDecider(ctx, func(_ context.Context, resource, action string) error {
+		if resource == "roles" && action == "assign" {
+			return nil
+		}
+		return errors.New("denied")
+	})
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	require.Error(t, mgr.DeleteProvider(granted, "acme", "p"), "the delete fails on the record removal")
+	require.True(t, failing.failed)
+	stored, err := mgr.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err, "a refused delete keeps the provider")
+	require.False(t, stored.DeletePending, "a refused delete clears its marker")
+}
