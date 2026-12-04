@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -571,11 +572,23 @@ func (s *BackendDeletionStorage) CreateDeletionRequest(ctx context.Context, opts
 	if err != nil {
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.deletion.create", Err: err}
 	}
-	if err := s.kv.Put(ctx, deletionRecKey(id), data); err != nil {
+	// The user index is written first and the record second, so a request
+	// is never stored without its index. Every reader works from the
+	// records (ListDeletionRequests scans them), so an index whose record
+	// is missing, left by a crash between the writes, reads as absent.
+	idxKey := deletionUserIdxKey(opts.UserID, id)
+	if err := s.kv.Put(ctx, idxKey, []byte(id)); err != nil {
 		return nil, err
 	}
-	if err := s.kv.Put(ctx, deletionUserIdxKey(opts.UserID, id), []byte(id)); err != nil {
-		return nil, err
+	if err := s.kv.Put(ctx, deletionRecKey(id), data); err != nil {
+		errs := []error{err}
+		if derr := s.kv.Delete(ctx, deletionRecKey(id)); derr != nil && !dberrors.IsNotFound(derr) {
+			errs = append(errs, derr)
+		}
+		if derr := s.kv.Delete(ctx, idxKey); derr != nil && !dberrors.IsNotFound(derr) {
+			errs = append(errs, derr)
+		}
+		return nil, errors.Join(errs...)
 	}
 	return copyDataDeletionRequest(request), nil
 }
