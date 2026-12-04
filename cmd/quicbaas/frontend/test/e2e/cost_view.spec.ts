@@ -8,7 +8,9 @@
  *   2. The report loads: the Spend section shows the list-price, billed and
  *      energy figures, and the breakdown card shows "No spend recorded" or
  *      child rows.
- *   3. Each range (24h, 7d, 30d, then all) re-reads the report without an error.
+ *   3. Each range (24h, 7d, 30d, then all) re-reads the report without an error:
+ *      each range's GET /orchestrator/cost answers 200 and carries a `from`
+ *      that is now minus the range's window; the "all" request has no `from`.
  *   4. The #/cost-tracking alias renders the same view.
  *
  * Nothing is written: the limit editors (edit-tenant-limits,
@@ -54,6 +56,12 @@ async function gotoCost(page: Page, hash = '#/cost'): Promise<void> {
 
 const COST_URL = `${serverBase()}/api/v1/orchestrator/cost?tenant_id=${encodeURIComponent(SYSTEM_TENANT_ID)}`;
 const GATED_TEXT = 'This deployment is not recording provider consumption, so spend cannot be reported.';
+// The `from` window each range asks for (src/lib/cost.ts spendRangeFrom).
+const WINDOW_MS: Record<string, number> = {
+  '24h': 86_400_000,
+  '7d': 7 * 86_400_000,
+  '30d': 30 * 86_400_000,
+};
 
 // null = not probed yet; true = the cost endpoint answered 503.
 let gated: boolean | null = null;
@@ -148,7 +156,21 @@ test.describe.serial('Orchestrator > Cost Tracking — read the spend report acr
     await expectReportLoaded(page);
     const range = page.getByTestId('spend-range');
     for (const value of ['24h', '7d', '30d', 'all']) {
+      const resp = page.waitForResponse((r) => {
+        const u = new URL(r.url());
+        return u.pathname.endsWith('/orchestrator/cost')
+          && r.request().method() === 'GET'
+          && (value === 'all' ? !u.searchParams.has('from') : u.searchParams.has('from'));
+      });
       await range.selectOption(value);
+      const r = await resp;
+      expect(r.status(), `GET orchestrator/cost for range ${value}`).toBe(200);
+      if (value !== 'all') {
+        const from = Date.parse(new URL(r.url()).searchParams.get('from') ?? '');
+        expect(Number.isFinite(from), `range ${value} sends a parseable from`).toBe(true);
+        expect(Math.abs((Date.now() - from) - WINDOW_MS[value]), `range ${value} from window`)
+          .toBeLessThan(5 * 60_000);
+      }
       await expect(range).toHaveValue(value);
       await expectReportLoaded(page);
     }
