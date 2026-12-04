@@ -1220,8 +1220,74 @@ func TestFederationCache_SameProviderIDTwoTenants(t *testing.T) {
 	if cachedA || validatorCachedA {
 		t.Fatal("updating tenant A's provider must drop tenant A's cache entries")
 	}
-	if !cachedB || keptB != validatorB {
+	if !cachedB || keptB == nil || keptB.validator != validatorB {
 		t.Fatal("updating tenant A's provider dropped tenant B's cache entries")
+	}
+}
+
+// TestIDTokenValidator_RebuildsOnTrustChange covers a provider whose issuer
+// changed on another node: the cached validator must not keep trusting the
+// old issuer's keys.
+func TestIDTokenValidator_RebuildsOnTrustChange(t *testing.T) {
+	now := time.Now()
+	clientID := "acme-client"
+	idpA := newOIDCMockIdP(t, clientID, now)
+	idpB := newOIDCMockIdP(t, clientID, now)
+
+	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	manager.httpClient = idpA.srv.Client()
+	manager.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	withIdP := func(idp *oidcMockIdP) *ExternalProvider {
+		p := &ExternalProvider{
+			ID:           "okta",
+			TenantID:     "tenant-a",
+			Name:         "okta",
+			Type:         ProviderTypeOIDC,
+			Enabled:      true,
+			ClientID:     clientID,
+			ClientSecret: "secret",
+			IssuerURL:    idp.issuer(),
+			AuthURL:      idp.issuer() + "/authorize",
+			TokenURL:     idp.issuer() + "/token",
+			JWKSURL:      idp.issuer() + "/jwks",
+			Scopes:       []string{"openid", "email"},
+		}
+		p.ApplyDefaults()
+		return p
+	}
+
+	validatorA, err := manager.idTokenValidator(ctx, withIdP(idpA))
+	if err != nil {
+		t.Fatalf("validator A: %v", err)
+	}
+	if _, err := validatorA.Validate(ctx, idpA.signedIDToken(idpA.issuer(), "n", nil)); err != nil {
+		t.Fatalf("A's validator must accept A's token: %v", err)
+	}
+
+	// Same tenant and provider ID, new issuer, no invalidation.
+	provB := withIdP(idpB)
+	validatorB, err := manager.idTokenValidator(ctx, provB)
+	if err != nil {
+		t.Fatalf("validator B: %v", err)
+	}
+	if validatorB == validatorA {
+		t.Fatal("the validator was not rebuilt after the issuer changed")
+	}
+	if _, err := validatorB.Validate(ctx, idpB.signedIDToken(idpB.issuer(), "n", nil)); err != nil {
+		t.Fatalf("rebuilt validator must accept B's token: %v", err)
+	}
+	if _, err := validatorB.Validate(ctx, idpA.signedIDToken(idpA.issuer(), "n", nil)); err == nil {
+		t.Fatal("rebuilt validator accepted a token from the old issuer")
+	}
+
+	again, err := manager.idTokenValidator(ctx, withIdP(idpB))
+	if err != nil {
+		t.Fatalf("validator B again: %v", err)
+	}
+	if again != validatorB {
+		t.Fatal("validator was rebuilt although the trust configuration did not change")
 	}
 }
 
