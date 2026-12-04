@@ -16,6 +16,7 @@ package quicbaas
 
 import (
 	"context"
+	"strings"
 
 	cfgsecrets "github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/secrets"
@@ -69,10 +70,11 @@ func (r sdkKMSResolver) Scheme() string {
 	return cfgsecrets.NewLocalKMSResolver(&sdkSecretsAdapter{c: r.c}).Scheme()
 }
 
-// CanResolve reports whether raw is a reference the local KMS resolver
-// handles.
+// CanResolve claims every kms:// reference, including the bare "kms://",
+// so Resolve reports an empty path as an invalid URI instead of the
+// registry returning it as a literal credential.
 func (r sdkKMSResolver) CanResolve(raw string) bool {
-	return cfgsecrets.NewLocalKMSResolver(&sdkSecretsAdapter{c: r.c}).CanResolve(raw)
+	return strings.HasPrefix(raw, "kms://")
 }
 
 // Resolve resolves raw through the local KMS resolver and wipes every
