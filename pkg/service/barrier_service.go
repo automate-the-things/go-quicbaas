@@ -52,7 +52,8 @@ type BarrierServicer interface {
 	// request is forwarded unchanged, so its SOPin, UserPin and
 	// BarrierStrategy reach the qrdb client. The caller owns req.Secret and
 	// may wipe it as soon as the call returns; nothing below this seam
-	// retains the slice.
+	// retains the slice. PINs on initialize are accepted only on a
+	// never-initialized barrier with no SO PIN set.
 	BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error
 
 	// BarrierUnseal unseals the barrier with a single passphrase. The caller
@@ -66,7 +67,8 @@ type BarrierServicer interface {
 
 	// BarrierInitializeShamir initialises the barrier with Shamir secret
 	// sharing. The request (including SOPin and UserPin) is forwarded
-	// unchanged.
+	// unchanged. PINs on initialize are accepted only on a never-initialized
+	// barrier with no SO PIN set.
 	BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error)
 
 	// BarrierUnsealWithShare submits a single Shamir share toward the unseal
@@ -120,6 +122,37 @@ type BarrierServiceMissingError struct{}
 // Error returns the error message.
 func (e *BarrierServiceMissingError) Error() string {
 	return "barrier service not configured"
+}
+
+// BarrierInitializePINRefusedError is returned when a barrier initialize
+// carries an SO or user PIN but the barrier is already initialized (or its
+// state cannot be confirmed) or an SO PIN is already set.
+type BarrierInitializePINRefusedError struct{}
+
+// Error implements the error interface.
+func (e *BarrierInitializePINRefusedError) Error() string {
+	return "barrier initialize: SO or user PIN refused: the barrier is already initialized or an SO PIN is already set; change PINs through the authenticated PIN verbs"
+}
+
+// refuseInitializePINs refuses an initialize that carries a PIN unless the
+// barrier was never initialized and no SO PIN is set. It fails closed: a nil
+// status response is a refusal, and a status error is returned.
+func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPIN string) error {
+	if soPIN == "" && userPIN == "" {
+		return nil
+	}
+	refused := &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &BarrierInitializePINRefusedError{}}
+	if s.pinBackend != nil && s.pinBackend.SOPINSet() {
+		return refused
+	}
+	status, err := s.client.BarrierStatus(ctx)
+	if err != nil {
+		return err
+	}
+	if status == nil || status.InitializedAt != "" {
+		return refused
+	}
+	return nil
 }
 
 // BarrierService implements BarrierServicer by delegating to a
@@ -179,13 +212,21 @@ func (s *BarrierService) BarrierStatus(ctx context.Context) (*transport.BarrierS
 // hardware-backed and cloud KMS strategies the daemon auto-initialises the
 // barrier on first boot, so a subsequent explicit init call from the CLI is
 // idempotent — ErrAlreadyInitialized is treated as success rather than
-// surfaced as an error to the caller.
+// surfaced as an error to the caller. PINs on initialize are accepted only on
+// a never-initialized barrier with no SO PIN set.
 func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	if s.client == nil {
 		return &BarrierServiceMissingError{}
 	}
+	carriesPIN := false
+	if req != nil {
+		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
+			return err
+		}
+		carriesPIN = req.SOPin != "" || req.UserPin != ""
+	}
 	if err := s.client.BarrierInitialize(ctx, req); err != nil {
-		if isAlreadyInitializedError(err) {
+		if !carriesPIN && isAlreadyInitializedError(err) {
 			return nil
 		}
 		return err
@@ -273,6 +314,11 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
+	}
+	if req != nil {
+		if err := s.refuseInitializePINs(ctx, req.SOPin, req.UserPin); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := s.client.BarrierInitializeShamir(ctx, req)
 	if err != nil {
