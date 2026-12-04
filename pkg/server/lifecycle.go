@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	_ "github.com/jeremyhahn/go-quicbaas/pkg/barrier" // side-effect import: registers barrier package init
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -1592,6 +1593,9 @@ func (s *Server) startCatalogManager() error {
 // The node exists before startCatalogManager runs in both standalone and
 // clustered modes; a server without a live node has no catalog and fails
 // closed with ErrCatalogNeedsQRDB.
+//
+// Catalog batches commit through catalogTransactor, so every catalog write
+// has a provider in the node's mode.
 func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	node := s.getQRDBNode()
 	if node == nil {
@@ -1601,7 +1605,37 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	return catalog.NewQRDBKV(client.KV(), client.Transaction(), catalog.DefaultQRDBNamespace)
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.KV())
+	if err != nil {
+		return nil, err
+	}
+	return catalog.NewQRDBKV(client.KV(), txn, catalog.DefaultQRDBNamespace)
+}
+
+// catalogTransactor picks the substrate the object catalog commits its
+// batches through, proven before the catalog starts.
+//
+// The qrdb transaction plane commits a batch atomically, so it is used
+// whenever it answers, in every mode. A standalone qrdb client may hand back
+// a transaction handle with no servicer behind it (the case
+// verifyTransactionPlane exists for); a single-node mode then commits through
+// cas.LocalTransactor over the node's KV, which serialises the catalog's
+// batches in the one process that owns the store, rather than starting a
+// catalog whose every PutObject fails. A cluster-like mode has no such
+// fallback: a catalog written outside raft would diverge between nodes, so a
+// silent plane there is fatal.
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, kv cas.LocalWritableKV) (cas.Transactor, error) {
+	planeErr := ErrCatalogNeedsQRDB
+	if tx != nil {
+		planeErr = verifyTransactionPlane(ctx, tx)
+		if planeErr == nil {
+			return tx, nil
+		}
+	}
+	if config.IsClusterLikeMode(s.getEffectiveMode()) {
+		return nil, fmt.Errorf("object catalog: qrdb transaction plane unavailable: %w", planeErr)
+	}
+	return cas.NewLocalTransactor(kv)
 }
 
 // stopCatalogManager shuts down the catalog manager.
