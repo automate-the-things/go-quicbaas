@@ -2286,10 +2286,11 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local 2>/dev/null || true; \
-	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all 2>/dev/null || true; \
+	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true' EXIT; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 		docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
@@ -2302,6 +2303,13 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	done; \
 	echo "$(YELLOW)Building cluster-test image...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster (nodes 1-3, bootstrap group)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
@@ -2311,7 +2319,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE2_HTTP_PORT=$${NODE2_HTTP##*:}; \
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
-	NODE_URLS="http://localhost:$$NODE1_HTTP_PORT http://localhost:$$NODE2_HTTP_PORT http://localhost:$$NODE3_HTTP_PORT"; \
+	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
 	docker run --rm -v "$$PWD/$$CLUSTER_DIR/cluster-data:/data" alpine sh -c \
@@ -2323,7 +2331,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
 	bash test/integration/wait_stack.sh add-node 45 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Waiting for node4 to become ready (up to 90s)...$(NC)"; \
-	if ! bash test/integration/wait_stack.sh ready node4 90 http://localhost:$$NODE4_HTTP_PORT; then \
+	if ! bash test/integration/wait_stack.sh ready node4 90 https://localhost:$$NODE4_HTTP_PORT; then \
 		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs quicbaas-node4 --tail=50; \
 		exit 1; \
 	fi; \
@@ -2331,10 +2339,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/data" alpine sh -c \
 		"chmod -R a+rX /data 2>/dev/null; true" || true; \
 	echo "$(YELLOW)Running cluster integration tests (including AtRest + DynamicMembership)...$(NC)"; \
-	QUICBAAS_NODE1_URL="http://localhost:$$NODE1_HTTP_PORT" \
-	QUICBAAS_NODE2_URL="http://localhost:$$NODE2_HTTP_PORT" \
-	QUICBAAS_NODE3_URL="http://localhost:$$NODE3_HTTP_PORT" \
-	QUICBAAS_NODE4_URL="http://localhost:$$NODE4_HTTP_PORT" \
+	QUICBAAS_NODE1_URL="https://localhost:$$NODE1_HTTP_PORT" \
+	QUICBAAS_NODE2_URL="https://localhost:$$NODE2_HTTP_PORT" \
+	QUICBAAS_NODE3_URL="https://localhost:$$NODE3_HTTP_PORT" \
+	QUICBAAS_NODE4_URL="https://localhost:$$NODE4_HTTP_PORT" \
 	QUICBAAS_NODE1_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node1" \
 	QUICBAAS_NODE2_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node2" \
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
@@ -2343,7 +2351,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all; \
 	if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 		docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
 	fi; \
@@ -2355,15 +2363,75 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	fi; \
 	exit $$RESULT
 
+# The deployment row's 3-node proof: every node runs one go-quicbaas build
+# (one image, built once, VERSION and the commit compiled in), the nodes form
+# a cluster and serve a replicated write, and the survivors take over after
+# the leader is stopped. The formation test records the leader; this target
+# (not the test runner, which never gets the Docker socket) stops that node's
+# container. The tests carry the deployment_proof build tag, so only this
+# target compiles them.
 .PHONY: integration-test-cluster-failover
-integration-test-cluster-failover: ## Phase F: Run leader-failover integration test only (requires a running cluster stack)
-	@echo "$(BLUE)Running Phase F leader-failover integration test...$(NC)"
-	@if [ -z "$(QUICBAAS_NODE1_URL)" ] || [ -z "$(QUICBAAS_NODE2_URL)" ] || [ -z "$(QUICBAAS_NODE3_URL)" ]; then \
-		echo "$(RED)Error: QUICBAAS_NODE1_URL, NODE2_URL, NODE3_URL must be set$(NC)"; \
+integration-test-cluster-failover: ## Prove one build, formation, smoke and leader failover on the 3-node cluster (Docker)
+	@echo "$(BLUE)Running deployment proof (one build, 3-node formation, smoke, leader failover)...$(NC)"
+	@if ! docker compose version > /dev/null 2>&1 && ! command -v docker-compose > /dev/null 2>&1; then \
+		echo "$(RED)Error: Docker Compose is not installed$(NC)"; \
 		exit 1; \
 	fi
-	@$(GOTEST) -v -tags integration -timeout 180s -run TestQRDBCluster_LeaderFailoverRecovers \
-		./test/integration/cluster/...
+	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
+	CLUSTER_DIR="test/integration"; \
+	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
+	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/deployment-proof.env"; \
+	cleanup() { \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true; \
+		if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
+			docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
+		fi; \
+		rm -rf $$CLUSTER_DIR/cluster-data $$CLUSTER_DIR/cluster-logs 2>/dev/null || true; \
+	}; \
+	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
+	cleanup; \
+	trap cleanup EXIT; \
+	for N in node1 node2 node3; do \
+		mkdir -p $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
+		chmod 0777 $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
+	done; \
+	echo "$(YELLOW)Building cluster node image $$QUICBAAS_CLUSTER_IMAGE once (version $$QUICBAAS_VERSION, commit $$GIT_COMMIT)...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
+	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
+	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
+	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
+	NODE3_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 8080); \
+	export QUICBAAS_NODE1_URL="https://localhost:$${NODE1_HTTP##*:}"; \
+	export QUICBAAS_NODE2_URL="https://localhost:$${NODE2_HTTP##*:}"; \
+	export QUICBAAS_NODE3_URL="https://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
+	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
+	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
+	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
+	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
+	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_OneBuildFormsAndServes$$' ./test/integration/cluster/ || exit $$?; \
+	DEPLOYMENT_PROOF_LEADER_NODE_ID=$$(sed -n 's/^DEPLOYMENT_PROOF_LEADER_NODE_ID=//p' "$$STATE_FILE"); \
+	case "$$DEPLOYMENT_PROOF_LEADER_NODE_ID" in 1|2|3) ;; *) echo "$(RED)Error: $$STATE_FILE records leader node '$$DEPLOYMENT_PROOF_LEADER_NODE_ID', not 1, 2 or 3$(NC)"; exit 1;; esac; \
+	echo "$(YELLOW)Stopping platform-shard leader quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE stop quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID || exit 1; \
+	echo "$(YELLOW)After leader stop: the survivors elect a leader, keep the data and accept writes...$(NC)"; \
+	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_AfterLeaderStop$$' ./test/integration/cluster/; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)✓ Deployment proof PASSED$(NC)"; \
+	else \
+		echo "$(RED)✗ Deployment proof FAILED (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
 
 .PHONY: integration-test-cluster-membership
 integration-test-cluster-membership: ## Phase F: Run dynamic-membership integration test only (requires QUICBAAS_NODE4_URL)
@@ -2385,11 +2453,12 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/scheduler-proof.env"; \
 	cleanup() { \
-		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true; \
 		if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 			docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
 		fi; \
@@ -2404,14 +2473,21 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	done; \
 	echo "$(YELLOW)Building cluster-test image...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
 	NODE3_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 8080); \
-	export QUICBAAS_NODE1_URL="http://localhost:$${NODE1_HTTP##*:}"; \
-	export QUICBAAS_NODE2_URL="http://localhost:$${NODE2_HTTP##*:}"; \
-	export QUICBAAS_NODE3_URL="http://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_NODE1_URL="https://localhost:$${NODE1_HTTP##*:}"; \
+	export QUICBAAS_NODE2_URL="https://localhost:$${NODE2_HTTP##*:}"; \
+	export QUICBAAS_NODE3_URL="https://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_SCHEDULER_PROOF_STATE="$$STATE_FILE"; \
 	echo "$(YELLOW)Control: a job pinned to one follower runs only there...$(NC)"; \
 	$(GOTEST) -v -tags 'integration scheduler_proof' -timeout 300s -run '^TestSchedulerLeaderFiring_NodeAffinity$$' ./test/integration/cluster/ || exit $$?; \
