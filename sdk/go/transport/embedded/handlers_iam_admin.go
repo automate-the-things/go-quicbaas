@@ -134,12 +134,15 @@ func requireSubjectPermission(ctx context.Context, svc service.QuicBaaS, service
 
 	resp, err := engine.Evaluate(ctx, &iam.CheckRequest{
 		Subject: iam.Subject{
-			ID:            subject.ID,
-			Name:          subject.Username,
-			TenantID:      subject.TenantID,
-			Tenant:        subject.TenantID,
-			Roles:         subject.Roles,
-			Groups:        subject.Groups,
+			ID:       subject.ID,
+			Name:     subject.Username,
+			TenantID: subject.TenantID,
+			Tenant:   subject.TenantID,
+			Roles:    subject.Roles,
+			Groups:   subject.Groups,
+			// The caller's attributes let an attribute-selected policy,
+			// a deny in particular, match an embedded caller.
+			Attributes:    subject.Attributes,
 			Authenticated: true,
 		},
 		Resource: resource,
