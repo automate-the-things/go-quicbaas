@@ -123,6 +123,23 @@ func (s *secretsService) serviceBoundTo(ctx context.Context, tenantID, name stri
 
 // serviceBindingVisible reports whether a listing may show the caller the
 // tenant-scoped path: one under services/<name>/ only to its bound workload.
-func (s *secretsService) serviceBindingVisible(ctx context.Context, tenantID, scopedPath string) bool {
-	return s.enforceServiceBinding(ctx, tenantID, secretsTenantStripID(tenantID, scopedPath), "list", false) == nil
+// err is set only when the binding could not be read (not for a refusal),
+// so a watch can tell "hidden" from "unknown this tick".
+func (s *secretsService) serviceBindingVisible(ctx context.Context, tenantID, scopedPath string) (bool, error) {
+	err := s.enforceServiceBinding(ctx, tenantID, secretsTenantStripID(tenantID, scopedPath), "list", false)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Code(err) == errors.ErrForbidden:
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// serviceBindingListable reports whether a listing shows the path; a binding
+// that could not be read hides it.
+func (s *secretsService) serviceBindingListable(ctx context.Context, tenantID, scopedPath string) bool {
+	visible, err := s.serviceBindingVisible(ctx, tenantID, scopedPath)
+	return visible && err == nil
 }

@@ -504,7 +504,7 @@ func (s *secretsService) ListSecrets(ctx context.Context, req *ListSecretsReques
 	secrets := make([]*Secret, 0, len(paths))
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
-		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingVisible(ctx, tenantID, path) {
+		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingListable(ctx, tenantID, path) {
 			continue
 		}
 
@@ -1764,7 +1764,7 @@ func (s *secretsService) GetSecretsByPrefix(ctx context.Context, req *GetSecrets
 
 	for _, path := range paths {
 		// Filter: only include secrets that belong to this tenant
-		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingVisible(ctx, tenantID, path) {
+		if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingListable(ctx, tenantID, path) {
 			continue
 		}
 
@@ -1871,8 +1871,20 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 
 		// Track known secrets and their versions
 		knownSecrets := make(map[string]string) // path -> version
+		// unresolved holds paths whose binding could not be read for the
+		// snapshot: they existed before the watch, so when the binding is
+		// readable again they join knownSecrets without a create event.
+		unresolved := make(map[string]bool)
 		for _, path := range initialPaths {
-			if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingVisible(ctx, tenantID, path) {
+			if !secretsTenantBelongsTo(tenantID, path) {
+				continue
+			}
+			visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+			if lookupErr != nil {
+				unresolved[path] = true
+				continue
+			}
+			if !visible {
 				continue
 			}
 			_, meta, err := s.secretsManager.Get(ctx, path)
@@ -1899,7 +1911,18 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 				// Check for new and updated secrets
 				currentPathsSet := make(map[string]bool)
 				for _, path := range currentPaths {
-					if !secretsTenantBelongsTo(tenantID, path) || !s.serviceBindingVisible(ctx, tenantID, path) {
+					if !secretsTenantBelongsTo(tenantID, path) {
+						continue
+					}
+					visible, lookupErr := s.serviceBindingVisible(ctx, tenantID, path)
+					if lookupErr != nil {
+						// The binding could not be read this tick: keep
+						// the path at its known version and emit nothing.
+						currentPathsSet[path] = true
+						continue
+					}
+					if !visible {
+						delete(unresolved, path)
 						continue
 					}
 					currentPathsSet[path] = true
@@ -1907,6 +1930,13 @@ func (s *secretsService) WatchSecretsByPrefix(ctx context.Context, req *WatchSec
 					data, meta, err := s.secretsManager.Get(ctx, path)
 					if err != nil {
 						continue
+					}
+					if unresolved[path] {
+						delete(unresolved, path)
+						if _, exists := knownSecrets[path]; !exists {
+							knownSecrets[path] = meta["version"]
+							continue
+						}
 					}
 
 					// Strip tenant prefix for change events
