@@ -712,7 +712,9 @@ func TestIsPredicates(t *testing.T) {
 		{"IsMissingUserContext", IsMissingUserContext, NewMissingUserContextError("SwitchTenantContext"), &QBError{Code: ErrNotFound}},
 		{"IsSystemKeyspaceViolation", IsSystemKeyspaceViolation, NewSystemKeyspaceViolationError("op", "key"), &QBError{Code: ErrNotFound}},
 		{"IsCrossTenantAccess", IsCrossTenantAccess, NewCrossTenantAccessError("op", "a", "b"), &QBError{Code: ErrNotFound}},
+		{"IsCrossTenantAccess plain error", IsCrossTenantAccess, NewCrossTenantAccessError("op", "a", "b"), errors.New("some error")},
 		{"IsMissingTenantContext", IsMissingTenantContext, NewMissingTenantContextError("op"), &QBError{Code: ErrNotFound}},
+		{"IsMissingTenantContext plain error", IsMissingTenantContext, NewMissingTenantContextError("op"), errors.New("some error")},
 	}
 
 	for _, tt := range tests {

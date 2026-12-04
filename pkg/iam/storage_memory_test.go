@@ -523,6 +523,14 @@ func TestMemoryStorage_GetAppByTenant(t *testing.T) {
 	if !errors.As(err, &qbErr) || qbErr.Code != dberrors.ErrNotFound {
 		t.Errorf("Expected ErrNotFound, got: %v", err)
 	}
+
+	// An empty tenant or client ID never resolves an app.
+	if _, err := storage.GetAppByTenant(ctx, "", app.ClientID); err == nil {
+		t.Error("Expected error with empty tenant ID")
+	}
+	if _, err := storage.GetAppByTenant(ctx, tenant.ID, ""); err == nil {
+		t.Error("Expected error with empty client ID")
+	}
 }
 
 // TestMemoryStorage_StoreAuthCode tests the StoreAuthCode function

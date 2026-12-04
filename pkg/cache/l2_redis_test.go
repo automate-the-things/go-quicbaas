@@ -17,6 +17,7 @@ package cache
 
 import (
 	"context"
+	"crypto/tls"
 	"testing"
 	"time"
 
@@ -295,6 +296,16 @@ func TestRedisL2Config_Validate(t *testing.T) {
 			}
 		})
 	}
+
+	// A TLS config passes validation and is kept as given.
+	t.Run("config with TLS", func(t *testing.T) {
+		config := DefaultRedisL2Config()
+		config.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+
+		require.NoError(t, config.Validate())
+		require.NotNil(t, config.TLSConfig)
+		assert.Equal(t, uint16(tls.VersionTLS13), config.TLSConfig.MinVersion)
+	})
 }
 
 func TestNewRedisL2Cache_ValidationErrors(t *testing.T) {

@@ -479,6 +479,8 @@ func TestDecryptField_EdgeCases(t *testing.T) {
 
 	validCiphertext, err := EncryptField([]byte("test data"), key, AlgorithmAES256)
 	require.NoError(t, err)
+	validCiphertext128, err := EncryptField([]byte("test data"), key128, AlgorithmAES128)
+	require.NoError(t, err)
 
 	// Every failure is reported as a QBError with the ErrDecryption code.
 	tests := []struct {
@@ -496,6 +498,7 @@ func TestDecryptField_EdgeCases(t *testing.T) {
 		{"AES128 truncated ciphertext", []byte{0x01, 0x02, 0x03}, key128, AlgorithmAES128},
 		{"AES128 malformed ciphertext", make([]byte, 32), key128, AlgorithmAES128},
 		{"wrong algorithm for ciphertext", validCiphertext, key, AlgorithmAES128},
+		{"AES128 ciphertext under AES256", validCiphertext128, key, AlgorithmAES256},
 		{"nil key", validCiphertext, nil, AlgorithmAES256},
 		{"invalid algorithm", validCiphertext, key, "invalid-algorithm"},
 	}

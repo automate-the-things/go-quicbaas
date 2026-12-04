@@ -56,3 +56,18 @@ func TestJWTHMAC_FIPSRefusesAShortSecret(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "test", got["sub"])
 }
+
+// TestJWTSignHMACWithAlgorithm_EmptySecret: an empty HS256 secret signs a
+// token outside FIPS mode and is refused, never passed to HMAC, in FIPS mode.
+func TestJWTSignHMACWithAlgorithm_EmptySecret(t *testing.T) {
+	claims := JWTClaims{"sub": "test"}
+	token, err := JWTSignHMACWithAlgorithm(claims, []byte{}, "HS256")
+	if fipsEnabled() {
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, ErrJWTSigningFailed), "err = %v", err)
+		assert.Contains(t, err.Error(), "14 bytes")
+		return
+	}
+	require.NoError(t, err)
+	assert.NotEmpty(t, token)
+}

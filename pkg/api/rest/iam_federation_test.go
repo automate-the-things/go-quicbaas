@@ -294,6 +294,8 @@ type federationErrorCase struct {
 	wantCode  int
 	// wantDesc, when set, must appear in the IAMAPIError description.
 	wantDesc string
+	// wantErr, when set, must be the IAMAPIError error code.
+	wantErr string
 }
 
 // jsonBody marshals v into a request body.
@@ -344,6 +346,9 @@ func runFederationErrorCases(t *testing.T, method string, fn federationHandlerFu
 				var resp IAMAPIError
 				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
 				assert.Contains(t, resp.ErrorDescription, tc.wantDesc)
+				if tc.wantErr != "" {
+					assert.Equal(t, tc.wantErr, resp.Error)
+				}
 			}
 		})
 	}
@@ -392,7 +397,7 @@ func TestRegisterProvider_Errors(t *testing.T) {
 	tenant := map[string]string{"tenant_id": "tenant123"}
 	valid := RegisterProviderOptions{Name: "google", Type: "oidc", ClientID: "google-client-id"}
 	runFederationErrorCases(t, http.MethodPost, (*IAMHandler).RegisterProvider, []federationErrorCase{
-		{name: "missing tenant ID", body: jsonBody(t, valid), wantCode: http.StatusBadRequest, wantDesc: "tenant ID is required"},
+		{name: "missing tenant ID", body: jsonBody(t, valid), wantCode: http.StatusBadRequest, wantDesc: "tenant ID is required", wantErr: ErrBadRequest},
 		{name: "invalid JSON", params: tenant, body: bytes.NewReader([]byte("invalid json")), wantCode: http.StatusBadRequest, wantDesc: "invalid JSON body"},
 		{name: "body read error", params: tenant, body: &fedErrorReader{}, wantCode: http.StatusBadRequest, wantDesc: "failed to read request body"},
 		{name: "missing name", params: tenant, body: jsonBody(t, RegisterProviderOptions{Type: "oidc", ClientID: "google-client-id"}), wantCode: http.StatusBadRequest, wantDesc: "provider name is required"},
