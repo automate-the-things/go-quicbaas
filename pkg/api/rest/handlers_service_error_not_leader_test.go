@@ -387,5 +387,13 @@ func TestServiceFailureFields_InviteActivationPathOmitsToken(t *testing.T) {
 			t.Errorf("path = %q, want it to contain /invites/{token}/", path)
 		}
 		assertNoToken(t, fields)
+
+		// A tenant ID "invites" must not shift the redaction off the token.
+		r = httptest.NewRequest(http.MethodPost, "/api/v1/iam/invites/invites/"+token+"/activate/piv", nil)
+		fields = serviceFailureFields(r, iam.MarkReplayUnsafe(stderrors.New("activation failed")))
+		if path, _ := fields["path"].(string); !strings.Contains(path, "/invites/{token}/") {
+			t.Errorf("tenant invites: path = %q, want it to contain /invites/{token}/", path)
+		}
+		assertNoToken(t, fields)
 	})
 }
