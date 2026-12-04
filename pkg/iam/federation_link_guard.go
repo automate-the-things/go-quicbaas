@@ -489,6 +489,9 @@ func (m *DefaultFederationManager) restoreUserRoles(ctx context.Context, tenantI
 		if _, held := now[roleID]; held {
 			continue
 		}
+		// coded-sentinel-ok: the CLASS is the intent. Re-assigning a role the
+		// account already holds again is idempotent, so any already-exists
+		// answer means the role is held, which is exactly what the restore wants.
 		if err := m.identityStore.AssignRole(ctx, tenantID, userID, roleID); err != nil && !errors.Is(err, ErrRoleAlreadyAssigned) {
 			errs = append(errs, fmt.Errorf("failed to re-assign role %s while restoring roles: %w", roleID, err))
 		}
