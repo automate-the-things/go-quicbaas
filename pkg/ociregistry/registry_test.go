@@ -525,7 +525,7 @@ func TestRegistryPushNoOverwriteIsAtomic(t *testing.T) {
 	errPut := make(chan error, 1)
 	go func() {
 		_, err := reg.PutManifest(ctx, "myrepo/race", "v1", ociManifest,
-			[]byte(`{"schemaVersion":2,"mediaType":"`+ociManifest+`","layers":[]}`))
+			[]byte(`{"schemaVersion":2,"mediaType":"`+ociManifest+`","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:`+repeat64("c")+`","size":4},"layers":[]}`))
 		errPut <- err
 	}()
 	deadline := time.Now().Add(10 * time.Second)

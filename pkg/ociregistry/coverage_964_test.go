@@ -143,27 +143,24 @@ func TestOCIDistBackend964_PutManifestRefusesABadBody(t *testing.T) {
 	ctx := context.Background()
 
 	_, err := reg.PutManifest(ctx, "alpine", "3.20", "", nil)
-	var msgErr *MessageError
-	if !errors.As(err, &msgErr) {
-		t.Fatalf("empty body error = %v, want *MessageError", err)
+	var ime InvalidManifestError
+	if !errors.As(err, &ime) {
+		t.Fatalf("empty body error = %v, want InvalidManifestError", err)
 	}
 
 	_, err = reg.PutManifest(ctx, "alpine", "3.20", "", []byte("{not json"))
-	var wrapped *WrappedError
-	if !errors.As(err, &wrapped) {
-		t.Fatalf("bad JSON error = %v, want *WrappedError", err)
+	var bad InvalidManifestError
+	if !errors.As(err, &bad) {
+		t.Fatalf("bad JSON error = %v, want InvalidManifestError", err)
 	}
-	if !strings.HasPrefix(wrapped.Error(), "registry: decode manifest: ") {
-		t.Errorf("WrappedError message = %q", wrapped.Error())
-	}
-	if errors.Unwrap(wrapped) == nil {
-		t.Error("WrappedError does not unwrap to its cause")
+	if !strings.HasPrefix(bad.Reason, "decode manifest: ") {
+		t.Errorf("InvalidManifestError reason = %q", bad.Reason)
 	}
 }
 
 func TestDecodeOCIManifest964_FillsTheMediaTypeFromTheRequest(t *testing.T) {
 	const want = "application/vnd.docker.distribution.manifest.v2+json"
-	m, err := decodeOCIManifest([]byte(`{"schemaVersion":2}`), want)
+	m, err := decodeOCIManifest([]byte(`{"schemaVersion":2,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:`+repeat64("c")+`","size":4},"layers":[]}`), want)
 	if err != nil {
 		t.Fatalf("decodeOCIManifest: %v", err)
 	}
