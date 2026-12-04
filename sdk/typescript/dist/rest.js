@@ -3487,6 +3487,44 @@ export class RestClusterClient {
         return { ...resp, nodes: resp.nodes ?? [] };
     }
 }
+// RestBackupClient implements BackupClient against /api/v1/backups.
+export class RestBackupClient {
+    http;
+    constructor(baseUrl, config = {}) {
+        this.http = newFetchHelper(baseUrl, config);
+    }
+    async list(opts = {}) {
+        const params = new URLSearchParams();
+        if (opts.limit !== undefined)
+            params.set('limit', String(opts.limit));
+        const qs = params.toString();
+        const resp = await this.http.fetchJSON(`/api/v1/backups${qs ? `?${qs}` : ''}`, { method: 'GET' });
+        return { ...resp, backups: resp?.backups ?? [], total_count: resp?.total_count ?? 0 };
+    }
+    async create() {
+        return this.http.fetchJSON('/api/v1/backups', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+    }
+    async delete(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    async restore(id, req) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/restore`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(req ?? {}),
+        });
+    }
+    async status(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/status`, { method: 'GET' });
+    }
+    async verify(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/verify`, { method: 'POST' });
+    }
+}
 // ---------------------------------------------------------------------------
 // RestBootstrapClient — /api/v1/bootstrap surface.
 // ---------------------------------------------------------------------------
@@ -3847,6 +3885,7 @@ export class RestClient {
     ceremony;
     bootstrap;
     cluster;
+    backups;
     /**
      * sshKeys is the legacy backward-compat accessor.
      * Points to the same RestSSHKeysClient instance as ssh.keys.
@@ -3887,6 +3926,7 @@ export class RestClient {
         this.ceremony = new RestCeremonyClient(baseUrl, config);
         this.bootstrap = new RestBootstrapClient(baseUrl, config);
         this.cluster = new RestClusterClient(baseUrl, config);
+        this.backups = new RestBackupClient(baseUrl, config);
         // Build the scoped SSH client group first, then alias sshKeys to ssh.keys
         // so both accessors point at the same RestSSHKeysClient instance.
         this.ssh = new RestSSHClient(baseUrl, config);
