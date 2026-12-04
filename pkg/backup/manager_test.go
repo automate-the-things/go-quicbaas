@@ -2083,3 +2083,14 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, has)
 }
+
+// TestBackupManager_Persistent pins that only the mock backend is not durable.
+func TestBackupManager_Persistent(t *testing.T) {
+	mock, _, _ := setupTestBackupManager(t)
+	assert.False(t, mock.Persistent())
+	assert.False(t, (*BackupManager)(nil).Persistent())
+
+	local := newLocalTestManager(t, t.TempDir(), t.TempDir())
+	defer local.Close()
+	assert.True(t, local.Persistent())
+}
