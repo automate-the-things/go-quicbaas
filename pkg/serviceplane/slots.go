@@ -146,7 +146,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	}
 	held := cur.svc.Grants
 	cleanup := cur.svc.Cleanup
-	last, grants, incomplete, err := p.grant(ctx, VerbRedeploy, cur, cur.svc, &rel.Manifest, held)
+	last, grants, incomplete, err := p.grant(ctx, VerbRedeploy, slot, cur, cur.svc, &rel.Manifest, held)
 	if lostClaim(err) {
 		return err
 	}

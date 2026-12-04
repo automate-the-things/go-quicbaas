@@ -400,10 +400,13 @@ type Name struct {
 func (*Name) Kind() serviceplane.GrantKind { return serviceplane.GrantName }
 
 // Grant registers the name at <name>.<tenant>.<domain>:<first port>. Its
-// reference is <lease>@<address>. On a redeploy at the same address the
-// prior lease is renewed, or registered anew when it has expired; at a
-// new address the prior lease is deregistered first, so the name never
-// resolves to the old port.
+// reference is <lease>@<address>, or <lease>@<address>#<slot> when the
+// context carries the A/B slot (serviceplane.WithSlot) the instance runs in;
+// the registration's metadata then names the slot. On a redeploy at the same
+// address and slot the prior lease is renewed, or registered anew when it
+// has expired; at a new address or slot the prior lease is deregistered
+// after the new one is registered, so the name follows the instance and
+// never resolves to the old one.
 func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	if g.Domain == "" {
 		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "no domain"}
@@ -416,26 +419,32 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 	if len(m.Ports) > 0 {
 		addr += ":" + strconv.Itoa(int(m.Ports[0].Port))
 	}
+	slot := serviceplane.SlotOf(ctx)
 	tctx := tenantCtx(ctx, m)
 	stale := int64(0)
 	if prior != "" {
-		lease, priorAddr, err := parseNameRef(prior)
+		lease, priorAddr, priorSlot, err := parseNameRef(prior)
 		if err != nil {
 			return "", err
 		}
-		if priorAddr == addr {
+		if priorAddr == addr && priorSlot == slot {
 			if _, err := g.Registry.Renew(tctx, lease); err == nil {
 				return prior, nil
 			}
 		}
-		// The lease expired or cannot be renewed, or the address moved:
-		// register anew first and drop the old lease after, so a failed
-		// registration leaves the prior one in force and discoverable.
+		// The lease expired or cannot be renewed, or the address or slot
+		// moved: register anew first and drop the old lease after, so a
+		// failed registration leaves the prior one in force and
+		// discoverable.
 		stale = lease
+	}
+	meta := map[string]string{"spiffe_id": id}
+	if slot != "" {
+		meta["slot"] = slot
 	}
 	lease, err := g.Registry.Register(tctx, registry.ServiceInstance{
 		ID: m.Name, Service: m.Name, Address: addr,
-		Metadata: map[string]string{"spiffe_id": id},
+		Metadata: meta,
 	}, g.TTL)
 	if err != nil {
 		return "", fmt.Errorf("name %s: %w", m.Name, err)
@@ -445,7 +454,11 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 		// and the old one's TTL removes it in any case.
 		_ = g.deregister(tctx, stale)
 	}
-	return strconv.FormatInt(lease, 10) + "@" + addr, nil
+	ref := strconv.FormatInt(lease, 10) + "@" + addr
+	if slot != "" {
+		ref += "#" + slot
+	}
+	return ref, nil
 }
 
 // deregister revokes a lease; one already expired is gone.
@@ -458,20 +471,22 @@ func (g *Name) deregister(ctx context.Context, lease int64) error {
 	return err
 }
 
-// parseNameRef splits a name reference into its lease and address. A bare
-// lease, as references were before they carried the address, has none.
-func parseNameRef(ref string) (int64, string, error) {
-	leasePart, addr, _ := strings.Cut(ref, "@")
+// parseNameRef splits a name reference into its lease, address and slot. A
+// bare lease, as references were before they carried the address, has
+// neither; a reference without a #<slot> suffix has no slot.
+func parseNameRef(ref string) (int64, string, string, error) {
+	leasePart, rest, _ := strings.Cut(ref, "@")
 	lease, err := strconv.ParseInt(leasePart, 10, 64)
 	if err != nil {
-		return 0, "", &RefError{Kind: serviceplane.GrantName, Ref: ref}
+		return 0, "", "", &RefError{Kind: serviceplane.GrantName, Ref: ref}
 	}
-	return lease, addr, nil
+	addr, slot, _ := strings.Cut(rest, "#")
+	return lease, addr, slot, nil
 }
 
 // Revoke deregisters the name. A lease already expired is gone.
 func (g *Name) Revoke(ctx context.Context, m *serviceplane.Manifest, ref string) error {
-	lease, _, err := parseNameRef(ref)
+	lease, _, _, err := parseNameRef(ref)
 	if err != nil {
 		return err
 	}
