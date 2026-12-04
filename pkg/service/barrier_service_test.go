@@ -279,6 +279,7 @@ func TestBarrierService_BarrierInitialize(t *testing.T) {
 // UserPin and BarrierStrategy) to the client, not rebuild it from scalars.
 func TestBarrierService_ForwardsRequestsUnchanged(t *testing.T) {
 	mc := &mockBarrierClient{
+		statusResp:     &transport.BarrierStatusResponse{Sealed: true}, // never initialized
 		initShamirResp: &transport.BarrierInitializeShamirResponse{},
 		rekeyResp:      &transport.BarrierRekeyResponse{},
 		recoveryResp:   &transport.BarrierRecoveryKeysResponse{},
@@ -304,6 +305,101 @@ func TestBarrierService_ForwardsRequestsUnchanged(t *testing.T) {
 	_, err = svc.BarrierGenerateRecoveryKeys(ctx, recReq)
 	require.NoError(t, err)
 	assert.Same(t, recReq, mc.gotRecovery)
+}
+
+func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {
+	const (
+		soPIN   = "so-pin-1234"
+		userPIN = "user-pin-1234"
+	)
+	initialized := &transport.BarrierStatusResponse{Sealed: true, InitializedAt: "2026-05-29T10:00:00Z"}
+	neverInitialized := &transport.BarrierStatusResponse{Sealed: true}
+
+	tests := []struct {
+		name        string
+		statusResp  *transport.BarrierStatusResponse
+		statusErr   error
+		existingSO  bool
+		initErr     error
+		wantRefused bool
+		wantErr     error
+		wantForward bool
+	}{
+		{name: "sealed and initialized is refused", statusResp: initialized, wantRefused: true},
+		{name: "SO PIN already set is refused", statusResp: neverInitialized, existingSO: true, wantRefused: true},
+		{name: "nil status response is refused", statusResp: nil, wantRefused: true},
+		{name: "status error is returned", statusErr: errBarrierBackend, wantErr: errBarrierBackend},
+		{name: "first init with no SO PIN is forwarded", statusResp: neverInitialized, wantForward: true},
+		{name: "already initialized is not swallowed", statusResp: neverInitialized, initErr: qrdbsdk.ErrAlreadyInitialized, wantErr: qrdbsdk.ErrAlreadyInitialized, wantForward: true},
+	}
+
+	verbs := []struct {
+		name string
+		call func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error)
+	}{
+		{name: "initialize", call: func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error) {
+			req := &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: soPIN, UserPin: userPIN}
+			err := svc.BarrierInitialize(context.Background(), req)
+			if mc.gotInit == nil {
+				return false, err
+			}
+			assert.Same(t, req, mc.gotInit)
+			return true, err
+		}},
+		{name: "initialize shamir", call: func(svc *service.BarrierService, mc *mockBarrierClient) (bool, error) {
+			req := &transport.BarrierInitializeShamirRequest{Secret: []byte("s"), Threshold: 2, TotalShares: 3, SOPin: soPIN, UserPin: userPIN}
+			_, err := svc.BarrierInitializeShamir(context.Background(), req)
+			if mc.gotInitShamir == nil {
+				return false, err
+			}
+			assert.Same(t, req, mc.gotInitShamir)
+			return true, err
+		}},
+	}
+
+	for _, verb := range verbs {
+		for _, tt := range tests {
+			t.Run(verb.name+"/"+tt.name, func(t *testing.T) {
+				mc := &mockBarrierClient{
+					statusResp:     tt.statusResp,
+					statusErr:      tt.statusErr,
+					initErr:        tt.initErr,
+					initShamirErr:  tt.initErr,
+					initShamirResp: &transport.BarrierInitializeShamirResponse{},
+				}
+				svc := service.NewBarrierService(mc)
+				if tt.existingSO {
+					svc.SetPINBackend(newSOPINBackend(t, "existing-so-pin"))
+				}
+
+				forwarded, err := verb.call(svc, mc)
+				assert.Equal(t, tt.wantForward, forwarded, "forwarded")
+				switch {
+				case tt.wantRefused:
+					var refused *service.BarrierInitializePINRefusedError
+					require.ErrorAs(t, err, &refused)
+					var qbErr *dberrors.QBError
+					require.ErrorAs(t, err, &qbErr)
+					assert.Equal(t, dberrors.ErrForbidden, qbErr.Code)
+				case tt.wantErr != nil:
+					assert.ErrorIs(t, err, tt.wantErr)
+				default:
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
+func TestBarrierService_InitializeWithoutPINs_StaysIdempotent(t *testing.T) {
+	mc := &mockBarrierClient{
+		statusResp: &transport.BarrierStatusResponse{Sealed: true, InitializedAt: "2026-05-29T10:00:00Z"},
+		initErr:    qrdbsdk.ErrAlreadyInitialized,
+	}
+	svc := service.NewBarrierService(mc)
+	req := &transport.BarrierInitializeRequest{Secret: []byte("s")}
+	require.NoError(t, svc.BarrierInitialize(context.Background(), req))
+	assert.Same(t, req, mc.gotInit)
 }
 
 func TestBarrierService_BarrierUnseal(t *testing.T) {
