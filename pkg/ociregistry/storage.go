@@ -238,6 +238,12 @@ func (s *QuicBaaSStorage) GetBlob(ctx context.Context, digest string) ([]byte, e
 	if !found {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
+	// The backend is not trusted to return what was stored: a blob (or
+	// an encrypted envelope, stored under its own digest) is served only
+	// when its bytes hash to the digest that names it.
+	if got := contentDigest(digest, content); got != digest {
+		return nil, DigestMismatchError{Expected: digest, Actual: got}
+	}
 
 	return content, nil
 }
