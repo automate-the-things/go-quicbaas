@@ -295,15 +295,17 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 	return body[:i] + "    runs-on: " + runsOn + body[end:]
 }
 
-// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs, the
-// jobs that build or run images (the Docker overflow class; since #2427 the
-// unit shards, coverage and unit-passes too) and CI Gate.
+// jobRunners is every ci.yml job's exact runs-on: the hosted-only jobs
+// (publish-images and the unit-passes aggregator), the jobs that build or run
+// images (the Docker overflow class; since #2427 the unit shards, coverage and
+// the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
 	"preflight":      preflightRunner,
 	"publish-images": hostedRunner,
 	"unit":           overflowRunnerDocker,
 	"coverage":       overflowRunnerDocker,
-	"unit-passes":    overflowRunnerDocker,
+	"unit-pass":      overflowRunnerDocker,
+	"unit-passes":    hostedRunner,
 	"lint":           overflowRunnerDocker,
 	"image":          overflowRunnerDocker,
 	"lint-gates":     overflowRunnerDocker,
@@ -358,6 +360,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"ci-gate", overflowRunnerDocker, "job ci-gate runs on"},
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
+		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
 		// v1.65: preflight's runs-on is preflightRunner; both the bare v1.63
 		// expression and the v1.64 literal ubuntu-latest are regressions.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},
@@ -913,21 +916,22 @@ func TestCIPreflightAgentToken(t *testing.T) {
 // runner, keyed on the preflight runner_docker output (the runner context is
 // not available in jobs.<id>.env). Lint and image take 16g, since
 // golangci-lint is killed at 8g on a self-hosted runner (#2657); lint-gates
-// and integration keep 8g. Since #2427 the unit shards and unit-passes take
-// 16g and coverage 8g.
+// and integration keep 8g. Since #2427 the unit shards and the unit-pass legs
+// take 16g and coverage 8g; v1.80's unit-passes aggregator runs hosted with no
+// cap.
 const (
 	inImageMemoryExpr8g  = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}`
 	inImageMemoryExpr16g = `${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}`
 )
 
 // inImageMemoryJobs maps each job to its wanted IN_IMAGE_MEMORY expression:
-// 16g on lint, image, unit and unit-passes, 8g on lint-gates, integration and
+// 16g on lint, image, unit and unit-pass, 8g on lint-gates, integration and
 // coverage.
 var inImageMemoryJobs = map[string]string{
 	"lint":        inImageMemoryExpr16g,
 	"image":       inImageMemoryExpr16g,
 	"unit":        inImageMemoryExpr16g,
-	"unit-passes": inImageMemoryExpr16g,
+	"unit-pass":   inImageMemoryExpr16g,
 	"lint-gates":  inImageMemoryExpr8g,
 	"integration": inImageMemoryExpr8g,
 	"coverage":    inImageMemoryExpr8g,
@@ -970,7 +974,7 @@ func inImageMemoryProblems(body []byte) []string {
 }
 
 // TestCIInImageMemory: an overflow stage on a Dell keeps its cap, 16g on lint,
-// image, unit and unit-passes, 8g on lint-gates, integration and coverage.
+// image, unit and unit-pass, 8g on lint-gates, integration and coverage.
 func TestCIInImageMemory(t *testing.T) {
 	for _, p := range inImageMemoryProblems(readCI(t)) {
 		t.Error(p)
@@ -1254,8 +1258,10 @@ func TestRunnerSelect(t *testing.T) {
 		// below keep the v1.60 choice.
 		"PRIVATE": "true", "WAIT_LIMIT": "600",
 		// v1.63: with neither main-only label set, a push to main keeps the
-		// v1.62 choice.
-		"ML": "", "MLD": "",
+		// v1.62 choice. v1.67: with CI_QUEUE_RUNNER_LABEL (QL) unset, no
+		// self-hosted list takes a queue label; runner-select-tests.py part Q
+		// holds the cases that set it.
+		"ML": "", "MLD": "", "QL": "",
 		// v1.64: only CI_RUNNER_POOL=balanced selects; the cases below run
 		// under it unless they say otherwise.
 		"POOL": "balanced",
@@ -1397,6 +1403,12 @@ func TestRunnerSelect(t *testing.T) {
 		{name: "CI_RUNNER_POOL hosted, a push to main with the hosted pool full", env: map[string]string{"POOL": "hosted"}, fix: hostedFull, notice: poolHosted, noCall: true},
 		{name: "CI_RUNNER_POOL unset, the main runner labels set", env: map[string]string{"POOL": "", "ML": "main-l", "MLD": "main-ld"}, fix: hostedFull, notice: poolHosted, noCall: true},
 		{name: "CI_RUNNER_POOL unset, CI_SELF_HOSTED_BIGDISK unset: no warning", env: map[string]string{"POOL": "", "C1": ""}, fix: hostedFull, notice: poolHosted, noCall: true},
+		// v1.68: CI_QUEUE_RUNNER_LABEL replaces the pool label on a
+		// merge_group run only, and #2427 keeps merge_group hosted here: a
+		// pull request, a merge_group run and a push to main never take it.
+		{name: "a same-repository pull request with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "pull_request", "HEAD_REPO": "o/r", "QL": "merge-queue"}, fix: hostedFull, overflow: true, notice: toDells},
+		{name: "a merge_group with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"EVENT": "merge_group", "REF": "refs/heads/gh-readonly-queue/main/pr-7-abc", "QL": "merge-queue"}, fix: hostedFull, notice: "a merge_group event, " + refused, noCall: true},
+		{name: "a push to main hosted by the balance with CI_QUEUE_RUNNER_LABEL set", env: map[string]string{"QL": "merge-queue"}, fix: load(h(1, "in_progress"), s1(1, "in_progress")), notice: toHosted},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			env := maps.Clone(baseEnv)
@@ -1494,7 +1506,8 @@ func TestRunnerSelect_LimitVars(t *testing.T) {
 // TestRunnerSelect_RuleVars: the selector reads its ci-template v1.62 to
 // v1.64 inputs from the event and the repository variables: the
 // repository's visibility and the 600 s wait limit (v1.62), the main-only
-// runner labels (v1.63) and the pool switch (v1.64). The behavioural cases
+// runner labels (v1.63), the pool switch (v1.64) and the queue runner label
+// (v1.67). The behavioural cases
 // set these env names themselves, so only this test pins their sources.
 func TestRunnerSelect_RuleVars(t *testing.T) {
 	env, _ := selectorStep(t)
@@ -1504,6 +1517,7 @@ func TestRunnerSelect_RuleVars(t *testing.T) {
 		"ML":         "${{ vars.CI_MAIN_RUNNER_LABEL }}",
 		"MLD":        "${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}",
 		"POOL":       "${{ vars.CI_RUNNER_POOL }}",
+		"QL":         "${{ vars.CI_QUEUE_RUNNER_LABEL }}",
 	} {
 		if env[k] != want {
 			t.Errorf("step %q env %s = %q; want %q", selectorStepName, k, env[k], want)
@@ -1527,10 +1541,10 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.66.
+// ci-template version its rules follow, v1.80.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.66 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.66 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.80 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.80 ")
 	}
 }
