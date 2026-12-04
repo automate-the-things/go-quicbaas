@@ -89,6 +89,31 @@ func (m *memoryKV) Scan(ctx context.Context, prefix []byte, fn func(key, value [
 	return nil
 }
 
+// ScanKeys pages the keys under prefix, without copying any value.
+func (m *memoryKV) ScanKeys(ctx context.Context, prefix, after []byte, limit int) ([][]byte, bool, error) {
+	if limit <= 0 {
+		return nil, false, NewInvalidEntryError("limit", "scan limit must be positive")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, NewStorageError("scan", err)
+	}
+	p := string(prefix)
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed {
+		return nil, false, NewStorageError("scan", errMemoryKVClosed)
+	}
+	var keys []string
+	for k := range m.data {
+		if strings.HasPrefix(k, p) {
+			keys = append(keys, k)
+		}
+	}
+	page, more := pageSortedKeys(keys, after, limit)
+	return page, more, nil
+}
+
 func (m *memoryKV) Apply(ctx context.Context, batch *KVBatch) error {
 	if err := ctx.Err(); err != nil {
 		return NewStorageError("apply", err)

@@ -14,7 +14,6 @@
 package catalog
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -362,43 +361,30 @@ func (m *indexManager) listByPrefix(ctx context.Context, prefix []byte, opts *Li
 	}
 
 	// Keys up to and including the cursor were returned by earlier pages, so
-	// they are skipped before the offset is applied.
-	skipped := 0
-	count := 0
-	var lastKey []byte
-	var scanErr error
-	err := m.kv.Scan(ctx, prefix, func(key, _ []byte) bool {
-		if err := ctx.Err(); err != nil {
-			scanErr = err
-			return false
-		}
-		if len(startCursor) > 0 && bytes.Compare(key, startCursor) <= 0 {
-			return true
-		}
-		if skipped < offset {
-			skipped++
-			return true
-		}
-		if count >= limit {
-			// Found one more item, so there are more results
-			result.HasMore = true
-			return false
-		}
-
-		keyCopy := cloneBytes(key)
-		objKey, err := parser(keyCopy)
-		if err == nil {
-			result.Keys = append(result.Keys, objKey.String())
-			lastKey = keyCopy
-		}
-		count++
-		return true
-	})
-	if scanErr != nil {
-		return nil, NewStorageError("list", scanErr)
+	// the seek starts after the cursor and the offset is applied to what
+	// follows. Only offset+limit keys are read, keys only: the entry id is
+	// parsed from the key, so index values are never needed here.
+	if offset < 0 {
+		offset = 0
 	}
+	keys, more, err := m.kv.ScanKeys(ctx, prefix, startCursor, offset+limit)
 	if err != nil {
 		return nil, NewStorageError("list", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, NewStorageError("list", err)
+	}
+	result.HasMore = more
+	if offset > len(keys) {
+		offset = len(keys)
+	}
+	var lastKey []byte
+	for _, key := range keys[offset:] {
+		objKey, err := parser(key)
+		if err == nil {
+			result.Keys = append(result.Keys, objKey.String())
+			lastKey = key
+		}
 	}
 
 	// Set cursor for next page

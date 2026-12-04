@@ -31,6 +31,13 @@ type KV interface {
 	// may be reused after fn returns; fn copies what it keeps.
 	Scan(ctx context.Context, prefix []byte, fn func(key, value []byte) bool) error
 
+	// ScanKeys is the paging read: keys only, no values. It returns up to
+	// limit keys that start with prefix and sort strictly after `after` (a
+	// nil or empty after starts at the first key), in ascending order. more
+	// is true when at least one further such key exists. The returned
+	// slices belong to the caller. A limit <= 0 is an error.
+	ScanKeys(ctx context.Context, prefix, after []byte, limit int) (keys [][]byte, more bool, err error)
+
 	// Apply commits every operation in batch, in order, or none of them.
 	Apply(ctx context.Context, batch *KVBatch) error
 
