@@ -1525,9 +1525,7 @@ func TestOAuthClientCache(t *testing.T) {
 		}
 
 		// Verify cache entry exists
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if !cached {
 			t.Error("expected OAuth config to be cached")
@@ -1556,9 +1554,7 @@ func TestOAuthClientCache(t *testing.T) {
 		_ = manager.UpdateProvider(ctx, provider)
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after update")
@@ -1580,9 +1576,7 @@ func TestOAuthClientCache(t *testing.T) {
 		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after delete")
