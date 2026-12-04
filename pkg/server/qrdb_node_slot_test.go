@@ -179,6 +179,64 @@ func TestEmbeddedNode_FailedConstructionReleasesTheSlot(t *testing.T) {
 	})
 }
 
+// closeRecordingSeal is a seal strategy that records when it is closed and
+// whether its Server still held the node slot at that moment.
+type closeRecordingSeal struct {
+	fakeTPM2Strategy
+	slot        *nodeSlot
+	owner       *Server
+	closed      bool
+	heldAtClose bool
+}
+
+func (c *closeRecordingSeal) Close() error {
+	c.slot.mu.Lock()
+	c.heldAtClose = c.slot.holder == c.owner
+	c.slot.mu.Unlock()
+	c.closed = true
+	return nil
+}
+
+func TestEmbeddedNode_FailedConstructionClosesSealBeforeRelease(t *testing.T) {
+	check := func(t *testing.T, slot *nodeSlot, f *Server, seal *closeRecordingSeal, err error) {
+		t.Helper()
+		require.Error(t, err)
+		require.False(t, errors.As(err, new(*EmbeddedNodeRunningError)), "the build must fail past the claim, got %v", err)
+		require.True(t, seal.closed, "a failed build must close the seal strategy it holds")
+		require.True(t, seal.heldAtClose, "the seal strategy must be closed before the slot is released")
+		require.Nil(t, f.sealStrategy)
+		requireSlotFree(t, slot)
+	}
+
+	t.Run("standalone", func(t *testing.T) {
+		slot := useRealNodeSlot(t)
+
+		f := withTempServer(t)
+		dataFile := filepath.Join(t.TempDir(), "datadir-as-file")
+		require.NoError(t, os.WriteFile(dataFile, []byte("x"), 0o600))
+		f.config.Storage.DataDir = dataFile
+		seal := &closeRecordingSeal{slot: slot, owner: f}
+		f.sealStrategy = seal
+
+		err := f.initStandaloneQRDBNode()
+		check(t, slot, f, seal, err)
+		t.Cleanup(func() { _ = f.stopQRDBNode() })
+	})
+
+	t.Run("clustered", func(t *testing.T) {
+		slot := useRealNodeSlot(t)
+
+		f := newSlotClusterServer(t)
+		f.config.Raft.JoinAddresses = []string{"=127.0.0.1:7000"}
+		seal := &closeRecordingSeal{slot: slot, owner: f}
+		f.sealStrategy = seal
+
+		err := f.initClusteredQRDBNode()
+		check(t, slot, f, seal, err)
+		t.Cleanup(func() { _ = f.stopQRDBNode() })
+	})
+}
+
 // TestEmbeddedNode_ShutdownBeforeStartClaimsNoSlot: a Server whose Shutdown
 // has completed is refused by initialize with the closed state error and
 // never claims the process's node slot.
