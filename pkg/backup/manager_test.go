@@ -2137,3 +2137,33 @@ func TestUploadBackup_CanceledMetadataPutCleansUpData(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, exists, "the data object must be cleaned up after a failed metadata Put")
 }
+
+// TestVerifyBackup_ZeroShardBackupIsInvalid pins that verification reports a
+// backup with no shards as invalid, as RestoreBackup refuses it.
+func TestVerifyBackup_ZeroShardBackupIsInvalid(t *testing.T) {
+	manager, _, store := setupTestBackupManager(t)
+	ctx := context.Background()
+
+	b := &Backup{
+		ID:          "bk-empty",
+		Shards:      map[uint64]*ShardSnapshot{},
+		Compression: CompressionNone,
+		Encryption:  EncryptionNone,
+	}
+	data, err := json.Marshal(b)
+	require.NoError(t, err)
+	b.Checksum = ComputeChecksum(data)
+	meta, err := json.Marshal(b)
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, manager.dataKey(b.ID), bytes.NewReader(data)))
+	require.NoError(t, store.PutWithContext(ctx, manager.metadataKey(b.ID), bytes.NewReader(meta)))
+
+	vr, err := manager.VerifyBackup(ctx, b.ID)
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.True(t, vr.ChecksumValid, "the object checksum matched")
+	assert.Contains(t, vr.Errors, "backup holds no shards")
+
+	err = manager.RestoreBackup(ctx, b.ID, nil)
+	assert.True(t, errors.As(err, new(*NoShardsError)), "restore: got %v", err)
+}
