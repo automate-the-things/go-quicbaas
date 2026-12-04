@@ -10,6 +10,9 @@
 # package with -exec /bin/true; it logs the binaries it built, and when it
 # fails the run exits 1 but every package still runs. With
 # QUICBAAS_PREBUILD_ONLY=1 only the pre-build runs, and its exit is the run's.
+# A cli top-level test that runs past CLI_TEST_LIMIT_SECONDS is named and
+# stopped with SIGQUIT (a fail), a finished test is not, and other packages
+# get no per-test watchdog.
 #
 # Run by `make check-workspace-script`.
 set -eu
@@ -45,7 +48,8 @@ EOF
 # default. The untimed pre-build (a go test with -exec /bin/true) is not a
 # package run: it records, in $STUB_RAN.prebuild, how many packages had run
 # before it and its command line, and exits with STUB_GO_PREBUILD_EXIT, 0 by
-# default.
+# default. When STUB_GO_HANG_<name> is set it prints a top-level === RUN line
+# (and, for =done, its --- PASS line), then sleeps STUB_GO_HANG_SECONDS (30).
 cat >"$tmp/bin/go" <<'EOF'
 #!/bin/sh
 prev=
@@ -61,6 +65,23 @@ for arg in "$@"; do
 done
 echo "$pkg" >>"$STUB_RAN"
 echo "$*" >>"$STUB_RAN.args"
+hang=
+case ${pkg##*/} in
+*[!A-Za-z0-9_]*) ;;
+*) eval "hang=\${STUB_GO_HANG_${pkg##*/}:-}" ;;
+esac
+if [ -n "$hang" ]; then
+	echo "=== RUN   TestHang"
+	if [ "$hang" = done ]; then
+		echo "--- PASS: TestHang (0.00s)"
+	fi
+	# A non-interactive shell starts a background command with SIGQUIT
+	# ignored, and run_packages.sh starts a watched package in the
+	# background. Real GNU timeout installs its own SIGQUIT handler; the
+	# stub timeout execs, so the sleep restores the default action itself.
+	ulimit -c 0
+	exec env --default-signal=QUIT sleep "${STUB_GO_HANG_SECONDS:-30}"
+fi
 echo "ok $pkg"
 name=${pkg##*/}
 case $name in
@@ -222,7 +243,35 @@ if grep -q -- '-failfast' "$tmp/ran.args"; then
 fi
 [ "$(calls)" = 2 ] || fail "no failfast: $(calls) go test calls, want 2"
 
-# (xv) QUICBAAS_PREBUILD_ONLY=1 runs the pre-build only: no package runs and
+# (xv) A cli top-level test that runs past its per-test limit is named and
+# stopped long before its 30 s sleep ends, and the package reads as fail.
+status=0
+t0=$(date +%s)
+STUB_GO_HANG_cli=1 CLI_TEST_LIMIT_SECONDS=2 TEST_WATCH_POLL_SECONDS=1 \
+	run_filter "./test/integration/cli" || status=$?
+took=$(($(date +%s) - t0))
+[ "$status" = 1 ] || fail "cli hang: exit $status, want 1"
+[ "$took" -lt 20 ] || fail "cli hang: took ${took}s, want under 20s"
+grep -q '^run_packages: test TestHang in \./test/integration/cli has run [0-9]*s, past the per-test limit of 2s; sending SIGQUIT for a goroutine dump$' "$tmp/out" ||
+	fail "cli hang: no watchdog line naming TestHang: '$(cat "$tmp/out")'"
+grep -q '^package \./test/integration/cli: [0-9]*s fail$' "$tmp/out" || fail "cli hang: cli not reported as fail"
+
+# (xvi) A finished cli test followed by silence is not stopped.
+STUB_GO_HANG_cli=done STUB_GO_HANG_SECONDS=4 CLI_TEST_LIMIT_SECONDS=2 TEST_WATCH_POLL_SECONDS=1 \
+	run_filter "./test/integration/cli" || fail "cli finished test: exit $?, want 0"
+if grep -q '^run_packages: test ' "$tmp/out"; then
+	fail "cli finished test: the watchdog fired: '$(cat "$tmp/out")'"
+fi
+grep -q '^package \./test/integration/cli: [0-9]*s pass$' "$tmp/out" || fail "cli finished test: cli not reported as pass"
+
+# (xvii) Other packages get no per-test watchdog.
+STUB_GO_HANG_login=done STUB_GO_HANG_SECONDS=4 CLI_TEST_LIMIT_SECONDS=2 TEST_WATCH_POLL_SECONDS=1 \
+	run_filter "./test/integration/login" || fail "login no watchdog: exit $?, want 0"
+if grep -q '^run_packages: test ' "$tmp/out"; then
+	fail "login no watchdog: the watchdog fired: '$(cat "$tmp/out")'"
+fi
+
+# (xviii) QUICBAAS_PREBUILD_ONLY=1 runs the pre-build only: no package runs and
 # the exit status is the pre-build's.
 for want in 0 3; do
 	rm -f "$tmp/ran.prebuild"
