@@ -18,6 +18,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 )
 
 // OCIDistBackend exposes the surface the OCI distribution-spec /v2/
@@ -556,7 +557,17 @@ func encodeOCIManifest(m *ImageManifest) ([]byte, error) {
 	if m == nil {
 		return nil, &MessageError{Msg: "registry: nil manifest"}
 	}
-	return jsonMarshalIndent(m)
+	// The body is the manifest's content only: the reference it is
+	// published under, the record's timestamps and the body's own digest
+	// and size stay in the record, so a digest-pinned push can name its
+	// body and the same image encodes to the same digest.
+	content := *m
+	content.Reference = ""
+	content.ContentDigest = ""
+	content.ContentSize = 0
+	content.CreatedAt = time.Time{}
+	content.UpdatedAt = time.Time{}
+	return jsonMarshalIndent(&content)
 }
 
 // manifestBody returns the bytes to serve for m: the pushed bytes when
