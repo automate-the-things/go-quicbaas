@@ -130,6 +130,47 @@ func TestHandleIAMUserCreate_RolesRequireRolesAssign(t *testing.T) {
 	}
 }
 
+// TestHandleIAMUserCreate_MetadataRequiresRolesAssign covers a create that
+// supplies metadata but no roles: the metadata becomes the user's ABAC
+// attributes, so a bound caller needs roles:assign, as on gRPC.
+func TestHandleIAMUserCreate_MetadataRequiresRolesAssign(t *testing.T) {
+	base, store := newIAMTestService()
+	svc := &mockQuicBaaSForIAMWithPolicy{
+		mockQuicBaaSForIAM: base,
+		policy: iam.NewPolicyEngine(iam.PolicyEngineOptions{
+			RBACAuthorizer: roleAssignAuthorizer{granted: map[string]bool{"assigner": true}},
+		}),
+	}
+	create := func(subjectID, email string) error {
+		ctx := auth.SubjectIntoContext(context.Background(), interfaces.Subject{ID: subjectID, TenantID: "t-1"})
+		_, err := handleIAMUserCreate(ctx, svc, &embeddedCreateUserEnvelope{
+			TenantID: "t-1",
+			Request: &iamsdk.CreateUserRequest{
+				Username: "u" + email[:3],
+				Email:    email,
+				Metadata: map[string]string{"clearance": "top-secret"},
+			},
+		})
+		return err
+	}
+
+	err := create("plain", "mdd@example.com")
+	var denied *PermissionDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected *PermissionDeniedError, got %T: %v", err, err)
+	}
+	if _, lookupErr := store.GetUserByEmail(context.Background(), "t-1", "mdd@example.com"); lookupErr == nil {
+		t.Error("a refused create must not write the user")
+	}
+
+	if err := create("assigner", "mda@example.com"); err != nil {
+		t.Fatalf("expected the create to succeed with roles:assign, got %v", err)
+	}
+	if _, lookupErr := store.GetUserByEmail(context.Background(), "t-1", "mda@example.com"); lookupErr != nil {
+		t.Errorf("an allowed create must write the user: %v", lookupErr)
+	}
+}
+
 // TestHandleIAMUserCreate_RolesFailClosedWithoutPolicyEngine proves a bound
 // caller's create with roles is refused, not allowed, when no policy engine
 // is wired to decide roles:assign.
