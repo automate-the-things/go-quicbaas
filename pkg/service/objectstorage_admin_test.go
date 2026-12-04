@@ -1251,7 +1251,8 @@ func TestRepairObject_OtherTenantObjectIsNotFound(t *testing.T) {
 	backendMgr.AddBackend("replica", storage2, &catalog.BackendConfig{Type: "local", Enabled: true})
 
 	catalogMgr.entries["tenant/tenant-b/shared-key"] = &catalog.CatalogEntry{
-		Key: "tenant/tenant-b/shared-key",
+		Key:      "tenant/tenant-b/shared-key",
+		TenantID: "tenant-b",
 		PrimaryStore: catalog.StoreLocation{
 			Store:     "primary",
 			ObjectRef: "obj-ref-1",
