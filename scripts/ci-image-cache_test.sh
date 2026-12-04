@@ -1,41 +1,58 @@
 #!/usr/bin/env bash
-# ci-image-cache_test.sh (#2503): drives scripts/ci-image-cache.sh against stub
-# docker and make binaries on PATH, so no daemon or registry is needed.
+# ci-image-cache_test.sh (#2503, v5 for ci-template v1.77): drives
+# scripts/ci-image-cache.sh v5 against stub make, docker and curl binaries on
+# PATH, so no daemon, registry or network is needed. It proves the github.com
+# path (ghcr.io pull by digest, publish refusals), the forge path and the
+# no-forge no-op, that `push` is a usage error, and that ci.yml carries the
+# three v1.77 pull steps and no push step.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
 script="$here/ci-image-cache.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+digest="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
+
 bin="$work/bin"
 mkdir -p "$bin"
-cat > "$bin/make" <<'EOF'
-#!/usr/bin/env bash
-[ "$*" = "-s toolchain-image" ] && { echo "go-quicbaas-toolchain:abc123"; exit 0; }
-exit 2
-EOF
-cat > "$bin/docker" <<'EOF'
-#!/usr/bin/env bash
-echo "$*" >> "$STUB_LOG"
-case "$1 ${2:-}" in
-  "image inspect")
-    case "$*" in
-      *--format*) echo "127.0.0.1:1/go-quicbaas-toolchain@sha256:feed"; exit 0 ;;
-    esac
-    [ "${STUB_HAS_LOCAL:-}" = 1 ] && exit 0
-    exit 1 ;;
-  "pull "*) [ "${STUB_PULL:-fail}" = ok ] && exit 0; exit 1 ;;
-  "push "*) echo "push-config ${DOCKER_CONFIG:-}" >> "$STUB_LOG"
-    [ "${STUB_PUSH:-fail}" = ok ] && exit 0; exit 1 ;;
-  "tag "*) exit 0 ;;
-esac
-exit 0
-EOF
-chmod +x "$bin/make" "$bin/docker"
+# make: prints the toolchain tag; logs every call.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "$*" >> "$STUB_LOG.make"' \
+  '[ "$*" = "-s toolchain-image" ] && { echo "go-quicbaas-toolchain:abc123"; exit 0; }' \
+  'exit 2' > "$bin/make"
+# curl: reads and discards stdin, logs its argv (never stdin); a /token URL
+# prints a token, a /manifests/ URL prints the digest header. STUB_TOKEN=fail
+# or STUB_MANIFEST=fail makes that call fail.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'cat > /dev/null' \
+  'echo "$*" >> "$STUB_LOG.curl"' \
+  'for a in "$@"; do case $a in' \
+  '  https://ghcr.io/token*) [ "${STUB_TOKEN:-ok}" = ok ] || exit 22; echo "{\"token\":\"t0k\"}"; exit 0 ;;' \
+  '  https://ghcr.io/v2/*/manifests/*) [ "${STUB_MANIFEST:-ok}" = ok ] || exit 22' \
+  '    printf "HTTP/2 200\r\nDocker-Content-Digest: %s\r\n\r\n" "$STUB_DIGEST"; exit 0 ;;' \
+  'esac; done' \
+  'exit 2' > "$bin/curl"
+# docker: logs its argv (never stdin); `image inspect` of the local tag hits
+# only with STUB_HAS_LOCAL=1; login reads its stdin; pull succeeds unless
+# STUB_PULL=fail.
+printf '%s\n' '#!/usr/bin/env bash' \
+  'echo "$*" >> "$STUB_LOG.docker"' \
+  'case "$1 ${2:-}" in' \
+  '  "image inspect")' \
+  '    case "$*" in *--format*) echo "unknown"; exit 0 ;; esac' \
+  '    [ "${STUB_HAS_LOCAL:-}" = 1 ] && exit 0; exit 1 ;;' \
+  '  "manifest inspect") exit 1 ;;' \
+  '  "login "*) cat > /dev/null; exit 0 ;;' \
+  '  "pull "*) [ "${STUB_PULL:-ok}" = ok ] && exit 0; exit 1 ;;' \
+  'esac' \
+  'exit 0' > "$bin/docker"
+chmod +x "$bin/make" "$bin/docker" "$bin/curl"
 
 fails=0
 fail() { echo "FAIL: $*" >&2; fails=$((fails + 1)); }
+passed=()
 
 # run <args...>: runs the script with the stubs first on PATH; sets out and rc.
 run() {
@@ -43,123 +60,166 @@ run() {
 }
 
 newcase() {
-  export RUNNER_TEMP="$work/tmp-$1" STUB_LOG="$work/log-$1"
-  mkdir -p "$RUNNER_TEMP"
-  : > "$STUB_LOG"
-  unset STUB_PULL STUB_PUSH STUB_HAS_LOCAL CI_IMAGE_REGISTRY GITHUB_SERVER_URL CI_IMAGE_NAMESPACE \
-    CI_IMAGE_DOCKER_CONFIG
-  # push runs on a push to main only; the refusal cases override these.
-  export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
+  export STUB_LOG="$work/log-$1"
+  : > "$STUB_LOG.make"; : > "$STUB_LOG.docker"; : > "$STUB_LOG.curl"
+  unset STUB_HAS_LOCAL STUB_PULL STUB_TOKEN STUB_MANIFEST GITHUB_SERVER_URL GITHUB_REPOSITORY \
+    GHCR_TOKEN CI_IMAGE_NAMESPACE CI_IMAGE_REGISTRY RELEASE_REGISTRY RELEASE_REGISTRY_USER \
+    RELEASE_REGISTRY_TOKEN
+  export STUB_DIGEST="$digest" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main
 }
 
-ref=127.0.0.1:1/go-quicbaas-toolchain:abc123
+# github <case>: a github.com case with the repository set.
+github() {
+  newcase "$1"
+  export GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=Owner/Repo
+}
 
-# (a) no CI_IMAGE_REGISTRY on github.com: today's behaviour.
+# has <file> <line>: the log file has exactly this line.
+has() {
+  local l
+  while IFS= read -r l; do [ "$l" = "$2" ] && return 0; done < "$1"
+  return 1
+}
+
+# has_prefix <file> <prefix>: some line in the log file starts with prefix.
+has_prefix() {
+  local l
+  while IFS= read -r l; do [[ $l == "$2"* ]] && return 0; done < "$1"
+  return 1
+}
+
+# contains <file> <text>: some line in the log file contains text.
+contains() {
+  local l
+  while IFS= read -r l; do [[ $l == *"$2"* ]] && return 0; done < "$1"
+  return 1
+}
+
+# lineno <file> <line>: prints the 1-based number of the first exact match, or 0.
+lineno() {
+  local l n=0
+  while IFS= read -r l; do n=$((n + 1)); [ "$l" = "$2" ] && { echo "$n"; return; }; done < "$1"
+  echo 0
+}
+
+# (a) no GITHUB_SERVER_URL: both verbs are a no-op before any make/docker/curl.
 newcase a
-export GITHUB_SERVER_URL=https://github.com
-run pull
-[ "$rc" = 0 ] || fail "(a) pull exited $rc"
-[ "$out" = "ci-image-cache: no forge registry on this host; nothing to do" ] || fail "(a) pull printed '$out'"
-run push
-[ "$rc" = 0 ] || fail "(a) push exited $rc"
-[ -z "$out" ] || fail "(a) push printed '$out'"
-[ ! -s "$STUB_LOG" ] || fail "(a) docker was called: $(tr '\n' ';' < "$STUB_LOG")"
+for verb in pull publish; do
+  run "$verb"
+  [ "$rc" = 0 ] || fail "(a) $verb exited $rc"
+  [ "$out" = "ci-image-cache: no forge on this host; nothing to do" ] || fail "(a) $verb printed '$out'"
+done
+for t in make docker curl; do
+  [ ! -s "$STUB_LOG.$t" ] || fail "(a) $t was called"
+done
+passed+=(a)
 
-# (b) unreachable registry: pull and push fail, the job stays green.
-newcase b
-export CI_IMAGE_REGISTRY=127.0.0.1:1
+# (b) github.com, the daemon holds the tag: no pull, no curl.
+github b
+export STUB_HAS_LOCAL=1 GHCR_TOKEN=secret-tok
 run pull
 [ "$rc" = 0 ] || fail "(b) pull exited $rc"
-[ -z "$out" ] || fail "(b) pull printed '$out'"
-run push
-[ "$rc" = 0 ] || fail "(b) push exited $rc"
-[ "$out" = "miss, built, push failed" ] || fail "(b) push printed '$out'"
+[[ $out == *"no pull"* ]] || fail "(b) pull printed '$out'"
+! has_prefix "$STUB_LOG.docker" "pull " || fail "(b) docker pull was called"
+[ ! -s "$STUB_LOG.curl" ] || fail "(b) curl was called"
+passed+=(b)
 
-# (b2) a miss whose push succeeds.
-newcase b2
-export CI_IMAGE_REGISTRY=127.0.0.1:1 STUB_PUSH=ok CI_IMAGE_DOCKER_CONFIG="$work/login-cfg"
+# (c) github.com, no GHCR_TOKEN: pull exits 1 without curl.
+github c
 run pull
-run push
-[ "$rc" = 0 ] || fail "(b2) push exited $rc"
-[ "$out" = "miss, built and pushed $ref" ] || fail "(b2) push printed '$out'"
-pushcfg=$(while read -r a b; do [ "$a" != push-config ] || echo "$b"; done < "$STUB_LOG")
-[ "$pushcfg" = "$work/login-cfg" ] || fail "(b2) push used DOCKER_CONFIG '$pushcfg', not the logged-in one"
+[ "$rc" = 1 ] || fail "(c) pull exited $rc, not 1"
+[ ! -s "$STUB_LOG.curl" ] || fail "(c) curl was called"
+! has_prefix "$STUB_LOG.docker" "pull " || fail "(c) docker pull was called"
+passed+=(c)
 
-# (f) push refuses outside a push to main: a pull request, and another ref.
-for ev in "pull_request refs/pull/1/merge" "push refs/heads/feature"; do
-  newcase f
-  export CI_IMAGE_REGISTRY=127.0.0.1:1 STUB_PUSH=ok
-  export GITHUB_EVENT_NAME=${ev% *} GITHUB_REF=${ev#* }
-  run push
-  [ "$rc" = 0 ] || fail "(f $ev) push exited $rc"
-  [ "$out" = "ci-image-cache: push runs on a push to main only; nothing pushed" ] || fail "(f $ev) push printed '$out'"
-  [ ! -s "$STUB_LOG" ] || fail "(f $ev) push called docker: $(tr '\n' ';' < "$STUB_LOG")"
+# (d) github.com hit: token, manifest digest, pull by digest, local tag.
+github d
+export GHCR_TOKEN=secret-tok
+run pull
+ghref="ghcr.io/owner/repo/toolchain@$digest"
+[ "$rc" = 0 ] || fail "(d) pull exited $rc: $out"
+[ "$out" = "ci-image-cache: pulled $ghref (abc123-main) as go-quicbaas-toolchain:abc123" ] \
+  || fail "(d) pull printed '$out'"
+np=$(lineno "$STUB_LOG.docker" "pull -q $ghref")
+nt=$(lineno "$STUB_LOG.docker" "tag $ghref go-quicbaas-toolchain:abc123")
+[ "$np" != 0 ] || fail "(d) no 'docker pull -q $ghref'"
+[ "$nt" != 0 ] || fail "(d) no 'docker tag $ghref go-quicbaas-toolchain:abc123'"
+[ "$np" = 0 ] || [ "$nt" = 0 ] || [ "$np" -lt "$nt" ] || fail "(d) docker tag ran before docker pull"
+contains "$STUB_LOG.curl" "https://ghcr.io/token?scope=repository:owner/repo/toolchain:pull" \
+  || fail "(d) curl asked no token for repository:owner/repo/toolchain:pull"
+contains "$STUB_LOG.curl" "https://ghcr.io/v2/owner/repo/toolchain/manifests/abc123-main" \
+  || fail "(d) curl read no /v2/owner/repo/toolchain/manifests/abc123-main"
+for t in docker curl make; do
+  ! contains "$STUB_LOG.$t" secret-tok || fail "(d) secret-tok on a $t command line"
+  ! contains "$STUB_LOG.$t" t0k || fail "(d) the pull token on a $t command line"
 done
+passed+=(d)
 
-# (c) a hit: pull prints ref and digest, push afterwards pushes nothing.
-newcase c
-export CI_IMAGE_REGISTRY=127.0.0.1:1 STUB_PULL=ok STUB_PUSH=ok
-run pull
-[ "$rc" = 0 ] || fail "(c) pull exited $rc"
-[ "$out" = "pulled $ref 127.0.0.1:1/go-quicbaas-toolchain@sha256:feed" ] || fail "(c) pull printed '$out'"
-: > "$STUB_LOG"
-run push
-[ "$rc" = 0 ] || fail "(c) push exited $rc"
-[ -z "$out" ] || fail "(c) push printed '$out'"
-[ ! -s "$STUB_LOG" ] || fail "(c) push called docker: $(tr '\n' ';' < "$STUB_LOG")"
-
-# (d) CI_IMAGE_REGISTRY is read before GITHUB_SERVER_URL.
-newcase d
-export CI_IMAGE_REGISTRY=127.0.0.1:1 GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns STUB_PULL=ok
-run pull
-[ "$rc" = 0 ] || fail "(d) pull exited $rc"
-[ "$out" = "pulled $ref 127.0.0.1:1/go-quicbaas-toolchain@sha256:feed" ] || fail "(d) pull printed '$out'"
-pulls=$(while read -r a _ c; do [ "$a" != pull ] || echo "$c"; done < "$STUB_LOG")
-[ "$pulls" = "$ref" ] || fail "(d) pulled '$pulls', not $ref"
-
-# (e) no credential on the registry path: docker login is never called.
-for f in "$work"/log-*; do
-  while read -r a _; do
-    [ "$a" != login ] || fail "docker login called ($f)"
-  done < "$f"
+# (e) github.com, the manifest HEAD fails, and separately the token call fails.
+for miss in STUB_MANIFEST STUB_TOKEN; do
+  github e
+  export GHCR_TOKEN=secret-tok "$miss=fail"
+  run pull
+  [ "$rc" = 1 ] || fail "(e $miss) pull exited $rc, not 1"
+  ! has_prefix "$STUB_LOG.docker" "pull " || fail "(e $miss) docker pull was called"
 done
+passed+=(e)
 
-# check_ci_push_steps (#2503): reads ci.yml as text. Each of the three "Push
-# the toolchain image to the registry cache" steps exits early only on an
-# empty CI_IMAGE_REGISTRY; with the user or token empty it pushes without a
-# login (scripts/ci-image-cache.sh push) before any exit.
-check_ci_push_steps() {
-  local ci="$here/../.github/workflows/ci.yml" l in_step=0 in_anon=0 pushed=0
-  local steps=0 anon=0
-  while IFS= read -r l; do
-    case $l in
-      *'- name: Push the toolchain image to the registry cache'*)
-        in_step=1; steps=$((steps + 1)); in_anon=0; continue ;;
-      '      - name:'*|'  '[a-z]*:) in_step=0; in_anon=0; continue ;;
-    esac
-    [ "$in_step" = 1 ] || continue
-    case $l in
-      *'-z "$CI_IMAGE_REGISTRY" ] ||'*|*'|| [ -z "$CI_IMAGE_REGISTRY" ]'*)
-        fail "(ci.yml step $steps) an empty CI_IMAGE_REGISTRY shares its exit with the credentials: $l" ;;
-      *'if [ -z "$CI_IMAGE_REGISTRY_USER" ] || [ -z "$CI_IMAGE_REGISTRY_TOKEN" ]; then'*)
-        in_anon=1; pushed=0; anon=$((anon + 1)); continue ;;
-    esac
-    [ "$in_anon" = 1 ] || continue
-    case $l in
-      *'scripts/ci-image-cache.sh push'*)
-        case $l in *CI_IMAGE_DOCKER_CONFIG*) fail "(ci.yml step $steps) the anonymous push sets CI_IMAGE_DOCKER_CONFIG" ;; esac
-        pushed=1 ;;
-      *'exit '*) [ "$pushed" = 1 ] || fail "(ci.yml step $steps) exits with only the credentials empty, before a push" ;;
-      '          fi') [ "$pushed" = 1 ] || fail "(ci.yml step $steps) the anonymous branch has no push"; in_anon=0 ;;
-    esac
-  done < "$ci"
-  [ "$steps" = 3 ] || fail "(ci.yml) $steps registry cache push steps, want 3"
-  [ "$anon" = 3 ] || fail "(ci.yml) $anon anonymous push branches, want 3"
-}
-check_ci_push_steps
+# (f) github.com publish refuses outside a push to main with a token.
+for c in "pull_request refs/heads/main tok" "push refs/heads/other tok" "push refs/heads/main -"; do
+  read -r ev ref tok <<< "$c"
+  github f
+  export GITHUB_EVENT_NAME=$ev GITHUB_REF=$ref
+  [ "$tok" = - ] || export GHCR_TOKEN=secret-tok
+  run publish
+  [ "$rc" = 1 ] || fail "(f $c) publish exited $rc, not 1"
+  ! has_prefix "$STUB_LOG.docker" "push " || fail "(f $c) docker push was called"
+done
+passed+=(f)
 
-if [ "$fails" -ne 0 ]; then
+# (g) v5 has no push verb: a usage error on github.com and on the forge path.
+usage="ci-image-cache: usage: ci-image-cache.sh pull | publish [make args]"
+github g
+run push
+[ "$rc" = 1 ] || fail "(g github.com) push exited $rc, not 1"
+[[ $out == *"$usage"* ]] || fail "(g github.com) push printed '$out'"
+newcase g
+export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns
+run push
+[ "$rc" = 1 ] || fail "(g forge) push exited $rc, not 1"
+[[ $out == *"$usage"* ]] || fail "(g forge) push printed '$out'"
+passed+=(g)
+
+# (h) the forge path pulls <host>/<ns>/<tag>-main; no namespace stops it.
+newcase h
+export GITHUB_SERVER_URL=https://forge.example:3000 CI_IMAGE_NAMESPACE=ns
+run pull
+[ "$rc" = 0 ] || fail "(h) pull exited $rc: $out"
+has "$STUB_LOG.docker" "pull -q forge.example:3000/ns/go-quicbaas-toolchain:abc123-main" \
+  || fail "(h) did not pull forge.example:3000/ns/go-quicbaas-toolchain:abc123-main"
+[ ! -s "$STUB_LOG.curl" ] || fail "(h) curl was called"
+newcase h
+export GITHUB_SERVER_URL=https://forge.example:3000
+run pull
+[ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
+passed+=(h)
+
+# (i) ci.yml: three v1.77 pull steps and no push step.
+ci="$root/.github/workflows/ci.yml"
+pulls=0 pushes=0 pushverb=0
+while IFS= read -r l; do
+  t=${l#"${l%%[![:space:]]*}"}
+  [ "$t" != "- name: Pull the toolchain image from the registry cache" ] || pulls=$((pulls + 1))
+  [[ $l != *"Push the toolchain image"* ]] || pushes=$((pushes + 1))
+  [[ $l != *"ci-image-cache.sh push"* ]] || pushverb=$((pushverb + 1))
+done < "$ci"
+[ "$pulls" = 3 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 3"
+[ "$pushes" = 0 ] || fail "(i) ci.yml has $pushes 'Push the toolchain image' lines, not 0"
+[ "$pushverb" = 0 ] || fail "(i) ci.yml has $pushverb 'ci-image-cache.sh push' lines, not 0"
+passed+=(i)
+
+if [ "$fails" != 0 ]; then
   echo "ci-image-cache_test: $fails failure(s)" >&2
   exit 1
 fi
-echo "ci-image-cache_test: OK"
+echo "ci-image-cache_test: ok (${passed[*]})"

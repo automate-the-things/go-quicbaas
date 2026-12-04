@@ -1410,6 +1410,31 @@ func TestExecContainerRuntime_RunInteractive_StartFailure(t *testing.T) {
 	})
 }
 
+// A post-launch check that refuses a started interactive container returns
+// no process, so the error must name the container for the caller to remove.
+func TestExecContainerRuntime_RunInteractive_PostLaunchFailureNamesContainer(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "runtime.sh")
+	// `run` starts the "container"; every inspect fails, so the pinned
+	// image's digest cannot be resolved after the launch.
+	body := "#!/bin/sh\ncase \"$1\" in run) exec cat >/dev/null ;; esac\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatalf("write runtime script: %v", err)
+	}
+	rt := &ExecContainerRuntime{command: script, logger: newContainerTestLogger(t)}
+	spec := &ContainerSpec{Image: "alpine", ImageDigest: testDigest, Name: "pinned-agent"}
+
+	p, err := rt.RunInteractive(t.Context(), spec)
+	if p != nil {
+		t.Fatalf("RunInteractive process = %+v, want nil on a post-launch failure", p)
+	}
+	if !errors.Is(err, ErrImageDigestUnresolved) {
+		t.Fatalf("RunInteractive = %v, want ErrImageDigestUnresolved", err)
+	}
+	if got := launchedContainerID(err); got != "pinned-agent" {
+		t.Fatalf("launched container = %q, want %q", got, "pinned-agent")
+	}
+}
+
 func TestExecContainerRuntime_BuildInteractiveRunArgs(t *testing.T) {
 	t.Run("MinimalSpec", func(t *testing.T) {
 		rt := &ExecContainerRuntime{command: RuntimeDocker, logger: newContainerTestLogger(t)}

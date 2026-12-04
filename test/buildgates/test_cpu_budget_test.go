@@ -69,6 +69,9 @@ func TestEveryCITestTargetCarriesTheSplit(t *testing.T) {
 		"test-awskms":                  {"check-build-tags"},
 		"test-tooling":                 nil,
 		"test-software-factory-worker": nil,
+		"unit-pass-minimal":            nil,
+		"unit-pass-standard":           nil,
+		"unit-pass-lean":               nil,
 	}
 	for target, prereqs := range targets {
 		t.Run(target, func(t *testing.T) {
