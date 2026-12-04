@@ -19,8 +19,10 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,16 +458,17 @@ func TestRegistryPushPullRoundTrip(t *testing.T) {
 // closed, so a test can hold one push inside its existence check.
 type gatedManifestClient struct {
 	*mockStorageClient
-	once    sync.Once
+	gets    atomic.Int32
 	entered chan struct{}
 	release chan struct{}
 }
 
 func (c *gatedManifestClient) Get(ctx context.Context, entityType, key string) ([]byte, bool, error) {
 	if entityType == entityTypeManifest {
-		first := false
-		c.once.Do(func() { first = true })
-		if first {
+		// Push checks the reference once before taking its locks and
+		// again under them; block the second read, so the first push
+		// holds the reference while the competing writers arrive.
+		if c.gets.Add(1) == 2 {
 			close(c.entered)
 			<-c.release
 		}
@@ -927,6 +930,33 @@ func TestRegistryList_FiltersByRepository(t *testing.T) {
 	assert.ElementsMatch(t, []string{"apps/web:v1", "apps/web:v2"},
 		refs(RegistryListOptions{Repository: "apps/web", TagPrefix: "v"}))
 	assert.ElementsMatch(t, []string{"apps/db:v1"}, refs(RegistryListOptions{Repository: "apps/db"}))
+}
+
+// A distribution PUT by tag writes a digest record and a tag record that
+// each name themselves: the tag is listed once, and a referrer PUT by tag
+// is found by its subject.
+func TestPutManifestByTag_ListsTagOnceAndFindsReferrer(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+	const mt = "application/vnd.oci.image.manifest.v1+json"
+	const cfg = `"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}`
+	subject := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `",` + cfg + `,"layers":[]}`)
+	subjectDigest, err := reg.PutManifest(ctx, "apps/web", "v1", mt, subject)
+	require.NoError(t, err)
+
+	tags, err := reg.ListTags(ctx, "apps/web")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v1"}, tags)
+
+	referrer := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `",` + cfg + `,"layers":[],` +
+		`"subject":{"mediaType":"` + mt + `","digest":"` + subjectDigest + `","size":` + strconv.Itoa(len(subject)) + `}}`)
+	referrerDigest, err := reg.PutManifest(ctx, "apps/web", "sig", mt, referrer)
+	require.NoError(t, err)
+
+	refs, err := reg.ListReferrers(ctx, "apps/web", subjectDigest, "")
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	assert.Equal(t, referrerDigest, refs[0].Digest)
 }
 
 func TestRegistryClose_PushBlockedOnSemaphore(t *testing.T) {

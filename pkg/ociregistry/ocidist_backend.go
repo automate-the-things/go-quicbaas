@@ -168,11 +168,18 @@ func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef strin
 	}
 	manifest.ContentDigest = digest
 	manifest.ContentSize = int64(len(body))
-	if err := r.storage.StoreManifest(ctx, refJoin(name, digest), manifest); err != nil {
+	// Each record names itself: the digest record's Reference is the
+	// digest reference and the tag record's is the tag, so listings
+	// see a tag once and the referrers scan finds the digest record.
+	digestRecord := *manifest
+	digestRecord.Reference = refJoin(name, digest)
+	if err := r.storage.StoreManifest(ctx, digestRecord.Reference, &digestRecord); err != nil {
 		return "", err
 	}
 	if tagRef != "" {
-		if err := r.storage.StoreManifest(ctx, tagRef, manifest); err != nil {
+		tagRecord := *manifest
+		tagRecord.Reference = tagRef
+		if err := r.storage.StoreManifest(ctx, tagRef, &tagRecord); err != nil {
 			return "", err
 		}
 	}

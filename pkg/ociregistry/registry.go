@@ -835,10 +835,15 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*ImageManifest, len(res.Manifests))
+	// List reports tagged images: the digest record a push also writes
+	// (<repo>:sha256:<hex>) is the same image and is not listed again.
+	out := make([]*ImageManifest, 0, len(res.Manifests))
 	for i := range res.Manifests {
 		m := res.Manifests[i]
-		out[i] = &m
+		if strings.Contains(m.Reference, ":sha256:") {
+			continue
+		}
+		out = append(out, &m)
 	}
 	return out, nil
 }
