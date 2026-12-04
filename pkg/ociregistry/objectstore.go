@@ -72,28 +72,23 @@ func isObjectNotFound(err error) bool {
 
 // ObjectStoreClient is the QuicBaaSStorageClient over the object-storage
 // service: each (entityType, key) pair is the object "entityType:key".
-// The registry acts as its own tenant (the system tenant unless
-// WithObjectStoreTenant says otherwise): who may reach the registry is
+// The registry always acts as the system tenant under the registry scope,
+// so its objects are never an ordinary tenant's objects: who may reach the registry is
 // the /v2/ gates' decision, not the object store's.
 type ObjectStoreClient struct {
 	objects ObjectStore
-	tenant  string
 }
 
-// ObjectStoreOption configures an ObjectStoreClient.
+// ObjectStoreOption configures an ObjectStoreClient. No option may change
+// the tenant the registry acts as.
 type ObjectStoreOption func(*ObjectStoreClient)
-
-// WithObjectStoreTenant runs the registry's object operations as tenant.
-func WithObjectStoreTenant(tenant string) ObjectStoreOption {
-	return func(c *ObjectStoreClient) { c.tenant = tenant }
-}
 
 // NewObjectStoreClient returns the storage client over objects.
 func NewObjectStoreClient(objects ObjectStore, opts ...ObjectStoreOption) (*ObjectStoreClient, error) {
 	if objects == nil {
 		return nil, NilClientError{Client: "object storage"}
 	}
-	c := &ObjectStoreClient{objects: objects, tenant: tenantctx.SystemTenantID}
+	c := &ObjectStoreClient{objects: objects}
 	for _, opt := range opts {
 		opt(c)
 	}
@@ -111,7 +106,7 @@ func NewObjectStorage(objects ObjectStore, storageOpts []StorageOption, clientOp
 }
 
 func (c *ObjectStoreClient) ctx(ctx context.Context) context.Context {
-	return objectscope.WithRegistryScope(tenantctx.WithTenant(ctx, c.tenant))
+	return objectscope.WithRegistryScope(tenantctx.WithTenant(ctx, tenantctx.SystemTenantID))
 }
 
 // objectKey is the object-store key of (entityType, key): the entity
