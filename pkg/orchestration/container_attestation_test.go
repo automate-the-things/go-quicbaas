@@ -576,6 +576,34 @@ func TestAttest_UnsignedLaunchNotAttestedWithLaterSignedLaunch(t *testing.T) {
 	})
 }
 
+func TestMeasuredLaunch_BankMismatchRefusedBeforeExtend(t *testing.T) {
+	tpm := newFakeHostTPM()
+	tpm.iakBank = "sha384"
+	zero := make([]byte, sha256.Size)
+	rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: zero})
+	spec := measuredTestSpec("bank-mismatch")
+	spec.MeasurementBank = "sha256"
+
+	_, err := rt.Run(t.Context(), spec)
+	var measurement *ContainerMeasurementError
+	if !errors.As(err, &measurement) {
+		t.Fatalf("Run error = %v, want ContainerMeasurementError", err)
+	}
+	var bank *PCRBankUnavailableError
+	if !errors.As(err, &bank) {
+		t.Fatalf("Run error = %v, want PCRBankUnavailableError", err)
+	}
+	if tpm.extendCalls != 0 {
+		t.Fatalf("extended %d times; a bank the attestation key does not quote must be refused before the extend", tpm.extendCalls)
+	}
+	if entries := rt.MeasurementLog().Entries(); len(entries) != 0 {
+		t.Fatalf("log holds %d entries, want none", len(entries))
+	}
+	if len(base.runSpecs) != 0 {
+		t.Fatal("the container must not start")
+	}
+}
+
 // NewTestHostAppraiser builds the Verifier a runtime test appraises against:
 // its tenant endorses akRoot as the ak-root and, when reference is non-nil,
 // stores reference as the signed reference values "golden". The service

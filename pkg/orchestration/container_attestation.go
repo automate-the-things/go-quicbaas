@@ -486,15 +486,23 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	bank := spec.EffectiveMeasurementBank()
 	// The signed reference values approve the configuration before the
 	// extend: an extend cannot be undone, and a refused entry on the
-	// register would fail every later appraisal of it. The post-extend
-	// quote and replay appraisal still runs.
-	if approver, ok := r.appraiser.(LaunchApprover); ok && spec.TrustLevel.RequiresHostTPM() {
-		quoteBank, err := r.quoteBank(spec.Image)
+	// register would fail every later appraisal of it. For the same reason
+	// a measurement bank the attestation key does not quote is refused
+	// before the extend. The post-extend quote and replay appraisal still
+	// runs.
+	if spec.TrustLevel.RequiresHostTPM() {
+		quoteBank, quoteBankName, err := r.quoteBankNamed(spec.Image)
 		if err != nil {
 			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 		}
-		if err := approver.ApproveLaunch(ctx, spec.ReferenceValues, pcr, quoteBank, measurement); err != nil {
-			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		if quoteBankName != bank {
+			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank,
+				Cause: &PCRBankUnavailableError{Requested: bank, Available: []string{quoteBankName}}}
+		}
+		if approver, ok := r.appraiser.(LaunchApprover); ok {
+			if err := approver.ApproveLaunch(ctx, spec.ReferenceValues, pcr, quoteBank, measurement); err != nil {
+				return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+			}
 		}
 	}
 
@@ -967,22 +975,29 @@ func pcrBankName(algID uint16) (string, error) {
 // reference values in the bank the quote names. SHA-1 is refused, as
 // everywhere else.
 func (r *TPMAttestingRuntime) quoteBank(image string) (crypto.Hash, error) {
+	hash, _, err := r.quoteBankNamed(image)
+	return hash, err
+}
+
+// quoteBankNamed returns the attestation key's quote bank as quoteBank does,
+// with the bank's name (pcrBankName) for comparing with a measurement bank.
+func (r *TPMAttestingRuntime) quoteBankNamed(image string) (crypto.Hash, string, error) {
 	attrs, err := r.tpm.IAKAttributes()
 	if err != nil {
-		return 0, &ContainerQuoteError{Image: image, Cause: err}
+		return 0, "", &ContainerQuoteError{Image: image, Cause: err}
 	}
 	if attrs == nil || attrs.TPMAttributes == nil {
-		return 0, &PCRBankUnavailableError{Requested: "the attestation key names no TPM hash algorithm"}
+		return 0, "", &PCRBankUnavailableError{Requested: "the attestation key names no TPM hash algorithm"}
 	}
 	name, err := pcrBankName(uint16(attrs.TPMAttributes.HashAlg))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	hash, err := attrs.TPMAttributes.HashAlg.Hash()
 	if err != nil {
-		return 0, &PCRBankUnavailableError{Requested: name}
+		return 0, "", &PCRBankUnavailableError{Requested: name}
 	}
-	return hash, nil
+	return hash, name, nil
 }
 
 // flattenPCRBanks reduces the multi-bank PCR read to a single index->digest
