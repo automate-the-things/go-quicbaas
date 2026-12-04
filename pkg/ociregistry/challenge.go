@@ -39,26 +39,53 @@ type challenge struct {
 type challengeStore struct {
 	mu      sync.Mutex
 	pending map[string]challenge
+	// perClient counts each client's pending challenges.
+	perClient map[string]int
+}
+
+// maxPendingChallengesPerClient caps the challenges one client may hold
+// at once, and maxPendingChallenges the store as a whole, so an identity
+// that passes the identity gate cannot grow the store without bound.
+const (
+	maxPendingChallengesPerClient = 16
+	maxPendingChallenges          = 65536
+)
+
+// remove deletes the pending challenge under key; the caller holds mu.
+func (s *challengeStore) remove(key string, c challenge) {
+	delete(s.pending, key)
+	if n := s.perClient[c.clientID] - 1; n > 0 {
+		s.perClient[c.clientID] = n
+	} else {
+		delete(s.perClient, c.clientID)
+	}
 }
 
 // issue returns a fresh nonce for clientID that is valid for ttl.
 // crypto/rand.Read never returns an error (since Go 1.24 it crashes the
 // program instead).
-func (s *challengeStore) issue(clientID string, now time.Time, ttl time.Duration) []byte {
-	nonce := make([]byte, challengeNonceSize)
-	rand.Read(nonce)
+func (s *challengeStore) issue(clientID string, now time.Time, ttl time.Duration) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending == nil {
 		s.pending = make(map[string]challenge)
 	}
+	if s.perClient == nil {
+		s.perClient = make(map[string]int)
+	}
 	for k, c := range s.pending {
 		if now.After(c.expires) {
-			delete(s.pending, k)
+			s.remove(k, c)
 		}
 	}
+	if s.perClient[clientID] >= maxPendingChallengesPerClient || len(s.pending) >= maxPendingChallenges {
+		return nil, ChallengesSaturatedError{}
+	}
+	nonce := make([]byte, challengeNonceSize)
+	rand.Read(nonce)
 	s.pending[hex.EncodeToString(nonce)] = challenge{clientID: clientID, expires: now.Add(ttl)}
-	return nonce
+	s.perClient[clientID]++
+	return nonce, nil
 }
 
 // consume removes nonce and reports why it is not a valid challenge for
@@ -71,7 +98,9 @@ func (s *challengeStore) consume(clientID string, nonce []byte, now time.Time) s
 	key := hex.EncodeToString(nonce)
 	s.mu.Lock()
 	c, ok := s.pending[key]
-	delete(s.pending, key)
+	if ok {
+		s.remove(key, c)
+	}
 	s.mu.Unlock()
 	switch {
 	case !ok:

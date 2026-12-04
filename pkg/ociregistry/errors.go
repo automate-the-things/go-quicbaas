@@ -232,6 +232,15 @@ type InvalidManifestError struct {
 	Reason    string
 }
 
+// ChallengesSaturatedError is returned when an attestation challenge
+// cannot be issued because the client, or the registry as a whole,
+// already holds the maximum number of outstanding challenges.
+type ChallengesSaturatedError struct{}
+
+func (ChallengesSaturatedError) Error() string {
+	return "registry: too many outstanding attestation challenges"
+}
+
 func (e InvalidManifestError) Error() string {
 	return fmt.Sprintf("registry: invalid manifest for %s: %s", e.Reference, e.Reason)
 }

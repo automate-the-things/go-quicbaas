@@ -15,6 +15,8 @@ package distribution
 
 import (
 	"encoding/base64"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 
@@ -234,7 +236,12 @@ func RegisterAttestationChallengeRoute(parent *mux.Router, identity IdentityFunc
 		}
 		nonce, err := auth.IssueChallenge(id)
 		if err != nil {
-			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+			if errors.As(err, &ociregistry.ChallengesSaturatedError{}) {
+				writeOCIError(w, http.StatusTooManyRequests, "TOOMANYREQUESTS", "too many outstanding challenges")
+				return
+			}
+			slog.Default().Error("registry: issue attestation challenge", "method", r.Method, "path", r.URL.Path, "error", err)
+			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"nonce": base64.StdEncoding.EncodeToString(nonce)})

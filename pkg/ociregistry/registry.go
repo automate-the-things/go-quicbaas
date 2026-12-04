@@ -904,7 +904,13 @@ func (r *Registry) IssueChallenge(ctx context.Context, clientID string) ([]byte,
 	if clientID == "" {
 		return nil, AttestationFailedError{Reason: "missing client ID"}
 	}
-	return r.challenges.issue(clientID, r.now(), r.config.Attestation.NonceValidityDuration), nil
+	// A quote over the nonce is never older than the nonce, so bounding
+	// the nonce's life by QuoteMaxAge bounds the quote's age.
+	ttl := r.config.Attestation.NonceValidityDuration
+	if maxAge := r.config.Attestation.QuoteMaxAge; maxAge > 0 && maxAge < ttl {
+		ttl = maxAge
+	}
+	return r.challenges.issue(clientID, r.now(), ttl)
 }
 
 // VerifyClient verifies a client's attestation evidence.

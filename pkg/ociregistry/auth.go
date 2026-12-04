@@ -185,7 +185,7 @@ func (h *RegistryAuthHandler) IssueChallenge(clientID string) ([]byte, error) {
 	if clientID == "" {
 		return nil, AttestationFailedError{Reason: "missing client ID"}
 	}
-	return h.challenges.issue(clientID, time.Now(), h.challengeTTL), nil
+	return h.challenges.issue(clientID, time.Now(), h.challengeTTL)
 }
 
 // AuthHandlerOption is a functional option for configuring RegistryAuthHandler.
