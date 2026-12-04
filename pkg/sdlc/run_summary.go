@@ -328,28 +328,27 @@ func latestRunSummary(task *orchestration.Task) (RunSummary, bool) {
 	if task == nil {
 		return RunSummary{}, false
 	}
-	var (
-		latest *orchestration.Artifact
-		best   = -1
-	)
+	// ONLY THE CONCLUDING ATTEMPT'S SUMMARY IS EVIDENCE FOR THE CONCLUSION.
+	// An earlier attempt's summary describes a run that did not conclude the
+	// task; when the concluding attempt wrote none, there is no summary, and
+	// the caller publishes noRunSummaryEvidence rather than a stale one.
+	var concluding *orchestration.Artifact
 	for i := range task.OutputArtifacts {
 		artifact := &task.OutputArtifacts[i]
 		if artifact.Kind != orchestration.ArtifactKindInline || orchestration.ArtifactBaseName(artifact.Name) != runSummaryArtifactName {
 			continue
 		}
 		attempt, err := strconv.Atoi(artifact.Metadata["attempt"])
-		if err != nil {
-			attempt = 0
+		if err != nil || attempt != task.Attempts {
+			continue
 		}
-		if attempt > best {
-			latest, best = artifact, attempt
-		}
+		concluding = artifact
 	}
-	if latest == nil {
+	if concluding == nil {
 		return RunSummary{}, false
 	}
 	var summary RunSummary
-	if err := json.Unmarshal(latest.Content, &summary); err != nil {
+	if err := json.Unmarshal(concluding.Content, &summary); err != nil {
 		return RunSummary{}, false
 	}
 	if validateRunSummary(summary) != nil {

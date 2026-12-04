@@ -275,7 +275,7 @@ func runSummaryTask(t *testing.T, attempt int, summary any) *orchestration.Task 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &orchestration.Task{ID: testTask, OutputArtifacts: []orchestration.Artifact{{
+	return &orchestration.Task{ID: testTask, Attempts: attempt, OutputArtifacts: []orchestration.Artifact{{
 		Kind:     orchestration.ArtifactKindInline,
 		Name:     orchestration.ArtifactNameForAttempt(runSummaryArtifactName, attempt),
 		Content:  content,
@@ -314,5 +314,20 @@ func TestRunSummary_AnInvalidSummaryIsNeverPublished(t *testing.T) {
 				t.Fatalf("an invalid summary was published: %+v", got)
 			}
 		})
+	}
+}
+
+// TestLatestRunSummary_IgnoresAnEarlierAttempt: attempt 1 wrote a summary,
+// the concluding attempt 2 wrote none, so no summary is published for it.
+func TestLatestRunSummary_IgnoresAnEarlierAttempt(t *testing.T) {
+	earlier := summarizeRun(runSummaryInput{TaskID: testTask, JobID: "job-1", Attempt: 1,
+		FailedChecks: []orchestration.ValidationResult{{Name: "make test", ExitCode: 2}}})
+	task := runSummaryTask(t, 1, earlier)
+	if _, ok := latestRunSummary(task); !ok {
+		t.Fatal("the concluding attempt's own summary was not found")
+	}
+	task.Attempts = 2
+	if got, ok := latestRunSummary(task); ok {
+		t.Fatalf("attempt 1's summary was published for attempt 2: %+v", got)
 	}
 }

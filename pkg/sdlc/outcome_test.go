@@ -326,7 +326,9 @@ func runSummaryArtifact(t *testing.T, summary RunSummary) orchestration.Artifact
 
 func TestConclusionEvidence_PrefersTheRunSummaryOverTheResult(t *testing.T) {
 	task := exhaustedTask()
-	second := summarizeRun(runSummaryInput{TaskID: task.ID, JobID: "job-2", Attempt: 2, Err: &NoChangesError{WorkDir: "/workspace/api"}})
+	// The concluding attempt (task.Attempts == 3) wrote the summary that is
+	// published; an earlier attempt's never stands in for it.
+	second := summarizeRun(runSummaryInput{TaskID: task.ID, JobID: "job-3", Attempt: task.Attempts, Err: &NoChangesError{WorkDir: "/workspace/api"}})
 	first := summarizeRun(runSummaryInput{TaskID: task.ID, JobID: "job-1", Attempt: 1, Err: errors.New("boom")})
 	task.OutputArtifacts = append(task.OutputArtifacts, runSummaryArtifact(t, second), runSummaryArtifact(t, first))
 
