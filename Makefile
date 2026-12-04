@@ -2401,6 +2401,7 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
 	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
 	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
 	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
 	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
