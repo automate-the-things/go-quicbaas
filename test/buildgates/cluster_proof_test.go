@@ -230,6 +230,76 @@ func TestClusterFailoverTargetReadsTheStateAsData(t *testing.T) {
 	}
 }
 
+// clusterTargetRecipe returns the recipe of the Makefile target named target
+// (with its trailing colon), up to the first blank line.
+func clusterTargetRecipe(t *testing.T, target string) string {
+	t.Helper()
+	makefile := readRepoFile(t, "Makefile")
+	start := strings.Index(makefile, "\n"+target)
+	if start < 0 {
+		t.Fatalf("Makefile has no %s target", target)
+	}
+	recipe := makefile[start+1+len(target):]
+	if end := strings.Index(recipe, "\n\n"); end >= 0 {
+		recipe = recipe[:end]
+	}
+	return recipe
+}
+
+// TestClusterComposeHealthchecksVerifyTLS pins that the cluster stack's
+// healthchecks speak the TLS the nodes serve, verified against the fixture CA
+// and never with verification switched off.
+func TestClusterComposeHealthchecksVerifyTLS(t *testing.T) {
+	compose := readRepoFile(t, "test", "integration", "docker-compose.cluster.yml")
+	checked := 0
+	for _, line := range strings.Split(compose, "\n") {
+		if !strings.Contains(line, "localhost:8080") {
+			continue
+		}
+		checked++
+		if !strings.Contains(line, "https://localhost:8080") {
+			t.Errorf("docker-compose.cluster.yml probes without TLS: %s", strings.TrimSpace(line))
+		}
+		if !strings.Contains(line, `"--cacert", "/etc/quicbaas/certs/ca.crt"`) {
+			t.Errorf("docker-compose.cluster.yml probes without the fixture CA: %s", strings.TrimSpace(line))
+		}
+		if strings.Contains(line, `"-k"`) || strings.Contains(line, "--insecure") {
+			t.Errorf("docker-compose.cluster.yml probes with verification off: %s", strings.TrimSpace(line))
+		}
+	}
+	if checked < 4 {
+		t.Errorf("docker-compose.cluster.yml has %d localhost:8080 healthchecks, want 4", checked)
+	}
+}
+
+// TestClusterTargetsUseHTTPS pins that the other targets on the TLS cluster
+// stack generate its fixture certificates before the stack starts and reach
+// the nodes over HTTPS.
+func TestClusterTargetsUseHTTPS(t *testing.T) {
+	const certfixture = "$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs"
+	for _, target := range []string{"integration-test-cluster:", "integration-test-cluster-scheduler:"} {
+		recipe := clusterTargetRecipe(t, target)
+		if strings.Contains(recipe, "http://localhost:") {
+			t.Errorf("%s recipe reaches a node over plain HTTP", target)
+		}
+		certs := strings.Index(recipe, certfixture)
+		up := strings.Index(recipe, " up -d")
+		if certs < 0 {
+			t.Errorf("%s recipe does not generate the fixture certificates", target)
+		} else if up >= 0 && certs > up {
+			t.Errorf("%s recipe starts the stack before generating the fixture certificates", target)
+		}
+		for _, export := range []string{
+			`export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt";`,
+			`export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs";`,
+		} {
+			if !strings.Contains(recipe, export) {
+				t.Errorf("%s recipe lacks %s", target, export)
+			}
+		}
+	}
+}
+
 // TestClusterConfigBindsTheFixtureAdmin checks that every cluster node binds
 // the fixture admin certificate to the system admin.
 func TestClusterConfigBindsTheFixtureAdmin(t *testing.T) {
