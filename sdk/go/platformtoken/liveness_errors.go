@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"syscall"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -112,6 +113,12 @@ func IsStoreUnavailable(err error) bool {
 		case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
 			return true
 		}
+	}
+	// A refused connection means the introspection endpoint is down, which
+	// says nothing about the token. Other transport, TLS and DNS failures
+	// stay refusals.
+	if errors.Is(cause, syscall.ECONNREFUSED) {
+		return true
 	}
 	return errors.Is(cause, context.DeadlineExceeded)
 }

@@ -48,6 +48,18 @@ func TestIsStoreUnavailable(t *testing.T) {
 		}
 		return err
 	}
+	// refused checks a token against an introspection endpoint that is no
+	// longer listening: the server's address is taken, then it is closed.
+	refused := func() error {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		addr := srv.URL
+		srv.Close()
+		_, err := NewIntrospectionLivenessChecker(addr, http.DefaultClient).CheckLiveness(context.Background(), "tok", nil)
+		if err == nil {
+			t.Fatal("CheckLiveness against a closed endpoint = nil error, want one")
+		}
+		return err
+	}
 
 	tests := []struct {
 		name string
@@ -79,6 +91,7 @@ func TestIsStoreUnavailable(t *testing.T) {
 		{"introspection HTTP 503", introspect(http.StatusServiceUnavailable), true},
 		{"introspection HTTP 502", introspect(http.StatusBadGateway), true},
 		{"introspection HTTP 504", introspect(http.StatusGatewayTimeout), true},
+		{"introspection connection refused", refused(), true},
 
 		{"nil", nil, false},
 		{"non-liveness unavailable", coded(qrdbsdk.ErrUnavailable), false},
