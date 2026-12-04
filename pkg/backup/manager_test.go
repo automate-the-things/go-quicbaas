@@ -2009,3 +2009,77 @@ func TestValidateBackupID(t *testing.T) {
 		assert.True(t, errors.As(err, &invalid), "id %q: got %v", tc.id, err)
 	}
 }
+
+func newLocalTestManager(t *testing.T, workDir, storagePath string) *BackupManager {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("key1"), []byte("value1")))
+	mgr, err := NewBackupManager(&Config{
+		StorageBackend:     "local",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionNone,
+		WorkDir:            workDir,
+		Timeout:            time.Minute,
+		StorageConfig:      map[string]string{"path": storagePath},
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	return mgr
+}
+
+// TestBackupManager_CloseKeepsWorkDirContents pins that Close removes only
+// the manager's scratch subdirectory: a file an earlier release left in the
+// work directory survives.
+func TestBackupManager_CloseKeepsWorkDirContents(t *testing.T) {
+	workDir := t.TempDir()
+	old := filepath.Join(workDir, "old-backup", "data")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o750))
+	require.NoError(t, os.WriteFile(old, []byte("kept"), 0o600))
+
+	mgr := newLocalTestManager(t, workDir, t.TempDir())
+	require.NotEmpty(t, mgr.scratchDir)
+	_, err := os.Stat(mgr.scratchDir)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Close())
+	_, err = os.Stat(old)
+	assert.NoError(t, err, "a file in the work directory must survive Close")
+	_, err = os.Stat(mgr.scratchDir)
+	assert.True(t, os.IsNotExist(err), "the scratch directory must be gone: %v", err)
+}
+
+// TestBackupManager_CloseKeepsBackupsBehindSymlink pins that a storage path
+// reaching into the work directory through a symlink keeps its backups when
+// the manager closes.
+func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "store")
+	require.NoError(t, os.MkdirAll(target, 0o750))
+	link := filepath.Join(t.TempDir(), "store-link")
+	require.NoError(t, os.Symlink(target, link))
+
+	mgr := newLocalTestManager(t, workDir, link)
+	b, err := mgr.CreateBackup(context.Background(), BackupTypeFull)
+	require.NoError(t, err)
+	require.NoError(t, mgr.Close())
+
+	var files []string
+	require.NoError(t, filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, filepath.Base(p))
+		}
+		return err
+	}))
+	assert.Contains(t, files, "data")
+	assert.Contains(t, files, "metadata.json")
+
+	reopened := newLocalTestManager(t, workDir, link)
+	defer reopened.Close()
+	got, err := reopened.GetBackup(context.Background(), b.ID)
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, got.ID)
+	has, err := reopened.HasBackupData(context.Background(), b.ID)
+	require.NoError(t, err)
+	assert.True(t, has)
+}
