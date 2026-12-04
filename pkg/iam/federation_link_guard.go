@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -417,6 +418,82 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 				"account is not eligible for federated linking", &LinkTargetIneligibleError{}))
 	}
 	return nil
+}
+
+// recheckLinkTarget runs the link-target guard again once the link is
+// written, against the account as stored now, so a grant made between the
+// first check and the write does not leave an ineligible account linked. On a
+// refusal it deletes the link, audits the guard's reason and returns
+// ErrLinkTargetIneligible; a failed delete is named in the returned error.
+func (m *DefaultFederationManager) recheckLinkTarget(ctx context.Context, tenantID string, user *User, provider *ExternalProvider, identity *FederatedIdentity, op string) error {
+	var guardErr error
+	switch {
+	case m.linkGuard == nil:
+		guardErr = &linkTargetRefusalError{Reason: linkRefusalNoGuard}
+	default:
+		current, err := m.identityStore.GetUser(ctx, tenantID, user.ID)
+		if err != nil || current == nil {
+			guardErr = &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
+		} else {
+			guardErr = m.linkGuard.CheckLinkTarget(ctx, tenantID, current)
+		}
+	}
+	if guardErr == nil {
+		return nil
+	}
+	reason := "ineligible"
+	var refusal *linkTargetRefusalError
+	if errors.As(guardErr, &refusal) {
+		reason = refusal.Reason
+	}
+	var refused error = NewIAMError(ErrLinkTargetIneligible, op,
+		"account is not eligible for federated linking", &LinkTargetIneligibleError{})
+	if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil {
+		refused = errors.Join(refused,
+			fmt.Errorf("failed to delete identity link %s after the eligibility re-check: %w", identity.ID, delErr))
+	}
+	return m.auditLinkRefusal(ctx, tenantID, user, provider, identity.ExternalID, reason, refused)
+}
+
+// userRoleIDs returns the IDs of the roles the user holds now.
+func (m *DefaultFederationManager) userRoleIDs(ctx context.Context, tenantID string, userID uint64) (map[string]struct{}, error) {
+	roles, err := m.identityStore.GetUserRoles(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		ids[role.ID] = struct{}{}
+	}
+	return ids, nil
+}
+
+// restoreUserRoles puts the user's roles back to before after a failed role
+// sync: it revokes every role held now that is not in before and re-assigns
+// every role in before that is no longer held.
+func (m *DefaultFederationManager) restoreUserRoles(ctx context.Context, tenantID string, userID uint64, before map[string]struct{}) error {
+	now, err := m.userRoleIDs(ctx, tenantID, userID)
+	if err != nil {
+		return fmt.Errorf("failed to read roles to restore: %w", err)
+	}
+	var errs []error
+	for roleID := range now {
+		if _, keep := before[roleID]; keep {
+			continue
+		}
+		if err := m.identityStore.RevokeRole(ctx, tenantID, userID, roleID); err != nil {
+			errs = append(errs, fmt.Errorf("failed to revoke role %s while restoring roles: %w", roleID, err))
+		}
+	}
+	for roleID := range before {
+		if _, held := now[roleID]; held {
+			continue
+		}
+		if err := m.identityStore.AssignRole(ctx, tenantID, userID, roleID); err != nil && !errors.Is(err, ErrRoleAlreadyAssigned) {
+			errs = append(errs, fmt.Errorf("failed to re-assign role %s while restoring roles: %w", roleID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkLinkRoleSync refuses a linking login whose federated role sync would
