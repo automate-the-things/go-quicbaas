@@ -308,3 +308,44 @@ func TestAppraiseHost_BootBaselineWithLaunchApprovalAdmits(t *testing.T) {
 		t.Fatalf("appraisal = %+v: reference values approving the launch must admit it", appraisal)
 	}
 }
+
+// appraiseAtReset appraises a quote whose launch register PCR 16 is still at
+// reset under reference values that require the launched value on it.
+func appraiseAtReset(t *testing.T, name string, launchLog []orchestration.MeasurementLogEntry) *orchestration.HostAppraisal {
+	t.Helper()
+	w, appraiser := newHostAppraiserWorld(t)
+	_, launched := realLaunchLog(t)
+	zero := make([]byte, sha256.Size)
+	w.putReferenceValues(t, name, map[uint32][]byte{7: zero, 16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{7: zero, 16: zero}, name)
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = launchLog
+	appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	return appraisal
+}
+
+func assertBaselineDivergesOnPCR16(t *testing.T, appraisal *orchestration.HostAppraisal) {
+	t.Helper()
+	if appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a launch register at reset must not pass a reference that requires a launch", appraisal)
+	}
+	failure := failureOf(appraisal, AppraisalCheckBaseline)
+	if failure == nil || !strings.Contains(failure.Reason, "PCR [16] diverges") {
+		t.Fatalf("failures %+v: want a baseline divergence naming PCR 16", appraisal.Failures)
+	}
+}
+
+func TestAppraiseHost_EmptyLaunchLogKeepsSignedComparison(t *testing.T) {
+	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "empty-launch-log", []orchestration.MeasurementLogEntry{}))
+}
+
+func TestAppraiseHost_AnchorOnlyLogKeepsSignedComparison(t *testing.T) {
+	log := chainedLog(t, []orchestration.MeasurementLogEntry{
+		{Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+	})
+	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "anchor-only-log", log))
+}

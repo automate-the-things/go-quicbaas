@@ -1061,7 +1061,8 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	// one of them before the register's cumulative value is excluded. A
 	// logged launch on a register the reference does not name is refused:
 	// log consistency alone does not authorize a launch. A register with no
-	// logged launch is only excluded.
+	// logged launch is never excluded (launchPCRsFromReset), so the signed
+	// comparison judges it.
 	for idx := range exclude {
 		if host == nil {
 			continue
@@ -1133,13 +1134,15 @@ func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
 }
 
 // launchPCRsFromReset returns the launch registers the evidence's measurement
-// log covers from the reset value: those with no log entry in the quoted bank,
-// or whose first entry is a launch or an anchor at the all-zero value. The
-// launch-log check replays such a register from reset and refuses a quote it
-// does not reproduce, so its value is judged entry by entry instead of
-// against one fixed cumulative digest. A register re-anchored at a non-zero
-// value is not returned: its anchor is not authenticated, so the baseline
-// still judges it. Without a launch log it returns nil.
+// log covers from the reset value: those that hold at least one launch entry
+// in the quoted bank and whose first entry is a launch or an anchor at the
+// all-zero value. The launch-log check replays such a register from reset and
+// refuses a quote it does not reproduce, so its value is judged entry by entry
+// instead of against one fixed cumulative digest. A register with no entry,
+// or with only an anchor, is not returned: no launch on it was approved, so
+// the baseline still judges it against the signed reference. A register
+// re-anchored at a non-zero value is not returned either: its anchor is not
+// authenticated. Without a launch log it returns nil.
 func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
 	if host == nil || host.LaunchLog == nil {
 		return nil
@@ -1148,13 +1151,24 @@ func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
 	for _, pcr := range host.LaunchPCRs {
 		idx := int(pcr)
 		var first *orchestration.MeasurementLogEntry
+		launched := false
 		for i := range host.LaunchLog {
-			if e := &host.LaunchLog[i]; e.PCR == idx && e.Bank == host.PCRBank {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank {
+				continue
+			}
+			if first == nil {
 				first = e
+			}
+			if e.Kind == orchestration.MeasurementLogLaunch {
+				launched = true
 				break
 			}
 		}
-		if first != nil && first.Kind != orchestration.MeasurementLogLaunch &&
+		if !launched {
+			continue
+		}
+		if first.Kind != orchestration.MeasurementLogLaunch &&
 			(first.Kind != orchestration.MeasurementLogAnchor || !allZero(first.Base)) {
 			continue
 		}
