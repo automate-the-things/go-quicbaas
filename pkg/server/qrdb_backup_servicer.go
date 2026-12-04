@@ -104,6 +104,9 @@ func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (
 	if id == "" {
 		return nil, &qrdbservice.BackupEmptyIDError{}
 	}
+	if err := backup.ValidateBackupID(id); err != nil {
+		return nil, &qrdbBackupInvalidIDError{ID: id}
+	}
 	b, err := mgr.GetBackup(ctx, id)
 	if err != nil {
 		var nf *backup.BackupNotFoundError
@@ -116,6 +119,24 @@ func durableBackupByID(ctx context.Context, mgr qrdbDurableBackups, id string) (
 		return nil, &qrdbservice.BackupNotFoundError{ID: id}
 	}
 	return b, nil
+}
+
+// qrdbBackupInvalidIDError refuses a backup ID that is not a single path
+// component, such as "../x" or "a/b": durable backup IDs name storage keys
+// under the manager's prefix, so such an ID would reach keys outside it. Its
+// class is InvalidArgument.
+type qrdbBackupInvalidIDError struct {
+	ID string
+}
+
+// Error implements error.
+func (e *qrdbBackupInvalidIDError) Error() string {
+	return fmt.Sprintf("backup: invalid backup ID %q: a backup ID must be a single path component", e.ID)
+}
+
+// ErrorClass maps the refusal to InvalidArgument.
+func (*qrdbBackupInvalidIDError) ErrorClass() errclass.Class {
+	return errclass.InvalidArgument
 }
 
 // durableShardsRestored counts the shards of b a durable restore restored. It

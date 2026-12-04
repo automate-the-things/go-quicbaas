@@ -190,6 +190,18 @@ func (e *NoShardsError) Error() string {
 	return e.Op + ": backup contains no shards: nothing to back up or restore"
 }
 
+// InvalidBackupIDError reports a backup ID that is not a single path
+// component. Backup IDs name storage keys under the manager's prefix, so an
+// ID such as "../other" or "a/b" would reach keys outside it.
+type InvalidBackupIDError struct {
+	ID string
+}
+
+// Error implements the error interface.
+func (e *InvalidBackupIDError) Error() string {
+	return fmt.Sprintf("invalid backup ID %q: a backup ID must be a single path component", e.ID)
+}
+
 // BackupNotFoundError reports that a backup's metadata object does not
 // exist. Only a missing metadata object is reported this way: a metadata
 // read that fails for any other reason, or metadata that cannot be decoded,

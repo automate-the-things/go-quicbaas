@@ -1981,3 +1981,31 @@ func TestBackupManager_GetBackup(t *testing.T) {
 		assert.Empty(t, list.Backups, "the list skips a backup whose metadata cannot be read")
 	})
 }
+
+// TestValidateBackupID pins that only a single path component is a backup ID.
+func TestValidateBackupID(t *testing.T) {
+	for _, tc := range []struct {
+		id string
+		ok bool
+	}{
+		{"backup-20260101-000000", true},
+		{"bk.1", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"../other", false},
+		{"a/b", false},
+		{`a\b`, false},
+		{"/abs", false},
+		{"trailing/", false},
+		{"..\\x", false},
+	} {
+		err := ValidateBackupID(tc.id)
+		if tc.ok {
+			assert.NoError(t, err, "id %q", tc.id)
+			continue
+		}
+		var invalid *InvalidBackupIDError
+		assert.True(t, errors.As(err, &invalid), "id %q: got %v", tc.id, err)
+	}
+}
