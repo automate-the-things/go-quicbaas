@@ -20,6 +20,7 @@ import (
 	"errors"
 	"maps"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -1054,4 +1055,64 @@ func TestQRDBBackupServicerProxy_RejectsPathEscapingIDs(t *testing.T) {
 	assert.Empty(t, durable.restores)
 	assert.Empty(t, durable.verifies)
 	assert.Empty(t, stub.calls)
+}
+
+// countBackupFiles counts the regular files under dir; a missing dir holds none.
+func countBackupFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return n
+}
+
+// TestQRDBBackupServicerProxy_CreateGuardRefusesBeforeManager pins that a
+// create guard's refusal stops the create before the durable manager.
+func TestQRDBBackupServicerProxy_CreateGuardRefusesBeforeManager(t *testing.T) {
+	durable := &stubDurableBackups{created: &backup.Backup{ID: "bk-1"}}
+	p := &qrdbBackupServicerProxy{
+		durable:     durable.resolver(),
+		createGuard: func() error { return &qrdbBackupEncryptionKeyMissingError{} },
+	}
+	_, err := p.CreateBackup(context.Background(), qrdbservice.BackupOptions{})
+	require.True(t, errors.As(err, new(*qrdbBackupEncryptionKeyMissingError)), "got %v", err)
+	assert.Equal(t, errclass.FailedPrecondition, errclass.Classify(err))
+	assert.Empty(t, durable.creates)
+}
+
+// TestQRDBBackupServicerProxy_CreateRefusesEncryptionWithoutKey pins that a
+// node configured for AES-256-GCM backups without a key refuses a network
+// create instead of writing a plaintext backup, and that a node configured
+// for no encryption still creates.
+func TestQRDBBackupServicerProxy_CreateRefusesEncryptionWithoutKey(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.config.Backup.DefaultEncryption = "aes-256-gcm"
+	srv.config.Backup.EncryptionKey = ""
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+	ctx := context.Background()
+	storeDir := filepath.Join(srv.config.Storage.DataDir, "backups")
+
+	_, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.True(t, errors.As(err, new(*qrdbBackupEncryptionKeyMissingError)), "got %v", err)
+	assert.Equal(t, errclass.FailedPrecondition, errclass.Classify(err))
+	assert.Zero(t, countBackupFiles(t, storeDir), "a refused create must write no object")
+
+	srv.config.Backup.DefaultEncryption = "none"
+	info, err := newQRDBBackupServicerProxy(srv).CreateBackup(ctx, qrdbservice.BackupOptions{})
+	require.NoError(t, err)
+	assert.NotEmpty(t, info.ID)
+	assert.Positive(t, countBackupFiles(t, storeDir))
 }

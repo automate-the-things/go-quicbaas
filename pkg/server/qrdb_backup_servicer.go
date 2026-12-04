@@ -55,6 +55,39 @@ type qrdbBackupServicerProxy struct {
 	// returns nil when the node's backup service is not enabled, and
 	// CreateBackup is then refused.
 	durable func() qrdbDurableBackups
+	// createGuard, when set, is asked before a durable create and refuses
+	// it with its error: a node configured for encrypted backups without a
+	// key would otherwise write a plaintext backup.
+	createGuard func() error
+}
+
+// qrdbBackupEncryptionKeyMissingError refuses a network backup create while
+// the node is configured for AES-256-GCM backups but holds no key: the
+// manager would fall back to writing the backup in plaintext. Its class is
+// FailedPrecondition.
+type qrdbBackupEncryptionKeyMissingError struct{}
+
+// Error implements error.
+func (*qrdbBackupEncryptionKeyMissingError) Error() string {
+	return "backup create: backup.default_encryption is aes-256-gcm but backup.encryption_key is not set; " +
+		"refusing to write the backup in plaintext"
+}
+
+// ErrorClass maps the refusal to FailedPrecondition.
+func (*qrdbBackupEncryptionKeyMissingError) ErrorClass() errclass.Class {
+	return errclass.FailedPrecondition
+}
+
+// networkBackupCreateRefusal refuses a network backup create while the node
+// is configured for encrypted backups without a key.
+func (s *Server) networkBackupCreateRefusal() error {
+	if s == nil || s.config == nil {
+		return nil
+	}
+	if strings.EqualFold(s.config.Backup.DefaultEncryption, "aes-256-gcm") && s.config.Backup.EncryptionKey == "" {
+		return &qrdbBackupEncryptionKeyMissingError{}
+	}
+	return nil
 }
 
 // qrdbDurableBackups is the part of the node's durable backup manager
@@ -177,6 +210,7 @@ func newQRDBBackupServicerProxy(s *Server) *qrdbBackupServicerProxy {
 	p := &qrdbBackupServicerProxy{}
 	if s != nil {
 		p.resolve = s.GetQRDBBackupServicer
+		p.createGuard = s.networkBackupCreateRefusal
 		p.durable = func() qrdbDurableBackups {
 			mgr := s.GetBackupManager()
 			if mgr == nil {
@@ -254,6 +288,11 @@ func (p *qrdbBackupServicerProxy) CreateBackup(ctx context.Context, opts qrdbser
 			return nil, err
 		}
 		return nil, &qrdbBackupNotDurableError{}
+	}
+	if p.createGuard != nil {
+		if err := p.createGuard(); err != nil {
+			return nil, err
+		}
 	}
 	b, err := mgr.CreateBackup(ctx, backup.BackupTypeFull)
 	if err != nil {
