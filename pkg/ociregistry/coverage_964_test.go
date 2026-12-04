@@ -228,8 +228,8 @@ func TestSessionManager964_GetReadsStorage(t *testing.T) {
 		if got.ClientID != "c1" {
 			t.Errorf("ClientID = %q, want c1", got.ClientID)
 		}
-		if _, ok := m.cache.Load("s1"); !ok {
-			t.Error("session read from storage was not cached")
+		if _, ok := m.cache.Load("s1"); ok {
+			t.Error("a session lookup wrote the unread cache")
 		}
 	})
 	t.Run("expired stored session is deleted", func(t *testing.T) {
