@@ -39,7 +39,7 @@ func TestGetStrictString(t *testing.T) {
 		v, err = getStrictString(args, key)
 		require.Error(t, err, key)
 		assert.Equal(t, "", v, key)
-		var argErr *StringArgError
+		var argErr *strictStringArgError
 		require.True(t, errors.As(err, &argErr), key)
 		assert.Equal(t, key, argErr.Arg)
 		assert.Equal(t, qberrors.ErrInvalidInput, argErr.ErrorCode())
@@ -69,8 +69,8 @@ func TestCryptoSign_RejectsNonStringArguments(t *testing.T) {
 
 			_, err := registry.ExecuteTool(context.Background(), "quicbaas_crypto_sign", args)
 			require.Error(t, err)
-			var argErr *StringArgError
-			require.True(t, errors.As(err, &argErr), "want *StringArgError, got %T: %v", err, err)
+			var argErr *strictStringArgError
+			require.True(t, errors.As(err, &argErr), "want *strictStringArgError, got %T: %v", err, err)
 			assert.Equal(t, tc.key, argErr.Arg)
 			assert.Equal(t, qberrors.ErrInvalidInput, argErr.ErrorCode())
 			mockSvc.AssertNotCalled(t, "Sign")

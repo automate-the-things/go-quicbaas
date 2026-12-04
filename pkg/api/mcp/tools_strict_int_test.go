@@ -63,8 +63,8 @@ func TestGetStrictInt(t *testing.T) {
 			}
 			require.Error(t, err)
 			assert.Equal(t, 0, got)
-			var argErr *IntArgError
-			require.True(t, errors.As(err, &argErr), "want *IntArgError, got %T", err)
+			var argErr *strictIntArgError
+			require.True(t, errors.As(err, &argErr), "want *strictIntArgError, got %T", err)
 			assert.Equal(t, key, argErr.Arg)
 			assert.Equal(t, qberrors.ErrInvalidInput, argErr.ErrorCode())
 			assert.Equal(t, "mcp: n must be an integer", err.Error())

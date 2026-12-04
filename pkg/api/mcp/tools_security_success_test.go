@@ -547,11 +547,11 @@ func pssSaltArgs(salt interface{}) map[string]interface{} {
 	}
 }
 
-// assertIntArgError checks that a tool call failed with an IntArgError.
+// assertIntArgError checks that a tool call failed with a strictIntArgError.
 func assertIntArgError(t *testing.T, _ interface{}, err error) {
 	require.Error(t, err)
-	var argErr *IntArgError
-	assert.True(t, errors.As(err, &argErr), "want *IntArgError, got %T: %v", err, err)
+	var argErr *strictIntArgError
+	assert.True(t, errors.As(err, &argErr), "want *strictIntArgError, got %T: %v", err, err)
 }
 
 func TestCryptoToolsSuccess(t *testing.T) {
