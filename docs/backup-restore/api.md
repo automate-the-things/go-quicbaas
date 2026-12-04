@@ -1,6 +1,6 @@
 # Backup & Restore — API
 
-> **Status: NORMATIVE** · Last verified: 2026-12-01
+> **Status: NORMATIVE** · Last verified: 2026-08-19
 > The capability on every transport, with permissions. Feature folder: `docs/backup-restore/`.
 
 
@@ -54,26 +54,10 @@ service returns an `Unimplemented` error, never a nil client.
 `CreateBackup` with an encryption type or key and `RestoreBackup` with a
 decryption key return `Unimplemented`, since the pinned go-qrdb does not
 encrypt backup data.
-Over gRPC and Unix, `CreateBackup`, `RestoreBackup`, `ListBackups`,
-`GetBackup`, `DeleteBackup` and `VerifyBackup` use the node's durable backup
-storage when the node has a durable backup manager (`backup.enabled` on a
-backend other than `mock`); those backups survive a node restart. Without a
-durable manager, `CreateBackup` answers `Unimplemented` and the other five go
-to the node's own qrdb backup service. The node's own gRPC, REST, QUIC, Unix
-and MCP servers and quicbaas's Unix socket and sealed-window servers all serve
-the same qrdb.v1 backup proxy. Each call needs its own permission as the
-system tenant: `backup:create` for `CreateBackup`, `backup:list` for
-`ListBackups`, `backup:read` for `GetBackup`, `backup:delete` for
-`DeleteBackup`, `backup:restore` for `RestoreBackup` and `backup:verify` for
-`VerifyBackup`.
-With `backup.default_encryption: aes-256-gcm` and no `backup.encryption_key`,
-scheduled backups are written in plaintext with a warning, and a network
-`CreateBackup` is refused with `FailedPrecondition`.
-A backup ID that is not a single path component answers `InvalidArgument`.
-A requested compression other than the node's configured one answers
-`InvalidArgument`.
-A list in which some backups' metadata cannot be read answers `Unavailable`
-instead of a partial list.
+Over a network transport `CreateBackup` returns `Unimplemented`, because a
+quicbaas node's go-qrdb backup service keeps backups in memory only; use
+`sdk/go/client/backup` for durable backups.
+QuicBaaS's own gRPC servers (the Unix socket and the sealed-window server) refuse a direct qrdb.v1 `BackupCreate` RPC with `Unimplemented` for the same reason.
 Over gRPC and Unix the `WithAuthToken` bearer is sent on every call; over
 REST, QUIC and MCP a client with credentials gets `Unimplemented` from
 `QRDBBackup()`.

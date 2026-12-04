@@ -276,10 +276,6 @@ type Server struct {
 	// Ollama service - provides LLM embedding and model management via Ollama
 	ollamaService service.OllamaService
 
-	// backupManagerMu guards backupManager, which request goroutines read
-	// through GetBackupManager while startBackupManager and
-	// stopBackupManager write it.
-	backupManagerMu sync.RWMutex
 	// Backup manager - handles backup and restore operations
 	backupManager *backup.BackupManager
 	// backupStorage is the backup manager's data store: the embedded qrdb
@@ -757,11 +753,6 @@ type Server struct {
 	// QRDB sharded client - manages per-shard SDK clients for multi-shard routing.
 	// Each shard gets its own embedded-transport SDK client on first access.
 	qrdbClient *ShardedClient
-	// qrdbClientMu guards the publication of qrdbClient: startService
-	// publishes it through publishQRDBClient while backup request
-	// goroutines, served before startService finishes, read it through
-	// backupLiveStore (liveQRDBClient).
-	qrdbClientMu sync.RWMutex
 
 	// Embedded agent state — non-nil when the in-process agent runtime is
 	// running. Initialized by startEmbeddedFleetNode; cleaned up by
@@ -1409,7 +1400,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		}
 
 		// Shutdown backup manager (before RAG and storage)
-		if s.GetBackupManager() != nil {
+		if s.backupManager != nil {
 			s.logger.Info("Shutting down backup manager...")
 			if err := s.stopBackupManager(); err != nil {
 				errs = append(errs, err)
@@ -1974,16 +1965,7 @@ func (s *Server) GetWatchBridge() *watchbridge.WatchBridge {
 
 // GetBackupManager returns the backup manager (nil if not enabled).
 func (s *Server) GetBackupManager() *backup.BackupManager {
-	s.backupManagerMu.RLock()
-	defer s.backupManagerMu.RUnlock()
 	return s.backupManager
-}
-
-// setBackupManager publishes mgr (nil clears it) under backupManagerMu.
-func (s *Server) setBackupManager(mgr *backup.BackupManager) {
-	s.backupManagerMu.Lock()
-	defer s.backupManagerMu.Unlock()
-	s.backupManager = mgr
 }
 
 // CA returns the Certificate Authority (nil if TLS is disabled).

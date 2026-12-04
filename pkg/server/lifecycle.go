@@ -1750,7 +1750,7 @@ func (s *Server) startBackupManager() error {
 		s.backupStorage = nil
 		return api.NewOperationFailedError("create backup manager", err)
 	}
-	s.setBackupManager(mgr)
+	s.backupManager = mgr
 
 	s.logger.Info("Backup manager initialized successfully")
 	return nil
@@ -1818,17 +1818,16 @@ func (s *Server) attachIAMComponents(svc service.QuicBaaS) error {
 }
 
 func (s *Server) stopBackupManager() error {
-	mgr := s.GetBackupManager()
-	if mgr == nil {
+	if s.backupManager == nil {
 		return nil
 	}
 
 	s.logger.Debug("Closing backup manager...")
-	if err := closeBackupMgrFn(mgr); err != nil {
+	if err := closeBackupMgrFn(s.backupManager); err != nil {
 		return api.NewOperationFailedError("close backup manager", err)
 	}
 
-	s.setBackupManager(nil)
+	s.backupManager = nil
 
 	// Release the live storage adapter; closing it leaves the qrdb node running.
 	if s.backupStorage != nil {
@@ -1975,8 +1974,8 @@ func (s *Server) startService() error {
 	}
 
 	// Add Backup manager if initialized
-	if mgr := s.GetBackupManager(); mgr != nil {
-		backupAdapter := service.NewBackupManagerAdapter(mgr)
+	if s.backupManager != nil {
+		backupAdapter := service.NewBackupManagerAdapter(s.backupManager)
 		builder = builder.WithBackupManager(backupAdapter)
 		s.logger.Info("Backup manager attached to service builder")
 	}
@@ -2024,7 +2023,7 @@ func (s *Server) startService() error {
 		// the embedded engine handles routing internally. The node's SDK
 		// client already has barrier/ceremony/credential wired via its
 		// embedded transport — no duplicate construction needed here.
-		s.publishQRDBClient(newNodeBackedShardedClient(node))
+		s.qrdbClient = newNodeBackedShardedClient(node)
 		s.logger.Info("qrdb ShardedClient backed by real qrdb engine node")
 
 		// Populate s.ceremonyServices from the node's services so that the

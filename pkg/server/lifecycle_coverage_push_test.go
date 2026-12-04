@@ -471,6 +471,26 @@ func TestCovPush_StartBackupManager_NamedBackend(t *testing.T) {
 	assert.Positive(t, countBackupFiles(t, filepath.Join(srv.config.Storage.DataDir, "backups")))
 }
 
+// countBackupFiles counts the regular files under dir; a missing dir holds none.
+func countBackupFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return n
+}
+
 func TestCovPush_StartBackupManager_NoneCompression(t *testing.T) {
 	cfg := createFTConfig(t)
 	cfg.Backup.Enabled = true
