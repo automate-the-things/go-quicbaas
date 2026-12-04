@@ -2408,9 +2408,9 @@ import "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 
 resp, err := client.KV().Get(ctx, req)
 if err != nil {
-    var dragonErr *errors.Error
-    if errors.As(err, &dragonErr) {
-        switch dragonErr.Code {
+    var qbErr *errors.Error
+    if errors.As(err, &qbErr) {
+        switch qbErr.Code {
         case errors.CodeNotFound:
             // Handle not found
         case errors.CodeTimeout:
