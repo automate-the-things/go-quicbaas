@@ -1434,8 +1434,14 @@ func (s *Server) reissueAdminCredentialOnReEntry(
 	}
 	thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 	// A reissue over the same key keeps its factor, as the superseded-factor
-	// sweep does; a new key retires the bound one before the rebind.
+	// sweep does; a new key retires the bound one before the rebind. The
+	// successor factor is enrolled first so the bound factor is never the
+	// admin's last: qrdb disables a user whose last factor is force-removed.
+	// enrollFirstBootAdminCert's later Enroll of the same cert is idempotent.
 	if boundThumbprint != "" && boundThumbprint != thumbprint {
+		if err := enrollAdminCertLoginFactor(ctx, c, tenantID, userID, cert, adminCertBindingSourceFirstBoot); err != nil {
+			return &FirstBootBootstrapError{Op: "enroll reissued admin mtls login factor", Cause: err}
+		}
 		if err := c.certLoginFactors.RevokeBoundCertFactor(qrdbsdk.ContextWithTenant(ctx, tenantID), userID, boundThumbprint); err != nil {
 			return &FirstBootBootstrapError{Op: "revoke the bound admin login factor", Cause: err}
 		}

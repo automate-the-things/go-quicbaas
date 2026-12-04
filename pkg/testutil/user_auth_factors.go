@@ -225,13 +225,27 @@ func (m *MemoryUserAuthFactors) LookupByCredentialKey(_ context.Context, t qrdbs
 }
 
 // Remove soft-deletes the factor, keeping its index entries as qrdb does.
-func (m *MemoryUserAuthFactors) Remove(_ context.Context, factorID string, _ bool) error {
+func (m *MemoryUserAuthFactors) Remove(_ context.Context, factorID string, force bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	f, ok := m.factors[factorID]
 	if !ok {
 		return &FactorNotFoundError{FactorID: factorID}
+	}
+	// As go-qrdb does: a non-forced removal of the user's last active
+	// factor is refused and leaves the factor active.
+	if !force && f.IsActive() {
+		last := true
+		for id, other := range m.factors {
+			if id != factorID && other.UserID == f.UserID && other.IsActive() {
+				last = false
+				break
+			}
+		}
+		if last {
+			return &qrdbsdk.LastFactorError{UserID: f.UserID, FactorID: factorID}
+		}
 	}
 	now := time.Now().UTC()
 	f.RevokedAt = &now

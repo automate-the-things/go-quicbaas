@@ -827,6 +827,36 @@ func TestFirstBootBootstrap_ReEntryRevokesTheBoundFactorAListOmits(t *testing.T)
 	assert.Len(t, active, 1)
 }
 
+// TestFirstBootBootstrap_ReEntryKeepsTheAdminActiveWhenItsOnlyFactorIsReplaced
+// covers Codex round 6 finding 2: with password login off, the bound mtls
+// factor is the admin's only one. qrdb disables a user whose last factor is
+// force-removed, and the fake now refuses a non-forced removal of a last
+// factor, so the re-entry must enroll the successor before it revokes.
+func TestFirstBootBootstrap_ReEntryKeepsTheAdminActiveWhenItsOnlyFactorIsReplaced(t *testing.T) {
+	srv, c, factors, firstCert := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	requireActiveCertFactor(t, factors, firstCert)
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "replacing the only factor must not fail or disable the admin")
+	_, err := factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the old factor must be revoked")
+
+	require.NotEmpty(t, banner.CertPath)
+	secondPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	second, err := parseCertLoginPEM(secondPEM)
+	require.NoError(t, err)
+	requireActiveCertFactor(t, factors, second)
+
+	admin, err := c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
+	require.NoError(t, err)
+	assert.True(t, admin.CanAuthenticate(), "the admin must still be able to log in")
+}
+
 // TestFirstBootBootstrap_ReEntryStopsWhenTheBoundFactorCannotBeRead ensures a
 // bound factor the store cannot read stops the boot before the grant and
 // before the rebind, so the next boot retries the same factor.

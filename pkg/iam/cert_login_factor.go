@@ -391,8 +391,10 @@ func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Contex
 // lookup that fails closed: unlike List, which may skip an unreadable factor,
 // a lookup that cannot read the factor returns an error. An empty thumbprint
 // (nothing bound), a missing factor and an already revoked one are not errors.
-// The factor must belong to userID. The revocation is forced: the bound
-// factor may be the user's only one, and its successor is enrolled after it.
+// The factor must belong to userID. The revocation is not forced: the caller
+// enrolls the successor factor first, so the bound factor is never the user's
+// last, and qrdb escalates a forced removal of a last factor into disabling
+// the user. A refusal as the last factor therefore fails the call.
 func (e *CertLoginFactorEnroller) RevokeBoundCertFactor(ctx context.Context, userID uint64, thumbprint string) error {
 	if e == nil || e.factors == nil {
 		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
@@ -420,7 +422,7 @@ func (e *CertLoginFactorEnroller) RevokeBoundCertFactor(ctx context.Context, use
 	if f.UserID != userID {
 		return &CertLoginFactorOwnerMismatchError{RequestedUserID: userID, EnrolledUserID: f.UserID, FactorID: f.ID}
 	}
-	if err := e.factors.Remove(ctx, f.ID, true); err != nil {
+	if err := e.factors.Remove(ctx, f.ID, false); err != nil {
 		return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
 	}
 	return nil

@@ -657,12 +657,28 @@ func TestCertLoginFactorEnroller_RevokeBoundCertFactor(t *testing.T) {
 		enroller, factors := newTestEnroller(t)
 		oldCert := newTestCert(t, "admin", nil)
 		enrollWithSource(t, enroller, testAdminQRDBUserID, oldCert, "first_boot_admin_cert")
+		// The caller enrolls the successor first, so the bound factor is not the last.
+		newCert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newCert, "first_boot_admin_cert")
 
 		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(oldCert)); err != nil {
 			t.Fatalf("RevokeBoundCertFactor: %v", err)
 		}
 		mustBeRevoked(t, factors, iam.MTLSCredentialKey(oldCert), "bound cert by cert key")
 		mustBeRevoked(t, factors, iam.MTLSSPKICredentialKey(oldCert), "bound cert by SPKI key")
+		mustResolve(t, factors, iam.MTLSSPKICredentialKey(newCert), "successor factor")
+	})
+
+	t.Run("the user's last factor is refused, not forced", func(t *testing.T) {
+		// A forced removal of a last factor makes qrdb disable the user.
+		enroller, factors := newTestEnroller(t)
+		cert := newTestCert(t, "admin", nil)
+		enrollWithSource(t, enroller, testAdminQRDBUserID, cert, "first_boot_admin_cert")
+		err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, qrdbsdk.ComputeSPKIThumbprint(cert))
+		if !errors.As(err, new(*qrdbsdk.LastFactorError)) {
+			t.Fatalf("error = %v, want *LastFactorError", err)
+		}
+		mustResolve(t, factors, iam.MTLSSPKICredentialKey(cert), "the last factor")
 	})
 
 	t.Run("nothing bound or already gone is not an error", func(t *testing.T) {
@@ -676,6 +692,7 @@ func TestCertLoginFactorEnroller_RevokeBoundCertFactor(t *testing.T) {
 		}
 		cert := newTestCert(t, "admin", nil)
 		enrollWithSource(t, enroller, testAdminQRDBUserID, cert, "first_boot_admin_cert")
+		enrollWithSource(t, enroller, testAdminQRDBUserID, newTestCert(t, "admin", nil), "first_boot_admin_cert")
 		thumbprint := qrdbsdk.ComputeSPKIThumbprint(cert)
 		if err := enroller.RevokeBoundCertFactor(ctx, testAdminQRDBUserID, thumbprint); err != nil {
 			t.Fatalf("first revocation: %v", err)
