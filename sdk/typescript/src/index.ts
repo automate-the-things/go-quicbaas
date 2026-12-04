@@ -36,6 +36,7 @@ export type {
   CeremonyClient,
   BootstrapClient,
   ClusterClient,
+  BackupClient,
   SecretsClient,
   UpdateUserRequest,
   UpdateTenantRequest,
@@ -397,6 +398,7 @@ export {
   RestCeremonyClient,
   RestBootstrapClient,
   RestClusterClient,
+  RestBackupClient,
 } from './rest.js';
 
 // Certificate authority / trust / crypto REST clients — exported so callers

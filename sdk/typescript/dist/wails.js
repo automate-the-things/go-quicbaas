@@ -764,6 +764,7 @@ export class WailsClient {
     tenantBarrier = unsupportedClient('wails', 'tenantBarrier', wailsUnsupported);
     ceremony = unsupportedClient('wails', 'ceremony', wailsUnsupported);
     cluster = unsupportedClient('wails', 'cluster', wailsUnsupported);
+    backups = unsupportedClient('wails', 'backups', wailsUnsupported);
     /**
      * sshKeys is the legacy backward-compat accessor.
      * Points to ssh.keys — the same WailsSSHKeysClient instance.
