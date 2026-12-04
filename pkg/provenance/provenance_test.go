@@ -208,6 +208,28 @@ func TestFetch_SkipsMalformedReferrer(t *testing.T) {
 	}
 }
 
+// SignPayload refuses a leaf certificate whose key is not the signer's.
+func TestSignPayload_RefusesMismatchedLeaf(t *testing.T) {
+	key, _ := testSigner(t)
+	_, otherChain := testSigner(t)
+	if _, err := SignPayload("application/vnd.test+json", []byte("{}"), key, otherChain); err == nil {
+		t.Fatal("a leaf certificate of another key must be refused")
+	}
+}
+
+// SignPayload refuses a nil chain entry with an error, not a panic.
+func TestSignPayload_RefusesNilChainEntry(t *testing.T) {
+	key, chain := testSigner(t)
+	for name, c := range map[string][]*x509.Certificate{
+		"nil leaf":         {nil},
+		"nil intermediate": {chain[0], nil},
+	} {
+		if _, err := SignPayload("application/vnd.test+json", []byte("{}"), key, c); err == nil {
+			t.Fatalf("%s: a nil chain entry must be refused", name)
+		}
+	}
+}
+
 func TestRepositoryOf(t *testing.T) {
 	for image, want := range map[string]string{
 		"registry.example.com/team/app@sha256:ab": "team/app",

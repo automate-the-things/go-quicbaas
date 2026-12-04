@@ -94,10 +94,20 @@ func Sign(stmt *Statement, signer crypto.Signer, chain []*x509.Certificate) (*Si
 // SignPayload signs payload of payloadType as a DSSE envelope with signer,
 // whose certificate chain (leaf first) is chain: an ECDSA or RSA signature
 // over the SHA-256 of the envelope's PAE. The key ID is the SHA-256 of the
-// leaf certificate.
+// leaf certificate. Every chain entry must be non-nil and the leaf's public
+// key must be signer's, or SignPayload refuses with an error.
 func SignPayload(payloadType string, payload []byte, signer crypto.Signer, chain []*x509.Certificate) (*Signed, error) {
 	if payloadType == "" || signer == nil || len(chain) == 0 {
 		return nil, errors.New("provenance: a payload type, a signer and its certificate chain are required")
+	}
+	for _, cert := range chain {
+		if cert == nil {
+			return nil, errors.New("provenance: the certificate chain has a nil entry")
+		}
+	}
+	leafKey, ok := chain[0].PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !leafKey.Equal(signer.Public()) {
+		return nil, errors.New("provenance: the leaf certificate's public key is not the signer's")
 	}
 	digest := sha256.Sum256(PAE(payloadType, payload))
 	sig, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
