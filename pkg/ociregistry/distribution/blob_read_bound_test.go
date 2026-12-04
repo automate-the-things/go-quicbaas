@@ -98,3 +98,39 @@ func TestHeadBlob_ReportsSizeWithoutReserving(t *testing.T) {
 	rec = serve(h, http.MethodHead, "/v2/apps/other/blobs/"+big, nil, nil)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
+
+func TestPutManifest_V2RefusesSignatureAnnotations(t *testing.T) {
+	h, reg := wireRegistryWithLimits(t, distribution.OCIDistLimits{})
+	config := []byte(`{}`)
+	sum := sha256.Sum256(config)
+	configDigest := "sha256:" + hex.EncodeToString(sum[:])
+	require.NoError(t, reg.PutBlob(context.Background(), "apps/web", configDigest, config))
+
+	manifest := func(annotations string) []byte {
+		return []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",` +
+			`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + configDigest + `","size":2},` +
+			`"layers":[]` + annotations + `}`)
+	}
+	header := map[string]string{"Content-Type": "application/vnd.oci.image.manifest.v1+json"}
+
+	signed := manifest(`,"annotations":{"` + ociregistry.ManifestAnnotationSigned + `":"true","` +
+		ociregistry.ManifestAnnotationSigningKeyID + `":"attacker-key"}`)
+	rec := serve(h, http.MethodPut, "/v2/apps/web/manifests/v1", signed, header)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "MANIFEST_INVALID")
+
+	rec = serve(h, http.MethodGet, "/v2/apps/web/manifests/v1", nil, nil)
+	require.Equal(t, http.StatusNotFound, rec.Code, "the refused manifest was not stored")
+
+	rec = serve(h, http.MethodPut, "/v2/apps/web/manifests/v1", manifest(""), header)
+	require.Equal(t, http.StatusCreated, rec.Code, "the same manifest without signature annotations is stored: %s", rec.Body.String())
+}
+
+func TestListTags_UnknownRepositoryOnTheWireRegistry(t *testing.T) {
+	h, _ := wireRegistryWithLimits(t, distribution.OCIDistLimits{})
+	rec := serve(h, http.MethodGet, "/v2/apps/missing/tags/list", nil, nil)
+	// The registry lists tags by scanning manifests, so an unknown
+	// repository has no tags rather than a lookup error.
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"tags":[]`)
+}

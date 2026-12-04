@@ -122,6 +122,15 @@ func (e *AttestationConfigConflictError) Error() string {
 }
 
 func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig) (OCIDistGates, error) {
+	return newAttestedGates(identity, auth, cfg, slog.Default())
+}
+
+// newAttestedGates is NewAttestedGates with the logger the gate writes
+// refusal details to; nil means slog.Default().
+func newAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig, logger *slog.Logger) (OCIDistGates, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if identity == nil {
 		return OCIDistGates{}, &IdentityRequiredError{}
 	}
@@ -146,7 +155,7 @@ func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandl
 	if err := auth.CheckAttestationRestrictions(cfg); err != nil {
 		return OCIDistGates{}, err
 	}
-	g := &attestedGate{identity: identity, auth: auth, require: cfg.RequireAttestation}
+	g := &attestedGate{identity: identity, auth: auth, require: cfg.RequireAttestation, logger: logger}
 	return OCIDistGates{Read: g.wrap, Write: g.wrap}, nil
 }
 
@@ -155,6 +164,8 @@ type attestedGate struct {
 	identity IdentityFunc
 	auth     *ociregistry.RegistryAuthHandler
 	require  bool
+	// logger receives the detail of each refusal; clients get fixed text.
+	logger *slog.Logger
 }
 
 func (g *attestedGate) wrap(next http.Handler) http.Handler {
@@ -166,7 +177,8 @@ func (g *attestedGate) wrap(next http.Handler) http.Handler {
 		}
 		if !g.require {
 			if err := g.auth.AuthorizeIdentity(r.Context(), id, r); err != nil {
-				writeOCIError(w, http.StatusForbidden, "DENIED", err.Error())
+				g.refused(r, "authorize identity", err)
+				writeOCIError(w, http.StatusForbidden, "DENIED", "access denied")
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -180,6 +192,12 @@ func (g *attestedGate) wrap(next http.Handler) http.Handler {
 	})
 }
 
+// refused logs why the gate refused r. It logs the method and path, never
+// the evidence or session headers.
+func (g *attestedGate) refused(r *http.Request, step string, err error) {
+	g.logger.Warn("registry: gate refused request", "step", step, "method", r.Method, "path", r.URL.Path, "error", err)
+}
+
 // attest admits the request on a session bound to id or on fresh
 // evidence for id. A request on a session is authorized by the registry
 // policy for its own method and path, and a denial refuses it. On refusal
@@ -191,12 +209,14 @@ func (g *attestedGate) attest(w http.ResponseWriter, r *http.Request, id string)
 		session, err := g.auth.LookupSession(ctx, sid)
 		switch {
 		case err != nil:
-			reason = err.Error()
+			g.refused(r, "lookup session", err)
+			reason = "session is not valid"
 		case session.ClientID != id:
 			reason = "session is bound to another identity"
 		default:
 			if err := g.auth.Authorize(ctx, session, r); err != nil {
-				return err.Error(), false
+				g.refused(r, "authorize session", err)
+				return "access denied", false
 			}
 			return "", true
 		}
@@ -206,7 +226,8 @@ func (g *attestedGate) attest(w http.ResponseWriter, r *http.Request, id string)
 	}
 	session, err := g.auth.Authenticate(ctx, r)
 	if err != nil {
-		return err.Error(), false
+		g.refused(r, "authenticate", err)
+		return "attestation failed", false
 	}
 	if session.ClientID != id {
 		_ = g.auth.InvalidateSession(ctx, session.SessionID)
