@@ -131,7 +131,7 @@ type DefaultFederationManager struct {
 	// ID-token validator cache (keyed by providerID). Each entry validates the
 	// UPSTREAM IdP's ID token (JWKS/iss/aud), distinct from the quicbaas
 	// platformtoken validator.
-	idTokenValidators   map[string]*IDTokenValidator
+	idTokenValidators   map[string]*idTokenValidatorEntry
 	idTokenValidatorsMu sync.RWMutex
 
 	// now is the clock used for ID-token freshness and JWKS-cache expiry. It is
@@ -259,7 +259,7 @@ func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationMa
 	m := &DefaultFederationManager{
 		httpClient:        http.DefaultClient,
 		clientCache:       make(map[string]*oauthClientCacheEntry),
-		idTokenValidators: make(map[string]*IDTokenValidator),
+		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
 		stateExpiry:       5 * time.Minute,
 		now:               time.Now,
@@ -1117,22 +1117,26 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 // (and resolving the JWKS URL from the provider config or OIDC discovery) on
 // first use. Each provider has its own issuer/JWKS/clientID.
 func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provider *ExternalProvider) (*IDTokenValidator, error) {
+	key := providerCacheKey(provider.TenantID, provider.ID)
+	trust := idTokenTrustKey(provider)
+
 	m.idTokenValidatorsMu.RLock()
-	v, ok := m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)]
+	entry, ok := m.idTokenValidators[key]
 	m.idTokenValidatorsMu.RUnlock()
-	if ok {
-		return v, nil
+	if ok && entry.trust == trust {
+		return entry.validator, nil
 	}
 
-	// Resolve the JWKS URL: explicit override, cached discovery, or fresh
-	// discovery from the issuer.
+	// Resolve the JWKS URL: explicit override, cached discovery for this
+	// issuer, or fresh discovery from the issuer.
 	jwksURL := provider.JWKSURL
 	if jwksURL == "" {
 		m.clientCacheMu.RLock()
-		entry, cached := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
+		cachedEntry, cached := m.clientCache[key]
 		m.clientCacheMu.RUnlock()
-		if cached && entry.discovery != nil {
-			jwksURL = entry.discovery.JwksURI
+		if cached && cachedEntry.discovery != nil &&
+			strings.TrimSuffix(cachedEntry.discovery.Issuer, "/") == strings.TrimSuffix(provider.IssuerURL, "/") {
+			jwksURL = cachedEntry.discovery.JwksURI
 		}
 	}
 	// If still unknown, the validator discovers it lazily from the issuer.
@@ -1150,15 +1154,30 @@ func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provide
 			"failed to build ID token validator", err)
 	}
 
+	// Reuse a validator stored concurrently only when it was built for the
+	// same trust configuration; otherwise this one replaces it.
 	m.idTokenValidatorsMu.Lock()
-	if existing, ok := m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)]; ok {
-		validator = existing
+	if existing, ok := m.idTokenValidators[key]; ok && existing.trust == trust {
+		validator = existing.validator
 	} else {
-		m.idTokenValidators[providerCacheKey(provider.TenantID, provider.ID)] = validator
+		m.idTokenValidators[key] = &idTokenValidatorEntry{validator: validator, trust: trust}
 	}
 	m.idTokenValidatorsMu.Unlock()
 
 	return validator, nil
+}
+
+// idTokenValidatorEntry binds a cached ID-token validator to the provider
+// trust configuration it was built for.
+type idTokenValidatorEntry struct {
+	validator *IDTokenValidator
+	trust     string
+}
+
+// idTokenTrustKey identifies the provider fields an ID-token validator trusts:
+// a change to any of them (e.g. on another node) forces a rebuild.
+func idTokenTrustKey(provider *ExternalProvider) string {
+	return provider.IssuerURL + "\x00" + provider.ClientID + "\x00" + provider.JWKSURL
 }
 
 // processAuthentication handles user provisioning, account linking, and
