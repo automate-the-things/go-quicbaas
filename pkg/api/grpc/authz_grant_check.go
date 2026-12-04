@@ -56,8 +56,19 @@ func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthor
 		}
 		return nil
 	})
-	ctx = iam.WithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
-	return context.WithValue(ctx, grantCheckerKey{}, check)
+	return ContextWithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
+}
+
+// ContextWithCallerGrantDecider binds decide to ctx as the decider of the
+// further permissions a request's own fields demand: both for this package's
+// handlers (requireCallerGrant) and for iam (iam.RequireCallerGrant). A nil
+// decide binds nothing, so every grant-gated request is refused.
+func ContextWithCallerGrantDecider(ctx context.Context, decide iam.CallerGrantDecider) context.Context {
+	if decide == nil {
+		return ctx
+	}
+	ctx = iam.WithCallerGrantDecider(ctx, decide)
+	return context.WithValue(ctx, grantCheckerKey{}, grantChecker(decide))
 }
 
 // requireCallerGrant decides resource:action for the caller of the current
