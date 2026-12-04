@@ -614,11 +614,12 @@ func (p *publisher) mergeFailure(plan, inWorktree publishPlan, base string, resu
 	conflicts, probeErr := p.conflictPaths(inWorktree)
 	if probeErr == nil && len(conflicts) > 0 {
 		return &MergeResultConflictError{
-			TaskID: p.taskID,
-			Branch: plan.Branch,
-			Base:   gitRemote + "/" + plan.Base,
-			Paths:  conflicts,
-			Output: strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			TaskID:   p.taskID,
+			Branch:   plan.Branch,
+			Base:     gitRemote + "/" + plan.Base,
+			Paths:    conflicts,
+			Output:   strings.TrimSpace(result.Stderr + "\n" + result.Stdout),
+			ExitCode: result.ExitCode,
 		}
 	}
 	failed := &PublishCommandError{

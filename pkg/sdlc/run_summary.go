@@ -150,7 +150,7 @@ func summarizeRun(in runSummaryInput) RunSummary {
 	case errors.As(in.Err, &conflict):
 		s.Cause, s.Stage = "merge_conflict", StageVerification
 		s.ConflictCount = len(conflict.Paths)
-		s.Git = &RunSummaryGit{Subcommand: "merge", ExitCode: 0, WithheldBytes: len(conflict.Output)}
+		s.Git = &RunSummaryGit{Subcommand: "merge", ExitCode: conflict.ExitCode, WithheldBytes: len(conflict.Output)}
 		s.AuditRecord = auditMergeConflict
 	case errors.As(in.Err, &publish):
 		s.Cause, s.Stage = "publish_failed", StagePullRequest

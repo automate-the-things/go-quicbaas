@@ -1501,6 +1501,10 @@ type MergeResultConflictError struct {
 	// Output is what the merge said, verbatim. Error() renders a scrubbed
 	// tail of it; everything else that reads it must scrub it too.
 	Output string
+
+	// ExitCode is git's exit status for the merge that conflicted, as the
+	// run summary reports it. Error() does not render it.
+	ExitCode int
 }
 
 // Error implements the error interface. It names the branch, the base and the
