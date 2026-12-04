@@ -218,6 +218,47 @@ func TestMarkHalted_RecoversAStaleClaim(t *testing.T) {
 	}
 }
 
+func TestRecover_LeavesAClaimThatSettledAfterTheScan(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	f.launcher.onLaunch = func(context.Context) error {
+		f.guard.setLoseSwaps(true) // the final write is lost
+		return nil
+	}
+	if _, err := f.plane.Restart(ctx, "acme", "web"); err == nil {
+		t.Fatal("restart: want the lost settlement write")
+	}
+	f.guard.setLoseSwaps(false)
+	f.launcher.onLaunch = nil
+	f.advance(DefaultStaleClaim + time.Second)
+	scanned, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || scanned.State != StateTransitioning {
+		t.Fatalf("scanned = %+v, %v", scanned, err)
+	}
+
+	// The verb settles between Recover's scan and its recover step.
+	cur, err := f.plane.store.load(ctx, "test", "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := *cur.svc
+	settled.State, settled.Verb, settled.UpdatedAt = StateRunning, "", f.now()
+	if _, err := f.plane.store.swap(ctx, "test", cur, &settled); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.plane.recoverStale(ctx, scanned, f.now().Add(-DefaultStaleClaim))
+	wantErr(t, err, ErrConflict)
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || svc.State != StateRunning {
+		t.Fatalf("a settled service was halted by recovery: %+v, %v", svc, err)
+	}
+	got, err := f.plane.Recover(ctx)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("recover = %v, %v", got, err)
+	}
+}
+
 func TestDeploy_ALostSettlementKeepsEveryGrantForUndeploy(t *testing.T) {
 	f := newFixture(t)
 	f.launcher.onLaunch = func(context.Context) error {
