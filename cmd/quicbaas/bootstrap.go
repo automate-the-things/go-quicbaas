@@ -127,15 +127,32 @@ type BootstrapAutoRequest struct {
 // AutoFetch result so the CLI can render either a CA bundle PEM or a
 // human-readable status.
 type BootstrapAutoResponse struct {
-	// Method is the bootstrap method that succeeded (echoes input for
-	// non-auto runs; for auto it is one of dane/noise/spki/direct).
-	Method string `json:"method"`
+	// Method is the bootstrap method that established trust. It is set
+	// only for a non-auto run, where it is the requested method: go-xkms's
+	// CABundle does not report which method an auto run used, so for auto
+	// it is empty rather than a guess.
+	Method string `json:"method,omitempty"`
+
+	// RequestedMethod is the method the caller asked for (auto included).
+	RequestedMethod string `json:"requested_method"`
 
 	// CABundlePEM is the discovered CA bundle, PEM-encoded.
 	CABundlePEM string `json:"ca_bundle_pem,omitempty"`
 
 	// SPKIPin is the SPKI pin observed during the bootstrap (audit only).
 	SPKIPin string `json:"spki_pin,omitempty"`
+}
+
+// bootstrapMethodUnreported is what the CLI prints for an auto run, whose
+// succeeding method the SDK does not report.
+const bootstrapMethodUnreported = "auto (method not reported)"
+
+// displayMethod is the method line the CLI prints for resp.
+func (r *BootstrapAutoResponse) displayMethod() string {
+	if r.Method == "" && r.RequestedMethod == string(trustbootstrap.ModeAuto) {
+		return bootstrapMethodUnreported
+	}
+	return r.Method
 }
 
 // BootstrapClient is the SDK surface needed by 'quicbaas bootstrap'.
@@ -219,7 +236,11 @@ func (sdkBootstrapClient) BootstrapAuto(ctx context.Context, req *BootstrapAutoR
 	if bundle == nil {
 		return nil, &BootstrapEmptyBundleError{Method: req.Method}
 	}
-	resp := &BootstrapAutoResponse{Method: req.Method, CABundlePEM: string(bundle.PEM)}
+	resp := &BootstrapAutoResponse{RequestedMethod: req.Method, CABundlePEM: string(bundle.PEM)}
+	// go-xkms's CABundle does not say which method an auto run used.
+	if req.Method != string(trustbootstrap.ModeAuto) {
+		resp.Method = req.Method
+	}
 	if req.Method == string(trustbootstrap.ModeSPKI) {
 		// The pin the bundle was verified against.
 		resp.SPKIPin = req.SPKIPin
@@ -456,15 +477,16 @@ func formatBootstrapAutoResponse(resp *BootstrapAutoResponse, format string, w i
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(map[string]interface{}{
-			"method":        resp.Method,
-			"ca_bundle_pem": resp.CABundlePEM,
-			"spki_pin":      resp.SPKIPin,
+			"method":           resp.displayMethod(),
+			"requested_method": resp.RequestedMethod,
+			"ca_bundle_pem":    resp.CABundlePEM,
+			"spki_pin":         resp.SPKIPin,
 		})
 	case cli.OutputFormatTable:
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		fmt.Fprintf(tw, "BOOTSTRAP RESULT\n")
 		fmt.Fprintf(tw, "%s\n", strings.Repeat("=", 60))
-		fmt.Fprintf(tw, "Method:\t%s\n", resp.Method)
+		fmt.Fprintf(tw, "Method:\t%s\n", resp.displayMethod())
 		if resp.SPKIPin != "" {
 			fmt.Fprintf(tw, "SPKI Pin:\t%s\n", resp.SPKIPin)
 		}
@@ -473,7 +495,7 @@ func formatBootstrapAutoResponse(resp *BootstrapAutoResponse, format string, w i
 		}
 		return tw.Flush()
 	default:
-		fmt.Fprintf(w, "Method: %s\n", resp.Method)
+		fmt.Fprintf(w, "Method: %s\n", resp.displayMethod())
 		if resp.SPKIPin != "" {
 			fmt.Fprintf(w, "SPKI Pin: %s\n", resp.SPKIPin)
 		}

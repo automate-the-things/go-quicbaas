@@ -339,6 +339,33 @@ func TestBootstrapAuto_SDKClient_DirectHasDirectConfig(t *testing.T) {
 	assert.NotNil(t, cfg.Direct)
 }
 
+// TestBootstrapAuto_ReportsOnlyTheMethodItKnows: go-xkms's CABundle does not
+// report which method an auto run used, so the CLI says so instead of
+// claiming "auto" established trust; a non-auto run reports its method.
+func TestBootstrapAuto_ReportsOnlyTheMethodItKnows(t *testing.T) {
+	t.Run("auto", func(t *testing.T) {
+		captureFetch(t)
+		out, err := runBootstrapVerb(t, "auto", "--server-url", "https://kms.example.com:8443")
+		require.NoError(t, err)
+		assert.Contains(t, out, bootstrapMethodUnreported)
+	})
+	t.Run("spki", func(t *testing.T) {
+		captureFetch(t)
+		out, err := runBootstrapVerb(t, "spki",
+			"--server-url", "https://kms.example.com:8443",
+			"--spki-pin", strings.Repeat("0f", 32))
+		require.NoError(t, err)
+		assert.Contains(t, out, "spki")
+		assert.NotContains(t, out, "method not reported")
+	})
+	t.Run("response fields", func(t *testing.T) {
+		auto := &BootstrapAutoResponse{RequestedMethod: "auto"}
+		assert.Equal(t, bootstrapMethodUnreported, auto.displayMethod())
+		spki := &BootstrapAutoResponse{Method: "spki", RequestedMethod: "spki"}
+		assert.Equal(t, "spki", spki.displayMethod())
+	})
+}
+
 // TestBootstrapAuto_RequiresServerURL: no --server-url is refused before
 // any fetch.
 func TestBootstrapAuto_RequiresServerURL(t *testing.T) {
