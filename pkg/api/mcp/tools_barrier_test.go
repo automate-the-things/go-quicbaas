@@ -236,6 +236,7 @@ func newBarrierTestRegistry(t *testing.T, fake service.BarrierServicer) *ToolReg
 func TestBarrierTools_ForwardPINs(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeBarrierService{
+		status:       &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"},
 		shamirInit:   &transport.BarrierInitializeShamirResponse{},
 		rekey:        &transport.BarrierRekeyResponse{},
 		recoveryKeys: &transport.BarrierRecoveryKeysResponse{},

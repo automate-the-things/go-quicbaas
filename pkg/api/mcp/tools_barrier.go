@@ -190,7 +190,7 @@ func (r *ToolRegistry) registerBarrierTools() {
 				},
 				"barrier_strategy": map[string]interface{}{
 					"type":        "string",
-					"description": "Optional barrier strategy: none, software or shamir.",
+					"description": "Optional; must equal the node configured barrier strategy (see qrdb_barrier_status); a different value is refused.",
 				},
 				"so_pin":   barrierSOPinSchema,
 				"user_pin": barrierUserPinSchema,

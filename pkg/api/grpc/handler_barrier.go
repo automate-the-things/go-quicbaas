@@ -143,7 +143,11 @@ func (s *BarrierServer) BarrierInitialize(ctx context.Context, req *pb.BarrierIn
 	}
 	secret := req.GetSecret()
 	defer secure.Wipe(secret)
-	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{Secret: secret}); err != nil {
+	if err := s.barrierSvc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
+		Secret:  secret,
+		SOPin:   req.GetSoPin(),
+		UserPin: req.GetUserPin(),
+	}); err != nil {
 		return nil, mapBarrierError(err)
 	}
 	return &emptypb.Empty{}, nil
@@ -222,6 +226,8 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 		Secret:      secret,
 		Threshold:   int(req.GetThreshold()),
 		TotalShares: int(req.GetTotalShares()),
+		SOPin:       req.GetSoPin(),
+		UserPin:     req.GetUserPin(),
 	})
 	if err != nil {
 		return nil, mapBarrierError(err)

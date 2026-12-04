@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -53,7 +54,9 @@ type BarrierServicer interface {
 	// BarrierStrategy reach the qrdb client. The caller owns req.Secret and
 	// may wipe it as soon as the call returns; nothing below this seam
 	// retains the slice. PINs on initialize are accepted only on a
-	// never-initialized barrier with no SO PIN set.
+	// never-initialized barrier with no SO PIN set. A non-empty
+	// BarrierStrategy must equal the node's configured strategy; otherwise
+	// the call is refused and nothing is forwarded.
 	BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error
 
 	// BarrierUnseal unseals the barrier with a single passphrase. The caller
@@ -155,6 +158,40 @@ func (s *BarrierService) refuseInitializePINs(ctx context.Context, soPIN, userPI
 	return nil
 }
 
+// BarrierStrategyMismatchError reports an initialize that requested a barrier
+// strategy other than the one the node is configured with.
+type BarrierStrategyMismatchError struct {
+	Requested  string
+	Configured string
+}
+
+// Error implements the error interface.
+func (e *BarrierStrategyMismatchError) Error() string {
+	return fmt.Sprintf("barrier initialize: requested strategy %q does not match the configured strategy %q", e.Requested, e.Configured)
+}
+
+// refuseStrategyMismatch refuses an initialize whose requested strategy
+// differs from the node's configured strategy. An empty request strategy is
+// accepted without a status call. It fails closed: a nil status response is a
+// refusal, and a status error is returned.
+func (s *BarrierService) refuseStrategyMismatch(ctx context.Context, requested string) error {
+	if requested == "" {
+		return nil
+	}
+	status, err := s.client.BarrierStatus(ctx)
+	if err != nil {
+		return err
+	}
+	configured := ""
+	if status != nil {
+		configured = status.Strategy
+	}
+	if status == nil || configured != requested {
+		return &dberrors.QBError{Code: dberrors.ErrInvalidInput, Op: "barrier.Initialize", Err: &BarrierStrategyMismatchError{Requested: requested, Configured: configured}}
+	}
+	return nil
+}
+
 // BarrierService implements BarrierServicer by delegating to a
 // transport.BarrierClient from the go-qrdb SDK. The client field is allowed
 // to be nil during early boot; every method short-circuits with
@@ -213,7 +250,10 @@ func (s *BarrierService) BarrierStatus(ctx context.Context) (*transport.BarrierS
 // barrier on first boot, so a subsequent explicit init call from the CLI is
 // idempotent — ErrAlreadyInitialized is treated as success rather than
 // surfaced as an error to the caller. PINs on initialize are accepted only on
-// a never-initialized barrier with no SO PIN set.
+// a never-initialized barrier with no SO PIN set. A requested BarrierStrategy
+// must equal the node's configured strategy; a different one is refused with
+// ErrInvalidInput, because the barrier backend does not switch strategy per
+// request. An empty BarrierStrategy uses the configured one.
 func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
 	if s.client == nil {
 		return &BarrierServiceMissingError{}
@@ -224,6 +264,9 @@ func (s *BarrierService) BarrierInitialize(ctx context.Context, req *transport.B
 			return err
 		}
 		carriesPIN = req.SOPin != "" || req.UserPin != ""
+		if err := s.refuseStrategyMismatch(ctx, req.BarrierStrategy); err != nil {
+			return err
+		}
 	}
 	if err := s.client.BarrierInitialize(ctx, req); err != nil {
 		if !carriesPIN && isAlreadyInitializedError(err) {
