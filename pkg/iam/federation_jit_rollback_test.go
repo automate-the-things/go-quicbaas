@@ -16,7 +16,9 @@ package iam
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -89,6 +91,55 @@ func TestJITRefusedAtLinkWrite_RemovesUserAndRetrySucceeds(t *testing.T) {
 			require.Equal(t, user.ID, link.UserID)
 		})
 	}
+}
+
+// TestJITRefusedLink_KeepsUserLinkedByConcurrentLogin pins that a JIT login
+// whose link write is refused keeps the provisioned user when a concurrent
+// login has linked that user in the meantime.
+func TestJITRefusedLink_KeepsUserLinkedByConcurrentLogin(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	links := &hookedLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit"
+	provider.AutoProvision = true
+	provider.AllowLinking = false
+	loaded := persistTestProvider(t, providers, provider)
+
+	var hookErr error
+	ran := false
+	links.beforeCreate = func() {
+		if ran {
+			return
+		}
+		ran = true
+		user, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+		if err != nil {
+			hookErr = err
+			return
+		}
+		now := time.Now()
+		hookErr = links.MemoryFederationStorage.CreateLink(ctx, &FederatedIdentity{
+			ID: "l-winner", UserID: user.ID, TenantID: "tenant1", ProviderID: loaded.ID,
+			ExternalID: "jit-user", ProviderCreated: loaded.Created, Created: now, Updated: now,
+		})
+	}
+
+	claims := map[string]interface{}{"sub": "jit-user", "email": "jit@example.com", "email_verified": true}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	_, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.Error(t, err)
+	require.True(t, ran)
+	require.NoError(t, hookErr)
+
+	user, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+	require.NoError(t, err, "the user another login linked must stay")
+	winner, err := links.GetLink(ctx, "l-winner")
+	require.NoError(t, err)
+	assert.Equal(t, user.ID, winner.UserID)
 }
 
 // TestJITUserIndexWriteFails_RollbackLeavesNoLinkAndRetrySucceeds pins that a
