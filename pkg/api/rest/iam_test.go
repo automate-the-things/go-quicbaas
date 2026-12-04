@@ -1437,7 +1437,7 @@ func TestDeep_DisableMFA_NilManager(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/mfa", strings.NewReader(`{"user_id":"u1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.DisableMFA(w, r)
+	h.DisableMFA(w, asAccountOwner(r))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -1447,7 +1447,7 @@ func TestDeep_DisableMFA_ManagerError(t *testing.T) {
 	r := httptest.NewRequest(http.MethodDelete, "/mfa", strings.NewReader(`{"user_id":"u1"}`))
 	r = withChiParams(r, map[string]string{"tenant_id": "t1", "user_id": "30001"})
 	w := httptest.NewRecorder()
-	h.DisableMFA(w, r)
+	h.DisableMFA(w, asAccountOwner(r))
 	assert.NotEqual(t, http.StatusOK, w.Code)
 }
 

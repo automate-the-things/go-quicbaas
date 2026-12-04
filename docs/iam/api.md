@@ -1028,7 +1028,7 @@ no TOTP factor. The routes are per user under
 | Route | Handler | Body → response | Permission |
 |---|---|---|---|
 | `GET …/mfa/` | `GetMFAStatus` | → `MFAStatus` | `users:read` |
-| `DELETE …/mfa/` | `DisableMFA` | — | `users:delete` |
+| `DELETE …/mfa/` | `DisableMFA` | — | `users:delete`, plus `tenants:delete` for another user's account |
 | `POST …/mfa/enroll` | `BeginMFAEnrollment` | `MFAEnrollRequest` → `MFAEnrollResponse` (`enrollment_id`, `qr_code_uri`, `secret`, `expires_at`) | `users:update`, plus `tenants:create` for another user's account |
 | `POST …/mfa/verify` | `CompleteMFAEnrollment` | `MFAVerifyRequest` (`code`, `enrollment_id`) → `MFAVerifyResponse` | `users:update`, plus `tenants:create` for another user's account |
 | `DELETE …/mfa/enroll/{enrollment_id}` | `CancelMFAEnrollment` | — | `users:delete` |
@@ -1047,11 +1047,13 @@ reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
 `tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
 other route there to the `users:*` rule (#341).
 
-Two handlers also check a tenant grant beyond the route's. Enrolling
+Three handlers also check a tenant grant beyond the route's. Enrolling
 (`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
 another user's account also needs `tenants:create` in the URL tenant, because
 enrollment hands out that account's TOTP secret; a user acting on their own
-account needs only `users:update`. Admin session creation
+account needs only `users:update`. Disabling MFA (`DELETE …/mfa/`) for
+another user's account also needs `tenants:delete` in the URL tenant; a user
+disabling their own needs only `users:delete`. Admin session creation
 (`POST …/sessions/`, `CreateSession`) needs `tenants:create` in the URL tenant
 for every caller.
 
