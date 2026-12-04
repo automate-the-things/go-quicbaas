@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -260,7 +261,7 @@ func (s *leaderRetryClientStream) SendMsg(m any) error {
 	}
 	s.mu.Unlock()
 	err := cs.SendMsg(m)
-	if err == io.EOF && rec {
+	if errors.Is(err, io.EOF) && rec {
 		// The stream ended; the next RecvMsg reports its status and, if it
 		// is the leader election, replays this message on a new stream.
 		return nil
@@ -306,7 +307,7 @@ func (s *leaderRetryClientStream) reopen() (grpc.ClientStream, error) {
 	s.mu.Unlock()
 	for _, m := range sent {
 		if err := next.SendMsg(m); err != nil {
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				// The next RecvMsg reports the stream's status.
 				return next, nil
 			}
