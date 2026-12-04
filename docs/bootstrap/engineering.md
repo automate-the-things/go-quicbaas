@@ -99,9 +99,13 @@ the admin in place of the undelivered one, writes the bundle (certificate and
 private key) to the data directory, and only then writes the grant. Restarting
 after an undelivered credential is therefore the remedy; do not wipe.
 
-Only if that reissue still delivers nothing (for example no data directory to
-write the bundle to) does the boot fail with `AdminBundleNotDeliveredError`,
-and wiping and re-bootstrapping is the remedy then. A CA-less deployment is
+With no data directory to write the bundle to, the boot fails with
+`ErrNoDataDirForAdminBundle` (`first-boot: storage.data_dir is required to
+write the admin bundle`) before the grant is written. Do not wipe: set
+`storage.data_dir` and restart, and the re-entry reissues the credential and
+delivers it. Only a CA-backed boot that still delivers no bundle with a data
+directory set fails with `AdminBundleNotDeliveredError`; that is the one case
+where wiping and re-bootstrapping is the remedy. A CA-less deployment is
 unaffected — there was never a certificate to deliver, and that is its
 completed state.
 
