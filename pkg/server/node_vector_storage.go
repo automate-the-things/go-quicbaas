@@ -247,7 +247,7 @@ func (n *nodeVectorStorage) ScanNamespace(ctx context.Context, namespace string,
 	// and the read covers the page; concurrent callers share one read. The
 	// read is shared, so it is sliced here and never written to. A listing
 	// reads best effort while writes continue; an index rebuild reads
-	// strictly through ScanAllVectors or ScanAllVectorsCovered.
+	// strictly through ScanAllVectors with its write pause (VectorScanOptions.PauseTrackedWrites).
 	//
 	// The pinned go-qrdb does not move a namespace's update time on vector
 	// writes, so a write by another client that keeps the count (a delete
@@ -301,7 +301,7 @@ func offsetPage(all []*qrdbtransport.VectorData, offset, limit int) []*qrdbtrans
 // InvalidateScan records a write of namespace that already ended, for a
 // caller that wrote the namespace through another client of the node: the
 // namespace's write revision changes and its scan snapshots are dropped.
-func (n *nodeVectorStorage) InvalidateScan(namespace string) { n.snapshots.beginWrite(namespace)() }
+func (n *nodeVectorStorage) InvalidateScan(namespace string) { n.snapshots.wrote(namespace) }
 
 // BeginVectorWrite records a write of namespace made through another
 // client of the node, so a full scan that overlaps it is not accepted.
@@ -312,17 +312,29 @@ func (n *nodeVectorStorage) BeginVectorWrite(namespace string) func() {
 // ScanAllVectors returns every vector of a namespace once each, ordered by ID,
 // from one listAllVectors read. It includes embeddings and metadata unless
 // opts says otherwise; opts' paging fields are ignored.
+//
+// With opts.PauseTrackedWrites, a scan that has not converged after
+// nodeScanPauseAfter passes holds the namespace's writes made through this
+// node (see vectorScanSnapshots.pause) while it confirms, for at most
+// nodeScanMaxPause, so it completes under sustained writes through the node;
+// the caller must cover the writes before and after the pause itself, as an
+// index rebuild does with its replay log. Writers that bypass this node are
+// not held and can still exhaust the passes (errIncompleteVectorScan).
 func (n *nodeVectorStorage) ScanAllVectors(ctx context.Context, namespace string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 	req := &qrdbtransport.ListVectorsRequest{
 		Namespace:       namespace,
 		IncludeVectors:  true,
 		IncludeMetadata: true,
 	}
+	pauseAfter := -1
 	if opts != nil {
 		req.IncludeVectors = opts.IncludeVectors
 		req.IncludeMetadata = opts.IncludeMetadata
+		if opts.PauseTrackedWrites {
+			pauseAfter = nodeScanPauseAfter
+		}
 	}
-	all, err := listAllVectors(ctx, n.vector(), req, &n.snapshots)
+	all, err := listAllVectorsPaused(ctx, n.vector(), req, &n.snapshots, pauseAfter)
 	if err != nil {
 		return nil, err
 	}
@@ -339,6 +351,17 @@ const nodeScanMaxPasses = 32
 // errIncompleteVectorScan reports that listAllVectors could not read every
 // vector the namespace holds within nodeScanMaxPasses passes.
 var errIncompleteVectorScan = errors.New("vector scan did not return every vector in the namespace")
+
+// nodeScanPauseAfter is the pass at which a scan asked to pause tracked
+// writes pauses them, and nodeScanMaxPause the longest a pause holds writes.
+const (
+	nodeScanPauseAfter = 2
+	nodeScanMaxPause   = 10 * time.Second
+)
+
+// errScanPauseTimeout reports that a write pause could not wait out the
+// writes in flight within its bound.
+var errScanPauseTimeout = errors.New("vector scan write pause timed out waiting for writes in flight")
 
 // listAllVectors returns every vector of a namespace once each, ordered by ID.
 //
@@ -380,8 +403,23 @@ var errIncompleteVectorScan = errors.New("vector scan did not return every vecto
 // passes the end of a namespace that shrank between requests, qrdb restarts
 // from the first vector with an ever larger cursor, so the pass would
 // otherwise never end. The context is checked before every request.
+//
+// listAllVectors never pauses writes, so writes through this node that keep
+// arriving faster than one pass exhaust its passes. listAllVectorsPaused with
+// pauseAfter >= 0 pauses the namespace's tracked writes at that pass (see
+// vectorScanSnapshots.pause), discards what it read and confirms the scan
+// while no tracked write runs; the pause lasts at most nodeScanMaxPause, and
+// a pause that cannot wait out the writes in flight is skipped. Writers that
+// bypass this node are never paused and can still exhaust the passes.
 func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, writes *vectorScanSnapshots) ([]*qrdbtransport.VectorData, error) {
+	return listAllVectorsPaused(ctx, vc, req, writes, -1)
+}
+
+// listAllVectorsPaused is listAllVectors that pauses writes's tracked writes
+// of the namespace at pass pauseAfter (never when pauseAfter < 0).
+func listAllVectorsPaused(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, writes *vectorScanSnapshots, pauseAfter int) ([]*qrdbtransport.VectorData, error) {
 	count, distinct := -1, -1
+	paused := false
 	var nsUpdated int64
 	var seen map[uint64]struct{}
 	var all []*qrdbtransport.VectorData
@@ -398,6 +436,20 @@ func listAllVectors(ctx context.Context, vc qrdbtransport.VectorClient, req *qrd
 	for pass := 0; pass < nodeScanMaxPasses; pass++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if pauseAfter >= 0 && writes != nil && pass == pauseAfter && !paused {
+			resume, err := writes.pause(ctx, req.Namespace)
+			switch {
+			case err == nil:
+				paused = true
+				defer resume()
+				// Confirm from scratch while no tracked write runs.
+				seen = nil
+			case errors.Is(err, errScanPauseTimeout):
+				// A write in flight outlasted the bound: carry on unpaused.
+			default:
+				return nil, err
+			}
 		}
 		if r, quiet := writes.revision(req.Namespace); seen == nil || r != rev || !quiet {
 			// A write began or ended since these vectors were read, or one is
@@ -538,7 +590,7 @@ func isVectorNotFound(err error) bool {
 // only the window lowest of them keep their payload. A listing's read is best
 // effort under concurrent writes: it may hold a vector deleted during the read
 // or miss one added after its pass. An index rebuild reads through
-// ScanAllVectors or ScanAllVectorsCovered instead.
+// ScanAllVectors with its write pause (VectorScanOptions.PauseTrackedWrites) instead.
 func listVectorsForListing(ctx context.Context, vc qrdbtransport.VectorClient, req *qrdbtransport.ListVectorsRequest, window int) ([]*qrdbtransport.VectorData, bool, error) {
 	seen := make(map[uint64]struct{})
 	kept := &vectorIDMaxHeap{}
@@ -680,7 +732,7 @@ type vectorSnapshotRead struct {
 // the page asked for; every write through the node drops the namespace's
 // snapshots. Concurrent callers that miss share one read. Snapshots are read
 // best effort for listings; index rebuilds read strictly through
-// listAllVectors or ScanAllVectorsCovered. The zero value is ready to use.
+// listAllVectors with its write pause (VectorScanOptions.PauseTrackedWrites). The zero value is ready to use.
 type vectorScanSnapshots struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -696,6 +748,9 @@ type vectorScanSnapshots struct {
 	writes map[string]*namespaceWrites
 	// seq is the last revision handed out; it only grows.
 	seq uint64
+	// maxPause bounds how long a pause holds writes; zero means
+	// nodeScanMaxPause.
+	maxPause time.Duration
 }
 
 func (s *vectorScanSnapshots) clock() time.Time {
@@ -839,17 +894,28 @@ func (s *vectorScanSnapshots) drop(namespace string) {
 // namespaceWrites is the write state of one namespace that a full scan
 // checks: rev changes when a write begins and when it ends, inflight counts
 // the writes begun and not yet ended, and scans the scans watching it.
+// paused is non-nil while a scan pauses the namespace's writes; it is closed
+// when the pause ends.
 type namespaceWrites struct {
 	rev      uint64
 	inflight int
 	scans    int
+	paused   chan struct{}
 }
 
-// beginWrite records that a write of namespace starts. The returned func
-// records its end and drops the namespace's snapshots; it acts once.
+// beginWrite records that a write of namespace starts, after waiting out a
+// pause of the namespace's writes (see pause). The returned func records its
+// end and drops the namespace's snapshots; it acts once.
 func (s *vectorScanSnapshots) beginWrite(namespace string) func() {
 	s.mu.Lock()
 	w := s.writesOf(namespace)
+	for w.paused != nil {
+		ch := w.paused
+		s.mu.Unlock()
+		<-ch
+		s.mu.Lock()
+		w = s.writesOf(namespace)
+	}
 	s.seq++
 	w.rev = s.seq
 	w.inflight++
@@ -872,6 +938,101 @@ func (s *vectorScanSnapshots) beginWrite(namespace string) func() {
 // watch keeps namespace's write state for a scan until the returned func
 // runs, so a write during the scan always moves the revision the scan
 // read under. A nil s tracks nothing and returns a no-op func.
+// wrote records a write of namespace that has already ended, as beginWrite
+// followed by its done func would, but never waits on a pause and leaves the
+// writes in flight alone.
+func (s *vectorScanSnapshots) wrote(namespace string) {
+	s.mu.Lock()
+	w := s.writesOf(namespace)
+	s.seq++
+	w.rev = s.seq
+	s.gen++
+	s.seq++
+	w.rev = s.seq
+	s.reclaimLocked(namespace, w)
+	s.mu.Unlock()
+	s.drop(namespace)
+}
+
+// pause holds the writes of namespace made through beginWrite: once it
+// returns, a beginWrite waits until resume runs, and no write is in flight.
+// A pause already set is waited out first. pause waits for the writes in
+// flight to end; if ctx ends or the bound (maxPause, else nodeScanMaxPause)
+// passes first, it resumes and returns ctx's error or errScanPauseTimeout. A
+// pause also resumes on its own once the bound has passed, so a writer never
+// waits longer than that. resume acts once.
+func (s *vectorScanSnapshots) pause(ctx context.Context, namespace string) (func(), error) {
+	bound := s.maxPause
+	if bound <= 0 {
+		bound = nodeScanMaxPause
+	}
+	deadline := time.Now().Add(bound)
+	s.mu.Lock()
+	w := s.writesOf(namespace)
+	// Keep w for the whole pause, so a beginWrite finds its channel.
+	w.scans++
+	for w.paused != nil {
+		ch := w.paused
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			s.mu.Lock()
+			w.scans--
+			s.reclaimLocked(namespace, w)
+			s.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		s.mu.Lock()
+	}
+	ch := make(chan struct{})
+	w.paused = ch
+	s.mu.Unlock()
+	var once sync.Once
+	resume := func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if w.paused == ch {
+				w.paused = nil
+			}
+			close(ch)
+			w.scans--
+			s.reclaimLocked(namespace, w)
+			s.mu.Unlock()
+		})
+	}
+	timer := time.AfterFunc(bound, resume)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		s.mu.Lock()
+		idle, held := w.inflight == 0, w.paused == ch
+		s.mu.Unlock()
+		if !held {
+			// The bound passed before the writes in flight ended.
+			return nil, errScanPauseTimeout
+		}
+		if idle {
+			return func() {
+				timer.Stop()
+				resume()
+			}, nil
+		}
+		if !time.Now().Before(deadline) {
+			timer.Stop()
+			resume()
+			return nil, errScanPauseTimeout
+		}
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			resume()
+			return nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
 func (s *vectorScanSnapshots) watch(namespace string) func() {
 	if s == nil {
 		return func() {}
