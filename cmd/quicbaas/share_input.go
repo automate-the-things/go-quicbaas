@@ -34,10 +34,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
-// maxSharesFileBytes caps a --shares-file read. It is far above any real
-// quorum (255 shares of a few hundred bytes each), so the whole file fits
-// one protected allocation.
-const maxSharesFileBytes = 64 << 10
+// maxShareLineBytes caps one line of a --shares-file. The file is streamed
+// line by line through one protected buffer of this size, so comments and
+// blank lines never count toward a whole-file limit; only a single line
+// longer than this (far above any real share) is refused.
+const maxShareLineBytes = 64 << 10
 
 // resolvedShares holds each share or recovery key in protected memory, in
 // input order.
@@ -109,8 +110,9 @@ func resolveShares(argv *[]string, sharesFile, op string) (resolvedShares, func(
 // readSharesFile reads one share per line from path. Blank lines and
 // '#' comments are skipped. The literal path "-" reads from stdin. op names
 // the invoking verb and rides on the returned errors. The input never
-// leaves protected memory: the whole file is read into one protected
-// buffer (capped at maxSharesFileBytes) and each share copied into its own.
+// leaves protected memory: the file is streamed through one protected line
+// buffer (a line is capped at maxShareLineBytes) and each share copied into
+// its own.
 // The returned release destroys the share buffers and is never nil.
 func readSharesFile(path, op string) (resolvedShares, func(), error) {
 	noop := func() {}
@@ -126,9 +128,10 @@ func readSharesFile(path, op string) (resolvedShares, func(), error) {
 		src = f
 	}
 
-	// One byte over the cap, so a file of exactly the cap reads to EOF and
-	// a larger one is told apart.
-	scratch, err := secure.NewBuffer(maxSharesFileBytes + 1)
+	// The file is streamed through one protected line buffer, so only a
+	// single line is capped: comments and blank lines cost nothing. One
+	// byte over the cap holds a line of exactly the cap plus its newline.
+	scratch, err := secure.NewBuffer(maxShareLineBytes + 1)
 	if err != nil {
 		return nil, noop, errors.Wrapf(err, errors.ErrInternal, op,
 			"failed to move the shares into protected memory")
@@ -137,45 +140,65 @@ func readSharesFile(path, op string) (resolvedShares, func(), error) {
 
 	//secure:unborrowed allocates-protected the shares file is read straight into the scratch protected buffer.
 	dst := scratch.Bytes()
-	n := 0
-	for n < len(dst) {
-		m, rerr := src.Read(dst[n:])
-		n += m
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return nil, noop, &BarrierSharesFileError{Path: path, Op: op, Err: rerr}
-		}
-	}
-	if n > maxSharesFileBytes {
-		return nil, noop, &BarrierSharesFileError{Path: path, Op: op,
-			Err: fmt.Errorf("the file exceeds the %d-byte limit", maxSharesFileBytes)}
-	}
-
 	var shares resolvedShares
-	rest := dst[:n]
-	for len(rest) > 0 {
-		line := rest
-		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
-			line, rest = rest[:i], rest[i+1:]
-		} else {
-			rest = nil
-		}
+	fail := func(e error) (resolvedShares, func(), error) {
+		shares.release()
+		return nil, noop, e
+	}
+	// take keeps one share line; NewBufferFromBytes copies into its own
+	// locked allocation and wipes the source window.
+	take := func(line []byte) error {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] == '#' {
-			continue
+			return nil
 		}
-		// NewBufferFromBytes copies into its own locked allocation and
-		// wipes the source window; scratch.Destroy wipes the rest.
 		buf, err := secure.NewBufferFromBytes(line)
 		if err != nil {
-			shares.release()
-			return nil, noop, errors.Wrapf(err, errors.ErrInternal, op,
+			return errors.Wrapf(err, errors.ErrInternal, op,
 				"failed to move the shares into protected memory")
 		}
 		shares = append(shares, buf)
+		return nil
 	}
+
+	n := 0
+	eof := false
+	for !eof {
+		m, rerr := src.Read(dst[n:])
+		n += m
+		if rerr == io.EOF {
+			eof = true
+		} else if rerr != nil {
+			return fail(&BarrierSharesFileError{Path: path, Op: op, Err: rerr})
+		}
+		// Hand over every complete line, then move the partial tail to
+		// the front and wipe what it left behind.
+		start := 0
+		for {
+			i := bytes.IndexByte(dst[start:n], '\n')
+			if i < 0 {
+				break
+			}
+			if err := take(dst[start : start+i]); err != nil {
+				return fail(err)
+			}
+			start += i + 1
+		}
+		if start > 0 {
+			rem := copy(dst, dst[start:n])
+			clear(dst[rem:n])
+			n = rem
+		}
+		if n == len(dst) {
+			return fail(&BarrierSharesFileError{Path: path, Op: op,
+				Err: fmt.Errorf("a line exceeds the %d-byte limit", maxShareLineBytes)})
+		}
+	}
+	if err := take(dst[:n]); err != nil {
+		return fail(err)
+	}
+	clear(dst[:n])
+
 	if len(shares) == 0 {
 		return nil, noop, &BarrierSharesFileEmptyError{Path: path, Op: op}
 	}

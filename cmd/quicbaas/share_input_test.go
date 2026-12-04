@@ -129,18 +129,33 @@ func TestResolveShares_ReleaseWipesTheShares(t *testing.T) {
 
 // TestReadSharesFile_OverLimitIsRefused checks the read cap: one byte over
 // is refused with an error naming the limit, exactly the limit is accepted.
-func TestReadSharesFile_OverLimitIsRefused(t *testing.T) {
+func TestReadSharesFile_LongCommentsDoNotCount(t *testing.T) {
 	const op = "barrier unseal-shares"
-	line := strings.Repeat("s", 1023) + "\n"
-	atLimit := strings.Repeat(line, maxSharesFileBytes/len(line))
-	require.Len(t, atLimit, maxSharesFileBytes)
+	comment := "# " + strings.Repeat("c", 1021) + "\n"
+	comments := strings.Repeat(comment, maxShareLineBytes/len(comment)+8)
+	require.Greater(t, len(comments), maxShareLineBytes)
+	body := comments + "share-1\n\n" + comments + "share-2\n" + comments + "share-3"
 
-	shares, release, err := readSharesFile(writeSharesFile(t, atLimit), op)
+	shares, release, err := readSharesFile(writeSharesFile(t, body), op)
 	require.NoError(t, err)
 	defer release()
-	assert.Len(t, shares, maxSharesFileBytes/len(line))
+	require.Len(t, shares, 3)
+	for i, want := range []string{"share-1", "share-2", "share-3"} {
+		got := shares.fields()[i]
+		assert.Equal(t, want, got)
+	}
+}
 
-	_, rel, err := readSharesFile(writeSharesFile(t, atLimit+"x"), op)
+func TestReadSharesFile_OverLimitLineIsRefused(t *testing.T) {
+	const op = "barrier unseal-shares"
+	atLimit := strings.Repeat("s", maxShareLineBytes)
+
+	shares, release, err := readSharesFile(writeSharesFile(t, "a\n"+atLimit+"\nb\n"), op)
+	require.NoError(t, err)
+	defer release()
+	assert.Len(t, shares, 3)
+
+	_, rel, err := readSharesFile(writeSharesFile(t, "a\n"+atLimit+"x\nb\n"), op)
 	require.Error(t, err)
 	require.NotNil(t, rel)
 	var typed *BarrierSharesFileError
