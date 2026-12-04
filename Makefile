@@ -3487,8 +3487,13 @@ HARDWARE_VET_SCAN = git grep -lE '^//go:build(.*[ (&|])?(pkcs11|gpu|tpm2)([ )&|]
 # before them, go-quicbaas#982) left it with their fixes (go-quicbaas#690), so a
 # change that breaks one of them now fails this gate instead of rotting unseen.
 
-.PHONY: vet-integration
-vet-integration: ## Typecheck every integration- and hardware-tagged package (the tags no unit gate compiles)
+# vet-integration is split (#3000) so CI runs the three passes as parallel
+# jobs; `vet-integration` is their composition, in the same order with the
+# same exit codes.
+.PHONY: vet-integration vet-integration-tree vet-integration-hardware vet-integration-sdk
+vet-integration: vet-integration-tree vet-integration-hardware vet-integration-sdk ## Typecheck every integration- and hardware-tagged package (the tags no unit gate compiles)
+
+vet-integration-tree: ## Typecheck the integration tree and the integration-tagged packages outside ./test
 	@echo "$(BLUE)Running go vet (integration tree)...$(NC)"
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS)' ./test/...
 	@echo "$(BLUE)Running go vet (integration-tagged packages outside ./test)...$(NC)"
@@ -3497,6 +3502,8 @@ vet-integration: ## Typecheck every integration- and hardware-tagged package (th
 	scope=$$(printf '%s\n' "$$pkgs" | sed 's|^|./|; s|$$|/...|' | tr '\n' ' '); \
 	echo "  $$scope"; \
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS)' $$scope
+
+vet-integration-hardware: ## Typecheck the hardware-tagged unit and integration packages
 	@echo "$(BLUE)Running go vet (hardware tags: $(HARDWARE_VET_TAGS))...$(NC)"
 	@pkgs=$$($(HARDWARE_VET_SCAN) | xargs -n1 dirname | sort -u); \
 	unit=$$(printf '%s\n' "$$pkgs" | grep -v '^test/' | sed 's|^|./|' | tr '\n' ' '); \
@@ -3506,6 +3513,8 @@ vet-integration: ## Typecheck every integration- and hardware-tagged package (th
 	$(GOCMD) vet -tags '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $$unit || exit 1; \
 	echo "  integration: $$integ"; \
 	$(GOCMD) vet -tags '$(INTEGRATION_VET_TAGS) $(HARDWARE_VET_TAGS)' $$integ
+
+vet-integration-sdk: ## Typecheck the Go SDK integration tree
 	@echo "$(BLUE)Running go vet (Go SDK integration tree)...$(NC)"
 	@# sdk/go is its own module, so its integration tree needs its own pass:
 	@# the main module's `./...` cannot name it, and `make test-sdk-go` runs
@@ -3553,6 +3562,13 @@ actionlint: ## Lint the GitHub Actions workflows with actionlint and shellcheck
 # 205 s wall on the same node right after lint-pre (load average 59-65,
 # warm lint cache). A cold lint cache is far slower; see the --timeout note.
 lint-go: ## Run golangci-lint alone (the second half of `make lint`)
+	$(GOLANGCI_LINT_RECIPE)
+
+.PHONY: lint-core
+# #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
+# lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
+# the checks of `make lint`.
+lint-core: fmt-check verify-naming check-nolint actionlint ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
