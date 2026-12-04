@@ -69,31 +69,14 @@ func newBackupLiveStorage(resolve backupStoreResolver) *backupLiveStorage {
 // fails closed with BackupStoreUnavailableError when the qrdb client is
 // not initialised, instead of panicking as GetKVStore does.
 func (s *Server) backupLiveStore() (interfaces.KVStore, error) {
-	qc := s.liveQRDBClient()
-	if qc == nil {
+	if s.qrdbClient == nil {
 		return nil, &BackupStoreUnavailableError{}
 	}
-	client, err := qc.ForShard(qbshards.PlatformShardID)
+	client, err := s.qrdbClient.ForShard(qbshards.PlatformShardID)
 	if err != nil {
 		return nil, &BackupStoreUnavailableError{Cause: err}
 	}
 	return newSDKKVStore(client, qbshards.PlatformShardID), nil
-}
-
-// publishQRDBClient publishes the node's sharded client under
-// qrdbClientMu, so backup request goroutines that read it through
-// liveQRDBClient never race the assignment.
-func (s *Server) publishQRDBClient(c *ShardedClient) {
-	s.qrdbClientMu.Lock()
-	s.qrdbClient = c
-	s.qrdbClientMu.Unlock()
-}
-
-// liveQRDBClient reads the published sharded client under qrdbClientMu.
-func (s *Server) liveQRDBClient() *ShardedClient {
-	s.qrdbClientMu.RLock()
-	defer s.qrdbClientMu.RUnlock()
-	return s.qrdbClient
 }
 
 // Get implements interfaces.Storage. A missing key returns the store's
