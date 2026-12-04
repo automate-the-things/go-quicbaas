@@ -13,6 +13,8 @@
 
 package distribution
 
+import "strconv"
+
 // MessageError is a typed error carrying a fully formatted message with no
 // underlying cause. It replaces inline formatted-error constructions that do not wrap
 // another error.
@@ -23,4 +25,16 @@ type MessageError struct {
 // Error implements the error interface.
 func (e *MessageError) Error() string {
 	return e.Msg
+}
+
+// RangeMismatchError is returned when a chunk's Content-Range does not
+// start where the upload's buffer ends, or does not match the chunk's
+// length. Current is the number of bytes the upload holds.
+type RangeMismatchError struct {
+	Current int
+}
+
+// Error implements the error interface.
+func (e *RangeMismatchError) Error() string {
+	return "Content-Range does not continue the upload, which holds " + strconv.Itoa(e.Current) + " bytes"
 }

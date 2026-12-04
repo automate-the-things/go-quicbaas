@@ -522,6 +522,62 @@ func TestOCIDist_BlobChunkedUpload(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// TestOCIDist_ChunkContentRange checks that a PATCH carrying
+// Content-Range must continue the upload: a retried first chunk is 416
+// and is not appended twice, in-order ranged chunks complete, and a
+// malformed range is 400.
+func TestOCIDist_ChunkContentRange(t *testing.T) {
+	backend := newFakeOCIBackend()
+	h, router := newLimitedHandlers(t, backend, OCIDistLimits{})
+	id := startUploadFor(t, router, "apps/web")
+	target := "/v2/apps/web/blobs/uploads/" + id
+	bufLen := func() int {
+		sess, ok := h.lookupUpload("apps/web", id)
+		require.True(t, ok)
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+		return len(sess.buffer)
+	}
+
+	rec := do(router, http.MethodPatch, target, []byte("hello "), map[string]string{"Content-Range": "0-5"})
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Equal(t, "0-5", rec.Header().Get("Range"))
+
+	// The retried first chunk is refused and the buffer is unchanged.
+	rec = do(router, http.MethodPatch, target, []byte("hello "), map[string]string{"Content-Range": "0-5"})
+	require.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code, rec.Body.String())
+	assert.Equal(t, "0-5", rec.Header().Get("Range"))
+	assert.Equal(t, target, rec.Header().Get("Location"))
+	assert.Equal(t, id, rec.Header().Get("Docker-Upload-UUID"))
+	assert.Equal(t, 6, bufLen())
+	assert.Equal(t, int64(6), h.inFlight.Load(), "a refused chunk must return its reservation")
+
+	// A range whose length disagrees with the body is refused too.
+	rec = do(router, http.MethodPatch, target, []byte("wor"), map[string]string{"Content-Range": "6-9"})
+	require.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code, rec.Body.String())
+	assert.Equal(t, 6, bufLen())
+
+	for _, bad := range []string{"abc", "5", "6-", "-6", "9-6", "a-b", "-1-3"} {
+		rec = do(router, http.MethodPatch, target, []byte("wor"), map[string]string{"Content-Range": bad})
+		require.Equal(t, http.StatusBadRequest, rec.Code, bad)
+		assert.Contains(t, rec.Body.String(), "BLOB_UPLOAD_INVALID", bad)
+	}
+	assert.Equal(t, 6, bufLen())
+
+	rec = do(router, http.MethodPatch, target, []byte("wor"), map[string]string{"Content-Range": "6-8"})
+	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+	assert.Equal(t, "0-8", rec.Header().Get("Range"))
+
+	full := []byte("hello world")
+	rec = do(router, http.MethodPut, target+"?digest="+sha256Of(full), []byte("ld"), nil)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	assert.Equal(t, sha256Of(full), rec.Header().Get("Docker-Content-Digest"))
+	got, err := backend.GetBlob(context.Background(), "apps/web", sha256Of(full))
+	require.NoError(t, err)
+	assert.Equal(t, full, got)
+	assert.Equal(t, int64(0), h.inFlight.Load())
+}
+
 // doChunked sends a request as net/http presents a Transfer-Encoding:
 // chunked one: the length is unknown, so ContentLength is -1.
 func doChunked(router http.Handler, method, target string, body []byte) *httptest.ResponseRecorder {
