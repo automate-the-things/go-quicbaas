@@ -816,12 +816,14 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		limit = 1000
 	}
 
-	opts := &catalog.ListOptions{
-		Limit:  limit,
-		Cursor: req.Cursor,
+	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
+		page, err := s.catalogMgr.ListByPrefix(ctx, req.Prefix, &catalog.ListOptions{Limit: n, Cursor: cursor})
+		if err != nil {
+			return nil, api.NewStorageOperationError("objectstorage.ListObjects", "list objects", err)
+		}
+		return page, nil
 	}
-
-	result, err := s.catalogMgr.ListByPrefix(ctx, req.Prefix, opts)
+	result, err := s.catalogMgr.ListByPrefix(ctx, req.Prefix, &catalog.ListOptions{Limit: limit + 1, Cursor: req.Cursor})
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_objects", "storage_error").Inc()
@@ -829,23 +831,28 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		return nil, api.NewStorageOperationError("objectstorage.ListObjects", "list objects", err)
 	}
 
-	// Convert to ObjectSummary
-	objects := make([]*ObjectSummary, 0, len(result.Keys))
-	for _, key := range result.Keys {
+	// Convert to ObjectSummary. Only entries the caller may access count
+	// toward the page, and the cursor is the catalog position of the last
+	// returned entry, never of a key the tenant filter hid.
+	objects := make([]*ObjectSummary, 0, limit)
+	accept := func(key string, keep bool) (bool, error) {
 		entry, err := s.catalogMgr.Get(ctx, key)
 		if err != nil {
 			if req.Strict && !catalog.IsNotFound(err) {
 				if s.metrics != nil && s.metrics.operationErrors != nil {
 					s.metrics.operationErrors.WithLabelValues("list_objects", "storage_error").Inc()
 				}
-				return nil, api.NewStorageOperationError("objectstorage.ListObjects", "read catalog entry", err)
+				return false, api.NewStorageOperationError("objectstorage.ListObjects", "read catalog entry", err)
 			}
-			continue
+			return false, nil
 		}
 
 		// Filter by tenant if specified
 		if !tenantMayAccess(req.TenantID, entry.TenantID) {
-			continue
+			return false, nil
+		}
+		if !keep {
+			return true, nil
 		}
 
 		summary := &ObjectSummary{
@@ -863,12 +870,17 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		}
 
 		objects = append(objects, summary)
+		return true, nil
+	}
+	nextCursor, hasMore, err := pageAuthorized(listPage, req.Cursor, limit, result, accept)
+	if err != nil {
+		return nil, err
 	}
 
 	return &ListObjectsResponse{
 		Objects:    objects,
-		NextCursor: result.NextCursor,
-		HasMore:    result.HasMore,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: result.Total,
 		Timestamp:  time.Now().UnixNano(),
 	}, nil
@@ -912,12 +924,7 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		limit = 1000
 	}
 
-	opts := &catalog.ListOptions{
-		Limit:  limit,
-		Cursor: req.Cursor,
-	}
-
-	result, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, opts)
+	result, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, &catalog.ListOptions{Limit: limit + 1, Cursor: req.Cursor})
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("list_by_tag", "storage_error").Inc()
@@ -925,37 +932,123 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		return nil, api.NewStorageOperationError("objectstorage.ListByTag", "list objects by tag", err)
 	}
 
-	// Convert to ObjectSummary
-	objects := make([]*ObjectSummary, 0, len(result.Keys))
-	for _, key := range result.Keys {
+	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
+		page, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, &catalog.ListOptions{Limit: n, Cursor: cursor})
+		if err != nil {
+			return nil, api.NewStorageOperationError("objectstorage.ListByTag", "list objects by tag", err)
+		}
+		return page, nil
+	}
+
+	// Convert to ObjectSummary over the entries the caller may access only
+	// (see pageAuthorized).
+	objects := make([]*ObjectSummary, 0, limit)
+	accept := func(key string, keep bool) (bool, error) {
 		entry, err := s.catalogMgr.Get(ctx, key)
 		if err != nil {
-			continue
+			return false, nil
 		}
 
 		// Filter by tenant if specified
 		if !tenantMayAccess(req.TenantID, entry.TenantID) {
-			continue
+			return false, nil
 		}
-
-		objects = append(objects, &ObjectSummary{
-			Key:         entry.Key,
-			Size:        entry.Size,
-			ContentType: entry.ContentType,
-			Version:     entry.Version,
-			Status:      string(entry.Status),
-			CreatedAt:   entry.CreatedAt,
-			ModifiedAt:  entry.ModifiedAt,
-		})
+		if keep {
+			objects = append(objects, &ObjectSummary{
+				Key:         entry.Key,
+				Size:        entry.Size,
+				ContentType: entry.ContentType,
+				Version:     entry.Version,
+				Status:      string(entry.Status),
+				CreatedAt:   entry.CreatedAt,
+				ModifiedAt:  entry.ModifiedAt,
+			})
+		}
+		return true, nil
+	}
+	nextCursor, hasMore, err := pageAuthorized(listPage, req.Cursor, limit, result, accept)
+	if err != nil {
+		return nil, err
 	}
 
 	return &ListByTagResponse{
 		Objects:    objects,
-		NextCursor: result.NextCursor,
-		HasMore:    result.HasMore,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 		TotalCount: result.Total,
 		Timestamp:  time.Now().UnixNano(),
 	}, nil
+}
+
+// pageAuthorized collects one page of up to limit entries the caller may
+// access, walking raw catalog pages (first is the page already read from
+// cursor). accept(key, true) checks a key and records it; accept(key, false)
+// only checks it, to decide whether more accessible entries follow. The
+// returned cursor is the catalog position of the last RETURNED entry, or ""
+// when nothing accessible follows: a raw cursor that may name a key the
+// tenant filter hid is never handed back.
+func pageAuthorized(
+	list func(cursor string, n int) (*catalog.ListResult, error),
+	cursor string,
+	limit int,
+	first *catalog.ListResult,
+	accept func(key string, keep bool) (bool, error),
+) (string, bool, error) {
+	cur := cursor
+	lastCursor := ""
+	kept := 0
+	page := first
+	for {
+		lastIdx := -1
+		more := false
+		for i, key := range page.Keys {
+			ok, err := accept(key, kept < limit)
+			if err != nil {
+				return "", false, err
+			}
+			if !ok {
+				continue
+			}
+			if kept == limit {
+				more = true
+				break
+			}
+			kept++
+			lastIdx = i
+		}
+		if lastIdx >= 0 {
+			switch {
+			case lastIdx == len(page.Keys)-1 && page.HasMore:
+				lastCursor = page.NextCursor
+			case lastIdx == len(page.Keys)-1:
+				// The listing ends at the last returned entry.
+				lastCursor = ""
+			default:
+				// Re-read the page up to the last returned entry so the
+				// cursor is that entry's own position.
+				upto, err := list(cur, lastIdx+1)
+				if err != nil {
+					return "", false, err
+				}
+				lastCursor = upto.NextCursor
+			}
+		}
+		if more {
+			if lastCursor == "" {
+				return "", false, nil
+			}
+			return lastCursor, true, nil
+		}
+		if !page.HasMore || page.NextCursor == "" {
+			return "", false, nil
+		}
+		cur = page.NextCursor
+		next, err := list(cur, limit+1)
+		if err != nil {
+			return "", false, err
+		}
+		page = next
+	}
 }
 
 // ListByTenant lists objects owned by a specific tenant.
