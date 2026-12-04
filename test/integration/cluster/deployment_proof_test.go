@@ -85,8 +85,8 @@ type dpState struct {
 
 // dpStatusView is the part of GET /api/v1/cluster/status these tests read.
 type dpStatusView struct {
-	NodeID uint64 `json:"node_id"`
-	Shards []struct {
+	Members []uint64 `json:"members"`
+	Shards  []struct {
 		ShardID  uint64 `json:"shard_id"`
 		LeaderID uint64 `json:"leader_id"`
 	} `json:"shards"`
@@ -130,14 +130,14 @@ func TestDeploymentProof_OneBuildFormsAndServes(t *testing.T) {
 	t.Logf("all three nodes run version %s, commit %s", want, commit)
 
 	// Formation: three distinct members and one agreed leader among them.
-	ids := make([]uint64, 0, len(urls))
+	// Every node lists members 1, 2 and 3 (the compose QUICBAAS_RAFT_NODE_ID
+	// values); the status's own node_id is not the responding node's.
+	ids := []uint64{1, 2, 3}
 	statusClient := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
 	for _, url := range urls {
 		status, err := dpStatus(t.Context(), statusClient, url)
 		require.NoError(t, err, "cluster status of %s", url)
-		require.NotZero(t, status.NodeID, "node %s reports no node ID", url)
-		require.NotContains(t, ids, status.NodeID, "node %s reports a node ID another node has", url)
-		ids = append(ids, status.NodeID)
+		require.ElementsMatch(t, ids, status.Members, "node %s does not list the three members", url)
 	}
 	formed, _ := dpWaitForLeader(t, urls, 0)
 	require.Contains(t, ids, formed, "the leader must be one of the three nodes")
@@ -282,17 +282,18 @@ func dpVersion(ctx context.Context, url string) (*dpVersionView, error) {
 // returns the leader's ID and the URL of the node reporting that ID as its own.
 func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint64, leaderURL string) {
 	t.Helper()
+	// The node ID in /api/v1/cluster/status is not the responding node's, so
+	// the leader's URL comes from the compose mapping, never from that field.
+	ids := dpNodeIDs(t)
 	// /api/v1/cluster/status needs admin:status, which the tenant operator holds.
 	client := newTenantOperatorRESTClient(t, deploymentProofRequestTimeout)
 	pollUntil(t, 90*time.Second, "agreed platform-shard leader", func(ctx context.Context) (bool, error) {
 		var agreed uint64
-		own := make(map[uint64]string, len(urls))
 		for _, url := range urls {
 			status, err := dpStatus(ctx, client, url)
 			if err != nil {
 				return false, err
 			}
-			own[status.NodeID] = url
 			var id uint64
 			for _, shard := range status.Shards {
 				if shard.ShardID == shards.PlatformShardID {
@@ -304,14 +305,28 @@ func dpWaitForLeader(t *testing.T, urls []string, former uint64) (leaderID uint6
 			}
 			agreed = id
 		}
-		url, ok := own[agreed]
-		if !ok {
-			return false, nil
+		for _, url := range urls {
+			if ids[url] == agreed {
+				leaderID, leaderURL = agreed, url
+				return true, nil
+			}
 		}
-		leaderID, leaderURL = agreed, url
-		return true, nil
+		return false, nil
 	})
 	return leaderID, leaderURL
+}
+
+// dpNodeIDs maps each QUICBAAS_NODE<N>_URL to node ID N.
+// test/integration/docker-compose.cluster.yml runs quicbaas-node<N> with
+// QUICBAAS_RAFT_NODE_ID=N and the Makefile publishes its REST port as
+// QUICBAAS_NODE<N>_URL, so the mapping is fixed by the stack itself.
+func dpNodeIDs(t *testing.T) map[string]uint64 {
+	t.Helper()
+	ids := make(map[string]uint64, 3)
+	for i, url := range dpNodeURLs(t) {
+		ids[url] = uint64(i + 1)
+	}
+	return ids
 }
 
 // dpWriteState records the leader and the key for the leader-stop run.
