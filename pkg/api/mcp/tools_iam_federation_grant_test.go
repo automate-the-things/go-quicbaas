@@ -141,3 +141,175 @@ func TestExecuteIAMFederationDeleteProvider_LinkedNeedsRolesAssign(t *testing.T)
 		})
 	}
 }
+
+func TestExecuteIAMFederationProviderSettingsNeedRolesAssign(t *testing.T) {
+	baseArgs := func(extra map[string]interface{}) map[string]interface{} {
+		args := map[string]interface{}{
+			"tenant_id":  "tenant123",
+			"id":         "prov_idp",
+			"type":       "oidc",
+			"client_id":  "client",
+			"issuer_url": "https://idp.example.com",
+		}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return args
+	}
+	cases := []struct {
+		name        string
+		update      bool
+		stored      iam.ExternalProvider
+		args        map[string]interface{}
+		authz       *grantRecordingAuthorizer
+		noIdentity  bool
+		wantErr     bool
+		wantDenied  bool
+		wantNoAuthz bool
+		wantDecided bool
+		check       func(t *testing.T, written *iam.ExternalProvider)
+	}{
+		{
+			name:        "create with auto_provision and denied",
+			args:        baseArgs(map[string]interface{}{"auto_provision": true}),
+			authz:       &grantRecordingAuthorizer{},
+			wantErr:     true,
+			wantDenied:  true,
+			wantDecided: true,
+		},
+		{
+			name:        "create with default_roles and a nil authorizer",
+			args:        baseArgs(map[string]interface{}{"default_roles": []interface{}{"admin"}}),
+			wantErr:     true,
+			wantNoAuthz: true,
+		},
+		{
+			name:       "create with allow_linking and no identity",
+			args:       baseArgs(map[string]interface{}{"allow_linking": true}),
+			authz:      &grantRecordingAuthorizer{grantRolesAssign: true},
+			noIdentity: true,
+			wantErr:    true,
+		},
+		{
+			name:        "create with auto_provision and the grant",
+			args:        baseArgs(map[string]interface{}{"auto_provision": true}),
+			authz:       &grantRecordingAuthorizer{grantRolesAssign: true},
+			wantDecided: true,
+		},
+		{
+			name:  "create without provisioning settings",
+			args:  baseArgs(nil),
+			authz: &grantRecordingAuthorizer{},
+		},
+		{
+			name:        "update setting allow_linking and denied",
+			update:      true,
+			args:        baseArgs(map[string]interface{}{"allow_linking": true}),
+			authz:       &grantRecordingAuthorizer{},
+			wantErr:     true,
+			wantDenied:  true,
+			wantDecided: true,
+		},
+		{
+			name:        "update setting allow_linking with the grant",
+			update:      true,
+			args:        baseArgs(map[string]interface{}{"allow_linking": true}),
+			authz:       &grantRecordingAuthorizer{grantRolesAssign: true},
+			wantDecided: true,
+			check: func(t *testing.T, written *iam.ExternalProvider) {
+				assert.True(t, written.AllowLinking)
+			},
+		},
+		{
+			name:        "update re-pointing a provisioning provider and denied",
+			update:      true,
+			stored:      iam.ExternalProvider{AutoProvision: true},
+			args:        baseArgs(map[string]interface{}{"client_id": "other"}),
+			authz:       &grantRecordingAuthorizer{},
+			wantErr:     true,
+			wantDenied:  true,
+			wantDecided: true,
+		},
+		{
+			name:   "update renaming a provisioning provider",
+			update: true,
+			stored: iam.ExternalProvider{AutoProvision: true},
+			args:   map[string]interface{}{"tenant_id": "tenant123", "id": "prov_idp", "name": "renamed"},
+			authz:  &grantRecordingAuthorizer{},
+			check: func(t *testing.T, written *iam.ExternalProvider) {
+				assert.Equal(t, "renamed", written.Name)
+				assert.True(t, written.AutoProvision)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := tc.stored
+			stored.ID = "prov_idp"
+			stored.TenantID = "tenant123"
+			stored.Name = "idp"
+			stored.Type = iam.ProviderTypeOIDC
+			stored.Enabled = true
+			stored.ClientID = "client"
+			stored.IssuerURL = "https://idp.example.com"
+
+			var written *iam.ExternalProvider
+			mgr := &mockFederationManager{
+				registerProviderFn: func(_ context.Context, p *iam.ExternalProvider) error {
+					written = p
+					return nil
+				},
+				getProviderFn: func(_ context.Context, _, _ string) (*iam.ExternalProvider, error) {
+					p := stored
+					return &p, nil
+				},
+				updateProviderFn: func(_ context.Context, p *iam.ExternalProvider) error {
+					written = p
+					return nil
+				},
+			}
+			reg := newFederationRegistry(t, mgr)
+			if tc.authz != nil {
+				reg.grantAuthorizer = tc.authz
+			}
+			ctx := context.Background()
+			if !tc.noIdentity {
+				ctx = qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant123"})
+			}
+
+			var err error
+			if tc.update {
+				_, err = reg.executeIAMFederationUpdateProvider(ctx, tc.args)
+			} else {
+				_, err = reg.executeIAMFederationCreateProvider(ctx, tc.args)
+			}
+
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Nil(t, written, "a refused provider write is not made")
+				if tc.wantDenied {
+					var denied *CallerGrantDeniedError
+					assert.True(t, errors.As(err, &denied), "want *CallerGrantDeniedError, got %T", err)
+				}
+				if tc.wantNoAuthz {
+					var unavailable *CallerGrantAuthorizerUnavailableError
+					assert.True(t, errors.As(err, &unavailable), "want *CallerGrantAuthorizerUnavailableError, got %T", err)
+				}
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, written, "an allowed provider write is made")
+				if tc.check != nil {
+					tc.check(t, written)
+				}
+			}
+			if tc.authz == nil {
+				return
+			}
+			if tc.wantDecided {
+				assert.Contains(t, tc.authz.made(), grantDecision{resource: "roles", action: "assign", tenant: "tenant123"})
+			} else if !tc.noIdentity {
+				assert.Empty(t, tc.authz.made(), "no decision is made for this write")
+			}
+		})
+	}
+}

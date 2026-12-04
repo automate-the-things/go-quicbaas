@@ -97,6 +97,13 @@ func (r *ToolRegistry) tenantGrantDecider(tenantID string) iam.CallerGrantDecide
 	}
 }
 
+// requireTenantGrant decides resource:action for the authenticated MCP
+// caller in tenantID with the same decider the provider delete binds.
+// It fails closed.
+func (r *ToolRegistry) requireTenantGrant(ctx context.Context, tenantID, resource, action string) error {
+	return iam.RequireCallerGrant(iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID)), resource, action)
+}
+
 // getFederationManager retrieves the federation manager from the QuicBaaS service.
 func (r *ToolRegistry) getFederationManager(ctx context.Context) (iam.FederationManager, error) {
 	accessor, ok := r.service.(federationManagerAccessor)
@@ -531,6 +538,15 @@ func (r *ToolRegistry) executeIAMFederationCreateProvider(ctx context.Context, a
 		}
 	}
 
+	// A provider that provisions users, links them by email or hands out
+	// default roles grants role membership, so it takes roles:assign as
+	// the gRPC and REST create do.
+	if iam.ProviderGrantsRoles(provider) {
+		if err := r.requireTenantGrant(ctx, provider.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+
 	provider.ApplyDefaults()
 
 	if err := fedMgr.RegisterProvider(ctx, provider); err != nil {
@@ -558,41 +574,62 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 		return nil, err
 	}
 
-	// Get existing provider to apply partial updates
-	provider, err := fedMgr.GetProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args))
+	// Get existing provider to apply partial updates to a copy, so the
+	// stored provider stays the baseline the rebind decision compares.
+	existing, err := fedMgr.GetProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args))
 	if err != nil {
 		return nil, err
 	}
+	updated := *existing
 
 	if name := getString(args, "name"); name != "" {
-		provider.Name = name
+		updated.Name = name
 	}
 	if _, ok := args["enabled"]; ok {
-		provider.Enabled = getBool(args, "enabled")
+		updated.Enabled = getBool(args, "enabled")
 	}
 	if clientID := getString(args, "client_id"); clientID != "" {
-		provider.ClientID = clientID
+		updated.ClientID = clientID
 	}
 	if clientSecret := getString(args, "client_secret"); clientSecret != "" {
-		provider.ClientSecret = clientSecret
+		updated.ClientSecret = clientSecret
 	}
 	if issuerURL := getString(args, "issuer_url"); issuerURL != "" {
-		provider.IssuerURL = issuerURL
+		updated.IssuerURL = issuerURL
 	}
 	if scopes := getStringSlice(args, "scopes"); len(scopes) > 0 {
-		provider.Scopes = scopes
+		updated.Scopes = scopes
 	}
 	if _, ok := args["auto_provision"]; ok {
-		provider.AutoProvision = getBool(args, "auto_provision")
+		updated.AutoProvision = getBool(args, "auto_provision")
 	}
 	if _, ok := args["allow_linking"]; ok {
-		provider.AllowLinking = getBool(args, "allow_linking")
+		updated.AllowLinking = getBool(args, "allow_linking")
 	}
 
-	if err := fedMgr.UpdateProvider(ctx, provider); err != nil {
+	// Setting provisioning or linking grants role membership, as the gRPC
+	// update decides for the request's settings.
+	if iam.ProviderGrantsRoles(&iam.ExternalProvider{AutoProvision: getBool(args, "auto_provision"), AllowLinking: getBool(args, "allow_linking")}) {
+		if err := r.requireTenantGrant(ctx, existing.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+	// Re-pointing a role-granting or linked provider takes roles:assign, as
+	// the REST and gRPC update do. An undecided rebind fails closed.
+	needs, err := iam.ProviderUpdateNeedsRoleAssign(ctx, fedMgr, existing, &updated)
+	if err != nil {
 		return nil, err
 	}
-	return marshalResult(provider.Redacted())
+	if needs {
+		if err := r.requireTenantGrant(ctx, existing.TenantID, "roles", "assign"); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := fedMgr.UpdateProvider(ctx, &updated); err != nil {
+		return nil, err
+	}
+	return marshalResult(updated.Redacted())
 }
 
 func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, args map[string]interface{}) (interface{}, error) {
