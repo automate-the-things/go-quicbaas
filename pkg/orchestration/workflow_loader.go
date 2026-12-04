@@ -15,13 +15,11 @@ package orchestration
 
 import (
 	"context"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -170,65 +168,13 @@ func (wl *WorkflowLoader) RehydrateAll(ctx context.Context) (int, error) {
 	return len(defs), nil
 }
 
-// MaxWorkflowFileBytes is the largest workflow file LoadRequestFile reads. A
-// workflow definition is small YAML, and a request-supplied path must never
-// make the daemon allocate without bound.
-const MaxWorkflowFileBytes int64 = 1 << 20
-
-// readWorkflowFile reads path only when it is a regular file (symlinks are
-// followed by the open), of at most limit bytes when limit is positive. The open is
-// non-blocking, so a FIFO with no writer is refused at once instead of
-// hanging, and the type check runs on the opened descriptor, so there is no
-// stat-then-open race.
-func readWorkflowFile(path string, limit int64) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, &WorkflowFileNotRegularError{Path: path, Mode: fi.Mode()}
-	}
-	if limit <= 0 {
-		return io.ReadAll(f)
-	}
-	if fi.Size() > limit {
-		return nil, &WorkflowFileTooLargeError{Path: path, Limit: limit}
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		// The file grew after the stat.
-		return nil, &WorkflowFileTooLargeError{Path: path, Limit: limit}
-	}
-	return data, nil
-}
-
 // LoadFromFile loads a workflow definition from a YAML file at the given path
 // into the tenant's registry. The loaded workflow is validated and stored.
-// It reads only a regular file (symlinks are followed); a device, FIFO,
-// socket or directory is refused with a typed error inside the
-// WorkflowLoadError. It is the operator path (LoadFromDir uses it) and has
-// no size cap, as os.ReadFile has none; a request-supplied path goes
-// through LoadRequestFile instead.
 func (wl *WorkflowLoader) LoadFromFile(tenantID, path string) (*WorkflowDefinition, error) {
-	return wl.loadFile(tenantID, path, 0)
-}
-
-// loadFile reads, parses, validates and stores one workflow file; a
-// positive limit caps its size.
-func (wl *WorkflowLoader) loadFile(tenantID, path string, limit int64) (*WorkflowDefinition, error) {
 	if err := requireTenant(tenantID); err != nil {
 		return nil, err
 	}
-	data, err := readWorkflowFile(path, limit)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, &WorkflowLoadError{Path: path, Cause: err}
 	}
@@ -276,13 +222,6 @@ func (wl *WorkflowLoader) LoadFromDir(tenantID, dir string) error {
 		}
 	}
 	return nil
-}
-
-// LoadRequestFile loads a workflow file named by a client request
-// (start_job's workflow_file). It is LoadFromFile with the request-path
-// size cap: a file larger than MaxWorkflowFileBytes is refused.
-func (wl *WorkflowLoader) LoadRequestFile(tenantID, path string) (*WorkflowDefinition, error) {
-	return wl.loadFile(tenantID, path, MaxWorkflowFileBytes)
 }
 
 // Register adds a workflow definition to the tenant's registry.
