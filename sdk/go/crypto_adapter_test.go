@@ -8,11 +8,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
 	"math/big"
 	"testing"
 
 	sdkcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -232,6 +234,195 @@ func TestQuicBaaSSigner_PSSVerifiesSignature(t *testing.T) {
 		}
 		if string(sig) != string(good) {
 			t.Fatal("signature changed")
+		}
+	})
+}
+
+// rotatingKMSClient is a fake client over one RSA key with two versions: it
+// signs with the current version and reports it, as the server does after a
+// rotation. A non-nil forgeSig replaces the signature it returns; noVersions
+// leaves out GetPublicKeyVersion.
+type rotatingKMSClient struct {
+	Client
+	keys       [2]*rsa.PrivateKey
+	current    int
+	forgeSig   []byte
+	noVersions bool
+}
+
+func newRotatingKMSClient(t *testing.T) *rotatingKMSClient {
+	t.Helper()
+	f := &rotatingKMSClient{current: 1}
+	for i := range f.keys {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.keys[i] = k
+	}
+	return f
+}
+
+func (f *rotatingKMSClient) rotate() { f.current = 2 }
+
+func (f *rotatingKMSClient) pub(version int) *rsa.PublicKey { return &f.keys[version-1].PublicKey }
+
+func (f *rotatingKMSClient) Security() SecurityService { return rotatingSecurity{f: f} }
+
+type rotatingSecurity struct {
+	SecurityService
+	f *rotatingKMSClient
+}
+
+func (s rotatingSecurity) Crypto() CryptoClient { return rotatingCrypto{f: s.f} }
+
+func (s rotatingSecurity) KMS() KMSClient {
+	if s.f.noVersions {
+		return rotatingKMSBase{f: s.f}
+	}
+	return rotatingKMS{rotatingKMSBase{f: s.f}}
+}
+
+type rotatingCrypto struct {
+	sdkcrypto.Client
+	f *rotatingKMSClient
+}
+
+func (c rotatingCrypto) Sign(_ context.Context, req *sdkcrypto.SignRequest) (*sdkcrypto.SignResponse, error) {
+	if c.f.forgeSig != nil {
+		return &sdkcrypto.SignResponse{Signature: c.f.forgeSig, KeyVersion: c.f.current}, nil
+	}
+	sig, err := rsa.SignPSS(rand.Reader, c.f.keys[c.f.current-1], crypto.SHA256, req.Data,
+		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256})
+	if err != nil {
+		return nil, err
+	}
+	return &sdkcrypto.SignResponse{Signature: sig, KeyVersion: c.f.current}, nil
+}
+
+// rotatingKMSBase has GetPublicKey only.
+type rotatingKMSBase struct {
+	kms.Client
+	f *rotatingKMSClient
+}
+
+func (k rotatingKMSBase) GetPublicKey(_ context.Context, keyID string) (*kms.GetPublicKeyResponse, error) {
+	der, err := x509.MarshalPKIXPublicKey(k.f.pub(k.f.current))
+	if err != nil {
+		return nil, err
+	}
+	return &kms.GetPublicKeyResponse{KeyID: keyID, PublicKey: der, Version: k.f.current}, nil
+}
+
+// rotatingKMS adds GetPublicKeyVersion.
+type rotatingKMS struct{ rotatingKMSBase }
+
+func (k rotatingKMS) GetPublicKeyVersion(_ context.Context, keyID string, version int) (*kms.GetPublicKeyResponse, error) {
+	if version < 1 || version > len(k.f.keys) {
+		return nil, errors.New("key version not found")
+	}
+	der, err := x509.MarshalPKIXPublicKey(k.f.pub(version))
+	if err != nil {
+		return nil, err
+	}
+	return &kms.GetPublicKeyResponse{KeyID: keyID, PublicKey: der, Version: version}, nil
+}
+
+// TestQuicBaaSSigner_PSSAfterRotation proves the signer verifies a PSS
+// signature with the key version that made it: after a rotation it keeps
+// signing, follows the new version in Public(), and fails closed when the
+// version's key cannot be fetched or does not verify.
+func TestQuicBaaSSigner_PSSAfterRotation(t *testing.T) {
+	opts := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
+	d1 := sha256.Sum256([]byte("before rotation"))
+	d2 := sha256.Sum256([]byte("after rotation"))
+
+	fake := newRotatingKMSClient(t)
+	s, err := NewQuicBaaSSigner(fake, "k")
+	if err != nil {
+		t.Fatalf("NewQuicBaaSSigner: %v", err)
+	}
+
+	var sig1 []byte
+	t.Run("before rotation", func(t *testing.T) {
+		sig1, err = s.Sign(rand.Reader, d1[:], opts)
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		if err := rsa.VerifyPSS(fake.pub(1), crypto.SHA256, d1[:], sig1, opts); err != nil {
+			t.Fatalf("v1 signature does not verify with v1: %v", err)
+		}
+		if !fake.pub(1).Equal(s.Public()) {
+			t.Fatal("Public() is not v1")
+		}
+	})
+
+	t.Run("after rotation", func(t *testing.T) {
+		fake.rotate()
+		sig2, err := s.Sign(rand.Reader, d2[:], opts)
+		if err != nil {
+			t.Fatalf("Sign after rotation: %v", err)
+		}
+		if err := rsa.VerifyPSS(fake.pub(2), crypto.SHA256, d2[:], sig2, opts); err != nil {
+			t.Fatalf("v2 signature does not verify with v2: %v", err)
+		}
+		if rsa.VerifyPSS(fake.pub(1), crypto.SHA256, d2[:], sig2, opts) == nil {
+			t.Fatal("v2 signature verifies with v1")
+		}
+		if !fake.pub(2).Equal(s.Public()) {
+			t.Fatal("Public() is not v2 after rotation")
+		}
+		if _, err := s.Sign(rand.Reader, d2[:], opts); err != nil {
+			t.Fatalf("second Sign after rotation: %v", err)
+		}
+	})
+
+	t.Run("old signature verifies with old version", func(t *testing.T) {
+		if err := rsa.VerifyPSS(fake.pub(1), crypto.SHA256, d1[:], sig1, opts); err != nil {
+			t.Fatalf("v1 signature no longer verifies with v1: %v", err)
+		}
+		resp, err := rotatingKMS{rotatingKMSBase{f: fake}}.GetPublicKeyVersion(context.Background(), "k", 1)
+		if err != nil {
+			t.Fatalf("GetPublicKeyVersion(1): %v", err)
+		}
+		got, err := x509.ParsePKIXPublicKey(resp.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !fake.pub(1).Equal(got) {
+			t.Fatal("GetPublicKeyVersion(1) is not v1")
+		}
+	})
+
+	t.Run("fail closed", func(t *testing.T) {
+		forged := newRotatingKMSClient(t)
+		fs, err := NewQuicBaaSSigner(forged, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		forged.rotate()
+		v1sig, err := rsa.SignPSS(rand.Reader, forged.keys[0], crypto.SHA256, d2[:], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forged.forgeSig = v1sig
+		var verr *ErrSignatureVerification
+		if sig, err := fs.Sign(rand.Reader, d2[:], opts); sig != nil || !errors.As(err, &verr) {
+			t.Fatalf("v1 signature labelled v2: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
+		}
+		if !forged.pub(1).Equal(fs.Public()) {
+			t.Fatal("a refused signature moved Public()")
+		}
+
+		plain := newRotatingKMSClient(t)
+		ps, err := NewQuicBaaSSigner(plain, "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain.noVersions = true
+		plain.rotate()
+		if sig, err := ps.Sign(rand.Reader, d2[:], opts); sig != nil || !errors.As(err, &verr) {
+			t.Fatalf("KMS without versions: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
 		}
 	})
 }
