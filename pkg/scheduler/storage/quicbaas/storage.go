@@ -509,6 +509,10 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 		return nil, &scheduler.ErrStorageError{Op: "GetJobsDueForExecution.index_scan", Cause: err}
 	}
 
+	// One unreadable tenant job must not hold back every other due job: it
+	// is recorded and skipped, and the healthy batch is returned with an
+	// error naming each job that could not be read.
+	var readErrs []error
 	for _, ref := range refs {
 		job, err := s.GetJob(ctx, ref.id, ref.tenantID)
 		if err != nil {
@@ -516,7 +520,8 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 				// Created index-first and not yet written, or deleted.
 				continue
 			}
-			return nil, err
+			readErrs = append(readErrs, fmt.Errorf("job %d (tenant %q): %w", ref.id, ref.tenantID, err))
+			continue
 		}
 		if isDue(job) {
 			dueJobs = append(dueJobs, job)
@@ -535,6 +540,9 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 	})
 	if len(dueJobs) > limit {
 		dueJobs = dueJobs[:limit]
+	}
+	if len(readErrs) > 0 {
+		return dueJobs, &scheduler.ErrStorageError{Op: "GetJobsDueForExecution.read", Cause: errors.Join(readErrs...)}
 	}
 	return dueJobs, nil
 }

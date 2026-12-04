@@ -3,6 +3,9 @@ package quicbaas
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +81,42 @@ func TestGetJobsDueForExecution_IncludesTenantJobsFromTheIndex(t *testing.T) {
 	}
 	if !sawSys || !sawTenant {
 		t.Errorf("sawSys=%v sawTenant=%v, want both", sawSys, sawTenant)
+	}
+}
+
+// TestGetJobsDueForExecution_UnreadableTenantJobDoesNotBlockTheBatch: one
+// tenant job whose stored record cannot be read must not hold back the other
+// due jobs. The healthy batch comes back with an error naming the bad job.
+func TestGetJobsDueForExecution_UnreadableTenantJobDoesNotBlockTheBatch(t *testing.T) {
+	ctx := context.Background()
+	kv := newMockKVStore()
+	storage := NewStorage(kv)
+	now := time.Now()
+
+	sysJob := createTestJob("sys-due", scheduler.OwnerTypeSystem, "")
+	sysJob.NextRun = now.Add(-time.Hour)
+	if err := storage.CreateJob(ctx, sysJob); err != nil {
+		t.Fatalf("CreateJob(system): %v", err)
+	}
+	bad := createTestJob("acme-bad", scheduler.OwnerTypeTenant, "acme")
+	bad.NextRun = now.Add(-time.Hour)
+	if err := storage.CreateJob(ctx, bad); err != nil {
+		t.Fatalf("CreateJob(tenant): %v", err)
+	}
+	if err := kv.Put(ctx, keyForJobByID(bad.ID, "acme"), []byte("{not json")); err != nil {
+		t.Fatalf("Put malformed record: %v", err)
+	}
+
+	due, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
+	if len(due) != 1 || due[0].Name != "sys-due" {
+		t.Fatalf("due = %d jobs, want only the system job", len(due))
+	}
+	var storageErr *scheduler.ErrStorageError
+	if !errors.As(err, &storageErr) || storageErr.Op != "GetJobsDueForExecution.read" {
+		t.Fatalf("error = %v, want *ErrStorageError on GetJobsDueForExecution.read", err)
+	}
+	if !strings.Contains(err.Error(), "job "+strconv.FormatUint(bad.ID, 10)) {
+		t.Errorf("error %q does not name the unreadable job %d", err, bad.ID)
 	}
 }
 

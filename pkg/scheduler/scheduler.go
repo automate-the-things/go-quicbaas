@@ -1155,7 +1155,11 @@ func (s *SchedulerEngine) processDueJobs(ctx context.Context) {
 	if err != nil {
 		s.logError(sweepLogPrefix+" failed: component=scheduler error=%q", err.Error())
 		s.storageErrors.Add(1)
-		return
+		// A partial read still returns the healthy due jobs: one
+		// unreadable job must not stop every other job from running.
+		if len(jobs) == 0 {
+			return
+		}
 	}
 
 	// A sweep that finds nothing carries no information: the tick runs
