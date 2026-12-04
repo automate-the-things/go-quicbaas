@@ -147,9 +147,11 @@ func (s *SDLCService) onboardSigningKey(ctx context.Context, o *repoOnboarding) 
 // operator stores it: the forge user and token are made outside the module.
 // A forge type with a node token command has no secret to check.
 func (s *SDLCService) onboardForgeToken(ctx context.Context, o *repoOnboarding) error {
-	// A managed HTTPS clone still reads the forge token secret: project
-	// provisioning does not use the node's command.
-	if _, ok := s.forgeTokens[o.like.Forge.Type]; ok && !o.clonesWithForgeToken() {
+	// When the forge type has a node token command, the node's grant is
+	// always checked: the agent's forge calls go through that command even
+	// when a managed HTTPS clone also reads the forge token secret, so a
+	// missing grant is reported before the project exists.
+	if _, ok := s.forgeTokens[o.like.Forge.Type]; ok {
 		owner := o.like.Forge.Owner
 		if !s.forgeGrants[o.like.Forge.Type].Allows(o.tenantID, owner, o.req.Repo) {
 			o.finding(sdlc.OnboardStepForgeToken,
@@ -158,9 +160,13 @@ func (s *SDLCService) onboardForgeToken(ctx context.Context, o *repoOnboarding) 
 					string(o.like.Forge.Type)+".grants for this tenant")
 			return nil
 		}
-		o.record(sdlc.OnboardStepForgeToken, sdlc.OnboardUnchanged, "the forge token comes from the node's token command", "")
-		return nil
+		if !o.clonesWithForgeToken() {
+			o.record(sdlc.OnboardStepForgeToken, sdlc.OnboardUnchanged, "the forge token comes from the node's token command", "")
+			return nil
+		}
 	}
+	// A managed HTTPS clone still reads the forge token secret: project
+	// provisioning does not use the node's command.
 	ref := sdlc.ForgeTokenRef(o.req.Repo)
 	token, err := requireSecretRef(ctx, s.secrets, o.tenantID, "forge.token_secret_ref", ref)
 	var notFound *quicbaaserrors.ReferenceNotFoundError
