@@ -184,6 +184,14 @@ import type {
   BootstrapBundleResponse,
   ClusterStatusResponse,
   ListClusterNodesResponse,
+  BackupStatusResponse,
+  CreateBackupResponse,
+  DeleteBackupResponse,
+  ListBackupsOptions,
+  ListBackupsResponse,
+  RestoreBackupRequest,
+  RestoreBackupResponse,
+  VerifyBackupResponse,
   SessionEventEnvelope,
   SessionInfo,
   SpawnSessionRequest,
@@ -1251,6 +1259,23 @@ export interface ClusterClient {
   listNodes(): Promise<ListClusterNodesResponse>;
 }
 
+// BackupClient manages backups of the embedded node's live keyspace under /api/v1/backups.
+export interface BackupClient {
+  // list returns up to opts.limit backups (default 100) and total_count; there
+  // is no offset. Maps to GET /api/v1/backups.
+  list(opts?: ListBackupsOptions): Promise<ListBackupsResponse>;
+  // create takes a full backup now; the server takes no options. Maps to POST /api/v1/backups.
+  create(): Promise<CreateBackupResponse>;
+  // delete removes a backup. Maps to DELETE /api/v1/backups/{id}.
+  delete(id: string): Promise<DeleteBackupResponse>;
+  // restore writes a backup into the live keyspace. Maps to POST /api/v1/backups/{id}/restore.
+  restore(id: string, req?: RestoreBackupRequest): Promise<RestoreBackupResponse>;
+  // status reports a backup's integrity. Maps to GET /api/v1/backups/{id}/status.
+  status(id: string): Promise<BackupStatusResponse>;
+  // verify checks a backup's checksums. Maps to POST /api/v1/backups/{id}/verify.
+  verify(id: string): Promise<VerifyBackupResponse>;
+}
+
 // advertises a different verification mechanism. Paths: /api/v1/bootstrap.
 export interface BootstrapClient {
   // auto attempts every configured bootstrap method in priority order and
@@ -1461,6 +1486,8 @@ export interface Client {
    * and rebalance writes when a caller needs them). Path: /api/v1/cluster.
    */
   readonly cluster: ClusterClient;
+  /** Path: /api/v1/backups */
+  readonly backups: BackupClient;
   /**
    * @deprecated Use barrier. Kept for one release so existing callers
    * continue to compile. The seal accessor proxies to barrier.
