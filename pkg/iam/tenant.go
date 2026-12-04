@@ -207,11 +207,13 @@ const (
 )
 
 // seedWithLeaderRetry runs seed and, while it fails with a leader loss that is
-// not replay-unsafe, waits and runs it again, a bounded number of times. Both
-// seeders are idempotent (the prompt seeder deletes its own writes on
-// failure), so a re-run is safe. Any other error, exhaustion of the
-// attempts, or the end of ctx during a wait returns the last seed error, and
-// the caller's rollback then runs.
+// not replay-unsafe, waits and runs it again, a bounded number of times. It
+// guards the tenant record write and both seeders: the seeders are idempotent
+// (the prompt seeder deletes its own writes on failure), and a retried record
+// write that finds the record already written fails with ErrAlreadyExists,
+// which is not a leader loss, so a re-run is safe. Any other error,
+// exhaustion of the attempts, or the end of ctx during a wait returns the
+// last error, and the caller's rollback then runs.
 func (m *DefaultTenantManager) seedWithLeaderRetry(ctx context.Context, seed func(context.Context) error) error {
 	wait := m.seedRetryWait
 	if wait == nil {
@@ -234,6 +236,15 @@ func (m *DefaultTenantManager) seedWithLeaderRetry(ctx context.Context, seed fun
 		waited += delay
 		delay *= 2
 	}
+}
+
+// deleteEngineTenantWithLeaderRetry deletes the engine-side tenant during a
+// create rollback, retrying a qrdb leader loss with the same bounds as
+// seedWithLeaderRetry. ctx is the rollback context.
+func (m *DefaultTenantManager) deleteEngineTenantWithLeaderRetry(ctx context.Context, tenantID string) error {
+	return m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+	})
 }
 
 // timerWait waits d, or returns ctx.Err() when ctx ends first.
@@ -363,7 +374,12 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	}
 
 	// Store the tenant in the BaaS-layer IAM storage.
-	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
+	// A qrdb leader election is retried like the seed steps below: the write
+	// either landed or did not, and a retried write that finds the record
+	// (ErrAlreadyExists) is not a leader loss, so it returns at once.
+	if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return m.storage.CreateTenant(ctx, tenant)
+	}); err != nil {
 		// Another caller created this id between the check above and this
 		// create, and the store's create decided for it. The engine-side
 		// tenant is that caller's, so it is left in place.
@@ -376,7 +392,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		defer cancel()
 		var rollback error
 		if m.qrdbProvisioner != nil {
-			rollback = m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+			rollback = m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 		}
 		return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, rollback)), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
