@@ -129,6 +129,14 @@ func TestPrepareTimeSeriesTenantContext(t *testing.T) {
 		require.ErrorAs(t, err, &qbErr)
 		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
 	})
+
+	t.Run("too long tenant is rejected", func(t *testing.T) {
+		ctx := tenantctx.WithTenant(context.Background(), strings.Repeat("a", 129))
+		_, err := prepareTimeSeriesTenantContext(ctx)
+		var qbErr *errors.QBError
+		require.ErrorAs(t, err, &qbErr)
+		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	})
 }
 
 // =============================================================================

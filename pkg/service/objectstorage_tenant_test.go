@@ -36,6 +36,7 @@ func TestOsTenantScopedKey(t *testing.T) {
 	}{
 		{"empty tenant returns key unchanged", "", "my-bucket:my-object", "my-bucket:my-object"},
 		{"tenant prefixes key", "acme-corp", "my-bucket:my-object", "tenant/acme-corp/my-bucket:my-object"},
+		{"slash-bearing key keeps its path under the prefix", "tenant-123", "path/to/object.bin", "tenant/tenant-123/path/to/object.bin"},
 	}
 
 	for _, tt := range tests {
@@ -112,6 +113,7 @@ func TestOsTenantScopedBucket(t *testing.T) {
 	}{
 		{"empty tenant returns bucket unchanged", "", "my-bucket", "my-bucket"},
 		{"tenant prefixes bucket", "acme-corp", "my-bucket", "tenant/acme-corp/my-bucket"},
+		{"slash-bearing bucket keeps its path under the prefix", "tenant-123", "nested/bucket/name", "tenant/tenant-123/nested/bucket/name"},
 	}
 
 	for _, tt := range tests {

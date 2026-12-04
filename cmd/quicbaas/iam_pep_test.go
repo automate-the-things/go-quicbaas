@@ -401,7 +401,7 @@ func TestIAMPEPCheckBatchCommand_MissingTenant(t *testing.T) {
 
 	err := runIAMPEPCheckBatchCommand(cmd, []string{})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "tenant")
+	assert.Contains(t, err.Error(), "--tenant flag is required")
 }
 
 func TestIAMPEPCheckBatchCommand_FileNotFound(t *testing.T) {

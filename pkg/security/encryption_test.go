@@ -2044,9 +2044,10 @@ func TestEncryptionManager_DecryptRejectsWrongVersion(t *testing.T) {
 
 	ciphertext[0] = 99
 
-	_, err = em.Decrypt(ciphertext)
+	got, err := em.Decrypt(ciphertext)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "key version 99 not found")
+	assert.Nil(t, got)
+	assert.Contains(t, err.Error(), "encryption key version 99 not found")
 }
 
 func TestEncryptionManager_DecryptMinimalCiphertext(t *testing.T) {

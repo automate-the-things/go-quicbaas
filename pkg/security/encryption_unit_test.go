@@ -197,6 +197,17 @@ func TestNewKeyringUnsupportedAlgorithm(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, kr)
 	assert.Contains(t, err.Error(), "unsupported algorithm")
+
+	// The refusal also holds through the NewEncryptionManager wrapper.
+	emCfg := &EncryptionConfig{
+		Enabled:     true,
+		KeyProvider: "local",
+		Algorithm:   AlgorithmChaCha20Poly,
+	}
+	em, err := NewEncryptionManager(emCfg, log)
+	assert.Error(t, err)
+	assert.Nil(t, em)
+	assert.Contains(t, err.Error(), "unsupported algorithm")
 }
 
 func TestKeyring_EncryptWithoutEncrypter(t *testing.T) {

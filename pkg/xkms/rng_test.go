@@ -2396,6 +2396,11 @@ func TestJWTVerifyWithKey_InvalidSignature(t *testing.T) {
 	_, err = JWTVerifyWithKey(token, &privateKey2.PublicKey, "ES256")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrJWTVerificationFailed)
+
+	// A malformed token is refused the same way.
+	_, err = JWTVerifyWithKey("invalid-token-string", &privateKey2.PublicKey, "ES256")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrJWTVerificationFailed)
 }
 
 func TestJWTVerifyWithKeyAndClaims_Success(t *testing.T) {
@@ -2529,6 +2534,11 @@ func TestJWTVerifyHMACWithAlgorithm_NotHMAC(t *testing.T) {
 
 	// Try to verify as HMAC
 	_, err = JWTVerifyHMACWithAlgorithm(token, []byte("secret"), "")
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrJWTVerificationFailed)
+
+	// A malformed token is refused at parse, before any key is chosen.
+	_, err = JWTVerifyHMACWithAlgorithm("invalid-token", []byte("secret"), "HS256")
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrJWTVerificationFailed)
 }
