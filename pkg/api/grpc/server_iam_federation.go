@@ -67,6 +67,14 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
 	}
+	// The provisioning settings take roles:assign here as well as in the
+	// interceptor, so a transport that reaches this handler without the
+	// interceptor fails closed.
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
+	}
 
 	provider := convertProtoToExternalProvider(req)
 
@@ -128,6 +136,12 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	}
 
 	provider := mergeProtoUpdateToExternalProvider(req, existing)
+
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := s.requireProviderRebindGrant(ctx, existing, provider); err != nil {
 		return nil, err
