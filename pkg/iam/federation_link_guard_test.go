@@ -140,7 +140,7 @@ func testLinkGuard(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentia
 // testLinkGuardWithFactors is testLinkGuard with an explicit user-factor
 // store resolver.
 func testLinkGuardWithFactors(d stubLinkDirectory, mfa MFAStorage, lister WebAuthnCredentialLister, factors func() qrdbsdk.ActiveFactorChecker) LinkTargetGuard {
-	return NewLinkTargetGuard(LinkTargetGuardConfig{Users: d, RoleNames: d, Roles: d, MFA: mfa, WebAuthn: lister, Factors: factors})
+	return NewLinkTargetGuard(LinkTargetGuardConfig{Users: d, RoleNames: d, Roles: d, MFA: mfa, WebAuthn: lister, Factors: factors, Admins: stubAdminLister{}})
 }
 
 // stubFactorChecker stands in for qrdb's user-factor store: active lists the
@@ -275,9 +275,10 @@ func TestLinkTargetGuard_Rules(t *testing.T) {
 		{"nil lister fails closed", testLinkGuard(plain, NewMemoryMFAStorage(), nil), user, false},
 		{"user without email is refused", testLinkGuard(plain, NewMemoryMFAStorage(), lister), &User{ID: 42, TenantID: tenant}, false},
 		{"nil user is refused", testLinkGuard(plain, NewMemoryMFAStorage(), lister), nil, false},
-		{"nil role reader fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{Users: plain, RoleNames: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister}), user, false},
-		{"nil user resolver fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{RoleNames: plain, Roles: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister}), user, false},
+		{"nil role reader fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{Users: plain, RoleNames: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister, Admins: stubAdminLister{}}), user, false},
+		{"nil user resolver fails closed", NewLinkTargetGuard(LinkTargetGuardConfig{RoleNames: plain, Roles: plain, MFA: NewMemoryMFAStorage(), WebAuthn: lister, Admins: stubAdminLister{}}), user, false},
 		{"nil MFA storage fails closed", testLinkGuard(plain, nil, lister), user, false},
+		{"nil admin lister fails closed", withAdminLister(testLinkGuard(plain, NewMemoryMFAStorage(), lister), nil), user, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1069,7 +1070,7 @@ func TestLinkTargetGuard_PrivilegeLookupFailures(t *testing.T) {
 		{"a role read as nil is refused", testLinkGuard(nilRole, NewMemoryMFAStorage(), stubLinkLister{})},
 		{"an owner-role lookup error is refused", NewLinkTargetGuard(LinkTargetGuardConfig{
 			Users: plain, RoleNames: failingRoleNames{err: errors.New("lookup failed")}, Roles: plain,
-			MFA: NewMemoryMFAStorage(), WebAuthn: stubLinkLister{}, Factors: factors,
+			MFA: NewMemoryMFAStorage(), WebAuthn: stubLinkLister{}, Factors: factors, Admins: stubAdminLister{},
 		})},
 	}
 	for _, tc := range cases {
@@ -1373,5 +1374,74 @@ func TestCallback_LinkLookupFailureEndsLogin(t *testing.T) {
 	h.identityStore.userStorage = real
 	if _, err := h.identityStore.GetUserByEmail(h.ctx, h.provider.TenantID, "alice@acme.com"); err == nil {
 		t.Fatal("a failed lookup must provision no user")
+	}
+}
+
+// stubAdminLister returns fixed delegated admin assignments, honouring
+// ActiveOnly the way AdminManager does.
+type stubAdminLister struct {
+	assignments []*AdminAssignment
+	err         error
+}
+
+func (s stubAdminLister) ListAssignments(_ context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	var out []*AdminAssignment
+	for _, a := range s.assignments {
+		if a.UserID != opts.UserID {
+			continue
+		}
+		if opts.ActiveOnly && (!a.Active || (a.ExpiresAt != nil && a.ExpiresAt.Before(time.Now()))) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// withAdminLister replaces the admin lister of a guard built by NewLinkTargetGuard.
+func withAdminLister(g LinkTargetGuard, admins LinkTargetAdminLister) LinkTargetGuard {
+	lg := g.(*linkTargetGuard)
+	lg.cfg.Admins = admins
+	return lg
+}
+
+func TestLinkGuard_DelegatedAdminAssignmentRefused(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "tenant-acme"
+	user := &User{ID: 42, TenantID: tenant, Email: "alice@acme.com"}
+	plain := plainLinkDirectory(user)
+	expired := time.Now().Add(-time.Hour)
+	cases := []struct {
+		name    string
+		admins  stubAdminLister
+		allowed bool
+	}{
+		{"no assignment is allowed", stubAdminLister{}, true},
+		{"an active assignment is refused", stubAdminLister{assignments: []*AdminAssignment{
+			{ID: "a1", UserID: user.ID, AdminRole: AdminRole("tenant_admin"), TenantIDs: []string{"other"}, Active: true},
+		}}, false},
+		{"a lister error is refused", stubAdminLister{err: errors.New("admin store unavailable")}, false},
+		{"an expired assignment filtered by ActiveOnly is allowed", stubAdminLister{assignments: []*AdminAssignment{
+			{ID: "a2", UserID: user.ID, AdminRole: AdminRole("tenant_admin"), Active: true, ExpiresAt: &expired},
+		}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := withAdminLister(testLinkGuard(plain, NewMemoryMFAStorage(), stubLinkLister{}), tc.admins)
+			err := g.CheckLinkTarget(ctx, tenant, user)
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("CheckLinkTarget = %v, want allowed", err)
+				}
+				return
+			}
+			var refusal *linkTargetRefusalError
+			if !errors.As(err, &refusal) || refusal.Reason != linkRefusalAdministrator {
+				t.Fatalf("CheckLinkTarget = %v, want %q refusal", err, linkRefusalAdministrator)
+			}
+		})
 	}
 }
