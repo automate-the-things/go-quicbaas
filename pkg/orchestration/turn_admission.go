@@ -25,6 +25,10 @@ import (
 const (
 	turnAdmissionFirstWait = 50 * time.Millisecond
 	turnAdmissionMaxWait   = time.Second
+
+	// turnAdmissionReleaseAttempts is how many deletes release makes inline
+	// before it hands the record to the background retry.
+	turnAdmissionReleaseAttempts = 4
 )
 
 // turnAdmissionHold is a turn's claim on its session's admission record
@@ -43,9 +47,16 @@ type turnAdmissionHold struct {
 	base context.Context
 
 	mu sync.Mutex
-	// raw is the record as stored; nil once released.
+	// raw is the record as stored; nil once a delete of it succeeded.
 	raw  []byte
 	kept bool
+	// releasing is set once release has begun: the record is being deleted,
+	// so neither a second release nor a keep touches it again.
+	releasing bool
+
+	// retrier runs the background release retry when the inline retries
+	// run out. Nil leaves the record to expire, as a refusal.
+	retrier *pendingConsumption
 
 	stop     chan struct{}
 	done     chan struct{}
@@ -108,26 +119,111 @@ func (h *turnAdmissionHold) stopRenewal() {
 	<-h.done
 }
 
-// release deletes the admission record. A nil hold, or one already
-// released, is a no-op.
-func (h *turnAdmissionHold) release(ctx context.Context) {
+// release deletes the admission record. A nil hold, or one already released
+// or releasing, is a no-op.
+//
+// The hold keeps the record as stored until a delete succeeds: a failed
+// delete is retried with backoff, and when the retries here run out, one
+// background goroutine (retryRelease) keeps retrying until the delete lands or
+// the service shuts down. Dropping the record on a failed delete would leave
+// it to expire, and an expired record refuses the account's turns on every
+// node until reconciliation, which never clears a released turn.
+func (h *turnAdmissionHold) release(_ context.Context) {
 	if h == nil {
 		return
 	}
 	h.stopRenewal()
 	h.mu.Lock()
-	raw := h.raw
-	h.raw = nil
-	h.mu.Unlock()
-	if raw == nil {
+	if h.releasing || h.raw == nil {
+		h.mu.Unlock()
 		return
 	}
-	rctx, cancel := recordingContext(ctx)
-	defer cancel()
-	if err := h.store.ReleaseTurnAdmission(rctx, h.tenantID, h.accountID, h.sessionID, raw); err != nil {
-		h.warnf("orchestration: turn admission not released; the session waits until it expires: session=%s account=%s err=%s",
-			h.sessionID, h.accountID, err.Error())
+	h.releasing = true
+	h.mu.Unlock()
+
+	wait := turnAdmissionFirstWait
+	for attempt := 0; attempt < turnAdmissionReleaseAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(wait)
+			wait = nextTurnAdmissionWait(wait)
+		}
+		if h.tryRelease() {
+			return
+		}
 	}
+	if h.retrier == nil || !h.retrier.goReleaseRetry(func(stop <-chan struct{}) { h.retryRelease(stop, wait) }) {
+		h.warnf("orchestration: turn admission not released and no retry is left; the record expires and refuses the account until it is cleared: session=%s account=%s",
+			h.sessionID, h.accountID)
+	}
+}
+
+// tryRelease makes one delete of the record and reports whether the record is
+// gone. A delete that finds the record changed is success: the store treats
+// a lost compare-and-swap as nil.
+func (h *turnAdmissionHold) tryRelease() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.raw == nil {
+		return true
+	}
+	rctx, cancel := recordingContext(h.base)
+	defer cancel()
+	if err := h.store.ReleaseTurnAdmission(rctx, h.tenantID, h.accountID, h.sessionID, h.raw); err != nil {
+		h.warnf("orchestration: turn admission not released; retrying: session=%s account=%s err=%s",
+			h.sessionID, h.accountID, err.Error())
+		return false
+	}
+	h.raw = nil
+	return true
+}
+
+// retryRelease retries the delete in the background until it succeeds or
+// stop closes (service shutdown). A record left at shutdown expires and
+// refuses the account: the spend check stays closed.
+func (h *turnAdmissionHold) retryRelease(stop <-chan struct{}, wait time.Duration) {
+	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-stop:
+			timer.Stop()
+			h.warnf("orchestration: turn admission release abandoned at shutdown; the record expires and refuses the account until it is cleared: session=%s account=%s",
+				h.sessionID, h.accountID)
+			return
+		case <-timer.C:
+		}
+		if h.tryRelease() {
+			return
+		}
+		wait = nextTurnAdmissionWait(wait)
+	}
+}
+
+func nextTurnAdmissionWait(wait time.Duration) time.Duration {
+	wait *= 2
+	if wait > turnAdmissionMaxWait {
+		wait = turnAdmissionMaxWait
+	}
+	return wait
+}
+
+// goReleaseRetry runs retry on a goroutine joined at shutdown with the
+// pending drainer (shutdown.go's consumption phase), and passes it the stop
+// channel stopDrainer closes. It reports false, running nothing, once the
+// service is stopping.
+func (p *pendingConsumption) goReleaseRetry(retry func(stop <-chan struct{})) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		return false
+	}
+	p.initLocked()
+	p.drainers.Add(1)
+	stop := p.stop
+	go func() {
+		defer p.drainers.Done()
+		retry(stop)
+	}()
+	return true
 }
 
 // keep stops renewing the record and marks it unrecorded: the turn's
@@ -141,6 +237,11 @@ func (h *turnAdmissionHold) keep(ctx context.Context, entry ConsumptionEntry) {
 	h.stopRenewal()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.releasing {
+		// The turn was released and its record is being deleted: marking it
+		// now would resurrect a record no turn holds.
+		return
+	}
 	h.kept = true
 	if h.raw == nil {
 		return
@@ -200,7 +301,9 @@ func (s *agentServiceImpl) admitTurn(ctx context.Context, sessionID, turnID stri
 		raw, err := store.AcquireTurnAdmission(ctx, tenantID, accountID, sessionID, holder, time.Now().UTC())
 		switch {
 		case err == nil:
-			return newTurnAdmissionHold(ctx, store, s.logger, tenantID, accountID, sessionID, raw), nil
+			hold := newTurnAdmissionHold(ctx, store, s.logger, tenantID, accountID, sessionID, raw)
+			hold.retrier = &s.pendingLedger
+			return hold, nil
 		case errors.Is(err, errTurnAdmissionBusy):
 			timer := time.NewTimer(wait)
 			select {

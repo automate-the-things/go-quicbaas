@@ -335,6 +335,68 @@ func TestPromptSession_AdmissionStoreFaultRefusesTheTurnUncharged(t *testing.T) 
 	}
 }
 
+// releaseFaultLedger fails the first `failures` admission deletes, then lets
+// them through.
+type releaseFaultLedger struct {
+	ConsumptionLedger
+	pendingConsumptionStore
+	turnAdmissionStore
+	failures int32
+	calls    atomic.Int32
+}
+
+func (l *releaseFaultLedger) ReleaseTurnAdmission(ctx context.Context, tenantID, accountID, sessionID string, raw []byte) error {
+	if l.calls.Add(1) <= l.failures {
+		return stderrors.New("admission store unreachable")
+	}
+	return l.turnAdmissionStore.ReleaseTurnAdmission(ctx, tenantID, accountID, sessionID, raw)
+}
+
+func TestTurnAdmission_AFailedReleaseIsRetriedUntilTheRecordIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failures int32
+	}{
+		{name: "inline", failures: 2},
+		// More failures than the inline attempts: the background retry ends it.
+		{name: "background", failures: turnAdmissionReleaseAttempts + 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			harness := newTurnSpendHarness(t, true)
+			ledger := &releaseFaultLedger{
+				ConsumptionLedger:       harness.ledger,
+				pendingConsumptionStore: harness.ledger.(pendingConsumptionStore),
+				turnAdmissionStore:      harness.ledger.(turnAdmissionStore),
+				failures:                tc.failures,
+			}
+			harness.service.SetConsumptionLedger(ledger)
+			t.Cleanup(harness.service.pendingLedger.stopDrainer)
+			ctx := ContextWithTenant(context.Background(), "tenant-a")
+			sessionID := harness.spawn(t, ctx)
+
+			if err := harness.prompt(ctx, sessionID); err != nil {
+				t.Fatalf("first turn: %v", err)
+			}
+			deadline := time.Now().Add(15 * time.Second)
+			for ledger.calls.Load() <= tc.failures {
+				if time.Now().After(deadline) {
+					t.Fatalf("release attempts = %d, want more than %d", ledger.calls.Load(), tc.failures)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			// Wait for the background retry to finish before reading the store.
+			if err := harness.service.drainPhase(ctx, DrainPhaseConsumption, &harness.service.pendingLedger.drainers, nil); err != nil {
+				t.Fatalf("join release retry: %v", err)
+			}
+			assertNoTurnAdmissions(t, ctx, harness.ledger)
+
+			if err := harness.prompt(ctx, sessionID); err != nil {
+				t.Fatalf("next turn on the same session after a retried release: %v", err)
+			}
+		})
+	}
+}
+
 func TestPromptSession_AnUnreadableAdmissionStoreRefusesTheTurnUncharged(t *testing.T) {
 	harness := newTurnSpendHarness(t, true)
 	base, ok := harness.ledger.(*kvConsumptionLedger)
