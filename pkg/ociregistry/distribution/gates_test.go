@@ -502,3 +502,34 @@ func TestNewRegistryHandler_MatchingRestrictionsServe(t *testing.T) {
 	rec := serve(h, req)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+// A restriction without RequireAttestation would never run, so both
+// constructors refuse it; RequireAttestation:false alone still constructs
+// (Codex round 13 P1, restrictions silently disable attestation).
+func TestNewAttestedGates_RestrictionsWithoutRequireAttestationRefused(t *testing.T) {
+	auth := newGateAuth(t, &gateAttestor{})
+	for name, cfg := range map[string]ociregistry.RegistryAttestationConfig{
+		"required_pcrs":      {RequiredPCRs: map[int][]byte{0: make([]byte, 32)}},
+		"allowed_aiks":       {AllowedAIKs: []string{"aik"}},
+		"attestation_policy": {AttestationPolicy: "registry.access"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var conflict *AttestationConfigConflictError
+			_, err := NewAttestedGates(VerifiedPeerIdentity, auth, cfg)
+			require.ErrorAs(t, err, &conflict)
+			require.Equal(t, name, conflict.Restriction)
+
+			c := cfg
+			_, err = NewRegistryHandler(RegistryHandlerConfig{
+				Backend:     newFakeOCIBackend(),
+				Identity:    VerifiedPeerIdentity,
+				Auth:        auth,
+				Attestation: &c,
+			})
+			require.ErrorAs(t, err, &conflict)
+		})
+	}
+
+	_, err := NewAttestedGates(VerifiedPeerIdentity, auth, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+	require.NoError(t, err)
+}
