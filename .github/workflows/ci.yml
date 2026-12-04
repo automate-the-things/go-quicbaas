@@ -1,11 +1,38 @@
-# ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
 # v1.80 (#3009, delta port of the rules, not the template file): the
-# unit-passes job is one matrix leg per COVERAGE_PASSES target plus a checks
-# leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
+# unit-passes job is one matrix leg per UNIT_PASSES target (#3001:
+# COVERAGE_PASSES with the tag passes filtered) plus a checks leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
 # tooling]` context (job id unit-passes, read by CI Gate unchanged); `make
 # gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
 # which runs every scan nightly on main. merge_group keeps its full run: it
 # is the only pre-merge run of the integration tier.
+# v1.73, v1.76 and v1.77 (delta port, as go-luks2 #535 took them; the
+# CUSTOMIZE blocks, the docs-only.sh step and the #2427 event rule are kept):
+# v1.77 (owner order 2026-12-02 21:45Z via the Tenant Agent): the toolchain
+# image cache on github.com, with no new credential. toolchain-image.yml (v1,
+# ships beside this file) runs on a push to main and a dispatch on main: it
+# builds the toolchain image once per content hash and pushes it to ghcr.io
+# under the repository with the workflow GITHUB_TOKEN (packages: write on that
+# job alone). The lint, image and lint-gates jobs take `packages: read`, and
+# their pull step (scripts/ci-image-cache.sh v5) resolves that tag to its
+# digest and pulls the image by digest; on a hit the toolchain build step does
+# not run (lint, lint-gates) or builds the integration image alone (image). A
+# miss prints a notice and builds as before, so no job goes red on the cache.
+# The #2503 push steps are removed: v5 has no push verb; toolchain-image.yml publishes.
+# v1.76 (Tenant Agent order 2026-12-02 17:34Z, item 412): (a) a ci:full pull
+# request runs the Integration job only when a changed file matches the new
+# CUSTOMIZE pattern INTEGRATION_PATTERN; preflight's changed-files step sets
+# `integration_paths`, false only on a ci:full pull_request run whose diff was
+# read, was not empty and has no matching file, and CI Gate reads a skipped
+# `full` job on such a pull request as passed. The default `.` matches every
+# file. (b) preflight runs on ubuntu-latest on every event; the v1.65/v1.66
+# CI_RUNNER_POOL=balanced placement and the CI_PREFLIGHT_RUNS_ON fallback are
+# withdrawn from preflight.
+# v1.73 (Tenant Agent order 2026-12-02 17:34Z, item 408): under the merge
+# queue (CI_MERGE_QUEUE `true`) CI Gate skips a draft pull request's run: the
+# job's `if:` is false when preflight succeeded and held a pull_request run
+# for a reason that starts `draft`. With no merge queue a draft still fails
+# CI Gate as in v1.70. A held run that is not a draft is unchanged.
 # v1.68 to v1.70 (handbook 61df783 and 02f7a05, delta port; the CUSTOMIZE
 # blocks and the #2427 event rule are kept): v1.68, on a merge_group run
 # CI_QUEUE_RUNNER_LABEL replaces each self-hosted list's pool label
@@ -904,6 +931,13 @@ env:
   # v1.30 (fix 3): a PR runs the lint-gates job only when a changed file
   # matches this extended regex. The default matches every file.
   LINT_GATES_PATTERN: '.'
+  # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
+  # the Integration job only when a changed file matches this extended
+  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
+  # (the packages they import, their compose files, the image inputs). The
+  # default matches every file, so every ci:full PR runs Integration. The
+  # merge_group run and main never read it: they are always the full tier.
+  INTEGRATION_PATTERN: '.'
   # v1.26.1: the repository's releasability test, which a docs-only PR still
   # runs because the unit jobs skip on it.
   RELEASABILITY_TEST: "./pkg/labstrings -run '^TestTheTrackedTreeIsPubliclyReleasable$'"
@@ -974,7 +1008,10 @@ jobs:
     # tests only that both are non-empty. The selection step still validates
     # both and the later jobs still take the main-only runners from it.
     # merge_group stays on ubuntu-latest here (#2427, see the file header).
-    runs-on: ${{ vars.CI_RUNNER_POOL == 'balanced' && (github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CI_MAIN_RUNNER_LABEL && vars.CI_MAIN_RUNNER_LABEL_DOCKER && 'ubuntu-latest' || github.server_url == 'https://github.com' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.CI_PREFLIGHT_RUNS_ON || '["self-hosted","linux","x64","bigdisk"]') || 'ubuntu-latest') || 'ubuntu-latest' }}   # v1.66
+    # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
+    # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
+    # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
+    runs-on: ubuntu-latest   # v1.76
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
     timeout-minutes: 10       # v1.34: the three jobs had 5 each
@@ -987,6 +1024,7 @@ jobs:
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
+      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1502,7 +1540,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           scripts/docs-only.sh >> "$GITHUB_OUTPUT"
-          lint_gates=true
+          # v1.76: integration_paths is false only on a ci:full PR (here
+          # CI_FULL_TIER on a pull_request) whose changed files all miss
+          # INTEGRATION_PATTERN; any doubt (the diff unread or empty) runs
+          # Integration.
+          lint_gates=true integration_paths=true
+          if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
+            if files=$(git diff --name-only --no-renames "$BASE_SHA...HEAD") && [ -n "$files" ]; then
+              printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" != true ]; then
             if files=$(git diff --name-only --no-renames "$BASE_SHA...HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$LINT_GATES_PATTERN" || lint_gates=false
@@ -1510,6 +1557,8 @@ jobs:
           fi
           echo "lint-gates: $lint_gates"
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
+          echo "integration paths: $integration_paths"
+          echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1643,6 +1692,9 @@ jobs:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}
       # 16g on self-hosted runners: golangci-lint is killed at 8g (#2657); no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}
+    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -1697,47 +1749,29 @@ jobs:
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
+        id: tcache
         env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-        run: scripts/ci-image-cache.sh pull || true
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+        run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
 
       # v1.30: the toolchain image alone (`make docker-build-toolchain`,
       # devcontainer.md §6), which skips when the daemon holds its tag.
       - name: Build the toolchain image
+        if: ${{ steps.tcache.outputs.hit != 'true' }}   # v1.77
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-
-      # #2503: on a push to main, a miss pushes the built toolchain image to
-      # CI_IMAGE_REGISTRY, logged in from the CI_IMAGE_REGISTRY_* secrets
-      # (token on stdin); with no user or token it skips the login and pushes
-      # anonymously (default DOCKER_CONFIG). No CI_IMAGE_REGISTRY: a notice
-      # and no push. Pull requests only pull.
-      - name: Push the toolchain image to the registry cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-          CI_IMAGE_REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
-          CI_IMAGE_REGISTRY_TOKEN: ${{ secrets.CI_IMAGE_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$CI_IMAGE_REGISTRY" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY is empty; no push to the registry cache"
-            exit 0
-          fi
-          if [ -z "$CI_IMAGE_REGISTRY_USER" ] || [ -z "$CI_IMAGE_REGISTRY_TOKEN" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY_USER or CI_IMAGE_REGISTRY_TOKEN is empty; pushing to the registry cache without a login"
-            scripts/ci-image-cache.sh push || true
-            exit 0
-          fi
-          cfg=$(mktemp -d "$RUNNER_TEMP/ci-image-docker.XXXXXX")
-          trap 'rm -rf "$cfg"' EXIT
-          if ! printf '%s' "$CI_IMAGE_REGISTRY_TOKEN" | DOCKER_CONFIG=$cfg docker login "$CI_IMAGE_REGISTRY" -u "$CI_IMAGE_REGISTRY_USER" --password-stdin >/dev/null 2>&1; then
-            echo "::notice::login to the registry cache failed; no push"
-            exit 0
-          fi
-          CI_IMAGE_DOCKER_CONFIG=$cfg scripts/ci-image-cache.sh push || true
 
       # v1.22: bound this repo's cache volumes. It never fails the job.
       - name: Trim the CI caches
@@ -1924,6 +1958,9 @@ jobs:
       CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || 'pr' }}
       # CUSTOMIZE: the per-run integration image name (header note).
       IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-image
+    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -1984,45 +2021,28 @@ jobs:
       # v1.30 (fix 1): the toolchain image from the registry cache first, so
       # make docker-build builds the integration image alone.
       - name: Pull the toolchain image from the registry cache
+        id: tcache
         env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-        run: scripts/ci-image-cache.sh pull || true
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+        run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
 
+      # v1.77: on a cache hit the daemon holds the toolchain tag, so this
+      # builds the integration image alone.
       - name: Build the devcontainer images
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_IMAGE="$IT_IMAGE"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-
-      # #2503: on a push to main, a miss pushes the built toolchain image to
-      # CI_IMAGE_REGISTRY, logged in from the CI_IMAGE_REGISTRY_* secrets
-      # (token on stdin); with no user or token it skips the login and pushes
-      # anonymously (default DOCKER_CONFIG). No CI_IMAGE_REGISTRY: a notice
-      # and no push. Pull requests only pull.
-      - name: Push the toolchain image to the registry cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-          CI_IMAGE_REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
-          CI_IMAGE_REGISTRY_TOKEN: ${{ secrets.CI_IMAGE_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$CI_IMAGE_REGISTRY" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY is empty; no push to the registry cache"
-            exit 0
-          fi
-          if [ -z "$CI_IMAGE_REGISTRY_USER" ] || [ -z "$CI_IMAGE_REGISTRY_TOKEN" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY_USER or CI_IMAGE_REGISTRY_TOKEN is empty; pushing to the registry cache without a login"
-            scripts/ci-image-cache.sh push || true
-            exit 0
-          fi
-          cfg=$(mktemp -d "$RUNNER_TEMP/ci-image-docker.XXXXXX")
-          trap 'rm -rf "$cfg"' EXIT
-          if ! printf '%s' "$CI_IMAGE_REGISTRY_TOKEN" | DOCKER_CONFIG=$cfg docker login "$CI_IMAGE_REGISTRY" -u "$CI_IMAGE_REGISTRY_USER" --password-stdin >/dev/null 2>&1; then
-            echo "::notice::login to the registry cache failed; no push"
-            exit 0
-          fi
-          CI_IMAGE_DOCKER_CONFIG=$cfg scripts/ci-image-cache.sh push || true
 
       # v1.22: bound this repo's cache volumes on the host before the stages
       # add to them (ci-standard.md §6). It never fails the job.
@@ -2274,8 +2294,11 @@ jobs:
   # v1.80 (#3009): one matrix leg per `make coverage-passes` target, in
   # parallel, instead of one job running them in series (median 42.5 min).
   # The `checks` leg runs TEST_CHECKS and fails when this matrix and the
-  # Makefile's COVERAGE_PASSES differ, so a pass added to the Makefile cannot
-  # be left out of CI. The `unit-passes` job below aggregates the legs behind
+  # Makefile's UNIT_PASSES differ, so a pass added to the Makefile cannot
+  # be left out of CI. # CUSTOMIZE (#3001): filtered tag passes: UNIT_PASSES
+  # is COVERAGE_PASSES with test-minimal/-standard/-lean replaced by the
+  # unit-pass-<set> targets, which test only the packages that compile
+  # differently from the -race run. The `unit-passes` job below aggregates the legs behind
   # the one context CI Gate and branch protection already read.
   unit-pass:
     name: Unit tests [${{ matrix.pass }}]
@@ -2292,13 +2315,15 @@ jobs:
       fail-fast: false
       matrix:
         # CUSTOMIZE: `checks` plus every target in the Makefile's
-        # COVERAGE_PASSES; the checks leg fails on any difference.
-        pass: [checks, test-sdk-go, test-minimal, test-standard, test-lean, test-awskms, test-tooling, test-software-factory-worker]
+        # UNIT_PASSES; the checks leg fails on any difference.
+        # CUSTOMIZE (#3001): filtered tag passes (unit-pass-minimal,
+        # unit-pass-standard, unit-pass-lean for test-minimal/-standard/-lean).
+        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker]
     env:
       DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      UNIT_PASSES: test-sdk-go test-minimal test-standard test-lean test-awskms test-tooling test-software-factory-worker
+      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
       # #2427: 16g on a self-hosted runner, as unit (the Go SDK runs under
       # -race); no cap only on a GitHub-hosted runner (the preflight
       # runner_docker output is "ubuntu-latest").
@@ -2357,18 +2382,19 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # v1.80 (#3009): the matrix covers COVERAGE_PASSES exactly.
-      - name: Check the matrix against COVERAGE_PASSES
+      # v1.80 (#3009): the matrix covers UNIT_PASSES exactly (#3001: the
+      # Makefile's COVERAGE_PASSES with the tag passes filtered).
+      - name: Check the matrix against UNIT_PASSES
         if: ${{ matrix.pass == 'checks' }}
         run: |
-          want=$(make -s print-COVERAGE_PASSES | tr -s ' \t' '\n' | sed '/^$/d' | sort)
+          want=$(make -s print-UNIT_PASSES | tr -s ' \t' '\n' | sed '/^$/d' | sort)
           have=$(tr -s ' ' '\n' <<<"$UNIT_PASSES" | sed '/^$/d' | sort)
           if [ "$want" != "$have" ]; then
-            echo "::error::the unit-pass matrix differs from the Makefile's COVERAGE_PASSES"
+            echo "::error::the unit-pass matrix differs from the Makefile's UNIT_PASSES"
             diff <(echo "$have") <(echo "$want") || true
             exit 1
           fi
-          echo "OK the matrix runs every COVERAGE_PASSES target"
+          echo "OK the matrix runs every UNIT_PASSES target"
 
       - name: make ${{ matrix.pass }}
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' }}
@@ -2440,6 +2466,9 @@ jobs:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}   # v1.30
       # the GPU runner's and the big-disk hosts' 8g sidecar cap (#2200); no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
+    permissions:            # v1.77: packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -2507,47 +2536,28 @@ jobs:
       # alone (`make docker-build-toolchain`); this job never builds the
       # integration image.
       - name: Pull the toolchain image from the registry cache
+        id: tcache
         if: ${{ steps.probe.outputs.has_target == 'true' }}
         env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-        run: scripts/ci-image-cache.sh pull || true
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
+        run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
 
       - name: Build the toolchain image
-        if: ${{ steps.probe.outputs.has_target == 'true' }}
+        if: ${{ steps.probe.outputs.has_target == 'true' && steps.tcache.outputs.hit != 'true' }}   # v1.77
         run: |
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-
-      # #2503: on a push to main, a miss pushes the built toolchain image to
-      # CI_IMAGE_REGISTRY, logged in from the CI_IMAGE_REGISTRY_* secrets
-      # (token on stdin); with no user or token it skips the login and pushes
-      # anonymously (default DOCKER_CONFIG). No CI_IMAGE_REGISTRY: a notice
-      # and no push. Pull requests only pull.
-      - name: Push the toolchain image to the registry cache
-        if: ${{ steps.probe.outputs.has_target == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        env:
-          CI_IMAGE_REGISTRY: ${{ runner.environment != 'github-hosted' && secrets.CI_IMAGE_REGISTRY || '' }}
-          CI_IMAGE_REGISTRY_USER: ${{ secrets.CI_IMAGE_REGISTRY_USER }}
-          CI_IMAGE_REGISTRY_TOKEN: ${{ secrets.CI_IMAGE_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "$CI_IMAGE_REGISTRY" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY is empty; no push to the registry cache"
-            exit 0
-          fi
-          if [ -z "$CI_IMAGE_REGISTRY_USER" ] || [ -z "$CI_IMAGE_REGISTRY_TOKEN" ]; then
-            echo "::notice::CI_IMAGE_REGISTRY_USER or CI_IMAGE_REGISTRY_TOKEN is empty; pushing to the registry cache without a login"
-            scripts/ci-image-cache.sh push || true
-            exit 0
-          fi
-          cfg=$(mktemp -d "$RUNNER_TEMP/ci-image-docker.XXXXXX")
-          trap 'rm -rf "$cfg"' EXIT
-          if ! printf '%s' "$CI_IMAGE_REGISTRY_TOKEN" | DOCKER_CONFIG=$cfg docker login "$CI_IMAGE_REGISTRY" -u "$CI_IMAGE_REGISTRY_USER" --password-stdin >/dev/null 2>&1; then
-            echo "::notice::login to the registry cache failed; no push"
-            exit 0
-          fi
-          CI_IMAGE_DOCKER_CONFIG=$cfg scripts/ci-image-cache.sh push || true
 
       # v1.22: bound this repo's cache volumes (as in the image job). It never
       # fails the job and keeps every volume a container mounts.
@@ -2585,7 +2595,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {shard: cli, minutes: 90}
+          - {shard: cli-1, minutes: 90}
+          - {shard: cli-2, minutes: 90}
+          - {shard: cli-3, minutes: 90}
           - {shard: iam, minutes: 60}
           - {shard: core, minutes: 90}
           - {shard: rest, minutes: 90}
@@ -2593,7 +2605,9 @@ jobs:
     # limits in test/integration/run_packages.sh.
     timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
-    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
+    # v1.76 (item 412): a ci:full PR also needs a changed file matching
+    # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
+    if: ${{ (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/deps-bump') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       # the GPU runner's and the big-disk hosts' 8g sidecar cap (#2200); no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
@@ -2736,7 +2750,15 @@ jobs:
     # variable CI_MERGE_QUEUE is `true`, a pull request takes !cancelled():
     # the queue's merge_group run, still on always(), is what guards main, so
     # a cancelled PR run posts no gate and leaves nothing waiting.
-    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') }}
+    # v1.73 (Tenant Agent order 2026-12-02 17:34Z, item 408): under the merge
+    # queue (CI_MERGE_QUEUE `true`) a draft pull request's run skips CI Gate
+    # instead of running it: preflight read the live PR, succeeded and held
+    # the run with a reason that starts `draft`. The ruleset requires the
+    # merge queue, a draft cannot enter it, and the queue's merge_group run
+    # (never held, gate on always()) is what guards main, so the skipped PR
+    # gate is never the one a merge uses. With no merge queue a draft still
+    # fails CI Gate (v1.70): a skipped required check counts as passed.
+    if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below. publish-images is outside the gate (see its comment).
@@ -2788,6 +2810,9 @@ jobs:
           PROOF: ${{ needs.preflight.outputs.proof }}
           DOCS_ONLY: ${{ needs.preflight.outputs.docs_only == 'true' }}
           LINT_GATES_SEL: ${{ needs.preflight.outputs.lint_gates != 'false' }}
+          # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
+          INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
+          PULL: ${{ github.event_name == 'pull_request' }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -2808,6 +2833,8 @@ jobs:
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
+                elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${INTEGRATION_SEL}" != true ]; then
+                  echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
                   echo "SKIP $1 (full tier not selected)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then

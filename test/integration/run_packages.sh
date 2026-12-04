@@ -30,6 +30,20 @@ flag_takes_value() {
 	return 1
 }
 
+# flags_have_run reports whether the go test flags $1 hold a -run.
+flags_have_run() {
+	# shellcheck disable=SC2086 # the flags are split into tokens on spaces.
+	for token in $1; do
+		case $token in
+		-run | -run=* | --run | --run=* | -test.run | -test.run=*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# here is this script's directory: shard_packages.sh sits next to it.
+here=$(dirname "$0")
+
 if [ "${1:-}" = --filter ]; then
 	[ $# -eq 4 ] || usage
 	log=$2
@@ -197,6 +211,8 @@ for pkg in "$@"; do
 	pkg_timeout=$PACKAGE_TIMEOUT
 	pkg_kill_timeout=$PACKAGE_KILL_TIMEOUT
 	pkg_test_limit=0
+	pkg_flags=$flags
+	pkg_error=
 	case "$pkg" in
 	*/integration/iam | */integration/iam/ | */integration/iam/...)
 		pkg_timeout=$IAM_PACKAGE_TIMEOUT
@@ -206,6 +222,20 @@ for pkg in "$@"; do
 		pkg_timeout=$CLI_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLI_PACKAGE_KILL_TIMEOUT
 		pkg_test_limit=$CLI_TEST_LIMIT_SECONDS
+		# A cli-N shard runs only the Test funcs of its own files, unless
+		# FLAGS already holds a -run (filter mode, Phase 2b).
+		case "${QUICBAAS_TEST_SHARD:-}" in
+		cli-*)
+			if ! flags_have_run "$flags"; then
+				if shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") &&
+					[ -n "$shard_run" ]; then
+					pkg_flags="$flags -run $shard_run"
+				else
+					pkg_error="shard_packages.sh --run $QUICBAAS_TEST_SHARD printed no -run pattern"
+				fi
+			fi
+			;;
+		esac
 		;;
 	*/integration/cluster | */integration/cluster/ | */integration/cluster/...)
 		pkg_timeout=$CLUSTER_PACKAGE_TIMEOUT
@@ -216,27 +246,33 @@ for pkg in "$@"; do
 	if [ "$pkg_test_limit" -gt 0 ] && [ -f "$log" ]; then
 		offset=$(wc -c <"$log" | tr -d ' ')
 	fi
-	# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
-	{
-		if [ "$pkg_test_limit" -gt 0 ]; then
-			# The watched package runs in the background so watch_tests can
-			# signal its timeout process. (The shell test's stub timeout
-			# execs, so there the pid is the stubbed command itself.)
-			timeout --kill-after=30s "$pkg_kill_timeout" \
-				go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $flags "$pkg" &
-			pid=$!
-			watch_tests "$pid" "$pkg" "$offset" "$pkg_test_limit" &
-			watcher=$!
-			wait "$pid"
-			echo $? >"$status_file"
-			kill "$watcher" 2>/dev/null || true
-			wait "$watcher" 2>/dev/null || true
-		else
-			timeout --kill-after=30s "$pkg_kill_timeout" \
-				go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $flags "$pkg"
-			echo $? >"$status_file"
-		fi
-	} 2>&1 | tee -a "$log"
+	if [ -n "$pkg_error" ]; then
+		# Never run the whole cli package in place of a shard's tests.
+		echo "run_packages: $pkg_error; $pkg not run" | tee -a "$log"
+		echo 1 >"$status_file"
+	else
+		# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
+		{
+			if [ "$pkg_test_limit" -gt 0 ]; then
+				# The watched package runs in the background so watch_tests can
+				# signal its timeout process. (The shell test's stub timeout
+				# execs, so there the pid is the stubbed command itself.)
+				timeout --kill-after=30s "$pkg_kill_timeout" \
+					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg" &
+				pid=$!
+				watch_tests "$pid" "$pkg" "$offset" "$pkg_test_limit" &
+				watcher=$!
+				wait "$pid"
+				echo $? >"$status_file"
+				kill "$watcher" 2>/dev/null || true
+				wait "$watcher" 2>/dev/null || true
+			else
+				timeout --kill-after=30s "$pkg_kill_timeout" \
+					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg"
+				echo $? >"$status_file"
+			fi
+		} 2>&1 | tee -a "$log"
+	fi
 	read -r rc <"$status_file"
 	seconds=$(($(date +%s) - start))
 

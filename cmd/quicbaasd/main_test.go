@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -35,6 +36,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/server"
 )
 
 // TestRootCommand tests the root command functionality.
@@ -2986,6 +2988,62 @@ func TestRunDaemon_ServerStartError(t *testing.T) {
 
 	err := runDaemon("test-start-fail")
 	require.Error(t, err)
+}
+
+// TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode proves that a daemon
+// whose Start fails after the embedded go-qrdb node was built does not keep
+// the process's one-node slot: a later server in the same process still
+// builds its node.
+func TestRunDaemon_ServerStartErrorReleasesTheEmbeddedNode(t *testing.T) {
+	testLog := createTestLogger(t)
+	log = testLog
+
+	tempDir := t.TempDir()
+	cfg = config.Default()
+	cfg.Storage.DataDir = tempDir
+	cfg.Server.Unix.Enabled = false
+	cfg.Server.Shards = nil
+	cfg.Server.EntityShardPins = nil
+	cfg.Server.Mode = config.ServerModeStandalone
+	cfg.Storage.Backend = config.StorageBackendPebble
+	// Valid logging so NewServer succeeds.
+	cfg.Logging.Level = "error"
+	cfg.Logging.Format = "json"
+	cfg.Logging.Output = "stdout"
+
+	// Keep the WAL under the test's data dir so configuration validation
+	// passes and Start reaches the CA step.
+	cfg.Storage.WALDir = filepath.Join(tempDir, "wal")
+
+	// A regular file at "<data dir>/certs" makes Start fail in the CA step,
+	// after the embedded node was built and its slot claimed.
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "certs"), []byte("blocking"), 0o644))
+
+	// The start must fail on the injected certificate-storage error, not on
+	// an earlier configuration or listener error.
+	startErr := runDaemon("test-start-fail-release")
+	require.ErrorContains(t, startErr, "create cert storage")
+	require.ErrorContains(t, startErr, filepath.Join(tempDir, "certs"))
+
+	savedCfg := cfg
+	cfg = config.Default()
+	t.Cleanup(func() { cfg = savedCfg })
+
+	requireTestTrustDomain(t)
+	initDir := filepath.Join(t.TempDir(), "datadir")
+	f := &inlineInitFlags{
+		soPin:              "so-pin-1234",
+		userPin:            "user-pin-1234",
+		barrierStrategy:    "passphrase",
+		secret:             "test-barrier-secret-12345",
+		hostname:           "test.example",
+		credentialStrategy: "barrier",
+		dataDir:            initDir,
+	}
+	err := runInlineInit(&cobra.Command{Use: "init"}, f)
+	var running *server.EmbeddedNodeRunningError
+	require.False(t, errors.As(err, &running), "a failed daemon start must not keep the embedded-node slot")
+	require.NoError(t, err)
 }
 
 // =============================================================================
