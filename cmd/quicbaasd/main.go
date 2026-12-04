@@ -945,6 +945,15 @@ func runDaemon(modeName string) error {
 		log.Infof("Received signal %v, initiating shutdown...", sig)
 	case err := <-errChan:
 		log.WithError(err).Error("Server error")
+		// A start that failed after the embedded node was built still holds
+		// the node and its process slot: shut the server down so the
+		// process can run a node again, and report the start error.
+		startShutdownCtx, startCancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
+		defer startCancel()
+		if shutdownErr := srv.Shutdown(startShutdownCtx); shutdownErr != nil {
+			log.WithError(shutdownErr).Error("Shutdown after failed start")
+			return errors.Join(err, shutdownErr)
+		}
 		return err
 	}
 
