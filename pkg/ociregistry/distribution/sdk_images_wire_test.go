@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -211,6 +212,60 @@ func TestSDKImagesWire(t *testing.T) {
 	got, err := c.GetBlob(ctx, repo, layerDigest)
 	require.NoError(t, err)
 	require.Equal(t, layerBlob, got)
+}
+
+// TestSDKImagesWireRefusesNonManifestJSON pushes, through the image SDK
+// and the real registry backend, JSON that is not an OCI manifest: each
+// is a 400 MANIFEST_INVALID, while a valid manifest and an index of it
+// are accepted.
+func TestSDKImagesWireRefusesNonManifestJSON(t *testing.T) {
+	srv := httptest.NewServer(wireRegistry(t))
+	t.Cleanup(srv.Close)
+	c, err := images.NewClient(srv.URL, images.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+	ctx := context.Background()
+	const repo = "team/app"
+
+	configBlob := []byte(`{"architecture":"amd64","os":"linux"}`)
+	configDigest, err := c.PushBlob(ctx, repo, configBlob)
+	require.NoError(t, err)
+	config := wireDescriptor{MediaType: "application/vnd.oci.image.config.v1+json", Digest: configDigest, Size: len(configBlob)}
+
+	schemaV1, err := json.Marshal(wireManifest{SchemaVersion: 1, MediaType: images.MediaTypeOCIManifest, Config: config, Layers: []wireDescriptor{}})
+	require.NoError(t, err)
+	badLayer, err := json.Marshal(wireManifest{
+		SchemaVersion: 2,
+		MediaType:     images.MediaTypeOCIManifest,
+		Config:        config,
+		Layers:        []wireDescriptor{{MediaType: "application/vnd.oci.image.layer.v1.tar", Digest: "sha256:zz", Size: 1}},
+	})
+	require.NoError(t, err)
+	for name, body := range map[string][]byte{
+		"null":             []byte(`null`),
+		"empty object":     []byte(`{}`),
+		"schemaVersion 1":  schemaV1,
+		"bad layer digest": badLayer,
+	} {
+		_, err := c.PutManifest(ctx, repo, "bad", images.MediaTypeOCIManifest, body)
+		var regErr *images.RegistryError
+		require.ErrorAs(t, err, &regErr, name)
+		require.Equal(t, http.StatusBadRequest, regErr.Status, name)
+		require.Equal(t, "MANIFEST_INVALID", regErr.Code, name)
+	}
+	_, err = c.GetManifest(ctx, repo, "bad")
+	require.Error(t, err, "a refused manifest was stored")
+
+	image, err := json.Marshal(wireManifest{SchemaVersion: 2, MediaType: images.MediaTypeOCIManifest, Config: config, Layers: []wireDescriptor{}})
+	require.NoError(t, err)
+	pushed, err := c.PutManifest(ctx, repo, "v1", images.MediaTypeOCIManifest, image)
+	require.NoError(t, err)
+	index := []byte(`{"schemaVersion":2,"mediaType":"` + images.MediaTypeOCIIndex + `","manifests":[` +
+		`{"mediaType":"` + images.MediaTypeOCIManifest + `","digest":"` + pushed.Digest + `","size":` + strconv.Itoa(len(image)) + `}]}`)
+	_, err = c.PutManifest(ctx, repo, "multi", images.MediaTypeOCIIndex, index)
+	require.NoError(t, err)
+	got, err := c.GetManifest(ctx, repo, "multi")
+	require.NoError(t, err)
+	require.Equal(t, index, got.Body)
 }
 
 func hasReferrer(ds []images.Descriptor, digest string) bool {

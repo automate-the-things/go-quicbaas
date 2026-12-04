@@ -75,7 +75,7 @@ func TestRegistry_BlobAndManifestScopedToRepo(t *testing.T) {
 		t.Fatalf("GetBlob in its own repository = %q, %v", got, err)
 	}
 
-	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}`)
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
 	md, err := reg.PutManifest(ctx, "a/x", "v1", "application/vnd.oci.image.manifest.v1+json", manifest)
 	if err != nil {
 		t.Fatalf("PutManifest: %v", err)
@@ -312,7 +312,7 @@ func TestOCIDistBackend_GetManifestServesOnlyManifestTypes(t *testing.T) {
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	const ociManifest = "application/vnd.oci.image.manifest.v1+json"
-	content := []byte(`{"schemaVersion":2,"mediaType":"` + ociManifest + `","layers":[]}`)
+	content := []byte(`{"schemaVersion":2,"mediaType":"` + ociManifest + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
 	if _, err := reg.PutManifest(ctx, "alpine", "v1", ociManifest, content); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestOCIDistBackend_ListReposAndTags(t *testing.T) {
 	m := []byte(`{
 		"schemaVersion": 2,
 		"mediaType": "application/vnd.oci.image.manifest.v1+json",
-		"config": {"digest": "sha256:` + repeat64("c") + `", "size": 4},
+		"config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": "sha256:` + repeat64("c") + `", "size": 4},
 		"layers": []
 	}`)
 	for _, ref := range []struct{ name, tag string }{
@@ -381,8 +381,8 @@ func TestOCIDistBackend_ListRepositoriesDigestOnly(t *testing.T) {
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	const mediaType = "application/vnd.oci.image.manifest.v1+json"
-	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[]}`)
-	tagged := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[],"annotations":{"k":"v"}}`)
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
+	tagged := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[],"annotations":{"k":"v"}}`)
 
 	if _, err := reg.PutManifest(ctx, "digestonly", sha256Digest(body), mediaType, body); err != nil {
 		t.Fatalf("PutManifest by digest: %v", err)
@@ -424,7 +424,7 @@ func TestOCIDistBackend_ListTagsBeyondFirstPage(t *testing.T) {
 	m := []byte(`{
 		"schemaVersion": 2,
 		"mediaType": "application/vnd.oci.image.manifest.v1+json",
-		"config": {"digest": "sha256:` + repeat64("c") + `", "size": 4},
+		"config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": "sha256:` + repeat64("c") + `", "size": 4},
 		"layers": []
 	}`)
 	const fillers = 520
@@ -481,7 +481,7 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 	if err := reg.PutBlob(ctx, "alpine", digest, content); !errors.As(err, &refused) {
 		t.Fatalf("PutBlob error = %v, want DistributionEncryptionUnsupportedError", err)
 	}
-	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[]}`)
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
 	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest); !errors.As(err, &refused) {
 		t.Fatalf("PutManifest error = %v, want DistributionEncryptionUnsupportedError", err)
 	}
@@ -574,8 +574,8 @@ func TestOCIDistBackend_DeleteByDigestRemovesTags(t *testing.T) {
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 	const mediaType = "application/vnd.oci.image.manifest.v1+json"
-	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[]}`)
-	other := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[],"annotations":{"k":"v"}}`)
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
+	other := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[],"annotations":{"k":"v"}}`)
 
 	var digest string
 	for _, tag := range []string{"a", "b"} {
@@ -636,8 +636,8 @@ func (c *retagAfterListClient) Get(ctx context.Context, entityType, key string) 
 func TestOCIDistBackend_DeleteByDigestKeepsRetaggedTag(t *testing.T) {
 	ctx := context.Background()
 	const mediaType = "application/vnd.oci.image.manifest.v1+json"
-	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[]}`)
-	other := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","layers":[],"annotations":{"k":"v"}}`)
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
+	other := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[],"annotations":{"k":"v"}}`)
 
 	client := &retagAfterListClient{mockStorageClient: newMockStorageClient(), tagKey: "alpine:v1", afterList: func() {}}
 	storage, err := NewQuicBaaSStorage(client)
@@ -672,5 +672,39 @@ func TestOCIDistBackend_DeleteByDigestKeepsRetaggedTag(t *testing.T) {
 	}
 	if _, _, err := reg.GetManifest(ctx, "alpine", digest); err == nil {
 		t.Error("the deleted digest still resolves")
+	}
+}
+
+// TestOCIDistBackend_PutManifestRefusesNonManifestJSON pushes JSON that is
+// not an OCI image manifest or index: each is refused with
+// InvalidManifestError and nothing is stored for the tag.
+func TestOCIDistBackend_PutManifestRefusesNonManifestJSON(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+	const ociManifest = "application/vnd.oci.image.manifest.v1+json"
+	const ociIndex = "application/vnd.oci.image.index.v1+json"
+	config := `"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4}`
+	cases := []struct {
+		name, mediaType, body string
+	}{
+		{"null", ociManifest, `null`},
+		{"empty object", ociManifest, `{}`},
+		{"schemaVersion 1", ociManifest, `{"schemaVersion":1,"mediaType":"` + ociManifest + `",` + config + `,"layers":[]}`},
+		{"bad layer digest", ociManifest, `{"schemaVersion":2,"mediaType":"` + ociManifest + `",` + config +
+			`,"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"sha256:zz","size":1}]}`},
+		{"index without manifests", ociIndex, `{"schemaVersion":2,"mediaType":"` + ociIndex + `"}`},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tag := fmt.Sprintf("bad%d", i)
+			_, err := reg.PutManifest(ctx, "alpine", tag, tc.mediaType, []byte(tc.body))
+			var invalid InvalidManifestError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("PutManifest: want InvalidManifestError, got %v", err)
+			}
+			if _, _, err := reg.GetManifest(ctx, "alpine", tag); err == nil {
+				t.Fatalf("GetManifest of refused tag %s succeeded", tag)
+			}
+		})
 	}
 }
