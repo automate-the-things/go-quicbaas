@@ -617,15 +617,15 @@ var stageInvocations = []struct {
 	// filtered go test both take the leg's tag set.
 	{target: "unit-pass-minimal", invocations: []stageInvocation{
 		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
-		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else go test -p 2 .*\$pkgs$`), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
 	}},
 	{target: "unit-pass-standard", invocations: []stageInvocation{
 		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
-		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else go test -p 2 .*\$pkgs$`), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
 	}},
 	{target: "unit-pass-lean", invocations: []stageInvocation{
 		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
-		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else go test -p 2 .*\$pkgs$`), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
 	}},
 	{target: "lint", invocations: []stageInvocation{
 		{role: "go vet integration tree", count: 1, cmd: regexp.MustCompile(`^go vet .*\./test/\.\.\.$`), tags: singleQuotedTags},

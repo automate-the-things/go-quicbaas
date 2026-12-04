@@ -3688,14 +3688,11 @@ coverage-merge: ## Join the SHARDS coverage-shard profiles and fail below COVER_
 coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: the TEST_CHECKS validations, the Go SDK, the minimal/standard/lean tag passes, the AWS KMS seal pass, the tooling tests and the worker image package tests
 	@$(MAKE) --no-print-directory $(COVERAGE_PASSES)
 
-# CI runs the work of coverage-passes as a matrix, one job per leg of
-# UNIT_PASSES, each `make unit-pass-<leg>`:
-#   sdk       test-sdk-go
-#   minimal   the MINIMAL_TEST_TAGS pass, filtered
-#   standard  the STANDARD_TEST_TAGS pass, filtered
-#   lean      the LEAN_TEST_TAGS pass, filtered
-#   tooling   the TEST_CHECKS validations, test-tooling and
-#             test-software-factory-worker
+# CI's unit-pass matrix runs the work of coverage-passes: a `checks` leg (the
+# TEST_CHECKS validations) plus one leg per UNIT_PASSES target, each
+# `make <target>`. UNIT_PASSES is COVERAGE_PASSES with the minimal, standard
+# and lean tag passes replaced by the filtered unit-pass-<set> targets, in the
+# same order.
 # The race shards (coverage-shard) already test every COVER_PKGS package
 # under TEST_TAGS with -race, so a tag pass over a package whose test binary
 # compiles from the same files repeats that run exactly. A tag leg tests only
@@ -3706,10 +3703,10 @@ coverage-passes: $(TEST_CHECKS) ## The test stage beside the coverage shards: th
 # pass: every package compiles as in the race run. The filter itself fails on
 # any go list error. make coverage and coverage-passes still run the
 # unfiltered passes; the coverage profile comes only from the race shards.
-UNIT_PASSES := sdk minimal standard lean tooling
+UNIT_PASSES := test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
 
 .PHONY: unit-pass-list
-unit-pass-list: ## Print the CI unit-passes matrix legs (make unit-pass-<leg>)
+unit-pass-list: ## Print UNIT_PASSES, the CI unit-pass matrix legs besides checks (make <target>)
 	@echo $(UNIT_PASSES)
 
 # tag_pass_packages is a recipe fragment for $(call tag_pass_packages,TAGS):
@@ -3717,20 +3714,15 @@ unit-pass-list: ## Print the CI unit-passes matrix legs (make unit-pass-<leg>)
 # TAGS (see above), or exits 1, naming the target, when the filter fails.
 tag_pass_packages = pkgs=$$(CGO_ENABLED=1 GOTOOLCHAIN=go$(GO_VERSION) $(GOCMD) run ./scripts/tagpasspkgs -ref-tags '$(TEST_TAGS)' -ref-race -ref-exclude '/proto$$' -tags '$(1)' $(COVER_PKGS)) || { echo "$(RED)$@: tagpasspkgs failed$(NC)"; exit 1; }
 
-.PHONY: unit-pass-sdk unit-pass-minimal unit-pass-standard unit-pass-lean unit-pass-tooling
-unit-pass-sdk: test-sdk-go ## CI unit-passes leg: the Go SDK unit tests
-
+.PHONY: unit-pass-minimal unit-pass-standard unit-pass-lean
 unit-pass-minimal: ## CI unit-passes leg: the minimal tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(MINIMAL_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs; fi
+	@$(call tag_pass_packages,$(MINIMAL_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs; fi
 
 unit-pass-standard: ## CI unit-passes leg: the standard tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(STANDARD_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs; fi
+	@$(call tag_pass_packages,$(STANDARD_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs; fi
 
 unit-pass-lean: ## CI unit-passes leg: the lean tag pass over the packages that compile differently from the -race run
-	@$(call tag_pass_packages,$(LEAN_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(GOTEST) -p 2 -timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs; fi
-
-unit-pass-tooling: $(TEST_CHECKS) ## CI unit-passes leg: the TEST_CHECKS validations, the tooling tests and the worker image package tests
-	@$(MAKE) --no-print-directory test-tooling test-software-factory-worker
+	@$(call tag_pass_packages,$(LEAN_TEST_TAGS)); printf "$(BLUE)$@: %s packages compile differently from the -race run$(NC)\n" "$$(printf '%s' "$$pkgs" | wc -w)"; if [ -z "$$pkgs" ]; then echo "$@: every package compiles as in the -race run"; else $(TEST_CPU_ENV) $(GOTEST) $(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs; fi
 
 # shard-packages prints shard SHARD of SHARDS of SHARD_PKGS under the tags
 # SHARD_TAGS, one import path per line, for a workflow that runs go test
@@ -4220,7 +4212,7 @@ test-worker-image: build-worker-image ## Build the worker image and run its prob
 
 # The worker image's Go package -- its Dockerfile, pins, labels, probes and
 # fixtures -- unit-tested without an engine. test-% reaches only pkg/ and cmd/.
-# CI runs it through unit-pass-tooling; make coverage runs it through
+# CI runs it as its own unit-pass matrix leg; make coverage runs it through
 # COVERAGE_PASSES.
 .PHONY: test-software-factory-worker
 test-software-factory-worker: ## Run the worker image package's unit tests (no container engine)
