@@ -35,7 +35,8 @@ spec:
         app.kubernetes.io/name: quicbaas
         app.kubernetes.io/component: node
     spec:
-      terminationGracePeriodSeconds: 30
+      # Above the ConfigMap's server.shutdown_timeout, so the drain finishes before SIGKILL.
+      terminationGracePeriodSeconds: 60
       # The daemon calls no Kubernetes API, so a compromised pod holds no API
       # credential.
       automountServiceAccountToken: false
