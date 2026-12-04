@@ -91,6 +91,9 @@ func ToolErrorResult(log *logger.Logger, tool string, err error) *mcpgo.CallTool
 // classification REST applies (qberrors.DescribesRequest). An error with no
 // class answers internal error, so it is sanitized like any server failure.
 func toolErrorMessage(log *logger.Logger, tool string, err error) string {
+	if caTenantRefusal(err) {
+		return err.Error()
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		if qberrors.DescribesRequest(qbErr.Code) {
@@ -112,6 +115,9 @@ func toolErrorMessage(log *logger.Logger, tool string, err error) string {
 // toolErrorCode returns the MCP error code for err: the class of the coded
 // error it wraps, or the JSON-RPC internal-error code when it has none.
 func toolErrorCode(err error) int {
+	if caTenantRefusal(err) {
+		return toolErrorCodeOf(qberrors.ErrNotFound)
+	}
 	var qbErr *qberrors.QBError
 	if qberrors.As(err, &qbErr) {
 		return toolErrorCodeOf(qbErr.Code)
@@ -130,6 +136,19 @@ func toolErrorCode(err error) int {
 		return toolErrorCodeOf(code)
 	}
 	return mcptransport.JSONRPCInternalError
+}
+
+// caTenantRefusal reports whether err is a CA tenant refusal: a sign or issue
+// for another tenant's CA, or a revoke of a certificate another tenant
+// issued. Both are documented to look like a missing tenant, so they answer
+// not-found as on REST, and both render only the missing-tenant message.
+func caTenantRefusal(err error) bool {
+	var caErr *xkmsca.XKMSCATenantError
+	if stderrors.As(err, &caErr) {
+		return true
+	}
+	var certErr *service.CertificateTenantError
+	return stderrors.As(err, &certErr)
 }
 
 // agentCatalogClasses carries orchestration's catalog faults to the class
