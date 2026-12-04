@@ -159,6 +159,10 @@ http_status() {
         echo 000
         return 0
     fi
+    # A TLS stack (the cluster stack) publishes its CA here; verify against it.
+    if [ -n "${QUICBAAS_INTEGRATION_CA_FILE:-}" ]; then
+        set -- --cacert "$QUICBAAS_INTEGRATION_CA_FILE" "$@"
+    fi
     code=$(curl -s -o /dev/null -w '%{http_code}' --max-time "$limit" -X "$method" "$@" "$url" 2>/dev/null) || code=000
     echo "${code:-000}"
 }
