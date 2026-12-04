@@ -1647,9 +1647,10 @@ func (s *Server) startBackupManager() error {
 	}
 
 	// Build storage config from backup config. The local backup
-	// destination is always <data_dir>/backups. backup.work_dir sets only
-	// the manager's scratch directory, which the manager removes on close,
-	// so it never holds durable backups.
+	// destination is always <data_dir>/backups. backup.work_dir is where
+	// the manager creates its own scratch subdirectory; on close the
+	// manager removes only that subdirectory, never the work directory, so
+	// backups an earlier release kept there survive.
 	storageConfig := map[string]string{
 		"path":   filepath.Join(s.config.Storage.DataDir, "backups"),
 		"prefix": "backups",
