@@ -1311,8 +1311,16 @@ func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte,
 		return nil, 0, err
 	}
 
-	if _, ok := signer.Public().(*rsa.PublicKey); !ok {
+	pub, ok := signer.Public().(*rsa.PublicKey)
+	if !ok {
 		return nil, 0, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
+	}
+	// Caller errors are reported as such, not as signing failures.
+	if saltLength > 0 && saltLength > pub.Size()-hash.Size()-2 {
+		return nil, 0, fmt.Errorf("%w: %d is too long for a %d-bit key and %s", ErrPSSSaltLength, saltLength, pub.N.BitLen(), hash)
+	}
+	if len(digest) != hash.Size() {
+		return nil, 0, fmt.Errorf("%w: got %d bytes, %s needs %d", ErrPSSDigestLength, len(digest), hash, hash.Size())
 	}
 
 	sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: salt, Hash: hash})

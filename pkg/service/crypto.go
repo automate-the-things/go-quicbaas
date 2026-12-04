@@ -904,6 +904,7 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		t.metrics.errorsByType.With("sign_error").Inc()
 		var qbErr *errors.QBError
 		if stderrors.Is(err, kms.ErrPSSNotSupported) || stderrors.Is(err, kms.ErrPSSSaltLength) ||
+			stderrors.Is(err, kms.ErrPSSDigestLength) ||
 			(stderrors.As(err, &qbErr) && qbErr.Code == errors.ErrInvalidInput) {
 			return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "crypto.Sign", Err: err}
 		}

@@ -81,6 +81,10 @@ var (
 	// positive nor -1 (automatic).
 	ErrPSSSaltLength = errors.New("invalid RSA-PSS salt length")
 
+	// ErrPSSDigestLength indicates an RSA-PSS digest whose length is not the
+	// size of the named hash.
+	ErrPSSDigestLength = errors.New("RSA-PSS digest length does not match the hash")
+
 	// ErrSignatureEmpty indicates signature is empty.
 	ErrSignatureEmpty = errors.New("signature cannot be empty")
 

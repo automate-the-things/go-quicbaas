@@ -330,6 +330,31 @@ func TestCryptoSign_PSS_StatusLookupErrorFailsClosed(t *testing.T) {
 	require.NotEmpty(t, resp.Signature)
 }
 
+// A pre-hashed PSS message whose length is not the hash size is invalid
+// input, not a signing failure.
+func TestCryptoSign_PSS_ShortDigestIsInvalidInput(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "pss-short-digest-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cryptoSvc.kmsSvc = kmsSvc
+	resp, err := cryptoSvc.Sign(ctx, &SignRequest{
+		KeyID:         keyName,
+		Message:       make([]byte, 31),
+		HashAlgorithm: HashAlgSHA256,
+		PreHashed:     true,
+		Padding:       SignaturePaddingPSS,
+	})
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "got %v", err)
+}
+
 // TestCryptoSign_ExplicitPKCS1v15_FailsClosed checks that an explicit
 // PKCS1V15 request is refused when the key algorithm cannot be confirmed.
 func TestCryptoSign_ExplicitPKCS1v15_FailsClosed(t *testing.T) {
@@ -428,6 +453,10 @@ func TestCryptoSign_PSS_ErrorCodes(t *testing.T) {
 	})
 	t.Run("invalid salt length is invalid input", func(t *testing.T) {
 		err := sign(t, kms.ErrPSSSaltLength)
+		assert.Equal(t, errors.ErrInvalidInput, code(t, err), "got %v", err)
+	})
+	t.Run("wrong digest length is invalid input", func(t *testing.T) {
+		err := sign(t, kms.ErrPSSDigestLength)
 		assert.Equal(t, errors.ErrInvalidInput, code(t, err), "got %v", err)
 	})
 	t.Run("invalid input from the key service stays invalid input", func(t *testing.T) {

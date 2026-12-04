@@ -425,6 +425,43 @@ func TestXKMSBackend_SignPSS_SaltLengths(t *testing.T) {
 	}
 }
 
+// A digest whose length is not the hash size, or a salt too long for the
+// modulus, is refused as a caller error before signing.
+func TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType: config.BackendTypeSoftware,
+		Logger:      &mockLogger{},
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	rsaID := "pss-length-rsa-2048"
+	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+		CN:            rsaID,
+		KeyType:       xkmssdk.KeyTypeSigning,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &xkmssdk.RSAAttributes{KeySize: 2048},
+	})
+	require.NoError(t, err)
+
+	sig, _, err := backend.SignPSS(ctx, rsaID, make([]byte, 31), crypto.SHA256, 0)
+	require.ErrorIs(t, err, ErrPSSDigestLength)
+	assert.Nil(t, sig)
+
+	sum := sha256.Sum256([]byte("pss salt too long"))
+	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, 1000)
+	require.ErrorIs(t, err, ErrPSSSaltLength)
+	assert.Nil(t, sig)
+
+	// The longest salt the modulus allows still signs.
+	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, 256-32-2)
+	require.NoError(t, err)
+	assert.NotEmpty(t, sig)
+}
+
 // TestXKMSBackend_SignPSSAuto_Software signs with the automatic salt length
 // (-1) on the software backend. Under GODEBUG=fips140=only the signer caps the
 // salt at the hash length, so the signature also verifies with
