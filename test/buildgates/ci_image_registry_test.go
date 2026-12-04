@@ -20,9 +20,10 @@ const registrySecretLine = "CI_IMAGE_REGISTRY: ${{ runner.environment != 'github
 // prints unmasked. It is assembled so no file holds the forbidden form.
 const registryVarRead = "vars" + ".CI_IMAGE_REGISTRY"
 
-// registryPullSteps is the ci-template v1.77 pull steps, one in each of the
-// three jobs that build the toolchain image (lint, image, lint-gates).
-const registryPullSteps = 3
+// registryPullSteps is the ci-template v1.77 pull steps, one in each job that
+// builds the toolchain image (lint, lint-secure-analyzer, lint-vet, image,
+// lint-gates).
+const registryPullSteps = 5
 
 const (
 	registryPullStep = "Pull the toolchain image from the registry cache"

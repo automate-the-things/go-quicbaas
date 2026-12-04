@@ -303,17 +303,19 @@ func replaceJobRunner(t *testing.T, body, job, runsOn string) string {
 // images (the Docker overflow class; since #2427 the unit shards, coverage and
 // the unit-pass legs too) and CI Gate.
 var jobRunners = map[string]string{
-	"preflight":      preflightRunner,
-	"publish-images": hostedRunner,
-	"unit":           overflowRunnerDocker,
-	"coverage":       overflowRunnerDocker,
-	"unit-pass":      overflowRunnerDocker,
-	"unit-passes":    hostedRunner,
-	"lint":           overflowRunnerDocker,
-	"image":          overflowRunnerDocker,
-	"lint-gates":     overflowRunnerDocker,
-	"integration":    overflowRunnerDocker,
-	"ci-gate":        overflowRunnerGate,
+	"preflight":            preflightRunner,
+	"publish-images":       hostedRunner,
+	"unit":                 overflowRunnerDocker,
+	"coverage":             overflowRunnerDocker,
+	"unit-pass":            overflowRunnerDocker,
+	"unit-passes":          hostedRunner,
+	"lint":                 overflowRunnerDocker,
+	"lint-secure-analyzer": overflowRunnerDocker,
+	"lint-vet":             overflowRunnerDocker,
+	"image":                overflowRunnerDocker,
+	"lint-gates":           overflowRunnerDocker,
+	"integration":          overflowRunnerDocker,
+	"ci-gate":              overflowRunnerGate,
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -364,6 +366,7 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		{"coverage", hostedRunner, "job coverage runs on \"ubuntu-latest\""},
 		{"unit-passes", overflowRunnerGate, "job unit-passes runs on"},
 		{"unit-pass", hostedRunner, "job unit-pass runs on \"ubuntu-latest\""},
+		{"lint-vet", hostedRunner, "job lint-vet runs on \"ubuntu-latest\""},
 		// v1.76: preflight's runs-on is ubuntu-latest; the bare v1.63
 		// expression and the withdrawn v1.66 one are regressions.
 		{"preflight", preflightRunnerV163, "job preflight runs on \"${{"},
@@ -836,7 +839,8 @@ func TestCIPreflightAgentToken(t *testing.T) {
 // that run a stage in the toolchain image: a cap everywhere but a GitHub-hosted
 // runner, keyed on the preflight runner_docker output (the runner context is
 // not available in jobs.<id>.env). Lint and image take 16g, since
-// golangci-lint is killed at 8g on a self-hosted runner (#2657); lint-gates
+// golangci-lint is killed at 8g on a self-hosted runner (#2657), and so do
+// lint-secure-analyzer and lint-vet, split out of lint (#3000); lint-gates
 // and integration keep 8g. Since #2427 the unit shards and the unit-pass legs
 // take 16g and coverage 8g; v1.80's unit-passes aggregator runs hosted with no
 // cap.
@@ -846,16 +850,18 @@ const (
 )
 
 // inImageMemoryJobs maps each job to its wanted IN_IMAGE_MEMORY expression:
-// 16g on lint, image, unit and unit-pass, 8g on lint-gates, integration and
-// coverage.
+// 16g on lint, lint-secure-analyzer, lint-vet, image, unit and unit-pass, 8g
+// on lint-gates, integration and coverage.
 var inImageMemoryJobs = map[string]string{
-	"lint":        inImageMemoryExpr16g,
-	"image":       inImageMemoryExpr16g,
-	"unit":        inImageMemoryExpr16g,
-	"unit-pass":   inImageMemoryExpr16g,
-	"lint-gates":  inImageMemoryExpr8g,
-	"integration": inImageMemoryExpr8g,
-	"coverage":    inImageMemoryExpr8g,
+	"lint":                 inImageMemoryExpr16g,
+	"lint-secure-analyzer": inImageMemoryExpr16g,
+	"lint-vet":             inImageMemoryExpr16g,
+	"image":                inImageMemoryExpr16g,
+	"unit":                 inImageMemoryExpr16g,
+	"unit-pass":            inImageMemoryExpr16g,
+	"lint-gates":           inImageMemoryExpr8g,
+	"integration":          inImageMemoryExpr8g,
+	"coverage":             inImageMemoryExpr8g,
 }
 
 // inImageMemoryCap is the cap a wanted expression sets on a self-hosted runner.
