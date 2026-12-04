@@ -74,7 +74,7 @@ The Push system provides real-time notification capabilities for QuicBaaS with p
 | gRPC | TCP | 10443 | High-performance service-to-service | Planned |
 | QUIC | UDP | 9444 | Low-latency, mobile clients | Planned |
 | MCP | stdio/HTTP | 9445 | AI/LLM integration | Planned |
-| Unix | Unix Socket | /run/dragond.sock | Local IPC, CLI | Planned |
+| Unix | Unix Socket | $HOME/quicbaas.sock | Local IPC, CLI | Planned |
 | WebSocket | HTTP Upgrade | 8443 | Real-time bidirectional | Phase 2 |
 
 ## Core Operations
