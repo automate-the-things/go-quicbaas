@@ -50,10 +50,8 @@ var iamRESTParityTenantScopedTools = []string{
 // twins are pinned in pkg/api/grpc/authz_iam_rest_parity_test.go.
 func TestIAMRESTParityMCPPermissions(t *testing.T) {
 	want := map[string]qrdbToolResource{
-		"quicbaas_iam_federation_createprovider": {"tenants", "create"},
 		"quicbaas_iam_federation_getprovider":    {"tenants", "read"},
 		"quicbaas_iam_federation_listproviders":  {"tenants", "read"},
-		"quicbaas_iam_federation_updateprovider": {"tenants", "create"},
 		"quicbaas_iam_federation_deleteprovider": {"tenants", "delete"},
 		"quicbaas_iam_federation_linkaccount":    {"tenants", "create"},
 		"quicbaas_iam_federation_getuserlinks":   {"tenants", "read"},
@@ -102,14 +100,17 @@ func TestIAMRESTParityMCPTenantScoped(t *testing.T) {
 	}
 }
 
-// TestIAMRESTParityMCPStillDead pins the login handshake and the erasure
-// tools as declared dead: unmapped, and not public. The gdpr export-status,
+// TestIAMRESTParityMCPStillDead pins the login handshake, the provider create
+// and update tools and the erasure tools as declared dead: unmapped, and not public. The gdpr export-status,
 // deletion-cancel and deletion-status tools are dead as well: they look the
 // export or deletion record up by ID with no tenant check.
 func TestIAMRESTParityMCPStillDead(t *testing.T) {
 	for _, tool := range []string{
 		"quicbaas_iam_federation_beginlogin",
 		"quicbaas_iam_federation_handlecallback",
+		// Accept provider settings the REST provider routes never set.
+		"quicbaas_iam_federation_createprovider",
+		"quicbaas_iam_federation_updateprovider",
 		"quicbaas_iam_gdpr_deletion_process",
 		"quicbaas_iam_gdpr_export_generate",
 		// Starts export generation in the background with no further check.
