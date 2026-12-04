@@ -778,6 +778,12 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 
 	// Check if external ID is already linked
 	existingByExternal, err := m.linkStorage.GetLinkByExternal(ctx, providerID, externalID)
+	if err != nil && !dberrors.IsNotFound(err) {
+		// Only a confirmed not-found shows the external identity is free.
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
+			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+				"failed to look up existing links", err))
+	}
 	if err == nil && existingByExternal != nil {
 		if existingByExternal.UserID == userID {
 			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
@@ -790,12 +796,15 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 
 	// Check if user already has a link to this provider
 	existingLinks, err := m.linkStorage.GetLinksByUser(ctx, userID)
-	if err == nil {
-		for _, link := range existingLinks {
-			if link.ProviderID == providerID {
-				return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
-					ErrFederatedIdentityAlreadyLinked)
-			}
+	if err != nil {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
+			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+				"failed to look up existing links", err))
+	}
+	for _, link := range existingLinks {
+		if link.ProviderID == providerID {
+			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
+				ErrFederatedIdentityAlreadyLinked)
 		}
 	}
 

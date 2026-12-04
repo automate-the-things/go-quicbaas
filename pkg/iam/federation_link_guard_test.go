@@ -1445,3 +1445,55 @@ func TestLinkGuard_DelegatedAdminAssignmentRefused(t *testing.T) {
 		})
 	}
 }
+
+// failingLinkLookupStorage fails one of the duplicate-link lookups and
+// records whether CreateLink was reached.
+type failingLinkLookupStorage struct {
+	FederationStorage
+	failByUser bool
+	created    *bool
+}
+
+func (s failingLinkLookupStorage) GetLinksByUser(ctx context.Context, userID uint64) ([]*FederatedIdentity, error) {
+	if s.failByUser {
+		return nil, errors.New("link store unavailable")
+	}
+	return s.FederationStorage.GetLinksByUser(ctx, userID)
+}
+
+func (s failingLinkLookupStorage) GetLinkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
+	if !s.failByUser {
+		return nil, errors.New("link store unavailable")
+	}
+	return s.FederationStorage.GetLinkByExternal(ctx, providerID, externalID)
+}
+
+func (s failingLinkLookupStorage) CreateLink(ctx context.Context, identity *FederatedIdentity) error {
+	*s.created = true
+	return s.FederationStorage.CreateLink(ctx, identity)
+}
+
+func TestLinkAccount_LinkLookupFailureRefuses(t *testing.T) {
+	ctx := context.Background()
+	for _, byUser := range []bool{true, false} {
+		name := "GetLinkByExternal"
+		if byUser {
+			name = "GetLinksByUser"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, p, u := newLinkAccountFixture(t,
+				`{"sub":"ext-guard","email":"u@example.com","email_verified":true}`,
+				[]string{"example.com"})
+			created := false
+			m.linkStorage = failingLinkLookupStorage{FederationStorage: m.linkStorage, failByUser: byUser, created: &created}
+			l := captureLinkAudit(m)
+			if err := m.LinkAccount(ctx, u.ID, "tenant1", p.ID, "ext-token"); err == nil {
+				t.Fatal("LinkAccount succeeded, want a refusal")
+			}
+			if created {
+				t.Fatal("CreateLink must not be called after a failed lookup")
+			}
+			assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalLookup, u, "ext-guard")
+		})
+	}
+}
