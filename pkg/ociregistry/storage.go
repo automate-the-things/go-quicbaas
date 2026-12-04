@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,9 @@ const (
 	// pushed (or its manifest was put) to; blob content itself stays
 	// deduplicated under entityTypeBlob.
 	entityTypeBlobRepo = "registry_blob_repo"
+	// entityTypeBlobSize holds a blob's length in decimal, so its size
+	// is known without reading its content.
+	entityTypeBlobSize = "registry_blob_size"
 
 	// Default TTL for blobs (0 = no expiration).
 	defaultBlobTTL = 0
@@ -214,8 +218,58 @@ func (s *QuicBaaSStorage) StoreBlob(ctx context.Context, digest string, content 
 	if err := s.client.Put(ctx, entityTypeBlob, key, content, defaultBlobTTL); err != nil {
 		return ErrStorageError{Operation: "store_blob", Key: digest, Cause: err}
 	}
+	if err := s.putBlobSize(ctx, digest, int64(len(content))); err != nil {
+		return err
+	}
 
 	return nil
+}
+
+// putBlobSize writes the size record of the blob at digest.
+func (s *QuicBaaSStorage) putBlobSize(ctx context.Context, digest string, size int64) error {
+	value := []byte(strconv.FormatInt(size, 10))
+	if err := s.client.Put(ctx, entityTypeBlobSize, s.blobKey(digest), value, defaultBlobTTL); err != nil {
+		return ErrStorageError{Operation: "store_blob_size", Key: digest, Cause: err}
+	}
+	return nil
+}
+
+// BlobSize returns the length of the blob at digest from its size
+// record, without reading the content. A blob stored before size
+// records existed is read once (digest-verified) and its size record
+// written, so the next call is cheap. A missing blob is
+// BlobNotFoundError.
+func (s *QuicBaaSStorage) BlobSize(ctx context.Context, digest string) (int64, error) {
+	if ctx == nil {
+		return 0, NilContextError{Operation: "BlobSize"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return 0, err
+	}
+	if s.closed.Load() {
+		return 0, RegistryClosedError{}
+	}
+
+	value, found, err := s.getObject(ctx, entityTypeBlobSize, s.blobKey(digest))
+	if err != nil {
+		return 0, ErrStorageError{Operation: "blob_size", Key: digest, Cause: err}
+	}
+	if found {
+		size, perr := strconv.ParseInt(string(value), 10, 64)
+		if perr == nil && size >= 0 {
+			return size, nil
+		}
+		// A malformed record is rebuilt from the content below.
+	}
+	content, err := s.GetBlob(ctx, digest)
+	if err != nil {
+		return 0, err
+	}
+	size := int64(len(content))
+	if err := s.putBlobSize(ctx, digest, size); err != nil {
+		return 0, err
+	}
+	return size, nil
 }
 
 // GetBlob retrieves a blob by its digest.
@@ -302,6 +356,9 @@ func (s *QuicBaaSStorage) DeleteBlob(ctx context.Context, digest string) error {
 	key := s.blobKey(digest)
 	if err := s.client.Delete(ctx, entityTypeBlob, key); err != nil {
 		return ErrStorageError{Operation: "delete_blob", Key: digest, Cause: err}
+	}
+	if err := s.client.Delete(ctx, entityTypeBlobSize, key); err != nil {
+		return ErrStorageError{Operation: "delete_blob_size", Key: digest, Cause: err}
 	}
 
 	return nil

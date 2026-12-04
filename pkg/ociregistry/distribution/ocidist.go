@@ -210,6 +210,9 @@ type OCIDistBackend interface {
 	// A blob is visible only in a repository it was pushed (or its
 	// manifest was put) to.
 	BlobExists(ctx context.Context, name, digest string) (bool, error)
+	// BlobSize returns the blob's length without reading its content.
+	// A blob not linked to repository name is not found there.
+	BlobSize(ctx context.Context, name, digest string) (int64, error)
 	// PutManifest persists a manifest under name:reference.
 	PutManifest(ctx context.Context, name, reference string, mediaType string, content []byte) (digest string, err error)
 	// GetManifest returns the manifest bytes + media type.
@@ -521,27 +524,33 @@ func (h *OCIDistHandlers) deleteManifest(w http.ResponseWriter, r *http.Request)
 
 func (h *OCIDistHandlers) headBlob(w http.ResponseWriter, r *http.Request) {
 	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
-	exists, err := h.backend.BlobExists(r.Context(), name, digest)
+	// The size record answers HEAD without reading the blob's content.
+	size, err := h.backend.BlobSize(r.Context(), name, digest)
 	if err != nil {
 		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
 		return
 	}
-	if !exists {
-		writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", "blob does not exist")
-		return
-	}
-	data, err := h.backend.GetBlob(r.Context(), name, digest)
-	if err != nil {
-		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
-		return
-	}
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 	name, digest := mux.Vars(r)["name"], mux.Vars(r)["digest"]
+	// The whole blob is held in memory while it is served, so its size
+	// is reserved against the in-flight byte cap uploads share: many
+	// concurrent reads of a large blob are refused (429), not buffered.
+	size, err := h.backend.BlobSize(r.Context(), name, digest)
+	if err != nil {
+		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")
+		return
+	}
+	release, err := h.reserve(size)
+	if err != nil {
+		writeBodyError(w, err, "BLOB_UNKNOWN")
+		return
+	}
+	defer release()
 	data, err := h.backend.GetBlob(r.Context(), name, digest)
 	if err != nil {
 		h.writeLookupError(w, r, err, "BLOB_UNKNOWN")

@@ -80,6 +80,29 @@ func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, er
 	return r.storage.GetBlob(ctx, digest)
 }
 
+// BlobSize returns the length of the blob at digest in repository name
+// without reading its content. A blob not linked to name is not found
+// there.
+func (r *Registry) BlobSize(ctx context.Context, name, digest string) (int64, error) {
+	if err := r.checkState(); err != nil {
+		return 0, err
+	}
+	if err := checkRepositoryName(name); err != nil {
+		return 0, err
+	}
+	if r.storage == nil {
+		return 0, StorageNotConfiguredError{Op: "BlobSize"}
+	}
+	linked, err := r.storage.BlobLinked(ctx, name, digest)
+	if err != nil {
+		return 0, err
+	}
+	if !linked {
+		return 0, BlobNotFoundError{Digest: digest}
+	}
+	return r.storage.BlobSize(ctx, digest)
+}
+
 // BlobExists reports whether the blob is present in repository name.
 func (r *Registry) BlobExists(ctx context.Context, name, digest string) (bool, error) {
 	if err := r.checkState(); err != nil {
