@@ -49,7 +49,7 @@ func (m *unixSocketModeModule) Name() string { return "quicbaas-unix-socket-mode
 
 // Start sets the socket's mode to 0660.
 func (m *unixSocketModeModule) Start(_ context.Context) error {
-	if err := os.Chmod(m.socket, nodeUnixSocketMode); err != nil {
+	if err := os.Chmod(m.socket, nodeUnixSocketMode); err != nil { // #nosec G302 -- the socket needs 0660 so the group's local clients can connect.
 		return fmt.Errorf("set unix socket mode on %s: %w", m.socket, err)
 	}
 	return nil
