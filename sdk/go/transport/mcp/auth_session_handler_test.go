@@ -185,3 +185,24 @@ func TestDecodeMCPAuthSessionList_MalformedIsInternal(t *testing.T) {
 		t.Errorf("expected internal error for an empty result, got %v", err)
 	}
 }
+
+func TestDecodeMCPAuthSessionList_MissingOrNullIsInternal(t *testing.T) {
+	cases := map[string]map[string]interface{}{
+		"missing":    {},
+		"null":       {"sessions": nil},
+		"missing id": {"sessions": []interface{}{map[string]interface{}{}}},
+	}
+	for name, resp := range cases {
+		_, err := decodeMCPAuthSessionList("ListSessions", resp)
+		if errors.Code(err) != errors.CodeInternal {
+			t.Errorf("%s: expected internal error, got %v", name, err)
+		}
+	}
+}
+
+func TestDecodeMCPAuthSession_MissingIDIsInternal(t *testing.T) {
+	_, err := decodeMCPAuthSession("GetSession", map[string]interface{}{})
+	if errors.Code(err) != errors.CodeInternal {
+		t.Errorf("expected internal error for a session without an ID, got %v", err)
+	}
+}
