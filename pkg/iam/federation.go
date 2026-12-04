@@ -1257,6 +1257,11 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 	// Try to find existing identity link
 	identity, err := m.linkByExternal(ctx, provider, externalID)
+	// coded-sentinel-ok: the CLASS is the intent; only "no link" goes on to linking or provisioning.
+	if err != nil && !errors.Is(err, ErrLinkNotFound) && !dberrors.IsNotFound(err) {
+		return nil, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
+			"failed to read the identity link", err)
+	}
 	if err == nil && identity != nil {
 		// User is already linked
 		user, err := m.identityStore.GetUser(ctx, state.TenantID, identity.UserID)
@@ -1288,11 +1293,6 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				return nil, err
 			}
 
-			// Re-sync roles from the current IdP groups.
-			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
-				return nil, err
-			}
-
 			// Link to existing user
 			identity = &FederatedIdentity{
 				ID:            uuid.New().String(),
@@ -1309,6 +1309,14 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 			}
 
 			if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
+				return nil, err
+			}
+
+			// Re-sync roles from the current IdP groups only once the link is
+			// written: a refused link leaves the user's roles as they were,
+			// and a sync that fails after the write is retried by the next
+			// login's sync.
+			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
 				return nil, err
 			}
 
