@@ -583,3 +583,65 @@ func TestCryptoSign_PSS_SHA384_RealSoftwareBackend(t *testing.T) {
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA384, sum[:], resp.Signature, opts))
 	})
 }
+
+func TestCryptoSign_PSS_AfterRotation(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "pss-rotated-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cryptoSvc.kmsSvc = kmsSvc
+	signReq := func(msg []byte) *SignRequest {
+		return &SignRequest{KeyID: keyName, Message: msg, HashAlgorithm: HashAlgSHA256, Padding: SignaturePaddingPSS}
+	}
+	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	publicKey := func(version uint64) *rsa.PublicKey {
+		t.Helper()
+		resp, err := kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName, Version: version})
+		require.NoError(t, err)
+		require.Equal(t, version, resp.Version)
+		parsed, err := x509.ParsePKIXPublicKey(resp.PublicKey)
+		require.NoError(t, err)
+		pub, ok := parsed.(*rsa.PublicKey)
+		require.True(t, ok)
+		return pub
+	}
+
+	m1 := []byte("signed by version 1")
+	resp1, err := cryptoSvc.Sign(ctx, signReq(m1))
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), resp1.KeyVersion)
+
+	rot, err := kmsSvc.RotateKey(ctx, &RotateKeyRequest{KeyID: keyName})
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), rot.NewVersion)
+
+	// What the rotation grace job does to the old version.
+	_, err = kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusDisabled})
+	require.NoError(t, err)
+
+	m2 := []byte("signed by version 2")
+	resp2, err := cryptoSvc.Sign(ctx, signReq(m2))
+	require.NoError(t, err, "PSS must keep signing after the old version is disabled")
+	require.Equal(t, uint64(2), resp2.KeyVersion)
+
+	d2 := sha256.Sum256(m2)
+	require.NoError(t, rsa.VerifyPSS(publicKey(2), crypto.SHA256, d2[:], resp2.Signature, opts))
+	d1 := sha256.Sum256(m1)
+	require.NoError(t, rsa.VerifyPSS(publicKey(1), crypto.SHA256, d1[:], resp1.Signature, opts))
+
+	_, err = kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName, Version: 3})
+	require.Error(t, err)
+	require.True(t, IsNotFound(err), "got %v", err)
+
+	_, err = kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 2, Status: KeyStatusDisabled})
+	require.NoError(t, err)
+	resp, err := cryptoSvc.Sign(ctx, signReq(m2))
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "got %v", err)
+}

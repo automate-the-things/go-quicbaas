@@ -282,7 +282,7 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 
 // TestXKMSBackend_SignPSS_SignsCurrentVersion proves a PSS signature after a
 // rotation comes from the newest key version and reports that version.
-func TestXKMSBackend_SignPSS_VerifiesWithExportedKeyAfterRotate(t *testing.T) {
+func TestXKMSBackend_SignPSS_SignsCurrentVersionAfterRotate(t *testing.T) {
 	ctx := context.Background()
 	store := newKeyNameGuardXKMS(t)
 	kb := newOwnerTestBackend(t, ctx, store)
@@ -290,24 +290,50 @@ func TestXKMSBackend_SignPSS_VerifiesWithExportedKeyAfterRotate(t *testing.T) {
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 
+	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	exported := func(version int) *rsa.PublicKey {
+		t.Helper()
+		der, err := kb.ExportPublicKeyVersion(ctx, id, version)
+		require.NoError(t, err)
+		parsed, err := x509.ParsePKIXPublicKey(der)
+		require.NoError(t, err)
+		pub, ok := parsed.(*rsa.PublicKey)
+		require.True(t, ok)
+		return pub
+	}
+
+	sum1 := sha256.Sum256([]byte("pss before rotation"))
+	sig1, version, err := kb.SignPSS(ctx, id, sum1[:], crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, version)
+
 	_, err = kb.RotateKey(ctx, id)
 	require.NoError(t, err)
 
-	sum := sha256.Sum256([]byte("rotated pss"))
-	digest := sum[:]
-	sig, version, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
+	sum2 := sha256.Sum256([]byte("pss after rotation"))
+	sig2, version, err := kb.SignPSS(ctx, id, sum2[:], crypto.SHA256, 0)
 	require.NoError(t, err)
-	assert.Equal(t, 1, version, "PSS signs the base key, like Sign and ExportPublicKey")
+	assert.Equal(t, 2, version, "PSS signs the key's current version")
 
-	der, err := kb.ExportPublicKey(ctx, id)
+	v2 := exported(2)
+	require.NoError(t, rsa.VerifyPSS(v2, crypto.SHA256, sum2[:], sig2, opts),
+		"the version 2 signature must verify with version 2's public key")
+
+	v1 := exported(1)
+	require.NoError(t, rsa.VerifyPSS(v1, crypto.SHA256, sum1[:], sig1, opts),
+		"the version 1 signature must still verify with version 1's public key")
+	require.Error(t, rsa.VerifyPSS(v1, crypto.SHA256, sum2[:], sig2, opts),
+		"the version 2 signature must not verify with version 1's public key")
+
+	der1, err := kb.ExportPublicKeyVersion(ctx, id, 1)
 	require.NoError(t, err)
-	parsed, err := x509.ParsePKIXPublicKey(der)
+	base, err := kb.ExportPublicKey(ctx, id)
 	require.NoError(t, err)
-	pub, ok := parsed.(*rsa.PublicKey)
-	require.True(t, ok)
-	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
-	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig, opts),
-		"the signature must verify with the exported public key")
+	assert.Equal(t, base, der1, "version 1 is the base key")
+
+	_, err = kb.ExportPublicKeyVersion(ctx, id, 3)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrKeyNotFound), "got %v", err)
 }
 
 // SignPSS proves ownership with the signer it signs with: an owned tenant

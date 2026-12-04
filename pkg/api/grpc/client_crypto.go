@@ -72,7 +72,7 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 	// A server that predates the padding field signs PKCS#1 v1.5; never
 	// return such a signature for a PSS request.
 	if req.Padding == service.SignaturePaddingPSS {
-		pub, err := c.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: req.KeyID})
+		pub, err := c.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: req.KeyID, Version: pbResp.KeyVersion})
 		if err == nil {
 			err = verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, pbResp.Signature)
 		}
