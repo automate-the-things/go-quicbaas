@@ -17,10 +17,10 @@ package mcp
 
 import (
 	"context"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"strconv"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
