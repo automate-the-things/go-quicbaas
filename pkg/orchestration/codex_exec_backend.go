@@ -72,9 +72,11 @@ type codexExecSession struct {
 	env     []string
 	created time.Time
 
-	// accountCleanup removes the session's materialized account credential
-	// directory. Nil when the session drew no file-based account.
-	accountCleanup func()
+	// credential owns the session's materialized account credential
+	// directory: a Prompt holds a use of it while codex runs, and Close or
+	// RotateAccount retire it, so the directory is removed only once no
+	// running prompt reads it. Nil when the session drew no file-based account.
+	credential *codexCredentialRef
 
 	// accountEnvKeys are the env keys the session's account contributed, so
 	// a rotation can retract them before the replacement account is resolved.
@@ -162,7 +164,7 @@ func (b *CodexExecBackend) Spawn(ctx context.Context, req *SpawnRequest) (*Sessi
 		created: time.Now(),
 	}
 	if account != nil {
-		sess.accountCleanup = account.cleanup
+		sess.credential = newCodexCredentialRef(account.cleanup)
 		sess.accountEnvKeys = append([]string{}, account.EnvKeys...)
 	}
 	b.sessions.Store(id, sess)
@@ -201,11 +203,20 @@ func (b *CodexExecBackend) Prompt(ctx context.Context, req *PromptRequest) (*Pro
 
 	var sess *codexExecSession
 	if req.SessionID != "" {
-		found, ok := b.loadSession(req.SessionID)
-		if !ok {
-			return nil, &SessionNotFoundError{SessionID: req.SessionID}
+		// Hold a use of the session's credential for the whole turn. A ref
+		// already retired belongs to a session a rotation replaced or Close
+		// removed after the load: reload and run on what is stored now.
+		for {
+			found, ok := b.loadSession(req.SessionID)
+			if !ok {
+				return nil, &SessionNotFoundError{SessionID: req.SessionID}
+			}
+			if found.credential.acquire() {
+				sess = found
+				break
+			}
 		}
-		sess = found
+		defer sess.credential.release()
 	} else {
 		// Ephemeral session: no working directory was registered, fall back
 		// to the current process's cwd. Callers should prefer Spawn first.
@@ -416,8 +427,10 @@ func (b *CodexExecBackend) Close(_ context.Context, sessionID string) error {
 	if !ok {
 		return &SessionNotFoundError{SessionID: sessionID}
 	}
-	if sess, isSess := v.(*codexExecSession); isSess && sess.accountCleanup != nil {
-		sess.accountCleanup()
+	if sess, isSess := v.(*codexExecSession); isSess {
+		// Retire, not remove: a running prompt keeps the directory until it
+		// returns.
+		sess.credential.retire()
 	}
 	return nil
 }

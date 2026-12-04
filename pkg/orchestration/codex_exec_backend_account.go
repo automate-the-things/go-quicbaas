@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // codex finds auth.json through CODEX_HOME, else $HOME/.codex (the same rule
@@ -144,15 +145,16 @@ func (b *CodexExecBackend) RotateAccount(ctx context.Context, req *RotateAccount
 		next.env = append(next.env, k+"="+v)
 	}
 	next.accountEnvKeys = append([]string{}, account.EnvKeys...)
-	next.accountCleanup = account.cleanup
+	next.credential = newCodexCredentialRef(account.cleanup)
 
 	if !b.sessions.CompareAndSwap(req.SessionID, old, &next) {
 		b.releaseResolvedAccount(ctx, account)
 		return nil, &SessionNotFoundError{SessionID: req.SessionID}
 	}
-	if old.accountCleanup != nil {
-		old.accountCleanup()
-	}
+	// Retire, not remove: a Prompt that loaded the old session before the
+	// swap is still running codex on its CODEX_HOME, which is removed when
+	// the last such prompt returns.
+	old.credential.retire()
 
 	return &RotateAccountResult{
 		AccountID:         account.AccountID,
@@ -199,4 +201,80 @@ func (b *CodexExecBackend) releaseAccountReservation(ctx context.Context, accoun
 	}
 	// Nothing to report to; an unreleased reservation expires on its TTL.
 	_ = releaser.ReleaseReservation(ctx, account.TenantID, account.AccountID, account.ReservationID)
+}
+
+// codexCredentialRef owns a session's materialized account credential
+// directory. A Prompt that loaded the session holds a use of it for as long as
+// its codex process runs, so a RotateAccount or Close that retires the session
+// cannot remove the CODEX_HOME a running turn still reads: the directory is
+// removed exactly once, when the ref is retired and its last use is released.
+type codexCredentialRef struct {
+	mu      sync.Mutex
+	users   int
+	retired bool
+	cleanup func()
+}
+
+// newCodexCredentialRef returns the owner of cleanup, or nil when there is
+// nothing to clean up. Every method is safe on a nil ref.
+func newCodexCredentialRef(cleanup func()) *codexCredentialRef {
+	if cleanup == nil {
+		return nil
+	}
+	return &codexCredentialRef{cleanup: cleanup}
+}
+
+// acquire records a use of the credential. It returns false when the ref is
+// already retired: the session it belongs to was rotated or closed, and the
+// caller must reload the session instead of running on this credential.
+func (r *codexCredentialRef) acquire() bool {
+	if r == nil {
+		return true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.retired {
+		return false
+	}
+	r.users++
+	return true
+}
+
+// release ends a use taken by acquire, and runs the cleanup when it was the
+// last use of a retired ref.
+func (r *codexCredentialRef) release() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.users--
+	run := r.takeCleanupLocked()
+	r.mu.Unlock()
+	if run != nil {
+		run()
+	}
+}
+
+// retire marks the credential as no longer the session's. The cleanup runs
+// now when no prompt uses it, otherwise when the last one releases it.
+func (r *codexCredentialRef) retire() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.retired = true
+	run := r.takeCleanupLocked()
+	r.mu.Unlock()
+	if run != nil {
+		run()
+	}
+}
+
+func (r *codexCredentialRef) takeCleanupLocked() func() {
+	if !r.retired || r.users > 0 || r.cleanup == nil {
+		return nil
+	}
+	run := r.cleanup
+	r.cleanup = nil
+	return run
 }

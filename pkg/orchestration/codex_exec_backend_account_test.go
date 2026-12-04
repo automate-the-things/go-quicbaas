@@ -338,3 +338,121 @@ func TestCodexExecBackend_RotateAccount_RefusesBadInput(t *testing.T) {
 		t.Fatalf("RotateAccount(unknown) error = %v (%T), want *SessionNotFoundError", err, err)
 	}
 }
+
+// seedCodexFileAccount stores a codex account whose credential is a file.
+func seedCodexFileAccount(t *testing.T, store AccountStore, secretStore *AccountSecretStore, id string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Create(ctx, &Account{ID: id, TenantID: "system", Provider: AccountProviderCodex}); err != nil {
+		t.Fatalf("Create(%s) error = %v", id, err)
+	}
+	if err := secretStore.Put(ctx, "system", id, &AccountCredential{
+		Files: map[string][]byte{".codex/auth.json": []byte(`{"tokens":"test"}`)},
+	}); err != nil {
+		t.Fatalf("Put(%s) error = %v", id, err)
+	}
+}
+
+// blockingCodexPrompt installs a codex stub that signals it started and then
+// blocks until released, runs one Prompt on sessionID in the background, and
+// returns a func that releases the stub and waits for the Prompt to return.
+func blockingCodexPrompt(t *testing.T, backend *CodexExecBackend, sessionID string) func() {
+	t.Helper()
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	release := filepath.Join(dir, "release")
+	script := "#!/bin/sh\n: > '" + started + "'\nwhile [ ! -f '" + release + "' ]; do sleep 0.01; done\n"
+	if err := os.WriteFile(backend.command, []byte(script), 0o755); err != nil {
+		t.Fatalf("write codex stub: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = backend.Prompt(context.Background(), &PromptRequest{SessionID: sessionID, Prompt: "hi"})
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("codex stub never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return func() {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatalf("release codex stub: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Prompt did not return after the stub was released")
+		}
+	}
+}
+
+func TestCodexExecBackend_RotateAccount_KeepsTheOutgoingHomeUntilRunningPromptsReturn(t *testing.T) {
+	backend, store, secretStore := newTestCodexExecBackendWithAccountPool(t)
+	seedCodexFileAccount(t, store, secretStore, "acct-old")
+	seedCodexFileAccount(t, store, secretStore, "acct-new")
+
+	sess, err := backend.Spawn(codexTestSpawnContext(t), &SpawnRequest{WorkDir: t.TempDir(), AccountID: "acct-old"})
+	if err != nil {
+		t.Fatalf("Spawn() error = %v", err)
+	}
+	oldHome := envValue(codexSessionEnv(t, backend, sess.ID), codexAccountHomeEnv)
+	if oldHome == "" {
+		t.Fatalf("session env has no %s", codexAccountHomeEnv)
+	}
+
+	finish := blockingCodexPrompt(t, backend, sess.ID)
+	if _, err := backend.RotateAccount(codexTestSpawnContext(t), &RotateAccountRequest{
+		SessionID: sess.ID,
+		Spawn:     &SpawnRequest{WorkDir: t.TempDir(), AccountID: "acct-new"},
+	}); err != nil {
+		t.Fatalf("RotateAccount() error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(oldHome, "auth.json")); statErr != nil {
+		t.Fatalf("outgoing credential removed while a prompt still runs on it: %v", statErr)
+	}
+
+	finish()
+	if _, statErr := os.Stat(oldHome); !os.IsNotExist(statErr) {
+		t.Fatalf("outgoing credential %s survives the last prompt (stat err = %v)", oldHome, statErr)
+	}
+	newHome := envValue(codexSessionEnv(t, backend, sess.ID), codexAccountHomeEnv)
+	if _, statErr := os.Stat(filepath.Join(newHome, "auth.json")); statErr != nil {
+		t.Fatalf("incoming credential missing after rotation: %v", statErr)
+	}
+	if err := backend.Close(context.Background(), sess.ID); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+}
+
+func TestCodexExecBackend_Close_KeepsTheHomeUntilRunningPromptsReturn(t *testing.T) {
+	backend, store, secretStore := newTestCodexExecBackendWithAccountPool(t)
+	seedCodexFileAccount(t, store, secretStore, "acct-file")
+
+	sess, err := backend.Spawn(codexTestSpawnContext(t), &SpawnRequest{WorkDir: t.TempDir(), AccountID: "acct-file"})
+	if err != nil {
+		t.Fatalf("Spawn() error = %v", err)
+	}
+	home := envValue(codexSessionEnv(t, backend, sess.ID), codexAccountHomeEnv)
+	if home == "" {
+		t.Fatalf("session env has no %s", codexAccountHomeEnv)
+	}
+
+	finish := blockingCodexPrompt(t, backend, sess.ID)
+	if err := backend.Close(context.Background(), sess.ID); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, "auth.json")); statErr != nil {
+		t.Fatalf("credential removed by Close while a prompt still runs on it: %v", statErr)
+	}
+
+	finish()
+	if _, statErr := os.Stat(home); !os.IsNotExist(statErr) {
+		t.Fatalf("credential %s survives Close and the last prompt (stat err = %v)", home, statErr)
+	}
+}
