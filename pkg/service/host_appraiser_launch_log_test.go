@@ -349,3 +349,51 @@ func TestAppraiseHost_AnchorOnlyLogKeepsSignedComparison(t *testing.T) {
 	})
 	assertBaselineDivergesOnPCR16(t, appraiseAtReset(t, "anchor-only-log", log))
 }
+
+// twoIdenticalLaunches returns a log of two identical approved launches on
+// PCR 16, the from-reset value of one launch and the register after both.
+func twoIdenticalLaunches(t *testing.T) ([]orchestration.MeasurementLogEntry, []byte, []byte) {
+	t.Helper()
+	log, launched := realLaunchLog(t)
+	log = chainedLog(t, append(append([]orchestration.MeasurementLogEntry(nil), log...), log[1]))
+	h := sha256.Sum256(log[1].Measurement)
+	return log, launched, attestationtest.ExtendSHA256(launched, h[:])
+}
+
+func TestAppraiseHost_LaunchOnlyReferenceAdmitsSecondIdenticalLaunch(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-only", map[uint32][]byte{16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-only")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = log
+	appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if !appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a second identical approved launch must verify", appraisal)
+	}
+}
+
+func TestAppraiseHost_LaunchOnlyReferenceRefusesUnquotedLaunchPCR(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	log, launched, _ := twoIdenticalLaunches(t)
+	zero := make([]byte, sha256.Size)
+	w.putReferenceValues(t, "launch-only-unquoted", map[uint32][]byte{16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{7: zero}, "launch-only-unquoted")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = log
+	appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if appraisal.Verified {
+		t.Fatalf("appraisal = %+v: a launch register the quote does not prove must not verify", appraisal)
+	}
+	if failureOf(appraisal, AppraisalCheckBaseline) == nil {
+		t.Fatalf("failures %+v do not name the baseline check", appraisal.Failures)
+	}
+}

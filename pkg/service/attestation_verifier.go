@@ -1054,8 +1054,9 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
 	}
 	// A launch register the measurement log replays from reset is judged by
-	// the launch-log check, not by a fixed cumulative digest. A reference
-	// that names only such registers keeps the full comparison. A reference
+	// the launch-log check, not by a fixed cumulative digest, also when
+	// the reference names only such registers. An excluded register must be
+	// in the quote: an unquoted one is not proven and fails. A reference
 	// lists the launches it approves: each logged launch's from-reset value,
 	// or the register's value after the launches logged up to it, must be
 	// one of them before the register's cumulative value is excluded. A
@@ -1066,6 +1067,9 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	for idx := range exclude {
 		if host == nil {
 			continue
+		}
+		if _, quoted := proven[idx]; !quoted {
+			return absentCheck(AppraisalCheckBaseline, "launch PCR "+strconv.Itoa(idx)+" is not in the quote"), nil, nil
 		}
 		listed, named := reference[idx]
 		if !named {
@@ -1100,15 +1104,16 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 				boot[idx] = value
 			}
 		}
-		if len(boot) > 0 {
-			quoted := make(map[int][]byte, len(proven))
-			for idx, value := range proven {
-				if !exclude[idx] {
-					quoted[idx] = value
-				}
+		quoted := make(map[int][]byte, len(proven))
+		for idx, value := range proven {
+			if !exclude[idx] {
+				quoted[idx] = value
 			}
-			proven, reference = quoted, boot
 		}
+		if len(boot) == 0 && len(quoted) == 0 {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, nil
+		}
+		proven, reference = quoted, boot
 	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
