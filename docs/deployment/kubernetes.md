@@ -116,8 +116,10 @@ every issued certificate.
 
 ```bash
 kubectl apply -k deployments/kubernetes
-kubectl -n quicbaas rollout status statefulset/quicbaas
+kubectl -n quicbaas wait --for=jsonpath='{.status.readyReplicas}'=3 statefulset/quicbaas --timeout=10m
 ```
+
+`rollout status` does not support the OnDelete update strategy, so the check waits for three ready replicas, and the revision check lives in the upgrade procedure below.
 
 ## One release tag
 
