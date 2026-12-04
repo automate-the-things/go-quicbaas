@@ -143,7 +143,7 @@ func runInitInitializeCommand(cmd *cobra.Command, _ []string) error {
 	pins, release, err := resolvePINs(cmd, "init.initialize",
 		soPINInput(&initSOPin), userPINInput(&initUserPin))
 	if err != nil {
-		return err
+		return formatError(err)
 	}
 	defer release()
 	if !pins.has(0) {
