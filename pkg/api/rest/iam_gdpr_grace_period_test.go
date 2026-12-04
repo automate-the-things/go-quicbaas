@@ -17,7 +17,6 @@ package rest
 
 import (
 	"encoding/json"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
