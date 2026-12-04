@@ -3,12 +3,15 @@
 #
 # Usage: sh renew-raft-cert.sh <0|1|2>
 #
-# Run it from the directory that holds quicbaas-0..2.crt/.key (with the
-# renewed quicbaas-<n>.crt) and old/quicbaas-<n>.crt (the certificate it
-# replaces). go-quicraft admits a member only by the SPKI identity committed
-# at formation, so the script stops, before it touches the cluster, when the
-# renewed certificate presents a different key. It then updates Secret
-# quicbaas-raft-keys, evicts quicbaas-<n> through the Eviction API, so the
+# Run it from the directory that holds the renewed quicbaas-<n>.crt and
+# old/quicbaas-<n>.crt (the certificate it replaces). go-quicraft admits a
+# member only by the SPKI identity committed at formation, so the script
+# stops, before it touches the cluster, when the renewed certificate presents
+# a different key. It then reads quicbaas-<n>.crt from Secret
+# quicbaas-raft-keys and stops unless that deployed certificate presents the
+# same key, patches only that one entry (no key and no other replica's
+# certificate is rewritten, so a stale local copy cannot undo a peer's
+# renewal), evicts quicbaas-<n> through the Eviction API, so the
 # PodDisruptionBudget decides whether the pod may go, and returns once the
 # replacement pod is Ready. See docs/deployment/kubernetes.md.
 set -eu
@@ -22,8 +25,7 @@ case "$n" in
     ;;
 esac
 
-for f in quicbaas-0.crt quicbaas-0.key quicbaas-1.crt quicbaas-1.key \
-  quicbaas-2.crt quicbaas-2.key "old/quicbaas-$n.crt"; do
+for f in "quicbaas-$n.crt" "old/quicbaas-$n.crt"; do
   if [ ! -f "$f" ] || [ ! -s "$f" ]; then
     echo "renew-raft-cert: $f is missing or empty" >&2
     exit 1
@@ -50,13 +52,20 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# No pipe: sh has no pipefail, so a failed create must stop the script here.
-kubectl -n quicbaas create secret generic quicbaas-raft-keys \
-  --from-file=quicbaas-0.crt --from-file=quicbaas-0.key \
-  --from-file=quicbaas-1.crt --from-file=quicbaas-1.key \
-  --from-file=quicbaas-2.crt --from-file=quicbaas-2.key \
-  --dry-run=client -o yaml > "$tmp/secret.yaml"
-kubectl apply -f "$tmp/secret.yaml"
+# No pipes: sh has no pipefail, so each kubectl, base64 and openssl failure
+# must stop the script on its own line.
+deployed_b64="$(kubectl -n quicbaas get secret quicbaas-raft-keys -o "jsonpath={.data.quicbaas-$n\.crt}")"
+printf '%s' "$deployed_b64" > "$tmp/deployed.b64"
+base64 -d "$tmp/deployed.b64" > "$tmp/deployed.crt"
+deployed_id="$(spki "$tmp/deployed.crt")"
+if [ "$deployed_id" != "$new_id" ]; then
+  echo "renew-raft-cert: the quicbaas-$n.crt deployed in Secret quicbaas-raft-keys presents a different key than the renewed quicbaas-$n.crt; refusing to patch" >&2
+  exit 1
+fi
+
+renewed_b64="$(base64 -w0 "quicbaas-$n.crt")"
+kubectl -n quicbaas patch secret quicbaas-raft-keys --type=json \
+  -p "[{\"op\":\"replace\",\"path\":\"/data/quicbaas-$n.crt\",\"value\":\"$renewed_b64\"}]"
 
 old_uid="$(kubectl -n quicbaas get pod "quicbaas-$n" -o 'jsonpath={.metadata.uid}')"
 
