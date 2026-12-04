@@ -20,6 +20,7 @@ import (
 	_ "crypto/sha256" // registers SHA-256 for crypto.Hash.New
 	_ "crypto/sha512" // registers SHA-384 and SHA-512 for crypto.Hash.New
 	"crypto/x509"
+	stderrors "errors"
 	"fmt"
 	"math"
 	"time"
@@ -73,10 +74,20 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 	// return such a signature for a PSS request.
 	if req.Padding == service.SignaturePaddingPSS {
 		pub, err := c.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: req.KeyID, Version: pbResp.KeyVersion})
-		if err == nil {
-			err = verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, pbResp.Signature)
-		}
 		if err != nil {
+			// The lookup error already carries its converted code; keep it.
+			code := errors.ErrInternal
+			var qbErr *errors.QBError
+			if stderrors.As(err, &qbErr) {
+				code = qbErr.Code
+			}
+			return nil, &errors.QBError{
+				Code: code,
+				Op:   "Client.KMSSign",
+				Err:  fmt.Errorf("public key lookup for RSA-PSS verification: %w", err),
+			}
+		}
+		if err := verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, pbResp.Signature); err != nil {
 			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "Client.KMSSign",

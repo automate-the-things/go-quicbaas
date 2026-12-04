@@ -15,7 +15,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
@@ -124,4 +126,56 @@ func TestClientKMSSign_PSSRefusesPKCS1v15Reply(t *testing.T) {
 	var qbErr *errors.QBError
 	require.True(t, stderrors.As(err, &qbErr), "got %v", err)
 	require.Equal(t, errors.ErrInternal, qbErr.Code, "got %v", err)
+}
+
+// pssDeniedKeyServer signs RSA-PSS but refuses the public key lookup.
+type pssDeniedKeyServer struct {
+	pb.UnimplementedCryptoServer
+	pb.UnimplementedKeyManagementServer
+	key *rsa.PrivateKey
+}
+
+func (s *pssDeniedKeyServer) Sign(_ context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
+	sum := sha256.Sum256(req.Message)
+	sig, err := rsa.SignPSS(rand.Reader, s.key, crypto.SHA256, sum[:], nil)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.SignResponse{KeyId: req.KeyId, KeyVersion: 1, Signature: sig}, nil
+}
+
+func (s *pssDeniedKeyServer) GetPublicKey(context.Context, *pb.GetPublicKeyRequest) (*pb.GetPublicKeyResponse, error) {
+	return nil, status.Error(codes.PermissionDenied, "denied")
+}
+
+func TestClientKMSSign_PSSPublicKeyLookupDeniedIsNotInternal(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	lis := bufconn.Listen(cryptoBufSize)
+	srv := grpc.NewServer()
+	fake := &pssDeniedKeyServer{key: key}
+	pb.RegisterCryptoServer(srv, fake)
+	pb.RegisterKeyManagementServer(srv, fake)
+	go func() { _ = srv.Serve(lis) }()
+	defer srv.Stop()
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return lis.Dial() }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+	client := &Client{conn: conn, connected: true, opts: &clientOptions{
+		timeout: 5 * time.Second, maxRetries: 1,
+		retryBackoff: 10 * time.Millisecond, maxRetryBackoff: 100 * time.Millisecond,
+	}}
+
+	req := &service.SignRequest{KeyID: "k", Message: []byte("m"), HashAlgorithm: service.HashAlgSHA256,
+		Padding: service.SignaturePaddingPSS}
+	resp, err := client.KMSSign(context.Background(), req)
+	require.Error(t, err)
+	require.Nil(t, resp)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "got %v", err)
+	require.Equal(t, errors.ErrForbidden, qbErr.Code, "got %v", err)
+	require.NotContains(t, err.Error(), "did not return an RSA-PSS signature")
 }

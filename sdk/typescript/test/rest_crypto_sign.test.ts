@@ -9,7 +9,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 
-function makeFetch(): ReturnType<typeof vi.fn> {
+function makeFetch(timestamp: number | string = 0): ReturnType<typeof vi.fn> {
   return vi.fn(async () =>
     new Response(
       JSON.stringify({
@@ -17,7 +17,7 @@ function makeFetch(): ReturnType<typeof vi.fn> {
         key_version: 1,
         signature: 'c2ln',
         hash_algorithm: 'SHA256',
-        timestamp: 0,
+        timestamp,
       }),
       {
         status: 200,
@@ -77,5 +77,32 @@ describe('RestCryptoClient.sign', () => {
     expect('padding' in body).toBe(false);
     expect('pss_salt_length' in body).toBe(false);
     expect('mgf1_hash' in body).toBe(false);
+  });
+
+  it('reads the RFC 3339 timestamp the REST API sends', async () => {
+    globalThis.fetch = makeFetch('2026-12-04T13:20:00Z') as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==' });
+
+    expect(resp.timestamp).toBe('2026-12-04T13:20:00.000Z');
+  });
+
+  it('still reads a Unix-seconds timestamp', async () => {
+    globalThis.fetch = makeFetch(1700000000) as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==' });
+
+    expect(resp.timestamp).toBe('2023-11-14T22:13:20.000Z');
+  });
+
+  it('returns an empty timestamp for an unparseable string', async () => {
+    globalThis.fetch = makeFetch('not a time') as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==' });
+
+    expect(resp.timestamp).toBe('');
   });
 });

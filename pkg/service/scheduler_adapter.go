@@ -16,6 +16,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -564,6 +565,10 @@ func schedulerRefuseReservedHandler(operation, handler string) error {
 		"jobs of handler "+handler+" are written only by the service that owns it")
 }
 
+// maxGracePeriodVersionPages bounds the pages GetCompletedGracePeriodVersions
+// reads; a scheduler that pages past it is refused.
+const maxGracePeriodVersionPages = 10000
+
 // GetCompletedGracePeriodVersions queries the Raft-replicated scheduler storage
 // for completed grace period jobs matching the given key ID. This provides
 // cross-node visibility since scheduler storage is read via SyncRead.
@@ -580,9 +585,15 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 	}
 	query.OwnerID = ownerID
 
-	// Read every page: the key's job may follow other keys' jobs.
+	// Read every page: the key's job may follow other keys' jobs. A cursor
+	// that repeats, or more pages than the cap, is an error: the caller
+	// fails closed rather than waiting on a scheduler that never ends.
 	result := make(map[uint64]time.Time)
-	for {
+	seen := make(map[string]struct{})
+	for pages := 0; ; pages++ {
+		if pages >= maxGracePeriodVersionPages {
+			return nil, fmt.Errorf("grace-period version lookup exceeded %d pages", maxGracePeriodVersionPages)
+		}
 		jobs, next, err := a.scheduler.ListJobsWithCursor(ctx, query)
 		if err != nil {
 			return nil, err
@@ -599,6 +610,10 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 		if next == "" || len(jobs) == 0 {
 			return result, nil
 		}
+		if _, repeated := seen[next]; repeated {
+			return nil, fmt.Errorf("grace-period version lookup: scheduler repeated cursor %q", next)
+		}
+		seen[next] = struct{}{}
 		query.Cursor = next
 	}
 }
