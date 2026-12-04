@@ -15,6 +15,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -1211,9 +1212,30 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 	if mode == tokenTrustDefault {
 		return t.client, nil
 	}
-	key := tokenTrustKey{mode: mode, caFile: t.caCertPath}
+	// The trust PEM is read on every exchange, outside the lock, so a CA
+	// file replaced at the same path or a changed injected bundle is
+	// followed: the cached client is reused only while its PEM is unchanged.
+	var (
+		ownPEM, bundlePEM, filePEM []byte
+		err                        error
+	)
+	key := tokenTrustKey{mode: mode}
 	if mode == tokenTrustOperator {
-		key.caFile = t.operatorCAFile
+		bundlePEM, filePEM, err = readOperatorTrustPEM(t.operatorCAFile, t.caBundle)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
+		}
+		h := sha256.New()
+		_, _ = h.Write(bundlePEM)
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(filePEM)
+		copy(key.digest[:], h.Sum(nil))
+	} else {
+		ownPEM, err = readOwnCATrustPEM(t.caCertPath)
+		if err != nil {
+			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
+		}
+		key.digest = sha256.Sum256(ownPEM)
 	}
 
 	t.mu.Lock()
@@ -1221,20 +1243,20 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 	if t.trusted != nil && t.trustedKey == key {
 		return t.trusted, nil
 	}
-	var (
-		client *http.Client
-		err    error
-	)
+	var client *http.Client
 	if mode == tokenTrustOperator {
-		client, err = operatorTrustedClient(t.operatorCAFile, t.caBundle)
+		client, err = operatorTrustedClientFromPEM(t.operatorCAFile, bundlePEM, filePEM)
 		if err != nil {
 			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
 		}
 	} else {
-		client, err = loopbackTrustedClient(t.caCertPath)
+		client, err = loopbackTrustedClientFromPEM(t.caCertPath, ownPEM)
 		if err != nil {
 			return nil, &ServerCauseError{Message: "loopback token client", Cause: err}
 		}
+	}
+	if t.trusted != nil {
+		t.trusted.CloseIdleConnections()
 	}
 	t.trusted, t.trustedKey = client, key
 	return client, nil
@@ -1243,8 +1265,9 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 // tokenTrustKey identifies the trust a cached exchange client was built
 // for; a change of mode or CA file builds a new client.
 type tokenTrustKey struct {
-	mode   tokenTrustMode
-	caFile string
+	mode tokenTrustMode
+	// digest is the sha256 of the trust PEM the client was built from.
+	digest [32]byte
 }
 
 // tokenTrustMode names which trust a token source's exchange client uses.
@@ -1341,6 +1364,15 @@ func isLoopback(rawURL string) bool {
 // unset; see configureTokenTrust). Empty path returns an
 // error — there is no fallback to insecure mode.
 func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
+	caPEM, err := readOwnCATrustPEM(caCertPath)
+	if err != nil {
+		return nil, err
+	}
+	return loopbackTrustedClientFromPEM(caCertPath, caPEM)
+}
+
+// readOwnCATrustPEM reads the CA chain the own-CA token client trusts.
+func readOwnCATrustPEM(caCertPath string) ([]byte, error) {
 	if caCertPath == "" {
 		return nil, &ServerMessageError{Message: "loopbackTrustedClient: caCertPath is required (QuicBaaS bans insecure TLS)"}
 	}
@@ -1348,6 +1380,12 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 	if err != nil {
 		return nil, &ServerCauseError{Message: fmt.Sprintf("read ca-chain %s", caCertPath), Cause: err}
 	}
+	return caPEM, nil
+}
+
+// loopbackTrustedClientFromPEM builds a client that trusts only the CA chain
+// in caPEM, read from caCertPath.
+func loopbackTrustedClientFromPEM(caCertPath string, caPEM []byte) (*http.Client, error) {
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in ca-chain %s", caCertPath)}
@@ -1368,27 +1406,50 @@ func loopbackTrustedClient(caCertPath string) (*http.Client, error) {
 // roots plus the operator's CA file when one is configured. It is never
 // insecure; the hostname is still verified.
 func operatorTrustedClient(caFile string, caBundle func() ([]byte, error)) (*http.Client, error) {
+	bundlePEM, filePEM, err := readOperatorTrustPEM(caFile, caBundle)
+	if err != nil {
+		return nil, err
+	}
+	return operatorTrustedClientFromPEM(caFile, bundlePEM, filePEM)
+}
+
+// readOperatorTrustPEM reads the injected CA bundle (when caBundle is set)
+// and the operator CA file (when caFile is set). A nil result means that
+// source is not configured.
+func readOperatorTrustPEM(caFile string, caBundle func() ([]byte, error)) (bundlePEM, filePEM []byte, err error) {
+	if caBundle != nil {
+		bundlePEM, err = caBundle()
+		if err != nil {
+			return nil, nil, &ServerCauseError{Message: "read injected CA bundle", Cause: err}
+		}
+		if bundlePEM == nil {
+			bundlePEM = []byte{}
+		}
+	}
+	if caFile != "" {
+		filePEM, err = os.ReadFile(caFile)
+		if err != nil {
+			return nil, nil, &ServerCauseError{Message: fmt.Sprintf("read operator CA %s", caFile), Cause: err}
+		}
+		if filePEM == nil {
+			filePEM = []byte{}
+		}
+	}
+	return bundlePEM, filePEM, nil
+}
+
+// operatorTrustedClientFromPEM builds a client that trusts the system roots
+// plus the injected bundle and the operator CA file's PEM, each when set.
+func operatorTrustedClientFromPEM(caFile string, bundlePEM, filePEM []byte) (*http.Client, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
 	}
-	if caBundle != nil {
-		bundlePEM, bundleErr := caBundle()
-		if bundleErr != nil {
-			return nil, &ServerCauseError{Message: "read injected CA bundle", Cause: bundleErr}
-		}
-		if !pool.AppendCertsFromPEM(bundlePEM) {
-			return nil, &ServerMessageError{Message: "no PEM certs in injected CA bundle"}
-		}
+	if bundlePEM != nil && !pool.AppendCertsFromPEM(bundlePEM) {
+		return nil, &ServerMessageError{Message: "no PEM certs in injected CA bundle"}
 	}
-	if caFile != "" {
-		caPEM, readErr := os.ReadFile(caFile)
-		if readErr != nil {
-			return nil, &ServerCauseError{Message: fmt.Sprintf("read operator CA %s", caFile), Cause: readErr}
-		}
-		if !pool.AppendCertsFromPEM(caPEM) {
-			return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in operator CA %s", caFile)}
-		}
+	if filePEM != nil && !pool.AppendCertsFromPEM(filePEM) {
+		return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in operator CA %s", caFile)}
 	}
 	return &http.Client{
 		Timeout: 15 * time.Second,

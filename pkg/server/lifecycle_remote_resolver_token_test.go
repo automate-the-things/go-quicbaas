@@ -21,6 +21,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -276,5 +278,113 @@ func TestCentralOAuth2TokenSource_ReusesItsTrustedClient(t *testing.T) {
 	}
 	if got := conns.Load(); got != 1 {
 		t.Errorf("connections for two refreshes = %d, want 1 (one client per token source)", got)
+	}
+}
+
+// startTokenTLSServer serves a token endpoint with a fresh self-signed
+// certificate and returns the certificate file and the endpoint URL.
+func startTokenTLSServer(t *testing.T) (certFile, tokenURL string) {
+	t.Helper()
+	certFile, keyFile := writeOperatorPair(t, t.TempDir())
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"abc.def","token_type":"Bearer","expires_in":3600}`))
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certFile, "https://localhost:" + u.Port() + "/oauth2/token"
+}
+
+// refreshTrusted forces one token exchange and returns the trusted client it
+// used.
+func refreshTrusted(t *testing.T, ts *centralOAuth2TokenSource, n int) *http.Client {
+	t.Helper()
+	if _, err := ts.Token(context.Background()); err != nil {
+		t.Fatalf("refresh %d: %v", n, err)
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.cached = nil
+	return ts.trusted
+}
+
+func TestCentralOAuth2TokenSource_OwnCAFollowsRotatedCAFile(t *testing.T) {
+	cert1, url1 := startTokenTLSServer(t)
+	cert2, url2 := startTokenTLSServer(t)
+	caPath := filepath.Join(t.TempDir(), "ca-chain.pem")
+	pem1, err := os.ReadFile(cert1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caPath, pem1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"}, url1, caPath)
+	ts.ownCA = true
+	first := refreshTrusted(t, ts, 0)
+
+	pem2, err := os.ReadFile(cert2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caPath, pem2, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts.tokenURL = url2
+	second := refreshTrusted(t, ts, 1)
+	if first == second {
+		t.Error("the token client was reused after the CA file changed")
+	}
+}
+
+func TestCentralOAuth2TokenSource_OperatorFollowsChangedCABundle(t *testing.T) {
+	cert1, url1 := startTokenTLSServer(t)
+	cert2, url2 := startTokenTLSServer(t)
+	var bundle atomic.Pointer[string]
+	setBundle := func(file string) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(data)
+		bundle.Store(&s)
+	}
+	setBundle(cert1)
+
+	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"}, url1, "")
+	ts.loopback = false
+	ts.operatorCert = true
+	ts.caBundle = func() ([]byte, error) { return []byte(*bundle.Load()), nil }
+	first := refreshTrusted(t, ts, 0)
+
+	setBundle(cert2)
+	ts.tokenURL = url2
+	second := refreshTrusted(t, ts, 1)
+	if first == second {
+		t.Error("the token client was reused after the CA bundle changed")
+	}
+}
+
+func TestCentralOAuth2TokenSource_UnchangedCAReusesClient(t *testing.T) {
+	certFile, tokenURL := startTokenTLSServer(t)
+	ts := newCentralOAuth2TokenSource(&OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"}, tokenURL, certFile)
+	ts.ownCA = true
+	first := refreshTrusted(t, ts, 0)
+	if err := os.Chtimes(certFile, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	second := refreshTrusted(t, ts, 1)
+	if first == nil || first != second {
+		t.Error("the token client was rebuilt although the CA PEM did not change")
 	}
 }
