@@ -414,12 +414,8 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 		"layers", len(image.Layers),
 	)
 
-	// Hold the reference from the existence check to the manifest store,
-	// so two pushes (or a push and a distribution PUT) of the same absent
-	// reference cannot both pass the check.
-	unlock := r.refLocks.lock(ref)
-	defer unlock()
-
+	// Refuse an existing reference before encrypting or signing; the check
+	// is repeated under the reference locks before anything is published.
 	if !opts.AllowOverwrite {
 		exists, err := r.storage.ManifestExists(ctx, ref)
 		if err != nil {
@@ -483,25 +479,8 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	}
 
 	for i := range image.Layers {
-		l := &image.Layers[i]
-		if l.Digest == "" {
+		if image.Layers[i].Digest == "" {
 			return InvalidManifestError{Reference: ref, Reason: "layer with empty digest"}
-		}
-		digest, blob := l.Digest, l.Content
-		if encrypt {
-			digest = image.Manifest.Layers[i].Annotations[LayerAnnotationEncryptedBlob]
-			blob = envelopes[i]
-		}
-		if err := r.storage.StoreBlob(ctx, digest, blob); err != nil {
-			return err
-		}
-	}
-
-	// Persist the config blob if present so it survives independent of
-	// the manifest. The manifest references it by digest.
-	if len(image.Config) > 0 && image.Manifest.Config.Digest != "" {
-		if err := r.storage.StoreBlob(ctx, image.Manifest.Config.Digest, image.Config); err != nil {
-			return err
 		}
 	}
 
@@ -512,7 +491,81 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	image.Manifest.UpdatedAt = now
 	image.Manifest.Reference = ref
 
-	return r.storage.StoreManifest(ctx, ref, image.Manifest)
+	// Encode the manifest now: its digest names the record the
+	// distribution API serves, and the digest lock is taken before the
+	// reference lock, the same order PutManifest and DeleteManifest use.
+	body, err := encodeOCIManifest(image.Manifest)
+	if err != nil {
+		return err
+	}
+	name, tagRef := splitPushRef(ref)
+	unlockDigest := r.refLocks.lock(refJoin(name, sha256Digest(body)))
+	defer unlockDigest()
+	if tagRef != "" {
+		// Hold the reference from the existence check to the manifest
+		// store, so two pushes (or a push and a distribution PUT) of the
+		// same absent reference cannot both pass the check.
+		unlockTag := r.refLocks.lock(tagRef)
+		defer unlockTag()
+		if !opts.AllowOverwrite {
+			exists, err := r.storage.ManifestExists(ctx, tagRef)
+			if err != nil {
+				return err
+			}
+			if exists {
+				return ImageAlreadyExistsError{Reference: ref}
+			}
+		}
+	}
+
+	for i := range image.Layers {
+		digest, blob := image.Layers[i].Digest, image.Layers[i].Content
+		if encrypt {
+			digest = image.Manifest.Layers[i].Annotations[LayerAnnotationEncryptedBlob]
+			blob = envelopes[i]
+		}
+		if err := r.storeLinkedBlob(ctx, name, digest, blob); err != nil {
+			return err
+		}
+	}
+
+	// Persist the config blob if present so it survives independent of
+	// the manifest. The manifest references it by digest.
+	if len(image.Config) > 0 && image.Manifest.Config.Digest != "" {
+		if err := r.storeLinkedBlob(ctx, name, image.Manifest.Config.Digest, image.Config); err != nil {
+			return err
+		}
+	}
+
+	// Publish the digest record and then the reference, so the
+	// distribution API serves the pushed image by tag and by digest.
+	_, err = r.publishManifestLocked(ctx, name, tagRef, image.Manifest, body)
+	return err
+}
+
+// storeLinkedBlob stores a blob and links it to the repository, so the
+// distribution API serves it under that repository.
+func (r *Registry) storeLinkedBlob(ctx context.Context, name, digest string, blob []byte) error {
+	if err := r.storage.StoreBlob(ctx, digest, blob); err != nil {
+		return err
+	}
+	return r.storage.LinkBlob(ctx, name, digest)
+}
+
+// splitPushRef splits a Push reference into its repository name and the
+// tag reference to publish, which is empty for a reference pinned by digest.
+func splitPushRef(ref string) (name, tagRef string) {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		return ref[:i], ""
+	}
+	if isDigestReference(ref) {
+		return ref, ""
+	}
+	if i := strings.Index(ref, ":sha256:"); i >= 0 {
+		return ref[:i], ""
+	}
+	name, _ = splitOCIRef(ref)
+	return name, ref
 }
 
 // signManifest signs m's signing payload for ref with keyID (the default
