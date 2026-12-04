@@ -934,24 +934,27 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 			authURL = discovery.AuthorizationEndpoint
 			tokenURL = discovery.TokenEndpoint
 
-			// Cache with discovery info
+			cfg := &oauth2.Config{
+				ClientID:     provider.ClientID,
+				ClientSecret: provider.ClientSecret,
+				Endpoint: oauth2.Endpoint{
+					AuthURL:  authURL,
+					TokenURL: tokenURL,
+				},
+				Scopes: provider.Scopes,
+			}
+
+			// Cache with discovery info. Return the local config: another
+			// goroutine may invalidate the entry once the lock is released.
 			m.clientCacheMu.Lock()
 			m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
-				config: &oauth2.Config{
-					ClientID:     provider.ClientID,
-					ClientSecret: provider.ClientSecret,
-					Endpoint: oauth2.Endpoint{
-						AuthURL:  authURL,
-						TokenURL: tokenURL,
-					},
-					Scopes: provider.Scopes,
-				},
+				config:    cfg,
 				discovery: discovery,
 				expiresAt: time.Now().Add(m.cacheTTL),
 			}
 			m.clientCacheMu.Unlock()
 
-			return m.clientCache[providerCacheKey(provider.TenantID, provider.ID)].config, nil
+			return cfg, nil
 		}
 	} else {
 		// Non-OIDC provider - use explicit endpoints
