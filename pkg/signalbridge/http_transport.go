@@ -262,6 +262,9 @@ func (h *HTTPTransport) SendEnvelope(ctx context.Context, account SignalAccount,
 // OpenInbound implements ServerTransport.
 func (h *HTTPTransport) OpenInbound(ctx context.Context, account SignalAccount) (<-chan InboundEnvelope, func() error, error) {
 	const op = "signalbridge.HTTPTransport.OpenInbound"
+	if err := fipsOnlyRefusal(op, "the RFC 6455 websocket handshake's SHA-1"); err != nil {
+		return nil, nil, err
+	}
 	wsURL := *h.baseURL
 	switch wsURL.Scheme {
 	case "http":

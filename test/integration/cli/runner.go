@@ -16,11 +16,10 @@
 package cli
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -364,28 +363,19 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	}
 	args = append(args, cmd.Args...)
 
-	// The runner's process-kill deadline is slightly longer than the CLI's own
-	// timeout so the CLI gets the chance to emit a clean timeout error rather
-	// than being SIGKILLed mid-write.
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
-	defer cancel()
-
-	// Run the command
-	execCmd := exec.CommandContext(ctx, r.binary, args...)
+	var env []string
 	if actsAsTenantAdmin {
-		execCmd.Env = r.tenantAdmin.env()
+		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
-		execCmd.Env = systemAdminEnv
+		env = systemAdminEnv
 	}
-	execCmd.Env = commandEnv(execCmd.Env, cmd.Env)
+	env = commandEnv(env, cmd.Env)
 
-	var outBuf, errBuf bytes.Buffer
-	execCmd.Stdout = &outBuf
-	execCmd.Stderr = &errBuf
-
-	err = execCmd.Run()
-	stdout = outBuf.String()
-	stderr = errBuf.String()
+	// runWithDeadline kills the CLI slightly after its own timeout, so the
+	// CLI gets the chance to emit a clean timeout error, and bounds the wait
+	// for its output pipes. A call that runs past its deadline fails the test
+	// below, naming the command and the elapsed time.
+	stdout, stderr, _, err = runWithDeadline(timeout, r.binary, args, env, nil)
 
 	r.t.Logf("[%s] %s %s", r.transport, r.binary, strings.Join(args, " "))
 	if stdout != "" {
@@ -393,6 +383,10 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	}
 	if stderr != "" {
 		r.t.Logf("[%s] stderr: %s", r.transport, stderr)
+	}
+	var cte *CallTimeoutError
+	if errors.As(err, &cte) {
+		r.t.Fatalf("[%s] %s: %v", r.transport, cmd.Name, err)
 	}
 
 	return stdout, stderr, err
