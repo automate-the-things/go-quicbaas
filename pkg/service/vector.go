@@ -327,7 +327,8 @@ func (v *vectorService) loadNamespaces() error {
 }
 
 // indexDistanceMetric maps a namespace's stored distance metric to the
-// metric name of its in-memory vector index. Both index builders
+// metric name of its in-memory vector index (cosine, dot_product, manhattan,
+// or l2 for anything else). Both index builders
 // (loadNamespaces at startup and ensureIndex on first use) use it, so an
 // index's metric always equals the stored namespace metric that
 // GetNamespaceInfo reports, which callers rely on to convert distances to
@@ -338,6 +339,8 @@ func indexDistanceMetric(stored string) string {
 		return "cosine"
 	case "DOT_PRODUCT", "dot_product":
 		return "dot_product"
+	case "MANHATTAN", "manhattan":
+		return "manhattan"
 	default:
 		return "l2"
 	}
