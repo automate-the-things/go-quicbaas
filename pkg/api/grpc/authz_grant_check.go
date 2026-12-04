@@ -60,6 +60,18 @@ func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthor
 	return context.WithValue(ctx, grantCheckerKey{}, check)
 }
 
+// ContextWithCallerGrantDecider binds decide as the caller-grant decision for
+// a request served outside the legacy authorization interceptor: the
+// handlers' requireCallerGrant and the IAM manager's RequireCallerGrant both
+// consult it. A nil decide binds nothing, so both refuse.
+func ContextWithCallerGrantDecider(ctx context.Context, decide iam.CallerGrantDecider) context.Context {
+	if decide == nil {
+		return ctx
+	}
+	ctx = iam.WithCallerGrantDecider(ctx, decide)
+	return context.WithValue(ctx, grantCheckerKey{}, grantChecker(decide))
+}
+
 // requireCallerGrant decides resource:action for the caller of the current
 // request with the checker the authorization interceptor bound. It fails
 // closed: with no checker bound the call is refused.

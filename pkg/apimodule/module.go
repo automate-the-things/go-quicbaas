@@ -323,6 +323,19 @@ func WithHostGRPCServers(resolve HostGRPCResolver) Option {
 	}
 }
 
+// RequestFieldAuthorizer returns the authorizer that decides the further
+// permissions a request's own fields demand (grpcapi.RequestFieldPermissions),
+// or nil while the host has none yet. It also decides the caller grants the
+// IAM handlers require on this listener (roles:assign for a provider's
+// account-binding settings, for example).
+type RequestFieldAuthorizer func() qrdbsdk.Authorizer
+
+// WithRequestFieldAuthorizer supplies the authorizer for request-field
+// permissions and caller grants. Without it every such grant fails closed.
+func WithRequestFieldAuthorizer(resolve RequestFieldAuthorizer) Option {
+	return func(m *Module) { m.resolveFieldAuthz = resolve }
+}
+
 // Module is go-quicbaas's broker capability plane and quicbaas-native core
 // plane as a qrdb ServiceModule. It registers the Scheduler, Orchestrator,
 // Project, Account, SSH, Messaging, and Embedding broker surfaces, plus the
@@ -362,6 +375,9 @@ type Module struct {
 	// resolveHost carries the WithHostGRPCServers option; nil leaves every
 	// HostGRPCServers service answering Unavailable.
 	resolveHost HostGRPCResolver
+
+	// resolveFieldAuthz yields the authorizer for request-field permissions.
+	resolveFieldAuthz RequestFieldAuthorizer
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
 	// concurrent first calls may both construct, and CompareAndSwap keeps
@@ -570,7 +586,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.bindCallerGrant)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -588,7 +604,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.bindCallerGrant), nil)
 	}
 }
 
@@ -872,7 +888,37 @@ func (m *Module) bind() (*grpcServers, error) {
 // the REST and MCP surfaces do, so services read their caller the same way
 // on every transport. When that chain bound no tenant, the tenant of a
 // verified client certificate is bound under trustDomain (peerTenantContext).
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string) *grpc.ServiceDesc {
+// decideCallerGrant decides a caller grant for a request on this listener
+// with the host's authorizer, for the identity the request authenticated as.
+// It fails closed: no identity, no authorizer or a refusal is an error.
+func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	var authz qrdbsdk.Authorizer
+	if m.resolveFieldAuthz != nil {
+		authz = m.resolveFieldAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
+	}
+	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
+	}
+	return nil
+}
+
+// bindCallerGrant binds decideCallerGrant as the request's caller-grant
+// decision, so the IAM handlers' grant checks are decided here.
+func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
+	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
+}
+
+// lazyServiceDesc wraps src so each call resolves its implementation lazily.
+// bind, when non-nil, decorates every unary call's context before the
+// original handler runs.
+func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, bind func(context.Context) context.Context) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -888,6 +934,9 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 				svc, err := impl()
 				if err != nil {
 					return nil, err
+				}
+				if bind != nil {
+					ctx = bind(ctx)
 				}
 				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain))
 			},
