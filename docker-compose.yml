@@ -10,7 +10,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node1
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -53,7 +53,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node2
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -98,7 +98,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node3
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics

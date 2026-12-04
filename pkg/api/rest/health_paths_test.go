@@ -154,6 +154,57 @@ func TestHealthPath_ComposeHealthchecksHitServedRoutes(t *testing.T) {
 	}
 }
 
+// composeCommand matches a service's command, inline or as a block list.
+var composeCommand = regexp.MustCompile(`(?m)^    command:(.*(?:\n      .*)*)`)
+
+// composeProbePort matches the port a healthcheck probes on localhost.
+var composeProbePort = regexp.MustCompile(`https?://localhost:(\d+)/`)
+
+// nodesNotServingProbedPort lists each quicbaasd service whose healthcheck
+// probes a localhost port its command does not set with --http-port.
+func nodesNotServingProbedPort(compose []byte) []string {
+	var bad []string
+	var name string
+	var block []string
+	flush := func() {
+		text := strings.Join(block, "\n")
+		cmd := composeCommand.FindStringSubmatch(text)
+		if cmd == nil || !strings.Contains(cmd[1], "quicbaasd") {
+			return
+		}
+		for _, m := range composeProbePort.FindAllStringSubmatch(text, -1) {
+			if !strings.Contains(cmd[1], "--http-port="+m[1]) {
+				bad = append(bad, name+": probes "+m[1])
+			}
+		}
+	}
+	for _, line := range strings.Split(string(compose), "\n") {
+		if composeService.MatchString(line) || (line != "" && line[0] != ' ' && line[0] != '#') {
+			flush()
+			name, block = strings.TrimSuffix(strings.TrimSpace(line), ":"), nil
+			continue
+		}
+		block = append(block, line)
+	}
+	flush()
+	return bad
+}
+
+// TestHealthPath_RootComposeNodesServeTheProbedPort pins that each node in
+// the root compose file serves REST on the port its healthcheck probes.
+func TestHealthPath_RootComposeNodesServeTheProbedPort(t *testing.T) {
+	compose, err := os.ReadFile("../../../docker-compose.yml")
+	if err != nil {
+		t.Fatalf("read docker-compose.yml: %v", err)
+	}
+	if !strings.Contains(string(compose), "quicbaasd") {
+		t.Fatal("docker-compose.yml runs no quicbaasd node")
+	}
+	for _, node := range nodesNotServingProbedPort(compose) {
+		t.Errorf("docker-compose.yml: %s, but the command does not set that --http-port", node)
+	}
+}
+
 func TestHealthPath_UnservedPathIsReported(t *testing.T) {
 	compose := []byte(`services:
   quicbaas:
