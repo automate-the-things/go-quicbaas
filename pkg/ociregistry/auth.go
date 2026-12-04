@@ -630,8 +630,8 @@ func (m *SessionManager) Get(ctx context.Context, sessionID string) (*RegistrySe
 		return nil, SessionExpiredError{SessionID: sessionID}
 	}
 
-	// Update cache
-	m.cache.Store(sessionID, &session)
+	// No cache write: no lookup reads the cache, so storing here only grew
+	// the map by one entry per distinct session.
 
 	return &session, nil
 }
