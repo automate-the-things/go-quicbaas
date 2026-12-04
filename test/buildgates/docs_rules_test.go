@@ -35,6 +35,9 @@ var (
 	indexCodeRowRe = regexp.MustCompile("^\\| `([^/`]+)/`")
 	mdLinkRe       = regexp.MustCompile(`\]\(\s*<?([^)\s>]*)>?`)
 	urlSchemeRe    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+	// githubRelLinkRe matches GitHub-relative issue and pull links, which
+	// leave the checkout but resolve on github.com.
+	githubRelLinkRe = regexp.MustCompile(`^(\.\./)+(issues|pull)(/|$)`)
 )
 
 // docFiles returns every Markdown file under docs/ outside docs/plans/,
@@ -196,11 +199,37 @@ func TestDocsInRepoLinksResolve(t *testing.T) {
 				continue
 			}
 			if rel, err := filepath.Rel(root, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				if !outsideLinkAllowed(target) {
+					t.Errorf("%s: link %s leaves the checkout; link the published upstream URL instead", path, target)
+				}
 				continue
 			}
 			if _, err := os.Stat(resolved); err != nil {
 				t.Errorf("%s: link %s does not resolve", path, target)
 			}
+		}
+	}
+}
+
+// outsideLinkAllowed reports whether a relative link that resolves outside
+// the checkout is still valid in the published tree.
+func outsideLinkAllowed(target string) bool {
+	return githubRelLinkRe.MatchString(target)
+}
+
+func TestOutsideLinkAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		want   bool
+	}{
+		{"../../../issues/22", true},
+		{"../../../pull/3", true},
+		{"../../../go-xkms/docs/key-management/api.md", false},
+		{"../../../go-qrdb/docs/auth/roles.md", false},
+		{"../../../sdk/typescript", false},
+	} {
+		if got := outsideLinkAllowed(tc.target); got != tc.want {
+			t.Errorf("outsideLinkAllowed(%q) = %v, want %v", tc.target, got, tc.want)
 		}
 	}
 }
