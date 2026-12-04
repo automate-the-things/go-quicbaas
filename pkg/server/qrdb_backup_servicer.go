@@ -194,6 +194,11 @@ func durableShardsRestored(b *backup.Backup, targets []uint64) int {
 // error naming the backup. The manager does not report the computed checksum,
 // so the mismatch carries only the expected one.
 func durableValidationRefusal(b *backup.Backup, vr *backup.VerificationResult) error {
+	// A storage failure (metadata, download or read) is reported as
+	// itself, never as a checksum mismatch.
+	if vr != nil && vr.StorageError != nil {
+		return &qrdbservice.BackupRestoreError{BackupID: b.ID, Err: vr.StorageError}
+	}
 	if vr != nil && !vr.ChecksumValid {
 		return &qrdbservice.BackupChecksumMismatchError{Expected: b.Checksum}
 	}

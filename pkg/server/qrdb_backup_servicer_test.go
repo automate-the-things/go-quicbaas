@@ -1131,3 +1131,22 @@ func TestQRDBBackupServicerProxy_MockManagerIsNotDurable(t *testing.T) {
 	_, err := newQRDBBackupServicerProxy(srv).CreateBackup(context.Background(), qrdbservice.BackupOptions{})
 	require.True(t, errors.As(err, new(*qrdbBackupNotDurableError)), "got %v", err)
 }
+
+// TestQRDBBackupServicerProxy_ValidateFirstStorageErrorIsNotChecksumMismatch
+// pins that a ValidateFirst restore whose verification could not read the
+// backup answers the storage failure, not a checksum mismatch.
+func TestQRDBBackupServicerProxy_ValidateFirstStorageErrorIsNotChecksumMismatch(t *testing.T) {
+	durable := &stubDurableBackups{list: []*backup.Backup{{ID: "bk-1", Checksum: "c1", Shards: map[uint64]*backup.ShardSnapshot{0: {}}}}}
+	p := &qrdbBackupServicerProxy{durable: durable.resolver()}
+	cause := errors.New("access denied")
+	durable.verify = &backup.VerificationResult{Valid: false, ChecksumValid: false, StorageError: cause, Errors: []string{"download error: access denied"}}
+
+	_, err := p.RestoreBackup(context.Background(), qrdbservice.RestoreOptions{BackupID: "bk-1", ValidateFirst: true})
+	require.Error(t, err)
+	assert.False(t, errors.As(err, new(*qrdbservice.BackupChecksumMismatchError)), "a storage failure is not a checksum mismatch: %v", err)
+	var restoreErr *qrdbservice.BackupRestoreError
+	require.True(t, errors.As(err, &restoreErr), "got %v", err)
+	assert.Equal(t, "bk-1", restoreErr.BackupID)
+	assert.ErrorIs(t, err, cause)
+	assert.Empty(t, durable.restores)
+}

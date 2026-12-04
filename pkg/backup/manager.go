@@ -751,6 +751,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Failed to load backup metadata"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
 		return result, nil
 	}
@@ -761,6 +762,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Backup files not found or inaccessible"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("download error: %v", err))
 		return result, nil
 	}
@@ -772,6 +774,7 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		result.Valid = false
 		result.ChecksumValid = false
 		result.Message = "Failed to read backup data"
+		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("read error: %v", err))
 		return result, nil
 	}
