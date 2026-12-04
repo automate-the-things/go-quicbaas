@@ -448,14 +448,15 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 	}
 
 	// Handle both SDK and service response types
+	var out *SignResponse
 	switch r := resp.(type) {
 	case *SignResponse:
-		return r, nil
+		out = r
 	case *service.SignResponse:
-		return &SignResponse{
+		out = &SignResponse{
 			Signature:  r.Signature,
 			KeyVersion: int(r.KeyVersion),
-		}, nil
+		}
 	case map[string]interface{}:
 		// The MCP transport returns the tool result as a generic map; the
 		// signature in it is base64, as encoding/json writes []byte.
@@ -467,13 +468,18 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 		if err := json.Unmarshal(raw, &decoded); err != nil {
 			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
 		}
-		return &SignResponse{
+		out = &SignResponse{
 			Signature:  decoded.Signature,
 			KeyVersion: int(decoded.KeyVersion),
-		}, nil
+		}
 	default:
 		return nil, errors.NewInternal("crypto.Sign", "invalid response type")
 	}
+	// A response without a signature is never returned as a signature.
+	if len(out.Signature) == 0 {
+		return nil, errors.NewInternal("crypto.Sign", "response has no signature")
+	}
+	return out, nil
 }
 
 // Verify verifies a signature using the specified key.

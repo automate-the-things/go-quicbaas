@@ -557,6 +557,32 @@ func TestClient_Sign_MapResponse(t *testing.T) {
 	}
 }
 
+// A response without a signature is an error, never an empty signature.
+func TestClient_Sign_RefusesEmptySignature(t *testing.T) {
+	responses := map[string]interface{}{
+		"map without signature":    map[string]interface{}{"key_id": "k", "key_version": float64(1)},
+		"map with nil signature":   map[string]interface{}{"key_id": "k", "signature": nil},
+		"map with empty signature": map[string]interface{}{"key_id": "k", "signature": ""},
+		"SDK response":             &SignResponse{KeyVersion: 1},
+	}
+	for name, reply := range responses {
+		t.Run(name, func(t *testing.T) {
+			mockT := &mockTransport{
+				requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					return reply, nil
+				},
+			}
+			resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA256})
+			if err == nil {
+				t.Fatalf("Sign: no error, response %+v", resp)
+			}
+			if resp != nil {
+				t.Errorf("response = %+v, want nil", resp)
+			}
+		})
+	}
+}
+
 func TestClient_Sign_RejectsUnknownMGF1Hash(t *testing.T) {
 	calls := 0
 	mockT := &mockTransport{
