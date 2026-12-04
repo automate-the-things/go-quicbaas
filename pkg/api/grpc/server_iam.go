@@ -177,26 +177,50 @@ func (s *IAMServer) SetRoleAuthorizer(authorizer GRPCValidatorAuthorizer) {
 // roles:assign by attaching that principal's token. A call with no bearer
 // token, or no authenticated caller on ctx, is refused.
 func (s *IAMServer) requireRoleAssign(ctx context.Context, tenantID string) error {
+	return s.requireGrant(ctx, tenantID, "roles:assign", "role assignment")
+}
+
+// lifecyclePermission is the grant a lifecycle write needs: activating an
+// account is REST's approve (users:enable); any other state takes it out of
+// service, which is REST's reject (users:disable).
+func lifecyclePermission(lifecycle string) methodPermission {
+	if iam.Lifecycle(lifecycle) == iam.LifecycleActive {
+		return methodPermission{"users", "enable"}
+	}
+	return methodPermission{"users", "disable"}
+}
+
+// requireLifecycleGrant checks, in the handler, the grant a lifecycle write
+// needs (lifecyclePermission), bound to the caller and target tenant exactly
+// as requireRoleAssign binds roles:assign.
+func (s *IAMServer) requireLifecycleGrant(ctx context.Context, tenantID, lifecycle string) error {
+	p := lifecyclePermission(lifecycle)
+	return s.requireGrant(ctx, tenantID, p.resource+":"+p.action, "lifecycle change")
+}
+
+// requireGrant checks that the bearer token carries perm, that it belongs to
+// the authenticated caller, and that it is scoped to tenantID.
+func (s *IAMServer) requireGrant(ctx context.Context, tenantID, perm, what string) error {
 	if s.roleAuthorizer == nil {
-		return status.Error(codes.PermissionDenied, "role assignment requires roles:assign and no authorizer is configured")
+		return status.Errorf(codes.PermissionDenied, "%s requires %s and no authorizer is configured", what, perm)
 	}
 	token := bearerFromContext(ctx)
 	if token == "" {
-		return status.Error(codes.Unauthenticated, "role assignment requires a bearer token carrying roles:assign")
+		return status.Errorf(codes.Unauthenticated, "%s requires a bearer token carrying %s", what, perm)
 	}
-	granted, err := s.roleAuthorizer.Authorize(ctx, token, "roles:assign", "", "", "")
+	granted, err := s.roleAuthorizer.Authorize(ctx, token, perm, "", "", "")
 	if err != nil {
 		return validatorGRPCStatus(err)
 	}
 	caller, ok := auth.SubjectFromContext(ctx)
 	if !ok || !caller.Authenticated || caller.ID == "" || granted == nil {
-		return status.Error(codes.PermissionDenied, "role assignment requires the authenticated caller to hold roles:assign")
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s", what, perm)
 	}
 	if !s.samePrincipal(ctx, tenantID, caller, granted) {
-		return status.Error(codes.PermissionDenied, "role assignment requires the authenticated caller to hold roles:assign: the bearer token names another principal")
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s: the bearer token names another principal", what, perm)
 	}
 	if tenantID == "" || granted.TenantID != tenantID || (caller.TenantID != "" && caller.TenantID != tenantID) {
-		return status.Error(codes.PermissionDenied, "role assignment requires roles:assign in the target tenant")
+		return status.Errorf(codes.PermissionDenied, "%s requires %s in the target tenant", what, perm)
 	}
 	return nil
 }
@@ -562,6 +586,14 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 	// exactly as naming roles does, checked before any write.
 	if len(req.GetRoles()) > 0 || len(req.GetAttributes()) > 0 {
 		if err := s.requireRoleAssign(ctx, req.TenantId); err != nil {
+			return nil, err
+		}
+	}
+	// A lifecycle write activates or deactivates the account: it needs the
+	// grant ApproveUser (users:enable) or reject (users:disable) needs, not
+	// users:update alone.
+	if req.GetLifecycle() != "" {
+		if err := s.requireLifecycleGrant(ctx, req.TenantId, req.GetLifecycle()); err != nil {
 			return nil, err
 		}
 	}
