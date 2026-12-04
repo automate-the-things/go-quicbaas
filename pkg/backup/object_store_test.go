@@ -17,13 +17,12 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	objfactory "github.com/jeremyhahn/go-objstore/pkg/factory"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -131,13 +130,13 @@ func TestQRDBObjectStore_PutCanceledDuringReadWritesNothing(t *testing.T) {
 
 // Backups written by the earlier go-objstore backend stay readable: the
 // go-qrdb object store uses the same provider, settings and object keys.
+// testdata/legacy-local is the layout go-objstore's local backend wrote: the
+// object at <path>/<key> and its metadata sidecar at
+// <path>/<key>.metadata.json, which List must skip.
 func TestQRDBObjectStore_ReadsObjectsWrittenByGoObjstore(t *testing.T) {
 	dir := t.TempDir()
 	payload := []byte("written by go-objstore")
-
-	legacy, err := objfactory.NewStorage("local", map[string]string{"path": dir})
-	require.NoError(t, err)
-	require.NoError(t, legacy.Put("backups/x/data", bytes.NewReader(payload)))
+	require.NoError(t, os.CopyFS(dir, os.DirFS("testdata/legacy-local")))
 
 	store, err := NewStorageBackend(&Config{
 		StorageBackend: "local",
@@ -154,6 +153,7 @@ func TestQRDBObjectStore_ReadsObjectsWrittenByGoObjstore(t *testing.T) {
 	keys, err := store.ListWithContext(ctx, "backups/")
 	require.NoError(t, err)
 	assert.Contains(t, keys, "backups/x/data")
+	assert.NotContains(t, keys, "backups/x/data.metadata.json")
 }
 
 func TestBackupManager_LocalBackendThroughQRDB(t *testing.T) {
