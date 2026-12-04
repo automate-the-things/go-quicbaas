@@ -165,6 +165,49 @@ func TestRegistryPushAndFetch(t *testing.T) {
 	}
 }
 
+// A referrer that no longer decodes does not hide a valid one of the same
+// image.
+func TestFetch_SkipsMalformedReferrer(t *testing.T) {
+	fake := provenancetest.NewRegistry()
+	srv := fake.Serve()
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := fake.AddImage("app")
+	key, chain := testSigner(t)
+	stmt, err := NewImageStatement("app", image, testPredicate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := Sign(stmt, key, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const malformedType = "application/vnd.test.malformed+json"
+	malformed, err := SignPayload(malformedType, []byte(`{"x":1}`), key, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := reg.Push(ctx, "team/app", image, valid); err != nil {
+		t.Fatalf("Push valid: %v", err)
+	}
+	if _, err := reg.Push(ctx, "team/app", image, malformed); err != nil {
+		t.Fatalf("Push malformed: %v", err)
+	}
+	fake.TamperBlobs(malformedType)
+
+	got, err := reg.Fetch(ctx, "team/app", image)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(got) != 1 || !bytes.Equal(got[0].Envelope.Payload, valid.Envelope.Payload) {
+		t.Fatalf("fetched %d referrers, want only the valid one", len(got))
+	}
+}
+
 func TestRepositoryOf(t *testing.T) {
 	for image, want := range map[string]string{
 		"registry.example.com/team/app@sha256:ab": "team/app",

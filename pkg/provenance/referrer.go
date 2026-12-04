@@ -100,9 +100,12 @@ func (r *Registry) Push(ctx context.Context, repository, imageDigest string, sig
 	return ref.String(), nil
 }
 
-// Fetch returns every provenance referrer of repository@imageDigest. It
-// checks each fetched manifest and blob against its digest but verifies no
-// signature: that is the Verifier's.
+// Fetch returns every provenance referrer of repository@imageDigest that it
+// can fetch and decode. It checks each fetched manifest and blob against its
+// digest but verifies no signature: that is the Verifier's. A referrer that
+// cannot be fetched or decoded is skipped, so a malformed one does not hide a
+// valid one; Fetch returns the joined failures only when none decoded. An
+// error from the referrers index itself is returned as is.
 func (r *Registry) Fetch(ctx context.Context, repository, imageDigest string) ([]*Signed, error) {
 	q := url.Values{"artifactType": {MediaTypeEnvelope}}
 	body, err := r.get(ctx, r.path(repository, "referrers", imageDigest)+"?"+q.Encode(), ocispec.MediaTypeImageIndex, "")
@@ -114,15 +117,20 @@ func (r *Registry) Fetch(ctx context.Context, repository, imageDigest string) ([
 		return nil, fmt.Errorf("provenance: decode referrers index: %w", err)
 	}
 	var out []*Signed
+	var errs []error
 	for _, m := range index.Manifests {
 		if m.ArtifactType != MediaTypeEnvelope {
 			continue
 		}
 		signed, err := r.fetchReferrer(ctx, repository, imageDigest, m.Digest)
 		if err != nil {
-			return nil, err
+			errs = append(errs, err)
+			continue
 		}
 		out = append(out, signed)
+	}
+	if len(out) == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 	return out, nil
 }
