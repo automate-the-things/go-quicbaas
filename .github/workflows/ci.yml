@@ -1,7 +1,7 @@
 # ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
 # v1.80 (#3009, delta port of the rules, not the template file): the
-# unit-passes job is one matrix leg per COVERAGE_PASSES target plus a checks
-# leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
+# unit-passes job is one matrix leg per UNIT_PASSES target (#3001:
+# COVERAGE_PASSES with the tag passes filtered) plus a checks leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
 # tooling]` context (job id unit-passes, read by CI Gate unchanged); `make
 # gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
 # which runs every scan nightly on main. merge_group keeps its full run: it
@@ -2294,8 +2294,11 @@ jobs:
   # v1.80 (#3009): one matrix leg per `make coverage-passes` target, in
   # parallel, instead of one job running them in series (median 42.5 min).
   # The `checks` leg runs TEST_CHECKS and fails when this matrix and the
-  # Makefile's COVERAGE_PASSES differ, so a pass added to the Makefile cannot
-  # be left out of CI. The `unit-passes` job below aggregates the legs behind
+  # Makefile's UNIT_PASSES differ, so a pass added to the Makefile cannot
+  # be left out of CI. # CUSTOMIZE (#3001): filtered tag passes: UNIT_PASSES
+  # is COVERAGE_PASSES with test-minimal/-standard/-lean replaced by the
+  # unit-pass-<set> targets, which test only the packages that compile
+  # differently from the -race run. The `unit-passes` job below aggregates the legs behind
   # the one context CI Gate and branch protection already read.
   unit-pass:
     name: Unit tests [${{ matrix.pass }}]
@@ -2312,13 +2315,15 @@ jobs:
       fail-fast: false
       matrix:
         # CUSTOMIZE: `checks` plus every target in the Makefile's
-        # COVERAGE_PASSES; the checks leg fails on any difference.
-        pass: [checks, test-sdk-go, test-minimal, test-standard, test-lean, test-awskms, test-tooling, test-software-factory-worker]
+        # UNIT_PASSES; the checks leg fails on any difference.
+        # CUSTOMIZE (#3001): filtered tag passes (unit-pass-minimal,
+        # unit-pass-standard, unit-pass-lean for test-minimal/-standard/-lean).
+        pass: [checks, test-sdk-go, unit-pass-minimal, unit-pass-standard, unit-pass-lean, test-awskms, test-tooling, test-software-factory-worker]
     env:
       DOCS_ONLY: ${{ needs.preflight.outputs.docs_only }}
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || 'pr' }}
-      UNIT_PASSES: test-sdk-go test-minimal test-standard test-lean test-awskms test-tooling test-software-factory-worker
+      UNIT_PASSES: test-sdk-go unit-pass-minimal unit-pass-standard unit-pass-lean test-awskms test-tooling test-software-factory-worker
       # #2427: 16g on a self-hosted runner, as unit (the Go SDK runs under
       # -race); no cap only on a GitHub-hosted runner (the preflight
       # runner_docker output is "ubuntu-latest").
@@ -2377,18 +2382,19 @@ jobs:
           rm -f "$RUNNER_TEMP/gomodauth.env"
           echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
 
-      # v1.80 (#3009): the matrix covers COVERAGE_PASSES exactly.
-      - name: Check the matrix against COVERAGE_PASSES
+      # v1.80 (#3009): the matrix covers UNIT_PASSES exactly (#3001: the
+      # Makefile's COVERAGE_PASSES with the tag passes filtered).
+      - name: Check the matrix against UNIT_PASSES
         if: ${{ matrix.pass == 'checks' }}
         run: |
-          want=$(make -s print-COVERAGE_PASSES | tr -s ' \t' '\n' | sed '/^$/d' | sort)
+          want=$(make -s print-UNIT_PASSES | tr -s ' \t' '\n' | sed '/^$/d' | sort)
           have=$(tr -s ' ' '\n' <<<"$UNIT_PASSES" | sed '/^$/d' | sort)
           if [ "$want" != "$have" ]; then
-            echo "::error::the unit-pass matrix differs from the Makefile's COVERAGE_PASSES"
+            echo "::error::the unit-pass matrix differs from the Makefile's UNIT_PASSES"
             diff <(echo "$have") <(echo "$want") || true
             exit 1
           fi
-          echo "OK the matrix runs every COVERAGE_PASSES target"
+          echo "OK the matrix runs every UNIT_PASSES target"
 
       - name: make ${{ matrix.pass }}
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.DOCS_ONLY != 'true' }}

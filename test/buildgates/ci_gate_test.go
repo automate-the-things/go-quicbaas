@@ -654,6 +654,20 @@ var stageInvocations = []struct {
 		{role: "tag-pass go test", count: 3, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./pkg/\.\.\. \./cmd/\.\.\.( \./internal/\.\.\.)?$`), tags: singleQuotedTags},
 		{role: "tooling go test", count: 1, cmd: regexp.MustCompile(`^GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\./scripts/\.\.\. \./test/buildgates/\.\.\.$`), tags: singleQuotedTags},
 	}},
+	// The CI unit-passes tag legs (#3001): the package filter and the
+	// filtered go test both take the leg's tag set.
+	{target: "unit-pass-minimal", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
+	{target: "unit-pass-standard", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
+	{target: "unit-pass-lean", invocations: []stageInvocation{
+		{role: "tag-pass package filter", count: 1, cmd: regexp.MustCompile(`go run \./scripts/tagpasspkgs `), tags: singleQuotedTags},
+		{role: "tag-pass go test", count: 1, cmd: regexp.MustCompile(`^else GOMAXPROCS=[0-9]+ go test -p [0-9]+ -parallel [0-9]+ .*\$pkgs$`), tags: singleQuotedTags},
+	}},
 	{target: "lint", invocations: []stageInvocation{
 		{role: "go vet integration tree", count: 1, cmd: regexp.MustCompile(`^go vet .*\./test/\.\.\.$`), tags: singleQuotedTags},
 		{role: "go vet integration-tagged", count: 1, cmd: regexp.MustCompile(`^go vet .*\$scope$`), tags: singleQuotedTags},
@@ -782,6 +796,10 @@ func TestMakeStageTagCheckCatchesALostTagArgument(t *testing.T) {
 		{target: "coverage", role: "coverage go test", from: "-timeout=$(RACE_TIMEOUT) -tags '$(TEST_TAGS)' -coverprofile=", to: "-timeout=$(RACE_TIMEOUT) -coverprofile="},
 		{target: "coverage", role: "tag-pass go test", from: "$(TEST_CPU_FLAGS) -tags '$(MINIMAL_TEST_TAGS)' -timeout=$(TAG_PASS_TIMEOUT)", to: "$(TEST_CPU_FLAGS) -timeout=$(TAG_PASS_TIMEOUT)"},
 		{target: "coverage", role: "tooling go test", from: "$(TEST_CPU_FLAGS) -tags '$(TEST_TAGS)' -timeout=10m ./scripts/...", to: "$(TEST_CPU_FLAGS) -timeout=10m ./scripts/..."},
+		{target: "unit-pass-minimal", role: "tag-pass package filter", from: "-tags '$(1)' $(COVER_PKGS)", to: "$(COVER_PKGS)"},
+		{target: "unit-pass-minimal", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(MINIMAL_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
+		{target: "unit-pass-standard", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(STANDARD_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
+		{target: "unit-pass-lean", role: "tag-pass go test", from: "-timeout=$(TAG_PASS_TIMEOUT) -tags '$(LEAN_TEST_TAGS)' $$pkgs", to: "-timeout=$(TAG_PASS_TIMEOUT) $$pkgs"},
 		{target: "lint", role: "go vet integration tree", from: "vet -tags '$(INTEGRATION_VET_TAGS)' ./test/...", to: "vet ./test/..."},
 		{target: "lint", role: "go vet integration-tagged", from: "vet -tags '$(INTEGRATION_VET_TAGS)' $$scope", to: "vet $$scope"},
 		{target: "lint", role: "go vet hardware unit", from: "vet -tags '$(TEST_TAGS) $(HARDWARE_VET_TAGS)' $$unit", to: "vet $$unit"},
