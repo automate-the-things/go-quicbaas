@@ -213,7 +213,9 @@ func newQRDBBackupServicerProxy(s *Server) *qrdbBackupServicerProxy {
 		p.createGuard = s.networkBackupCreateRefusal
 		p.durable = func() qrdbDurableBackups {
 			mgr := s.GetBackupManager()
-			if mgr == nil {
+			// A manager on an in-memory backend is not a durable sink:
+			// its backups would be gone after a restart.
+			if mgr == nil || !mgr.Persistent() {
 				return nil
 			}
 			return mgr

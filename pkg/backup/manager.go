@@ -1309,6 +1309,24 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods over the backup ObjectStore
 
+// Persistent reports whether the manager's backups survive a process
+// restart. The mock backend keeps them in an in-process map, so it is not.
+func (m *BackupManager) Persistent() bool {
+	if m == nil || m.config == nil {
+		return false
+	}
+	return !strings.EqualFold(m.config.StorageBackend, "mock")
+}
+
+// DefaultCompression returns the compression the manager writes every
+// backup with.
+func (m *BackupManager) DefaultCompression() CompressionType {
+	if m == nil || m.config == nil {
+		return ""
+	}
+	return m.config.DefaultCompression
+}
+
 // ValidateBackupID refuses a backup ID that is not a single path component:
 // "", ".", "..", any ID holding a slash or backslash, and any ID that
 // path.Clean would change. Keys are built with path.Join(prefix, id, ...),

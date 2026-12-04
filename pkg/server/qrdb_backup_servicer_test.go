@@ -1116,3 +1116,18 @@ func TestQRDBBackupServicerProxy_CreateRefusesEncryptionWithoutKey(t *testing.T)
 	assert.NotEmpty(t, info.ID)
 	assert.Positive(t, countBackupFiles(t, storeDir))
 }
+
+// TestQRDBBackupServicerProxy_MockManagerIsNotDurable pins that a manager on
+// the in-memory mock backend is not used as the durable network sink: a
+// create is refused as not durable.
+func TestQRDBBackupServicerProxy_MockManagerIsNotDurable(t *testing.T) {
+	srv := newBackupTestServer(t)
+	srv.config.Backup.StorageBackend = "mock"
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+	require.NotNil(t, srv.GetBackupManager())
+
+	_, err := newQRDBBackupServicerProxy(srv).CreateBackup(context.Background(), qrdbservice.BackupOptions{})
+	require.True(t, errors.As(err, new(*qrdbBackupNotDurableError)), "got %v", err)
+}
