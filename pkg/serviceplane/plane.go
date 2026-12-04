@@ -424,8 +424,7 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 		if svc.State != StateTransitioning || !svc.UpdatedAt.Before(cutoff) {
 			continue
 		}
-		reason := fmt.Sprintf("recovered: %s was interrupted before it settled", svc.Verb)
-		got, err := p.MarkHalted(ctx, svc.Tenant, svc.Name, reason)
+		got, err := p.recoverStale(ctx, svc, cutoff)
 		if err != nil {
 			if errors.Is(err, ErrConflict) || errors.Is(err, ErrTransition) || errors.Is(err, ErrNotFound) {
 				continue
@@ -436,6 +435,30 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 		out = append(out, got)
 	}
 	return out, errors.Join(errs...)
+}
+
+// recoverStale halts the exact stale claim Recover scanned: the record is
+// reloaded and halted only if it is still transitioning on the same verb
+// and claim time, older than cutoff. A verb that settled, or a new claim
+// taken, since the scan is left alone (ErrConflict). Unlike MarkHalted it
+// never halts a running service. The swap is guarded by the loaded record.
+func (p *Plane) recoverStale(ctx context.Context, scanned *Service, cutoff time.Time) (*Service, error) {
+	cur, err := p.store.load(ctx, "recover", scanned.Tenant, scanned.Name)
+	if err != nil {
+		return nil, err
+	}
+	if cur.svc.State != StateTransitioning || cur.svc.Verb != scanned.Verb ||
+		!cur.svc.UpdatedAt.Equal(scanned.UpdatedAt) || !cur.svc.UpdatedAt.Before(cutoff) {
+		return nil, p.store.fail("recover", scanned.Tenant, scanned.Name, ErrConflict, nil)
+	}
+	next := *cur.svc
+	next.State, next.Verb, next.UpdatedAt = StateHalted, "", p.now()
+	next.Reason = fmt.Sprintf("recovered: %s was interrupted before it settled", scanned.Verb)
+	st, err := p.store.swap(ctx, "recover", cur, &next)
+	if err != nil {
+		return nil, err
+	}
+	return st.svc, nil
 }
 
 // RenewNames renews the registry name of every running service, of any
