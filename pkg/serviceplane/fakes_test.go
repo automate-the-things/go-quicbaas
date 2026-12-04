@@ -194,6 +194,8 @@ type grant struct {
 	revoked error
 	// failRole, when set, fails a Grant for a manifest with that role.
 	failRole string
+	// revokeDelay makes a Revoke take that long, as a slow issuer would.
+	revokeDelay time.Duration
 }
 
 func (g *grant) Kind() GrantKind { return g.kind }
@@ -211,6 +213,9 @@ func (g *grant) Grant(_ context.Context, m *Manifest, prior string) (string, err
 }
 
 func (g *grant) Revoke(_ context.Context, _ *Manifest, ref string) error {
+	if g.revokeDelay > 0 {
+		time.Sleep(g.revokeDelay)
+	}
 	g.ledger.add("revoke " + ref)
 	return g.revoked
 }
