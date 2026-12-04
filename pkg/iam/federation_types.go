@@ -770,6 +770,11 @@ type FederationCallbackState struct {
 	// ProviderID is the provider being used.
 	ProviderID string `json:"provider_id"`
 
+	// ProviderCreated is the Created time of the provider BeginLogin used, so
+	// the callback can refuse a provider replaced under the same ID. A zero
+	// value is a state written before this field existed.
+	ProviderCreated time.Time `json:"provider_created,omitempty"`
+
 	// TenantID is the tenant context.
 	TenantID string `json:"tenant_id"`
 

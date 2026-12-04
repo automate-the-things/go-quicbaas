@@ -652,12 +652,13 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 	// Store state
 	now := m.now()
 	state := &FederationCallbackState{
-		Nonce:       stateNonce,
-		OIDCNonce:   oidcNonce,
-		ProviderID:  provider.ID,
-		TenantID:    tenantID,
-		RedirectURI: redirectURI,
-		ExpiresAt:   now.Add(m.stateExpiry),
+		Nonce:           stateNonce,
+		OIDCNonce:       oidcNonce,
+		ProviderID:      provider.ID,
+		ProviderCreated: provider.Created,
+		TenantID:        tenantID,
+		RedirectURI:     redirectURI,
+		ExpiresAt:       now.Add(m.stateExpiry),
 	}
 
 	if err := m.stateStorage.SaveState(ctx, state); err != nil {
@@ -715,6 +716,11 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 
 	if !provider.Enabled {
 		return nil, ErrProviderDisabled
+	}
+
+	// Refuse a provider replaced under the same ID since BeginLogin; a zero value is a state from before this field and is accepted for its few minutes of life.
+	if !state.ProviderCreated.IsZero() && !provider.Created.Equal(state.ProviderCreated) {
+		return nil, &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.callback", Err: &ProviderChangedError{ProviderID: provider.ID}}
 	}
 
 	// Get OAuth2 config
