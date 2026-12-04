@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"errors"
+	"math/big"
 	"testing"
 
 	sdkcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
@@ -66,10 +67,10 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateKey 2048: %v", err)
 	}
-	rsa1024, err := rsa.GenerateKey(rand.Reader, 1024)
-	if err != nil {
-		t.Fatalf("GenerateKey 1024: %v", err)
-	}
+	// A constructed 1024-bit public key: FIPS 140-3 mode refuses to
+	// generate one, and signRequestForOpts reads only the key size.
+	n := new(big.Int).SetBit(new(big.Int).SetBit(new(big.Int), 1023, 1), 0, 1)
+	rsa1024Pub := &rsa.PublicKey{N: n, E: 65537}
 
 	// Auto is sent as -1 whatever the key size and hash: the server's
 	// signer chooses the salt under its own (e.g. FIPS) policy.
@@ -81,7 +82,7 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 		{"RSA-2048 SHA-256", &rsa2048.PublicKey, crypto.SHA256},
 		{"RSA-2048 SHA-384", &rsa2048.PublicKey, crypto.SHA384},
 		{"RSA-2048 SHA-512", &rsa2048.PublicKey, crypto.SHA512},
-		{"RSA-1024 SHA-512", &rsa1024.PublicKey, crypto.SHA512},
+		{"RSA-1024 SHA-512", rsa1024Pub, crypto.SHA512},
 	}
 	for _, tc := range auto {
 		t.Run("PSS auto sends -1 "+tc.name, func(t *testing.T) {
