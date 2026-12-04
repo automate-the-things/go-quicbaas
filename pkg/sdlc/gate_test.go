@@ -42,47 +42,47 @@ func TestEvaluateReviewGate_EveryRefusalInOrder(t *testing.T) {
 		"policy invalid": {GateInput{Policy: ReviewPolicy{}, PullRequestState: PullRequestOpen, HeadSHA: "h"}, GateBlockedPolicyInvalid},
 		"not open":       {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestClosed, HeadSHA: "h"}, GateBlockedPullRequestNotOpen},
 		"head unknown":   {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen}, GateBlockedHeadUnknown},
-		"errored": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		"errored": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 			Reviews: []ReviewRecord{{Reviewer: "codex", Verdict: VerdictError, HeadSHA: "h"}, approve("alice", ModelFamilyOpenAI, "h", 1)}}, GateBlockedReviewErrored},
-		"changes requested": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"changes requested": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{{Reviewer: "codex", ModelFamily: ModelFamilyOpenAI, Verdict: VerdictRequestChanges, HeadSHA: "h"}}}, GateBlockedChangesRequested},
-		"author unknown": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		"author unknown": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)}}, GateBlockedAuthorUnknown},
-		"not independent": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"not independent": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("claude-bot", ModelFamilyAnthropic, "h", 1)}}, GateBlockedReviewerNotIndependent},
 		// A pooled worker may have been any of its Agents, so a reviewer from
 		// ANY of their families is not independent.
-		"not independent of a pooled author": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		"not independent of a pooled author": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 			AuthorModelFamilies: []string{ModelFamilyAnthropic, ModelFamilyOpenAI},
 			Reviews:             []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)}}, GateBlockedReviewerNotIndependent},
 		// One pool member nobody can name makes the author unknown.
-		"a pooled author with an unknown member": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+		"a pooled author with an unknown member": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 			AuthorModelFamilies: []string{ModelFamilyAnthropic, ""},
 			Reviews:             []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)}}, GateBlockedAuthorUnknown},
-		"unrecorded family is not independent": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"unrecorded family is not independent": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("stranger", "", "h", 1)}}, GateBlockedReviewerNotIndependent},
-		"insufficient": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic}}, GateBlockedInsufficientApprovals},
-		"stale head ignored": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h2", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"insufficient": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic}}, GateBlockedInsufficientApprovals},
+		"stale head ignored": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h2", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h1", 1)}}, GateBlockedInsufficientApprovals},
 		// A settled red outranks a missing approval: no reviewer is
 		// dispatched to a red head, so reporting the approval first would
 		// wait for a review that cannot come (go-quicbaas PR #971).
-		"red pipeline before missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"red pipeline before missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Checks: []CheckRecord{green("build", "h"), {Name: "test", HeadSHA: "h", Status: CheckFailure}}}, GateBlockedChecksFailed},
-		"unfinished pipeline waits behind missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"unfinished pipeline waits behind missing approvals": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Checks: []CheckRecord{{Name: "ci", HeadSHA: "h", Status: CheckPending}}}, GateBlockedInsufficientApprovals},
-		"no checks": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"no checks": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)}}, GateBlockedNoChecks},
-		"checks incomplete": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"checks incomplete": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 			Checks:  []CheckRecord{{Name: "ci", HeadSHA: "h", Status: CheckPending}}}, GateBlockedChecksIncomplete},
-		"checks failed": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"checks failed": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 			Checks:  []CheckRecord{green("build", "h"), {Name: "test", HeadSHA: "h", Status: CheckFailure}}}, GateBlockedChecksFailed},
-		"checks on another head do not count": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"checks on another head do not count": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 			Checks:  []CheckRecord{green("ci", "old")}}, GateBlockedNoChecks},
-		"clear": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorModelFamilies: []string{ModelFamilyAnthropic},
+		"clear": {GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author", AuthorModelFamilies: []string{ModelFamilyAnthropic},
 			Reviews: []ReviewRecord{approve("codex", ModelFamilyOpenAI, "h", 1)},
 			Checks:  []CheckRecord{green("ci", "h")}}, GateClear},
 	}
@@ -104,7 +104,7 @@ func TestEvaluateReviewGate_EveryRefusalInOrder(t *testing.T) {
 
 func TestEvaluateReviewGate_WithoutIndependenceOrChecks(t *testing.T) {
 	policy := ReviewPolicy{RequiredApprovals: 2}
-	in := GateInput{Policy: policy, PullRequestState: PullRequestOpen, HeadSHA: "h",
+	in := GateInput{Policy: policy, PullRequestState: PullRequestOpen, HeadSHA: "h", AuthorLogin: "author",
 		Reviews: []ReviewRecord{approve("a", "", "h", 1), approve("b", "", "h", 1)}}
 	if got := EvaluateReviewGate(in); !got.Mergeable() || got.Approvals != 2 {
 		t.Fatalf("two plain approvals: %+v", got)
@@ -120,7 +120,7 @@ func TestGateBlockReason_Pending(t *testing.T) {
 		GateBlockedInsufficientApprovals: true, GateBlockedReviewerNotIndependent: true, GateBlockedNoChecks: true,
 		GateBlockedChecksIncomplete: true, GateBlockedReviewErrored: true,
 		GateBlockedChangesRequested: false, GateBlockedChecksFailed: false, GateBlockedPolicyInvalid: false, GateClear: false,
-		GateBlockedSelfApproval: false,
+		GateBlockedSelfApproval: false, GateBlockedOpenerUnknown: false,
 	} {
 		if reason.Pending() != want {
 			t.Fatalf("%s.Pending() = %v", reason, reason.Pending())
@@ -165,13 +165,26 @@ func TestEvaluateReviewGate_SelfApprovalDoesNotCountButOthersClear(t *testing.T)
 	}
 }
 
-func TestEvaluateReviewGate_EmptyAuthorLoginChangesNothing(t *testing.T) {
-	in := GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
-		AuthorModelFamilies: []string{ModelFamilyAnthropic},
-		Reviews:             []ReviewRecord{approve("", ModelFamilyOpenAI, "h", 1)},
-		Checks:              []CheckRecord{green("ci", "h")}}
-	if got := EvaluateReviewGate(in); !got.Mergeable() || got.Approvals != 1 {
-		t.Fatalf("empty author login: %+v", got)
+func TestGate_UnknownOpenerCountsNoApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		login  string
+		review ReviewRecord
+	}{
+		{name: "empty opener, independent approval", login: "", review: approve("", ModelFamilyOpenAI, "h", 1)},
+		{name: "blank opener, named approver", login: "  ", review: approve("reviewer", ModelFamilyOpenAI, "h", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := GateInput{Policy: gatePolicy(), PullRequestState: PullRequestOpen, HeadSHA: "h",
+				AuthorLogin:         tc.login,
+				AuthorModelFamilies: []string{ModelFamilyAnthropic},
+				Reviews:             []ReviewRecord{tc.review},
+				Checks:              []CheckRecord{green("ci", "h")}}
+			got := EvaluateReviewGate(in)
+			if got.Mergeable() || got.Approvals != 0 || got.Reason != GateBlockedOpenerUnknown {
+				t.Fatalf("unknown opener: %+v, want %s with no approvals", got, GateBlockedOpenerUnknown)
+			}
+		})
 	}
 }
 
