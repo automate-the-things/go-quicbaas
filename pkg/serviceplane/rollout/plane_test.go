@@ -15,6 +15,7 @@ package rollout
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -110,6 +111,116 @@ func TestPlaneRoller_AnAppraisalFailureKeepsTheActiveInstance(t *testing.T) {
 	}
 	if slots.Rollout == nil || slots.Rollout.Phase != PhaseRolledBack || slots.Active != "" {
 		t.Fatalf("slots = %+v, want the rollout rolled back and no active slot", slots)
+	}
+}
+
+// recordingGuard records every slot record it writes and writes it through
+// the guard it wraps.
+type recordingGuard struct {
+	serviceplane.Guard
+	mu     sync.Mutex
+	writes [][]byte
+}
+
+func (g *recordingGuard) record(value []byte) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.writes = append(g.writes, append([]byte(nil), value...))
+}
+
+func (g *recordingGuard) Create(ctx context.Context, key string, value []byte) (bool, error) {
+	ok, err := g.Guard.Create(ctx, key, value)
+	if ok && err == nil {
+		g.record(value)
+	}
+	return ok, err
+}
+
+func (g *recordingGuard) Swap(ctx context.Context, key string, held, next []byte) (bool, error) {
+	ok, err := g.Guard.Swap(ctx, key, held, next)
+	if ok && err == nil {
+		g.record(next)
+	}
+	return ok, err
+}
+
+// targetRelease is acme's web at version, unsigned, as a rollout holds it.
+func targetRelease(version string) serviceplane.Release {
+	return serviceplane.Release{Kind: serviceplane.ReleaseService, Version: version, Manifest: *serviceplanetest.Manifest("acme", "web")}
+}
+
+func TestPlaneRoller_StepFailureCheckpointsRollingBack(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{err: errors.New("evidence does not match")})
+	rec := &recordingGuard{Guard: r.c.Guard}
+	r.c.Guard = rec
+	if _, err := r.plane.Redeploy(ctx, "acme", r.w.release(t, "acme", "2.0.0", serviceplane.ReleaseService)); !errors.Is(err, serviceplane.ErrRollout) {
+		t.Fatalf("Redeploy = %v, want ErrRollout", err)
+	}
+	var phases []string
+	rollingBack := -1
+	for i, raw := range rec.writes {
+		var slots Slots
+		if err := json.Unmarshal(raw, &slots); err != nil {
+			t.Fatal(err)
+		}
+		phases = append(phases, string(slots.Rollout.Phase)+"/"+string(slots.Rollout.Failed))
+		if slots.Rollout.Phase == PhaseRollingBack && rollingBack < 0 {
+			if slots.Rollout.Failed != PhaseAppraise {
+				t.Fatalf("rolling_back write names failed %q, want appraise", slots.Rollout.Failed)
+			}
+			rollingBack = i
+		}
+	}
+	if rollingBack < 0 || rollingBack != len(rec.writes)-2 {
+		t.Fatalf("writes = %v, want a rolling_back checkpoint right before the last", phases)
+	}
+	if phases[len(phases)-1] != string(PhaseRolledBack)+"/"+string(PhaseAppraise) {
+		t.Fatalf("writes = %v, want rolled_back last", phases)
+	}
+}
+
+func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	target := targetRelease("2.0.0")
+	// A real fill of slot b, as the interrupted rollout made it.
+	if err := r.plane.FillSlot(ctx, 1, string(SlotB), &target); err != nil {
+		t.Fatal(err)
+	}
+	// The rollout failed its appraisal and checkpointed its rollback; the
+	// controller then stopped before rolling back.
+	raw, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Rollout: &Rollout{
+		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
+		Phase: PhaseRollingBack, Failed: PhaseAppraise, Owner: "node-0", Epoch: 1, Reason: "evidence does not match",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.w.guard.Create(ctx, slotsKey("acme", "web"), raw); err != nil || !ok {
+		t.Fatalf("seed the rollout = %v, %v", ok, err)
+	}
+
+	got, err := r.c.ResumeAll(ctx)
+	if !errors.Is(err, ErrRolledBack) {
+		t.Fatalf("ResumeAll = %v, want rolled back", err)
+	}
+	if len(got) != 1 || got[0].Rollout.Phase != PhaseRolledBack || got[0].Active != "" {
+		t.Fatalf("resumed %+v", got)
+	}
+	svc, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, filled := svc.Slots[string(SlotB)]; filled {
+		t.Fatalf("slots = %v, want slot b drained", svc.Slots)
+	}
+	if svc.Slot != "" || svc.Release != nil || svc.State != serviceplane.StateRunning {
+		t.Fatalf("service = %s slot %q release %+v, want no switch", svc.State, svc.Slot, svc.Release)
+	}
+	stored, err := r.c.Slots(ctx, "acme", "web")
+	if err != nil || stored.Rollout.Phase != PhaseRolledBack {
+		t.Fatalf("stored = %+v, %v", stored, err)
 	}
 }
 

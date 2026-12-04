@@ -254,6 +254,17 @@ func (c *Controller) claim(tenant, service string) (func(), error) {
 // A lost write means another controller took the record: this one stops.
 func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slots, error) {
 	ro := slots.Rollout
+	if ro.Phase == PhaseRollingBack {
+		// A rollback a crash or a lost leadership interrupted: finish it.
+		if err := c.leader(); err != nil {
+			return slots, err
+		}
+		cause := ro.Reason
+		if cause == "" {
+			cause = "step " + string(ro.Failed) + " failed"
+		}
+		return c.rollBack(ctx, slots, raw, errors.New(cause))
+	}
 	for !ro.Phase.Terminal() {
 		if err := c.leader(); err != nil {
 			return slots, err
@@ -268,8 +279,12 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 			return err
 		})
 		if stepErr != nil {
-			sentinel := ErrRolledBack
 			ro.Reason = stepErr.Error()
+			// Checkpoint the rollback before it runs: a crash or a lost
+			// leadership from here on leaves a rolling_back record, which
+			// a resume rolls back and never steps forward. Failed keeps
+			// the phase that failed, as the rollback undoes per it.
+			ro.Failed, ro.Phase = ro.Phase, PhaseRollingBack
 			// Fence the rollback with this claim's epoch: the step may
 			// have blocked while a new leader took the rollout over and
 			// finished it. Recording the failure against the record this
@@ -284,21 +299,7 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 			if err != nil {
 				return slots, errors.Join(stepErr, err)
 			}
-			raw = fenced
-			// Rollback sees the phase that failed: what it undoes depends
-			// on it (a failed switch points the name back). The terminal
-			// phase is set after.
-			if rbErr := c.retry(ctx, func() error { return c.Strategy.Rollback(ctx, ro) }); rbErr != nil {
-				sentinel = ErrRollback
-				ro.Phase = PhaseFailed
-				ro.Reason += "; rollback: " + rbErr.Error()
-			} else {
-				ro.Phase = PhaseRolledBack
-			}
-			if _, err := c.write(ctx, slots, raw); err != nil {
-				return slots, errors.Join(fmt.Errorf("%w: %w", sentinel, stepErr), err)
-			}
-			return slots, fmt.Errorf("%w: %w", sentinel, stepErr)
+			return c.rollBack(ctx, slots, fenced, stepErr)
 		}
 		ro.Phase = next
 		if next == PhaseDone {
@@ -314,6 +315,25 @@ func (c *Controller) drive(ctx context.Context, slots *Slots, raw []byte) (*Slot
 		}
 	}
 	return slots, nil
+}
+
+// rollBack runs the strategy's rollback of a rolling_back rollout, whose
+// record raw holds, and writes it rolled_back, or failed when the rollback
+// failed too. It answers ErrRolledBack or ErrRollback wrapping stepErr.
+func (c *Controller) rollBack(ctx context.Context, slots *Slots, raw []byte, stepErr error) (*Slots, error) {
+	ro := slots.Rollout
+	sentinel := ErrRolledBack
+	if rbErr := c.retry(ctx, func() error { return c.Strategy.Rollback(ctx, ro) }); rbErr != nil {
+		sentinel = ErrRollback
+		ro.Phase = PhaseFailed
+		ro.Reason += "; rollback: " + rbErr.Error()
+	} else {
+		ro.Phase = PhaseRolledBack
+	}
+	if _, err := c.write(ctx, slots, raw); err != nil {
+		return slots, errors.Join(fmt.Errorf("%w: %w", sentinel, stepErr), err)
+	}
+	return slots, fmt.Errorf("%w: %w", sentinel, stepErr)
 }
 
 // claimHeld reports whether err refuses a step only because another claim
