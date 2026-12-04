@@ -274,6 +274,48 @@ func TestCryptoSign_PSS_RefusesDisabledVersion(t *testing.T) {
 	require.NotEmpty(t, resp.Signature)
 }
 
+// pssStatusKVStore answers every Get with err.
+type pssStatusKVStore struct {
+	covMockKVStore
+	err error
+}
+
+func (s *pssStatusKVStore) Get(_ context.Context, _ string) ([]byte, error) { return nil, s.err }
+
+// A failed version-status read must not let a PSS signature through: the
+// status check fails closed, while a confirmed absence still signs.
+func TestCryptoSign_PSS_StatusLookupErrorFailsClosed(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "pss-status-lookup-error-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cryptoSvc.kmsSvc = kmsSvc
+	req := &SignRequest{
+		KeyID:         keyName,
+		Message:       []byte("sign me with RSA-PSS"),
+		HashAlgorithm: HashAlgSHA256,
+		Padding:       SignaturePaddingPSS,
+	}
+
+	kmsSvc.kvStore = &pssStatusKVStore{err: stderrors.New("storage unavailable")}
+	resp, err := cryptoSvc.Sign(ctx, req)
+	require.Error(t, err)
+	require.Nil(t, resp)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "got %v", err)
+	require.Equal(t, errors.ErrStorage, qbErr.Code, "got %v", err)
+
+	kmsSvc.kvStore = &pssStatusKVStore{err: &errors.QBError{Code: errors.ErrNotFound, Op: "kv.Get"}}
+	resp, err = cryptoSvc.Sign(ctx, req)
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Signature)
+}
+
 // TestCryptoSign_ExplicitPKCS1v15_FailsClosed checks that an explicit
 // PKCS1V15 request is refused when the key algorithm cannot be confirmed.
 func TestCryptoSign_ExplicitPKCS1v15_FailsClosed(t *testing.T) {

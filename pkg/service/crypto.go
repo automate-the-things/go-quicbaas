@@ -874,7 +874,14 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		// PSS signs version 1 of the key: refuse when that version's stored
 		// status is not enabled.
 		if t.kmsSvc != nil {
-			if status, _ := t.kmsSvc.getVersionStatus(ctx, scopedKeyID, 1); status != "" && status != KeyStatusEnabled {
+			status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, 1)
+			if err != nil {
+				// An unknown status fails closed: nothing is signed.
+				t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
+				t.metrics.errorsByType.With("sign_error").Inc()
+				return nil, err
+			}
+			if status != "" && status != KeyStatusEnabled {
 				t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
 				t.metrics.errorsByType.With("validation_error").Inc()
 				return nil, &errors.QBError{
