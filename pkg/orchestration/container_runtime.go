@@ -284,7 +284,8 @@ func (r *ExecContainerRuntime) RunInteractive(ctx context.Context, spec *Contain
 		if closeErr != nil {
 			r.logger.Debugf("container interactive: failed to close stdin pipe: %v", closeErr)
 		}
-		return nil, err
+		// The container was started: name it so the caller can remove it.
+		return nil, &ContainerLaunchedError{ContainerID: containerName, Cause: err}
 	}
 
 	return &InteractiveProcess{
@@ -701,6 +702,9 @@ func (s *ContainerSpec) PrivilegeRunArgs() []string {
 	}
 	for _, u := range sortedUlimits(s.Ulimits) {
 		args = append(args, "--ulimit", u.RunArg())
+	}
+	for _, d := range s.Devices {
+		args = append(args, "--device", d.RunArg())
 	}
 	return args
 }
