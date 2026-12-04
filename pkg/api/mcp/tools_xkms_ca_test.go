@@ -103,6 +103,43 @@ func TestTrustedCATools_RefuseAnotherTenant(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestTrustedCATools_TenantRefusalIsNotFound pins that a CA tenant refusal
+// answers not-found over MCP, as on REST: another tenant's CA, or a
+// certificate another tenant issued, looks like one that does not exist.
+func TestTrustedCATools_TenantRefusalIsNotFound(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca-tenant-nf"), "example.test"))
+	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	notFound := toolErrorCodeOf(qberrors.ErrNotFound)
+
+	_, err := registry.ExecuteTool(ctxA, "xkms.ca.issueCert", map[string]interface{}{
+		"profile": "client", "common_name": "bob", "validity_days": 1, "tenant_id": "tenant-b",
+	})
+	require.Error(t, err)
+	assert.Equal(t, notFound, toolErrorCode(err), "issueCert: %v", err)
+
+	_, err = registry.ExecuteTool(ctxA, "xkms.ca.signCSR", map[string]interface{}{
+		"csr_pem": newMCPTestCSR(t), "profile": "client", "tenant_id": "tenant-b",
+	})
+	require.Error(t, err)
+	assert.Equal(t, notFound, toolErrorCode(err), "signCSR: %v", err)
+
+	issued, err := registry.ExecuteTool(ctxA, "xkms.ca.issueCert", map[string]interface{}{
+		"profile": "client", "common_name": "alice", "validity_days": 1, "tenant_id": "tenant-a",
+	})
+	require.NoError(t, err)
+	serial, ok := caResultField(t, issued, "serial_number").(string)
+	require.True(t, ok)
+	require.NotEmpty(t, serial)
+
+	_, err = registry.ExecuteTool(ctxB, "xkms.ca.revokeCert", map[string]interface{}{
+		"serial_number": serial, "reason": 1,
+	})
+	require.Error(t, err)
+	assert.Equal(t, notFound, toolErrorCode(err), "revokeCert: %v", err)
+}
+
 func TestCAService_SetterRacesWithGetter(t *testing.T) {
 	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
 	svc := xkmsca.New(testca.New(t, "mcp-ca-race"), "example.test")
