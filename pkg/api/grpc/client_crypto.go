@@ -15,6 +15,12 @@ package grpc
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
+	_ "crypto/sha256" // registers SHA-256 for crypto.Hash.New
+	_ "crypto/sha512" // registers SHA-384 and SHA-512 for crypto.Hash.New
+	"crypto/x509"
+	"fmt"
 	"math"
 	"time"
 
@@ -63,6 +69,22 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 		return nil, convertError(err)
 	}
 
+	// A server that predates the padding field signs PKCS#1 v1.5; never
+	// return such a signature for a PSS request.
+	if req.Padding == service.SignaturePaddingPSS {
+		pub, err := c.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: req.KeyID})
+		if err == nil {
+			err = verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, pbResp.Signature)
+		}
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInternal,
+				Op:   "Client.KMSSign",
+				Err:  fmt.Errorf("server did not return an RSA-PSS signature: %w", err),
+			}
+		}
+	}
+
 	return &service.SignResponse{
 		KeyID:         pbResp.KeyId,
 		KeyVersion:    pbResp.KeyVersion,
@@ -70,6 +92,39 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 		HashAlgorithm: convertProtoToServiceHashAlgorithm(pbResp.HashAlgorithm),
 		Timestamp:     time.Unix(pbResp.Timestamp, 0),
 	}, nil
+}
+
+// verifyPSSSignature checks that sig is an RSA-PSS signature (any salt
+// length) over message by the PKIX DER public key der. message is the digest
+// itself when preHashed; otherwise it is hashed with hash (empty means
+// SHA256). Only SHA256, SHA384 and SHA512 are accepted.
+func verifyPSSSignature(der, message []byte, preHashed bool, hash service.HashAlgorithm, sig []byte) error {
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return err
+	}
+	pub, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("public key is %T, not RSA", parsed)
+	}
+	var h crypto.Hash
+	switch hash {
+	case "", service.HashAlgSHA256:
+		h = crypto.SHA256
+	case service.HashAlgSHA384:
+		h = crypto.SHA384
+	case service.HashAlgSHA512:
+		h = crypto.SHA512
+	default:
+		return fmt.Errorf("unsupported RSA-PSS hash %q", hash)
+	}
+	digest := message
+	if !preHashed {
+		hasher := h.New()
+		hasher.Write(message)
+		digest = hasher.Sum(nil)
+	}
+	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
 }
 
 // KMSVerify verifies a digital signature against data using a named key.
