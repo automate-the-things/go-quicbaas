@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -74,7 +75,31 @@ func TestOrchestratorStartJob_RefusesAnotherTenant(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestOrchestratorSpawn_CarriesEnvAndSandboxedAndReturnsPlacement(t *testing.T) {
+// TestOrchestratorSpawn_EnvRefusedOverMCP pins that MCP spawn does not accept
+// caller-set environment variables: they would reach the agent host process.
+func TestOrchestratorSpawn_EnvRefusedOverMCP(t *testing.T) {
+	called := false
+	svc := &fleetMockAgentService{
+		mockAgentService: mockAgentService{
+			spawnFn: func(_ context.Context, _ *orchestration.SpawnSessionRequest) (*orchestration.SpawnSessionResponse, error) {
+				called = true
+				return &orchestration.SpawnSessionResponse{SessionID: "sess-1"}, nil
+			},
+		},
+	}
+	reg := newFleetRegistry(t, svc)
+	ctx := orchestration.ContextWithTenant(tenantctx.WithTenant(context.Background(), "t1"), "t1")
+
+	_, err := reg.executeAgentTool(ctx, "quicbaas_orchestrator_spawn", map[string]interface{}{
+		"tenant_id": "t1", "pool_id": "pool-1", "project_id": "proj-1",
+		"env": map[string]interface{}{"FOO": "bar"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrInvalidInput), toolErrorCode(err), "err: %v", err)
+	assert.False(t, called, "spawn must not reach the agent service when env is set")
+}
+
+func TestOrchestratorSpawn_CarriesSandboxedAndReturnsPlacement(t *testing.T) {
 	var spawn *orchestration.SpawnSessionRequest
 	svc := &fleetMockAgentService{
 		mockAgentService: mockAgentService{
@@ -94,12 +119,10 @@ func TestOrchestratorSpawn_CarriesEnvAndSandboxedAndReturnsPlacement(t *testing.
 
 	result, err := reg.executeAgentTool(ctx, "quicbaas_orchestrator_spawn", map[string]interface{}{
 		"tenant_id": "t1", "pool_id": "pool-1", "project_id": "proj-1",
-		"env":       map[string]interface{}{"FOO": "bar"},
 		"sandboxed": true,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, spawn)
-	assert.Equal(t, map[string]string{"FOO": "bar"}, spawn.Env)
 	assert.True(t, spawn.Sandboxed)
 
 	decoded, ok := result.(map[string]interface{})

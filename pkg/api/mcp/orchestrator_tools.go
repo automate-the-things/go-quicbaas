@@ -158,11 +158,6 @@ func (r *ToolRegistry) registerAgentTools() {
 					"type":        "boolean",
 					"description": "Deprecated: use sandbox_mode, which takes precedence. true requires a sandbox. Optional.",
 				},
-				"env": map[string]interface{}{
-					"type":                 "object",
-					"additionalProperties": map[string]interface{}{"type": "string"},
-					"description":          "Environment variables for the agent process. Optional.",
-				},
 				"host_affinity": map[string]interface{}{
 					"type":        "string",
 					"description": "Pin the session to a specific fleet node daemon by Name or Host. Optional.",
@@ -1568,6 +1563,14 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 	if err != nil {
 		return nil, err
 	}
+	// Environment variables reach the agent host process, where they could
+	// select its credentials; MCP does not accept them.
+	if env, ok := args["env"]; ok && env != nil {
+		return nil, &orchestration.AgentServiceError{
+			Sentinel: orchestration.ErrInvalidInput,
+			Message:  "env is not accepted over MCP",
+		}
+	}
 
 	backend := getString(args, "backend")
 	agentID, poolID := getString(args, "agent_id"), getString(args, "pool_id")
@@ -1593,7 +1596,6 @@ func (r *ToolRegistry) executeAgentSpawn(ctx context.Context, args map[string]in
 		SystemPrompt: getString(args, "system_prompt"),
 		PromptAppend: getString(args, "prompt_append"),
 		WorkDir:      getString(args, "work_dir"),
-		Env:          getStringMap(args, "env"),
 		// Deprecated in favour of sandbox_mode, which takes precedence; the
 		// SDK still sends it, so a spawn that set it is not silently unsandboxed.
 		Sandboxed:          getBool(args, "sandboxed"),
