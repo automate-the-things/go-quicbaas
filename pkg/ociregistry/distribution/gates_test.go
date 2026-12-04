@@ -533,3 +533,28 @@ func TestNewAttestedGates_RestrictionsWithoutRequireAttestationRefused(t *testin
 	_, err := NewAttestedGates(VerifiedPeerIdentity, auth, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
 	require.NoError(t, err)
 }
+
+// The gates refuse a config whose policy or lifetimes differ from the auth
+// handler's, and construct when they match (Codex round 13 P1, the HTTP
+// gates ignore the configured policy and lifetimes).
+func TestNewAttestedGates_PolicyAndLifetimesMustMatchHandler(t *testing.T) {
+	auth := newGateAuth(t, &gateAttestor{})
+	for restriction, cfg := range map[string]ociregistry.RegistryAttestationConfig{
+		"cache_session_duration":  {RequireAttestation: true, CacheSessionDuration: time.Minute},
+		"nonce_validity_duration": {RequireAttestation: true, NonceValidityDuration: time.Second},
+		"attestation_policy":      {RequireAttestation: true, AttestationPolicy: "other.policy"},
+	} {
+		var mismatch *ociregistry.AttestationRestrictionMismatchError
+		_, err := NewAttestedGates(VerifiedPeerIdentity, auth, cfg)
+		require.ErrorAs(t, err, &mismatch, restriction)
+		require.Equal(t, restriction, mismatch.Restriction)
+	}
+
+	_, err := NewAttestedGates(VerifiedPeerIdentity, auth, ociregistry.RegistryAttestationConfig{
+		RequireAttestation:    true,
+		AttestationPolicy:     "registry.access",
+		NonceValidityDuration: ociregistry.DefaultChallengeTTL,
+		CacheSessionDuration:  ociregistry.DefaultSessionDuration,
+	})
+	require.NoError(t, err)
+}
