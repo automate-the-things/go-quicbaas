@@ -334,6 +334,57 @@ func TestGetOAuthConfig_ConcurrentDiscovery(t *testing.T) {
 	}
 }
 
+// TestProviderValidate_UnusableDomainRejected: an allowlist entry the login
+// check can never match is rejected, with or without linking.
+func TestProviderValidate_UnusableDomainRejected(t *testing.T) {
+	ctx := context.Background()
+	newProvider := func(id string, linking bool, domains []string) *ExternalProvider {
+		p := &ExternalProvider{
+			ID:                  id,
+			TenantID:            "tenant-a",
+			Name:                id,
+			Type:                ProviderTypeOIDC,
+			Enabled:             true,
+			ClientID:            "client",
+			IssuerURL:           "https://idp.example",
+			AllowLinking:        linking,
+			AllowedEmailDomains: domains,
+		}
+		p.ApplyDefaults()
+		return p
+	}
+
+	for _, bad := range []string{"exa mple.com", "bad/domain"} {
+		for _, linking := range []bool{true, false} {
+			name := fmt.Sprintf("%q linking=%v", bad, linking)
+			t.Run(name, func(t *testing.T) {
+				manager, _, _, _, _, _ := setupTestFederationManager(t)
+				err := manager.RegisterProvider(ctx, newProvider("p", linking, []string{bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("RegisterProvider error = %v, want ErrProviderInvalid", err)
+				}
+				if err := manager.RegisterProvider(ctx, newProvider("p", false, []string{"acme.com"})); err != nil {
+					t.Fatalf("register valid provider: %v", err)
+				}
+				err = manager.UpdateProvider(ctx, newProvider("p", linking, []string{"acme.com", bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("UpdateProvider error = %v, want ErrProviderInvalid", err)
+				}
+			})
+		}
+	}
+
+	t.Run("valid domain", func(t *testing.T) {
+		manager, _, _, _, _, _ := setupTestFederationManager(t)
+		if err := manager.RegisterProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		if err := manager.UpdateProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+			t.Fatalf("UpdateProvider: %v", err)
+		}
+	})
+}
+
 // createTestProvider creates a valid test provider.
 func createTestProvider(tenantID, name string) *ExternalProvider {
 	return &ExternalProvider{
