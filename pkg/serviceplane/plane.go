@@ -167,7 +167,7 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	if err != nil {
 		return nil, err
 	}
-	cur, grants, _, err := p.grant(ctx, VerbDeploy, cur, svc, m, nil)
+	cur, grants, _, err := p.grant(ctx, VerbDeploy, "", cur, svc, m, nil)
 	if lostClaim(err) {
 		return nil, err
 	}
@@ -209,7 +209,7 @@ func (p *Plane) Replace(ctx context.Context, tenant string, sm *SignedManifest) 
 	}
 	prior := cur.svc.Grants
 	cleanup := cur.svc.Cleanup
-	cur, grants, incomplete, err := p.grant(ctx, VerbRedeploy, cur, cur.svc, m, prior)
+	cur, grants, incomplete, err := p.grant(ctx, VerbRedeploy, "", cur, cur.svc, m, prior)
 	if lostClaim(err) {
 		return nil, err
 	}
@@ -491,7 +491,7 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 				m = &rel.Manifest
 			}
 		}
-		ref, err := g.Grant(ctx, m, prior)
+		ref, err := g.Grant(WithSlot(ctx, svc.Slot), m, prior)
 		if err != nil {
 			errs = append(errs, p.fail("renew", svc, ErrGrant, err))
 			continue
@@ -726,13 +726,15 @@ func (p *Plane) settleNext(ctx context.Context, verb Verb, cur *stored, next *Se
 // reference, or a replacement whose restore failed. incomplete reports
 // that some change could not be undone, so the record's grants no longer
 // match its manifest. last is always the latest stored record.
-func (p *Plane) grant(ctx context.Context, verb Verb, cur *stored, base *Service, m *Manifest, prior map[GrantKind]string) (last *stored, refs map[GrantKind]string, incomplete bool, err error) {
+func (p *Plane) grant(ctx context.Context, verb Verb, slot string, cur *stored, base *Service, m *Manifest, prior map[GrantKind]string) (last *stored, refs map[GrantKind]string, incomplete bool, err error) {
 	out := make(map[GrantKind]string, len(GrantKinds))
 	var changed []GrantKind
 	rollback := func(cause error) (*stored, map[GrantKind]string, bool, error) {
 		errs := []error{cause}
 		rctx, cancel := settleCtx(ctx)
 		defer cancel()
+		// What is restored is the base's, for the slot it runs in.
+		rctx = WithSlot(rctx, base.Slot)
 		left := map[GrantKind]string{}
 		moved := map[GrantKind]bool{}
 		incomplete := false
@@ -790,8 +792,9 @@ func (p *Plane) grant(ctx context.Context, verb Verb, cur *stored, base *Service
 		}
 		return cur, left, incomplete, errors.Join(errs...)
 	}
+	gctx := WithSlot(ctx, slot)
 	for _, k := range GrantKinds {
-		ref, err := p.heldGrant(ctx, string(verb), &cur, k, m, prior[k])
+		ref, err := p.heldGrant(gctx, string(verb), &cur, k, m, prior[k])
 		if lostClaim(err) {
 			// Another node holds the service now: no rollback, and
 			// nothing more written.
