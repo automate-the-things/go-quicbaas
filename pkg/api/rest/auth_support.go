@@ -32,12 +32,19 @@ package rest
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 
+	qrdbmw "github.com/jeremyhahn/go-qrdb/pkg/auth/middleware"
+	qrdbseal "github.com/jeremyhahn/go-qrdb/pkg/seal"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -264,6 +271,9 @@ func (s *Server) AuthenticateHTTP(r *http.Request) (*qrdbsdk.Identity, error) {
 		// reason. The browser only sees "401"; without this line a session
 		// that dies on one endpoint cannot be traced to that endpoint.
 		s.logBearerRefusal(r, err)
+		if bearerCheckStoreUnavailable(err) {
+			return nil, &qrdbmw.StoreUnavailableError{Err: err}
+		}
 		return nil, err
 	}
 	if ac.TenantID == "" {
@@ -342,4 +352,41 @@ func (s *Server) logBearerRefusal(r *http.Request, err error) {
 		"path", r.URL.Path,
 		"request_id", GetRequestID(r.Context()),
 		"error", err.Error())
+}
+
+// bearerCheckStoreUnavailable reports whether err means the token could not
+// be checked because the store did not answer (a liveness lookup or a
+// signing-key refresh failed). The request is still refused, but as
+// unavailable so the caller retries, not as a bad credential.
+func bearerCheckStoreUnavailable(err error) bool {
+	var liveness *platformtoken.LivenessCheckError
+	if errors.As(err, &liveness) && !livenessCauseIsNotFound(liveness.Cause) {
+		return true
+	}
+	var keyRefresh *iam.SigningKeyRefreshTimeoutError
+	var kidRefresh *iam.UnknownKIDRefreshTimeoutError
+	return errors.As(err, &keyRefresh) || errors.As(err, &kidRefresh)
+}
+
+// livenessCauseIsNotFound reports whether a liveness check failed because
+// the token's tenant, user or record no longer exists (or the tenant is
+// deleted or sealed). Such a bearer is refused as unauthenticated rather
+// than reported as a store outage.
+func livenessCauseIsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if dberrors.IsNotFound(err) || iam.IsUserNotFound(err) {
+		return true
+	}
+	if errors.Is(err, qrdbtenant.ErrTenantNotFound) || errors.Is(err, qrdbtenant.ErrTenantSealed) ||
+		errors.Is(err, qrdbseal.ErrTenantNotFound) || errors.Is(err, qrdbseal.ErrTenantSealed) {
+		return true
+	}
+	var tenantNotFound *iam.TenantNotFoundError
+	var tenantDeleted *qrdbtenant.TenantDeletedError
+	var dekNotFound *qrdbseal.TenantDEKNotFoundError
+	var registryNotFound *qrdbservice.TenantNotFoundError
+	return errors.As(err, &tenantNotFound) || errors.As(err, &tenantDeleted) ||
+		errors.As(err, &dekNotFound) || errors.As(err, &registryNotFound)
 }
