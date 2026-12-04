@@ -6,6 +6,13 @@
 # gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
 # which runs every scan nightly on main. merge_group keeps its full run: it
 # is the only pre-merge run of the integration tier.
+# go-quicbaas (not a template rule): on a self-hosted runner every job that
+# builds an image (lint, image, unit, coverage, unit-pass, lint-gates,
+# integration) first creates a docker-container buildx builder under
+# ci.slice, `Create the ci.slice image builder (self-hosted)`, and removes it
+# last under always(); scripts/ci-buildx-builder.sh. Under dockerd's default
+# builder a build's RUN steps sat outside ci.slice, which bounds every other
+# CI container. A GitHub-hosted runner skips both steps.
 # v1.68 to v1.70 (handbook 61df783 and 02f7a05, delta port; the CUSTOMIZE
 # blocks and the #2427 event rule are kept): v1.68, on a merge_group run
 # CI_QUEUE_RUNNER_LABEL replaces each self-hosted list's pool label
@@ -1694,6 +1701,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -1867,6 +1885,10 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
   # v1.21: every stage runs in the project's own devcontainer image and no
   # other (ci-standard.md §2, devcontainer.md §7). One image job (Company Agent
   # m601 (a)) builds the images once from build/docker/devcontainer/Dockerfile
@@ -1981,6 +2003,17 @@ jobs:
       - name: Validate the merge result, not the head alone
         run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the toolchain image from the registry cache first, so
       # make docker-build builds the integration image alone.
       - name: Pull the toolchain image from the registry cache
@@ -2056,6 +2089,10 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           docker image rm "$IT_IMAGE" || true
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # The -race unit run with coverage, dealt over UNIT_SHARDS shards. `make
   # coverage-shard` weighs each package by its test files and deals them the
@@ -2145,6 +2182,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       - name: Build the toolchain image
         if: ${{ env.DOCS_ONLY != 'true' }}
         run: |
@@ -2173,6 +2221,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # Joins the unit shards' profiles and fails when total coverage is below
   # COVERAGE_THRESHOLD (testing-guidelines.md), with the same generated-code
@@ -2245,6 +2297,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       - name: Build the toolchain image
         if: ${{ env.DOCS_ONLY != 'true' }}
         run: |
@@ -2268,6 +2331,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # The rest of the test stage: the TEST_CHECKS validations, the Go SDK
   # (-race), the minimal, standard and lean tag passes and the tooling tests.
@@ -2349,6 +2416,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       - name: Build the toolchain image
         if: ${{ env.DOCS_ONLY != 'true' }}
         run: |
@@ -2386,6 +2464,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # v1.80 (#3009): the aggregated context. It keeps the job id and the name
   # `Unit tests [checks, Go SDK, tag passes, tooling]`, so CI Gate and any
@@ -2503,6 +2585,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ steps.probe.outputs.has_target == 'true' && runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first, then the toolchain image
       # alone (`make docker-build-toolchain`); this job never builds the
       # integration image.
@@ -2565,6 +2658,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # Integration tests run in the integration image (ci-standard.md §2), as a
   # compose stack on the runner host started by `make integration-test`. The
@@ -2657,6 +2754,17 @@ jobs:
           umask 077
           : > "$RUNNER_TEMP/gomodauth.env"
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       - name: make integration-test (integration image)
         run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
@@ -2683,6 +2791,10 @@ jobs:
           make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" ||
             echo "integration: stack teardown failed"
           docker image rm "$IT_IMAGE" || true
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE: further stages run in the image job as steps of the same
   # shape (one `make` target in the toolchain image, `if: !cancelled()`). A
