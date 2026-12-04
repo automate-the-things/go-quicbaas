@@ -329,7 +329,7 @@ func TestMeasurementLogStore_RemoveForgetsTheStoredBinding(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	const other = "other-container"
-	rt.rememberLaunch(ctx, other, configuredTestSpec("other"))
+	rt.rememberLaunch(ctx, other, &MeasurementLogEntry{Chain: "other-chain"})
 
 	restarted, _ := newStoredLogRuntime(t, tpm, store)
 	if err := restarted.Remove(ctx, id); err != nil {

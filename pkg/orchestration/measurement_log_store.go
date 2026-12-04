@@ -17,8 +17,10 @@ type MeasurementLogStore interface {
 	SaveMeasurementLog(ctx context.Context, entries []MeasurementLogEntry) error
 
 	// LoadLaunchBindings returns the stored launch bindings (the ID of each
-	// running measured container to the config digest it was launched
-	// with), or nil when none are stored.
+	// running measured container to the hex Chain of its launch's log
+	// entry), or nil when none are stored. A binding stored by an older
+	// version holds a config digest instead; it matches no Chain and the
+	// container's attestation is refused.
 	LoadLaunchBindings(ctx context.Context) (map[string]string, error)
 
 	// SaveLaunchBindings replaces the stored launch bindings.

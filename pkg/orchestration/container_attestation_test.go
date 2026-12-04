@@ -33,6 +33,7 @@ import (
 	xkmsevidence "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -417,6 +418,9 @@ type recordingRuntime struct {
 	mu       sync.Mutex
 	runSpecs []*ContainerSpec
 	runErr   error
+	// nextID, when set, is the container ID Run returns instead of
+	// "container-1".
+	nextID string
 }
 
 func (r *recordingRuntime) Run(_ context.Context, spec *ContainerSpec) (string, error) {
@@ -425,6 +429,9 @@ func (r *recordingRuntime) Run(_ context.Context, spec *ContainerSpec) (string, 
 	r.runSpecs = append(r.runSpecs, spec)
 	if r.runErr != nil {
 		return "", r.runErr
+	}
+	if r.nextID != "" {
+		return r.nextID, nil
 	}
 	return "container-1", nil
 }
@@ -496,6 +503,77 @@ func newAttestingTestRuntimeDigests(t *testing.T, tpm HostTPM, reference []attes
 		t.Fatalf("NewTPMAttestingRuntime: %v", err)
 	}
 	return rt, base
+}
+
+func TestAttest_UnsignedLaunchNotAttestedWithLaterSignedLaunch(t *testing.T) {
+	const grant = "tenant-a/legacy-ci"
+	signedSpec := measuredTestSpec("legacy")
+	unsignedSpec := measuredTestSpec("legacy")
+	unsignedSpec.ImageSignature = nil
+	granted, err := LaunchMeasurementUnder(unsignedSpec, measuredTestPolicy(unsignedSpec, grant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := LaunchMeasurement(signedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	afterA := expectedExtend(zero, granted)
+	afterB := expectedExtend(afterA, signed)
+	pcr := uint32(MeasurementPCRDefault)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: afterA},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(zero, signed)},
+		{Index: pcr, Hash: crypto.SHA256, Value: afterB},
+	})
+	WithUnsignedImagePolicy(UnsignedImageGrants{"tenant-a/legacy": grant})(rt)
+	ctx := tenantctx.WithTenant(t.Context(), "tenant-a")
+
+	base.nextID = "container-a"
+	if _, err := rt.Run(ctx, unsignedSpec); err != nil {
+		t.Fatalf("Run A (unsigned, granted): %v", err)
+	}
+	base.nextID = "container-b"
+	if _, err := rt.Run(ctx, signedSpec); err != nil {
+		t.Fatalf("Run B (signed): %v", err)
+	}
+	entries := rt.MeasurementLog().Entries()
+	var entryA *MeasurementLogEntry
+	for i := range entries {
+		if entries[i].Kind == MeasurementLogLaunch && entries[i].AllowUnsigned == grant {
+			entryA = &entries[i]
+		}
+	}
+	if entryA == nil {
+		t.Fatal("the log holds no launch entry for A's grant")
+	}
+
+	evidence, err := rt.Attest(t.Context(), signedSpec, "container-a")
+	if err != nil {
+		t.Fatalf("Attest A: %v", err)
+	}
+	if !bytes.Equal(evidence.LaunchMeasurement, entryA.Measurement) || !bytes.Equal(evidence.LaunchMeasurement, granted) {
+		t.Fatal("Attest of A must report A's own granted measurement, not B's later signed launch")
+	}
+	if evidence.ConfigDigest != entryA.ConfigDigest {
+		t.Fatalf("ConfigDigest = %q, want A's %q", evidence.ConfigDigest, entryA.ConfigDigest)
+	}
+
+	t.Run("OlderConfigDigestBindingIsRefused", func(t *testing.T) {
+		rt.launchedMu.Lock()
+		rt.launched["container-a"] = entryA.ConfigDigest
+		rt.launchedMu.Unlock()
+		if _, err := rt.Attest(t.Context(), signedSpec, "container-a"); err == nil {
+			t.Fatal("a binding that holds a config digest must be refused")
+		} else {
+			var unavailable *AttestationUnavailableError
+			if !errors.As(err, &unavailable) {
+				t.Fatalf("err = %v, want AttestationUnavailableError", err)
+			}
+		}
+	})
 }
 
 // NewTestHostAppraiser builds the Verifier a runtime test appraises against:

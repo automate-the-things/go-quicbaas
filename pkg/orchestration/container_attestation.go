@@ -286,7 +286,7 @@ type TPMAttestingRuntime struct {
 	logSave    sync.Mutex
 
 	// launched maps the ID of each container this runtime started with a
-	// measured launch to the config digest it was launched with, so Attest
+	// measured launch to the hex Chain of its launch's log entry, so Attest
 	// finds the launch though an attest request carries only the image and
 	// trust metadata. With a logStore it is persisted with the log and
 	// restored with it on the same boot; Remove forgets an ID. bindSave
@@ -356,32 +356,31 @@ func (r *TPMAttestingRuntime) TrustCapabilities() TrustCapabilities {
 // stays in the log and the PCR, because it was measured and refused, and
 // the log must keep matching the PCR.
 func (r *TPMAttestingRuntime) Run(ctx context.Context, spec *ContainerSpec) (string, error) {
-	if err := r.prepareLaunch(ctx, spec); err != nil {
+	entry, err := r.prepareLaunch(ctx, spec)
+	if err != nil {
 		return "", err
 	}
 	id, err := r.ContainerRuntime.Run(ctx, spec)
 	if err == nil {
-		r.rememberLaunch(ctx, id, spec)
+		r.rememberLaunch(ctx, id, entry)
 	}
 	return id, err
 }
 
-// rememberLaunch keeps the config digest a measured container was launched
-// with, keyed by its container ID. The digest was already validated by
-// measureLaunch; one that does not compute is not recorded.
-func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID string, spec *ContainerSpec) {
-	if containerID == "" || spec == nil || !spec.TrustLevel.RequiresMeasuredLaunch() {
-		return
-	}
-	digest, err := ContainerConfigDigest(spec)
-	if err != nil {
+// rememberLaunch binds a measured container, by its container ID, to the
+// Chain of the exact log entry its launch recorded. The entry fixes the
+// image signature and any allow-unsigned grant the launch ran under, which
+// the config digest does not. A nil entry (no measured launch) records
+// nothing.
+func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID string, entry *MeasurementLogEntry) {
+	if containerID == "" || entry == nil || entry.Chain == "" {
 		return
 	}
 	r.launchedMu.Lock()
 	if r.launched == nil {
 		r.launched = make(map[string]string)
 	}
-	r.launched[containerID] = digest
+	r.launched[containerID] = entry.Chain
 	r.launchedMu.Unlock()
 	// The container is running: a failed save does not stop it. It fails
 	// safe, as after a restart the container has no binding and its
@@ -391,8 +390,10 @@ func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID st
 	}
 }
 
-// launchedConfig returns the config digest the container was launched with,
-// if this runtime launched it with a measured launch.
+// launchedConfig returns the Chain of the log entry the container's
+// measured launch recorded, if this runtime launched it measured. A binding
+// restored from an older store holds a config digest, which matches no
+// Chain, so Attest refuses it.
 func (r *TPMAttestingRuntime) launchedConfig(containerID string) (string, bool) {
 	if containerID == "" {
 		return "", false
@@ -430,51 +431,56 @@ func (r *TPMAttestingRuntime) Remove(ctx context.Context, containerID string) er
 // appraises the host when the spec requires a host TPM, then delegates to
 // the base runtime, in the same order as Run.
 func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *ContainerSpec) (*InteractiveProcess, error) {
-	if err := r.prepareLaunch(ctx, spec); err != nil {
+	entry, err := r.prepareLaunch(ctx, spec)
+	if err != nil {
 		return nil, err
 	}
 	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
 	if err == nil && p != nil {
-		r.rememberLaunch(ctx, p.ContainerID, spec)
+		r.rememberLaunch(ctx, p.ContainerID, entry)
 	}
 	return p, err
 }
 
 // prepareLaunch measures the launch and, for a spec that requires a host
 // TPM, refuses it unless the Verifier verifies the host.
-func (r *TPMAttestingRuntime) prepareLaunch(ctx context.Context, spec *ContainerSpec) error {
-	if err := r.measureLaunch(ctx, spec); err != nil {
-		return err
+func (r *TPMAttestingRuntime) prepareLaunch(ctx context.Context, spec *ContainerSpec) (*MeasurementLogEntry, error) {
+	entry, err := r.measureLaunch(ctx, spec)
+	if err != nil {
+		return nil, err
 	}
 	if !spec.TrustLevel.RequiresHostTPM() {
-		return nil
+		return entry, nil
 	}
-	_, err := r.appraiseHostFor(ctx, spec)
-	return err
+	if _, err := r.appraiseHostFor(ctx, spec); err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 // measureLaunch extends the launch measurement into the spec's measurement
 // PCR and records it in the node measurement log; a failed extend records
 // nothing and the launch is refused. It is a no-op below TrustLevelMeasured, so Tier 0 and Tier 1 launches
-// leave the TPM untouched.
-func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *ContainerSpec) error {
+// leave the TPM untouched. It returns the recorded log entry, or nil when
+// the launch is not measured.
+func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *ContainerSpec) (*MeasurementLogEntry, error) {
 	if spec == nil {
-		return &InputValidationError{Field: "spec", Message: "cannot be nil"}
+		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	if !spec.TrustLevel.RequiresMeasuredLaunch() {
-		return nil
+		return nil, nil
 	}
 
 	policy, err := r.admitImage(ctx, spec)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	measurement, err := LaunchMeasurementUnder(spec, policy)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	pcr := spec.EffectiveMeasurementPCR()
 	bank := spec.EffectiveMeasurementBank()
@@ -485,16 +491,16 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	if approver, ok := r.appraiser.(LaunchApprover); ok && spec.TrustLevel.RequiresHostTPM() {
 		quoteBank, err := r.quoteBank(spec.Image)
 		if err != nil {
-			return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 		}
 		if err := approver.ApproveLaunch(ctx, spec.ReferenceValues, pcr, quoteBank, measurement); err != nil {
-			return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+			return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 		}
 	}
 
 	configDigest, err := ContainerConfigDigest(spec)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	policyDigest := policy.Digest()
 
@@ -511,12 +517,13 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 	}
 	readBase := func() ([]byte, error) { return r.readRegister(pcr, bank) }
 	if err := r.restoreMeasurementLog(ctx); err != nil {
-		return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 	}
-	if _, err := r.log.record(entry, readBase, func() error {
+	recorded, err := r.log.record(entry, readBase, func() error {
 		return r.tpm.ExtendPCR(pcr, bank, measurement)
-	}); err != nil {
-		return &ContainerMeasurementError{
+	})
+	if err != nil {
+		return nil, &ContainerMeasurementError{
 			Image: spec.Image,
 			PCR:   pcr,
 			Bank:  bank,
@@ -528,12 +535,12 @@ func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *Container
 		// the evidence still replays; the stored log is behind the PCR
 		// until the next save and is dropped by a restore that finds it
 		// no longer replays. The container is not started.
-		return &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
+		return nil, &ContainerMeasurementError{Image: spec.Image, PCR: pcr, Bank: bank, Cause: err}
 	}
 
 	r.logger.Infof("measured launch: extended PCR %d (%s) for %s",
 		pcr, bank, spec.PinnedImageReference())
-	return nil
+	return &recorded, nil
 }
 
 // EffectiveMeasurementPCR returns the PCR index the spec's launch measurement
@@ -586,21 +593,22 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	if err != nil {
 		return nil, err
 	}
-	// A container this runtime launched is attested with the configuration
-	// it was launched with: an attest request carries only the image and
-	// trust metadata, not the command, environment, mounts or limits. The
-	// image digest and trust label still come from the request, so a
-	// request naming another image or label finds no launch. With a log
-	// store the binding is restored with the log, so a container launched
-	// before a same-boot restart keeps it. A nonempty container ID with no
-	// binding (never launched measured by this runtime, removed, or its
-	// binding lost) is refused: the log is not searched on the request's
-	// configuration for it, so an invented ID cannot borrow another
-	// container's launch. An empty ID attests the request's own image and
-	// configuration against the log, naming no container.
-	if launched, ok := r.launchedConfig(containerID); ok {
-		configDigest = launched
-	} else if containerID != "" && spec.TrustLevel.RequiresMeasuredLaunch() {
+	// A container this runtime launched is attested with the exact log
+	// entry its launch recorded: an attest request carries only the image
+	// and trust metadata, not the command, environment, mounts or limits,
+	// and the config digest does not cover the image signature or an
+	// allow-unsigned grant. The image digest and trust label still come
+	// from the request, so a request naming another image or label finds
+	// no launch. With a log store the binding is restored with the log, so
+	// a container launched before a same-boot restart keeps it. A nonempty
+	// container ID with no binding (never launched measured by this
+	// runtime, removed, or its binding lost) is refused: the log is not
+	// searched on the request's configuration for it, so an invented ID
+	// cannot borrow another container's launch. An empty ID attests the
+	// request's own image and configuration against the log, naming no
+	// container.
+	chain, hasBinding := r.launchedConfig(containerID)
+	if !hasBinding && containerID != "" && spec.TrustLevel.RequiresMeasuredLaunch() {
 		return nil, &AttestationUnavailableError{
 			TrustLevel: spec.TrustLevel,
 			Reason:     "container was not launched measured by this node",
@@ -613,6 +621,18 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	}
 	measured := host.measured
 	nonce, quote, bound, launchLog := host.nonce, host.quote, host.bound, host.launchLog
+
+	var recorded *MeasurementLogEntry
+	if hasBinding {
+		recorded = boundLaunch(launchLog, spec, chain)
+		if recorded == nil {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "the container's launch entry is not in the node measurement log or does not match the request",
+			}
+		}
+		configDigest = recorded.ConfigDigest
+	}
 
 	attestation := &ContainerAttestation{
 		ContainerID:     containerID,
@@ -637,7 +657,9 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 		// extended, not one rebuilt from the spec: the spec does not carry
 		// the policy the launch was admitted under (an allow-unsigned
 		// grant), so a rebuilt measurement can differ from the log and PCR.
-		recorded := recordedLaunch(launchLog, spec, configDigest)
+		if recorded == nil {
+			recorded = recordedLaunch(launchLog, spec, configDigest)
+		}
 		if recorded == nil {
 			return nil, &AttestationUnavailableError{
 				TrustLevel: spec.TrustLevel,
@@ -652,9 +674,30 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	return attestation, nil
 }
 
+// boundLaunch returns the launch entry in entries whose Chain is chain, or
+// nil when there is none or when its kind, register, image digest or trust
+// label differ from spec's.
+func boundLaunch(entries []MeasurementLogEntry, spec *ContainerSpec, chain string) *MeasurementLogEntry {
+	for i := range entries {
+		e := &entries[i]
+		if e.Chain != chain {
+			continue
+		}
+		if e.Kind != MeasurementLogLaunch || e.PCR != spec.EffectiveMeasurementPCR() ||
+			e.Bank != spec.EffectiveMeasurementBank() || e.ImageDigest != spec.ResolvedImageDigest() ||
+			e.TrustLabel != spec.TrustLabel {
+			return nil
+		}
+		return e
+	}
+	return nil
+}
+
 // recordedLaunch returns the newest launch entry in entries for spec's
 // measurement register whose image digest, configuration digest and trust
 // label are spec's, or nil when spec was not launched measured on this node.
+// It serves only an attest request naming no container; a named container
+// is attested with its bound entry (boundLaunch).
 func recordedLaunch(entries []MeasurementLogEntry, spec *ContainerSpec, configDigest string) *MeasurementLogEntry {
 	pcr := spec.EffectiveMeasurementPCR()
 	bank := spec.EffectiveMeasurementBank()
