@@ -107,12 +107,37 @@ func (e *AttestationHandlerRequiredError) Error() string {
 // cfg.RequireAttestation the registry policy still authorizes every
 // request for the caller's identity (otherwise 403 DENIED), so auth is
 // always required.
+// AttestationConfigConflictError is returned when an attestation config
+// names a restriction (RequiredPCRs, AllowedAIKs or AttestationPolicy) but
+// leaves RequireAttestation false, so the restriction would never be applied.
+type AttestationConfigConflictError struct {
+	Restriction string
+}
+
+// Error implements the error interface.
+func (e *AttestationConfigConflictError) Error() string {
+	return "registry: attestation restriction " + e.Restriction + " is set but RequireAttestation is false"
+}
+
 func NewAttestedGates(identity IdentityFunc, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig) (OCIDistGates, error) {
 	if identity == nil {
 		return OCIDistGates{}, &IdentityRequiredError{}
 	}
 	if auth == nil {
 		return OCIDistGates{}, &AttestationHandlerRequiredError{}
+	}
+	// Restrictions without RequireAttestation would never run: the gate
+	// takes the identity-only branch. Refuse the config instead of silently
+	// dropping them.
+	if !cfg.RequireAttestation {
+		switch {
+		case len(cfg.RequiredPCRs) > 0:
+			return OCIDistGates{}, &AttestationConfigConflictError{Restriction: "required_pcrs"}
+		case len(cfg.AllowedAIKs) > 0:
+			return OCIDistGates{}, &AttestationConfigConflictError{Restriction: "allowed_aiks"}
+		case cfg.AttestationPolicy != "":
+			return OCIDistGates{}, &AttestationConfigConflictError{Restriction: "attestation_policy"}
+		}
 	}
 	// The gates authenticate through auth, so a PCR baseline or AIK
 	// allowlist in cfg holds only if auth enforces it.
