@@ -202,6 +202,34 @@ func TestClusterFailoverTargetLogsInAsTheFixtureAdmin(t *testing.T) {
 	}
 }
 
+// TestClusterFailoverTargetReadsTheStateAsData pins that the failover recipe
+// reads only the leader's node ID from the Go-written state file and checks
+// it, rather than running the file (unquoted paths included) as shell.
+func TestClusterFailoverTargetReadsTheStateAsData(t *testing.T) {
+	const target = "integration-test-cluster-failover:"
+	makefile := readRepoFile(t, "Makefile")
+	start := strings.Index(makefile, "\n"+target)
+	if start < 0 {
+		t.Fatalf("Makefile has no %s target", target)
+	}
+	recipe := makefile[start+1+len(target):]
+	if end := strings.Index(recipe, "\n\n"); end >= 0 {
+		recipe = recipe[:end]
+	}
+	if strings.Contains(recipe, `. "$$STATE_FILE"`) {
+		t.Errorf("%s recipe sources the state file as shell", target)
+	}
+	for _, want := range []string{
+		`sed -n 's/^DEPLOYMENT_PROOF_LEADER_NODE_ID=//p' "$$STATE_FILE"`,
+		`case "$$DEPLOYMENT_PROOF_LEADER_NODE_ID" in 1|2|3) ;;`,
+		`stop quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID`,
+	} {
+		if !strings.Contains(recipe, want) {
+			t.Errorf("%s recipe lacks %s", target, want)
+		}
+	}
+}
+
 // TestClusterConfigBindsTheFixtureAdmin checks that every cluster node binds
 // the fixture admin certificate to the system admin.
 func TestClusterConfigBindsTheFixtureAdmin(t *testing.T) {
