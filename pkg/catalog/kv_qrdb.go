@@ -88,6 +88,48 @@ func (q *qrdbKV) Scan(ctx context.Context, prefix []byte, fn func(key, value []b
 	return nil
 }
 
+// ScanKeys lists the keys under the prefix through the SDK's keys-only List,
+// so a page never transfers the values stored under it.
+func (q *qrdbKV) ScanKeys(ctx context.Context, prefix, after []byte, limit int) ([][]byte, bool, error) {
+	if limit <= 0 {
+		return nil, false, NewInvalidEntryError("limit", "scan limit must be positive")
+	}
+	full := q.namespace + string(prefix)
+	listed, err := q.kv.List(ctx, full)
+	if err != nil {
+		return nil, false, NewStorageError("scan", err)
+	}
+	keys := make([]string, 0, len(listed))
+	for _, k := range listed {
+		if strings.HasPrefix(k, full) {
+			keys = append(keys, strings.TrimPrefix(k, q.namespace))
+		}
+	}
+	page, more := pageSortedKeys(keys, after, limit)
+	return page, more, nil
+}
+
+// pageSortedKeys sorts keys and returns, as fresh byte slices, up to limit
+// of them that sort strictly after `after`, and whether another follows.
+func pageSortedKeys(keys []string, after []byte, limit int) ([][]byte, bool) {
+	sort.Strings(keys)
+	start := 0
+	if len(after) > 0 {
+		a := string(after)
+		start = sort.Search(len(keys), func(i int) bool { return keys[i] > a })
+	}
+	end := start + limit
+	more := end < len(keys)
+	if !more {
+		end = len(keys)
+	}
+	page := make([][]byte, 0, end-start)
+	for _, k := range keys[start:end] {
+		page = append(page, []byte(k))
+	}
+	return page, more
+}
+
 // Apply sends the whole batch as one go-qrdb transaction, so an entry and
 // its index keys commit together. A batch is never split.
 func (q *qrdbKV) Apply(ctx context.Context, batch *KVBatch) error {
