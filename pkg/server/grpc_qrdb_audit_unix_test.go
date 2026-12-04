@@ -45,7 +45,7 @@ import (
 func TestRegisterQRDBService_ServesAuditQueryOverUnix(t *testing.T) {
 	srv := withTempServer(t)
 	sink := qrdbsdk.NewAuditRingBuffer(16)
-	srv.qrdbAuditSink = sink
+	srv.setQRDBAuditSink(sink)
 	ctx := context.Background()
 	now := time.Now().UTC()
 	require.NoError(t, sink.Emit(ctx, qrdbsdk.NodeAuditEvent{
@@ -85,8 +85,8 @@ func TestRegisterQRDBService_ServesAuditQueryOverUnix(t *testing.T) {
 		"registerQRDBService must register go-qrdb's audit query service")
 
 	t.Run("nil sink is unavailable, not unimplemented", func(t *testing.T) {
-		srv.qrdbAuditSink = nil
-		t.Cleanup(func() { srv.qrdbAuditSink = sink })
+		srv.setQRDBAuditSink(nil)
+		t.Cleanup(func() { srv.setQRDBAuditSink(sink) })
 		_, err := client.Query(qctx, &qrdbv1.AuditQueryRequest{})
 		require.Error(t, err, "a query with no node sink must fail")
 		code := status.Code(err)
