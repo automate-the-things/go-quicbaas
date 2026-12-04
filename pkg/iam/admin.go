@@ -196,6 +196,7 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 	// Audit log. A grant with no record of who made it must not stand.
 	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: now,
 		Action:    "admin.assignment.create",
 		EventType: AuditEventUserManagement,
@@ -320,6 +321,7 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 	// assignment as it was before the update.
 	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: time.Now().UTC(),
 		Action:    "admin.assignment.update",
 		EventType: AuditEventUserManagement,
@@ -378,6 +380,7 @@ func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	// assignment back.
 	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: time.Now().UTC(),
 		Action:    "admin.assignment.delete",
 		EventType: AuditEventUserManagement,
