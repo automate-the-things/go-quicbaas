@@ -306,7 +306,7 @@ func (s *ClusteredStorage) DeleteJob(ctx context.Context, id uint64, tenantID st
 		return err
 	}
 	if err := s.marks.Delete(ctx, keyForClaim(id, tenantID)); err != nil {
-		return &scheduler.ErrStorageError{Op: "DeleteJob.claim_mark", Cause: err}
+		return &scheduler.JobDeleteIncompleteError{Cause: &scheduler.ErrStorageError{Op: "DeleteJob.claim_mark", Cause: err}}
 	}
 	return nil
 }
