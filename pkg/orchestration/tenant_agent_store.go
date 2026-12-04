@@ -54,12 +54,13 @@ type TenantAgentStore interface {
 	// wrote it, or it is no longer enrolling.
 	ActivateTenantAgent(ctx context.Context, tenantID, claimID string) (*TenantAgent, error)
 
-	// RebindTenantAgent rebinds the appointment's Agent only while its
-	// Principal, State and ClaimID are still observed's; it keeps the stored
-	// State, ClaimID and CreatedAt. It refuses with *UnknownTenantAgentError
-	// when there is none and ErrTenantAgentClaimLost when the record has
-	// changed.
-	RebindTenantAgent(ctx context.Context, tenantID string, observed *TenantAgent, agent AgentRef) (*TenantAgent, error)
+	// RebindTenantAgent rebinds the appointment's Agent, and records
+	// certThumbprint as its bound certificate when it is non-empty, only
+	// while its Principal, State, ClaimID and CertThumbprint are still
+	// observed's; it keeps the stored State, ClaimID and CreatedAt. It
+	// refuses with *UnknownTenantAgentError when there is none and
+	// ErrTenantAgentClaimLost when the record has changed.
+	RebindTenantAgent(ctx context.Context, tenantID string, observed *TenantAgent, agent AgentRef, certThumbprint string) (*TenantAgent, error)
 
 	// BeginRetireTenantAgent moves the appointment to retiring and returns
 	// it. An active, legacy or already-retiring record is taken; an
@@ -331,7 +332,7 @@ func (s *tenantAgentStore) ActivateTenantAgent(ctx context.Context, tenantID, cl
 }
 
 // RebindTenantAgent implements TenantAgentStore.
-func (s *tenantAgentStore) RebindTenantAgent(ctx context.Context, tenantID string, observed *TenantAgent, agent AgentRef) (*TenantAgent, error) {
+func (s *tenantAgentStore) RebindTenantAgent(ctx context.Context, tenantID string, observed *TenantAgent, agent AgentRef, certThumbprint string) (*TenantAgent, error) {
 	if observed == nil {
 		err := &InputValidationError{Field: "tenant_agent", Message: "must not be nil"}
 		s.audit(ctx, AuditActionUpdate, tenantID, err)
@@ -341,10 +342,14 @@ func (s *tenantAgentStore) RebindTenantAgent(ctx context.Context, tenantID strin
 		if held == nil {
 			return &UnknownTenantAgentError{TenantID: normalizeStoreTenant(tenantID)}
 		}
-		if held.Principal != observed.Principal || held.State != observed.State || held.ClaimID != observed.ClaimID {
+		if held.Principal != observed.Principal || held.State != observed.State || held.ClaimID != observed.ClaimID ||
+			held.CertThumbprint != observed.CertThumbprint {
 			return ErrTenantAgentClaimLost
 		}
 		held.Agent = agent
+		if certThumbprint != "" {
+			held.CertThumbprint = certThumbprint
+		}
 		return nil
 	})
 	s.audit(ctx, AuditActionUpdate, tenantID, err)

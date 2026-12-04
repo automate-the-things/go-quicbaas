@@ -343,10 +343,10 @@ func TestPlansAreIsolated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SigningPayload() error = %v", err)
 	}
-	if err := f.svc.Verify(ctx, "tenant-a", planA.SigningKeyID, payload, planA.Signature); err != nil {
+	if err := f.svc.Verify(ctx, "tenant-a", tenantagent.PurposePlan, planA.SigningKeyID, payload, planA.Signature); err != nil {
 		t.Fatalf("Verify(tenant-a) error = %v", err)
 	}
-	if err := f.svc.Verify(ctx, "tenant-b", planA.SigningKeyID, payload, planA.Signature); !errors.Is(err, tenantagent.ErrForeignKey) {
+	if err := f.svc.Verify(ctx, "tenant-b", tenantagent.PurposePlan, planA.SigningKeyID, payload, planA.Signature); !errors.Is(err, tenantagent.ErrForeignKey) {
 		t.Fatalf("Verify(tenant-b) error = %v, want ErrForeignKey", err)
 	}
 	replayed := f.newPlanner(t, tamperedPlans{TenantPlanStore: f.plans, edit: func(p *orchestration.TenantPlan) {

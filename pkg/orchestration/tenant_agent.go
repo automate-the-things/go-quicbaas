@@ -46,6 +46,10 @@ type TenantAgent struct {
 	// SigningKeyID is the go-xkms key ID it signs with.
 	SigningKeyID string `json:"signing_key_id"`
 
+	// CertThumbprint is the canonical SPKI thumbprint of the certificate the
+	// principal is bound to. It is metadata, not a credential.
+	CertThumbprint string `json:"cert_thumbprint,omitempty"`
+
 	// CreatedAt is when the appointment was first stored.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 

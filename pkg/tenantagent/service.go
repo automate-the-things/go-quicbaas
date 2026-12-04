@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
@@ -68,7 +69,56 @@ var (
 
 	// ErrBadSignature reports a signature that does not verify.
 	ErrBadSignature = errors.New("tenantagent: signature does not verify")
+
+	// ErrUntrustedCertificate reports an appointment certificate that does
+	// not chain to the tenant's CA.
+	ErrUntrustedCertificate = errors.New("tenantagent: certificate does not chain to the tenant CA")
+
+	// ErrCertificateChanged reports a re-appointment whose certificate is
+	// not the one the principal is bound to, without a rotation request.
+	ErrCertificateChanged = errors.New("tenantagent: certificate differs from the bound one; rotation was not requested")
+
+	// ErrUnknownPurpose reports a Sign or Verify for a purpose that is not
+	// one of the Purpose constants.
+	ErrUnknownPurpose = errors.New("tenantagent: unknown signature purpose")
 )
+
+// Purpose names what a Tenant Agent signature is for. It is bound into the
+// signed input, so a signature made for one purpose never verifies for
+// another.
+type Purpose string
+
+// The purposes a Tenant Agent signs for.
+const (
+	PurposePlan        Purpose = "plan"
+	PurposeOwnerReport Purpose = "owner-report"
+	PurposeTriage      Purpose = "triage"
+)
+
+// signatureDomain prefixes every Tenant Agent signing input, so the tenant
+// key's signatures are never valid as signatures over another protocol's
+// bytes.
+const signatureDomain = "go-quicbaas/tenant-agent/v1"
+
+// signingInput returns the bytes the tenant key signs for purpose and
+// payload: the fixed domain, the purpose and the payload, NUL-separated.
+func signingInput(purpose Purpose, payload []byte) ([]byte, error) {
+	switch purpose {
+	case PurposePlan, PurposeOwnerReport, PurposeTriage:
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrUnknownPurpose, string(purpose))
+	}
+	prefix := signatureDomain + "\x00" + string(purpose) + "\x00"
+	input := make([]byte, 0, len(prefix)+len(payload))
+	input = append(input, prefix...)
+	return append(input, payload...), nil
+}
+
+// CertThumbprint returns the canonical SPKI thumbprint of cert, the value a
+// Tenant Agent record keeps for the certificate its principal is bound to.
+func CertThumbprint(cert *x509.Certificate) string {
+	return qrdbsdk.ComputeSPKIThumbprint(cert)
+}
 
 // Options are the Service's dependencies; every one is required.
 type Options struct {
@@ -76,6 +126,10 @@ type Options struct {
 	Store    orchestration.TenantAgentStore
 	Identity IdentityEnroller
 	Keys     xkmssign.KeyOps
+
+	// TenantCA returns the roots a tenant's Tenant Agent certificate must
+	// chain to.
+	TenantCA func(ctx context.Context, tenantID string) (*x509.CertPool, error)
 
 	// Now is the service's clock; nil is time.Now.
 	Now func() time.Time
@@ -87,6 +141,7 @@ type Service struct {
 	store    orchestration.TenantAgentStore
 	identity IdentityEnroller
 	keys     xkmssign.KeyOps
+	tenantCA func(ctx context.Context, tenantID string) (*x509.CertPool, error)
 	now      func() time.Time
 }
 
@@ -102,12 +157,21 @@ func New(opts Options) (*Service, error) {
 		return nil, fmt.Errorf("%w: Identity is nil", ErrNotConfigured)
 	case opts.Keys == nil:
 		return nil, fmt.Errorf("%w: Keys is nil", ErrNotConfigured)
+	case opts.TenantCA == nil:
+		return nil, fmt.Errorf("%w: TenantCA is nil", ErrNotConfigured)
 	}
 	now := opts.Now
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{catalog: opts.Catalog, store: opts.Store, identity: opts.Identity, keys: opts.Keys, now: now}, nil
+	return &Service{
+		catalog:  opts.Catalog,
+		store:    opts.Store,
+		identity: opts.Identity,
+		keys:     opts.Keys,
+		tenantCA: opts.TenantCA,
+		now:      now,
+	}, nil
 }
 
 // scope names the one tenant a call acts on. It refuses an unnamed tenant and
@@ -134,6 +198,14 @@ func (s *Service) scope(ctx context.Context, tenantID string) (context.Context, 
 type AppointRequest struct {
 	Agent       orchestration.AgentRef
 	Certificate *x509.Certificate
+
+	// Intermediates are optional intermediate certificates between
+	// Certificate and the tenant CA.
+	Intermediates []*x509.Certificate
+
+	// Rotate explicitly requests that a re-appointment of the standing
+	// principal replace the certificate it is bound to.
+	Rotate bool
 }
 
 // Appoint makes the requested Agent or pool tenantID's Tenant Agent. It
@@ -145,12 +217,17 @@ type AppointRequest struct {
 // on the record it observed; it never writes the appointment's state, and a
 // retiring appointment is refused.
 //
+// The certificate must chain to the tenant CA (ErrUntrustedCertificate),
+// checked before anything is claimed or enrolled. The record keeps the bound
+// certificate's thumbprint; a re-appointment with a different certificate is
+// refused (ErrCertificateChanged) unless req.Rotate requests the rotation.
+//
 // Appoint claims the tenant's one record first, through the store's guarded
 // create, which decides between concurrent callers on any node, and enrolls
-// only under that claim. A failed enrollment releases only the record this
-// call wrote; Appoint never revokes a principal it did not exclusively
-// create. Between the claim and the enrollment the record names a principal
-// that is not yet enrolled.
+// only under that claim. A failed enrollment or activation revokes what this
+// claim enrolled, unless another appointment now holds the principal, and
+// releases the record this call wrote. Between the claim and the enrollment
+// the record names a principal that is not yet enrolled.
 func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointRequest) (*orchestration.TenantAgent, error) {
 	ctx, tenant, err := s.scope(ctx, tenantID)
 	if err != nil {
@@ -162,10 +239,14 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 	if req.Certificate == nil {
 		return nil, &orchestration.InputValidationError{Field: "certificate", Message: "required"}
 	}
+	if err := s.verifyCertificate(ctx, tenant, req); err != nil {
+		return nil, err
+	}
 	if err := s.requireLead(ctx, tenant, req.Agent); err != nil {
 		return nil, err
 	}
 
+	thumb := CertThumbprint(req.Certificate)
 	principal := strings.TrimSpace(req.Certificate.Subject.CommonName)
 	for range maxAppointAttempts {
 		claimID, err := newClaimID()
@@ -176,22 +257,30 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 		// leaves it alone, until this call has enrolled its identity and
 		// activated it.
 		record := &orchestration.TenantAgent{
-			Agent:        req.Agent,
-			Principal:    principal,
-			SigningKeyID: SigningKeyFor(tenant),
-			State:        orchestration.TenantAgentEnrolling,
-			ClaimID:      claimID,
+			Agent:          req.Agent,
+			Principal:      principal,
+			SigningKeyID:   SigningKeyFor(tenant),
+			CertThumbprint: thumb,
+			State:          orchestration.TenantAgentEnrolling,
+			ClaimID:        claimID,
 		}
 		err = s.store.CreateTenantAgent(ctx, tenant, record)
 		if err == nil {
 			// This call owns the claim, so it alone may undo it.
 			user, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate)
 			if err != nil {
-				return nil, errors.Join(err, s.store.ReleaseTenantAgent(ctx, tenant, record))
+				// The enrollment may have written the principal before it
+				// failed: revoke it unless another appointment holds it.
+				return nil, s.abandonClaim(ctx, tenant, record, err)
 			}
 			if user.Username != principal {
 				mismatch := fmt.Errorf("tenant agent: enrolled principal %q is not the claimed principal %q", user.Username, principal)
-				return nil, errors.Join(mismatch, s.store.ReleaseTenantAgent(ctx, tenant, record))
+				if user.Username != "" {
+					// The enrolled user is no appointment's principal.
+					cleanup := context.WithoutCancel(ctx)
+					mismatch = errors.Join(mismatch, s.identity.RevokeTenantAgentIdentity(cleanup, tenant, user.Username))
+				}
+				return nil, s.abandonClaim(ctx, tenant, record, mismatch)
 			}
 			active, err := s.store.ActivateTenantAgent(ctx, tenant, claimID)
 			if err != nil {
@@ -219,6 +308,10 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 
 		// Re-appointment of the standing principal. A failure leaves it as it
 		// was, and nothing is revoked: the principal is not this call's own.
+		// Its bound certificate is replaced only on an explicit rotation.
+		if held.CertThumbprint != thumb && !req.Rotate {
+			return nil, fmt.Errorf("%w: tenant %q", ErrCertificateChanged, tenant)
+		}
 		if _, err := s.identity.EnrollTenantAgentIdentity(ctx, tenant, req.Certificate); err != nil {
 			return nil, err
 		}
@@ -227,7 +320,7 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 		// an enrollment in flight is still the one that activates it, and an
 		// activation or retirement since the read is never undone. A changed
 		// record is read again, and a retiring one is refused above.
-		rebound, err := s.store.RebindTenantAgent(ctx, tenant, held, req.Agent)
+		rebound, err := s.store.RebindTenantAgent(ctx, tenant, held, req.Agent, thumb)
 		switch {
 		case errors.Is(err, orchestration.ErrTenantAgentUnknown), errors.Is(err, orchestration.ErrTenantAgentClaimLost):
 			continue
@@ -238,6 +331,34 @@ func (s *Service) Appoint(ctx context.Context, tenantID string, req AppointReque
 	}
 	// The appointment kept changing under the call.
 	return nil, &orchestration.TenantAgentExistsError{TenantID: tenant}
+}
+
+// verifyCertificate checks that req.Certificate, through req.Intermediates,
+// chains to tenant's CA and is valid for client authentication now. A tenant
+// with no CA refuses every certificate.
+func (s *Service) verifyCertificate(ctx context.Context, tenant string, req AppointRequest) error {
+	roots, err := s.tenantCA(ctx, tenant)
+	if err != nil {
+		return fmt.Errorf("%w: tenant CA: %w", ErrUntrustedCertificate, err)
+	}
+	if roots == nil {
+		return fmt.Errorf("%w: tenant %q has no CA", ErrUntrustedCertificate, tenant)
+	}
+	inter := x509.NewCertPool()
+	for _, c := range req.Intermediates {
+		if c != nil {
+			inter.AddCert(c)
+		}
+	}
+	if _, err := req.Certificate.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: inter,
+		CurrentTime:   s.now(),
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return fmt.Errorf("%w: %w", ErrUntrustedCertificate, err)
+	}
+	return nil
 }
 
 // maxAppointAttempts bounds Appoint's claim loop: each further attempt
@@ -316,8 +437,8 @@ func (s *Service) Retire(ctx context.Context, tenantID string) error {
 	return s.store.FinishRetireTenantAgent(ctx, tenant, held)
 }
 
-// abandonClaim undoes an appointment attempt whose enrolled identity could
-// not be activated: it revokes the principal unless another appointment
+// abandonClaim undoes an appointment attempt whose enrollment failed or
+// whose enrolled identity could not be activated: it revokes the principal unless another appointment
 // now holds it, and releases the record if it is still the one the
 // attempt wrote. It runs even if ctx is cancelled.
 func (s *Service) abandonClaim(ctx context.Context, tenant string, record *orchestration.TenantAgent, cause error) error {
@@ -332,10 +453,17 @@ func (s *Service) abandonClaim(ctx context.Context, tenant string, record *orche
 	return errors.Join(errs...)
 }
 
-// Sign signs payload with tenantID's Tenant Agent key and returns the key ID
-// with the signature.
-func (s *Service) Sign(ctx context.Context, tenantID string, payload []byte) (keyID string, sig []byte, err error) {
+// Sign signs payload for purpose with tenantID's Tenant Agent key and returns
+// the key ID with the signature. The signed input binds a fixed domain and
+// the purpose ahead of payload (see signingInput), so the signature verifies
+// only through Verify with the same purpose. An unknown purpose is refused
+// with ErrUnknownPurpose before any store read or key operation.
+func (s *Service) Sign(ctx context.Context, tenantID string, purpose Purpose, payload []byte) (keyID string, sig []byte, err error) {
 	ctx, tenant, err := s.scope(ctx, tenantID)
+	if err != nil {
+		return "", nil, err
+	}
+	input, err := signingInput(purpose, payload)
 	if err != nil {
 		return "", nil, err
 	}
@@ -350,25 +478,29 @@ func (s *Service) Sign(ctx context.Context, tenantID string, payload []byte) (ke
 		// Enrolling or retiring: the appointment may not act.
 		return "", nil, fmt.Errorf("%w: appointment is %s", ErrNotAppointed, held.State)
 	}
-	sig, err = s.keys.Sign(ctx, held.SigningKeyID, payload, HashAlgorithm, false)
+	sig, err = s.keys.Sign(ctx, held.SigningKeyID, input, HashAlgorithm, false)
 	if err != nil {
 		return "", nil, fmt.Errorf("tenantagent: sign with %q: %w", held.SigningKeyID, err)
 	}
 	return held.SigningKeyID, sig, nil
 }
 
-// Verify checks that sig is tenantID's Tenant Agent signature over payload.
-// A key other than the tenant's Tenant Agent key is refused before any key
-// operation.
-func (s *Service) Verify(ctx context.Context, tenantID, keyID string, payload, sig []byte) error {
+// Verify checks that sig is tenantID's Tenant Agent signature over payload
+// for purpose, as Sign makes it. A key other than the tenant's Tenant Agent
+// key, or an unknown purpose, is refused before any key operation.
+func (s *Service) Verify(ctx context.Context, tenantID string, purpose Purpose, keyID string, payload, sig []byte) error {
 	ctx, tenant, err := s.scope(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	input, err := signingInput(purpose, payload)
 	if err != nil {
 		return err
 	}
 	if keyID != SigningKeyFor(tenant) {
 		return fmt.Errorf("%w: %q", ErrForeignKey, keyID)
 	}
-	ok, err := s.keys.Verify(ctx, keyID, payload, sig, HashAlgorithm)
+	ok, err := s.keys.Verify(ctx, keyID, input, sig, HashAlgorithm)
 	if err != nil {
 		return fmt.Errorf("tenantagent: verify with %q: %w", keyID, err)
 	}
