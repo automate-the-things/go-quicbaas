@@ -133,27 +133,48 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 		return "", err
 	}
 	manifest.Reference = ref
-	manifest.ContentSize = int64(len(content))
-	// The pushed bytes are what clients digest and sign, so they are kept
-	// as a blob and served as-is rather than re-encoded.
-	if err := r.storage.StoreBlob(ctx, digest, content); err != nil {
+	return r.publishManifest(ctx, name, reference, manifest, content)
+}
+
+// publishManifest stores body as a blob under its sha256 (the pushed bytes
+// are what clients digest and sign, so they are served as-is), links it to
+// name, writes the digest record and then, only when reference is a tag,
+// the tag record LAST: a failed write never leaves a tag naming content
+// whose digest does not resolve. It holds the digest ref's lock, then the
+// tag ref's, across the record writes (the lock order DeleteManifest uses).
+func (r *Registry) publishManifest(ctx context.Context, name, reference string, manifest *ImageManifest, body []byte) (string, error) {
+	digest := sha256Digest(body)
+	digestRef := refJoin(name, digest)
+	unlockDigest := r.refLocks.lock(digestRef)
+	defer unlockDigest()
+	tagRef := ""
+	if !isDigestReference(reference) {
+		tagRef = refJoin(name, reference)
+		unlockTag := r.refLocks.lock(tagRef)
+		defer unlockTag()
+	}
+	return r.publishManifestLocked(ctx, name, tagRef, manifest, body)
+}
+
+// publishManifestLocked is publishManifest for a caller already holding the
+// digest ref's lock and, when tagRef is set, the tag ref's.
+func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef string, manifest *ImageManifest, body []byte) (string, error) {
+	digest := sha256Digest(body)
+	if err := r.storage.StoreBlob(ctx, digest, body); err != nil {
 		return "", err
 	}
 	if err := r.storage.LinkBlob(ctx, name, digest); err != nil {
 		return "", err
 	}
 	manifest.ContentDigest = digest
-	// A push of the same reference holds it across its no-overwrite
-	// check; this store waits for it rather than landing in between.
-	unlock := r.refLocks.lock(ref)
-	defer unlock()
-	if err := r.storage.StoreManifest(ctx, ref, manifest); err != nil {
-		return "", err
-	}
-	// Also store the raw manifest bytes under the digest reference so
-	// GET /v2/{name}/manifests/<sha256:...> works.
+	manifest.ContentSize = int64(len(body))
 	if err := r.storage.StoreManifest(ctx, refJoin(name, digest), manifest); err != nil {
 		return "", err
+	}
+	if tagRef != "" {
+		if err := r.storage.StoreManifest(ctx, tagRef, manifest); err != nil {
+			return "", err
+		}
 	}
 	return digest, nil
 }
@@ -206,7 +227,12 @@ func (r *Registry) DeleteManifest(ctx context.Context, name, reference string) e
 	}
 	// Deleting by digest deletes the content, so every tag that names it
 	// goes too. The whole repository is listed before anything is deleted:
-	// a listing that fails leaves every record in place.
+	// a listing that fails leaves every record in place. The digest ref's
+	// lock is held throughout (then each tag ref's, the order
+	// publishManifest uses), so no tag for this digest is published
+	// between the listing and the final delete.
+	unlock := r.refLocks.lock(refJoin(name, reference))
+	defer unlock()
 	var tags []string
 	cursor := ""
 	for {
