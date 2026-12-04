@@ -93,6 +93,10 @@ kubectl -n quicbaas create secret generic quicbaas-seal \
 Issue each Raft certificate for its replica's stable name,
 `quicbaas-<ordinal>.quicbaas-raft.quicbaas.svc.cluster.local`. Issue the server
 certificate for the names clients use, such as `quicbaas.quicbaas.svc`.
+The `cluster-domain` key of ConfigMap `quicbaas-identity` sets the cluster DNS
+domain (default `cluster.local`): on a cluster with another domain, set it, and
+use that domain in place of `cluster.local` in every Raft name and SAN in this
+guide.
 
 go-quicraft admits a founding member only by its identity. Without the
 `member-identities` key the cluster could not bootstrap, so the start command
