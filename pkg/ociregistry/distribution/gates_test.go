@@ -445,6 +445,22 @@ func TestAttestationChallengeRoute_IssuesNonceForIdentity(t *testing.T) {
 	require.NotEmpty(t, rec.Header().Get(HeaderRegistrySession))
 }
 
+func TestAttestationChallengeRoute_TooManyOutstandingChallengesIs429(t *testing.T) {
+	auth := newGateAuth(t, &gateAttestor{})
+	router := gateRouter(t, auth, ociregistry.DefaultAttestationConfig())
+
+	// The per-client cap is 16 outstanding challenges.
+	for i := 0; i < 16; i++ {
+		rec := serve(router, peerRequest(t, http.MethodPost, "/v2/_attestation/challenge", pusherID))
+		require.Equal(t, http.StatusOK, rec.Code, "challenge %d: %s", i, rec.Body.String())
+	}
+	rec := serve(router, peerRequest(t, http.MethodPost, "/v2/_attestation/challenge", pusherID))
+	requireOCIError(t, rec, http.StatusTooManyRequests, "TOOMANYREQUESTS")
+
+	rec = serve(router, peerRequest(t, http.MethodPost, "/v2/_attestation/challenge", otherID))
+	require.Equal(t, http.StatusOK, rec.Code, "another identity still gets a challenge: %s", rec.Body.String())
+}
+
 func TestNewAttestedGates_RefusesPCRsTheAuthHandlerDoesNotEnforce(t *testing.T) {
 	cfg := ociregistry.DefaultAttestationConfig()
 	cfg.RequiredPCRs = map[int][]byte{0: bytes.Repeat([]byte{0x01}, 32)}
