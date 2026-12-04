@@ -580,22 +580,27 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 	}
 	query.OwnerID = ownerID
 
-	jobs, _, err := a.scheduler.ListJobsWithCursor(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-
+	// Read every page: the key's job may follow other keys' jobs.
 	result := make(map[uint64]time.Time)
-	for _, job := range jobs {
-		var payload gracePeriodPayload
-		if json.Unmarshal(job.Payload, &payload) != nil {
-			continue
+	for {
+		jobs, next, err := a.scheduler.ListJobsWithCursor(ctx, query)
+		if err != nil {
+			return nil, err
 		}
-		if payload.KeyID == keyID {
-			result[payload.Version] = job.LastRun
+		for _, job := range jobs {
+			var payload gracePeriodPayload
+			if json.Unmarshal(job.Payload, &payload) != nil {
+				continue
+			}
+			if payload.KeyID == keyID {
+				result[payload.Version] = job.LastRun
+			}
 		}
+		if next == "" || len(jobs) == 0 {
+			return result, nil
+		}
+		query.Cursor = next
 	}
-	return result, nil
 }
 
 // Compile-time interface satisfaction checks.
