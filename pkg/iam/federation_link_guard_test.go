@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1124,10 +1125,14 @@ func TestLinkAudit_LoginLinkWriteAndProvisionOnly(t *testing.T) {
 		h, user := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
 		h.manager.linkStorage = failingCreateLinkStorage{h.manager.linkStorage}
 		l := captureLinkAudit(h.manager)
+		rolesBefore := userRoleIDList(t, h, user)
 		if _, err := runLinkByEmailLogin(t, h); err == nil {
 			t.Fatal("HandleCallback = nil, want refusal")
 		}
 		assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalLinkWrite, user, "idp|user-1")
+		if got := userRoleIDList(t, h, user); strings.Join(got, ",") != strings.Join(rolesBefore, ",") {
+			t.Fatalf("roles after a refused link = %v, want %v", got, rolesBefore)
+		}
 	})
 	t.Run("provision-only provider refuses an unverified email without a link event", func(t *testing.T) {
 		h, _ := newLinkByEmailHarness(t, accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}})
@@ -1148,6 +1153,81 @@ func TestLinkAudit_LoginLinkWriteAndProvisionOnly(t *testing.T) {
 			t.Fatalf("link audit events = %d, want 0", len(events))
 		}
 	})
+}
+
+// userRoleIDList returns the user's role IDs, sorted.
+func userRoleIDList(t *testing.T, h *callbackHarness, user *User) []string {
+	t.Helper()
+	ids, err := h.manager.userRoleIDs(h.ctx, h.provider.TenantID, user.ID)
+	if err != nil {
+		t.Fatalf("read roles: %v", err)
+	}
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// failNthUpdateUserStorage fails only the failOn-th UpdateUser call.
+type failNthUpdateUserStorage struct {
+	UserStorage
+	mu     sync.Mutex
+	calls  int
+	failOn int
+}
+
+func (s *failNthUpdateUserStorage) UpdateUser(ctx context.Context, user *User) error {
+	s.mu.Lock()
+	s.calls++
+	fail := s.calls == s.failOn
+	s.mu.Unlock()
+	if fail {
+		return errors.New("user store down")
+	}
+	return s.UserStorage.UpdateUser(ctx, user)
+}
+
+// TestCallback_RoleSyncFailureRestoresRoles: a claim-mapped sync that fails
+// part-way leaves the account with its roles from before the login and
+// without the link.
+func TestCallback_RoleSyncFailureRestoresRoles(t *testing.T) {
+	h := newCallbackHarness(t, []GroupRoleMapping{{Group: "engineers", RoleID: "role-b"}}, nil)
+	roleA, err := h.identityStore.CreateRole(h.ctx, h.provider.TenantID, CreateRoleOptions{ID: "role-a", Name: "role-a"})
+	if err != nil {
+		t.Fatalf("create role-a: %v", err)
+	}
+	h.manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
+	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
+		ID:       "alice",
+		Email:    "alice@acme.com",
+		Username: "alice",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	if err := h.identityStore.AssignRole(h.ctx, h.provider.TenantID, user.ID, "role-a"); err != nil {
+		t.Fatalf("assign role-a: %v", err)
+	}
+	l := captureLinkAudit(h.manager)
+
+	// Revoking role-a succeeds; assigning role-b fails.
+	h.identityStore.userStorage = &failNthUpdateUserStorage{UserStorage: h.identityStore.userStorage, failOn: 2}
+
+	stateToken, nonce := h.begin(t)
+	h.idp.idTokenFn = func(issuer string) string {
+		return h.idp.signedIDToken(issuer, nonce, func(c jwt.MapClaims) { c["groups"] = []string{"engineers"} })
+	}
+	res, err := h.manager.HandleCallback(h.ctx, stateToken, "auth-code")
+	if err == nil {
+		t.Fatal("HandleCallback = nil, want the role sync error")
+	}
+	assertNoLinkByEmail(t, h, user, res)
+	if got := userRoleIDList(t, h, user); strings.Join(got, ",") != "role-a" {
+		t.Fatalf("roles after a failed sync = %v, want [role-a]", got)
+	}
+	assertOneLinkEvent(t, l, AuditOutcomeFailure, linkRefusalRoleSync, user, "idp|user-1")
 }
 
 func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
