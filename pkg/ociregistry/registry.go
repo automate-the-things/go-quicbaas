@@ -808,6 +808,12 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 		if err != nil {
 			return nil, err
 		}
+		// The envelope's digest is metadata the envelope carries; only a
+		// hash of the plaintext proves the layer is the one the manifest
+		// names.
+		if got := sha256Digest(layer.Content); got != d.Digest {
+			return nil, DigestMismatchError{Expected: d.Digest, Actual: got}
+		}
 		img.Layers = append(img.Layers, *layer)
 	}
 	return img, nil

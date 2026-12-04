@@ -58,13 +58,13 @@ func NewRegistryHandler(cfg RegistryHandlerConfig) (http.Handler, error) {
 	if cfg.Attestation != nil {
 		att = *cfg.Attestation
 	}
-	gates, err := NewAttestedGates(cfg.Identity, cfg.Auth, att)
-	if err != nil {
-		return nil, err
-	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.Default()
+	}
+	gates, err := newAttestedGates(cfg.Identity, cfg.Auth, att, logger)
+	if err != nil {
+		return nil, err
 	}
 	root := mux.NewRouter()
 	if att.RequireAttestation {

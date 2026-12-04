@@ -345,6 +345,37 @@ func TestAttestedGates_SessionReauthorizesEachRequest(t *testing.T) {
 	requireOCIError(t, serve(errRouter, onSession(http.MethodPut, "/v2/repo/manifests/latest", errSID)), http.StatusForbidden, "DENIED")
 }
 
+func TestAttestedGates_RefusalDetailIsNotLeaked(t *testing.T) {
+	const sentinel = "policy engine down"
+
+	// Identity-only gate: AuthorizeIdentity fails with the policy error.
+	idRouter := gateRouter(t, newGateAuthWithPolicy(t, &gateAttestor{}, errOnWritePolicy{}),
+		ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+	rec := serve(idRouter, peerRequest(t, http.MethodPut, "/v2/repo/manifests/latest", pusherID))
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
+	require.NotContains(t, rec.Body.String(), sentinel)
+	require.Contains(t, rec.Body.String(), "access denied")
+
+	// Attested gate: Authorize on a session fails with the policy error.
+	auth := newGateAuthWithPolicy(t, &gateAttestor{}, errOnWritePolicy{})
+	router := gateRouter(t, auth, ociregistry.DefaultAttestationConfig())
+	sid := attest(t, router, auth)
+	req := peerRequest(t, http.MethodPut, "/v2/repo/manifests/latest", pusherID)
+	req.Header.Set(HeaderRegistrySession, sid)
+	rec = serve(router, req)
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
+	require.NotContains(t, rec.Body.String(), sentinel)
+	require.Contains(t, rec.Body.String(), "access denied")
+
+	// An unknown session gets a fixed reason, not the lookup error.
+	req = peerRequest(t, http.MethodGet, "/v2/", pusherID)
+	req.Header.Set(HeaderRegistrySession, "no-such-session")
+	rec = serve(router, req)
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
+	require.Contains(t, rec.Body.String(), "session is not valid")
+	require.NotContains(t, rec.Body.String(), "no-such-session")
+}
+
 func TestAttestedGates_EvidenceForOtherIdentityIs403(t *testing.T) {
 	auth := newGateAuth(t, &gateAttestor{})
 	router := gateRouter(t, auth, ociregistry.DefaultAttestationConfig())

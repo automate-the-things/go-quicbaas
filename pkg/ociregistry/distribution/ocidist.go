@@ -323,7 +323,8 @@ func (h *OCIDistHandlers) versionCheck(w http.ResponseWriter, r *http.Request) {
 func (h *OCIDistHandlers) catalog(w http.ResponseWriter, r *http.Request) {
 	repos, err := h.backend.ListRepositories(r.Context(), 0)
 	if err != nil {
-		writeOCIError(w, http.StatusInternalServerError, "STORAGE_ERROR", err.Error())
+		h.logger.Error("oci: list repositories", "error", err)
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"repositories": repos})
@@ -333,7 +334,17 @@ func (h *OCIDistHandlers) listTags(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 	tags, err := h.backend.ListTags(r.Context(), name)
 	if err != nil {
-		writeOCIError(w, http.StatusNotFound, "NAME_UNKNOWN", err.Error())
+		var badName ociregistry.InvalidRepositoryNameError
+		switch {
+		case ociregistry.IsNotFound(err):
+			writeOCIError(w, http.StatusNotFound, "NAME_UNKNOWN", "repository name not known to registry")
+			return
+		case errors.As(err, &badName):
+			writeOCIError(w, http.StatusBadRequest, "NAME_INVALID", "invalid repository name")
+			return
+		}
+		h.logger.Error("oci: list tags", "name", name, "error", err)
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -368,7 +379,7 @@ func (h *OCIDistHandlers) listReferrers(w http.ResponseWriter, r *http.Request) 
 	refs, err := h.backend.ListReferrers(r.Context(), vars["name"], digest, artifactType)
 	if err != nil {
 		h.logger.Error("oci: list referrers", "name", vars["name"], "digest", digest, "error", err)
-		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 		return
 	}
 	if refs == nil {
@@ -383,7 +394,8 @@ func (h *OCIDistHandlers) listReferrers(w http.ResponseWriter, r *http.Request) 
 		Manifests:     refs,
 	})
 	if err != nil {
-		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+		h.logger.Error("oci: encode referrers", "name", vars["name"], "digest", digest, "error", err)
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
 		return
 	}
 	w.Header().Set("Content-Type", imageIndexMediaType)

@@ -165,6 +165,9 @@ func (f *fakeOCIBackend) ListRepositories(_ context.Context, _ int) ([]string, e
 }
 
 func (f *fakeOCIBackend) ListTags(_ context.Context, name string) ([]string, error) {
+	if f.failList != nil {
+		return nil, f.failList
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []string
@@ -175,7 +178,7 @@ func (f *fakeOCIBackend) ListTags(_ context.Context, name string) ([]string, err
 		}
 	}
 	if len(out) == 0 {
-		return nil, &MessageError{Msg: "name unknown"}
+		return nil, ociregistry.ImageNotFoundError{Reference: name}
 	}
 	return out, nil
 }
@@ -263,6 +266,48 @@ func do(router http.Handler, method, target string, body []byte, header map[stri
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+// backendSentinel is error text a backend failure carries that must never
+// reach a client.
+const backendSentinel = "sentinel: /var/lib/registry/objects unreachable"
+
+func TestCatalog_BackendErrorIsNotLeaked(t *testing.T) {
+	backend := newFakeOCIBackend()
+	backend.failList = errors.New(backendSentinel)
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+
+	rec := do(router, http.MethodGet, "/v2/_catalog", nil, nil)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), `"UNKNOWN"`)
+	require.NotContains(t, rec.Body.String(), backendSentinel)
+}
+
+func TestListTags_BackendErrorIsNotLeaked(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+
+	rec := do(router, http.MethodGet, "/v2/apps/missing/tags/list", nil, nil)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.Contains(t, rec.Body.String(), "NAME_UNKNOWN")
+
+	backend.failList = errors.New(backendSentinel)
+	rec = do(router, http.MethodGet, "/v2/apps/web/tags/list", nil, nil)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), `"UNKNOWN"`)
+	require.NotContains(t, rec.Body.String(), backendSentinel)
+}
+
+func TestListReferrers_BackendErrorIsNotLeaked(t *testing.T) {
+	backend := newFakeOCIBackend()
+	backend.failList = errors.New(backendSentinel)
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	rec := do(router, http.MethodGet, "/v2/apps/web/referrers/"+digest, nil, nil)
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+	require.Contains(t, rec.Body.String(), `"UNKNOWN"`)
+	require.NotContains(t, rec.Body.String(), backendSentinel)
 }
 
 func sha256Of(b []byte) string {
@@ -462,7 +507,8 @@ func TestOCIDist_ManifestErrors(t *testing.T) {
 		defer func() { backend.failList = nil }()
 		rec := do(router, http.MethodGet, "/v2/_catalog", nil, nil)
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
-		assert.Contains(t, rec.Body.String(), "STORAGE_ERROR")
+		assert.Contains(t, rec.Body.String(), "UNKNOWN")
+		assert.NotContains(t, rec.Body.String(), "storage offline")
 	})
 }
 
