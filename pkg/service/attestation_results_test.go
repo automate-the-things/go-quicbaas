@@ -29,10 +29,11 @@ func TestAttestationResults_RecordsEveryAppraisal(t *testing.T) {
 		t.Fatalf("Latest = %+v, %v, %v", rec, found, err)
 	}
 
-	// A later failing appraisal replaces the latest result.
+	// A later appraisal whose quote does not verify proves no possession of
+	// the key, so it does not replace the latest result (Codex round-6 P1).
 	w.appraise(t, w.pcrs, nonce, []byte("other-nonce"))
-	if rec, _, _ = results.Latest(w.ctx, w.ak.CertificatePEM()); rec.Result.Verified || !rec.Result.CryptographicFailure {
-		t.Fatalf("the latest result must be the forged appraisal: %+v", rec.Result)
+	if rec, _, _ = results.Latest(w.ctx, w.ak.CertificatePEM()); !rec.Result.Verified || rec.Result.CryptographicFailure {
+		t.Fatalf("an unverified quote must not replace the latest result: %+v", rec.Result)
 	}
 	list, err := results.List(w.ctx)
 	if err != nil || len(list) != 1 {

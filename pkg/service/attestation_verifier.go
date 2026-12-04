@@ -935,10 +935,17 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 			result.Verified = false
 		}
 	}
-	// The result is the go-xkms attestation result: it is recorded before
-	// it is returned, so a reported appraisal is never missing from it.
-	if err := recordAttestationResult(ctx, store, req.AKCertificatePEM, result); err != nil {
-		return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
+	// The result is the go-xkms attestation result. It is recorded as the
+	// attestation key's latest before it is returned only when the quote
+	// verified: the AK chained to an ak-root and signed the quote, which
+	// proves possession of the key. Evidence that did not prove it is
+	// returned to the caller but leaves the key's reported state untouched,
+	// so a caller holding only a host's public AK certificate cannot
+	// replace that host's report.
+	if quote != nil {
+		if err := recordAttestationResult(ctx, store, req.AKCertificatePEM, result); err != nil {
+			return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
+		}
 	}
 	return result, divergences, launchDivergences, nil
 }
