@@ -834,6 +834,14 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 			return result, nil
 		}
 
+		// A backup with no shards restores nothing; RestoreBackup refuses
+		// it, so it is not valid. The object checksum matched, so
+		// ChecksumValid stays as it is.
+		if len(backup.Shards) == 0 {
+			result.Valid = false
+			result.Errors = append(result.Errors, "backup holds no shards")
+		}
+
 		// Verify checksums for each shard
 		for shardID, snapshot := range backup.Shards {
 			if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
@@ -861,6 +869,14 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 			result.Message = "Failed to decode backup structure"
 			result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
 			return result, nil
+		}
+
+		// A backup with no shards restores nothing; RestoreBackup refuses
+		// it, so it is not valid. The object checksum matched, so
+		// ChecksumValid stays as it is.
+		if len(backup.Shards) == 0 {
+			result.Valid = false
+			result.Errors = append(result.Errors, "backup holds no shards")
 		}
 
 		// Verify checksums for each shard
