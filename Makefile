@@ -2407,7 +2407,8 @@ integration-test-cluster-failover: ## Prove one build, formation, smoke and lead
 	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
 	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
 	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_OneBuildFormsAndServes$$' ./test/integration/cluster/ || exit $$?; \
-	. "$$STATE_FILE"; \
+	DEPLOYMENT_PROOF_LEADER_NODE_ID=$$(sed -n 's/^DEPLOYMENT_PROOF_LEADER_NODE_ID=//p' "$$STATE_FILE"); \
+	case "$$DEPLOYMENT_PROOF_LEADER_NODE_ID" in 1|2|3) ;; *) echo "$(RED)Error: $$STATE_FILE records leader node '$$DEPLOYMENT_PROOF_LEADER_NODE_ID', not 1, 2 or 3$(NC)"; exit 1;; esac; \
 	echo "$(YELLOW)Stopping platform-shard leader quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE stop quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID || exit 1; \
 	echo "$(YELLOW)After leader stop: the survivors elect a leader, keep the data and accept writes...$(NC)"; \
