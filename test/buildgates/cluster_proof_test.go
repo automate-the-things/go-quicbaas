@@ -189,6 +189,7 @@ func TestClusterFailoverTargetLogsInAsTheFixtureAdmin(t *testing.T) {
 		`export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt";`,
 		`export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key";`,
 		`export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt";`,
+		`export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs";`,
 	} {
 		i := strings.Index(recipe, export)
 		if i < 0 {
