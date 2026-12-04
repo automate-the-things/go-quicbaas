@@ -100,6 +100,19 @@ func (f *fakeOCIBackend) BlobExists(_ context.Context, name, digest string) (boo
 	return ok, nil
 }
 
+func (f *fakeOCIBackend) BlobSize(_ context.Context, name, digest string) (int64, error) {
+	if err := f.failGet; err != nil {
+		return 0, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.blobs[blobRepoKey(name, digest)]
+	if !ok {
+		return 0, ociregistry.BlobNotFoundError{Digest: digest}
+	}
+	return int64(len(b)), nil
+}
+
 func (f *fakeOCIBackend) PutManifest(_ context.Context, name, reference, mediaType string, content []byte) (string, error) {
 	if f.failPut != nil {
 		return "", f.failPut
