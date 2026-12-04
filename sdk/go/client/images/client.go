@@ -228,7 +228,7 @@ func (c *Client) do(ctx context.Context, req request) (*http.Response, error) {
 	} else if sid := c.Session(); sid != "" {
 		hr.Header.Set(HeaderRegistrySession, sid)
 	}
-	resp, err := c.http.Do(hr)
+	resp, err := c.originBoundClient().Do(hr)
 	if err != nil {
 		return nil, fmt.Errorf("images: %s %s: %w", req.method, u.Path, err)
 	}
@@ -236,10 +236,47 @@ func (c *Client) do(ctx context.Context, req request) (*http.Response, error) {
 		defer func() { _ = resp.Body.Close() }()
 		return nil, registryError(resp)
 	}
-	if sid := resp.Header.Get(HeaderRegistrySession); sid != "" {
+	// Only the registry's own origin may change the session: a redirect
+	// target elsewhere does not.
+	if sid := resp.Header.Get(HeaderRegistrySession); sid != "" && resp.Request != nil && c.sameOrigin(resp.Request.URL) {
 		c.setSession(sid)
 	}
 	return resp, nil
+}
+
+// maxRedirects is how many redirects a request follows when the caller's
+// HTTP client sets no CheckRedirect, as net/http's default policy.
+const maxRedirects = 10
+
+// originBoundClient is a shallow copy of the client's HTTP client whose
+// redirect policy strips the registry session and attestation evidence
+// from a redirect that leaves the registry's origin (scheme and host),
+// so a blob redirect to other storage never carries the credentials.
+// The caller's own CheckRedirect, if any, still decides whether to
+// follow.
+func (c *Client) originBoundClient() *http.Client {
+	hc := *c.http
+	next := c.http.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !c.sameOrigin(req.URL) {
+			req.Header.Del(HeaderRegistrySession)
+			req.Header.Del(HeaderAttestationEvidence)
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		return nil
+	}
+	return &hc
+}
+
+// sameOrigin reports whether u has the registry base URL's scheme and
+// host.
+func (c *Client) sameOrigin(u *url.URL) bool {
+	return u != nil && strings.EqualFold(u.Scheme, c.base.Scheme) && strings.EqualFold(u.Host, c.base.Host)
 }
 
 // registryError turns a non-2xx response into a *RegistryError.

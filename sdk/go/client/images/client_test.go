@@ -15,7 +15,9 @@ package images
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -366,6 +368,74 @@ func TestClient_WithSession(t *testing.T) {
 	require.Equal(t, "known", c.Session())
 	require.NoError(t, c.Ping(context.Background()))
 }
+
+// TestClient_RedirectKeepsSessionOnOrigin checks that a blob GET the
+// registry redirects to another origin carries neither the session nor
+// attestation evidence, and that the other origin cannot replace the
+// session; a same-origin redirect keeps the session header.
+func TestClient_RedirectKeepsSessionOnOrigin(t *testing.T) {
+	blob := []byte("redirected blob")
+	sum := sha256.Sum256(blob)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+
+	var otherSession, otherEvidence atomic.Value
+	otherSession.Store("unset")
+	otherEvidence.Store("unset")
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherSession.Store(r.Header.Get(HeaderRegistrySession))
+		otherEvidence.Store(r.Header.Get(HeaderAttestationEvidence))
+		w.Header().Set(HeaderRegistrySession, "stolen")
+		_, _ = w.Write(blob)
+	}))
+	t.Cleanup(other.Close)
+
+	var sameOriginSession atomic.Value
+	sameOriginSession.Store("unset")
+	var registry *httptest.Server
+	registry = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/blobs/"+digest) && r.URL.Query().Get("local") == "":
+			if r.Header.Get("X-Test-Same-Origin") != "" {
+				http.Redirect(w, r, registry.URL+r.URL.Path+"?local=1", http.StatusTemporaryRedirect)
+				return
+			}
+			http.Redirect(w, r, other.URL+"/storage/blob", http.StatusTemporaryRedirect)
+		case r.URL.Query().Get("local") == "1":
+			sameOriginSession.Store(r.Header.Get(HeaderRegistrySession))
+			_, _ = w.Write(blob)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(registry.Close)
+
+	c, err := NewClient(registry.URL, WithSession("known"), WithHTTPClient(registry.Client()))
+	require.NoError(t, err)
+	got, err := c.GetBlob(context.Background(), "team/app", digest)
+	require.NoError(t, err)
+	require.Equal(t, blob, got)
+	require.Equal(t, "", otherSession.Load(), "the session reached another origin")
+	require.Equal(t, "", otherEvidence.Load(), "attestation evidence reached another origin")
+	require.Equal(t, "known", c.Session(), "another origin replaced the session")
+
+	// A same-origin redirect keeps the session header. The marker header
+	// is not a credential, so it survives the redirect.
+	sameOrigin := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Header.Set("X-Test-Same-Origin", "1")
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	c2, err := NewClient(registry.URL, WithSession("known"), WithHTTPClient(sameOrigin))
+	require.NoError(t, err)
+	got, err = c2.GetBlob(context.Background(), "team/app", digest)
+	require.NoError(t, err)
+	require.Equal(t, blob, got)
+	require.Equal(t, "known", sameOriginSession.Load())
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestClient_NewClient(t *testing.T) {
 	for _, bad := range []string{"", "registry.example/v2", "/relative", "ftp://registry.example", "://bad"} {
