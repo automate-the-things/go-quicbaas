@@ -358,7 +358,7 @@ func (s *Storage) DeleteJob(ctx context.Context, id uint64, tenantID string) err
 	}
 	if tenantID != "" {
 		if err := s.kv.Delete(ctx, keyForTenantJobIndex(id, tenantID)); err != nil && !dberrors.IsNotFound(err) {
-			return &scheduler.ErrStorageError{Op: "DeleteJob.index", Cause: err}
+			return &scheduler.JobDeleteIncompleteError{Cause: &scheduler.ErrStorageError{Op: "DeleteJob.index", Cause: err}}
 		}
 	}
 
