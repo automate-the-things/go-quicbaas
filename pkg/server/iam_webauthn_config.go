@@ -29,13 +29,40 @@ import (
 // canonicalised to "localhost" so the derived WebAuthn RP ID is a registrable
 // domain rather than an IP literal (which browsers reject). Binding still uses
 // the configured Server.Host; only the advertised URL is normalised.
+// advertisedRESTHost returns the host advertised in URLs that point at this
+// node's REST listener. An explicit server.host is always kept. When
+// server.host is unset, a wildcard or loopback, and every enabled listener
+// binds the same concrete host, that bind host is advertised instead, since
+// the node is reachable there and not on loopback.
+func advertisedRESTHost(cfg *config.Config) string {
+	host := cfg.Server.Host
+	if !unroutableAdvertisedHost(host) || !cfg.NetworkServing() {
+		return host
+	}
+	bind, _, ok := cfg.Server.NodeListenHost()
+	if !ok || unroutableAdvertisedHost(bind) {
+		return host
+	}
+	return bind
+}
+
+// unroutableAdvertisedHost reports whether host is empty, a wildcard or a
+// loopback, which a remote client cannot use to reach this node.
+func unroutableAdvertisedHost(host string) bool {
+	switch host {
+	case "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost":
+		return true
+	}
+	return false
+}
+
 func issuerURLFromConfig(cfg *config.Config) string {
 	scheme := "http"
 	if cfg.Security.TLSEnabled {
 		scheme = "https"
 	}
 
-	host := cfg.Server.Host
+	host := advertisedRESTHost(cfg)
 	switch host {
 	case "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost":
 		host = "localhost"
