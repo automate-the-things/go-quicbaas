@@ -427,10 +427,9 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 // ErrLinkTargetIneligible; a failed delete is named in the returned error.
 func (m *DefaultFederationManager) recheckLinkTarget(ctx context.Context, tenantID string, user *User, provider *ExternalProvider, identity *FederatedIdentity, op string) error {
 	var guardErr error
-	switch {
-	case m.linkGuard == nil:
+	if m.linkGuard == nil {
 		guardErr = &linkTargetRefusalError{Reason: linkRefusalNoGuard}
-	default:
+	} else {
 		current, err := m.identityStore.GetUser(ctx, tenantID, user.ID)
 		if err != nil || current == nil {
 			guardErr = &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
