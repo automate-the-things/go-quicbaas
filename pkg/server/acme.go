@@ -95,7 +95,7 @@ func (s *Server) acmeBaseURI() string {
 	if !s.config.Server.REST.Enabled || s.config.Server.REST.Port <= 0 {
 		return ""
 	}
-	host := s.config.Server.Host
+	host := advertisedRESTHost(s.config)
 	if host == "" || host == "0.0.0.0" {
 		host = "localhost"
 	}
