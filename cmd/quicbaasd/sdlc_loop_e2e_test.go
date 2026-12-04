@@ -309,8 +309,11 @@ func (f *e2eForge) GetTag(_ context.Context, repo sdlc.RepoRef, tag string) (*sd
 func (f *e2eForge) CreatePullRequest(_ context.Context, _ sdlc.RepoRef, spec sdlc.PullRequestSpec) (*sdlc.ForgePullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A real forge reports who opened a pull request; the merge gate counts no approval without it.
 	pr := &sdlc.ForgePullRequest{Number: f.nextPR, Title: spec.Title, Body: spec.Body, State: "open", HeadRef: spec.HeadRef, BaseRef: spec.BaseRef,
-		URL: "http://forge.e2e/pulls/" + strconv.Itoa(f.nextPR), HeadSHA: f.headOf(spec.HeadRef)}
+		URL: "http://forge.e2e/pulls/" + strconv.Itoa(f.nextPR), HeadSHA: f.headOf(spec.HeadRef),
+		Author: "quicbaas-agent",
+	}
 	f.prs[pr.Number] = pr
 	f.nextPR++
 	switch f.verdictOnOpen {
