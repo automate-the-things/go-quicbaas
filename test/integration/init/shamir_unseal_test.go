@@ -143,3 +143,46 @@ func runCeremonyCLI(ctx context.Context, t *testing.T, cliBinary string, ports P
 	}
 	t.Logf("shamir ceremony step %q:\n%s", step, out)
 }
+
+// TestShamirCeremony_SealedThenServes covers the shamir cells over MCP and
+// QUIC: a shamir node boots sealed and serves only the REST ceremony surface,
+// so nothing listens on its MCP port and nothing is bound on its QUIC port.
+// The M-of-N ceremony then unseals it, and the transport under test comes up.
+func TestShamirCeremony_SealedThenServes(t *testing.T) {
+	requireIntegrationGate(t)
+	daemonBinary := resolveDaemonBinary(t)
+	cliBinary := resolveCLIBinary(t)
+
+	for _, transport := range []string{"mcp", "quic"} {
+		t.Run(transport, func(t *testing.T) {
+			dataDir := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+			defer cancel()
+
+			if out, err := runShamirInit(ctx, daemonBinary, dataDir); err != nil {
+				t.Fatalf("shamir init failed: %v\noutput:\n%s", err, out)
+			}
+
+			ports := allocPortBundle(t, transport, dataDir)
+			daemon := startDaemon(t, daemonBinary, dataDir, "shamir", transport, ports)
+			// The sealed window serves REST: wait for it, not for the
+			// transport under test, which must stay down until unsealed.
+			if err := waitForTransportReady(ctx, t, daemon, "rest", ports, dataDir); err != nil {
+				t.Fatalf("sealed daemon never became reachable over REST: %v", err)
+			}
+
+			switch transport {
+			case "mcp":
+				requireMCPRefusedWhileSealed(t, ports)
+			case "quic":
+				requireQUICRefusedWhileSealed(ctx, t, ports)
+			}
+
+			unsealShamirByCeremony(ctx, t, cliBinary, ports, dataDir)
+
+			if err := waitForTransportReady(ctx, t, daemon, transport, ports, dataDir); err != nil {
+				t.Fatalf("unsealed daemon never served %s: %v", transport, err)
+			}
+		})
+	}
+}
