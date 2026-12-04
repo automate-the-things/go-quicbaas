@@ -4,7 +4,10 @@
 // a caller of the public object API cannot claim them.
 package objectscope
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // RegistryScope is the owner recorded on objects the OCI registry stores.
 // The object service shows such objects only to requests that carry the
@@ -23,4 +26,25 @@ func WithRegistryScope(ctx context.Context) context.Context {
 func IsRegistryScope(ctx context.Context) bool {
 	v, _ := ctx.Value(scopeKey{}).(bool)
 	return v
+}
+
+// registryKeyPrefixes are the object-key prefixes of the registry's entity
+// types (pkg/ociregistry pins them to its constants).
+var registryKeyPrefixes = []string{
+	"registry_blob:",
+	"registry_blob_repo:",
+	"registry_manifest:",
+	"registry_tag:",
+	"registry_session:",
+}
+
+// IsRegistryKey reports whether key is one of the registry's object keys,
+// which only the registry scope may address.
+func IsRegistryKey(key string) bool {
+	for _, p := range registryKeyPrefixes {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
 }

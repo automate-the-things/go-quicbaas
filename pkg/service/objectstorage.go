@@ -234,11 +234,26 @@ func (s *objectStorageService) deleteSuperseded(ctx context.Context, key string,
 func tenantMayAccess(reqTenant, entryTenant string) bool {
 	if entryTenant == objectscope.RegistryScope || reqTenant == objectscope.RegistryScope {
 		// Registry objects are visible only to the registry's own client,
-		// not even to the system scope; the registry sees nothing else that
-		// belongs to a tenant.
-		return reqTenant == entryTenant || (reqTenant == objectscope.RegistryScope && entryTenant == "")
+		// not even to the system scope; the registry sees nothing else, not
+		// even unowned entries, which an ordinary writer could have planted.
+		return reqTenant == entryTenant
 	}
 	return reqTenant == "" || entryTenant == "" || entryTenant == reqTenant
+}
+
+// refuseRegistryKeys refuses a registry object key addressed by any caller
+// but the registry scope, so an ordinary writer can neither read registry
+// data nor claim a key the registry will create later.
+func refuseRegistryKeys(tenantID, op string, keys ...string) error {
+	if tenantID == objectscope.RegistryScope {
+		return nil
+	}
+	for _, key := range keys {
+		if objectscope.IsRegistryKey(key) {
+			return api.NewCrossTenantAccessError(op)
+		}
+	}
+	return nil
 }
 
 func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequest) (*PutObjectResponse, error) {
@@ -259,6 +274,9 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.PutObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.PutObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -488,6 +506,9 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.GetObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -632,6 +653,9 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.DeleteObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -727,6 +751,9 @@ func (s *objectStorageService) HeadObject(ctx context.Context, req *HeadObjectRe
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.HeadObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.HeadObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1161,6 +1188,9 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.CopyObject", req.SourceKey, req.DestinationKey); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1239,6 +1269,9 @@ func (s *objectStorageService) ReplicateObject(ctx context.Context, req *Replica
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.ReplicateObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.ReplicateObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1397,6 +1430,9 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.MigrateObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1495,6 +1531,9 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.ArchiveObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.ArchiveObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1635,6 +1674,9 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.RestoreObject", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1750,6 +1792,9 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.VerifyObject", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.VerifyObject", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -1902,6 +1947,9 @@ func (s *objectStorageService) SetObjectPolicy(ctx context.Context, req *SetObje
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.SetObjectPolicy", req.Key); err != nil {
+		return nil, err
+	}
 	req.TenantID = tenantID
 
 	if err := s.checkClosed(); err != nil {
@@ -1964,6 +2012,9 @@ func (s *objectStorageService) GetObjectPolicy(ctx context.Context, req *GetObje
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.GetObjectPolicy", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.GetObjectPolicy", req.Key); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2275,6 +2326,14 @@ func (s *objectStorageService) BatchPutObjects(ctx context.Context, req *BatchPu
 	if err != nil {
 		return nil, err
 	}
+	for _, obj := range req.Objects {
+		if obj == nil {
+			continue
+		}
+		if err := refuseRegistryKeys(tenantID, "objectStorage.BatchPutObjects", obj.Key); err != nil {
+			return nil, err
+		}
+	}
 	req.TenantID = tenantID
 
 	results := make([]*BatchPutResult, 0, len(req.Objects))
@@ -2327,6 +2386,9 @@ func (s *objectStorageService) BatchGetObjects(ctx context.Context, req *BatchGe
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.BatchGetObjects", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchGetObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
@@ -2382,6 +2444,9 @@ func (s *objectStorageService) BatchDeleteObjects(ctx context.Context, req *Batc
 
 	tenantID, err := objectStorageTenant(ctx, "objectStorage.BatchDeleteObjects", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseRegistryKeys(tenantID, "objectStorage.BatchDeleteObjects", req.Keys...); err != nil {
 		return nil, err
 	}
 	req.TenantID = tenantID
