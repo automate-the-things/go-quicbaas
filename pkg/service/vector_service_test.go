@@ -3065,3 +3065,45 @@ func TestPerformIndexRebuild_WriteDuringRebuildIsKept(t *testing.T) {
 	defer svc.indexMu.RUnlock()
 	assert.Empty(t, svc.rebuildLogs, "the rebuild deregisters its log")
 }
+
+func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
+	const scoped = "tenant/acme/docs"
+	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, nil
+		}
+		return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}, {ID: 3, Embedding: []float32{7, 8, 9}}}, nil
+	}
+	replacement := newMapVectorIndex()
+	replacement.insertHook = func(id uint64) error {
+		if id == 2 {
+			return errors.New("dimension mismatch")
+		}
+		return nil
+	}
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		return replacement, nil
+	}}
+	job := &RebuildJobState{JobID: "je", Namespace: scoped, Tenant: "acme", InProgress: true, TotalVectors: 3, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["je"] = job
+	svc.jobMu.Unlock()
+
+	acmeCtx := tenantctx.WithTenant(context.Background(), "acme")
+	err := svc.performIndexRebuild(acmeCtx, "je", scoped, nil)
+	require.Error(t, err)
+	var qbErr *qbErrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+	assert.Equal(t, "vector.performIndexRebuild", qbErr.Op)
+
+	progress, err := svc.GetRebuildProgress(acmeCtx, &GetRebuildProgressRequest{JobID: "je"})
+	require.NoError(t, err)
+	assert.Equal(t, "failed", progress.Status)
+	assert.Equal(t, uint64(1), progress.VectorsProcessed, "only the inserted vector counts")
+
+	svc.indexMu.RLock()
+	defer svc.indexMu.RUnlock()
+	assert.Same(t, oldIndex, svc.indexes[vectorIndexKey("acme", scoped)])
+}
