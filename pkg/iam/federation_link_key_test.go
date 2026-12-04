@@ -1475,3 +1475,98 @@ func TestLinkKeyCover_BackendDeleteLink_IndexDeleteErrorKeepsRecord(t *testing.T
 	require.ErrorIs(t, err, ErrLinkNotFound)
 	require.NoError(t, store.CreateLink(ctx, testLink("acme", 2, "l-y", "p", "x")))
 }
+
+// TestEmailLink_RefusedLinkKeepsRoles pins that an email link whose link
+// write is refused leaves the user's roles as they were.
+func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
+	ctx := context.Background()
+	inner := NewMemoryProviderStorage()
+	wrapper := &changingProviderStorage{ProviderStorage: inner}
+	links := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, wrapper, links)
+
+	roleA, err := identityStore.CreateRole(ctx, "tenant1", CreateRoleOptions{ID: "role-a", Name: "role-a"})
+	require.NoError(t, err)
+	roleB, err := identityStore.CreateRole(ctx, "tenant1", CreateRoleOptions{ID: "role-b", Name: "role-b"})
+	require.NoError(t, err)
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: "linkable@example.com", Username: "linkable"})
+	require.NoError(t, err)
+	require.NoError(t, identityStore.AssignRole(ctx, "tenant1", user.ID, roleA.ID))
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-link"
+	provider.AutoProvision = false
+	provider.AllowLinking = true
+	provider.ClaimMappings.Groups = "groups"
+	provider.ClaimMappings.GroupRoleMappings = []GroupRoleMapping{{Group: "eng", RoleID: roleB.ID}}
+	loaded := persistTestProvider(t, inner, provider)
+	wrapper.changeAt = 2
+	wrapper.change = func(context.Context) error { return recreateProvider(ctx, inner, loaded) }
+
+	claims := map[string]interface{}{
+		"sub":            "link-user",
+		"email":          "linkable@example.com",
+		"email_verified": true,
+		"groups":         []interface{}{"eng"},
+	}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	_, err = manager.processAuthentication(ctx, loaded, claims, state)
+	requireProviderChanged(t, err)
+
+	roles, err := identityStore.GetUserRoles(ctx, "tenant1", user.ID)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(roles))
+	for _, r := range roles {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []string{roleA.ID}, ids, "a refused link must not change the user's roles")
+}
+
+// lookupFailingLinkStore answers a store error for the first external
+// lookup (the login's link resolution) and answers later ones from the
+// store, so a login that ignored the error would go on to link.
+type lookupFailingLinkStore struct {
+	*MemoryFederationStorage
+	mu     sync.Mutex
+	failed bool
+}
+
+func (s *lookupFailingLinkStore) GetLinkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
+	s.mu.Lock()
+	first := !s.failed
+	s.failed = true
+	s.mu.Unlock()
+	if first {
+		return nil, errors.New("store unavailable")
+	}
+	return s.MemoryFederationStorage.GetLinkByExternal(ctx, providerID, externalID)
+}
+
+// TestProcessAuthentication_LinkLookupErrorStopsLogin pins that a failed
+// link lookup is not read as "no link": the login stops before linking or
+// provisioning.
+func TestProcessAuthentication_LinkLookupErrorStopsLogin(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	inner := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, &lookupFailingLinkStore{MemoryFederationStorage: inner})
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit"
+	provider.AutoProvision = true
+	provider.AllowLinking = true
+	loaded := persistTestProvider(t, providers, provider)
+
+	claims := map[string]interface{}{"sub": "jit-user", "email": "jit@example.com", "email_verified": true}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	_, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.Error(t, err)
+
+	_, err = identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+	assert.Error(t, err, "no user is provisioned")
+	linked, err := inner.HasLinksForProvider(ctx, "tenant1", loaded.ID)
+	require.NoError(t, err)
+	assert.False(t, linked, "no link is created")
+}
