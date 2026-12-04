@@ -1432,6 +1432,11 @@ func TestBuildSDKClientOptions(t *testing.T) {
 			transport = tt.transport
 			globalTimeout = tt.timeout
 
+			if tt.transport == "embedded" {
+				// buildSDKClientOptions starts the process's embedded server; stop it so
+				// the one-node-per-process guard does not refuse a later test's node.
+				t.Cleanup(func() { _ = shutdownEmbeddedServer() })
+			}
 			opts, err := buildSDKClientOptions()
 
 			switch {
