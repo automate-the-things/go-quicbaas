@@ -279,7 +279,7 @@ func TestBarrierService_BarrierInitialize(t *testing.T) {
 // UserPin and BarrierStrategy) to the client, not rebuild it from scalars.
 func TestBarrierService_ForwardsRequestsUnchanged(t *testing.T) {
 	mc := &mockBarrierClient{
-		statusResp:     &transport.BarrierStatusResponse{Sealed: true}, // never initialized
+		statusResp:     &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"}, // never initialized
 		initShamirResp: &transport.BarrierInitializeShamirResponse{},
 		rekeyResp:      &transport.BarrierRekeyResponse{},
 		recoveryResp:   &transport.BarrierRecoveryKeysResponse{},
@@ -305,6 +305,59 @@ func TestBarrierService_ForwardsRequestsUnchanged(t *testing.T) {
 	_, err = svc.BarrierGenerateRecoveryKeys(ctx, recReq)
 	require.NoError(t, err)
 	assert.Same(t, recReq, mc.gotRecovery)
+}
+
+func TestBarrierService_InitializeRefusesStrategyMismatch(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("mismatch refused, nothing forwarded", func(t *testing.T) {
+		mc := &mockBarrierClient{statusResp: &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"}}
+		svc := service.NewBarrierService(mc)
+		err := svc.BarrierInitialize(ctx, &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "shamir"})
+		require.Error(t, err)
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
+		var mismatch *service.BarrierStrategyMismatchError
+		require.True(t, errors.As(err, &mismatch))
+		assert.Equal(t, "shamir", mismatch.Requested)
+		assert.Equal(t, "software", mismatch.Configured)
+		assert.Nil(t, mc.gotInit)
+	})
+
+	t.Run("matching strategy forwarded", func(t *testing.T) {
+		mc := &mockBarrierClient{statusResp: &transport.BarrierStatusResponse{Sealed: true, Strategy: "software"}}
+		svc := service.NewBarrierService(mc)
+		req := &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "software"}
+		require.NoError(t, svc.BarrierInitialize(ctx, req))
+		assert.Same(t, req, mc.gotInit)
+	})
+
+	t.Run("empty strategy forwarded without status", func(t *testing.T) {
+		// A failing status proves no status call is needed for an empty strategy.
+		mc := &mockBarrierClient{statusErr: errBarrierBackend}
+		svc := service.NewBarrierService(mc)
+		req := &transport.BarrierInitializeRequest{Secret: []byte("s")}
+		require.NoError(t, svc.BarrierInitialize(ctx, req))
+		assert.Same(t, req, mc.gotInit)
+	})
+
+	t.Run("status error returned, nothing forwarded", func(t *testing.T) {
+		mc := &mockBarrierClient{statusErr: errBarrierBackend}
+		svc := service.NewBarrierService(mc)
+		err := svc.BarrierInitialize(ctx, &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "software"})
+		require.ErrorIs(t, err, errBarrierBackend)
+		assert.Nil(t, mc.gotInit)
+	})
+
+	t.Run("nil status refused", func(t *testing.T) {
+		mc := &mockBarrierClient{}
+		svc := service.NewBarrierService(mc)
+		err := svc.BarrierInitialize(ctx, &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "software"})
+		var mismatch *service.BarrierStrategyMismatchError
+		require.True(t, errors.As(err, &mismatch))
+		assert.Nil(t, mc.gotInit)
+	})
 }
 
 func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {

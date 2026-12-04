@@ -57,6 +57,11 @@ type mockBarrierService struct {
 	hasRecoveryFn       func(ctx context.Context) (bool, error)
 	generateRootTokenFn func(ctx context.Context, shares []string) (*transport.BarrierRootTokenResponse, error)
 	enableEncryptionFn  func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error
+
+	// Copies of the initialize requests the facade received, so tests can
+	// assert the PINs were forwarded.
+	gotInit       *transport.BarrierInitializeRequest
+	gotInitShamir *transport.BarrierInitializeShamirRequest
 }
 
 var _ service.BarrierServicer = (*mockBarrierService)(nil)
@@ -69,6 +74,8 @@ func (m *mockBarrierService) BarrierStatus(ctx context.Context) (*transport.Barr
 }
 
 func (m *mockBarrierService) BarrierInitialize(ctx context.Context, req *transport.BarrierInitializeRequest) error {
+	got := *req
+	m.gotInit = &got
 	if m.initFn != nil {
 		return m.initFn(ctx, req.Secret)
 	}
@@ -90,6 +97,8 @@ func (m *mockBarrierService) BarrierSeal(ctx context.Context, req *service.Barri
 }
 
 func (m *mockBarrierService) BarrierInitializeShamir(ctx context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+	got := *req
+	m.gotInitShamir = &got
 	if m.initShamirFn != nil {
 		return m.initShamirFn(ctx, req.Secret, req.Threshold, req.TotalShares)
 	}
@@ -437,6 +446,55 @@ func TestBarrierShamirInitialize_Success(t *testing.T) {
 	}
 	// Share-free contract: the response declares no share field at all
 	// (api/proto TestBarrierShareFreeResponses_DeclareNoShareMaterial).
+}
+
+// pinRefusedError is the facade's refusal of a PIN-carrying initialize.
+func pinRefusedError() error {
+	return &dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Initialize", Err: &service.BarrierInitializePINRefusedError{}}
+}
+
+func TestBarrierServer_InitializeForwardsPINs(t *testing.T) {
+	mock := &mockBarrierService{}
+	srv := newTestBarrierServer(mock)
+	_, err := srv.BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{
+		Secret: []byte("s"), SoPin: "so-1", UserPin: "user-1",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mock.gotInit == nil || mock.gotInit.SOPin != "so-1" || mock.gotInit.UserPin != "user-1" {
+		t.Fatalf("facade got %+v, want SOPin so-1 and UserPin user-1", mock.gotInit)
+	}
+
+	refusing := &mockBarrierService{initFn: func(context.Context, []byte) error { return pinRefusedError() }}
+	_, err = newTestBarrierServer(refusing).BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{
+		Secret: []byte("s"), SoPin: "so-1",
+	})
+	assertGRPCCode(t, err, codes.PermissionDenied)
+}
+
+func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
+	mock := &mockBarrierService{}
+	srv := newTestBarrierServer(mock)
+	_, err := srv.BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
+		Secret: []byte("s"), Threshold: 2, TotalShares: 3, SoPin: "so-2", UserPin: "user-2",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mock.gotInitShamir == nil || mock.gotInitShamir.SOPin != "so-2" || mock.gotInitShamir.UserPin != "user-2" {
+		t.Fatalf("facade got %+v, want SOPin so-2 and UserPin user-2", mock.gotInitShamir)
+	}
+
+	refusing := &mockBarrierService{
+		initShamirFn: func(context.Context, []byte, int, int) (*transport.BarrierInitializeShamirResponse, error) {
+			return nil, pinRefusedError()
+		},
+	}
+	_, err = newTestBarrierServer(refusing).BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
+		Secret: []byte("s"), Threshold: 2, TotalShares: 3, UserPin: "user-2",
+	})
+	assertGRPCCode(t, err, codes.PermissionDenied)
 }
 
 func TestBarrierShamirInitialize_NilRequest(t *testing.T) {

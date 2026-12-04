@@ -569,7 +569,11 @@ func TestHandleBarrierRecoveryGenerate_OK(t *testing.T) {
 // included, to the barrier facade.
 func TestHandleBarrier_ForwardsPINs(t *testing.T) {
 	t.Run("initialize", func(t *testing.T) {
-		svc := &fakeBarrierService{}
+		svc := &fakeBarrierService{
+			statusFn: func(context.Context) (*qrdbtransport.BarrierStatusResponse, error) {
+				return &qrdbtransport.BarrierStatusResponse{Sealed: true, Strategy: "software"}, nil
+			},
+		}
 		w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, "/api/v1/barrier/initialize",
 			`{"secret":"eA==","barrier_strategy":"software","so_pin":"so-1","user_pin":"user-1"}`)
 		if w.Code >= 300 {
