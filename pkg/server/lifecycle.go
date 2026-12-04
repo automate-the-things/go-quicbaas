@@ -40,6 +40,7 @@ import (
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -1596,7 +1597,7 @@ func (s *Server) startCatalogManager() error {
 // closed with ErrCatalogNeedsQRDB.
 //
 // Catalog batches commit through catalogTransactor, so every catalog write
-// has a provider in the node's mode.
+// commits atomically in the node's mode, or the catalog does not start.
 func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	node := s.getQRDBNode()
 	if node == nil {
@@ -1606,7 +1607,7 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 	if client == nil {
 		return nil, ErrCatalogNeedsQRDB
 	}
-	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.KV())
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
 	if err != nil {
 		return nil, err
 	}
@@ -1620,12 +1621,13 @@ func defaultCatalogKV(s *Server) (catalog.KV, error) {
 // whenever it answers, in every mode. A standalone qrdb client may hand back
 // a transaction handle with no servicer behind it (the case
 // verifyTransactionPlane exists for); a single-node mode then commits through
-// cas.LocalTransactor over the node's KV, which serialises the catalog's
-// batches in the one process that owns the store, rather than starting a
-// catalog whose every PutObject fails. A cluster-like mode has no such
-// fallback: a catalog written outside raft would diverge between nodes, so a
-// silent plane there is fatal.
-func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, kv cas.LocalWritableKV) (cas.Transactor, error) {
+// the node's qrdb batch plane, which applies a batch all together or not at
+// all, proven with a probe batch before the catalog starts. When neither
+// plane answers the catalog fails closed, rather than committing op by op
+// and leaving an entry without its index keys after a failed write. A
+// cluster-like mode has no fallback: a catalog written outside raft would
+// diverge between nodes, so a silent plane there is fatal.
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient) (cas.Transactor, error) {
 	planeErr := ErrCatalogNeedsQRDB
 	if tx != nil {
 		planeErr = verifyTransactionPlane(ctx, tx)
@@ -1636,8 +1638,23 @@ func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, kv ca
 	if config.IsClusterLikeMode(s.getEffectiveMode()) {
 		return nil, fmt.Errorf("object catalog: qrdb transaction plane unavailable: %w", planeErr)
 	}
-	return cas.NewLocalTransactor(kv)
+	if batch == nil {
+		return nil, planeErr
+	}
+	probeKey := []byte(catalogBatchProbeKey)
+	probe := []transport.Op{
+		{Type: transport.OpPut, Key: probeKey, Value: []byte("probe")},
+		{Type: transport.OpDelete, Key: probeKey},
+	}
+	if _, err := batch.ExecuteBatch(ctx, probe); err != nil {
+		return nil, fmt.Errorf("object catalog: no atomic write plane: %w", errors.Join(planeErr, err))
+	}
+	return &catalogBatchTransactor{batch: batch}, nil
 }
+
+// catalogBatchProbeKey is the key the boot probe of the batch plane writes
+// and deletes in one batch.
+const catalogBatchProbeKey = "__sys:catalog-probe/boot"
 
 // stopCatalogManager shuts down the catalog manager.
 func (s *Server) stopCatalogManager() error {
