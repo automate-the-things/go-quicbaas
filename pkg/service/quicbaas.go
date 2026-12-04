@@ -2037,22 +2037,6 @@ func (t *transactionService) executeTransaction(ctx context.Context, shardID uin
 	return result, nil
 }
 
-// batchKeyError wraps a keyspace resolver failure for an entity type as
-// invalid input, as BatchPut and BatchDelete do.
-func batchKeyError(op, entityType string, err error) error {
-	// A resolver error that is already classified, such as the ErrForbidden
-	// BuildKey returns for an unbound tenant, keeps its code.
-	var qbErr *errors.QBError
-	if stderrors.As(err, &qbErr) {
-		return err
-	}
-	return &errors.QBError{
-		Code: errors.ErrInvalidInput,
-		Op:   op,
-		Err:  &api.OperationFailedError{Operation: "validate entity type " + entityType, Cause: err},
-	}
-}
-
 // qrdbFailure wraps an error from a qrdb SDK verb. A qrdb authorization
 // refusal stays a permission error, so no caller can read it as absence or as
 // a transport fault; every other failure is a Raft error.
