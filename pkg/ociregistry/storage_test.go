@@ -20,8 +20,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Mock QuicBaaS storage client for testing.
@@ -1301,4 +1304,45 @@ func BenchmarkGetBlob(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, _ = storage.GetBlob(ctx, digest)
 	}
+}
+
+// tamperingBlobClient returns altered bytes for blob reads once tamper is set.
+type tamperingBlobClient struct {
+	*mockStorageClient
+	tamper atomic.Bool
+}
+
+func (c *tamperingBlobClient) Get(ctx context.Context, entityType, key string) ([]byte, bool, error) {
+	value, ok, err := c.mockStorageClient.Get(ctx, entityType, key)
+	if ok && err == nil && entityType == entityTypeBlob && c.tamper.Load() {
+		altered := append([]byte{}, value...)
+		altered = append(altered, '!')
+		return altered, true, nil
+	}
+	return value, ok, err
+}
+
+func TestGetBlob_RefusesBytesThatDoNotMatchTheirDigest(t *testing.T) {
+	client := &tamperingBlobClient{mockStorageClient: newMockStorageClient()}
+	storage, err := NewQuicBaaSStorage(client)
+	require.NoError(t, err)
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := context.Background()
+
+	img := digestImage("tampered layer", "cfg")
+	layerDigest := img.Layers[0].Digest
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", img, PushOptions{}))
+	got, err := storage.GetBlob(ctx, layerDigest)
+	require.NoError(t, err)
+	require.Equal(t, []byte("tampered layer"), got)
+
+	client.tamper.Store(true)
+	got, err = storage.GetBlob(ctx, layerDigest)
+	var mismatch DigestMismatchError
+	require.True(t, errors.As(err, &mismatch), "got %v", err)
+	require.Nil(t, got)
+	_, err = reg.Pull(ctx, "apps/web:v1", PullOptions{})
+	require.Error(t, err)
 }
