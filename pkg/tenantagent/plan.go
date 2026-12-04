@@ -100,7 +100,7 @@ func (p *Planner) SetPlan(ctx context.Context, tenantID string, req PlanRequest)
 	if err != nil {
 		return nil, fmt.Errorf("tenantagent: encode plan: %w", err)
 	}
-	keyID, sig, err := p.agent.Sign(ctx, tenant, payload)
+	keyID, sig, err := p.agent.Sign(ctx, tenant, PurposePlan, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +180,7 @@ func (p *Planner) GetPlan(ctx context.Context, tenantID string) (*orchestration.
 	if err != nil {
 		return nil, fmt.Errorf("tenantagent: encode plan: %w", err)
 	}
-	if err := p.agent.Verify(ctx, tenant, plan.SigningKeyID, payload, plan.Signature); err != nil {
+	if err := p.agent.Verify(ctx, tenant, PurposePlan, plan.SigningKeyID, payload, plan.Signature); err != nil {
 		return nil, err
 	}
 	return plan, nil

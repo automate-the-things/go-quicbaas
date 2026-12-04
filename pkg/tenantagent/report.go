@@ -273,7 +273,7 @@ func (r *Reporter) Report(ctx context.Context, tenantID string) (*OwnerReport, e
 	if err != nil {
 		return nil, fmt.Errorf("tenantagent: encode report: %w", err)
 	}
-	keyID, sig, err := r.planner.agent.Sign(ctx, tenant, payload)
+	keyID, sig, err := r.planner.agent.Sign(ctx, tenant, PurposeOwnerReport, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -311,5 +311,5 @@ func (r *Reporter) VerifyReport(ctx context.Context, report *OwnerReport) error 
 	if err != nil {
 		return fmt.Errorf("tenantagent: encode report: %w", err)
 	}
-	return r.planner.agent.Verify(ctx, tenant, report.SigningKeyID, payload, report.Signature)
+	return r.planner.agent.Verify(ctx, tenant, PurposeOwnerReport, report.SigningKeyID, payload, report.Signature)
 }

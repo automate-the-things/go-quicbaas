@@ -96,11 +96,100 @@ func (f *fakeKeys) seen() (signed, verified []string) {
 // newCert returns a self-signed certificate naming commonName.
 func newCert(t *testing.T, commonName string) *x509.Certificate {
 	t.Helper()
+	return sharedTestCA(t).issue(t, commonName)
+}
+
+// testCA is a certificate authority tests issue Tenant Agent certificates
+// from.
+type testCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+var (
+	sharedCAOnce sync.Once
+	sharedCA     *testCA
+	sharedCAErr  error
+)
+
+// sharedTestCA returns the one CA every fixture's tenants trust.
+func sharedTestCA(t *testing.T) *testCA {
+	t.Helper()
+	ca, err := loadSharedCA()
+	if err != nil {
+		t.Fatalf("create shared CA: %v", err)
+	}
+	return ca
+}
+
+func loadSharedCA() (*testCA, error) {
+	sharedCAOnce.Do(func() { sharedCA, sharedCAErr = createTestCA("tenant-ca") })
+	return sharedCA, sharedCAErr
+}
+
+// testTenantCA is the fixtures' TenantCA: every tenant trusts the shared CA.
+func testTenantCA(context.Context, string) (*x509.CertPool, error) {
+	ca, err := loadSharedCA()
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.cert)
+	return pool, nil
+}
+
+// newTestCA returns a new self-signed CA, trusted by no fixture.
+func newTestCA(t *testing.T) *testCA {
+	t.Helper()
+	ca, err := createTestCA("other-ca")
+	if err != nil {
+		t.Fatalf("create CA: %v", err)
+	}
+	return ca
+}
+
+func randomSerial() (*big.Int, error) {
+	return rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
+}
+
+func createTestCA(commonName string) (*testCA, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	serial, err := randomSerial()
+	if err != nil {
+		return nil, err
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(48 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
+	return &testCA{cert: cert, key: key}, nil
+}
+
+// issue returns a client-auth leaf certificate naming commonName, signed by
+// the CA.
+func (ca *testCA) issue(t *testing.T, commonName string) *x509.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
+	serial, err := randomSerial()
 	if err != nil {
 		t.Fatalf("serial: %v", err)
 	}
@@ -110,6 +199,39 @@ func newCert(t *testing.T, commonName string) *x509.Certificate {
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return cert
+}
+
+// newSelfSignedCert returns a self-signed certificate naming commonName,
+// chained to no CA.
+func newSelfSignedCert(t *testing.T, commonName string) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	serial, err := randomSerial()
+	if err != nil {
+		t.Fatalf("serial: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: commonName},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -155,7 +277,7 @@ func newFixture(t *testing.T, tenants ...string) *fixture {
 
 func (f *fixture) newService(t *testing.T, store orchestration.TenantAgentStore) *tenantagent.Service {
 	t.Helper()
-	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: store, Identity: f.identity, Keys: f.keys})
+	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: store, Identity: f.identity, Keys: f.keys, TenantCA: testTenantCA})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -216,17 +338,17 @@ func TestAppoint_TheFirstTenantAgentOfAutomateTheThings(t *testing.T) {
 	}
 
 	payload := []byte("the first Tenant Agent signs")
-	keyID, sig, err := f.svc.Sign(ctx, tenant, payload)
+	keyID, sig, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, payload)
 	if err != nil {
 		t.Fatalf("Sign() error = %v", err)
 	}
 	if keyID != "tenant-agent-signing-automatethethings" {
 		t.Fatalf("Sign() key = %q", keyID)
 	}
-	if err := f.svc.Verify(ctx, tenant, keyID, payload, sig); err != nil {
+	if err := f.svc.Verify(ctx, tenant, tenantagent.PurposePlan, keyID, payload, sig); err != nil {
 		t.Fatalf("Verify() error = %v", err)
 	}
-	if err := f.svc.Verify(ctx, tenant, keyID, []byte("tampered"), sig); !errors.Is(err, tenantagent.ErrBadSignature) {
+	if err := f.svc.Verify(ctx, tenant, tenantagent.PurposePlan, keyID, []byte("tampered"), sig); !errors.Is(err, tenantagent.ErrBadSignature) {
 		t.Fatalf("Verify(tampered) error = %v, want ErrBadSignature", err)
 	}
 	signed, verified := f.keys.seen()
@@ -294,7 +416,8 @@ func TestAppoint_OnePerTenant(t *testing.T) {
 	f := newFixture(t, tenant)
 	ctx := context.Background()
 
-	first, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, "tenant-agent-a")})
+	firstCert := newCert(t, "tenant-agent-a")
+	first, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: firstCert})
 	if err != nil {
 		t.Fatalf("Appoint() error = %v", err)
 	}
@@ -312,7 +435,7 @@ func TestAppoint_OnePerTenant(t *testing.T) {
 	}
 
 	addPool(t, f.catalog, tenant, "leads", "lead-1")
-	again, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRef{PoolID: "leads"}, Certificate: newCert(t, "tenant-agent-a")})
+	again, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRef{PoolID: "leads"}, Certificate: firstCert})
 	if err != nil {
 		t.Fatalf("re-Appoint() error = %v", err)
 	}
@@ -383,7 +506,7 @@ func TestAppoint_ConcurrentSameCertificateKeepsThePrincipal(t *testing.T) {
 	if held, err := f.svc.Get(ctx, tenant); err != nil || held.Principal != "tenant-agent-a" {
 		t.Errorf("Get() = %+v, %v; want principal tenant-agent-a", held, err)
 	}
-	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); err != nil {
+	if _, _, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, []byte("x")); err != nil {
 		t.Errorf("Sign() error = %v", err)
 	}
 }
@@ -446,7 +569,7 @@ func TestTenantsAreIsolated(t *testing.T) {
 	}
 
 	payload := []byte("payload")
-	_, sigA, err := f.svc.Sign(ctx, "tenant-a", payload)
+	_, sigA, err := f.svc.Sign(ctx, "tenant-a", tenantagent.PurposePlan, payload)
 	if err != nil {
 		t.Fatalf("Sign(tenant-a) error = %v", err)
 	}
@@ -458,13 +581,13 @@ func TestTenantsAreIsolated(t *testing.T) {
 	for name, bctx := range scoped {
 		_, appointErr := f.svc.Appoint(bctx, "tenant-a", tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, "tenant-agent-a")})
 		_, getErr := f.svc.Get(bctx, "tenant-a")
-		_, _, signErr := f.svc.Sign(bctx, "tenant-a", payload)
+		_, _, signErr := f.svc.Sign(bctx, "tenant-a", tenantagent.PurposePlan, payload)
 		checks := map[string]error{
 			"appoint": appointErr,
 			"get":     getErr,
 			"retire":  f.svc.Retire(bctx, "tenant-a"),
 			"sign":    signErr,
-			"verify":  f.svc.Verify(bctx, "tenant-a", tenantagent.SigningKeyFor("tenant-a"), payload, sigA),
+			"verify":  f.svc.Verify(bctx, "tenant-a", tenantagent.PurposePlan, tenantagent.SigningKeyFor("tenant-a"), payload, sigA),
 		}
 		for op, err := range checks {
 			if !errors.Is(err, tenantagent.ErrWrongTenant) {
@@ -477,18 +600,18 @@ func TestTenantsAreIsolated(t *testing.T) {
 	}
 
 	_, verifiedBefore := f.keys.seen()
-	if err := f.svc.Verify(ctx, "tenant-a", tenantagent.SigningKeyFor("tenant-b"), payload, sigA); !errors.Is(err, tenantagent.ErrForeignKey) {
+	if err := f.svc.Verify(ctx, "tenant-a", tenantagent.PurposePlan, tenantagent.SigningKeyFor("tenant-b"), payload, sigA); !errors.Is(err, tenantagent.ErrForeignKey) {
 		t.Fatalf("Verify with tenant-b's key error = %v, want ErrForeignKey", err)
 	}
 	if _, verifiedAfter := f.keys.seen(); len(verifiedAfter) != len(verifiedBefore) {
 		t.Fatalf("a foreign key reached the key ops: %v", verifiedAfter)
 	}
 
-	_, sigB, err := f.svc.Sign(ctx, "tenant-b", payload)
+	_, sigB, err := f.svc.Sign(ctx, "tenant-b", tenantagent.PurposePlan, payload)
 	if err != nil {
 		t.Fatalf("Sign(tenant-b) error = %v", err)
 	}
-	if err := f.svc.Verify(ctx, "tenant-a", tenantagent.SigningKeyFor("tenant-a"), payload, sigB); !errors.Is(err, tenantagent.ErrBadSignature) {
+	if err := f.svc.Verify(ctx, "tenant-a", tenantagent.PurposePlan, tenantagent.SigningKeyFor("tenant-a"), payload, sigB); !errors.Is(err, tenantagent.ErrBadSignature) {
 		t.Fatalf("tenant-b's signature under tenant-a's key error = %v, want ErrBadSignature", err)
 	}
 
@@ -524,7 +647,7 @@ func TestRetire(t *testing.T) {
 	if err := f.svc.Retire(ctx, tenant); err != nil {
 		t.Fatalf("second Retire() error = %v, want nil", err)
 	}
-	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); !errors.Is(err, tenantagent.ErrNotAppointed) {
+	if _, _, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, []byte("x")); !errors.Is(err, tenantagent.ErrNotAppointed) {
 		t.Fatalf("Sign() after Retire error = %v, want ErrNotAppointed", err)
 	}
 }
@@ -587,7 +710,7 @@ func TestAppoint_RetireDuringEnrollmentLeavesNoLiveIdentity(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, tenant)
 		enroller := &interleavingEnroller{IdentityEnroller: f.identity}
-		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys, Now: time.Now})
+		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys, TenantCA: testTenantCA, Now: time.Now})
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
@@ -607,7 +730,7 @@ func TestAppoint_RetireDuringEnrollmentLeavesNoLiveIdentity(t *testing.T) {
 		if !f.userExists(t, tenant, cn) || len(enroller.revoked) != 0 {
 			t.Fatalf("the appointed principal was revoked: %v", enroller.revoked)
 		}
-		if _, _, err := svc.Sign(context.Background(), tenant, []byte("x")); err != nil {
+		if _, _, err := svc.Sign(context.Background(), tenant, tenantagent.PurposePlan, []byte("x")); err != nil {
 			t.Fatalf("Sign() error = %v", err)
 		}
 	})
@@ -621,7 +744,7 @@ func TestAppoint_RetireDuringEnrollmentLeavesNoLiveIdentity(t *testing.T) {
 				t.Errorf("DeleteTenantAgent() error = %v", err)
 			}
 		}
-		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys})
+		svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: enroller, Keys: f.keys, TenantCA: testTenantCA})
 		if err != nil {
 			t.Fatalf("New() error = %v", err)
 		}
@@ -654,7 +777,7 @@ func TestSign_RefusesAnAppointmentThatIsNotActive(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateTenantAgent() error = %v", err)
 	}
-	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); !errors.Is(err, tenantagent.ErrNotAppointed) {
+	if _, _, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, []byte("x")); !errors.Is(err, tenantagent.ErrNotAppointed) {
 		t.Fatalf("Sign() error = %v, want ErrNotAppointed", err)
 	}
 	if signed, _ := f.keys.seen(); len(signed) != 0 {
@@ -686,7 +809,8 @@ func TestAppoint_ReappointmentKeepsANewerActivation(t *testing.T) {
 	cert := newCert(t, cn)
 	if err := f.store.CreateTenantAgent(ctx, tenant, &orchestration.TenantAgent{
 		Agent: orchestration.AgentRefTo("lead-1"), Principal: cn, SigningKeyID: tenantagent.SigningKeyFor(tenant),
-		State: orchestration.TenantAgentEnrolling, ClaimID: "claim-a",
+		CertThumbprint: tenantagent.CertThumbprint(cert),
+		State:          orchestration.TenantAgentEnrolling, ClaimID: "claim-a",
 	}); err != nil {
 		t.Fatalf("CreateTenantAgent() error = %v", err)
 	}
@@ -710,7 +834,7 @@ func TestAppoint_ReappointmentKeepsANewerActivation(t *testing.T) {
 	if got.State != orchestration.TenantAgentActive {
 		t.Fatalf("state = %q, want %q: re-appointment undid the activation", got.State, orchestration.TenantAgentActive)
 	}
-	if _, _, err := f.svc.Sign(ctx, tenant, []byte("x")); err != nil {
+	if _, _, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, []byte("x")); err != nil {
 		t.Fatalf("Sign() error = %v", err)
 	}
 }
@@ -763,7 +887,7 @@ func TestRetire_TakesOverAnAbandonedEnrollment(t *testing.T) {
 		t.Fatalf("CreateTenantAgent() error = %v", err)
 	}
 	later := func() time.Time { return time.Now().Add(time.Hour) }
-	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: f.identity, Keys: f.keys, Now: later})
+	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: f.identity, Keys: f.keys, TenantCA: testTenantCA, Now: later})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
@@ -779,12 +903,13 @@ func TestNew_RequiresEveryDependency(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	full := tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: f.identity, Keys: f.keys}
+	full := tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: f.identity, Keys: f.keys, TenantCA: testTenantCA}
 	tests := map[string]func(o *tenantagent.Options){
-		"catalog":  func(o *tenantagent.Options) { o.Catalog = nil },
-		"store":    func(o *tenantagent.Options) { o.Store = nil },
-		"identity": func(o *tenantagent.Options) { o.Identity = nil },
-		"keys":     func(o *tenantagent.Options) { o.Keys = nil },
+		"catalog":   func(o *tenantagent.Options) { o.Catalog = nil },
+		"store":     func(o *tenantagent.Options) { o.Store = nil },
+		"identity":  func(o *tenantagent.Options) { o.Identity = nil },
+		"keys":      func(o *tenantagent.Options) { o.Keys = nil },
+		"tenant_ca": func(o *tenantagent.Options) { o.TenantCA = nil },
 	}
 	for name, drop := range tests {
 		opts := full
@@ -795,5 +920,166 @@ func TestNew_RequiresEveryDependency(t *testing.T) {
 	}
 	if _, err := tenantagent.New(full); err != nil {
 		t.Fatalf("New() with every dependency error = %v", err)
+	}
+}
+
+// boundThumbprints returns the principal's bound SPKI thumbprint and the
+// record's CertThumbprint.
+func (f *fixture) boundThumbprints(t *testing.T, tenant, cn string) (user, record string) {
+	t.Helper()
+	u, err := f.memory.GetUserByUsername(context.Background(), tenant, cn)
+	if err != nil || u == nil || len(u.CertBindings) != 1 {
+		t.Fatalf("GetUserByUsername(%q) = %+v, %v; want one binding", cn, u, err)
+	}
+	held, err := f.svc.Get(context.Background(), tenant)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	return u.CertBindings[0].Thumbprint, held.CertThumbprint
+}
+
+func TestAppoint_RefusesACertificateNotFromTheTenantCA(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	for name, cert := range map[string]*x509.Certificate{
+		"self-signed": newSelfSignedCert(t, cn),
+		"other CA":    newTestCA(t).issue(t, cn),
+	} {
+		_, err := f.svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert})
+		if !errors.Is(err, tenantagent.ErrUntrustedCertificate) {
+			t.Fatalf("Appoint(%s) error = %v, want ErrUntrustedCertificate", name, err)
+		}
+	}
+	if f.userExists(t, tenant, cn) {
+		t.Fatal("an untrusted certificate enrolled its principal")
+	}
+	if _, err := f.svc.Get(ctx, tenant); !errors.Is(err, orchestration.ErrTenantAgentUnknown) {
+		t.Fatalf("Get() error = %v, want ErrTenantAgentUnknown", err)
+	}
+}
+
+func appointFirst(t *testing.T, f *fixture, tenant, cn string) *x509.Certificate {
+	t.Helper()
+	cert := newCert(t, cn)
+	if _, err := f.svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: cert}); err != nil {
+		t.Fatalf("Appoint() error = %v", err)
+	}
+	return cert
+}
+
+func TestAppoint_ReappointmentRefusesAnUntrustedCertificate(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	want := tenantagent.CertThumbprint(appointFirst(t, f, tenant, cn))
+	_, err := f.svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{
+		Agent: orchestration.AgentRefTo("lead-1"), Certificate: newSelfSignedCert(t, cn), Rotate: true,
+	})
+	if !errors.Is(err, tenantagent.ErrUntrustedCertificate) {
+		t.Fatalf("re-Appoint(self-signed) error = %v, want ErrUntrustedCertificate", err)
+	}
+	if user, record := f.boundThumbprints(t, tenant, cn); user != want || record != want {
+		t.Fatalf("bound = %q, record = %q; want %q", user, record, want)
+	}
+}
+
+func TestAppoint_ReappointmentRefusesAChangedCertificateWithoutRotate(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	want := tenantagent.CertThumbprint(appointFirst(t, f, tenant, cn))
+	_, err := f.svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, cn)})
+	if !errors.Is(err, tenantagent.ErrCertificateChanged) {
+		t.Fatalf("re-Appoint(new cert) error = %v, want ErrCertificateChanged", err)
+	}
+	if user, record := f.boundThumbprints(t, tenant, cn); user != want || record != want {
+		t.Fatalf("bound = %q, record = %q; want %q", user, record, want)
+	}
+}
+
+func TestAppoint_RotateReplacesTheBoundCertificate(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	appointFirst(t, f, tenant, cn)
+	next := newCert(t, cn)
+	if _, err := f.svc.Appoint(context.Background(), tenant, tenantagent.AppointRequest{
+		Agent: orchestration.AgentRefTo("lead-1"), Certificate: next, Rotate: true,
+	}); err != nil {
+		t.Fatalf("re-Appoint(rotate) error = %v", err)
+	}
+	want := tenantagent.CertThumbprint(next)
+	if user, record := f.boundThumbprints(t, tenant, cn); user != want || record != want {
+		t.Fatalf("bound = %q, record = %q; want %q", user, record, want)
+	}
+}
+
+func TestSign_IsDomainSeparated(t *testing.T) {
+	t.Parallel()
+	const tenant = "tenant-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	appointFirst(t, f, tenant, "tenant-agent-a")
+	payload := []byte("payload")
+	keyID, sig, err := f.svc.Sign(ctx, tenant, tenantagent.PurposePlan, payload)
+	if err != nil {
+		t.Fatalf("Sign() error = %v", err)
+	}
+	if err := f.svc.Verify(ctx, tenant, tenantagent.PurposePlan, keyID, payload, sig); err != nil {
+		t.Fatalf("Verify(plan) error = %v", err)
+	}
+	for _, p := range []tenantagent.Purpose{tenantagent.PurposeOwnerReport, tenantagent.PurposeTriage} {
+		if err := f.svc.Verify(ctx, tenant, p, keyID, payload, sig); !errors.Is(err, tenantagent.ErrBadSignature) {
+			t.Fatalf("Verify(%s) error = %v, want ErrBadSignature", p, err)
+		}
+	}
+	if ok, err := f.keys.Verify(ctx, keyID, payload, sig, tenantagent.HashAlgorithm); err != nil || ok {
+		t.Fatalf("bare payload verify = %v, %v; want false", ok, err)
+	}
+	signedBefore, verifiedBefore := f.keys.seen()
+	if _, _, err := f.svc.Sign(ctx, tenant, tenantagent.Purpose("other"), payload); !errors.Is(err, tenantagent.ErrUnknownPurpose) {
+		t.Fatalf("Sign(other) error = %v, want ErrUnknownPurpose", err)
+	}
+	if err := f.svc.Verify(ctx, tenant, tenantagent.Purpose("other"), keyID, payload, sig); !errors.Is(err, tenantagent.ErrUnknownPurpose) {
+		t.Fatalf("Verify(other) error = %v, want ErrUnknownPurpose", err)
+	}
+	if signed, verified := f.keys.seen(); len(signed) != len(signedBefore) || len(verified) != len(verifiedBefore) {
+		t.Fatal("an unknown purpose reached a key operation")
+	}
+}
+
+// failAfterEnroll runs the real enrollment and then reports a failure.
+type failAfterEnroll struct {
+	*iam.IdentityStore
+}
+
+var errEnrollFailed = errors.New("enrollment failed after writing")
+
+func (e failAfterEnroll) EnrollTenantAgentIdentity(ctx context.Context, tenant string, cert *x509.Certificate) (*iam.User, error) {
+	if _, err := e.IdentityStore.EnrollTenantAgentIdentity(ctx, tenant, cert); err != nil {
+		return nil, err
+	}
+	return nil, errEnrollFailed
+}
+
+func TestAppoint_FailedEnrollmentRevokesThePrincipal(t *testing.T) {
+	t.Parallel()
+	const tenant, cn = "tenant-a", "tenant-agent-a"
+	f := newFixture(t, tenant)
+	ctx := context.Background()
+	svc, err := tenantagent.New(tenantagent.Options{Catalog: f.catalog, Store: f.store, Identity: failAfterEnroll{f.identity}, Keys: f.keys, TenantCA: testTenantCA})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	if _, err := svc.Appoint(ctx, tenant, tenantagent.AppointRequest{Agent: orchestration.AgentRefTo("lead-1"), Certificate: newCert(t, cn)}); !errors.Is(err, errEnrollFailed) {
+		t.Fatalf("Appoint() error = %v, want errEnrollFailed", err)
+	}
+	if f.userExists(t, tenant, cn) {
+		t.Fatal("the failed enrollment left its principal enrolled")
+	}
+	if _, err := f.svc.Get(ctx, tenant); !errors.Is(err, orchestration.ErrTenantAgentUnknown) {
+		t.Fatalf("Get() error = %v, want ErrTenantAgentUnknown", err)
 	}
 }

@@ -337,7 +337,7 @@ func TestTenantAgentStore_RebindRequiresTheObservedRecord(t *testing.T) {
 		store := NewInMemoryTenantAgentStore()
 		createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
 		observed := read(t, store)
-		got, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"))
+		got, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"), "")
 		if err != nil {
 			t.Fatalf("RebindTenantAgent() error = %v", err)
 		}
@@ -361,7 +361,7 @@ func TestTenantAgentStore_RebindRequiresTheObservedRecord(t *testing.T) {
 			t.Fatalf("ActivateTenantAgent() error = %v", err)
 		}
 		before := read(t, store)
-		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2")); !errors.Is(err, ErrTenantAgentClaimLost) {
+		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"), ""); !errors.Is(err, ErrTenantAgentClaimLost) {
 			t.Fatalf("RebindTenantAgent(stale) error = %v, want ErrTenantAgentClaimLost", err)
 		}
 		after := read(t, store)
@@ -376,7 +376,7 @@ func TestTenantAgentStore_RebindRequiresTheObservedRecord(t *testing.T) {
 		observed := read(t, store)
 		observed.Principal = "tenant-agent-b"
 		before := read(t, store)
-		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2")); !errors.Is(err, ErrTenantAgentClaimLost) {
+		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"), ""); !errors.Is(err, ErrTenantAgentClaimLost) {
 			t.Fatalf("RebindTenantAgent(other principal) error = %v, want ErrTenantAgentClaimLost", err)
 		}
 		if after := read(t, store); *after != *before {
@@ -387,10 +387,46 @@ func TestTenantAgentStore_RebindRequiresTheObservedRecord(t *testing.T) {
 		t.Parallel()
 		store := NewInMemoryTenantAgentStore()
 		observed := testTenantAgent("tenant-agent-a")
-		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2")); !errors.Is(err, ErrTenantAgentUnknown) {
+		if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"), ""); !errors.Is(err, ErrTenantAgentUnknown) {
 			t.Fatalf("RebindTenantAgent(missing) error = %v, want ErrTenantAgentUnknown", err)
 		}
 	})
+}
+
+func TestTenantAgentStore_RebindRecordsTheThumbprint(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := NewInMemoryTenantAgentStore()
+	createEnrollingTenantAgent(t, store, "tenant-a", "claim-1")
+	observed, err := store.GetTenantAgent(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	got, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-2"), "thumb-2")
+	if err != nil {
+		t.Fatalf("RebindTenantAgent() error = %v", err)
+	}
+	stored, err := store.GetTenantAgent(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	for _, rec := range []*TenantAgent{got, stored} {
+		if rec.CertThumbprint != "thumb-2" {
+			t.Fatalf("CertThumbprint = %q, want thumb-2", rec.CertThumbprint)
+		}
+	}
+
+	// observed still carries the thumbprint from before the rebind.
+	if _, err := store.RebindTenantAgent(ctx, "tenant-a", observed, AgentRefTo("lead-3"), "thumb-3"); !errors.Is(err, ErrTenantAgentClaimLost) {
+		t.Fatalf("RebindTenantAgent(stale thumbprint) error = %v, want ErrTenantAgentClaimLost", err)
+	}
+	after, err := store.GetTenantAgent(ctx, "tenant-a")
+	if err != nil {
+		t.Fatalf("GetTenantAgent() error = %v", err)
+	}
+	if *after != *stored {
+		t.Fatalf("record = %+v, want it unchanged %+v", after, stored)
+	}
 }
 
 func TestTenantAgentStore_BeginRetireRefusesAFreshEnrollment(t *testing.T) {

@@ -280,7 +280,7 @@ func (t *Triager) Triage(ctx context.Context, tenantID string) (*Triage, error) 
 	if err != nil {
 		return nil, fmt.Errorf("tenantagent: encode triage: %w", err)
 	}
-	keyID, sig, err := t.planner.agent.Sign(ctx, tenant, payload)
+	keyID, sig, err := t.planner.agent.Sign(ctx, tenant, PurposeTriage, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -349,5 +349,5 @@ func (t *Triager) VerifyTriage(ctx context.Context, triage *Triage) error {
 	if err != nil {
 		return fmt.Errorf("tenantagent: encode triage: %w", err)
 	}
-	return t.planner.agent.Verify(ctx, tenant, triage.SigningKeyID, payload, triage.Signature)
+	return t.planner.agent.Verify(ctx, tenant, PurposeTriage, triage.SigningKeyID, payload, triage.Signature)
 }
