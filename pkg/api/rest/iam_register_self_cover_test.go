@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/qrdbadapter"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
@@ -67,6 +68,14 @@ func setupSelfRegHandler(t *testing.T, cfg config.IAMSelfServiceRegistrationConf
 // one user-storage call.
 func setupSelfRegHandlerWithUserStorage(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig, wrap func(iam.UserStorage) iam.UserStorage) *IAMHandler {
 	t.Helper()
+	return setupSelfRegHandlerWithStorages(t, cfg, wrap, func(kv interfaces.KVStore) interfaces.KVStore { return kv })
+}
+
+// setupSelfRegHandlerWithStorages is setupSelfRegHandlerWithUserStorage with a
+// second seam: wrapTokenKV wraps the KV store the OIDC provider issues tokens
+// into, so a test can fail token issuance alone.
+func setupSelfRegHandlerWithStorages(t *testing.T, cfg config.IAMSelfServiceRegistrationConfig, wrap func(iam.UserStorage) iam.UserStorage, wrapTokenKV func(interfaces.KVStore) interfaces.KVStore) *IAMHandler {
+	t.Helper()
 	memStorage := iam.NewMemoryStorage()
 	tenants := &testTenantManager{storage: memStorage}
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{
@@ -91,7 +100,7 @@ func setupSelfRegHandlerWithUserStorage(t *testing.T, cfg config.IAMSelfServiceR
 	}, iam.OIDCDependencies{
 		IdentityStore: store,
 		AppStorage:    iam.NewBackendStorage(newIntrospectMemKV()),
-		TokenStorage:  iam.NewBackendStorage(newIntrospectMemKV()),
+		TokenStorage:  iam.NewBackendStorage(wrapTokenKV(newIntrospectMemKV())),
 	})
 	require.NoError(t, err)
 
