@@ -129,9 +129,19 @@ spec:
               tls=/etc/quicbaas/raft-tls
               ordinal="${POD_NAME##*-}"
               node_id="$((ordinal + 1))"
+              # The cluster DNS domain: ConfigMap quicbaas-identity key
+              # cluster-domain, default cluster.local. Raft admits peers by SPKI,
+              # so the domain only names where each peer is reached.
+              domain="${QUICBAAS_CLUSTER_DOMAIN:-cluster.local}"
+              case "$domain" in
+                "" | *[!a-z0-9.-]*)
+                  echo "quicbaas: cluster-domain '$domain' is not a DNS domain (only a-z, 0-9, '.' and '-')" >&2
+                  exit 1
+                  ;;
+              esac
               peers=""
               for i in 0 1 2; do
-                peers="${peers:+$peers,}$((i + 1))=quicbaas-$i.quicbaas-raft.$POD_NAMESPACE.svc.cluster.local:63000"
+                peers="${peers:+$peers,}$((i + 1))=quicbaas-$i.quicbaas-raft.$POD_NAMESPACE.svc.$domain:63000"
               done
               if [ ! -s "$tls/member-identities" ]; then
                 echo "quicbaas: Secret quicbaas-raft-tls has no member-identities key" >&2
@@ -161,7 +171,7 @@ spec:
                 esac
               done
               export QUICBAAS_RAFT_NODE_ID="$node_id"
-              export QUICBAAS_RAFT_RAFT_ADDRESS="$POD_NAME.quicbaas-raft.$POD_NAMESPACE.svc.cluster.local:63000"
+              export QUICBAAS_RAFT_RAFT_ADDRESS="$POD_NAME.quicbaas-raft.$POD_NAMESPACE.svc.$domain:63000"
               export QUICBAAS_RAFT_LISTEN_HOST="$POD_IP"
               export QUICBAAS_RAFT_JOIN_ADDRESSES="$peers"
               export QUICBAAS_RAFT_MEMBER_IDENTITIES="$identities"
@@ -186,6 +196,12 @@ spec:
                 configMapKeyRef:
                   name: quicbaas-identity
                   key: spiffe-trust-domain
+            - name: QUICBAAS_CLUSTER_DOMAIN
+              valueFrom:
+                configMapKeyRef:
+                  name: quicbaas-identity
+                  key: cluster-domain
+                  optional: true
             - name: QUICBAAS_SEAL_PASSPHRASE
               valueFrom:
                 secretKeyRef:

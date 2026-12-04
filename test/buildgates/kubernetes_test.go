@@ -262,7 +262,7 @@ func TestKubernetesThreeNodeRaftClusterForms(t *testing.T) {
 // the raft-tls Secret mounted from tlsDir and trustDomain as the operator's
 // SPIFFE trust domain (unset when empty), and returns the environment it
 // hands to quicbaasd (the exec is replaced by env).
-func runStartCommand(t *testing.T, podName, tlsDir, trustDomain string) (map[string]string, string, error) {
+func runStartCommand(t *testing.T, podName, tlsDir, trustDomain string, extraEnv ...string) (map[string]string, string, error) {
 	t.Helper()
 	_, objs := kubernetesManifests(t)
 	sts := findObject(t, objs, "StatefulSet", "quicbaas")
@@ -286,6 +286,7 @@ func runStartCommand(t *testing.T, podName, tlsDir, trustDomain string) (map[str
 	if trustDomain != "" {
 		cmd.Env = append(cmd.Env, "QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN="+trustDomain)
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -357,6 +358,32 @@ func TestKubernetesStartCommandSuppliesTheFoundersIdentities(t *testing.T) {
 			if v, ok := env[k]; ok {
 				t.Errorf("start command exports %s=%q; the ConfigMap names the pod's own pair", k, v)
 			}
+		}
+	})
+
+	t.Run("replica 1 uses the operator's cluster domain", func(t *testing.T) {
+		const peer = ".quicbaas-raft.quicbaas.svc.corp.example:63000"
+		env, stderr, err := runStartCommand(t, "quicbaas-1", writeIDs(t, id1+","+id2+","+id3), testTrustDomain,
+			"QUICBAAS_CLUSTER_DOMAIN=corp.example")
+		if err != nil {
+			t.Fatalf("start command failed: %v\n%s", err, stderr)
+		}
+		if got, want := env["QUICBAAS_RAFT_RAFT_ADDRESS"], "quicbaas-1"+peer; got != want {
+			t.Errorf("QUICBAAS_RAFT_RAFT_ADDRESS = %q, want %q", got, want)
+		}
+		if got, want := env["QUICBAAS_RAFT_JOIN_ADDRESSES"], "1=quicbaas-0"+peer+",2=quicbaas-1"+peer+",3=quicbaas-2"+peer; got != want {
+			t.Errorf("QUICBAAS_RAFT_JOIN_ADDRESSES = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("refuses to start: a cluster domain that is not a DNS domain", func(t *testing.T) {
+		_, stderr, err := runStartCommand(t, "quicbaas-1", writeIDs(t, id1+","+id2+","+id3), testTrustDomain,
+			"QUICBAAS_CLUSTER_DOMAIN=corp.example/evil")
+		if err == nil {
+			t.Fatal("start command accepted a cluster domain with '/'; want a refusal before quicbaasd starts")
+		}
+		if !strings.Contains(stderr, "cluster-domain") {
+			t.Errorf("stderr = %q, want it to name cluster-domain", stderr)
 		}
 	})
 
