@@ -14,8 +14,8 @@ QuicBaaS IAM provides complete authentication and authorization capabilities as 
 | Feature | Description |
 |---------|-------------|
 | **Multi-Tenancy** | Complete tenant isolation with key prefix separation |
-| **ABAC Policies** | Tenant policy administration; decisions are go-qrdb's ([ABAC](../../../go-qrdb/docs/auth/abac.md)) |
-| **WebAuthn/FIDO2, PIV** | Passwordless login; the authenticators are go-xkms's ([WebAuthn](../../../go-xkms/docs/webauthn/user.md), [PIV](../../../go-xkms/docs/piv-smartcard/user.md)) and enrolled as go-qrdb [auth factors](../../../go-qrdb/docs/auth-factors/user.md) |
+| **ABAC Policies** | Tenant policy administration; decisions are go-qrdb's ([ABAC](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md)) |
+| **WebAuthn/FIDO2, PIV** | Passwordless login; the authenticators are go-xkms's ([WebAuthn](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/user.md), [PIV](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/user.md)) and enrolled as go-qrdb [auth factors](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/user.md) |
 | **MFA/TOTP** | Multi-factor authentication with backup codes |
 | **OAuth2/OIDC Provider** | Issue tokens to your applications |
 | **OAuth2/OIDC Consumer** | Social login (Google, GitHub, Azure, etc.) |
@@ -136,4 +136,4 @@ dedicated IAM cluster, remote-PEP mode or PEP sync port, and the `iam:` block
 has no `mode`, `remote`, `pep` or `oidc` key; the keys that do exist are listed in
 [engineering: Configuration](engineering.md#configuration). Authorization
 decisions are go-qrdb's
-([ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md)).
+([ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md)).

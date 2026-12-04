@@ -5,11 +5,11 @@
 
 Backends, their configuration, key identifiers, AEAD safety limits and
 algorithms are go-xkms's and are documented there:
-[Key Management — Engineering](../../../go-xkms/docs/key-management/engineering.md),
-[Crypto Backends — Engineering](../../../go-xkms/docs/crypto-backends/engineering.md),
-[Backends](../../../go-xkms/docs/backends/README.md),
-[AEAD bytes tracking](../../../go-xkms/docs/configuration/aead-bytes-tracking.md),
-[xkmsd configuration](../../../go-xkms/docs/xkmsd-configuration/user.md).
+[Key Management — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/engineering.md),
+[Crypto Backends — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/engineering.md),
+[Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md),
+[AEAD bytes tracking](https://github.com/automate-the-things/go-xkms/blob/main/docs/configuration/aead-bytes-tracking.md),
+[xkmsd configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/xkmsd-configuration/user.md).
 This page records only the QuicBaaS configuration keys and how the primary
 backend is chosen.
 
@@ -31,7 +31,7 @@ From `KMSConfig` (`pkg/config/kms.go`):
 | `safety.usage_warning`, `safety.auto_rotate`, `safety.check_interval` | AEAD usage thresholds (percent) and scan interval |
 | `cache.enabled`, `cache.ttl`, `cache.max_keys` | In-memory key cache |
 | `raft.*` | Replication settings for the key store |
-| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Per-backend settings; each backend's fields are go-xkms's ([Backends](../../../go-xkms/docs/backends/README.md)) |
+| `software`, `tpm2`, `pkcs11`, `aws_kms`, `azure_kv`, `gcp_kms` | Per-backend settings; each backend's fields are go-xkms's ([Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md)) |
 
 The DEK keys are in [`../data-encryption-keys/engineering.md`](../data-encryption-keys/engineering.md).
 
@@ -60,7 +60,7 @@ start** — it is never silently downgraded to software. Build tags are in
 ## Crypto Backend Selection — BackendResolver
 
 Every backend is a go-xkms backend and behaves as go-xkms documents it (for
-example [TPM 2.0](../../../go-xkms/docs/tpm2/api.md)). Operators choose backends
+example [TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md)). Operators choose backends
 in the `crypto:` block, documented in
 [composition](../composition/engineering.md#crypto-backend-selection-crypto)
 and defined in `pkg/config/crypto.go`. This section covers only the go-quicbaas

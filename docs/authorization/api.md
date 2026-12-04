@@ -5,9 +5,9 @@
 
 Authorization is go-qrdb's. go-qrdb owns the policy decision point, the
 `resource:action` vocabulary, the built-in roles and the ABAC overlay; see
-[go-qrdb auth](../../../go-qrdb/docs/auth/README.md),
-[roles](../../../go-qrdb/docs/auth/roles.md) and
-[ABAC](../../../go-qrdb/docs/auth/abac.md). The tenant is the subject's OU.
+[go-qrdb auth](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/README.md),
+[roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md) and
+[ABAC](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md). The tenant is the subject's OU.
 This page covers only what go-quicbaas adds: how each transport maps a request
 onto a go-qrdb permission, the roles surface, and the permissions go-quicbaas
 contributes to go-qrdb's registry.
@@ -86,7 +86,7 @@ Contributed today (the source is authoritative for roles and duties):
 | `service_registry` | `register`, `read` |
 
 Role grantability, scope and the Security Officer's separated duties are
-go-qrdb's rules; see [roles](../../../go-qrdb/docs/auth/roles.md#separation-of-duties).
+go-qrdb's rules; see [roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md#separation-of-duties).
 
 Guard tests make an unregistered mapping a test failure:
 

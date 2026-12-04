@@ -7,9 +7,9 @@ Authorization is go-qrdb's. go-qrdb owns the policy decision point: the RBAC
 authorizer, the roles and `resource:action` permissions, and the ABAC decorator
 that overlays it (explicit deny overrides, explicit allow grants beyond RBAC,
 no match falls through to RBAC). See
-[go-qrdb auth](../../../go-qrdb/docs/auth/README.md#rbac-authorizer),
-[ABAC decorator](../../../go-qrdb/docs/auth/abac.md#decorator-semantics) and
-[layering](../../../go-qrdb/docs/auth/layering.md). The tenant is the subject's
+[go-qrdb auth](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/README.md#rbac-authorizer),
+[ABAC decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#decorator-semantics) and
+[layering](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/layering.md). The tenant is the subject's
 OU.
 
 This page covers only what go-quicbaas adds: where each transport hands the
@@ -48,10 +48,10 @@ keeps them and pushes the full set into go-qrdb's live decorator:
 `server.initializeIAMComponents` (`pkg/server/iam_init.go`) wires the engine
 and runs the initial `SyncABAC` after unseal, before the first request. A
 reload go-qrdb rejects leaves the previous policy set in force
-([live reload](../../../go-qrdb/docs/auth/abac.md#live-reload)).
+([live reload](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#live-reload)).
 
 The policy document is go-qrdb's schema
-([policy schema](../../../go-qrdb/docs/auth/abac.md#policy-schema)).
+([policy schema](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#policy-schema)).
 `iam.Policy.Validate` adds go-quicbaas's own checks: `apiVersion`,
 `metadata.name` and `metadata.tenant` are required, `kind` must be `Policy`,
 and there must be at least one rule.

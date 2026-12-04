@@ -1689,8 +1689,8 @@ for hours, survive well past the first 15-minute boundary.
 ### Overview
 
 The WebAuthn relying party, its ceremonies and its credential store are
-go-xkms's; see [go-xkms WebAuthn architecture](../../../go-xkms/docs/webauthn/architecture.md)
-and [engineering contract](../../../go-xkms/docs/webauthn/engineering.md). This section covers
+go-xkms's; see [go-xkms WebAuthn architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md)
+and [engineering contract](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md). This section covers
 what QuicBaaS adds on top.
 
 QuicBaaS wraps the go-xkms service in a multi-tenant manager
@@ -1867,7 +1867,7 @@ iam:
 
 How a card proves a slot key was generated on-card (the slot attestation
 certificate, the F9 intermediate and the vendor root) is go-xkms's; see
-[go-xkms PIV smart card: slot attestation](../../../go-xkms/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
+[go-xkms PIV smart card: slot attestation](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/engineering.md#slot-attestation-reading-the-evidence-back).
 Only the vendor root is a trust anchor an operator configures; material
 presented by the party being verified is **never** promoted to a trust anchor.
 
@@ -2132,7 +2132,7 @@ browser supplied rather than one the authenticator proved.
 ### REST API Flow
 
 The ceremony request and response bodies are go-xkms's; see
-[go-xkms WebAuthn API: request and response schemas](../../../go-xkms/docs/webauthn/api.md#request-and-response-schemas).
+[go-xkms WebAuthn API: request and response schemas](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#request-and-response-schemas).
 QuicBaaS serves them per tenant at the routes in
 [API: WebAuthn API](api.md#webauthn-api). `begin` returns the ceremony
 session id in the `X-Session-Id` header, and `finish` takes the raw
@@ -2224,8 +2224,8 @@ Credentials persist through go-xkms's qrdb adapter under the
 `__xkms:webauthn/` keyspace prefix; there is no separate credential store to
 configure. Challenge handling, sign-count checks, user verification and the
 error mapping are go-xkms's; see
-[go-xkms WebAuthn engineering: invariants](../../../go-xkms/docs/webauthn/engineering.md#invariants)
-and [API: status and error mapping](../../../go-xkms/docs/webauthn/api.md#status-and-error-mapping).
+[go-xkms WebAuthn engineering: invariants](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/engineering.md#invariants)
+and [API: status and error mapping](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#status-and-error-mapping).
 
 ### Diagnosing a rejected login
 
@@ -2349,10 +2349,10 @@ URL is matched verbatim, which is how native-application origins work.
 
 - [API Reference](api.md)
 - [MFA](api.md#mfa-api) - TOTP multi-factor authentication
-- [go-xkms WebAuthn](../../../go-xkms/docs/webauthn/architecture.md),
-  [attestation verifier](../../../go-xkms/docs/attestation-verifier/architecture.md),
-  [PIV smart card](../../../go-xkms/docs/piv-smartcard/architecture.md)
-- [go-qrdb auth factors](../../../go-qrdb/docs/auth-factors/architecture.md)
+- [go-xkms WebAuthn](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/architecture.md),
+  [attestation verifier](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-verifier/architecture.md),
+  [PIV smart card](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/architecture.md)
+- [go-qrdb auth factors](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/architecture.md)
 
 
 ---

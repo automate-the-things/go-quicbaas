@@ -720,7 +720,7 @@ POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 
 Decisions are go-qrdb's: QuicBaaS stores the tenant's policy documents and
 reloads them into the embedded node's ABAC authorizer on every write. See
-[ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md) for the
+[ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md) for the
 evaluation semantics, and
 [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-the-pep)
 for the QuicBaaS-owned policy store that is still in place.
@@ -800,7 +800,7 @@ spec:
 The ceremonies, their request and response bodies
 (`PublicKeyCredentialCreationOptions`, the raw `navigator.credentials.*`
 JSON) and their verification are go-xkms's:
-[WebAuthn Relying Party — API](../../../go-xkms/docs/webauthn/api.md). QuicBaaS
+[WebAuthn Relying Party — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md). QuicBaaS
 mounts the go-xkms relying party per tenant at
 `/api/v1/iam/{tenant_id}/webauthn/*` (`pkg/api/rest/iam_xkms_webauthn_mount.go`):
 
@@ -1122,7 +1122,7 @@ the client authenticated with HTTP Basic, the response also carries
 ### WebAuthn Errors
 
 The mount returns go-xkms's WebAuthn errors unchanged; see
-[go-xkms WebAuthn API: status and error mapping](../../../go-xkms/docs/webauthn/api.md#status-and-error-mapping).
+[go-xkms WebAuthn API: status and error mapping](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md#status-and-error-mapping).
 
 ---
 

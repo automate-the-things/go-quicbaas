@@ -10,10 +10,10 @@ The CA (`TrustedCA`, `CAService`, `TCGCAService`), the ACME server and client
 (RFC 8555, ARI, cross-sign, TPM enrollment), DANE, cross-signed roots and AIA
 import all belong to go-xkms. Their design is documented there:
 
-- [Certificate Authority — Architecture](../../../go-xkms/docs/certificate-authority/architecture.md)
-- [ACME Issuance — Architecture](../../../go-xkms/docs/acme-issuance/architecture.md)
-- [Trust Bootstrap — Architecture](../../../go-xkms/docs/trust-bootstrap/architecture.md)
-  and [DANE](../../../go-xkms/docs/ca/dane.md)
+- [Certificate Authority — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/architecture.md)
+- [ACME Issuance — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/architecture.md)
+- [Trust Bootstrap — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md)
+  and [DANE](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/dane.md)
 
 QuicBaaS implements none of it. It re-exports these services through `sdk/go`
 on every transport, for go-trusted-platform ([SPEC](../SPEC.md) rows

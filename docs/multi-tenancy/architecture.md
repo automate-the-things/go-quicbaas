@@ -320,7 +320,7 @@ operations), stored under `kms:policy:<keyID>` and checked inside the KMS
 service on every transport; every call records a key-use audit event
 (`KMSKeyUseAuditLogger`). That check is a service-local gate, not a go-qrdb
 authorization decision, and it goes with the service. Key management itself
-is go-xkms's: [Key Management — Architecture](../../../go-xkms/docs/key-management/architecture.md).
+is go-xkms's: [Key Management — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md).
 
 ## Cross-References
 

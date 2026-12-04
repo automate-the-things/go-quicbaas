@@ -4,9 +4,9 @@
 > The capability on every transport, with permissions. Feature folder: `docs/certificate-authority/`.
 
 The CA, ACME and trust APIs are go-xkms's and are documented there:
-[Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md),
-[ACME Issuance — API](../../../go-xkms/docs/acme-issuance/api.md),
-[Trust Bootstrap — API](../../../go-xkms/docs/trust-bootstrap/api.md). This
+[Certificate Authority — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md),
+[ACME Issuance — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/api.md),
+[Trust Bootstrap — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md). This
 page records only how QuicBaaS's `sdk/go` reaches them on each transport.
 
 > **Being removed.** `quicbaas.Certificate` (`/api/v1/certificate`) and
@@ -96,5 +96,5 @@ registered server-side: 11.
 Profiles, including `ipsec-vtep` and `x509-svid` and the name-constrained
 subordinate CA they are issued under, are go-xkms's. `sdk/go/xkms/ca`
 re-exports their `ProfileName*` constants unchanged. See
-[Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md)
-and [Certificate types](../../../go-xkms/docs/ca/certificate-types.md).
+[Certificate Authority — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md)
+and [Certificate types](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/certificate-types.md).

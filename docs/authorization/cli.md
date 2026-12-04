@@ -27,5 +27,5 @@ Policy verbs (`cmd/quicbaas/iam_policy.go`): `apply`, `get`, `delete`, `list`,
 Permissions are go-qrdb's `resource:action` strings, plus the families
 go-quicbaas contributes ([api.md](api.md#permissions-go-quicbaas-contributes-to-go-qrdb)).
 Built-in roles, their permissions and which may be modified are go-qrdb's; see
-[roles](../../../go-qrdb/docs/auth/roles.md) and
-[built-in roles](../../../go-qrdb/docs/identity-rbac/architecture.md#built-in-roles).
+[roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md) and
+[built-in roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/architecture.md#built-in-roles).
