@@ -37,6 +37,19 @@ func TestValidateSignRequest_Padding(t *testing.T) {
 	}{
 		{"empty padding", base(func(r *SignRequest) {}), false},
 		{"explicit PKCS1V15", base(func(r *SignRequest) { r.Padding = SignaturePaddingPKCS1v15 }), false},
+		{"explicit PKCS1V15 SHA384", base(func(r *SignRequest) {
+			r.Padding = SignaturePaddingPKCS1v15
+			r.HashAlgorithm = HashAlgSHA384
+		}), false},
+		{"explicit PKCS1V15 SHA3-256", base(func(r *SignRequest) {
+			r.Padding = SignaturePaddingPKCS1v15
+			r.HashAlgorithm = HashAlgSHA3_256
+		}), true},
+		{"explicit PKCS1V15 BLAKE2B-256", base(func(r *SignRequest) {
+			r.Padding = SignaturePaddingPKCS1v15
+			r.HashAlgorithm = HashAlgBLAKE2b256
+		}), true},
+		{"empty padding SHA3-256", base(func(r *SignRequest) { r.HashAlgorithm = HashAlgSHA3_256 }), false},
 		{"PSS SHA256 salt 0", base(func(r *SignRequest) {
 			r.Padding = SignaturePaddingPSS
 			r.HashAlgorithm = HashAlgSHA256
@@ -83,6 +96,7 @@ func TestValidateSignRequest_Padding(t *testing.T) {
 			err := svc.validateSignRequest(tc.req)
 			if tc.wantErr {
 				require.Error(t, err)
+				require.True(t, IsInvalidInput(err), "got %v", err)
 			} else {
 				require.NoError(t, err)
 			}

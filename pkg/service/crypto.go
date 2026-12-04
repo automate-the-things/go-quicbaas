@@ -1428,6 +1428,17 @@ func validateSignPadding(req *SignRequest) error {
 		if req.MGF1Hash != "" {
 			return invalid("mgf1_hash requires PSS padding")
 		}
+		// Explicit PKCS1V15 accepts only the hashes the signer maps exactly;
+		// the empty legacy padding keeps its wider hash set.
+		if req.Padding == SignaturePaddingPKCS1v15 {
+			hashAlg := req.HashAlgorithm
+			if hashAlg == "" {
+				hashAlg = HashAlgSHA256
+			}
+			if _, ok := pssCryptoHash(hashAlg); !ok {
+				return invalid("PKCS1V15 padding requires hash SHA256, SHA384 or SHA512, got " + string(hashAlg))
+			}
+		}
 		return nil
 	case SignaturePaddingPSS:
 		hashAlg := req.HashAlgorithm
