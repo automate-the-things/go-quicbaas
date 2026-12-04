@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1154,6 +1155,24 @@ func (k *linkCoverFailKV) Put(ctx context.Context, key string, value []byte) err
 	return k.KVStore.Put(ctx, key, value)
 }
 
+// PutIfAbsent forwards the guarded create to the wrapped store, failing as a
+// Put does.
+func (k *linkCoverFailKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if k.fails("Put", key) {
+		return false, errLinkCoverKV
+	}
+	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
+}
+
+// CompareAndSwap forwards the conditional write to the wrapped store, failing
+// as a Put does.
+func (k *linkCoverFailKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.fails("Put", key) {
+		return false, errLinkCoverKV
+	}
+	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
+}
+
 func (k *linkCoverFailKV) Delete(ctx context.Context, key string) error {
 	if k.fails("Delete", key) {
 		return errLinkCoverKV
@@ -1174,6 +1193,122 @@ func newLinkCoverBackend(t *testing.T) (*linkCoverFailKV, *BackendFederationStor
 	kv.barrierTenant("acme")
 	fail := &linkCoverFailKV{KVStore: kv}
 	return fail, NewBackendFederationStorage(fail), tenantctx.WithTenant(context.Background(), "acme")
+}
+
+// TestCreateLink_ConcurrentSameSubjectOneWins pins that concurrent first
+// creates of one external subject are decided by the guarded reservation of
+// its external index: exactly one wins, and the index names the winner.
+func TestCreateLink_ConcurrentSameSubjectOneWins(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	const n = 16
+	errs := make([]error, n)
+	links := make([]*FederatedIdentity, n)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i := 0; i < n; i++ {
+		links[i] = testLink("acme", uint64(i+1), "l-race-"+strconv.Itoa(i), "p", "subject")
+		done.Add(1)
+		go func(i int) {
+			defer done.Done()
+			start.Wait()
+			errs[i] = store.CreateLink(ctx, links[i])
+		}(i)
+	}
+	start.Done()
+	done.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			require.Equal(t, -1, winner, "only one create of the subject wins")
+			winner = i
+			continue
+		}
+		requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	}
+	require.NotEqual(t, -1, winner, "one create of the subject wins")
+
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, links[winner].ID, got.ID)
+	assert.Equal(t, links[winner].UserID, got.UserID)
+}
+
+// TestCreateLink_RefusedSecondCreateKeepsTheWinnersIndex pins that a refused
+// create of an already linked subject leaves the winner's link resolvable.
+func TestCreateLink_RefusedSecondCreateKeepsTheWinnersIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	winner := testLink("acme", 1, "l-win", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, winner))
+	err := store.CreateLink(ctx, testLink("acme", 2, "l-lose", "p", "subject"))
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, winner.ID, got.ID)
+	byUser, err := store.GetLinksByUser(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, byUser, 1)
+	assert.Equal(t, winner.ID, byUser[0].ID)
+}
+
+// TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex pins that a create
+// whose user-index write fails releases the external index it reserved and
+// its record, and that the release never removes an index another link owns.
+func TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	fail.failOn("Put", keyPrefixLinkUserIdx)
+
+	link := testLink("acme", 1, "l-own", "p", "subject")
+	err := store.CreateLink(ctx, link)
+	require.ErrorIs(t, err, errLinkCoverKV)
+
+	extKey := linkExternalIdxKey("p", "subject")
+	_, err = fail.Get(ctx, extKey)
+	assert.True(t, dberrors.IsNotFound(err), "the reserved index is released: %v", err)
+	_, err = fail.Get(ctx, linkRecKey(link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the record is removed: %v", err)
+
+	fail.failOn("", "")
+	retry := testLink("acme", 1, "l-own", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, retry))
+
+	deleted, err := store.deleteExternalIndexIfOwned(withTenant(ctx, "acme"), extKey, "other-id")
+	require.NoError(t, err)
+	assert.False(t, deleted, "an index another link owns is not released")
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, retry.ID, got.ID)
+}
+
+// unguardedKV hides the routing store's guarded-create verbs.
+type unguardedKV struct {
+	interfaces.KVStore
+}
+
+// TestNewBackendFederationStorage_WithoutGuardedCreateRefuses pins that a
+// store without a guarded create refuses every link write rather than write
+// the external index unguarded.
+func TestNewBackendFederationStorage_WithoutGuardedCreateRefuses(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(unguardedKV{KVStore: kv})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	err := store.CreateLink(ctx, testLink("acme", 1, "l-1", "p", "subject"))
+	requireErrorCode(t, err, dberrors.ErrInternal)
+	var unguarded *LinkStoreUnguardedError
+	assert.ErrorAs(t, err, &unguarded)
+	assert.Equal(t, 0, kv.stores["acme"].keyCount(), "a refused create writes nothing")
+	assert.Equal(t, 0, kv.shared.keyCount(), "a refused create writes nothing")
 }
 
 func unencodableLink(link *FederatedIdentity) *FederatedIdentity {
