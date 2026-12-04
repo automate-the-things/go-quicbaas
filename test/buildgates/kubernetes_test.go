@@ -834,8 +834,15 @@ case " $* " in
       exit 1
     fi
     : > "$KUBECTL_LOG.evicted" ;;
-  *"--dry-run=client"*) echo "kind: Secret" ;;
-  *"apply -f"*) exit 0 ;;
+  *" get secret "*)
+    # The deployed quicbaas-1.crt: the work dir's copy, or another
+    # certificate when KUBECTL_DEPLOYED_OTHER is set.
+    if [ -n "${KUBECTL_DEPLOYED_OTHER:-}" ]; then
+      printf 'another deployed certificate\n' | base64 -w0
+    else
+      base64 -w0 quicbaas-1.crt
+    fi ;;
+  *" patch "*) exit 0 ;;
   *" wait "*) exit 0 ;;
 esac
 `,
@@ -856,7 +863,7 @@ esac
 		t.Fatal(err)
 	}
 
-	run := func(t *testing.T, arg, oldCert string, failEvict bool) (string, []string, error) {
+	run := func(t *testing.T, arg, oldCert string, failEvict bool, env ...string) (string, []string, error) {
 		t.Helper()
 		work := t.TempDir()
 		for _, pod := range []string{"quicbaas-0", "quicbaas-1", "quicbaas-2"} {
@@ -879,6 +886,7 @@ esac
 		if failEvict {
 			cmd.Env = append(cmd.Env, "KUBECTL_FAIL_EVICT=1")
 		}
+		cmd.Env = append(cmd.Env, env...)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
 		err := cmd.Run()
@@ -910,8 +918,8 @@ esac
 			t.Fatalf("renewal failed: %v\n%s", err, stderr)
 		}
 		want := []string{
-			"create secret generic quicbaas-raft-keys",
-			"apply -f",
+			"get secret quicbaas-raft-keys",
+			"patch secret quicbaas-raft-keys",
 			"get pod quicbaas-1",
 			"create --raw /api/v1/namespaces/quicbaas/pods/quicbaas-1/eviction",
 			"wait --for=condition=Ready pod/quicbaas-1",
@@ -920,6 +928,9 @@ esac
 		for _, line := range lines {
 			if strings.Contains(line, "delete") {
 				t.Errorf("renewal runs %q; a direct delete bypasses the PodDisruptionBudget", line)
+			}
+			if strings.Contains(line, "quicbaas-0.crt") || strings.Contains(line, "quicbaas-2.crt") {
+				t.Errorf("renewal of quicbaas-1 touches another replica's certificate: %q", line)
 			}
 			if i < len(want) && strings.Contains(line, want[i]) {
 				i++
@@ -938,6 +949,21 @@ esac
 		for _, line := range lines {
 			if strings.Contains(" "+line+" ", " wait ") {
 				t.Errorf("renewal went on after a refused eviction: %q", line)
+			}
+		}
+	})
+
+	t.Run("deployed identity differs", func(t *testing.T) {
+		stderr, lines, err := run(t, "1", "quicbaas-1.crt\n", false, "KUBECTL_DEPLOYED_OTHER=1")
+		if err == nil {
+			t.Fatal("renewal succeeded although the deployed certificate presents another key")
+		}
+		if !strings.Contains(stderr, "deployed") {
+			t.Errorf("stderr = %q, want it to name the deployed certificate", stderr)
+		}
+		for _, line := range lines {
+			if strings.Contains(line, "patch") || strings.Contains(line, "eviction") {
+				t.Errorf("renewal went on after the deployed identity check failed: %q", line)
 			}
 		}
 	})
