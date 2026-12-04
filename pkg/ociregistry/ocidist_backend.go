@@ -134,6 +134,15 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	if err != nil {
 		return "", err
 	}
+	// Signature annotations are set by the registry's signer only. A
+	// /v2 client could otherwise store a manifest signed with any key
+	// it controls. Refuse rather than strip: stripping would change
+	// the content digest the client pushed.
+	for key := range signatureAnnotations {
+		if _, ok := manifest.Annotations[key]; ok {
+			return "", InvalidManifestError{Reference: ref, Reason: "signature annotations are set only by the registry"}
+		}
+	}
 	manifest.Reference = ref
 	return r.publishManifest(ctx, name, reference, manifest, content)
 }

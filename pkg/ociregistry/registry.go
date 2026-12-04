@@ -91,6 +91,12 @@ type PullOptions struct {
 	// VerifySignature will verify the image signature if signed
 	VerifySignature bool
 
+	// SigningKeyID is the key the image must be signed with when
+	// VerifySignature is set; empty means the registry's default
+	// signing key. The key the manifest names for itself is never
+	// trusted on its own.
+	SigningKeyID string
+
 	// Platform specifies the target platform (e.g., "linux/amd64")
 	Platform string
 
@@ -625,12 +631,21 @@ func (r *Registry) signManifest(ctx context.Context, ref string, m *ImageManifes
 // same payload, with the configured verifier. Any failure, including a
 // missing verifier or an unsigned manifest, is a
 // SignatureVerificationFailedError.
-func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManifest) error {
+func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManifest, wantKeyID string) error {
 	if r.verifier == nil {
 		return SignatureVerificationFailedError{Reason: "no signature verifier configured"}
 	}
 	if m.Annotations[ManifestAnnotationSigned] != "true" || m.Annotations[ManifestAnnotationSignature] == "" {
 		return SignatureVerificationFailedError{Reason: "manifest is not signed"}
+	}
+	if wantKeyID == "" {
+		wantKeyID = defaultSigningKeyID
+	}
+	// The manifest names its own signing key; only the caller's
+	// expected key is trusted, so a manifest signed with any other key
+	// the verifier knows is refused.
+	if m.Annotations[ManifestAnnotationSigningKeyID] != wantKeyID {
+		return SignatureVerificationFailedError{Reason: "manifest is not signed with the expected key"}
 	}
 	sig, err := base64.StdEncoding.DecodeString(m.Annotations[ManifestAnnotationSignature])
 	if err != nil {
@@ -641,9 +656,8 @@ func (r *Registry) verifyManifest(ctx context.Context, ref string, m *ImageManif
 		return SignatureVerificationFailedError{Reason: "cannot build the signing payload", Cause: err}
 	}
 	digest := sha256.Sum256(payload)
-	keyID := m.Annotations[ManifestAnnotationSigningKeyID]
 	algorithm := m.Annotations[ManifestAnnotationSignatureAlgorithm]
-	if err := r.verifier.Verify(ctx, keyID, algorithm, digest[:], sig); err != nil {
+	if err := r.verifier.Verify(ctx, wantKeyID, algorithm, digest[:], sig); err != nil {
 		return SignatureVerificationFailedError{Reason: "signature does not verify", Cause: err}
 	}
 	return nil
@@ -738,7 +752,7 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 		return nil, ImageNotFoundError{Reference: ref}
 	}
 	if opts.VerifySignature {
-		if err := r.verifyManifest(ctx, ref, manifest); err != nil {
+		if err := r.verifyManifest(ctx, ref, manifest, opts.SigningKeyID); err != nil {
 			return nil, err
 		}
 	}
