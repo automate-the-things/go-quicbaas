@@ -994,6 +994,11 @@ func (f *fakeForge) GetPullRequest(_ context.Context, _ RepoRef, number int) (*F
 	}
 	copied := *pr
 	copied.Labels = append([]string(nil), f.prLabels[number]...)
+	// A real forge always reports who opened a pull request; a seeded
+	// fixture that names nobody was opened by the agent.
+	if copied.Author == "" {
+		copied.Author = "quicbaas-agent"
+	}
 	return &copied, nil
 }
 
