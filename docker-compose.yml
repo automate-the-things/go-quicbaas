@@ -10,7 +10,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node1
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -40,7 +40,7 @@ services:
     networks:
       - quicbaas-network
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "--no-check-certificate", "https://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -53,7 +53,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node2
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -85,7 +85,7 @@ services:
     depends_on:
       - quicbaas-node1
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "--no-check-certificate", "https://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -98,7 +98,7 @@ services:
       dockerfile: test/integration/Dockerfile.dev
     hostname: quicbaas-node3
     # Run production binary with node command for multi-node cluster
-    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051", "--http-port=8080"]
+    command: ["/usr/local/bin/quicbaasd", "node", "--discovery=static", "--grpc-port=50051"]
     ports:
       - "8080"   # REST API
       - "9090"   # Metrics
@@ -131,7 +131,7 @@ services:
       - quicbaas-node1
       - quicbaas-node2
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "--no-check-certificate", "https://localhost:8080/api/v1/health/live"]
+      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]
       interval: 10s
       timeout: 5s
       retries: 3

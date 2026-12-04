@@ -3,6 +3,7 @@
 package rest
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,18 +40,13 @@ func composeHealthFiles(t *testing.T) []string {
 }
 
 // healthCheckURL matches the path of a URL that targets the daemon's REST
-// port, e.g. "https://localhost:8080/api/v1/health/live".
+// port, e.g. "http://localhost:8080/api/v1/health/live".
 var healthCheckURL = regexp.MustCompile(`https?://localhost:8080(/[^"'\s\]]*)`)
 
 // plaintextHealthCheck matches a plaintext URL on the daemon's REST port. The
 // REST listener is TLS-only, so a plaintext probe fails before routing and its
 // container never becomes healthy.
 var plaintextHealthCheck = regexp.MustCompile(`http://localhost:8080[^"'\s\]]*`)
-
-// unverifiedFlag matches a curl or wget flag that skips certificate
-// verification. The loopback probe cannot be handed the daemon's own CA, so it
-// checks the listener without verifying the certificate.
-var unverifiedFlag = regexp.MustCompile(`(^|[\s"'\[,])(-k|-kf|-ksf|--insecure|--no-check-certificate)([\s"',\]]|$)`)
 
 // plaintextHealthProbes returns every plaintext localhost:8080 URL in compose.
 func plaintextHealthProbes(compose []byte) []string {
@@ -59,21 +55,6 @@ func plaintextHealthProbes(compose []byte) []string {
 		plain = append(plain, string(match))
 	}
 	return plain
-}
-
-// unverifiedFlagMissing returns each line of compose that probes
-// https://localhost:8080 without a flag that skips certificate verification.
-func unverifiedFlagMissing(compose []byte) []string {
-	var missing []string
-	for _, line := range strings.Split(string(compose), "\n") {
-		if !strings.Contains(line, "https://localhost:8080") {
-			continue
-		}
-		if !unverifiedFlag.MatchString(line) {
-			missing = append(missing, strings.TrimSpace(line))
-		}
-	}
-	return missing
 }
 
 // runtimeImage matches a service image that is the runtime image built from
@@ -140,9 +121,6 @@ func TestHealthPath_ComposeHealthchecksHitServedRoutes(t *testing.T) {
 			}
 			for _, url := range plaintextHealthProbes(compose) {
 				t.Errorf("%s: healthcheck %q is plaintext; the REST listener is TLS-only", file, url)
-			}
-			for _, line := range unverifiedFlagMissing(compose) {
-				t.Errorf("%s: healthcheck %q verifies the certificate; the loopback probe has no CA", file, line)
 			}
 			for _, line := range runtimeProbesWithoutBinary(compose) {
 				t.Errorf("%s: healthcheck %q uses curl, which the runtime image lacks; use wget", file, line)
@@ -226,25 +204,108 @@ func TestHealthPath_PlaintextProbeIsReported(t *testing.T) {
 	if got := plaintextHealthProbes(plain); len(got) != 1 || got[0] != "http://localhost:8080/api/v1/health/live" {
 		t.Fatalf("plaintextHealthProbes = %q, want the plaintext probe", got)
 	}
+}
 
-	unverified := []byte(`services:
-  quicbaas:
-    healthcheck:
-      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]
-`)
-	if got := plaintextHealthProbes(unverified); len(got) != 0 {
-		t.Fatalf("plaintextHealthProbes = %q, want none", got)
-	}
-	if got := unverifiedFlagMissing(unverified); len(got) != 0 {
-		t.Fatalf("unverifiedFlagMissing = %q, want none", got)
-	}
+// kubernetesProbePath matches the httpGet path of a Kubernetes probe.
+var kubernetesProbePath = regexp.MustCompile(`(?m)^\s+path:\s*(/\S*)\s*$`)
 
-	verifying := []byte(`services:
-  quicbaas:
-    healthcheck:
-      test: ["CMD", "curl", "-f", "https://localhost:8080/api/v1/health/live"]
-`)
-	if got := unverifiedFlagMissing(verifying); len(got) != 1 {
-		t.Fatalf("unverifiedFlagMissing = %q, want the verifying probe", got)
+// The StatefulSet's startup, liveness and readiness probes hit REST routes the
+// node serves (go-quicbaas#1696): a probe on an unserved path fails every
+// pod, and the cluster never becomes ready.
+func TestHealthPath_KubernetesProbesHitServedRoutes(t *testing.T) {
+	const file = "../../../deployments/kubernetes/statefulset.yaml"
+	manifest, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	served := servedGETPaths()
+	probes := kubernetesProbePath.FindAllSubmatch(manifest, -1)
+	if len(probes) < 3 {
+		t.Fatalf("%s has %d probe paths, want the startup, liveness and readiness probes", file, len(probes))
+	}
+	for _, m := range probes {
+		if _, ok := served[string(m[1])]; !ok {
+			t.Errorf("%s: probe path %q is not a REST route", file, m[1])
+		}
+	}
+}
+
+// composeTLSFiles are the compose files whose healthchecks go-quicbaas#1696
+// moved to /api/v1/health/live. The REST listener is TLS-only, so each probe
+// must speak HTTPS and verify the daemon's own CA chain.
+var composeTLSFiles = []string{
+	"../../../docker-compose.yml",
+	"../../../deployments/agents/docker-compose.yml",
+	"../../../test/integration/containers/docker-compose.agents.yml",
+	"../../../test/integration/docker-compose.kms-hardware.yml",
+	"../../../test/integration/docker-compose.kms-test.yml",
+	"../../../test/integration/docker-compose.perf.yml",
+	"../../../test/integration/docker-compose.standalone.yml",
+	"../../../test/integration/docker-compose.test.yml",
+}
+
+// composeTLSInsecureFlags are the flags that turn certificate verification off.
+var composeTLSInsecureFlags = []string{`"-k"`, "-ksf", "--insecure", "--no-check-certificate"}
+
+// composeTLSProblems returns one message per localhost:8080 line that does not
+// probe over HTTPS with --cacert /data/certs/ca-chain.crt, or that skips
+// verification, and one message when no line probes localhost:8080 at all.
+func composeTLSProblems(text string) []string {
+	var problems []string
+	probes := 0
+	for i, line := range strings.Split(text, "\n") {
+		if !strings.Contains(line, "localhost:8080") {
+			continue
+		}
+		probes++
+		var why []string
+		if !strings.Contains(line, "https://localhost:8080") {
+			why = append(why, "not https")
+		}
+		if !strings.Contains(line, "--cacert") || !strings.Contains(line, "/data/certs/ca-chain.crt") {
+			why = append(why, "does not trust /data/certs/ca-chain.crt with --cacert")
+		}
+		for _, flag := range composeTLSInsecureFlags {
+			if strings.Contains(line, flag) {
+				why = append(why, "skips verification with "+flag)
+			}
+		}
+		if len(why) > 0 {
+			problems = append(problems, fmt.Sprintf("line %d: %s: %s", i+1, strings.Join(why, ", "), strings.TrimSpace(line)))
+		}
+	}
+	if probes == 0 {
+		problems = append(problems, "no line probes localhost:8080")
+	}
+	return problems
+}
+
+func TestHealthPath_ComposeHealthchecksVerifyTLS(t *testing.T) {
+	for _, file := range composeTLSFiles {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if problems := composeTLSProblems(string(raw)); len(problems) > 0 {
+			t.Errorf("%s:\n  %s", strings.TrimPrefix(file, "../../../"), strings.Join(problems, "\n  "))
+		}
+	}
+}
+
+func TestHealthPath_ComposeTLSCheckRejectsPlainAndInsecure(t *testing.T) {
+	bad := map[string]string{
+		"old wget":    `      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/api/v1/health/live"]`,
+		"old curl":    `      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v1/health/live"]`,
+		"insecure":    `      test: ["CMD", "curl", "-ksf", "https://localhost:8080/api/v1/health/live"]`,
+		"no --cacert": `      test: ["CMD", "curl", "-fsS", "https://localhost:8080/api/v1/health/live"]`,
+	}
+	for name, line := range bad {
+		if got := composeTLSProblems(line); len(got) != 1 {
+			t.Errorf("%s: composeTLSProblems = %q, want one message", name, got)
+		}
+	}
+	good := `      test: ["CMD", "curl", "-fsS", "--cacert", "/data/certs/ca-chain.crt", "https://localhost:8080/api/v1/health/live"]`
+	if got := composeTLSProblems(good); len(got) != 0 {
+		t.Errorf("composeTLSProblems(good) = %q, want none", got)
 	}
 }
