@@ -1,7 +1,7 @@
 #!/bin/sh
 # shard_packages_test.sh runs shard_packages.sh against a fixed package list:
-# each shard prints exactly its packages, the four shards together partition
-# the list, an empty shard prints every package, an unknown shard and a missing
+# each shard prints exactly its packages, the non-cli shards and one cli shard
+# together partition the list, --run prints each cli shard's -run pattern, an empty shard prints every package, an unknown shard and a missing
 # argument exit 2, a shard that selects no package exits 1, and input whose
 # last line has no newline selects the same packages.
 #
@@ -51,16 +51,20 @@ $(cat "$work/want")"
 }
 
 # (i) Each shard's exact output.
-expect cli "$it/cli"
+expect cli-1 "$it/cli"
+expect cli-2 "$it/cli"
+expect cli-3 "$it/cli"
 expect iam "$it/iam"
 expect core "$it/api/grpc" "$it/auth" "$it/cluster" "$it/scheduler"
 expect rest "$it/api/rest" "$it/iamx" "$it/storage/object" "$m/cmd/quicbaasd"
 
 # (ii) --list names the shards, and together they partition the list.
-[ "$(sh "$script" --list)" = 'cli iam core rest' ] ||
+[ "$(sh "$script" --list)" = 'cli-1 cli-2 cli-3 iam core rest' ] ||
 	fail "--list printed '$(sh "$script" --list)'"
 : >"$work/all"
-for s in $(sh "$script" --list); do
+# The cli-N shards all select the cli package and split it by test, so the
+# non-cli shards plus any one cli shard partition the list.
+for s in cli-1 iam core rest; do
 	cat "$work/got.$s" >>"$work/all"
 done
 sort "$work/all" >"$work/all.sorted"
@@ -77,13 +81,13 @@ rc=0
 sh "$script" nosuch <"$work/pkgs" >/dev/null 2>"$work/err" || rc=$?
 [ "$rc" -eq 2 ] || fail "unknown shard exited $rc, want 2"
 case "$(cat "$work/err")" in
-*'cli iam core rest'*) ;;
+*'cli-1 cli-2 cli-3 iam core rest'*) ;;
 *) fail "unknown shard message does not name the shards: $(cat "$work/err")" ;;
 esac
 
 # (v) A shard that selects no package exits 1.
 rc=0
-printf '%s\n' "$it/api/rest" | sh "$script" cli >/dev/null 2>&1 || rc=$?
+printf '%s\n' "$it/api/rest" | sh "$script" cli-1 >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 1 ] || fail "empty selection exited $rc, want 1"
 
 # (vi) Input whose last line has no newline: every shard still selects its
@@ -98,7 +102,8 @@ nonl() {
 	[ "$got" = "$want" ] ||
 		fail "no-trailing-newline: shard '$shard' printed '$got', want '$want'"
 }
-nonl cli "$it/cli"
+nonl cli-1 "$it/cli"
+nonl cli-3 "$it/cli"
 nonl iam "$it/iam"
 nonl core "$it/api/grpc"
 nonl rest "$it/api/rest"
@@ -106,7 +111,7 @@ nonl '' "$it/api/grpc
 $it/api/rest
 $it/iam
 $it/cli"
-for s in cli iam core rest; do
+for s in $(sh "$script" --list); do
 	printf '%s' "$(sh "$script" '' <"$work/pkgs")" | sh "$script" "$s" >"$work/got.nonl.$s" ||
 		fail "no-trailing-newline full list: shard '$s' exited $?"
 	cmp -s "$work/got.$s" "$work/got.nonl.$s" ||
@@ -121,5 +126,51 @@ case "$(cat "$work/err")" in
 *usage*) ;;
 *) fail "no argument printed no usage: $(cat "$work/err")" ;;
 esac
+
+# (viii) The old single cli shard is gone: it is unknown and exits 2.
+rc=0
+sh "$script" cli <"$work/pkgs" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "shard 'cli' exited $rc, want 2"
+
+# (ix) --run: the non-cli shards and the empty shard print nothing, each cli
+# shard prints one ^(Test...|...)$ line, and an unknown shard exits 2.
+for s in iam core rest ''; do
+	got=$(sh "$script" --run "$s") || fail "--run '$s' exited $?"
+	[ -z "$got" ] || fail "--run '$s' printed '$got', want nothing"
+done
+for s in cli-1 cli-2 cli-3; do
+	sh "$script" --run "$s" >"$work/run.$s" || fail "--run $s exited $?"
+	[ "$(wc -l <"$work/run.$s")" -eq 1 ] || fail "--run $s printed more than one line"
+	case "$(cat "$work/run.$s")" in
+	'^(Test'*')$') ;;
+	*) fail "--run $s printed '$(cat "$work/run.$s")', want ^(Test...)\$" ;;
+	esac
+done
+rc=0
+sh "$script" --run nope >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 2 ] || fail "--run nope exited $rc, want 2"
+
+# (x) --run reads the files next to the script: a listed file that is missing
+# exits 1, and a cli shard whose files hold no Test func exits 1.
+mkdir "$work/fx" "$work/fx/cli"
+cp "$script" "$work/fx/shard_packages.sh"
+rc=0
+sh "$work/fx/shard_packages.sh" --run cli-2 >/dev/null 2>"$work/err" || rc=$?
+[ "$rc" -eq 1 ] || fail "--run with a missing cli file exited $rc, want 1"
+case "$(cat "$work/err")" in
+*backup_test.go*) ;;
+*) fail "--run with a missing cli file does not name it: $(cat "$work/err")" ;;
+esac
+for f in backup_test.go cache_test.go credential_test.go data_test.go \
+	iam_admin_test.go iam_app_test.go iam_gdpr_test.go iam_invite_test.go \
+	kms_test.go rag_test.go registry_test.go; do
+	printf 'package cli\n\nfunc helper() {}\n' >"$work/fx/cli/$f"
+done
+rc=0
+sh "$work/fx/shard_packages.sh" --run cli-2 >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail "--run with no Test func exited $rc, want 1"
+printf 'package cli\n\nfunc TestFixture(t *testing.T) {\n}\n' >>"$work/fx/cli/kms_test.go"
+[ "$(sh "$work/fx/shard_packages.sh" --run cli-2)" = '^(TestFixture)$' ] ||
+	fail "--run fixture printed '$(sh "$work/fx/shard_packages.sh" --run cli-2)'"
 
 echo "shard_packages_test: ok"
