@@ -236,8 +236,8 @@ func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts
 // sends salt 0 (equal to the hash length), PSSSaltLengthAuto sends
 // service.PSSSaltLengthAuto (-1) so the server's signer chooses the salt under
 // its runtime policy (the hash length in FIPS mode), and a positive salt
-// length is kept. Auto on a non-RSA key and any other negative salt length
-// are refused.
+// length is kept. PSS on a non-RSA key, whatever the salt length, and any
+// other negative salt length are refused.
 func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*sdkcrypto.SignRequest, error) {
 	hashAlg, ok := hashToAlgorithm[opts.HashFunc()]
 	if !ok {
@@ -252,6 +252,9 @@ func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts 
 	}
 
 	if pss, ok := opts.(*rsa.PSSOptions); ok {
+		if _, ok := pub.(*rsa.PublicKey); !ok {
+			return nil, &ErrUnsupportedKeyType{KeyID: keyID, KeyType: publicKeyTypeName(pub)}
+		}
 		req.Padding = service.SignaturePaddingPSS
 		switch {
 		case pss.SaltLength > 0:
@@ -259,9 +262,6 @@ func signRequestForOpts(keyID string, pub crypto.PublicKey, digest []byte, opts 
 		case pss.SaltLength == rsa.PSSSaltLengthEqualsHash:
 			req.PSSSaltLength = 0
 		case pss.SaltLength == rsa.PSSSaltLengthAuto:
-			if _, ok := pub.(*rsa.PublicKey); !ok {
-				return nil, &ErrUnsupportedKeyType{KeyID: keyID, KeyType: publicKeyTypeName(pub)}
-			}
 			req.PSSSaltLength = service.PSSSaltLengthAuto
 		default:
 			return nil, &ErrSignerPSSSaltLength{SaltLength: pss.SaltLength}

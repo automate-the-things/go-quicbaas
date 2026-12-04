@@ -113,6 +113,24 @@ func TestSignRequestForOpts_PSSAutoSalt(t *testing.T) {
 		}
 	})
 
+	t.Run("any PSS salt on a non-RSA key is refused", func(t *testing.T) {
+		ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("ecdsa.GenerateKey: %v", err)
+		}
+		for _, salt := range []int{rsa.PSSSaltLengthEqualsHash, 32} {
+			req, err := signRequestForOpts("key-1", &ec.PublicKey, make([]byte, 32),
+				&rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: salt})
+			var target *ErrUnsupportedKeyType
+			if !errors.As(err, &target) {
+				t.Fatalf("salt %d: err = %v, want *ErrUnsupportedKeyType", salt, err)
+			}
+			if req != nil {
+				t.Errorf("salt %d: request = %+v, want nil", salt, req)
+			}
+		}
+	})
+
 	t.Run("other negative salt is refused", func(t *testing.T) {
 		_, err := signRequestForOpts("key-1", &rsa2048.PublicKey, make([]byte, 32),
 			&rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: -2})
