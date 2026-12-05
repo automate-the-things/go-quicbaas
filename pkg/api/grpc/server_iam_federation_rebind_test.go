@@ -186,12 +186,16 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		GroupScopeMappings: []iam.GroupScopeMapping{{Group: "ops", Scope: "svc.read"}},
 	}
 
-	merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Email: "upn"}, stored)
+	merged := mergeProtoClaimMappings(&iampb.ClaimMappings{
+		Subject:    "oid",
+		Email:      "upn",
+		Attributes: map[string]string{"dept": "department"},
+	}, stored)
 
 	assert.Equal(t, "upn", merged.Email)
-	assert.Equal(t, "sub", merged.Subject)
-	assert.Equal(t, "name", merged.Name)
-	assert.Equal(t, "groups", merged.Groups)
+	assert.Equal(t, "oid", merged.Subject)
+	assert.Empty(t, merged.Name, "a field the update leaves empty clears the stored value")
+	assert.Empty(t, merged.Groups)
 	assert.Equal(t, map[string]string{"dept": "department"}, merged.Attributes)
 	assert.Equal(t, stored.GroupRoleMappings, merged.GroupRoleMappings)
 	assert.Equal(t, stored.GroupScopeMappings, merged.GroupScopeMappings)
@@ -205,6 +209,15 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Attributes: map[string]string{"x": "y"}}, stored)
 		assert.Equal(t, map[string]string{"x": "y"}, merged.Attributes)
 		assert.Equal(t, stored.GroupRoleMappings, merged.GroupRoleMappings)
+	})
+
+	t.Run("an empty email clears the stored value", func(t *testing.T) {
+		merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Subject: "sub"}, stored)
+		assert.Equal(t, "sub", merged.Subject)
+		assert.Empty(t, merged.Email)
+		assert.Nil(t, merged.Attributes, "no attributes sent clears the stored map")
+		assert.Equal(t, "email", stored.Email, "the stored mappings are not modified")
+		assert.Equal(t, stored.GroupScopeMappings, merged.GroupScopeMappings)
 	})
 
 	t.Run("no stored mappings", func(t *testing.T) {
@@ -223,7 +236,7 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		require.NotNil(t, saved)
 		require.NotNil(t, saved.ClaimMappings)
 		assert.Equal(t, "display_name", saved.ClaimMappings.Name)
-		assert.Equal(t, "email", saved.ClaimMappings.Email)
+		assert.Empty(t, saved.ClaimMappings.Email, "the claim mappings sent replace the stored ones")
 		assert.Equal(t, []iam.GroupRoleMapping{{Group: "admins", RoleID: "role-admin"}}, saved.ClaimMappings.GroupRoleMappings)
 	})
 }
