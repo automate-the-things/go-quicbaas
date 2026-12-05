@@ -15,9 +15,67 @@ package orchestration
 
 import (
 	"context"
+	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
+
+// ErrSpendCheckUnavailable is a turn refused because the account record or the
+// spend ledger could not be read, so the cap could not be checked. It is an
+// environment fault: the turn never ran and the attempt is not charged.
+var ErrSpendCheckUnavailable = errors.New("account: the spend cap could not be read")
+
+// SpendCheckUnavailableError is the per-turn spend check failing on a read of
+// the account record or the spend ledger. It unwraps to both
+// ErrSpendCheckUnavailable and the read error, so errors.Is still finds
+// ErrAccountNotFound or the store's own error.
+type SpendCheckUnavailableError struct {
+	SessionID string
+	AccountID string
+	Err       error
+}
+
+func (e *SpendCheckUnavailableError) Error() string {
+	var b strings.Builder
+	b.WriteString(ErrSpendCheckUnavailable.Error())
+	b.WriteString(": session ")
+	b.WriteString(strconv.Quote(e.SessionID))
+	b.WriteString(", account ")
+	b.WriteString(strconv.Quote(e.AccountID))
+	if e.Err != nil {
+		b.WriteString(": ")
+		b.WriteString(e.Err.Error())
+	}
+	return b.String()
+}
+
+// Unwrap returns the sentinel and the read error.
+func (e *SpendCheckUnavailableError) Unwrap() []error {
+	return []error{ErrSpendCheckUnavailable, e.Err}
+}
+
+// spendCheckFault classifies an error from the per-turn spend check. A
+// cancelled caller, a typed refusal (quota exhausted, breaker, account limited,
+// consumption pending and the rest) and a code or wiring defect (unknown
+// verdict, authority config) pass through unchanged; any other error is a read
+// of the account or the ledger that failed, and becomes a
+// *SpendCheckUnavailableError.
+func spendCheckFault(ctx context.Context, sessionID, accountID string, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	if _, typed := classifyEnvironmentFault(err); typed {
+		return err
+	}
+	var unknown *AccountSpendUnknownVerdictError
+	var config *SpendAuthorityConfigError
+	if errors.As(err, &unknown) || errors.As(err, &config) {
+		return err
+	}
+	return &SpendCheckUnavailableError{SessionID: sessionID, AccountID: accountID, Err: err}
+}
 
 // =============================================================================
 // The per-turn spend gate — the cap is asked again before every turn.
@@ -58,31 +116,66 @@ func (s *agentServiceImpl) SetSpendAuthority(spend SpendAuthority) {
 // serving sessionID may run one more turn.
 //
 // A session with no pooled account, or a service with no authority or account
-// store wired, is admitted: there is no cap to check. An account record that
-// cannot be read refuses the turn with the read error — a cap that cannot be
-// checked is not a cap that was met, which is the same fail-closed rule the
-// authority applies to a ledger it cannot read.
+// store wired, is admitted: there is no cap to check. On a registry miss the
+// durable session record names the account (turnSessionAccount), so a turn
+// sent through a node that does not hold the session live is still checked.
+// A session record, an account record or a spend ledger that cannot be read
+// refuses the turn — a cap that cannot be
+// checked is not a cap that was met, the same fail-closed rule the authority
+// applies — as a *SpendCheckUnavailableError: a spend_check_unavailable
+// environment fault, requeued and never charged, since no turn ran. A typed
+// refusal (quota exhausted, breaker, account limited, consumption pending)
+// keeps its own class, and a cancelled caller gets its context's error.
+//
+// It returns the pooled account it checked, or "" when it checked none. The
+// returned account is the one the turn is recorded against when this node's
+// registry misses the session.
 //
 // The estimate is zero, as at spawn: nothing measures what a turn will cost
 // before it runs, so the honest question is whether the account is ALREADY
 // over.
-func (s *agentServiceImpl) authorizeTurnSpend(ctx context.Context, sessionID string) error {
+func (s *agentServiceImpl) authorizeTurnSpend(ctx context.Context, sessionID string) (string, error) {
 	if s.turnSpend == nil || s.accountStore == nil || sessionID == "" {
-		return nil
+		return "", nil
 	}
-	mem, ok := s.liveSessionRecord(sessionID)
-	if !ok {
-		return nil
-	}
-	accountID := mem.AccountID()
-	if accountID == "" {
-		return nil
-	}
-	account, err := s.accountStore.Get(ctx, mem.TenantID, accountID)
+	tenantID, accountID, err := s.turnSessionAccount(ctx, sessionID)
 	if err != nil {
-		return err
+		return "", spendCheckFault(ctx, sessionID, "", err)
 	}
-	return s.turnSpend.Authorize(ctx, SpendAuthorizeRequest{Account: account}, time.Now().UTC())
+	if accountID == "" {
+		return "", nil
+	}
+	account, err := s.accountStore.Get(ctx, tenantID, accountID)
+	if err != nil {
+		return "", spendCheckFault(ctx, sessionID, accountID, err)
+	}
+	err = s.turnSpend.Authorize(ctx, SpendAuthorizeRequest{Account: account}, time.Now().UTC())
+	return accountID, spendCheckFault(ctx, sessionID, accountID, err)
+}
+
+// turnSessionAccount names the tenant and pooled account serving sessionID.
+// The live registry answers first. On a miss the durable record answers: a
+// session spawned through another node of the cluster has a record but no
+// entry in this node's registry, and its turn is still capped. A record
+// that does not exist means no node spawned the session, so it has no
+// account. A record that cannot be read is returned as the error.
+func (s *agentServiceImpl) turnSessionAccount(ctx context.Context, sessionID string) (tenantID, accountID string, err error) {
+	if mem, ok := s.liveSessionRecord(sessionID); ok {
+		return mem.TenantID, mem.AccountID(), nil
+	}
+	tenantID = TenantFromContext(ctx)
+	if s.store == nil {
+		return tenantID, "", nil
+	}
+	record, err := s.store.GetSession(ctx, StorageTenant(ctx), sessionID)
+	switch {
+	case err == nil:
+		return record.TenantID, record.AccountID, nil
+	case errors.Is(err, ErrAgentStoreNotFound):
+		return tenantID, "", nil
+	default:
+		return tenantID, "", err
+	}
 }
 
 // lockSessionTurn waits until no other turn is running on sessionID and
@@ -98,56 +191,70 @@ func (s *agentServiceImpl) authorizeTurnSpend(ctx context.Context, sessionID str
 //
 // A caller whose context ends while it waits gets the context's error and runs
 // nothing. An empty session ID is not locked: there is no session to share.
-//
-// Each lock is reference-counted: the turn holding it and every turn waiting
-// for it hold a reference, and the last to let go removes it from the map. So
-// queued turns always share one lock, and a session that has no turn running
-// or queued keeps no lock.
+// A session's entry is removed when its last holder or waiter leaves, so the
+// registry holds only sessions with a turn running or queued.
 func (s *agentServiceImpl) lockSessionTurn(ctx context.Context, sessionID string) (func(), error) {
 	if sessionID == "" {
 		return func() {}, nil
 	}
-	s.turnLocksMu.Lock()
-	if s.turnLocks == nil {
-		s.turnLocks = make(map[string]*sessionTurnLock)
-	}
-	entry, ok := s.turnLocks[sessionID]
-	if !ok {
-		entry = &sessionTurnLock{slot: make(chan struct{}, 1)}
-		s.turnLocks[sessionID] = entry
-	}
-	entry.refs++
-	s.turnLocksMu.Unlock()
-
+	lock := s.turnLocks.acquire(sessionID)
 	select {
-	case entry.slot <- struct{}{}:
+	case lock.slot <- struct{}{}:
 		var once sync.Once
 		return func() {
 			once.Do(func() {
-				<-entry.slot
-				s.releaseSessionTurn(sessionID, entry)
+				<-lock.slot
+				s.turnLocks.release(sessionID, lock)
 			})
 		}, nil
 	case <-ctx.Done():
-		s.releaseSessionTurn(sessionID, entry)
+		s.turnLocks.release(sessionID, lock)
 		return nil, ctx.Err()
 	}
 }
 
-// sessionTurnLock is one session's turn lock. slot holds a token while a turn
-// runs; refs counts the turn holding it and the turns waiting for it.
+// sessionTurnLocks is one turn lock per session ID, kept only while a turn
+// holds it or waits on it. The zero value is ready to use.
+type sessionTurnLocks struct {
+	mu    sync.Mutex
+	locks map[string]*sessionTurnLock
+}
+
+// sessionTurnLock is one session's slot and how many callers hold or wait on it.
 type sessionTurnLock struct {
 	slot chan struct{}
 	refs int
 }
 
-// releaseSessionTurn drops one holder's or waiter's reference to entry and
-// removes entry from the map once nobody holds or waits for it.
-func (s *agentServiceImpl) releaseSessionTurn(sessionID string, entry *sessionTurnLock) {
-	s.turnLocksMu.Lock()
-	defer s.turnLocksMu.Unlock()
-	entry.refs--
-	if entry.refs == 0 && s.turnLocks[sessionID] == entry {
-		delete(s.turnLocks, sessionID)
+// acquire returns sessionID's lock, creating it, and counts the caller in.
+func (l *sessionTurnLocks) acquire(sessionID string) *sessionTurnLock {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.locks == nil {
+		l.locks = make(map[string]*sessionTurnLock)
 	}
+	lock, ok := l.locks[sessionID]
+	if !ok {
+		lock = &sessionTurnLock{slot: make(chan struct{}, 1)}
+		l.locks[sessionID] = lock
+	}
+	lock.refs++
+	return lock
+}
+
+// release counts the caller out and drops the entry when nobody is left.
+func (l *sessionTurnLocks) release(sessionID string, lock *sessionTurnLock) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	lock.refs--
+	if lock.refs == 0 && l.locks[sessionID] == lock {
+		delete(l.locks, sessionID)
+	}
+}
+
+// size is how many sessions have a lock entry now.
+func (l *sessionTurnLocks) size() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.locks)
 }

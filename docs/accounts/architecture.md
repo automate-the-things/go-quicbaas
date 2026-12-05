@@ -984,6 +984,27 @@ orch/costtenant/{tenant}/{bucket}/{occurredAtNanos}/{entryID}             every 
 orch/costchain/{tenant}/{project}/{task}/{job}/{session}/{round}/{entryID}
 ```
 
+A pooled entry is also held at `orch/costpending/{tenant}/{account}/{entryID}`
+from before its ledger write until the ledger holds it. Every control-plane
+node shares that store, so a write that failed on one node is visible to all of
+them. A turn on any node retries its account's pending entries before the spend
+check, and is refused while any of them still fails.
+
+A turn on a pooled account also holds `orch/turnadmit/{tenant}/{account}/{session}`
+from before its spend check until its consumption is in the ledger or on the
+pending list, and renews the record while it runs; a turn on the same session
+through another node waits for it, then checks the updated total. The record
+carries its turn ID and admission time from the start. When neither the ledger
+write nor the pending marker lands, the record is kept, marked unrecorded, with
+the turn's consumption entry. Before every admission, any node reconciles the
+account's expired records: it records a kept entry (idempotent on the entry
+ID), or finds the turn's entry in the ledger, then deletes the record. An
+expired record whose turn is in neither, an unrecorded record not yet expired,
+and a record that cannot be read refuse the account's turns on every node.
+Nothing is reclaimed by age.
+
+Owner decision (2026-12-03): "cross-node admission is in scope: recovery data persisted, any node reconciles, fail closed."
+
 The **attribution plane** is the chain, so a roll-up at any level is a prefix
 scan of that level's subtree. The four **quota planes** are keyed by account,
 Agent, project and tenant, then by the moment consumption occurred. The hourly
@@ -1544,6 +1565,8 @@ report about the same job is refused with `AttemptConcludedError`.
 | `project_capacity_exceeded` | `ProjectCapacityExceededError` | Refunded, requeued at `RetryAt` |
 | `forge_unreachable` | An error unwrapping to `ErrForgeUnreachable` (`task_attempt.go:216`): a forge call unanswered after the adapter's retries and reconciliation ([../sdlc/architecture.md](../sdlc/architecture.md#forge-transport-deadlines-retries-and-unanswered-writes)) | Refunded, requeued (bounded) |
 | `agent_interrupted` | An error unwrapping to `ErrAgentInterrupted` (`FaultAgentInterrupted`, `task_attempt.go:208`): a worker turn whose Prompt the fleet node stopped serving, or a container stream that closed with no exit of the worker's own | Refunded, requeued (bounded); never charged |
+| `consumption_pending` | An error unwrapping to `ErrConsumptionPending` (`ConsumptionPendingError`): a turn refused because an earlier turn's consumption is not yet in the ledger | Refunded, requeued (bounded); never charged |
+| `spend_check_unavailable` | An error unwrapping to `ErrSpendCheckUnavailable` (`SpendCheckUnavailableError`): a turn refused because the account record or the spend ledger could not be read | Refunded, requeued (bounded); never charged |
 | `no_provider_account`, `no_account_resolver`, `account_credential_missing`, `account_refresher_missing` | Resolver errors | Refunded, **blocked** for a human |
 | `superseded` | `JobSupersededError`, `JobLeaseTakenError` | Nothing written; the lease holder owns the task |
 | `stalled` | Stall detector | Charged |
