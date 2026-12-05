@@ -366,6 +366,8 @@ github.com/jackc/puddle/v2 v2.2.2 h1:PR8nw+E/1w0GLuRFSmiioY6UooMp6KJv0/61nB7icHo
 github.com/jackc/puddle/v2 v2.2.2/go.mod h1:vriiEXHvEE654aYKXXjOvZM39qJ0q+azkZFrfEOc3H4=
 github.com/jeremyhahn/go-auth v0.4.0-alpha h1:Q163JRXvLQHt77Txa4xSqh+L/pkfLPQI8DI3XWvkvIM=
 github.com/jeremyhahn/go-auth v0.4.0-alpha/go.mod h1:bBeRoamLAXwAJzf6CcWKPVd9wF+T8rFCWexv25Vfnbg=
+github.com/jeremyhahn/go-blockstore v0.4.0-alpha h1:wU0HufbvCxspJ6nK1yEWI/aCZMJil/ci5JemIT202Ks=
+github.com/jeremyhahn/go-blockstore v0.4.0-alpha/go.mod h1:lwyIw/msQc0Yslm2XfsMNKFEvloAgPvCS16Xo3sa8Hw=
 github.com/jeremyhahn/go-codec v1.5.1-alpha h1:XglYDVdpXbZmdOQbchouptw5vlPKaBD/ZlrH3tH8qDs=
 github.com/jeremyhahn/go-codec v1.5.1-alpha/go.mod h1:hIVpkPvrNnxTlnw8wBf56A6h+TOYTLuT7ItJc1UaG8o=
 github.com/jeremyhahn/go-enclave v0.6.1-alpha h1:iSerl9hJbM+WrdC6lixklrDJF6E+Mtr2UVyDSbzDEF8=
@@ -698,6 +700,8 @@ golang.org/x/sys v0.0.0-20210423082822-04245dca01da/go.mod h1:h1NjWce9XRLGQEsW7w
 golang.org/x/sys v0.1.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
 golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
 golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157 h1:DftxASHKl6JolFPqoN+2WrFO53JvkHwRXvFqf8gsivA=
+golang.org/x/telemetry v0.0.0-20260924152758-ed294f943157/go.mod h1:i+ivNqjDnTF3WTElsdk5g9V5DTSBYgdNo7xTU9SDwYA=
 golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a h1:wnveMBKHwx8/nIb8WYT5P9vtefdXOvIWxzycCkc5n6Q=
 golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a/go.mod h1:i+ivNqjDnTF3WTElsdk5g9V5DTSBYgdNo7xTU9SDwYA=
 golang.org/x/term v0.0.0-20201126162022-7de9c90e9dd1/go.mod h1:bj7SfCRtBDWHUb9snDiAeCFNEtKQo2Wmx5Cou7ajbmo=
