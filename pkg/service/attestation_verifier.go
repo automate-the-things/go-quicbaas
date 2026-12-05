@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -59,12 +60,22 @@ const (
 	// EndorsementAKRoot anchors attestation-key certificates: a CA
 	// certificate the AK certificate must chain to.
 	EndorsementAKRoot EndorsementKind = "ak-root"
+
+	// EndorsementImageSigner anchors container image signatures: a CA
+	// certificate the signer chain of an ImageSignature must terminate at.
+	EndorsementImageSigner EndorsementKind = "image-signer"
+
+	// EndorsementManifestSigner anchors the signed cluster manifest: a CA
+	// certificate the manifest signer's chain must terminate at.
+	EndorsementManifestSigner EndorsementKind = "manifest-signer"
 )
 
 // endorsementKinds is the closed set of kinds.
 var endorsementKinds = map[EndorsementKind]bool{
 	EndorsementReferenceSigner: true,
 	EndorsementAKRoot:          true,
+	EndorsementImageSigner:     true,
+	EndorsementManifestSigner:  true,
 }
 
 // Appraisal check names.
@@ -73,6 +84,10 @@ const (
 	AppraisalCheckQuote         = "quote"
 	AppraisalCheckEventLog      = "event-log"
 	AppraisalCheckBaseline      = "baseline"
+
+	// AppraisalCheckLaunchLog replays a measured launch's node measurement
+	// log against the quoted launch registers.
+	AppraisalCheckLaunchLog = "launch-log"
 )
 
 // AppraisalOutcome is one check's result.
@@ -309,6 +324,17 @@ type AttestationStore interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// AtomicAttestationStore is an AttestationStore whose writes can be
+// conditional. A record that must never move backwards (the signed
+// cluster manifest) is replaced only through it.
+type AtomicAttestationStore interface {
+	AttestationStore
+	// PutIfAbsent stores value only when key is absent.
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
+	// CompareAndSwap replaces key's value only when it is still expected.
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (swapped bool, err error)
+}
+
 // qrdbAttestationStore stores Verifier records in qrdb KV.
 //
 // Raw KV is the sanctioned form here (handbook conventions/data-access.md §3
@@ -362,6 +388,38 @@ func (s *qrdbAttestationStore) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	return c.KV().Delete(ctx, key)
+}
+
+var _ AtomicAttestationStore = (*qrdbAttestationStore)(nil)
+
+// guarded returns the client's conditional-write KV verbs, or an error when
+// the transport does not carry them.
+func (s *qrdbAttestationStore) guarded() (qrdbtransport.GuardedKVClient, error) {
+	c, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+	kv, ok := c.KV().(qrdbtransport.GuardedKVClient)
+	if !ok {
+		return nil, stderrors.New("attestation store: the qrdb transport has no conditional writes")
+	}
+	return kv, nil
+}
+
+func (s *qrdbAttestationStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	kv, err := s.guarded()
+	if err != nil {
+		return false, err
+	}
+	return kv.PutIfAbsent(ctx, key, value)
+}
+
+func (s *qrdbAttestationStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	kv, err := s.guarded()
+	if err != nil {
+		return false, err
+	}
+	return kv.CompareAndSwap(ctx, key, expected, next)
 }
 
 // attestationShardID is the qrdb shard the Verifier's records live on: the
@@ -464,14 +522,14 @@ func (s *attestationService) PutEndorsement(ctx context.Context, req *PutEndorse
 // validateEndorsement checks the kind and that the anchor material parses.
 func validateEndorsement(req *PutEndorsementRequest) error {
 	if !endorsementKinds[req.Kind] {
-		return &EndorsementInvalidError{Reason: "kind must be reference-signer or ak-root"}
+		return &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, image-signer or manifest-signer"}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
 		return &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
 	}
-	if req.Kind == EndorsementAKRoot && !hasCert {
-		return &EndorsementInvalidError{Reason: "an ak-root endorsement is a CA certificate"}
+	if (req.Kind == EndorsementAKRoot || req.Kind == EndorsementImageSigner || req.Kind == EndorsementManifestSigner) && !hasCert {
+		return &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
 	}
 	if hasCert {
 		cert, err := parseCertificatePEM(req.CertificatePEM)
@@ -789,29 +847,38 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 // only when the request is unusable or the store is unreachable; evidence that
 // fails appraisal is a successful call whose result says Verified=false.
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, err := s.appraiseQuote(ctx, req, nil)
+	result, _, _, err := s.appraiseQuote(ctx, req, nil)
 	return result, err
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
-// divergent, which a host appraiser reports in detail. launchPCRs are quoted
-// registers extended at container launch: the event-log replay leaves them
-// to the baseline.
-func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuoteRequest, launchPCRs []uint32) (*AttestationResult, []pcrDivergence, error) {
+// divergent, which a host appraiser reports in detail.
+//
+// host is the node's host evidence when the quote comes from AppraiseHost,
+// and nil for AppraiseQuote. Its launch PCRs are quoted registers extended at
+// container launch: the event-log replay leaves them to the baseline and the
+// node measurement log, which is replayed here, so the recorded result
+// carries the launch-log verdict with every other check. The launch-log
+// divergences are returned next to the baseline ones.
+func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuoteRequest, host *orchestration.HostEvidence) (*AttestationResult, []pcrDivergence, []orchestration.PCRDivergence, error) {
 	const op = "AttestationService.AppraiseQuote"
 	if req == nil {
-		return nil, nil, ErrAttestationNilRequest
+		return nil, nil, nil, ErrAttestationNilRequest
 	}
 	store, err := s.verifierStore(op)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	var launchPCRs []uint32
+	if host != nil {
+		launchPCRs = host.LaunchPCRs
 	}
 	now := s.now()
 	result := &AttestationResult{AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues}
 
 	akKey, akCheck, err := s.appraiseAKCertificate(ctx, store, req.AKCertificatePEM, now)
 	if err != nil {
-		return nil, nil, verifierError(op, errors.ErrUnavailable, err)
+		return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
 	}
 	result.Checks = append(result.Checks, akCheck)
 
@@ -839,11 +906,24 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 
 	result.Checks = append(result.Checks, appraiseEventLog(req.EventLog, quote, proven, launchPCRs))
 
-	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, result)
+	baseline, divergences, err := s.appraiseBaseline(ctx, store, req.ReferenceValues, quote, proven, host, launchPCRsFromReset(host), result)
 	if err != nil {
-		return nil, nil, verifierError(op, errors.ErrUnavailable, err)
+		return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
 	}
 	result.Checks = append(result.Checks, baseline)
+
+	// The launch-log verdict is part of the result before it is recorded:
+	// a forged log must never leave a verified result behind it.
+	var launchDivergences []orchestration.PCRDivergence
+	if host != nil && host.LaunchLog != nil {
+		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
+		if failure := appraiseLaunchLog(host); failure != nil {
+			launchCheck.Outcome = AppraisalForged
+			launchCheck.Reason = failure.Reason
+			launchDivergences = failure.PCRs
+		}
+		result.Checks = append(result.Checks, launchCheck)
+	}
 
 	result.Verified = true
 	for _, check := range result.Checks {
@@ -855,7 +935,19 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 			result.Verified = false
 		}
 	}
-	return result, divergences, nil
+	// The result is the go-xkms attestation result. It is recorded as the
+	// attestation key's latest before it is returned only when the quote
+	// verified: the AK chained to an ak-root and signed the quote, which
+	// proves possession of the key. Evidence that did not prove it is
+	// returned to the caller but leaves the key's reported state untouched,
+	// so a caller holding only a host's public AK certificate cannot
+	// replace that host's report.
+	if quote != nil {
+		if err := recordAttestationResult(ctx, store, req.AKCertificatePEM, result); err != nil {
+			return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
+		}
+	}
+	return result, divergences, launchDivergences, nil
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
@@ -930,7 +1022,7 @@ func bootPCRs(proven map[int][]byte, launchPCRs []uint32) map[int][]byte {
 
 // appraiseBaseline compares the proven PCRs with the named reference values,
 // re-verifying their signature against the current endorsements first.
-func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
+func (s *attestationService) appraiseBaseline(ctx context.Context, store AttestationStore, name string, quote *evidence.Quote, proven map[int][]byte, host *orchestration.HostEvidence, exclude map[int]bool, result *AttestationResult) (AppraisalCheck, []pcrDivergence, error) {
 	if name == "" {
 		return absentCheck(AppraisalCheckBaseline, "no reference values named"), nil, nil
 	}
@@ -968,8 +1060,149 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	if err != nil {
 		return absentCheck(AppraisalCheckBaseline, err.Error()), nil, nil
 	}
+	// A launch register the measurement log replays from reset is judged by
+	// the launch-log check, not by a fixed cumulative digest, also when
+	// the reference names only such registers. An excluded register must be
+	// in the quote: an unquoted one is not proven and fails. A reference
+	// lists the launches it approves: each logged launch's from-reset value,
+	// or the register's value after the launches logged up to it, must be
+	// one of them before the register's cumulative value is excluded. A
+	// logged launch on a register the reference does not name is refused:
+	// log consistency alone does not authorize a launch. A register with no
+	// logged launch is never excluded (launchPCRsFromReset), so the signed
+	// comparison judges it.
+	for idx := range exclude {
+		if host == nil {
+			continue
+		}
+		if _, quoted := proven[idx]; !quoted {
+			return absentCheck(AppraisalCheckBaseline, "launch PCR "+strconv.Itoa(idx)+" is not in the quote"), nil, nil
+		}
+		listed, named := reference[idx]
+		if !named {
+			for i := range host.LaunchLog {
+				e := &host.LaunchLog[i]
+				if e.PCR == idx && e.Bank == host.PCRBank && e.Kind == orchestration.MeasurementLogLaunch {
+					return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
+						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"}, nil, nil
+				}
+			}
+			continue
+		}
+		register := make([]byte, bankHash.Size())
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != orchestration.MeasurementLogLaunch {
+				continue
+			}
+			value := launchFromReset(bankHash, e.Measurement)
+			register = extendRegister(bankHash, register, e.Measurement)
+			if !admits(listed, value) && !admits(listed, register) {
+				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
+						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"},
+					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
+			}
+		}
+	}
+	if len(exclude) > 0 {
+		boot := make(map[int][][]byte, len(reference))
+		for idx, value := range reference {
+			if !exclude[idx] {
+				boot[idx] = value
+			}
+		}
+		quoted := make(map[int][]byte, len(proven))
+		for idx, value := range proven {
+			if !exclude[idx] {
+				quoted[idx] = value
+			}
+		}
+		if len(boot) == 0 && len(quoted) == 0 {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil, nil
+		}
+		proven, reference = quoted, boot
+	}
 	check, divergences := comparePCRBaseline(proven, reference)
 	return check, divergences, nil
+}
+
+// launchFromReset is the value one launch of measurement leaves in a register
+// at its reset value, by the extend rule ReplayMeasurementLog applies:
+// H(zero || H(measurement)) in the bank's hash.
+func launchFromReset(bankHash crypto.Hash, measurement []byte) []byte {
+	return extendRegister(bankHash, make([]byte, bankHash.Size()), measurement)
+}
+
+// extendRegister is register extended with one launch of measurement:
+// H(register || H(measurement)) in the bank's hash.
+func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
+	h := bankHash.New()
+	h.Write(measurement)
+	digest := h.Sum(nil)
+	h = bankHash.New()
+	h.Write(register)
+	h.Write(digest)
+	return h.Sum(nil)
+}
+
+// launchPCRsFromReset returns the launch registers the evidence's measurement
+// log covers from the reset value: those that hold at least one launch entry
+// in the quoted bank and whose first entry is a launch or an anchor at the
+// all-zero value. The launch-log check replays such a register from reset and
+// refuses a quote it does not reproduce, so its value is judged entry by entry
+// instead of against one fixed cumulative digest. A register with no entry,
+// or with only an anchor, is not returned: no launch on it was approved, so
+// the baseline still judges it against the signed reference. A register
+// re-anchored at a non-zero value is not returned either: its anchor is not
+// authenticated. Without a launch log it returns nil.
+func launchPCRsFromReset(host *orchestration.HostEvidence) map[int]bool {
+	if host == nil || host.LaunchLog == nil {
+		return nil
+	}
+	var fromReset map[int]bool
+	for _, pcr := range host.LaunchPCRs {
+		idx := int(pcr)
+		var first *orchestration.MeasurementLogEntry
+		launched := false
+		for i := range host.LaunchLog {
+			e := &host.LaunchLog[i]
+			if e.PCR != idx || e.Bank != host.PCRBank {
+				continue
+			}
+			if first == nil {
+				first = e
+			}
+			if e.Kind == orchestration.MeasurementLogLaunch {
+				launched = true
+				break
+			}
+		}
+		if !launched {
+			continue
+		}
+		if first.Kind != orchestration.MeasurementLogLaunch &&
+			(first.Kind != orchestration.MeasurementLogAnchor || !allZero(first.Base)) {
+			continue
+		}
+		if fromReset == nil {
+			fromReset = make(map[int]bool)
+		}
+		fromReset[idx] = true
+	}
+	return fromReset
+}
+
+// allZero reports whether b is non-empty and every byte is zero.
+func allZero(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // comparePCRBaseline compares proven PCR values with reference values that
