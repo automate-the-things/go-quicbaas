@@ -3070,6 +3070,29 @@ func TestPerformIndexRebuild_WriteDuringRebuildIsKept(t *testing.T) {
 	assert.Empty(t, svc.rebuildLogs, "the rebuild deregisters its log")
 }
 
+// TestVectorRebuildLog_ReplayReplacesHeldID pins that replaying a logged
+// upsert of an ID the new index already holds (the scan read it too) replaces
+// it, against an index that rejects a duplicate insert as HNSW does.
+func TestVectorRebuildLog_ReplayReplacesHeldID(t *testing.T) {
+	idx := newMapVectorIndex()
+	idx.insertHook = func(id uint64) error {
+		idx.mu.Lock()
+		defer idx.mu.Unlock()
+		if _, ok := idx.ids[id]; ok {
+			return errors.New("duplicate node ID")
+		}
+		return nil
+	}
+	require.NoError(t, idx.Insert(7, []float32{1, 2, 3}))
+
+	l := &vectorRebuildLog{}
+	l.add(vectorIndexOp{id: 7, embedding: []float32{4, 5, 6}})
+	n, err := l.replayFrom(idx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, []float32{4, 5, 6}, idx.ids[7])
+}
+
 func TestPerformIndexRebuild_InsertErrorKeepsOldIndex(t *testing.T) {
 	const scoped = "tenant/acme/docs"
 	svc, storage, _, oldIndex := newVecSvcWithSDK(t, scoped, 3)
