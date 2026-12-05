@@ -234,6 +234,56 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		}
 		return nil, nil
 	},
+	// Turning federated account linking on is administrative: a create or
+	// update that sets allow_linking also needs federation_linking:manage.
+	// The update applies allow_linking only when it is true, so false asks
+	// for nothing more.
+	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.CreateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
+	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.UpdateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
+}
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
+
+// RequestFieldPermissions returns the further "resource:action" permissions
+// req's own fields demand for fullMethod (grpcRequestPermissions), on top of
+// the method's own grant. ok is false when fullMethod has no entry. A non-nil
+// error means req is not the type the entry reads; the caller refuses the call.
+// The unified server's module (pkg/apimodule) applies the same table the
+// legacy interceptor does (authorizeGRPCRequestFields).
+func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	fields, ok := grpcRequestPermissions[fullMethod]
+	if !ok {
+		return nil, false, nil
+	}
+	needed, err := fields(req)
+	if err != nil {
+		return nil, true, err
+	}
+	for _, p := range needed {
+		perms = append(perms, p.resource+":"+p.action)
+	}
+	return perms, true, nil
 }
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
