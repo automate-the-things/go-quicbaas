@@ -38,7 +38,7 @@ func (s stubKMSKeyRotator) RotateDueKeys(context.Context) (*KMSRotationResult, e
 func TestKMSRotationHandler_ReportsTheScan(t *testing.T) {
 	h := NewKMSRotationHandler(stubKMSKeyRotator{result: &KMSRotationResult{Due: 3, Rotated: 2, Failed: 1}})
 
-	result, err := h.Handler()(context.Background(), &scheduler.Job{ID: KMSRotationJobID})
+	result, err := h.Handler()(context.Background(), &scheduler.Job{ID: KMSRotationJobID, OwnerType: scheduler.OwnerTypeSystem})
 
 	require.NoError(t, err)
 	assert.True(t, result.Success)
@@ -50,7 +50,7 @@ func TestKMSRotationHandler_ScanFailureFailsTheRun(t *testing.T) {
 	cause := errors.New("list keys: storage unavailable")
 	h := NewKMSRotationHandler(stubKMSKeyRotator{err: cause})
 
-	result, err := h.Handle(context.Background(), &scheduler.Job{ID: KMSRotationJobID})
+	result, err := h.Handle(context.Background(), &scheduler.Job{ID: KMSRotationJobID, OwnerType: scheduler.OwnerTypeSystem})
 
 	assert.Nil(t, result)
 	var failed *scheduler.HandlerFailedError

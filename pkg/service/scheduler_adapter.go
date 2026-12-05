@@ -162,14 +162,14 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err != nil {
 		return nil, err
 	}
-
 	// A job run by a reserved handler (a platform handler, or a KMS grace
 	// job) is written only by the service that owns the handler: its handler and payload are not
 	// user-editable, and no job is turned into one.
+	// A tenant's run-time edit is read the same way, so a service-managed job keeps the run time the service gave it.
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	if req.Handler != "" || len(req.Payload) > 0 {
+	if req.Handler != "" || len(req.Payload) > 0 || (tenantID != "" && !req.ExecuteAt.IsZero()) {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
@@ -251,8 +251,12 @@ func (a *SchedulerAdapter) ListJobs(ctx context.Context, req *ListSchedulerJobsR
 	if ownerType == "" && tenantID != "" {
 		ownerType = SchedulerOwnerTypeTenant
 	}
-	ownerID := req.OwnerID
-	if ownerType == SchedulerOwnerTypeTenant && tenantID != "" {
+	// The tenant is the owner only of a tenant listing: a system or
+	// delegated listing names no OwnerID (storage would prefer it to the
+	// owner type and read the tenant's own namespace) and stays scoped to
+	// the tenant through TargetTenantID and the filter below.
+	ownerID := ""
+	if ownerType == SchedulerOwnerTypeTenant {
 		ownerID = tenantID
 	}
 
@@ -560,9 +564,11 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 		Limit:   100,
 	}
 	// A tenant's grace jobs are filed in its own namespace (see RotateKey).
-	if tenantID, ok := tenantctx.Lookup(ctx); ok {
-		query.OwnerID = schedulerEngineTenant(tenantID)
+	ownerID, err := schedulerTenantResolveID(ctx, "grace_period.completed", "")
+	if err != nil {
+		return nil, err
 	}
+	query.OwnerID = ownerID
 
 	jobs, _, err := a.scheduler.ListJobsWithCursor(ctx, query)
 	if err != nil {
