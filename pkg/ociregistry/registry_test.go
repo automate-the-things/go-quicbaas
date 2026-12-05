@@ -703,6 +703,100 @@ func TestRegistry_EncryptedRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRegistryPull_DecryptedLayerMustMatchItsDigest: an envelope that
+// carries the descriptor's digest, unwraps under the real key and is
+// stored under its own digest still decrypts to bytes that must hash to
+// the layer digest; other plaintext is refused.
+func TestRegistryPull_DecryptedLayerMustMatchItsDigest(t *testing.T) {
+	storage, err := NewQuicBaaSStorage(newMockStorageClient())
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	kmsClient, _ := newTestSDKKMSClient(t)
+	enc, err := NewImageEncryptor(kmsClient)
+	if err != nil {
+		t.Fatalf("NewImageEncryptor: %v", err)
+	}
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage), WithEncryptor(enc))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	ctx := context.Background()
+	const mediaType = "application/vnd.oci.image.layer.v1.tar"
+	plaintext := []byte("the layer the manifest names")
+	digest := sha256Digest(plaintext)
+	image := &Image{
+		Manifest: &ImageManifest{
+			SchemaVersion: 2,
+			MediaType:     "application/vnd.oci.image.manifest.v1+json",
+			Config: Descriptor{
+				MediaType: "application/vnd.oci.image.config.v1+json",
+				Digest:    sha256Digest([]byte("cfg!")),
+				Size:      4,
+			},
+			Layers: []Descriptor{{MediaType: mediaType, Digest: digest, Size: int64(len(plaintext))}},
+		},
+		Config: []byte("cfg!"),
+		Layers: []Layer{{Digest: digest, MediaType: mediaType, Size: int64(len(plaintext)), Content: plaintext}},
+	}
+	ref := "encrypted/swap:v1"
+	if err := reg.Push(ctx, ref, image, PushOptions{Encrypt: true}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if _, err := reg.Pull(ctx, ref, PullOptions{}); err != nil {
+		t.Fatalf("Pull of the untouched image: %v", err)
+	}
+
+	manifest, err := storage.GetManifest(ctx, ref)
+	if err != nil {
+		t.Fatalf("GetManifest: %v", err)
+	}
+	envData, err := storage.GetBlob(ctx, manifest.Layers[0].Annotations[LayerAnnotationEncryptedBlob])
+	if err != nil {
+		t.Fatalf("GetBlob envelope: %v", err)
+	}
+	orig, err := decodeEncryptedLayer(envData)
+	if err != nil {
+		t.Fatalf("decodeEncryptedLayer: %v", err)
+	}
+
+	// Other plaintext sealed under the layer's digest and the same key:
+	// the envelope digest field matches and the DEK unwraps.
+	other := []byte("bytes the manifest does not name")
+	forged, err := enc.encryptLayer(ctx, &Layer{
+		Digest:    digest,
+		MediaType: mediaType,
+		Size:      int64(len(other)),
+		Content:   other,
+	}, orig.KeyID)
+	if err != nil {
+		t.Fatalf("encryptLayer: %v", err)
+	}
+	forgedData, err := encodeEncryptedLayer(forged)
+	if err != nil {
+		t.Fatalf("encodeEncryptedLayer: %v", err)
+	}
+	forgedDigest := sha256Digest(forgedData)
+	if err := storage.StoreBlob(ctx, forgedDigest, forgedData); err != nil {
+		t.Fatalf("StoreBlob forged envelope: %v", err)
+	}
+	manifest.Layers[0].Annotations[LayerAnnotationEncryptedBlob] = forgedDigest
+	if err := storage.StoreManifest(ctx, ref, manifest); err != nil {
+		t.Fatalf("StoreManifest: %v", err)
+	}
+
+	_, err = reg.Pull(ctx, ref, PullOptions{})
+	var mismatch DigestMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("Pull of a layer decrypting to other bytes: err = %v, want DigestMismatchError", err)
+	}
+	if mismatch.Expected != digest || mismatch.Actual != sha256Digest(other) {
+		t.Errorf("mismatch = %+v, want expected %s actual %s", mismatch, digest, sha256Digest(other))
+	}
+}
+
 // TestRegistry_EncryptedPushWithoutEncryptor verifies the refusal
 // branch still works when the encryptor option is omitted.
 func TestRegistry_EncryptedPushWithoutEncryptor(t *testing.T) {
