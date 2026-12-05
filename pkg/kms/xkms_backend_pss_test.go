@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"crypto/x509"
 	"errors"
+	"sync"
 	"testing"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -334,6 +335,99 @@ func TestXKMSBackend_SignPSS_SignsCurrentVersionAfterRotate(t *testing.T) {
 	_, err = kb.ExportPublicKeyVersion(ctx, id, 3)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrKeyNotFound), "got %v", err)
+}
+
+// A key read with no cached metadata (as after a restart) signs PSS with its
+// last rotated version, which the backend recovers from the claimed versions.
+func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-recovered"
+	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+	require.NoError(t, err)
+	_, err = kb.RotateKey(ctx, id)
+	require.NoError(t, err)
+	_, err = kb.RotateKey(ctx, id)
+	require.NoError(t, err)
+
+	kb.mu.Lock()
+	delete(kb.metadata, id)
+	kb.mu.Unlock()
+
+	meta, err := kb.GetKeyMetadata(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 3, meta.Version, "the cold read recovers the rotated version")
+
+	sum := sha256.Sum256([]byte("pss after restart"))
+	sig, version, err := kb.SignPSS(ctx, id, sum[:], crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 3, version, "PSS signs the recovered current version")
+
+	der, err := kb.ExportPublicKeyVersion(ctx, id, 3)
+	require.NoError(t, err)
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	pub, ok := parsed.(*rsa.PublicKey)
+	require.True(t, ok)
+	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig,
+		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
+
+	// The returned metadata is a snapshot: changing it leaves the cache alone.
+	meta.Version = 99
+	again, err := kb.GetKeyMetadata(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 3, again.Version)
+}
+
+// RotateKey runs concurrently with PSS signing and version export; run with
+// -race, the metadata reads and the rotation's update do not race.
+func TestXKMSBackend_RotateKey_ConcurrentWithSignPSS(t *testing.T) {
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-concurrent"
+	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+	require.NoError(t, err)
+
+	const rotations = 3
+	sum := sha256.Sum256([]byte("pss concurrent"))
+	var wg sync.WaitGroup
+	rotateErrs := make(chan error, rotations)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < rotations; i++ {
+			_, err := kb.RotateKey(ctx, id)
+			rotateErrs <- err
+		}
+	}()
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				_, version, err := kb.SignPSS(ctx, id, sum[:], crypto.SHA256, 0)
+				if err != nil {
+					t.Errorf("SignPSS: %v", err)
+					return
+				}
+				if _, err := kb.ExportPublicKeyVersion(ctx, id, version); err != nil {
+					t.Errorf("ExportPublicKeyVersion(%d): %v", version, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(rotateErrs)
+	for err := range rotateErrs {
+		require.NoError(t, err)
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 1+rotations, meta.Version)
 }
 
 // SignPSS proves ownership with the signer it signs with: an owned tenant
