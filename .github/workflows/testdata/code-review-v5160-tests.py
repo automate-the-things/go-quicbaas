@@ -457,7 +457,9 @@ def section_h():
 # sha256 of the joined unchanged parts at aeaaa17, used when the commit is
 # not in this checkout (a shallow clone). Recompute with `git show`.
 DIGESTS = {
-    "env CONFIG_ONLY_*": "aea4594197d17059062854d5b065b0c14e945e56baba8a27a49fbc13aaf3e65e",
+    # go-quicbaas: this copy's CONFIG_ONLY_PATHS and CONFIG_ONLY_EXCLUDE
+    # buildgates lines, as on main before v5.16.0 (the template's is aea45941...).
+    "env CONFIG_ONLY_*": "70eb99a1343a0a09ce48559e7b3300f33ea1b211ec4ef49424543b37c4869efe",
     "hosted gate: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
     "folded gate step: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
     "queue job: the config-only reader": "f0c128e256f79f5986c2e2c6467bb6545f6a7927f6df2feacf62126426e9547a",
