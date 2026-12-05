@@ -413,10 +413,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// idempotently constructed here in case IAM init runs before the qrdb
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
-	if s.qrdbAuditSink == nil {
-		s.qrdbAuditSink = s.newQRDBAuditSink()
-	}
-	auditLogger := NewNodeAuditLogger(s.qrdbAuditSink)
+	auditLogger := NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
