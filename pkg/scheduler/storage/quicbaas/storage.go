@@ -389,10 +389,21 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 	jobs := make([]*scheduler.Job, 0)
 	var scanErr error
 
+	// A cursor is the ID of the last job of the previous page (see
+	// nextCursor below): the scan order is stable, so skip every job up to
+	// and including it before collecting this page.
+	skipping := query.Cursor != ""
+
 	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
 		var job scheduler.Job
 		if err := json.Unmarshal(value, &job); err != nil {
 			// Skip malformed entries
+			return nil
+		}
+		if skipping {
+			if fmt.Sprintf("%d", job.ID) == query.Cursor {
+				skipping = false
+			}
 			return nil
 		}
 
