@@ -208,6 +208,11 @@ func (s *IAMServer) SetArgumentAuthorizer(resolve func() qrdbsdk.Authorizer) {
 // wildcard rules, before the authorizer is asked. The scope is read from this
 // identity, before the authorizer's own copy drops it.
 //
+// The scope ceiling binds an identity a quicbaas token authenticated (marked
+// by auth.MarkTokenSubject) or one carrying token scopes; a token identity
+// with an empty scope list is refused. A go-qrdb certificate identity carries
+// no scope list, and the authorizer alone decides it.
+//
 // On the unified path the method's own permission (users:create,
 // users:update) is asked here too, first, under the same scope ceiling and
 // through the same authorizer. go-qrdb's descriptor check counts the scopes
@@ -232,7 +237,7 @@ func (s *IAMServer) authorizeArguments(ctx context.Context, fullMethod, tenantID
 	if len(perms) == 0 {
 		return nil
 	}
-	if identity != nil {
+	if identity != nil && (auth.IsTokenSubject(identity) || len(identity.ScopePermissions) > 0) {
 		scope := &platformtoken.AuthorizedContext{Scopes: identity.ScopePermissions}
 		for _, perm := range perms {
 			if !scope.HasScope(perm) {

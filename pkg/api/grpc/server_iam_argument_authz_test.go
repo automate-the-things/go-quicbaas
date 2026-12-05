@@ -225,6 +225,56 @@ func TestIAMServer_ArgumentChecksAskForTheTargetTenant(t *testing.T) {
 	}
 }
 
+func TestIAMServer_UnifiedCertificateIdentityIsDecidedByThePDP(t *testing.T) {
+	certIdentity := func() *qrdbsdk.Identity {
+		return &qrdbsdk.Identity{Subject: "admin", TenantID: argumentTenant, Roles: []string{"admin"},
+			Metadata: map[string]string{"tenant_source": "ou"}}
+	}
+	ctxFor := func(id *qrdbsdk.Identity) context.Context {
+		return auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant), id))
+	}
+	newReq := func() *iampb.UpdateUserRequest {
+		return &iampb.UpdateUserRequest{
+			TenantId: argumentTenant, UserId: "7", Roles: []string{"admin"},
+			Attributes: map[string]string{"department": "finance"}, Lifecycle: string(iam.LifecycleActive),
+		}
+	}
+
+	t.Run("granted certificate caller succeeds", func(t *testing.T) {
+		authz := newRecordingAuthorizer("users:update", "roles:assign", "roles:unassign", "users:enable")
+		srv, svc := newArgumentIAMServer(t, authz)
+		req := newReq()
+		_, err := srv.UpdateUser(ctxFor(certIdentity()), req)
+		require.NoError(t, err)
+		assert.True(t, svc.updated)
+
+		argPerms, err := grpcArgumentPermissionsFor(iampb.IAMService_UpdateUser_FullMethodName, req)
+		require.NoError(t, err)
+		want := append([]string{"users:update"}, argPerms...)
+		assert.Equal(t, want, authz.asked)
+	})
+
+	t.Run("certificate caller the PDP refuses is denied", func(t *testing.T) {
+		authz := newRecordingAuthorizer("users:update")
+		srv, svc := newArgumentIAMServer(t, authz)
+		_, err := srv.UpdateUser(ctxFor(certIdentity()), newReq())
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, svc.updated)
+	})
+
+	t.Run("token identity with no scopes is refused before the PDP", func(t *testing.T) {
+		authz := newRecordingAuthorizer("users:update", "roles:assign", "roles:unassign", "users:enable", "users:disable")
+		srv, svc := newArgumentIAMServer(t, authz)
+		id := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, Roles: []string{"admin"}}, 42)
+		_, err := srv.UpdateUser(ctxFor(id), newReq())
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.False(t, svc.updated)
+		assert.Empty(t, authz.asked)
+	})
+}
+
 func TestIAMServer_LegacySubjectIsAskedToo(t *testing.T) {
 	authz := newRecordingAuthorizer()
 	srv, svc := newArgumentIAMServer(t, authz)
