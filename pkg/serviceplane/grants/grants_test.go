@@ -276,10 +276,78 @@ func TestName_RedeployMovesThePort(t *testing.T) {
 	require.Len(t, got, 1)
 	assert.Equal(t, "web.acme.svc.example:9443", got[0].Address)
 
+	// The same address in another slot registers a new lease for it.
+	slotted, err := g.Grant(serviceplane.WithSlot(ctx, "b"), m, moved)
+	require.NoError(t, err)
+	movedLease, _, _, err := parseNameRef(moved)
+	require.NoError(t, err)
+	slottedLease, addr, slot, err := parseNameRef(slotted)
+	require.NoError(t, err)
+	assert.NotEqual(t, movedLease, slottedLease, "a slot change registers a new lease")
+	assert.Equal(t, "web.acme.svc.example:9443", addr)
+	assert.Equal(t, "b", slot)
+	got, _, err = e.reg.Resolve(acme, "web")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "b", got[0].Metadata["slot"])
+	_, err = e.reg.Renew(acme, movedLease)
+	assert.Error(t, err, "the prior lease is deregistered")
+	moved = slotted
+
 	require.NoError(t, g.Revoke(ctx, m, moved))
 	got, _, err = e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestPlane_SwitchSlotMovesTheRegisteredName(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	svc, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	deployed, _, _, err := parseNameRef(svc.Grants[serviceplane.GrantName])
+	require.NoError(t, err)
+
+	// named checks the name resolves to one registration, for slot, on a
+	// lease other than gone, and that gone is no longer registered.
+	named := func(slot string, gone int64) int64 {
+		t.Helper()
+		names, _, err := e.reg.Resolve(acme, "web")
+		require.NoError(t, err)
+		require.Len(t, names, 1)
+		assert.Equal(t, slot, names[0].Metadata["slot"])
+		got, err := plane.Get(ctx, "acme", "web")
+		require.NoError(t, err)
+		lease, _, refSlot, err := parseNameRef(got.Grants[serviceplane.GrantName])
+		require.NoError(t, err)
+		assert.Equal(t, slot, refSlot)
+		assert.NotEqual(t, gone, lease, "the name moved to a new lease")
+		_, err = e.reg.Renew(acme, gone)
+		assert.Error(t, err, "the prior lease is deregistered")
+		return lease
+	}
+
+	rel := &serviceplane.Release{Kind: serviceplane.ReleaseService, Version: "2.0.0", Manifest: svc.Manifest}
+	require.NoError(t, plane.FillSlot(ctx, 1, "b", rel))
+	require.NoError(t, plane.SwitchSlot(ctx, 1, "acme", "web", "b"))
+	onB := named("b", deployed)
+
+	require.NoError(t, plane.FillSlot(ctx, 2, "a", rel))
+	require.NoError(t, plane.SwitchSlot(ctx, 2, "acme", "web", "a"))
+	onA := named("a", onB)
+
+	// The lease runs out; the renewal registers it again for slot a.
+	require.NoError(t, e.reg.Deregister(acme, onA))
+	_, err = plane.RenewNames(ctx)
+	require.NoError(t, err)
+	named("a", onA)
 }
 
 func TestName_AnExpiredLeaseIsRegisteredAgain(t *testing.T) {
@@ -291,7 +359,7 @@ func TestName_AnExpiredLeaseIsRegisteredAgain(t *testing.T) {
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
-	lease, _, err := parseNameRef(ref)
+	lease, _, _, err := parseNameRef(ref)
 	require.NoError(t, err)
 	// The lease runs out while the service is down.
 	require.NoError(t, e.reg.Deregister(acme, lease))
@@ -532,7 +600,7 @@ func TestPlane_RenewNamesReRegistersAnExpiredName(t *testing.T) {
 	require.NoError(t, err)
 	svc, err := plane.Get(ctx, "acme", "web")
 	require.NoError(t, err)
-	lease, _, err := parseNameRef(svc.Grants[serviceplane.GrantName])
+	lease, _, _, err := parseNameRef(svc.Grants[serviceplane.GrantName])
 	require.NoError(t, err)
 
 	renewed, err := plane.RenewNames(ctx)
@@ -562,7 +630,7 @@ func TestPlane_RenewNamesReRegistersAnExpiredName(t *testing.T) {
 	// A halted service is not renewed.
 	halted, err := plane.MarkHalted(ctx, "acme", "web", "test")
 	require.NoError(t, err)
-	lease, _, err = parseNameRef(halted.Grants[serviceplane.GrantName])
+	lease, _, _, err = parseNameRef(halted.Grants[serviceplane.GrantName])
 	require.NoError(t, err)
 	require.NoError(t, e.reg.Deregister(acme, lease))
 	renewed, err = plane.RenewNames(ctx)
