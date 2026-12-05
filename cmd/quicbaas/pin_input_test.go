@@ -25,6 +25,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 func clearPINEnv(t *testing.T) {
@@ -99,6 +101,25 @@ func TestBarrierInit_EmptyPINFile(t *testing.T) {
 		"--so-pin-file", writePINFile(t, "e", ""), "--user-pin", "u")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--so-pin-file is empty")
+}
+
+// TestBarrierInit_EmptyPINFilePathIsRefused: a typed --so-pin-file with an
+// empty path is an operator error, not a request to fall back to the
+// environment or argv.
+func TestBarrierInit_EmptyPINFilePathIsRefused(t *testing.T) {
+	clearPINEnv(t)
+	t.Setenv(soPINEnv, "envso")
+	fc, err := runBarrierInit(t, "", "--passphrase", "x",
+		"--so-pin-file", "", "--user-pin", "u")
+	require.Error(t, err)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
+	assert.Contains(t, err.Error(), "--so-pin-file is empty")
+	if fc != nil && fc.lastInitReq != nil {
+		assert.True(t, fc.lastInitReq.SOPin != "envso", "the env SO PIN was used")
+		t.Fatal("initialize was sent despite the empty --so-pin-file")
+	}
 }
 
 // TestBarrierInit_NoneIgnoresLeftoverPINEnv: an exported PIN must not fail
