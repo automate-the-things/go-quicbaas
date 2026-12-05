@@ -87,6 +87,10 @@ const (
 	PhaseRolledBack Phase = "rolled_back"
 	// PhaseFailed is a rollout whose rollback failed too.
 	PhaseFailed Phase = "failed"
+	// PhaseRollingBack is a rollout whose step failed and whose rollback
+	// has not finished; Failed names the step. A resume runs the rollback
+	// only, never a step.
+	PhaseRollingBack Phase = "rolling_back"
 )
 
 // Terminal reports whether no controller works the phase any more.
@@ -115,6 +119,9 @@ type Rollout struct {
 	Epoch uint64 `json:"epoch"`
 	// Reason says why a rollout rolled back or failed.
 	Reason string `json:"reason,omitempty"`
+	// Failed is the phase whose step failed, set once the rollout is
+	// rolling back: what the rollback undoes depends on it.
+	Failed Phase `json:"failed,omitempty"`
 }
 
 // Slots is a service's slot record.
@@ -299,7 +306,7 @@ func (s ABSwitch) Step(ctx context.Context, r *Rollout) (Phase, error) {
 // once the name is known not to route to it: when the switch back fails,
 // Rollback answers that error and leaves the target running.
 func (s ABSwitch) Rollback(ctx context.Context, r *Rollout) error {
-	if r.Phase == PhaseSwitch && r.From != "" {
+	if r.Failed == PhaseSwitch && r.From != "" {
 		if err := s.Names.Switch(ctx, r.Fence(), r.From); err != nil {
 			return fmt.Errorf("restore the route to slot %s: %w", r.From, err)
 		}
