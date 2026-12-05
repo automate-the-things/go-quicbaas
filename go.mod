@@ -28,6 +28,7 @@ require (
 	github.com/hashicorp/go-msgpack/v2 v2.1.5
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jeremyhahn/go-auth v0.5.2-alpha
+	github.com/jeremyhahn/go-blockstore v0.4.0-alpha
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	github.com/jeremyhahn/go-enclave v0.11.1-alpha
 	github.com/jeremyhahn/go-libsignal v0.3.2-alpha
@@ -212,6 +213,7 @@ require (
 	github.com/jackc/pgx/v5 v5.12.0 // indirect
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
+	github.com/jeremyhahn/go-luks2 v1.0.0-rc.4 // indirect
 	github.com/jeremyhahn/go-quicraft v0.24.3-alpha // indirect
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha // indirect
 	github.com/jeroenrinzema/psql-wire v0.20.0 // indirect

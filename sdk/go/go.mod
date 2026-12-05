@@ -137,6 +137,7 @@ require (
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgx/v5 v5.12.0 // indirect
 	github.com/jeremyhahn/go-auth v0.5.2-alpha // indirect
+	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-enclave v0.11.1-alpha // indirect
 	github.com/jeremyhahn/go-frost v0.3.1-alpha // indirect
