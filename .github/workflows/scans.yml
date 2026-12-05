@@ -211,3 +211,19 @@ jobs:
             *",$ISSUE_LABEL,"*) ;;
             *) echo "::warning::#$issue was opened without the $ISSUE_LABEL label; the token cannot apply it" ;;
           esac
+
+  # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed scheduled run is
+  # never silent. On a schedule or dispatch run on main on github.com this
+  # job calls failure-issue.yml v1: a failed run opens or updates the
+  # workflow's ONE failure issue listing the failed jobs, and a green run
+  # closes it; never on a pull request. It needs both jobs, `report` too, so
+  # a report job that could not write the security issue is listed.
+  failure-issue:
+    name: Failure issue
+    needs: [scans, report]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}

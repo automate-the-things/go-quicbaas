@@ -1,123 +1,448 @@
-# ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
-# v1.80 (#3009, delta port of the rules, not the template file): the
-# unit-passes job is one matrix leg per UNIT_PASSES target (#3001:
-# COVERAGE_PASSES with the tag passes filtered) plus a checks leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
-# tooling]` context (job id unit-passes, read by CI Gate unchanged); `make
-# gosec` left the lint job (now `Lint [lint, build tags]`) for scans.yml,
-# which runs every scan nightly on main. merge_group keeps its full run: it
-# is the only pre-merge run of the integration tier.
-# v1.73, v1.76 and v1.77 (delta port, as go-luks2 #535 took them; the
-# CUSTOMIZE blocks, the docs-only.sh step and the #2427 event rule are kept):
-# v1.77 (owner order 2026-12-02 21:45Z via the Tenant Agent): the toolchain
-# image cache on github.com, with no new credential. toolchain-image.yml (v1,
-# ships beside this file) runs on a push to main and a dispatch on main: it
-# builds the toolchain image once per content hash and pushes it to ghcr.io
-# under the repository with the workflow GITHUB_TOKEN (packages: write on that
-# job alone). The lint, image and lint-gates jobs take `packages: read`, and
-# their pull step (scripts/ci-image-cache.sh v5) resolves that tag to its
-# digest and pulls the image by digest; on a hit the toolchain build step does
-# not run (lint, lint-gates) or builds the integration image alone (image). A
-# miss prints a notice and builds as before, so no job goes red on the cache.
-# The #2503 push steps are removed: v5 has no push verb; toolchain-image.yml publishes.
-# v1.76 (Tenant Agent order 2026-12-02 17:34Z, item 412): (a) a ci:full pull
-# request runs the Integration job only when a changed file matches the new
-# CUSTOMIZE pattern INTEGRATION_PATTERN; preflight's changed-files step sets
-# `integration_paths`, false only on a ci:full pull_request run whose diff was
-# read, was not empty and has no matching file, and CI Gate reads a skipped
-# `full` job on such a pull request as passed. The default `.` matches every
-# file. (b) preflight runs on ubuntu-latest on every event; the v1.65/v1.66
-# CI_RUNNER_POOL=balanced placement and the CI_PREFLIGHT_RUNS_ON fallback are
-# withdrawn from preflight.
-# v1.73 (Tenant Agent order 2026-12-02 17:34Z, item 408): under the merge
-# queue (CI_MERGE_QUEUE `true`) CI Gate skips a draft pull request's run: the
-# job's `if:` is false when preflight succeeded and held a pull_request run
-# for a reason that starts `draft`. With no merge queue a draft still fails
-# CI Gate as in v1.70. A held run that is not a draft is unchanged.
-# v1.68 to v1.70 (handbook 61df783 and 02f7a05, delta port; the CUSTOMIZE
-# blocks and the #2427 event rule are kept): v1.68, on a merge_group run
-# CI_QUEUE_RUNNER_LABEL replaces each self-hosted list's pool label
-# (<label>-docker for bigdisk-docker) and a push to main never takes it; here
-# #2427 keeps merge_group hosted, so the label is never used (integration.yml's
-# copy of the step takes the same change). v1.69, the hold step's
-# HOLD_LABELS is needs-owner only. v1.70, CI Gate's held branch is its own
-# first step, `Report a held run (v1.70)`: a held pull request run passes
-# only when the repository variable CI_MERGE_QUEUE is `true` and fails
-# otherwise; `Fail closed on any non-success` runs only when that step
-# skipped. Ships with automerge v13.6, which reads that step's name and also
-# restarts a held run whose hold cleared while it was queued or running.
-# The v1.67 tier split is taken in full (owner decision): the integration
-# job is the full tier, as the template's: it runs on merge_group, a push to
-# main and a dispatch on main, and on a pull request only when it is
-# labelled ci:full; CI Gate checks it as `full`. An ordinary pull request no
-# longer runs integration; the merge queue's run does, before main.
-# v1.67 (handbook 9272cac, delta port; the CUSTOMIZE blocks and the #2427
-# event rule are kept): (1) held runs: preflight's first step, `Hold a pull
-# request run (v1.67)`, holds a pull_request run whose PR is a draft,
-# conflicts with its base (mergeable_state `dirty`) or carries
-# needs-owner (v1.69: the only hold label). The guard's verdict is
-# then `held`: every later preflight step (the CUSTOMIZE ones included) and
-# every other job skips, and CI Gate prints `HELD <reason>` (v1.70: it
-# passes only under CI_MERGE_QUEUE `true`).
-# preflight no longer skips on a draft (v1.26) so that a draft is held.
-# automerge v13.4's `Restart a held CI run` re-runs a held run when a hold
-# label comes off. merge_group, push and workflow_dispatch are never held.
-# (2) the tier split: CI_FULL_TIER takes the template's v1.67 expression
-# and the integration job the full tier (see v1.70 above). (3) automerge
-# v13.4 verbatim in the same PR. (4) CI Gate: when the repository variable
-# CI_MERGE_QUEUE is `true`, a pull request's gate takes !cancelled(); the
-# merge_group run keeps always(). (5) the queue runner label, as shipped in
-# v1.67 (replaced by v1.68 above): `Balanced runner pool (ruling 1137)`
-# appended the repository variable CI_QUEUE_RUNNER_LABEL to every
-# self-hosted list of a push to main or a merge_group run.
-# integration.yml's copy of the step takes the same change (part G of
-# runner-select-tests.py holds them equal). The template's runner-labels
-# lint hunk is not taken (see v1.49 below).
-# v1.66 (handbook 32e4d41, delta port; the CUSTOMIZE blocks and the #2427
-# event rule are kept): under CI_RUNNER_POOL=balanced, a push to main with
-# CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER both non-empty runs
-# preflight on ubuntu-latest. Preflight's runs-on tests only that both are
-# non-empty and never reads the label's value, which `Balanced runner pool
-# (ruling 1137)` validates only inside preflight. The later jobs still take
-# the main-only runners from that step. The template's other v1.66 delta,
-# a merge_group run placed like a same-repository pull request, is not
-# taken: the Dells' runner image refuses it (#2427), so merge_group stays
-# on ubuntu-latest in preflight and hosted in the selection step. The
-# template's runner-labels lint hunk is not taken (see v1.49 below).
-# v1.60 to v1.64 (handbook 129788e, delta port; the CUSTOMIZE blocks and
-# the #2427 event rule are kept): v1.60, a selection tie goes self-hosted
-# (the template's event filter is already covered, more strictly, by
-# #2427's); v1.61, a push to main is its own concurrency group,
-# `main-push-{sha}`, so a merge never cancels the main run in progress;
-# v1.62, a public repository's run overflows to hosted when its oldest
-# queued self-hosted job has waited past WAIT_LIMIT (600 s) and hosted has a
-# free slot; v1.63, the main-only runner labels CI_MAIN_RUNNER_LABEL and
-# CI_MAIN_RUNNER_LABEL_DOCKER for a push to main; v1.64, a `merge_group`
-# trigger (CI Gate keeps always() under it), preflight on ubuntu-latest,
-# and the selection step outputs the hosted default unless the repository
-# variable CI_RUNNER_POOL is `balanced`. The template's runner-labels lint
-# hunks are not taken (this file never took that lint, see v1.49 below).
-# v1.54 and v1.59 (handbook b18e6499; Tenant Agent ruling 1137, owner
-# order): the preflight step `Balanced runner pool (ruling 1137)`, copied
-# from the template at v1.59, replaces `Hosted or overflow runner (ruling
-# 1024)` and the HOSTED_* env. It balances this repository's jobs between
-# the GitHub-hosted pool (CI_HOSTED_SHARE) and the Dells' bigdisk and
-# bigdisk-docker pools (CI_SELF_HOSTED_BIGDISK, _DOCKER), repository
-# variables the Infra Department sets. A listing short of its total_count
-# is a lower bound with a ::notice; only a failed call goes hosted, with a
-# ::warning. The runs-on expressions and outputs are unchanged.
-# Nothing else of v1.54 to v1.59 is taken. Its tests: the handbook's
-# runner-select-tests.py, verbatim, and test/buildgates, both run in CI.
-# go-quicbaas #2427 (owner order): the unit shards, coverage and unit-passes
-# leave ubuntu-latest for the preflight runner_docker pool, as lint, image
-# and integration: they build the toolchain image and run their target in it
-# on either pool (IN_IMAGE_MEMORY caps it on the Dells: 16g for unit and
-# unit-passes, 8g for coverage), and their native setup-go steps for the
-# bigdisk pool are removed. The selection step and preflight's runs-on take
-# the Dells only for a push to main or a same-repository pull_request, since
-# the runner image's job hook refuses every other event: workflow_dispatch,
-# schedule, pull_request_target and a push to another ref go hosted, with a
-# ::notice naming why. integration.yml's Integration Tests job gets a
-# preflight carrying the same step, copied verbatim, and the same runs-on.
+# ci-template: v1.81.1 — canonical CI for all first-party Go repos.
+# v1.81.1 (2026-12-04, Tenant Agent order 19:35Z, defect fix found on
+# trusted-firmware #1388, #1400 and #1402): ci.yml's pull_request trigger
+# never takes `labeled` or `unlabeled`, and CI Gate's `name:` is the literal
+# `CI Gate`, never an expression. trusted-firmware kept v1.70's `unlabeled`
+# customization (the type, an `unlabeled` clause in the preflight,
+# Signatures and CI Gate `if:`s and the concurrency group, and the gate
+# named `CI Gate` or `CI Gate (not run)` by an expression). Removing any
+# label but needs-owner started a run that skipped every job; a skipped job
+# never evaluates its name expression, so the newest run on the head carried
+# no `CI Gate` check and the merge queue said "Required status check CI Gate
+# is expected". A held run restarts by a re-run (v1.67 (1)). The template's
+# workflow text is unchanged; testdata/ci-trigger-gate-name-tests.py now
+# refuses either form, in the template and, given a path, in a
+# repository's own ci.yml.
+# v1.81 (2026-12-04, Tenant Agent order 12:40Z): (1) govulncheck returns to
+# the lint job on a pull request whose diff changes a go.mod or go.sum (the
+# v1.74 step, restored): step `govulncheck (go.mod or go.sum changed,
+# v1.81)`, on a pull_request run when preflight's `gomod` is true (a diff
+# that cannot be read counts as a change), with the network
+# (IN_IMAGE_NETWORK=bridge) for the vulnerability database. A finding exits
+# non-zero and fails the lint job, so CI Gate. Every other pull request
+# skips it and stays hermetic; the nightly scans.yml still covers main.
+# (2) A failed scheduled run is never silent: the new job `failure-issue`
+# (after CI Gate, not in it; it needs every job, `if: always()`) calls
+# failure-issue.yml v1 (ships beside this file) on every schedule run on
+# github.com. A failed run opens or updates the workflow's ONE issue,
+# `[failure-issue] CI failed on main`, listing the failed jobs, labelled
+# `main-fix` and `task:ready`, on the milestone "Dev complete" (without it,
+# and saying so, where it does not exist); the next green schedule run
+# closes it. It uses this run's GITHUB_TOKEN (`issues: write` on that job
+# only). nightly.yml v1.14, fuzz.yml v3, codeql.yml v1.1 and
+# toolchain-image.yml v2 take the same job. It never runs on pull_request
+# or merge_group.
+# (3) cancel-in-progress is an expression, true on a pull request only:
+# false on a push, on merge_group and on schedule. A superseded pull
+# request run is still cancelled (its group is its ref, refs/pull/<n>/merge);
+# a push to main, a queue run or a schedule run is never cancelled even if a
+# second run joins its group (a cancelled schedule run would open no failure
+# issue). code-review.yml v5.14.9 and signatures.yml v2 do the same;
+# docs-ci.yml v7 gets a group; the new pr-closed.yml v1 cancels a closed
+# pull request's queued and running pull_request runs and code-review runs
+# of that pull request only. testdata/ci-v181-tests.py holds the cases.
+# v1.80 (2026-12-03, Tenant Agent order 15:33Z): security scanning leaves
+# the pull request pipeline, and the merge queue stops repeating it.
+# (1) The lint job no longer runs `make gosec` (v1.42) or the v1.74
+# govulncheck step; it is `Lint [lint, build tags]`. gosec, govulncheck,
+# go mod verify, trivy fs and trivy image run nightly on main in
+# scans.yml (scans-template v1.1, called by nightly.yml v1.13), which fails
+# on a finding and opens or comments on one issue labelled `security`. trivy and CodeQL were already
+# off the PR (nightly.yml, codeql.yml); the toolchain image publish keeps
+# its trivy gate. preflight still exports `gomod` for a repository's own use.
+# (2) The new job `gitleaks` scans the pull request's diff only (the commits
+# it adds; on a merge_group run the queue's base to head) with a pinned
+# gitleaks release whose SHA-256 is checked, on a hosted runner. CI Gate
+# requires it on pull_request and merge_group (check class `diff`).
+# (3) Merge queue proof: on a pull_request run preflight records the tree
+# it tests (`::notice title=tested-tree::`). On a merge_group run whose
+# head ref names one pull request, preflight reads that PR's successful
+# pull_request runs of this workflow and, when one recorded this very tree
+# and has a green CI Gate, lists in `mq_skip` each of lint, image,
+# lint-gates, template-harness, integration and gitleaks that succeeded
+# there. Those jobs skip and CI Gate passes them on that run's result
+# (`mq_proof`). The tree holds the workflow too, so the proving run ran the
+# same jobs on the same files. A different tree (main moved, a group of two
+# or more PRs) or any read that fails leaves `mq_skip` empty: every job runs.
+# Integration, which a PR run skips unless labelled ci:full, still runs in
+# the queue. preflight gets `checks: read` to read the annotation.
+# (4) Unit, race and coverage stay one run: `make coverage` (-race and the
+# threshold, v1.23). A repository's CUSTOMIZE unit, race or coverage jobs
+# fold into it when they cover the same packages and tags.
+# v1.79 (2026-12-03, Tenant Agent order 05:45Z, owner: both pools full):
+# two-way overflow in `Balanced runner pool (ruling 1137)`, ahead of every
+# other choice, for a public repository on a pull request, a push to main
+# or a merge queue run that balances. A backlog is a queued job of this
+# repository that has waited more than OW (90 s): HW for hosted, W1/W2 for
+# bigdisk/bigdisk-docker. Self-hosted backlogged and hosted not: the run
+# goes hosted, whatever CI_HOSTED_SHARE says, because a hosted job that
+# does not queue shows the account's hosted pool has room. Hosted
+# backlogged and self-hosted not (and under C1 and C2): the run goes
+# self-hosted. Both or neither backlogged: the v1.62 choice, unchanged. The
+# per-repository shares stop capping a run while the other pool is
+# backlogged, so no per-tick retarget of the variables is needed. A private
+# repository keeps the v1.62 choice (no hosted spend). Jobs already queued
+# keep their label; the rule places each new run. testdata/runner-select-tests.py
+# part W holds the cases.
+# v1.78 (2026-12-03, DS-11247, Tenant Agent order 04:47Z): the template's
+# harness scripts (testdata/*-tests.py, run through the repository's Go
+# wrappers) get a job of their own, `template-harness`, on a hosted
+# ubuntu-latest runner with python3. The toolchain image has no python3 and
+# gets none, so inside it every wrapper skipped and no CI run executed the
+# scripts. The job installs Go from go.mod with actions/setup-go and runs
+# `go test -count=1 -v` with the new CUSTOMIZE value TEMPLATE_HARNESS_TEST
+# (the wrapper package and -run pattern; `none` when the repository has no
+# wrapper; empty fails) and with CI_REQUIRE_PYTHON3=1. Under that flag a
+# wrapper that finds no python3 fails instead of skipping (t.Fatalf in place
+# of t.Skipf; README.md, "Template harness wrappers"). The job also fails
+# when python3 is missing on the runner, when the output still reports a
+# python3 skip (a wrapper that does not read the flag yet), and when the
+# pattern matched no test. It runs where the image job runs (verdict `run`,
+# not docs-only) and CI Gate checks it as `code`. The other jobs still run
+# the wrappers in the toolchain image, where they skip as before, so nothing
+# runs twice. testdata/template-harness-tests.py holds the cases. A
+# repository adopts v1.78 in one CI-file PR that sets TEMPLATE_HARNESS_TEST
+# and makes its wrappers read CI_REQUIRE_PYTHON3.
+# v1.77 (2026-12-02, owner order 21:45Z via the Tenant Agent at 21:51Z): the
+# toolchain image cache on github.com, with no new credential. The new
+# workflow toolchain-image.yml (v1, ships beside this file) runs on a push to
+# main and a dispatch on main only: it builds the toolchain image once per
+# content hash and pushes it to ghcr.io under the repository,
+# ghcr.io/<owner>/<repo>/toolchain:<hash>-main, with the workflow GITHUB_TOKEN
+# (packages: write on that job alone). Here, the lint, image and lint-gates
+# jobs take `packages: read`, and their pull step (scripts/ci-image-cache.sh
+# v5) resolves that tag to its digest and pulls the image BY DIGEST; on a hit
+# the toolchain build step does not run (lint, lint-gates) or builds the
+# integration image alone (image). A miss (a pull request that changes a
+# toolchain input, an unreachable registry, a fork run without the token)
+# prints a notice and builds as before, so no job goes red on the cache.
+# publish-images runs on a Gitea forge only now; on github.com it has no
+# work. A repository adopts v1.77 in one CI-file PR that also takes
+# toolchain-image.yml v1 and ci-image-cache.sh v5.
+# v1.76 (2026-12-02, Tenant Agent order 17:34Z, item 412): (a) the ci:full
+# label on a pull request runs the Integration job only when a changed file
+# matches the new CUSTOMIZE pattern INTEGRATION_PATTERN. Preflight's
+# changed-files step sets the output `integration_paths`: false only on a
+# ci:full pull_request run whose diff was read, was not empty and has no
+# file matching the pattern; true on every other event and on any doubt, so
+# the merge_group run is always the full tier. The default pattern `.`
+# matches every file, so a repository that does not narrow it behaves as
+# v1.70. CI Gate reads a skipped `full` job on a pull request as passed when
+# `integration_paths` is false. (b) preflight runs on ubuntu-latest on every
+# event; the v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
+# CI_PREFLIGHT_RUNS_ON fallback are withdrawn from preflight. The
+# `Runner labels (ruling 633)` lint is unchanged. testdata/merge-queue-tests.py
+# M7, M8 and M24 hold the cases.
+# v1.75 (Tenant Agent order 2026-12-02 17:34Z, item 411, ruling 1744): the
+# template's self-tests run in the handbook's CI, not in every repository's
+# preflight. preflight's `Runner labels (ruling 633)` step lints every
+# .github/workflows file; the template's own workflows are already linted by
+# testdata/runner-labels-tests.py part A in the handbook's Docs Gate. It now
+# runs on a pull_request run only when the diff changes a file under
+# .github/workflows/ (preflight's diff step, moved before it, outputs
+# `workflows`), and on every other event as before; a diff that cannot be read
+# runs it. The handbook's Docs Gate also runs ci-gate-cancel-tests.py,
+# concurrency-group-tests.py and job-output-handoff-tests.py, which no CI ran.
+# v1.74 (2026-12-02, owner decision ruling 1744, Tenant Agent order 17:34Z
+# item 409): trivy and govulncheck stay off the PR run (v1.42 moved them to
+# scans.yml, which runs them nightly on main), with one exception: a
+# pull_request run whose diff changes a go.mod or go.sum runs govulncheck in
+# the lint job, step `govulncheck (go.mod or go.sum changed, v1.74)`, with
+# the network (IN_IMAGE_NETWORK=bridge) for the vulnerability database.
+# Preflight's diff step sets the new output `gomod`: true on such a PR, and
+# true on any PR whose diff cannot be read; false on every other event, which
+# the scheduled scans cover. On such a PR the gate reads the vulnerability
+# database, so it is not hermetic there (v1.42); every other PR stays
+# hermetic. CodeQL runs from codeql.yml (codeql-template v1.0, ships beside
+# this file) on a push to main and once a week, never on a pull request.
+# gitleaks and gosec stay on the PR.
+# v1.73 (2026-12-02, Tenant Agent order 17:34Z, item 408; ruling 1744):
+# under the merge queue (repository variable CI_MERGE_QUEUE `true`) CI Gate
+# skips a draft pull request's run instead of reporting it: the job's `if:`
+# is false when preflight succeeded and held a pull_request run for a reason
+# that starts `draft`. No CI Gate job runs, so a draft takes no runner for
+# its gate. The ruleset requires the merge queue and CI Gate; a draft cannot
+# be queued, and the queue's merge_group run is never held, so main is still
+# guarded by a gate that ran. Marking the PR ready starts its own run
+# (`ready_for_review`). With no merge queue a draft still fails CI Gate as in
+# v1.70, because a skipped required check counts as passed. A held run that
+# is not a draft (a conflict, needs-owner) is unchanged. automerge v13.7
+# needs no change: a draft's run has no `Report a held run (v1.70)` step, so
+# it is not restarted, and the run that marking it ready starts is the
+# head's own. testdata/ci-gate-cancel-tests.py G18-G21 hold the cases.
+# v1.72 (2026-12-02, ruling 1744 item 405, Tenant Agent order 17:34Z): a
+# push to main on github.com skips its test jobs when a green merge_group
+# run exists for the same commit. The schedule
+# guard's v1.30 tree proof was forge-only; on github.com it now reads this
+# workflow's successful merge_group runs on the push's SHA (the merge queue
+# moves main to the commit its run tested) and takes the newest whose CI
+# Gate and Integration jobs all succeeded. Verdict `proven` skips lint,
+# image, lint-gates, integration and soak, and CI Gate passes on the skips
+# as before. Any read that fails, or no such run, leaves `run`: the full
+# tier runs (fail open). The nightly full run is the existing schedule
+# (`0 4 * * *`), which is never proven, so main's full tier still runs
+# every night. testdata/main-proof-tests.py P1-P11 run the guard.
+# v1.70 (2026-12-01, the Codex review of go-xkms PR #2518, P1 on v1.67's
+# CI Gate): a held run passed CI Gate whatever CI_MERGE_QUEUE said, so where
+# main requires no merge queue an approved PR carrying a hold could merge
+# with no job run. CI Gate's held branch is now its own first step, `Report
+# a held run (v1.70)`, on a pull_request run whose preflight succeeded with
+# verdict `held`: it prints `HELD <reason>` and passes only when the
+# repository variable CI_MERGE_QUEUE is `true` (the queue's merge_group run,
+# never held, guards main); otherwise it prints the hold and fails, and
+# CI Gate stays not-success until a run that is not held. `Fail closed on
+# any non-success` runs only when that step skipped, and no longer reads a
+# held verdict. The step's name is what automerge v13.6 reads, through the
+# jobs API, to know a run was held (a held gate may now be a failure). Ships
+# with automerge v13.6, which also restarts a held run whose hold cleared
+# while it was queued or running. testdata/hold-tests.py C1-C8 and
+# testdata/ci-gate-cancel-tests.py G13-G17 hold the cases.
+# v1.69 (2026-12-01, the Tenant Agent's order at 22:13Z; the owner abolished
+# do-not-finish and needs-coordinator): the hold step's HOLD_LABELS is
+# needs-owner only. A draft or a conflicting PR is still held. Ships with
+# automerge v13.5. testdata/hold-tests.py runs the hold step (against a
+# fake PR read), the guard and CI Gate's HELD branch under bash (H, V, E, C).
+# v1.68 (2026-12-01, the Infra Department's report in dept-software 772 at
+# 20:15Z on v1.67 item (5)): (1) a push to main whose list was main-only or
+# main-only-docker plus the queue label matched no runner, because no runner
+# carries both labels; (2) appending kept bigdisk(-docker) in a queue job's
+# list, so pull request jobs could still take the queue units, which carry
+# bigdisk(-docker) too. `Balanced runner pool (ruling 1137)` now, on a
+# merge_group run with CI_QUEUE_RUNNER_LABEL set and valid, REPLACES each
+# self-hosted list it outputs: a host-Docker list (bigdisk-docker) becomes
+# [self-hosted, linux, x64, <label>-docker] and every other self-hosted list
+# [self-hosted, linux, x64, <label>]. With `merge-queue`, a queue job asks for
+# exactly merge-queue or merge-queue-docker, which the Infra Department puts
+# only on the queue units, and Integration takes the -docker list through
+# runner_docker. A push to main no longer takes the queue label: its lists
+# are v1.66's (the main-only labels via CI_MAIN_RUNNER_LABEL and
+# CI_MAIN_RUNNER_LABEL_DOCKER, or the pool). Unset or empty changes nothing;
+# an invalid value changes nothing, with a ::warning; a pull request, a
+# hosted selection and preflight's own runs-on are unchanged. The ::notice
+# names both labels. testdata/runner-select-tests.py part Q holds the cases.
+# v1.67 (2026-12-01, the Tenant Agent's order at 18:17Z: 144 queued jobs on
+# the runners, and merge queue builds waiting behind pull request jobs):
+# (1) Held runs. Preflight's first step, `Hold a pull request run (v1.67)`,
+# ends a pull_request run early when the PR is a draft, conflicts with its
+# base (mergeable_state `dirty`) or carries needs-owner (v1.69: the only
+# hold label). On github.com it reads the live PR from the
+# API (labels, draft, mergeable_state; `unknown` is read again, and an
+# unreadable reply holds nothing), elsewhere the event payload. The guard's
+# verdict is then `held`: every later preflight step and every other job
+# skips, and CI Gate prints `HELD <reason>` and passes, so a held PR shows
+# no failure. preflight no longer skips on a draft (v1.26) so that a draft
+# gets its `held` verdict. A repository's CUSTOMIZE preflight steps take
+# the same `if:` on steps.guard.outputs.verdict != 'held'. The run starts
+# again on ready_for_review and synchronize (both already types), and when
+# a hold label is removed:
+# automerge v13.4's `Restart a held CI run` job re-runs the held run, whose
+# hold step then reads the live PR. `unlabeled` is not a ci.yml type: every
+# label removal (task:*, code-review) would start a run that cancels the
+# PR's run in progress and posts a CI Gate over it (the v1.25.4 reason).
+# merge_group, push, schedule and workflow_dispatch runs are never held.
+# (2) Tier split; replaces owner ruling 742 (2) (v1.41, the full tier on
+# every PR) by the Tenant Agent's order 2026-12-01 18:17Z. A pull_request
+# run is the fast tier: CI_FULL_TIER is false on it unless the PR is
+# labelled ci:full, so the integration job (which repeats the expression)
+# skips and CI Gate reads it as `full`. The merge_group (queue) run, a push
+# to main, a schedule run and a dispatch on main or ci/deps-bump are the
+# full tier, as before. A repository whose CUSTOMIZE jobs copy CI_FULL_TIER's
+# expression takes the new expression in its adopting PR.
+# (3) automerge v13.4: when the repository variable CI_MERGE_QUEUE is
+# `true`, update_branch merges nothing into a PR (go-xkms, 14:43Z: 57 PRs
+# updated in two minutes); the queue builds each entry on the current base.
+# (4) CI Gate: when CI_MERGE_QUEUE is `true`, a pull_request run's gate
+# takes !cancelled() in place of always(), so a cancelled PR run posts no
+# gate and leaves nothing waiting; the merge_group run, the one that guards
+# main, keeps always(). Without CI_MERGE_QUEUE a pull request keeps
+# always(), as in v1.53. testdata/merge-queue-tests.py M15-M22 and
+# testdata/ci-gate-cancel-tests.py G10-G15 hold the cases. A repository
+# adopts v1.67 in one CI-file PR with automerge v13.4, and sets the
+# repository variable CI_MERGE_QUEUE to `true` where main requires the queue.
+# (5) Queue runner label (replaced by v1.68: the queue label replaces the
+# pool label on merge_group only; push to main never takes it).
+# As shipped in v1.67 (the Tenant Agent's order at 19:03Z, Infra's ask in
+# dept-software 772: a repository runner takes the oldest matching job, so
+# merge_group and push-to-main jobs waited behind older pull request jobs).
+# On a merge_group run or a push to main, `Balanced runner pool (ruling
+# 1137)` adds the repository variable CI_QUEUE_RUNNER_LABEL (the Infra
+# Department uses `merge-queue`) to every self-hosted list it outputs:
+# `runner` and `runner_docker`, so every job that reads them, Integration's
+# bigdisk-docker included, and the v1.63 main-only lists. A ::notice names
+# the label. Unset or empty adds nothing, as in v1.66: a label no runner
+# carries yet would leave the jobs waiting for ever. A value that does not
+# match ^[a-z0-9][a-z0-9-]{0,38}$ adds nothing, with a ::warning. A pull
+# request never takes it, and a hosted selection is unchanged. Preflight's
+# own runs-on is unchanged: v1.66 removed every variable value from it.
+# testdata/runner-select-tests.py part Q holds the cases.
+# v1.66 (2026-12-01, the Tenant Agent's order at 13:43Z, handbook issue 172,
+# Codex round 2 on go-trusted-platform 2585; the #150 defect): under
+# CI_RUNNER_POOL=balanced, preflight no longer takes the main-only label. A
+# push to main on github.com with CI_MAIN_RUNNER_LABEL and
+# CI_MAIN_RUNNER_LABEL_DOCKER both non-empty runs preflight on
+# ubuntu-latest, a known runner that no pull request job shares. v1.63-v1.65
+# spliced the raw CI_MAIN_RUNNER_LABEL into preflight's runs-on before
+# `Balanced runner pool (ruling 1137)`, which runs inside preflight, checked
+# it against ^[a-z0-9][a-z0-9-]{0,38}$: an invalid value made preflight wait
+# for a runner that does not exist, add labels, or fail fromJSON. Preflight's
+# runs-on now tests only that both are non-empty and never reads the value.
+# The selection step still validates both, and the later jobs still take the
+# main-only runners through its outputs. Every other case is v1.65's
+# (bigdisk or CI_PREFLIGHT_RUNS_ON for a same-repository pull request and a
+# push to main without the main labels; ubuntu-latest for a fork's pull
+# request and every other event, and on every event without
+# `balanced`). testdata/runner-labels-tests.py parts J2 and L and
+# testdata/merge-queue-tests.py M7 hold the cases.
+# Also v1.66 (owner item 393 a, DS-11028): under `balanced`, a merge_group
+# run is placed like a trusted same-repository pull request, in preflight's
+# runs-on (bigdisk or CI_PREFLIGHT_RUNS_ON) and in `Balanced runner pool
+# (ruling 1137)` (the balance, on its refs/heads/gh-readonly-queue/* ref).
+# A queue entry is never a fork head. A fork's pull request and every other
+# non-PR event stay hosted, and without `balanced` merge_group is hosted as
+# in v1.64. testdata/runner-select-tests.py V6, V8 and V9 hold the cases.
+# v1.65 (2026-12-01, the Tenant Agent's order at 04:54Z, handbook issue #159,
+# the v1.64 defect: a balanced repository's preflight waited in the hosted
+# queue): when the repository variable CI_RUNNER_POOL is `balanced`,
+# preflight takes the v1.63 runs-on expression exactly: the main-only label
+# on a push to main when CI_MAIN_RUNNER_LABEL and CI_MAIN_RUNNER_LABEL_DOCKER
+# are set, otherwise bigdisk, or CI_PREFLIGHT_RUNS_ON (read again), for a
+# push to main and a same-repository pull request. merge_group and every
+# other event stay ubuntu-latest. Without `balanced`, preflight is
+# ubuntu-latest on every event, as in v1.64. The Runner labels lint
+# evaluates preflight in each state with the pool unset and balanced, and a
+# runs-on that reads CI_RUNNER_POOL anywhere but beside CI_PREFLIGHT_RUNS_ON
+# in preflight fails (c). testdata/runner-labels-tests.py part L and
+# testdata/merge-queue-tests.py M7/M8 hold the cases.
+# v1.64 (2026-12-01, owner direction relayed by the Tenant Agent: merge
+# queues, and every CI job on GitHub-hosted runners): (a) a `merge_group`
+# trigger (types: checks_requested), so the ruleset rule "Require merge
+# queue" can be switched on. A merge_group run is the full pull request gate
+# set on the queue ref (refs/heads/gh-readonly-queue/main/...): CI_FULL_TIER
+# is true, docs_only is false (no pull_request diff), Row skips as `pull`
+# and CI Gate reports on the queue commit. Its concurrency group is that
+# ref, unique per queue entry, so one queue run never cancels another; CI
+# Gate runs on always() under merge_group as under pull_request, so a
+# cancelled queue run posts a failing gate, never a skip the queue could
+# read as passed. A merge_group run is never a fork head: the runner
+# selection takes the hosted default for it. (b) Hosted by default: on
+# github.com preflight runs on ubuntu-latest, and `Balanced runner pool
+# (ruling 1137)` outputs the hosted default for every event with a
+# ::notice, unless the repository variable CI_RUNNER_POOL is `balanced`,
+# which restores the v1.63 selection (the self-hosted balance and the
+# main-only labels) unchanged. CI_PREFLIGHT_RUNS_ON is no longer read (v1.65
+# reads it again under `balanced`). A job
+# that needs AMD SEV or board, debugger or other hardware keeps its own
+# runs-on with `# self-hosted: hardware: <reason>` (ruling 999). The release
+# job is unchanged. testdata/merge-queue-tests.py holds the cases.
+# v1.63 (2026-11-28, the Tenant Agent's order at 02:48Z): a push to main no
+# longer queues behind pull request runs on the self-hosted pools. Two
+# repository variables name main-only runner labels:
+# CI_MAIN_RUNNER_LABEL (the non-docker class) and
+# CI_MAIN_RUNNER_LABEL_DOCKER (the docker class). The Infra Department sets
+# both and registers the runner units that carry them. When both are set
+# and match ^[a-z0-9][a-z0-9-]{0,38}$, a push to refs/heads/main on
+# github.com runs preflight on [self-hosted, linux, x64,
+# CI_MAIN_RUNNER_LABEL], and `Balanced runner pool (ruling 1137)` makes no
+# API call and outputs that list as `runner` and the CI_MAIN_RUNNER_LABEL_DOCKER
+# list as `runner_docker`, with a ::notice. Either unset or empty gives the
+# v1.62 behaviour; an invalid non-empty value gives the v1.62 behaviour and a
+# ::warning naming it. Preflight's runs-on expression cannot check the
+# pattern, so it tests only that both are non-empty. Pull requests, other
+# events and the release job do not change. A runner unit that carries a
+# main label must not also carry bigdisk or bigdisk-docker, or pull request
+# jobs can take it. `Runner labels (ruling 633)` accepts the main label in
+# ci.yml's preflight on a push to main only. testdata/runner-select-tests.py
+# part F and testdata/runner-labels-tests.py part K hold the cases. Adopt as
+# a ci.yml-only bump that keeps the CUSTOMIZE blocks.
+# v1.62 (2026-11-27, Tenant Agent ruling at 13:41Z, pool overflow under
+# ruling 1137): in `Balanced runner pool (ruling 1137)`, when this
+# repository's oldest queued self-hosted job of either label (bigdisk,
+# bigdisk-docker) has waited more than WAIT_LIMIT (600 s) and the hosted
+# pool has a free slot (H < CI_HOSTED_SHARE), the run goes hosted with a
+# ::notice naming the label and the wait. Public repositories only
+# (github.event.repository.private is false), so it adds no hosted spend;
+# a private repository keeps the v1.60 choice. A wait at the limit is a
+# tie and stays self-hosted, as does a full hosted pool. The units are
+# shared across repositories, so a repository whose own counts sit under
+# its limits can still queue behind the others: 39 bigdisk-docker jobs
+# waited at 12:58Z while hosted ran 8 of 40. testdata/runner-select-tests.py
+# part O holds the cases.
+# v1.61 (2026-11-27, the Tenant Agent's 11:34Z order, item 2): a push to
+# main is its own concurrency group, `main-push-{sha}`, so a merge never
+# cancels the main run in progress and every main commit gets an
+# Integration verdict (go-trusted-platform had none since 2dc1543 and
+# trusted-firmware none since 4fadc869, each newer push cancelling the
+# older run). This supersedes v1.53's `main-{event}` for push only; a
+# workflow_dispatch run on main keeps `main-workflow_dispatch`, a schedule
+# run keeps `schedule-{repository}`, and a pull request keeps its ref group,
+# so a newer head still cancels the older run. testdata/concurrency-group-tests.py
+# holds the cases.
+# v1.60: a selection tie goes self-hosted; preflight and the selection go self-hosted only on a push to main or a same-repository pull request.
+# v1.59 (2026-11-22, the Tenant Agent's 15:28Z order, item 1, defect found
+# by go-qrdb #1680): `Balanced runner pool (ruling 1137)` picked hosted when
+# a listing came back short of its total_count ("runs?status=queued: 1 of 2
+# entries"), and listings run short while runs change state, so under load
+# every run went hosted and the runners idled. A short list is now a lower
+# bound: it is counted and the choice still made, with a ::notice naming
+# the shortfall. Only a failed call (a reply that is not 200, no
+# total_count or list, more than 1000 entries, a job list that cannot be
+# counted) goes hosted with a ::warning. testdata/runner-select-tests.py
+# C8, C9, C12 and C13 hold the cases. Adopt as a ci.yml-only bump that keeps
+# the CUSTOMIZE blocks (ruling 1149 ports carry the step as fixed here).
+# v1.56 (2026-11-22, the Tenant Agent's 12:47Z order, item 3): the lint job
+# runs scripts/spec-roadmap-check.py (template v1, new: copy it with
+# `chmod +x`), the SPEC/ROADMAP agreement check of handbook roadmap.md §2a,
+# as the step "SPEC and ROADMAP agree (roadmap.md §2a)". It reads
+# docs/SPEC.md and ROADMAP.md from the checkout, needs no token and no
+# network, and runs on every event, a docs-only PR included, so a mismatch
+# is red in the PR that makes it. Before it adopts, a repository makes the
+# check pass on main (`python3 -I scripts/spec-roadmap-check.py`) in one
+# docs PR. testdata/spec-roadmap-check-tests.py holds the cases.
+# v1.55 (2026-11-22, the Tenant Agent's 12:47Z order, owner: the Software
+# plan links every project's ROADMAP, SPEC and docs, and every piece of work
+# corresponds to a SPEC row, ruling 1136): the `row` job (Row [one SPEC row
+# per pull request]) joins CI Gate. A head branch row/<n>-* passes when
+# issue #n is named on the base commit in a docs/SPEC.md table row (SPEC
+# only, ruling 1143 (3): a ROADMAP.md mention does not count); a pull request labelled ci, main-fix or std (ROW_EXEMPT_LABELS),
+# or from a merge-train/ branch (ROW_EXEMPT_BRANCHES), passes; anything else
+# is red. It reads the base, never the head, runs on CI Gate's selected
+# runner (hosted for a fork's head) and reads the labels
+# live with the read-only job token. CI Gate checks it as `pull`: skipped
+# off pull_request only. testdata/row-job-tests.py holds the cases. Adopt as
+# a ci.yml-only bump that keeps the CUSTOMIZE blocks; CI configuration rolls
+# out at once (ruling 443). A repository with open PRs on non-row branches
+# labels each ci, main-fix or std, or moves it to its row, before it adopts.
+# v1.54 (2026-11-22, Tenant Agent ruling 1137, owner order: the Dells and
+# the AMD SEV host are always used for CI, and nothing sits idle): the
+# preflight step `Balanced runner pool (ruling 1137)` replaces the hosted
+# first rule of rulings 999 and 1024 (v1.46 to v1.53, `Hosted or overflow
+# runner (ruling 1024)`) with balancing. It counts this repository's jobs,
+# in progress plus queued, from one listing: H on hosted runners, S1 on
+# bigdisk (not bigdisk-docker) and S2 on bigdisk-docker. The limits are
+# repository variables set by the Infra Department, each a plain decimal
+# integer: CI_HOSTED_SHARE (HS, its share of the account's 40 hosted
+# runners; unset, 0 or not a number gives a ::warning and 12),
+# CI_SELF_HOSTED_BIGDISK (C1) and CI_SELF_HOSTED_BIGDISK_DOCKER (C2), the
+# self-hosted units of each label (either unset, 0 or not a number sends
+# the run hosted with a ::warning: both are needed to place a run on the
+# Dells). Hosted use is H/HS; self-hosted use is the larger of S1/C1 and
+# S2/C2. The pool with the lower use wins, compared by cross-multiplication
+# in whole numbers, and a tie goes self-hosted; a full pool (H >= HS, or
+# S1 >= C1 or S2 >= C2) sends the run to the other; with both full, the run
+# takes the pool with fewer queued jobs (bigdisk and bigdisk-docker
+# together), and a tie goes self-hosted. The self-hosted units are shared across
+# repositories, so C1 and C2 can overstate this repository's free room;
+# counting its queued self-hosted jobs corrects for that: when the units
+# are busy elsewhere its jobs queue, its self-hosted use rises, and its
+# runs go hosted. The grace period, HOSTED_JOBS_PER_REPO and
+# HOSTED_QUEUE_GRACE_SECONDS are removed. Unchanged: a fork's head takes the
+# hosted default with a ::notice and no call (v1.52), off github.com there
+# is no selection, the token reaches curl from a file descriptor, and a
+# reply that is not 200 or a listing short of its total sends the run
+# hosted with a ::warning. Every workflow that reads the outputs `runner`
+# and `runner_docker` takes the same decision. testdata/runner-select-tests.py
+# holds the cases. Adopt as a ci.yml-only bump that keeps the CUSTOMIZE
+# blocks; CI configuration rolls out at once (ruling 443).
 # v1.53 (2026-11-21, Tenant Agent ruling 1087, owner order: remove the
 # bottlenecks): main has one concurrency group per event again, `main-{event}`,
 # so a newer push to main cancels the older main run still queued or in
@@ -848,6 +1173,12 @@
 # host-specific steps are guarded on github.server_url (devops.md §1).
 
 name: CI
+# v1.81 (Tenant Agent review 2026-12-04 15:00Z): a pull_request run's
+# run-name names its PR number, base and head, so pr-closed.yml cancels only
+# that PR's runs. A run's `pull_requests` list holds every open PR on its
+# head, so one branch with PRs into two bases would let closing one cancel the
+# other's CI. Every other event keeps a plain title: event and ref.
+run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {1} at {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.head.sha) || format('CI: {0} on {1}', github.event_name, github.ref_name) }}"
 
 on:
   push:
@@ -888,9 +1219,17 @@ on:
 # v1.64: a merge_group run falls to the last branch, github.ref, which is its
 # queue ref (gh-readonly-queue/main/pr-<n>-<sha>): one group per queue entry,
 # so no queue run cancels another; the queue itself removes entries.
+# v1.81 (Tenant Agent order 2026-12-04 12:40Z; schedule added on review of
+# the template): cancel-in-progress is false on a push, on merge_group and
+# on schedule, so none is ever cancelled, and true on every other event (a
+# pull request's newer head cancels the older run). A schedule run keeps
+# `schedule-{repository}`: a second one waits for the first (ruling 255)
+# instead of cancelling it. Gitea 1.27.1, which never released a run
+# under v1.22.1's expression, is retired (ruling 688); a repository still
+# running on Gitea Actions keeps v1.80's literal `true`.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -1025,6 +1364,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       hold: ${{ steps.hold.outputs.reason }}     # v1.67: why a run is held
@@ -1559,6 +1899,19 @@ jobs:
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
+          # v1.74 (ported for v1.81's govulncheck step): gomod is true on a PR
+          # whose diff changes a go.mod or go.sum, ci:full or not, and on a PR
+          # whose diff cannot be read.
+          gomod=false
+          if [ "$EVENT" = pull_request ]; then
+            if ! names=$(git diff --name-only --no-renames "$BASE_SHA...HEAD"); then
+              gomod=true
+            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
+              gomod=true
+            fi
+          fi
+          echo "go.mod or go.sum changed: $gomod"
+          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
 
       - name: No direct go-objstore import outside the storage seam
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1893,9 +2246,29 @@ jobs:
       # nightly on main and opens or updates the `security` issue on a
       # finding. golangci-lint (`make lint`) stays here.
 
-      # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
-      # module proxy, so its answer changes with no change to the tree;
-      # scans.yml runs it on dispatch on main. The Makefile keeps the target.
+      # v1.81 (Tenant Agent order 2026-12-04 12:40Z): the v1.74 step is back.
+      # govulncheck runs on a pull request only when its diff changes a go.mod
+      # or go.sum (preflight output `gomod`, true too when the diff cannot be
+      # read), so a requirement change is checked before it merges; a finding
+      # exits non-zero and fails this job. It reads the vulnerability
+      # database, so the stage gets the network. The tag list takes commas
+      # (devops.md §8).
+      - name: govulncheck (go.mod or go.sum changed, v1.81)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
+
+      # v1.42 (ruling 742 (1)): `Base commit for deps-check (ruling 640)` and
+      # `make deps-check` left this job. deps-check reads the module proxy and
+      # the vulnerability database, so its answer changes with no change to
+      # the tree; scans.yml runs it, the full gate with -vuln, on a schedule
+      # and opens the one fix PR. A repository keeps its Makefile targets.
+      # The reason-comment check on a touched fork replace or pseudo-version
+      # (ruling 640) reads only the tree but runs inside deps-check, so it
+      # runs on the schedule too until depscheck offers it alone (follow-up).
 
       - name: Tear down
         if: always()
@@ -2727,6 +3100,69 @@ jobs:
   # testdata/job-output-handoff-tests.py H1 to H5 holds the rule; run it
   # with a copy's path to check that copy.
 
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
+  # the pull request, on its diff only. A leaked secret cannot be taken back
+  # once it is public, and the scan takes seconds. On a pull_request run it
+  # reads the commits the PR adds (the merge commit's second parent back to
+  # its first; the event's base and head when the checkout is not a merge),
+  # merges excluded (their content is in the commits scanned). A pinned
+  # gitleaks release is downloaded and its SHA-256 checked before it runs;
+  # a mismatch fails the job. Any finding fails it, with the secret redacted
+  # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
+  # root are read; a change to either is reviewed like code. Hosted, with a
+  # read-only token and no credentials persisted. Hosted (ubuntu-latest).
+  # CI Gate checks it as
+  # `diff`: required on pull_request, skipped on every other event.
+  # CUSTOMIZE (go-quicbaas): this workflow has no merge_group trigger and no
+  # mq_skip output, so the template's merge_group branch is left out.
+  gitleaks:
+    name: Gitleaks [pull request diff]
+    needs: [preflight]
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
+
   # The single required check (devops.md §1). Every job above must appear in
   # BOTH the needs list and the results check — a gate that can pass vacuously
   # is worse than no gate. Do not use join(needs.*.result); it evaluates empty
@@ -2770,7 +3206,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -2818,6 +3254,8 @@ jobs:
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           PULL: ${{ github.event_name == 'pull_request' }}
+          # v1.80: gitleaks runs on pull_request only here (a `diff` job; no merge_group trigger).
+          DIFF_EVENT: ${{ github.event_name == 'pull_request' }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -2828,12 +3266,14 @@ jobs:
           fi
           BAD=0
           echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}"
-          check() { # <job> <result> <pr|code|scoped|full|nightly>
+          check() { # <job> <result> <pr|code|scoped|full|nightly|diff>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 if [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (tree proven by run ${PROOF})"
+                elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
+                  echo "SKIP $1 (pull_request only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
@@ -2874,4 +3314,24 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
           check integration "${{ needs.integration.result }}" full
+          check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
+
+  # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed nightly run is
+  # never silent. On every schedule run on github.com this job calls
+  # failure-issue.yml v1: a failed run opens or updates the workflow's ONE
+  # issue listing the failed jobs (CI Gate only when no other job failed),
+  # labelled `main-fix` and `task:ready`, on the milestone "Dev complete";
+  # a green schedule run closes it. It is not in CI Gate's needs and is not
+  # a required check; it never runs on a pull_request, merge_group, push or
+  # dispatch run. CUSTOMIZE: needs lists every job above.
+  failure-issue:
+    name: Failure issue (schedule, v1.81)
+    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks, ci-gate]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      gate-job: ci-gate

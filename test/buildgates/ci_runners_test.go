@@ -73,10 +73,12 @@ const (
 // only for the Codex review job in code-review.yml, never in ci.yml.
 var waiverCategories = []string{"hardware", "oversize"}
 
-// ciJob is one ci.yml job's runs-on node.
+// ciJob is one ci.yml job's runs-on node, and its job-level `uses:` (a
+// reusable-workflow caller, ci-template v1.81's failure-issue) or "".
 type ciJob struct {
 	name   string
 	runsOn *yaml.Node
+	uses   string
 }
 
 // runnerJobs parses ci.yml and returns its jobs in order, or a problem.
@@ -91,7 +93,11 @@ func runnerJobs(body []byte) ([]ciJob, string) {
 	}
 	var out []ciJob
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
-		out = append(out, ciJob{jobs.Content[i].Value, mapValue(jobs.Content[i+1], "runs-on")})
+		j := ciJob{name: jobs.Content[i].Value, runsOn: mapValue(jobs.Content[i+1], "runs-on")}
+		if u := mapValue(jobs.Content[i+1], "uses"); u != nil && u.Kind == yaml.ScalarNode {
+			j.uses = u.Value
+		}
+		out = append(out, j)
 	}
 	return out, ""
 }
@@ -132,6 +138,13 @@ func runnerProblems(body []byte) []string {
 	for _, j := range jobs {
 		where := "job " + j.name
 		switch {
+		// ci-template v1.81: the failure-issue job calls failure-issue.yml,
+		// whose own job runs on ubuntu-latest; GitHub allows a `uses:` caller
+		// no runs-on. Only that job, calling that file, is exempt.
+		case isFailureIssueCaller(j.name, j.uses):
+			if j.runsOn != nil {
+				problems = append(problems, where+" calls "+failureIssueWorkflow+" and has a runs-on; a `uses:` caller takes none")
+			}
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
 		case j.runsOn.Kind != yaml.ScalarNode:
@@ -257,6 +270,17 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a waiver with neither category nor reason", coverage("bigdisk  " + selfHostedWaiver), "names no category"},
 		{"a hardware waiver is allowed", coverage("gpu  " + selfHostedWaiver + "hardware: needs the GPU host"), ""},
 		{"an oversize waiver is allowed", coverage("bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk"), ""},
+		// v1.81: only the failure-issue caller of failure-issue.yml goes
+		// without a runs-on, and it takes none.
+		{"failure-issue calls another workflow", func(b string) string {
+			return strings.Replace(b, failureIssueUsesLine, "    uses: ./.github/workflows/scans.yml\n", 1)
+		}, "job failure-issue has no runs-on"},
+		{"failure-issue renamed", func(b string) string {
+			return strings.Replace(b, "\n  "+failureIssueJob+":\n", "\n  failure-issue-x:\n", 1)
+		}, "job failure-issue-x has no runs-on"},
+		{"failure-issue on a runner", func(b string) string {
+			return strings.Replace(b, failureIssueUsesLine, "    runs-on: ubuntu-latest\n"+failureIssueUsesLine, 1)
+		}, "job failure-issue calls " + failureIssueWorkflow + " and has a runs-on"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)
@@ -314,6 +338,7 @@ var jobRunners = map[string]string{
 	"lint-gates":     overflowRunnerDocker,
 	"integration":    overflowRunnerDocker,
 	"ci-gate":        overflowRunnerGate,
+	"gitleaks":       hostedRunner, // ci-template v1.80: the PR-diff secret scan
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
@@ -330,6 +355,12 @@ func jobRunnerProblems(body []byte) []string {
 		seen[j.name] = true
 		want, ok := jobRunners[j.name]
 		switch {
+		// ci-template v1.81: the failure-issue caller of failure-issue.yml is
+		// not in the table; it takes no runs-on.
+		case isFailureIssueCaller(j.name, j.uses):
+			if j.runsOn != nil {
+				problems = append(problems, "job "+j.name+" calls "+failureIssueWorkflow+" and has a runs-on; a `uses:` caller takes none")
+			}
 		case !ok:
 			problems = append(problems, "job "+j.name+" is not in the runs-on table")
 		case j.runsOn == nil:
@@ -384,6 +415,25 @@ func TestCIJobRunners_Mutations(t *testing.T) {
 		return strings.Contains(s, "unit-passes-renamed is not in the runs-on table")
 	}) || !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, "job unit-passes is not in ci.yml") }) {
 		t.Errorf("a renamed job: want both the unknown and the missing job reported, got %v", p)
+	}
+	// v1.81: the table's exemption is the failure-issue caller's alone.
+	if p := jobRunnerProblems([]byte(body)); len(p) != 0 {
+		t.Fatalf("ci.yml itself has problems: %v", p)
+	}
+	for _, c := range []struct{ name, old, new, want string }{
+		{"failure-issue calls another workflow", failureIssueUsesLine, "    uses: ./.github/workflows/scans.yml\n", "job failure-issue is not in the runs-on table"},
+		{"failure-issue renamed", "\n  " + failureIssueJob + ":\n", "\n  failure-issue-x:\n", "job failure-issue-x is not in the runs-on table"},
+		{"failure-issue on a runner", failureIssueUsesLine, "    runs-on: ubuntu-latest\n" + failureIssueUsesLine, "job failure-issue calls " + failureIssueWorkflow + " and has a runs-on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if strings.Count(body, c.old) != 1 {
+				t.Fatalf("ci.yml holds %q %d times, want once; update this case", c.old, strings.Count(body, c.old))
+			}
+			p := jobRunnerProblems([]byte(strings.Replace(body, c.old, c.new, 1)))
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
 	}
 }
 
@@ -1462,10 +1512,10 @@ func TestRunnerSelect_OverflowWaitIsStrict(t *testing.T) {
 }
 
 // TestCIHeaderNamesTemplateVersion: ci.yml's first line names the
-// ci-template version its rules follow, v1.80.
+// ci-template version its rules follow, v1.81.1.
 func TestCIHeaderNamesTemplateVersion(t *testing.T) {
 	first, _, _ := strings.Cut(string(readCI(t)), "\n")
-	if !strings.HasPrefix(first, "# ci-template: v1.80 ") {
-		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.80 ")
+	if !strings.HasPrefix(first, "# ci-template: v1.81.1 ") {
+		t.Errorf("ci.yml's first line is %q; want it to start %q", first, "# ci-template: v1.81.1 ")
 	}
 }
