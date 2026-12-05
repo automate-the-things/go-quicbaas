@@ -566,6 +566,74 @@ func TestTenantDEK_EmbeddedTenantPrecedence(t *testing.T) {
 	}
 }
 
+// countingDEKClient records every call that reaches it.
+type countingDEKClient struct{ calls []string }
+
+func (c *countingDEKClient) TenantDEKStatus(context.Context, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error) {
+	c.calls = append(c.calls, "status")
+	return &QRDBTenantDEKStatusResponse{}, nil
+}
+
+func (c *countingDEKClient) TenantDEKRotate(context.Context, *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error) {
+	c.calls = append(c.calls, "rotate")
+	return &QRDBTenantDEKStatusResponse{}, nil
+}
+
+func (c *countingDEKClient) TenantDEKRetire(context.Context, *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error) {
+	c.calls = append(c.calls, "retire")
+	return &QRDBTenantDEKStatusResponse{}, nil
+}
+
+func (c *countingDEKClient) TenantDEKEncrypt(context.Context, *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error) {
+	c.calls = append(c.calls, "encrypt")
+	return &QRDBTenantDEKEncryptResponse{}, nil
+}
+
+func (c *countingDEKClient) TenantDEKDecrypt(context.Context, *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error) {
+	c.calls = append(c.calls, "decrypt")
+	return &QRDBTenantDEKDecryptResponse{}, nil
+}
+
+func (c *countingDEKClient) TenantDEKRewrap(context.Context, *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error) {
+	c.calls = append(c.calls, "rewrap")
+	return &QRDBTenantDEKRewrapResponse{}, nil
+}
+
+// An embedded call that names no tenant (no go-qrdb tenant, no QuicBaaS SDK
+// tenant, no WithTenant) is refused before it reaches go-qrdb, which would
+// otherwise act on the system tenant's keyring.
+func TestTenantDEK_EmbeddedWithoutAnyTenantIsRefused(t *testing.T) {
+	inner := &countingDEKClient{}
+	c := &qrdbContextDEKClient{inner: inner, embedded: true}
+	ctx := context.Background()
+	calls := map[string]func() error{
+		"status": func() error { _, err := c.TenantDEKStatus(ctx, &QRDBTenantDEKRequest{}); return err },
+		"rotate": func() error { _, err := c.TenantDEKRotate(ctx, &QRDBTenantDEKRequest{}); return err },
+		"retire": func() error {
+			_, err := c.TenantDEKRetire(ctx, &QRDBTenantDEKRetireRequest{Version: 1})
+			return err
+		},
+		"encrypt": func() error {
+			_, err := c.TenantDEKEncrypt(ctx, &QRDBTenantDEKEncryptRequest{Plaintext: []byte("hi")})
+			return err
+		},
+		"decrypt": func() error {
+			_, err := c.TenantDEKDecrypt(ctx, &QRDBTenantDEKDecryptRequest{Ciphertext: []byte("x")})
+			return err
+		},
+		"rewrap": func() error {
+			_, err := c.TenantDEKRewrap(ctx, &QRDBTenantDEKRewrapRequest{Ciphertext: []byte("x")})
+			return err
+		},
+	}
+	for name, call := range calls {
+		err := call()
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "names no tenant", name)
+	}
+	assert.Empty(t, inner.calls, "no call may reach go-qrdb without a tenant")
+}
+
 // TestTenantDEK_NewClientWithTransport: the transport installed by
 // NewClientWithTransport decides which tenant DEK client is used.
 func TestTenantDEK_NewClientWithTransport(t *testing.T) {

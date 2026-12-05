@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	qrdbdek "github.com/jeremyhahn/go-qrdb/pkg/dek"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
 
@@ -85,7 +86,9 @@ func TestSecurityTenantDEK_RoutesThroughEmbeddedTransport(t *testing.T) {
 	}
 	var _ qrdbtransport.DEKClient = keyring
 
-	status, err := keyring.TenantDEKStatus(context.Background(), &qrdbtransport.TenantDEKRequest{})
+	// An embedded call must name a tenant; one with none is refused.
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	status, err := keyring.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{})
 	if err != nil {
 		t.Fatalf("TenantDEKStatus: %v", err)
 	}
@@ -93,7 +96,7 @@ func TestSecurityTenantDEK_RoutesThroughEmbeddedTransport(t *testing.T) {
 		t.Errorf("status = %+v, want current 1, algorithm %s", status, qrdbdek.Algorithm)
 	}
 
-	rotated, err := keyring.TenantDEKRotate(context.Background(), &qrdbtransport.TenantDEKRequest{})
+	rotated, err := keyring.TenantDEKRotate(ctx, &qrdbtransport.TenantDEKRequest{})
 	if err != nil {
 		t.Fatalf("TenantDEKRotate: %v", err)
 	}
