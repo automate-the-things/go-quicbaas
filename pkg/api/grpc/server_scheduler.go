@@ -141,13 +141,19 @@ func (s *SchedulerServer) UpdateJob(ctx context.Context, req *pb.UpdateJobReques
 		return nil, status.Error(codes.InvalidArgument, "job_id is required")
 	}
 
+	// An omitted execute_at (0) leaves the run time unchanged.
+	var executeAt time.Time
+	if req.ExecuteAt != 0 {
+		executeAt = time.Unix(req.ExecuteAt, 0)
+	}
+
 	svcReq := &service.UpdateSchedulerJobRequest{
 		JobID:       req.JobId,
 		TenantID:    req.TenantId,
 		Name:        req.Name,
 		Description: req.Description,
 		Schedule:    req.Schedule,
-		ExecuteAt:   time.Unix(req.ExecuteAt, 0),
+		ExecuteAt:   executeAt,
 		Handler:     req.Handler,
 		Payload:     req.Payload,
 		Priority:    req.Priority,

@@ -3291,6 +3291,77 @@ func TestGetCompletedGracePeriodVersions_FiltersByKeyID(t *testing.T) {
 	assert.True(t, found)
 }
 
+// The grace-history lookup reads every page: a matching job on the second
+// page is found, and an error on a later page is returned.
+func TestGetCompletedGracePeriodVersions_ReadsEveryPage(t *testing.T) {
+	now := time.Now()
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	all := make([]*scheduler.Job, 0, 151)
+	for i := 0; i < 150; i++ {
+		all = append(all, &scheduler.Job{ID: uint64(i + 1), Payload: other, LastRun: now})
+	}
+	all = append(all, &scheduler.Job{ID: 151, Payload: match, LastRun: now})
+
+	page := func(failSecond bool) func(context.Context, *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+		return func(_ context.Context, query *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			require.Equal(t, 100, query.Limit)
+			if query.Cursor == "" {
+				return all[:100], "page-2", nil
+			}
+			require.Equal(t, "page-2", query.Cursor)
+			if failSecond {
+				return nil, "", stderrors.New("page read failed")
+			}
+			return all[100:], "", nil
+		}
+	}
+
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(false)}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.NoError(t, err)
+	_, found := result[7]
+	assert.True(t, found, "the version on the second page must be found")
+
+	adapter = &SchedulerAdapter{scheduler: &covMockSchedulerEngine{listJobsFn: page(true)}}
+	_, err = adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+}
+
+// A scheduler that answers the same next cursor again must not loop: the
+// lookup fails closed so RSA-PSS signing refuses instead of hanging.
+func TestGetCompletedGracePeriodVersions_RepeatedCursorFailsClosed(t *testing.T) {
+	match, _ := json.Marshal(gracePeriodPayload{KeyID: "key-a", Version: 7})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: match, LastRun: time.Now()}}, "page-2", nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "page-2")
+	assert.Nil(t, result, "pages read before the error are discarded")
+	assert.LessOrEqual(t, calls, 3)
+}
+
+// A scheduler that answers a fresh cursor forever stops at the page cap.
+func TestGetCompletedGracePeriodVersions_EndlessCursorStopsAtPageCap(t *testing.T) {
+	other, _ := json.Marshal(gracePeriodPayload{KeyID: "key-other", Version: 1})
+	calls := 0
+	adapter := &SchedulerAdapter{scheduler: &covMockSchedulerEngine{
+		listJobsFn: func(_ context.Context, _ *scheduler.JobQuery) ([]*scheduler.Job, string, error) {
+			calls++
+			return []*scheduler.Job{{ID: uint64(calls), Payload: other}}, fmt.Sprintf("page-%d", calls+1), nil
+		},
+	}}
+	result, err := adapter.GetCompletedGracePeriodVersions(systemTenantCtx(), "key-a")
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Equal(t, maxGracePeriodVersionPages, calls)
+}
+
 func TestDEKStore_Operations(t *testing.T) {
 	t.Run("get returns false for missing entry", func(t *testing.T) {
 		store := newDEKStore()

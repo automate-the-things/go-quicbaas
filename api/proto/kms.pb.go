@@ -330,6 +330,56 @@ func (HashAlgorithm) EnumDescriptor() ([]byte, []int) {
 	return file_api_proto_kms_proto_rawDescGZIP(), []int{3}
 }
 
+// SignaturePadding specifies the RSA signature padding scheme.
+type SignaturePadding int32
+
+const (
+	SignaturePadding_SIGNATURE_PADDING_UNSPECIFIED SignaturePadding = 0
+	SignaturePadding_SIGNATURE_PADDING_PKCS1V15    SignaturePadding = 1
+	SignaturePadding_SIGNATURE_PADDING_PSS         SignaturePadding = 2
+)
+
+// Enum value maps for SignaturePadding.
+var (
+	SignaturePadding_name = map[int32]string{
+		0: "SIGNATURE_PADDING_UNSPECIFIED",
+		1: "SIGNATURE_PADDING_PKCS1V15",
+		2: "SIGNATURE_PADDING_PSS",
+	}
+	SignaturePadding_value = map[string]int32{
+		"SIGNATURE_PADDING_UNSPECIFIED": 0,
+		"SIGNATURE_PADDING_PKCS1V15":    1,
+		"SIGNATURE_PADDING_PSS":         2,
+	}
+)
+
+func (x SignaturePadding) Enum() *SignaturePadding {
+	p := new(SignaturePadding)
+	*p = x
+	return p
+}
+
+func (x SignaturePadding) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SignaturePadding) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_proto_kms_proto_enumTypes[4].Descriptor()
+}
+
+func (SignaturePadding) Type() protoreflect.EnumType {
+	return &file_api_proto_kms_proto_enumTypes[4]
+}
+
+func (x SignaturePadding) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SignaturePadding.Descriptor instead.
+func (SignaturePadding) EnumDescriptor() ([]byte, []int) {
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{4}
+}
+
 // WrappingAlgorithm specifies the algorithm used for key wrapping.
 type WrappingAlgorithm int32
 
@@ -379,11 +429,11 @@ func (x WrappingAlgorithm) String() string {
 }
 
 func (WrappingAlgorithm) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_kms_proto_enumTypes[4].Descriptor()
+	return file_api_proto_kms_proto_enumTypes[5].Descriptor()
 }
 
 func (WrappingAlgorithm) Type() protoreflect.EnumType {
-	return &file_api_proto_kms_proto_enumTypes[4]
+	return &file_api_proto_kms_proto_enumTypes[5]
 }
 
 func (x WrappingAlgorithm) Number() protoreflect.EnumNumber {
@@ -392,7 +442,7 @@ func (x WrappingAlgorithm) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use WrappingAlgorithm.Descriptor instead.
 func (WrappingAlgorithm) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{5}
 }
 
 // ExportFormat specifies the format for exported key material.
@@ -432,11 +482,11 @@ func (x ExportFormat) String() string {
 }
 
 func (ExportFormat) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_kms_proto_enumTypes[5].Descriptor()
+	return file_api_proto_kms_proto_enumTypes[6].Descriptor()
 }
 
 func (ExportFormat) Type() protoreflect.EnumType {
-	return &file_api_proto_kms_proto_enumTypes[5]
+	return &file_api_proto_kms_proto_enumTypes[6]
 }
 
 func (x ExportFormat) Number() protoreflect.EnumNumber {
@@ -445,7 +495,7 @@ func (x ExportFormat) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExportFormat.Descriptor instead.
 func (ExportFormat) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{6}
 }
 
 // SecretStatus represents the lifecycle state of a secret.
@@ -485,11 +535,11 @@ func (x SecretStatus) String() string {
 }
 
 func (SecretStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_kms_proto_enumTypes[6].Descriptor()
+	return file_api_proto_kms_proto_enumTypes[7].Descriptor()
 }
 
 func (SecretStatus) Type() protoreflect.EnumType {
-	return &file_api_proto_kms_proto_enumTypes[6]
+	return &file_api_proto_kms_proto_enumTypes[7]
 }
 
 func (x SecretStatus) Number() protoreflect.EnumNumber {
@@ -498,7 +548,7 @@ func (x SecretStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SecretStatus.Descriptor instead.
 func (SecretStatus) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{7}
 }
 
 type SecretChangeType int32
@@ -537,11 +587,11 @@ func (x SecretChangeType) String() string {
 }
 
 func (SecretChangeType) Descriptor() protoreflect.EnumDescriptor {
-	return file_api_proto_kms_proto_enumTypes[7].Descriptor()
+	return file_api_proto_kms_proto_enumTypes[8].Descriptor()
 }
 
 func (SecretChangeType) Type() protoreflect.EnumType {
-	return &file_api_proto_kms_proto_enumTypes[7]
+	return &file_api_proto_kms_proto_enumTypes[8]
 }
 
 func (x SecretChangeType) Number() protoreflect.EnumNumber {
@@ -550,7 +600,7 @@ func (x SecretChangeType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SecretChangeType.Descriptor instead.
 func (SecretChangeType) EnumDescriptor() ([]byte, []int) {
-	return file_api_proto_kms_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_kms_proto_rawDescGZIP(), []int{8}
 }
 
 // KeySpec defines the complete specification for a cryptographic key.
@@ -7710,7 +7760,16 @@ type SignRequest struct {
 	HashAlgorithm HashAlgorithm          `protobuf:"varint,3,opt,name=hash_algorithm,json=hashAlgorithm,proto3,enum=quicbaas.kms.v1.HashAlgorithm" json:"hash_algorithm,omitempty"`
 	// pre_hashed indicates message is already a hash digest (e.g., produced by a
 	// crypto.Signer caller); the service signs it directly without hashing again.
-	PreHashed     bool `protobuf:"varint,4,opt,name=pre_hashed,json=preHashed,proto3" json:"pre_hashed,omitempty"`
+	PreHashed bool `protobuf:"varint,4,opt,name=pre_hashed,json=preHashed,proto3" json:"pre_hashed,omitempty"`
+	// padding selects the RSA signature padding; UNSPECIFIED means PKCS#1 v1.5.
+	Padding SignaturePadding `protobuf:"varint,5,opt,name=padding,proto3,enum=quicbaas.kms.v1.SignaturePadding" json:"padding,omitempty"`
+	// pss_salt_length is the RSA-PSS salt length in bytes; 0 means equal to the
+	// hash length; -1 means automatic (the signer chooses, capped at the hash
+	// length in FIPS mode). Only valid with SIGNATURE_PADDING_PSS.
+	PssSaltLength int32 `protobuf:"varint,6,opt,name=pss_salt_length,json=pssSaltLength,proto3" json:"pss_salt_length,omitempty"`
+	// mgf1_hash is the RSA-PSS MGF1 hash; it must be UNSPECIFIED or equal to
+	// hash_algorithm. Only valid with SIGNATURE_PADDING_PSS.
+	Mgf1Hash      HashAlgorithm `protobuf:"varint,7,opt,name=mgf1_hash,json=mgf1Hash,proto3,enum=quicbaas.kms.v1.HashAlgorithm" json:"mgf1_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7771,6 +7830,27 @@ func (x *SignRequest) GetPreHashed() bool {
 		return x.PreHashed
 	}
 	return false
+}
+
+func (x *SignRequest) GetPadding() SignaturePadding {
+	if x != nil {
+		return x.Padding
+	}
+	return SignaturePadding_SIGNATURE_PADDING_UNSPECIFIED
+}
+
+func (x *SignRequest) GetPssSaltLength() int32 {
+	if x != nil {
+		return x.PssSaltLength
+	}
+	return 0
+}
+
+func (x *SignRequest) GetMgf1Hash() HashAlgorithm {
+	if x != nil {
+		return x.Mgf1Hash
+	}
+	return HashAlgorithm_HASH_ALG_UNSPECIFIED
 }
 
 type SignResponse struct {
@@ -10862,13 +10942,16 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x1eGenerateWrappedDataKeyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12'\n" +
 	"\x0fciphertext_blob\x18\x02 \x01(\fR\x0eciphertextBlob\x12\x1c\n" +
-	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\"\xa4\x01\n" +
+	"\ttimestamp\x18\x03 \x01(\x03R\ttimestamp\"\xc6\x02\n" +
 	"\vSignRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\fR\amessage\x12E\n" +
 	"\x0ehash_algorithm\x18\x03 \x01(\x0e2\x1e.quicbaas.kms.v1.HashAlgorithmR\rhashAlgorithm\x12\x1d\n" +
 	"\n" +
-	"pre_hashed\x18\x04 \x01(\bR\tpreHashed\"\xc9\x01\n" +
+	"pre_hashed\x18\x04 \x01(\bR\tpreHashed\x12;\n" +
+	"\apadding\x18\x05 \x01(\x0e2!.quicbaas.kms.v1.SignaturePaddingR\apadding\x12&\n" +
+	"\x0fpss_salt_length\x18\x06 \x01(\x05R\rpssSaltLength\x12;\n" +
+	"\tmgf1_hash\x18\a \x01(\x0e2\x1e.quicbaas.kms.v1.HashAlgorithmR\bmgf1Hash\"\xc9\x01\n" +
 	"\fSignResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1f\n" +
 	"\vkey_version\x18\x02 \x01(\x04R\n" +
@@ -11124,7 +11207,11 @@ const file_api_proto_kms_proto_rawDesc = "" +
 	"\x11HASH_ALG_SHA3_384\x10\x05\x12\x15\n" +
 	"\x11HASH_ALG_SHA3_512\x10\x06\x12\x18\n" +
 	"\x14HASH_ALG_BLAKE2B_256\x10\a\x12\x18\n" +
-	"\x14HASH_ALG_BLAKE2B_512\x10\b*\xe5\x01\n" +
+	"\x14HASH_ALG_BLAKE2B_512\x10\b*p\n" +
+	"\x10SignaturePadding\x12!\n" +
+	"\x1dSIGNATURE_PADDING_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aSIGNATURE_PADDING_PKCS1V15\x10\x01\x12\x19\n" +
+	"\x15SIGNATURE_PADDING_PSS\x10\x02*\xe5\x01\n" +
 	"\x11WrappingAlgorithm\x12\x18\n" +
 	"\x14WRAP_ALG_UNSPECIFIED\x10\x00\x12\x13\n" +
 	"\x0fWRAP_ALG_AES_KW\x10\x01\x12\x14\n" +
@@ -11234,184 +11321,185 @@ func file_api_proto_kms_proto_rawDescGZIP() []byte {
 	return file_api_proto_kms_proto_rawDescData
 }
 
-var file_api_proto_kms_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_api_proto_kms_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
 var file_api_proto_kms_proto_msgTypes = make([]protoimpl.MessageInfo, 167)
 var file_api_proto_kms_proto_goTypes = []any{
 	(KeyAlgorithm)(0),                       // 0: quicbaas.kms.v1.KeyAlgorithm
 	(KeyUsage)(0),                           // 1: quicbaas.kms.v1.KeyUsage
 	(KeyStatus)(0),                          // 2: quicbaas.kms.v1.KeyStatus
 	(HashAlgorithm)(0),                      // 3: quicbaas.kms.v1.HashAlgorithm
-	(WrappingAlgorithm)(0),                  // 4: quicbaas.kms.v1.WrappingAlgorithm
-	(ExportFormat)(0),                       // 5: quicbaas.kms.v1.ExportFormat
-	(SecretStatus)(0),                       // 6: quicbaas.kms.v1.SecretStatus
-	(SecretChangeType)(0),                   // 7: quicbaas.kms.v1.SecretChangeType
-	(*KeySpec)(nil),                         // 8: quicbaas.kms.v1.KeySpec
-	(*KeyHandle)(nil),                       // 9: quicbaas.kms.v1.KeyHandle
-	(*KeyMetadata)(nil),                     // 10: quicbaas.kms.v1.KeyMetadata
-	(*KeyPolicy)(nil),                       // 11: quicbaas.kms.v1.KeyPolicy
-	(*RotationPolicy)(nil),                  // 12: quicbaas.kms.v1.RotationPolicy
-	(*GenerateKeyRequest)(nil),              // 13: quicbaas.kms.v1.GenerateKeyRequest
-	(*GenerateKeyResponse)(nil),             // 14: quicbaas.kms.v1.GenerateKeyResponse
-	(*ImportKeyRequest)(nil),                // 15: quicbaas.kms.v1.ImportKeyRequest
-	(*ImportKeyResponse)(nil),               // 16: quicbaas.kms.v1.ImportKeyResponse
-	(*GetKeyRequest)(nil),                   // 17: quicbaas.kms.v1.GetKeyRequest
-	(*GetKeyResponse)(nil),                  // 18: quicbaas.kms.v1.GetKeyResponse
-	(*GetPublicKeyRequest)(nil),             // 19: quicbaas.kms.v1.GetPublicKeyRequest
-	(*GetPublicKeyResponse)(nil),            // 20: quicbaas.kms.v1.GetPublicKeyResponse
-	(*ListKeysRequest)(nil),                 // 21: quicbaas.kms.v1.ListKeysRequest
-	(*ListKeysResponse)(nil),                // 22: quicbaas.kms.v1.ListKeysResponse
-	(*RotateKeyRequest)(nil),                // 23: quicbaas.kms.v1.RotateKeyRequest
-	(*RotateKeyResponse)(nil),               // 24: quicbaas.kms.v1.RotateKeyResponse
-	(*RevokeKeyRequest)(nil),                // 25: quicbaas.kms.v1.RevokeKeyRequest
-	(*RevokeKeyResponse)(nil),               // 26: quicbaas.kms.v1.RevokeKeyResponse
-	(*DeleteKeyRequest)(nil),                // 27: quicbaas.kms.v1.DeleteKeyRequest
-	(*DeleteKeyResponse)(nil),               // 28: quicbaas.kms.v1.DeleteKeyResponse
-	(*GetKeyMetadataRequest)(nil),           // 29: quicbaas.kms.v1.GetKeyMetadataRequest
-	(*GetKeyMetadataResponse)(nil),          // 30: quicbaas.kms.v1.GetKeyMetadataResponse
-	(*UpdateKeyMetadataRequest)(nil),        // 31: quicbaas.kms.v1.UpdateKeyMetadataRequest
-	(*UpdateKeyMetadataResponse)(nil),       // 32: quicbaas.kms.v1.UpdateKeyMetadataResponse
-	(*SetKeyPolicyRequest)(nil),             // 33: quicbaas.kms.v1.SetKeyPolicyRequest
-	(*SetKeyPolicyResponse)(nil),            // 34: quicbaas.kms.v1.SetKeyPolicyResponse
-	(*GetKeyPolicyRequest)(nil),             // 35: quicbaas.kms.v1.GetKeyPolicyRequest
-	(*GetKeyPolicyResponse)(nil),            // 36: quicbaas.kms.v1.GetKeyPolicyResponse
-	(*DeleteKeyPolicyRequest)(nil),          // 37: quicbaas.kms.v1.DeleteKeyPolicyRequest
-	(*DeleteKeyPolicyResponse)(nil),         // 38: quicbaas.kms.v1.DeleteKeyPolicyResponse
-	(*SetKeyRotationPolicyRequest)(nil),     // 39: quicbaas.kms.v1.SetKeyRotationPolicyRequest
-	(*SetKeyRotationPolicyResponse)(nil),    // 40: quicbaas.kms.v1.SetKeyRotationPolicyResponse
-	(*GetKeyRotationPolicyRequest)(nil),     // 41: quicbaas.kms.v1.GetKeyRotationPolicyRequest
-	(*GetKeyRotationPolicyResponse)(nil),    // 42: quicbaas.kms.v1.GetKeyRotationPolicyResponse
-	(*DeleteKeyRotationPolicyRequest)(nil),  // 43: quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
-	(*DeleteKeyRotationPolicyResponse)(nil), // 44: quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
-	(*GetSupportedAlgorithmsRequest)(nil),   // 45: quicbaas.kms.v1.GetSupportedAlgorithmsRequest
-	(*GetSupportedAlgorithmsResponse)(nil),  // 46: quicbaas.kms.v1.GetSupportedAlgorithmsResponse
-	(*ListKeyVersionsRequest)(nil),          // 47: quicbaas.kms.v1.ListKeyVersionsRequest
-	(*KeyVersionInfo)(nil),                  // 48: quicbaas.kms.v1.KeyVersionInfo
-	(*ListKeyVersionsResponse)(nil),         // 49: quicbaas.kms.v1.ListKeyVersionsResponse
-	(*UpdateKeyStatusRequest)(nil),          // 50: quicbaas.kms.v1.UpdateKeyStatusRequest
-	(*UpdateKeyStatusResponse)(nil),         // 51: quicbaas.kms.v1.UpdateKeyStatusResponse
-	(*ExportKeyRequest)(nil),                // 52: quicbaas.kms.v1.ExportKeyRequest
-	(*ExportKeyResponse)(nil),               // 53: quicbaas.kms.v1.ExportKeyResponse
-	(*UnwrapKeyRequest)(nil),                // 54: quicbaas.kms.v1.UnwrapKeyRequest
-	(*UnwrapKeyResponse)(nil),               // 55: quicbaas.kms.v1.UnwrapKeyResponse
-	(*SetKeySafetyRequest)(nil),             // 56: quicbaas.kms.v1.SetKeySafetyRequest
-	(*SetKeySafetyResponse)(nil),            // 57: quicbaas.kms.v1.SetKeySafetyResponse
-	(*ClearKeySafetyRequest)(nil),           // 58: quicbaas.kms.v1.ClearKeySafetyRequest
-	(*ClearKeySafetyResponse)(nil),          // 59: quicbaas.kms.v1.ClearKeySafetyResponse
-	(*SafetyCheckRequest)(nil),              // 60: quicbaas.kms.v1.SafetyCheckRequest
-	(*SafetyWarning)(nil),                   // 61: quicbaas.kms.v1.SafetyWarning
-	(*SafetyCheckResponse)(nil),             // 62: quicbaas.kms.v1.SafetyCheckResponse
-	(*SafetyReportRequest)(nil),             // 63: quicbaas.kms.v1.SafetyReportRequest
-	(*SafetyReportResponse)(nil),            // 64: quicbaas.kms.v1.SafetyReportResponse
-	(*BackendStatusRequest)(nil),            // 65: quicbaas.kms.v1.BackendStatusRequest
-	(*BackendStatusResponse)(nil),           // 66: quicbaas.kms.v1.BackendStatusResponse
-	(*BackendTestRequest)(nil),              // 67: quicbaas.kms.v1.BackendTestRequest
-	(*BackendTestResponse)(nil),             // 68: quicbaas.kms.v1.BackendTestResponse
-	(*Secret)(nil),                          // 69: quicbaas.kms.v1.Secret
-	(*SecretVersion)(nil),                   // 70: quicbaas.kms.v1.SecretVersion
-	(*SecretRotationPolicy)(nil),            // 71: quicbaas.kms.v1.SecretRotationPolicy
-	(*StoreSecretRequest)(nil),              // 72: quicbaas.kms.v1.StoreSecretRequest
-	(*StoreSecretResponse)(nil),             // 73: quicbaas.kms.v1.StoreSecretResponse
-	(*GetSecretRequest)(nil),                // 74: quicbaas.kms.v1.GetSecretRequest
-	(*GetSecretResponse)(nil),               // 75: quicbaas.kms.v1.GetSecretResponse
-	(*ListSecretsRequest)(nil),              // 76: quicbaas.kms.v1.ListSecretsRequest
-	(*ListSecretsResponse)(nil),             // 77: quicbaas.kms.v1.ListSecretsResponse
-	(*DeleteSecretRequest)(nil),             // 78: quicbaas.kms.v1.DeleteSecretRequest
-	(*DeleteSecretResponse)(nil),            // 79: quicbaas.kms.v1.DeleteSecretResponse
-	(*GetSecretVersionRequest)(nil),         // 80: quicbaas.kms.v1.GetSecretVersionRequest
-	(*GetSecretVersionResponse)(nil),        // 81: quicbaas.kms.v1.GetSecretVersionResponse
-	(*ListSecretVersionsRequest)(nil),       // 82: quicbaas.kms.v1.ListSecretVersionsRequest
-	(*ListSecretVersionsResponse)(nil),      // 83: quicbaas.kms.v1.ListSecretVersionsResponse
-	(*RollbackSecretRequest)(nil),           // 84: quicbaas.kms.v1.RollbackSecretRequest
-	(*RollbackSecretResponse)(nil),          // 85: quicbaas.kms.v1.RollbackSecretResponse
-	(*RotateSecretRequest)(nil),             // 86: quicbaas.kms.v1.RotateSecretRequest
-	(*RotateSecretResponse)(nil),            // 87: quicbaas.kms.v1.RotateSecretResponse
-	(*UpdateSecretStatusRequest)(nil),       // 88: quicbaas.kms.v1.UpdateSecretStatusRequest
-	(*UpdateSecretStatusResponse)(nil),      // 89: quicbaas.kms.v1.UpdateSecretStatusResponse
-	(*SetRotationPolicyRequest)(nil),        // 90: quicbaas.kms.v1.SetRotationPolicyRequest
-	(*SetRotationPolicyResponse)(nil),       // 91: quicbaas.kms.v1.SetRotationPolicyResponse
-	(*GetRotationPolicyRequest)(nil),        // 92: quicbaas.kms.v1.GetRotationPolicyRequest
-	(*GetRotationPolicyResponse)(nil),       // 93: quicbaas.kms.v1.GetRotationPolicyResponse
-	(*GetSecretsByPrefixRequest)(nil),       // 94: quicbaas.kms.v1.GetSecretsByPrefixRequest
-	(*GetSecretsByPrefixResponse)(nil),      // 95: quicbaas.kms.v1.GetSecretsByPrefixResponse
-	(*SecretData)(nil),                      // 96: quicbaas.kms.v1.SecretData
-	(*WatchSecretsRequest)(nil),             // 97: quicbaas.kms.v1.WatchSecretsRequest
-	(*SecretChange)(nil),                    // 98: quicbaas.kms.v1.SecretChange
-	(*CryptoEncryptRequest)(nil),            // 99: quicbaas.kms.v1.CryptoEncryptRequest
-	(*CryptoEncryptResponse)(nil),           // 100: quicbaas.kms.v1.CryptoEncryptResponse
-	(*CryptoDecryptRequest)(nil),            // 101: quicbaas.kms.v1.CryptoDecryptRequest
-	(*CryptoDecryptResponse)(nil),           // 102: quicbaas.kms.v1.CryptoDecryptResponse
-	(*RewrapRequest)(nil),                   // 103: quicbaas.kms.v1.RewrapRequest
-	(*RewrapResponse)(nil),                  // 104: quicbaas.kms.v1.RewrapResponse
-	(*BatchEncryptItem)(nil),                // 105: quicbaas.kms.v1.BatchEncryptItem
-	(*EncryptBatchRequest)(nil),             // 106: quicbaas.kms.v1.EncryptBatchRequest
-	(*BatchEncryptResult)(nil),              // 107: quicbaas.kms.v1.BatchEncryptResult
-	(*EncryptBatchResponse)(nil),            // 108: quicbaas.kms.v1.EncryptBatchResponse
-	(*BatchDecryptItem)(nil),                // 109: quicbaas.kms.v1.BatchDecryptItem
-	(*DecryptBatchRequest)(nil),             // 110: quicbaas.kms.v1.DecryptBatchRequest
-	(*BatchDecryptResult)(nil),              // 111: quicbaas.kms.v1.BatchDecryptResult
-	(*DecryptBatchResponse)(nil),            // 112: quicbaas.kms.v1.DecryptBatchResponse
-	(*GenerateDataKeyRequest)(nil),          // 113: quicbaas.kms.v1.GenerateDataKeyRequest
-	(*GenerateDataKeyResponse)(nil),         // 114: quicbaas.kms.v1.GenerateDataKeyResponse
-	(*GenerateWrappedDataKeyRequest)(nil),   // 115: quicbaas.kms.v1.GenerateWrappedDataKeyRequest
-	(*GenerateWrappedDataKeyResponse)(nil),  // 116: quicbaas.kms.v1.GenerateWrappedDataKeyResponse
-	(*SignRequest)(nil),                     // 117: quicbaas.kms.v1.SignRequest
-	(*SignResponse)(nil),                    // 118: quicbaas.kms.v1.SignResponse
-	(*VerifyRequest)(nil),                   // 119: quicbaas.kms.v1.VerifyRequest
-	(*VerifyResponse)(nil),                  // 120: quicbaas.kms.v1.VerifyResponse
-	(*HMACRequest)(nil),                     // 121: quicbaas.kms.v1.HMACRequest
-	(*HMACResponse)(nil),                    // 122: quicbaas.kms.v1.HMACResponse
-	(*VerifyHMACRequest)(nil),               // 123: quicbaas.kms.v1.VerifyHMACRequest
-	(*VerifyHMACResponse)(nil),              // 124: quicbaas.kms.v1.VerifyHMACResponse
-	(*GenerateRandomRequest)(nil),           // 125: quicbaas.kms.v1.GenerateRandomRequest
-	(*GenerateRandomResponse)(nil),          // 126: quicbaas.kms.v1.GenerateRandomResponse
-	(*HashRequest)(nil),                     // 127: quicbaas.kms.v1.HashRequest
-	(*HashResponse)(nil),                    // 128: quicbaas.kms.v1.HashResponse
-	(*DEKMetadata)(nil),                     // 129: quicbaas.kms.v1.DEKMetadata
-	(*ReencryptionProgress)(nil),            // 130: quicbaas.kms.v1.ReencryptionProgress
-	(*CreateDEKRequest)(nil),                // 131: quicbaas.kms.v1.CreateDEKRequest
-	(*CreateDEKResponse)(nil),               // 132: quicbaas.kms.v1.CreateDEKResponse
-	(*GetDEKRequest)(nil),                   // 133: quicbaas.kms.v1.GetDEKRequest
-	(*GetDEKResponse)(nil),                  // 134: quicbaas.kms.v1.GetDEKResponse
-	(*ListDEKsRequest)(nil),                 // 135: quicbaas.kms.v1.ListDEKsRequest
-	(*ListDEKsResponse)(nil),                // 136: quicbaas.kms.v1.ListDEKsResponse
-	(*RotateDEKRequest)(nil),                // 137: quicbaas.kms.v1.RotateDEKRequest
-	(*RotateDEKResponse)(nil),               // 138: quicbaas.kms.v1.RotateDEKResponse
-	(*DeleteDEKRequest)(nil),                // 139: quicbaas.kms.v1.DeleteDEKRequest
-	(*DeleteDEKResponse)(nil),               // 140: quicbaas.kms.v1.DeleteDEKResponse
-	(*GetDEKStatusRequest)(nil),             // 141: quicbaas.kms.v1.GetDEKStatusRequest
-	(*GetDEKStatusResponse)(nil),            // 142: quicbaas.kms.v1.GetDEKStatusResponse
-	(*SetDefaultDEKRequest)(nil),            // 143: quicbaas.kms.v1.SetDefaultDEKRequest
-	(*SetDefaultDEKResponse)(nil),           // 144: quicbaas.kms.v1.SetDefaultDEKResponse
-	(*SetDEKSafetyRequest)(nil),             // 145: quicbaas.kms.v1.SetDEKSafetyRequest
-	(*SetDEKSafetyResponse)(nil),            // 146: quicbaas.kms.v1.SetDEKSafetyResponse
-	(*ClearDEKSafetyRequest)(nil),           // 147: quicbaas.kms.v1.ClearDEKSafetyRequest
-	(*ClearDEKSafetyResponse)(nil),          // 148: quicbaas.kms.v1.ClearDEKSafetyResponse
-	(*StartReencryptionRequest)(nil),        // 149: quicbaas.kms.v1.StartReencryptionRequest
-	(*StartReencryptionResponse)(nil),       // 150: quicbaas.kms.v1.StartReencryptionResponse
-	(*GetReencryptionProgressRequest)(nil),  // 151: quicbaas.kms.v1.GetReencryptionProgressRequest
-	(*GetReencryptionProgressResponse)(nil), // 152: quicbaas.kms.v1.GetReencryptionProgressResponse
-	(*EnsureSecretRequest)(nil),             // 153: quicbaas.kms.v1.EnsureSecretRequest
-	(*EnsureSecretResponse)(nil),            // 154: quicbaas.kms.v1.EnsureSecretResponse
-	nil,                                     // 155: quicbaas.kms.v1.KeyMetadata.TagsEntry
-	nil,                                     // 156: quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
-	nil,                                     // 157: quicbaas.kms.v1.ImportKeyRequest.TagsEntry
-	nil,                                     // 158: quicbaas.kms.v1.ListKeysRequest.FilterEntry
-	nil,                                     // 159: quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
-	nil,                                     // 160: quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
-	nil,                                     // 161: quicbaas.kms.v1.Secret.TagsEntry
-	nil,                                     // 162: quicbaas.kms.v1.SecretVersion.MetadataEntry
-	nil,                                     // 163: quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
-	nil,                                     // 164: quicbaas.kms.v1.StoreSecretRequest.TagsEntry
-	nil,                                     // 165: quicbaas.kms.v1.GetSecretResponse.MetadataEntry
-	nil,                                     // 166: quicbaas.kms.v1.ListSecretsRequest.FilterEntry
-	nil,                                     // 167: quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
-	nil,                                     // 168: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
-	nil,                                     // 169: quicbaas.kms.v1.SecretData.DataEntry
-	nil,                                     // 170: quicbaas.kms.v1.SecretData.MetadataEntry
-	nil,                                     // 171: quicbaas.kms.v1.SecretChange.DataEntry
-	nil,                                     // 172: quicbaas.kms.v1.SecretChange.MetadataEntry
-	nil,                                     // 173: quicbaas.kms.v1.DEKMetadata.TagsEntry
-	nil,                                     // 174: quicbaas.kms.v1.CreateDEKRequest.TagsEntry
+	(SignaturePadding)(0),                   // 4: quicbaas.kms.v1.SignaturePadding
+	(WrappingAlgorithm)(0),                  // 5: quicbaas.kms.v1.WrappingAlgorithm
+	(ExportFormat)(0),                       // 6: quicbaas.kms.v1.ExportFormat
+	(SecretStatus)(0),                       // 7: quicbaas.kms.v1.SecretStatus
+	(SecretChangeType)(0),                   // 8: quicbaas.kms.v1.SecretChangeType
+	(*KeySpec)(nil),                         // 9: quicbaas.kms.v1.KeySpec
+	(*KeyHandle)(nil),                       // 10: quicbaas.kms.v1.KeyHandle
+	(*KeyMetadata)(nil),                     // 11: quicbaas.kms.v1.KeyMetadata
+	(*KeyPolicy)(nil),                       // 12: quicbaas.kms.v1.KeyPolicy
+	(*RotationPolicy)(nil),                  // 13: quicbaas.kms.v1.RotationPolicy
+	(*GenerateKeyRequest)(nil),              // 14: quicbaas.kms.v1.GenerateKeyRequest
+	(*GenerateKeyResponse)(nil),             // 15: quicbaas.kms.v1.GenerateKeyResponse
+	(*ImportKeyRequest)(nil),                // 16: quicbaas.kms.v1.ImportKeyRequest
+	(*ImportKeyResponse)(nil),               // 17: quicbaas.kms.v1.ImportKeyResponse
+	(*GetKeyRequest)(nil),                   // 18: quicbaas.kms.v1.GetKeyRequest
+	(*GetKeyResponse)(nil),                  // 19: quicbaas.kms.v1.GetKeyResponse
+	(*GetPublicKeyRequest)(nil),             // 20: quicbaas.kms.v1.GetPublicKeyRequest
+	(*GetPublicKeyResponse)(nil),            // 21: quicbaas.kms.v1.GetPublicKeyResponse
+	(*ListKeysRequest)(nil),                 // 22: quicbaas.kms.v1.ListKeysRequest
+	(*ListKeysResponse)(nil),                // 23: quicbaas.kms.v1.ListKeysResponse
+	(*RotateKeyRequest)(nil),                // 24: quicbaas.kms.v1.RotateKeyRequest
+	(*RotateKeyResponse)(nil),               // 25: quicbaas.kms.v1.RotateKeyResponse
+	(*RevokeKeyRequest)(nil),                // 26: quicbaas.kms.v1.RevokeKeyRequest
+	(*RevokeKeyResponse)(nil),               // 27: quicbaas.kms.v1.RevokeKeyResponse
+	(*DeleteKeyRequest)(nil),                // 28: quicbaas.kms.v1.DeleteKeyRequest
+	(*DeleteKeyResponse)(nil),               // 29: quicbaas.kms.v1.DeleteKeyResponse
+	(*GetKeyMetadataRequest)(nil),           // 30: quicbaas.kms.v1.GetKeyMetadataRequest
+	(*GetKeyMetadataResponse)(nil),          // 31: quicbaas.kms.v1.GetKeyMetadataResponse
+	(*UpdateKeyMetadataRequest)(nil),        // 32: quicbaas.kms.v1.UpdateKeyMetadataRequest
+	(*UpdateKeyMetadataResponse)(nil),       // 33: quicbaas.kms.v1.UpdateKeyMetadataResponse
+	(*SetKeyPolicyRequest)(nil),             // 34: quicbaas.kms.v1.SetKeyPolicyRequest
+	(*SetKeyPolicyResponse)(nil),            // 35: quicbaas.kms.v1.SetKeyPolicyResponse
+	(*GetKeyPolicyRequest)(nil),             // 36: quicbaas.kms.v1.GetKeyPolicyRequest
+	(*GetKeyPolicyResponse)(nil),            // 37: quicbaas.kms.v1.GetKeyPolicyResponse
+	(*DeleteKeyPolicyRequest)(nil),          // 38: quicbaas.kms.v1.DeleteKeyPolicyRequest
+	(*DeleteKeyPolicyResponse)(nil),         // 39: quicbaas.kms.v1.DeleteKeyPolicyResponse
+	(*SetKeyRotationPolicyRequest)(nil),     // 40: quicbaas.kms.v1.SetKeyRotationPolicyRequest
+	(*SetKeyRotationPolicyResponse)(nil),    // 41: quicbaas.kms.v1.SetKeyRotationPolicyResponse
+	(*GetKeyRotationPolicyRequest)(nil),     // 42: quicbaas.kms.v1.GetKeyRotationPolicyRequest
+	(*GetKeyRotationPolicyResponse)(nil),    // 43: quicbaas.kms.v1.GetKeyRotationPolicyResponse
+	(*DeleteKeyRotationPolicyRequest)(nil),  // 44: quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
+	(*DeleteKeyRotationPolicyResponse)(nil), // 45: quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
+	(*GetSupportedAlgorithmsRequest)(nil),   // 46: quicbaas.kms.v1.GetSupportedAlgorithmsRequest
+	(*GetSupportedAlgorithmsResponse)(nil),  // 47: quicbaas.kms.v1.GetSupportedAlgorithmsResponse
+	(*ListKeyVersionsRequest)(nil),          // 48: quicbaas.kms.v1.ListKeyVersionsRequest
+	(*KeyVersionInfo)(nil),                  // 49: quicbaas.kms.v1.KeyVersionInfo
+	(*ListKeyVersionsResponse)(nil),         // 50: quicbaas.kms.v1.ListKeyVersionsResponse
+	(*UpdateKeyStatusRequest)(nil),          // 51: quicbaas.kms.v1.UpdateKeyStatusRequest
+	(*UpdateKeyStatusResponse)(nil),         // 52: quicbaas.kms.v1.UpdateKeyStatusResponse
+	(*ExportKeyRequest)(nil),                // 53: quicbaas.kms.v1.ExportKeyRequest
+	(*ExportKeyResponse)(nil),               // 54: quicbaas.kms.v1.ExportKeyResponse
+	(*UnwrapKeyRequest)(nil),                // 55: quicbaas.kms.v1.UnwrapKeyRequest
+	(*UnwrapKeyResponse)(nil),               // 56: quicbaas.kms.v1.UnwrapKeyResponse
+	(*SetKeySafetyRequest)(nil),             // 57: quicbaas.kms.v1.SetKeySafetyRequest
+	(*SetKeySafetyResponse)(nil),            // 58: quicbaas.kms.v1.SetKeySafetyResponse
+	(*ClearKeySafetyRequest)(nil),           // 59: quicbaas.kms.v1.ClearKeySafetyRequest
+	(*ClearKeySafetyResponse)(nil),          // 60: quicbaas.kms.v1.ClearKeySafetyResponse
+	(*SafetyCheckRequest)(nil),              // 61: quicbaas.kms.v1.SafetyCheckRequest
+	(*SafetyWarning)(nil),                   // 62: quicbaas.kms.v1.SafetyWarning
+	(*SafetyCheckResponse)(nil),             // 63: quicbaas.kms.v1.SafetyCheckResponse
+	(*SafetyReportRequest)(nil),             // 64: quicbaas.kms.v1.SafetyReportRequest
+	(*SafetyReportResponse)(nil),            // 65: quicbaas.kms.v1.SafetyReportResponse
+	(*BackendStatusRequest)(nil),            // 66: quicbaas.kms.v1.BackendStatusRequest
+	(*BackendStatusResponse)(nil),           // 67: quicbaas.kms.v1.BackendStatusResponse
+	(*BackendTestRequest)(nil),              // 68: quicbaas.kms.v1.BackendTestRequest
+	(*BackendTestResponse)(nil),             // 69: quicbaas.kms.v1.BackendTestResponse
+	(*Secret)(nil),                          // 70: quicbaas.kms.v1.Secret
+	(*SecretVersion)(nil),                   // 71: quicbaas.kms.v1.SecretVersion
+	(*SecretRotationPolicy)(nil),            // 72: quicbaas.kms.v1.SecretRotationPolicy
+	(*StoreSecretRequest)(nil),              // 73: quicbaas.kms.v1.StoreSecretRequest
+	(*StoreSecretResponse)(nil),             // 74: quicbaas.kms.v1.StoreSecretResponse
+	(*GetSecretRequest)(nil),                // 75: quicbaas.kms.v1.GetSecretRequest
+	(*GetSecretResponse)(nil),               // 76: quicbaas.kms.v1.GetSecretResponse
+	(*ListSecretsRequest)(nil),              // 77: quicbaas.kms.v1.ListSecretsRequest
+	(*ListSecretsResponse)(nil),             // 78: quicbaas.kms.v1.ListSecretsResponse
+	(*DeleteSecretRequest)(nil),             // 79: quicbaas.kms.v1.DeleteSecretRequest
+	(*DeleteSecretResponse)(nil),            // 80: quicbaas.kms.v1.DeleteSecretResponse
+	(*GetSecretVersionRequest)(nil),         // 81: quicbaas.kms.v1.GetSecretVersionRequest
+	(*GetSecretVersionResponse)(nil),        // 82: quicbaas.kms.v1.GetSecretVersionResponse
+	(*ListSecretVersionsRequest)(nil),       // 83: quicbaas.kms.v1.ListSecretVersionsRequest
+	(*ListSecretVersionsResponse)(nil),      // 84: quicbaas.kms.v1.ListSecretVersionsResponse
+	(*RollbackSecretRequest)(nil),           // 85: quicbaas.kms.v1.RollbackSecretRequest
+	(*RollbackSecretResponse)(nil),          // 86: quicbaas.kms.v1.RollbackSecretResponse
+	(*RotateSecretRequest)(nil),             // 87: quicbaas.kms.v1.RotateSecretRequest
+	(*RotateSecretResponse)(nil),            // 88: quicbaas.kms.v1.RotateSecretResponse
+	(*UpdateSecretStatusRequest)(nil),       // 89: quicbaas.kms.v1.UpdateSecretStatusRequest
+	(*UpdateSecretStatusResponse)(nil),      // 90: quicbaas.kms.v1.UpdateSecretStatusResponse
+	(*SetRotationPolicyRequest)(nil),        // 91: quicbaas.kms.v1.SetRotationPolicyRequest
+	(*SetRotationPolicyResponse)(nil),       // 92: quicbaas.kms.v1.SetRotationPolicyResponse
+	(*GetRotationPolicyRequest)(nil),        // 93: quicbaas.kms.v1.GetRotationPolicyRequest
+	(*GetRotationPolicyResponse)(nil),       // 94: quicbaas.kms.v1.GetRotationPolicyResponse
+	(*GetSecretsByPrefixRequest)(nil),       // 95: quicbaas.kms.v1.GetSecretsByPrefixRequest
+	(*GetSecretsByPrefixResponse)(nil),      // 96: quicbaas.kms.v1.GetSecretsByPrefixResponse
+	(*SecretData)(nil),                      // 97: quicbaas.kms.v1.SecretData
+	(*WatchSecretsRequest)(nil),             // 98: quicbaas.kms.v1.WatchSecretsRequest
+	(*SecretChange)(nil),                    // 99: quicbaas.kms.v1.SecretChange
+	(*CryptoEncryptRequest)(nil),            // 100: quicbaas.kms.v1.CryptoEncryptRequest
+	(*CryptoEncryptResponse)(nil),           // 101: quicbaas.kms.v1.CryptoEncryptResponse
+	(*CryptoDecryptRequest)(nil),            // 102: quicbaas.kms.v1.CryptoDecryptRequest
+	(*CryptoDecryptResponse)(nil),           // 103: quicbaas.kms.v1.CryptoDecryptResponse
+	(*RewrapRequest)(nil),                   // 104: quicbaas.kms.v1.RewrapRequest
+	(*RewrapResponse)(nil),                  // 105: quicbaas.kms.v1.RewrapResponse
+	(*BatchEncryptItem)(nil),                // 106: quicbaas.kms.v1.BatchEncryptItem
+	(*EncryptBatchRequest)(nil),             // 107: quicbaas.kms.v1.EncryptBatchRequest
+	(*BatchEncryptResult)(nil),              // 108: quicbaas.kms.v1.BatchEncryptResult
+	(*EncryptBatchResponse)(nil),            // 109: quicbaas.kms.v1.EncryptBatchResponse
+	(*BatchDecryptItem)(nil),                // 110: quicbaas.kms.v1.BatchDecryptItem
+	(*DecryptBatchRequest)(nil),             // 111: quicbaas.kms.v1.DecryptBatchRequest
+	(*BatchDecryptResult)(nil),              // 112: quicbaas.kms.v1.BatchDecryptResult
+	(*DecryptBatchResponse)(nil),            // 113: quicbaas.kms.v1.DecryptBatchResponse
+	(*GenerateDataKeyRequest)(nil),          // 114: quicbaas.kms.v1.GenerateDataKeyRequest
+	(*GenerateDataKeyResponse)(nil),         // 115: quicbaas.kms.v1.GenerateDataKeyResponse
+	(*GenerateWrappedDataKeyRequest)(nil),   // 116: quicbaas.kms.v1.GenerateWrappedDataKeyRequest
+	(*GenerateWrappedDataKeyResponse)(nil),  // 117: quicbaas.kms.v1.GenerateWrappedDataKeyResponse
+	(*SignRequest)(nil),                     // 118: quicbaas.kms.v1.SignRequest
+	(*SignResponse)(nil),                    // 119: quicbaas.kms.v1.SignResponse
+	(*VerifyRequest)(nil),                   // 120: quicbaas.kms.v1.VerifyRequest
+	(*VerifyResponse)(nil),                  // 121: quicbaas.kms.v1.VerifyResponse
+	(*HMACRequest)(nil),                     // 122: quicbaas.kms.v1.HMACRequest
+	(*HMACResponse)(nil),                    // 123: quicbaas.kms.v1.HMACResponse
+	(*VerifyHMACRequest)(nil),               // 124: quicbaas.kms.v1.VerifyHMACRequest
+	(*VerifyHMACResponse)(nil),              // 125: quicbaas.kms.v1.VerifyHMACResponse
+	(*GenerateRandomRequest)(nil),           // 126: quicbaas.kms.v1.GenerateRandomRequest
+	(*GenerateRandomResponse)(nil),          // 127: quicbaas.kms.v1.GenerateRandomResponse
+	(*HashRequest)(nil),                     // 128: quicbaas.kms.v1.HashRequest
+	(*HashResponse)(nil),                    // 129: quicbaas.kms.v1.HashResponse
+	(*DEKMetadata)(nil),                     // 130: quicbaas.kms.v1.DEKMetadata
+	(*ReencryptionProgress)(nil),            // 131: quicbaas.kms.v1.ReencryptionProgress
+	(*CreateDEKRequest)(nil),                // 132: quicbaas.kms.v1.CreateDEKRequest
+	(*CreateDEKResponse)(nil),               // 133: quicbaas.kms.v1.CreateDEKResponse
+	(*GetDEKRequest)(nil),                   // 134: quicbaas.kms.v1.GetDEKRequest
+	(*GetDEKResponse)(nil),                  // 135: quicbaas.kms.v1.GetDEKResponse
+	(*ListDEKsRequest)(nil),                 // 136: quicbaas.kms.v1.ListDEKsRequest
+	(*ListDEKsResponse)(nil),                // 137: quicbaas.kms.v1.ListDEKsResponse
+	(*RotateDEKRequest)(nil),                // 138: quicbaas.kms.v1.RotateDEKRequest
+	(*RotateDEKResponse)(nil),               // 139: quicbaas.kms.v1.RotateDEKResponse
+	(*DeleteDEKRequest)(nil),                // 140: quicbaas.kms.v1.DeleteDEKRequest
+	(*DeleteDEKResponse)(nil),               // 141: quicbaas.kms.v1.DeleteDEKResponse
+	(*GetDEKStatusRequest)(nil),             // 142: quicbaas.kms.v1.GetDEKStatusRequest
+	(*GetDEKStatusResponse)(nil),            // 143: quicbaas.kms.v1.GetDEKStatusResponse
+	(*SetDefaultDEKRequest)(nil),            // 144: quicbaas.kms.v1.SetDefaultDEKRequest
+	(*SetDefaultDEKResponse)(nil),           // 145: quicbaas.kms.v1.SetDefaultDEKResponse
+	(*SetDEKSafetyRequest)(nil),             // 146: quicbaas.kms.v1.SetDEKSafetyRequest
+	(*SetDEKSafetyResponse)(nil),            // 147: quicbaas.kms.v1.SetDEKSafetyResponse
+	(*ClearDEKSafetyRequest)(nil),           // 148: quicbaas.kms.v1.ClearDEKSafetyRequest
+	(*ClearDEKSafetyResponse)(nil),          // 149: quicbaas.kms.v1.ClearDEKSafetyResponse
+	(*StartReencryptionRequest)(nil),        // 150: quicbaas.kms.v1.StartReencryptionRequest
+	(*StartReencryptionResponse)(nil),       // 151: quicbaas.kms.v1.StartReencryptionResponse
+	(*GetReencryptionProgressRequest)(nil),  // 152: quicbaas.kms.v1.GetReencryptionProgressRequest
+	(*GetReencryptionProgressResponse)(nil), // 153: quicbaas.kms.v1.GetReencryptionProgressResponse
+	(*EnsureSecretRequest)(nil),             // 154: quicbaas.kms.v1.EnsureSecretRequest
+	(*EnsureSecretResponse)(nil),            // 155: quicbaas.kms.v1.EnsureSecretResponse
+	nil,                                     // 156: quicbaas.kms.v1.KeyMetadata.TagsEntry
+	nil,                                     // 157: quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
+	nil,                                     // 158: quicbaas.kms.v1.ImportKeyRequest.TagsEntry
+	nil,                                     // 159: quicbaas.kms.v1.ListKeysRequest.FilterEntry
+	nil,                                     // 160: quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
+	nil,                                     // 161: quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
+	nil,                                     // 162: quicbaas.kms.v1.Secret.TagsEntry
+	nil,                                     // 163: quicbaas.kms.v1.SecretVersion.MetadataEntry
+	nil,                                     // 164: quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
+	nil,                                     // 165: quicbaas.kms.v1.StoreSecretRequest.TagsEntry
+	nil,                                     // 166: quicbaas.kms.v1.GetSecretResponse.MetadataEntry
+	nil,                                     // 167: quicbaas.kms.v1.ListSecretsRequest.FilterEntry
+	nil,                                     // 168: quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
+	nil,                                     // 169: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
+	nil,                                     // 170: quicbaas.kms.v1.SecretData.DataEntry
+	nil,                                     // 171: quicbaas.kms.v1.SecretData.MetadataEntry
+	nil,                                     // 172: quicbaas.kms.v1.SecretChange.DataEntry
+	nil,                                     // 173: quicbaas.kms.v1.SecretChange.MetadataEntry
+	nil,                                     // 174: quicbaas.kms.v1.DEKMetadata.TagsEntry
+	nil,                                     // 175: quicbaas.kms.v1.CreateDEKRequest.TagsEntry
 }
 var file_api_proto_kms_proto_depIdxs = []int32{
 	0,   // 0: quicbaas.kms.v1.KeySpec.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
@@ -11421,230 +11509,232 @@ var file_api_proto_kms_proto_depIdxs = []int32{
 	0,   // 4: quicbaas.kms.v1.KeyMetadata.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
 	2,   // 5: quicbaas.kms.v1.KeyMetadata.status:type_name -> quicbaas.kms.v1.KeyStatus
 	1,   // 6: quicbaas.kms.v1.KeyMetadata.usage:type_name -> quicbaas.kms.v1.KeyUsage
-	12,  // 7: quicbaas.kms.v1.KeyMetadata.rotation_policy:type_name -> quicbaas.kms.v1.RotationPolicy
-	155, // 8: quicbaas.kms.v1.KeyMetadata.tags:type_name -> quicbaas.kms.v1.KeyMetadata.TagsEntry
+	13,  // 7: quicbaas.kms.v1.KeyMetadata.rotation_policy:type_name -> quicbaas.kms.v1.RotationPolicy
+	156, // 8: quicbaas.kms.v1.KeyMetadata.tags:type_name -> quicbaas.kms.v1.KeyMetadata.TagsEntry
 	1,   // 9: quicbaas.kms.v1.KeyPolicy.allowed_operations:type_name -> quicbaas.kms.v1.KeyUsage
-	8,   // 10: quicbaas.kms.v1.GenerateKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
-	156, // 11: quicbaas.kms.v1.GenerateKeyRequest.tags:type_name -> quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
-	9,   // 12: quicbaas.kms.v1.GenerateKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
-	10,  // 13: quicbaas.kms.v1.GenerateKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	8,   // 14: quicbaas.kms.v1.ImportKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
-	157, // 15: quicbaas.kms.v1.ImportKeyRequest.tags:type_name -> quicbaas.kms.v1.ImportKeyRequest.TagsEntry
-	9,   // 16: quicbaas.kms.v1.ImportKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
-	10,  // 17: quicbaas.kms.v1.ImportKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	9,   // 18: quicbaas.kms.v1.GetKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
-	10,  // 19: quicbaas.kms.v1.GetKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	9,   // 10: quicbaas.kms.v1.GenerateKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
+	157, // 11: quicbaas.kms.v1.GenerateKeyRequest.tags:type_name -> quicbaas.kms.v1.GenerateKeyRequest.TagsEntry
+	10,  // 12: quicbaas.kms.v1.GenerateKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
+	11,  // 13: quicbaas.kms.v1.GenerateKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	9,   // 14: quicbaas.kms.v1.ImportKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
+	158, // 15: quicbaas.kms.v1.ImportKeyRequest.tags:type_name -> quicbaas.kms.v1.ImportKeyRequest.TagsEntry
+	10,  // 16: quicbaas.kms.v1.ImportKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
+	11,  // 17: quicbaas.kms.v1.ImportKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	10,  // 18: quicbaas.kms.v1.GetKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
+	11,  // 19: quicbaas.kms.v1.GetKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
 	0,   // 20: quicbaas.kms.v1.GetPublicKeyResponse.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	158, // 21: quicbaas.kms.v1.ListKeysRequest.filter:type_name -> quicbaas.kms.v1.ListKeysRequest.FilterEntry
-	9,   // 22: quicbaas.kms.v1.ListKeysResponse.keys:type_name -> quicbaas.kms.v1.KeyHandle
+	159, // 21: quicbaas.kms.v1.ListKeysRequest.filter:type_name -> quicbaas.kms.v1.ListKeysRequest.FilterEntry
+	10,  // 22: quicbaas.kms.v1.ListKeysResponse.keys:type_name -> quicbaas.kms.v1.KeyHandle
 	2,   // 23: quicbaas.kms.v1.RevokeKeyResponse.status:type_name -> quicbaas.kms.v1.KeyStatus
 	2,   // 24: quicbaas.kms.v1.DeleteKeyResponse.status:type_name -> quicbaas.kms.v1.KeyStatus
-	10,  // 25: quicbaas.kms.v1.GetKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	159, // 26: quicbaas.kms.v1.UpdateKeyMetadataRequest.tags:type_name -> quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
-	10,  // 27: quicbaas.kms.v1.UpdateKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	11,  // 28: quicbaas.kms.v1.SetKeyPolicyRequest.policy:type_name -> quicbaas.kms.v1.KeyPolicy
-	11,  // 29: quicbaas.kms.v1.GetKeyPolicyResponse.policy:type_name -> quicbaas.kms.v1.KeyPolicy
-	12,  // 30: quicbaas.kms.v1.SetKeyRotationPolicyRequest.policy:type_name -> quicbaas.kms.v1.RotationPolicy
-	12,  // 31: quicbaas.kms.v1.SetKeyRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.RotationPolicy
-	12,  // 32: quicbaas.kms.v1.GetKeyRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.RotationPolicy
+	11,  // 25: quicbaas.kms.v1.GetKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	160, // 26: quicbaas.kms.v1.UpdateKeyMetadataRequest.tags:type_name -> quicbaas.kms.v1.UpdateKeyMetadataRequest.TagsEntry
+	11,  // 27: quicbaas.kms.v1.UpdateKeyMetadataResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	12,  // 28: quicbaas.kms.v1.SetKeyPolicyRequest.policy:type_name -> quicbaas.kms.v1.KeyPolicy
+	12,  // 29: quicbaas.kms.v1.GetKeyPolicyResponse.policy:type_name -> quicbaas.kms.v1.KeyPolicy
+	13,  // 30: quicbaas.kms.v1.SetKeyRotationPolicyRequest.policy:type_name -> quicbaas.kms.v1.RotationPolicy
+	13,  // 31: quicbaas.kms.v1.SetKeyRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.RotationPolicy
+	13,  // 32: quicbaas.kms.v1.GetKeyRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.RotationPolicy
 	2,   // 33: quicbaas.kms.v1.KeyVersionInfo.status:type_name -> quicbaas.kms.v1.KeyStatus
 	0,   // 34: quicbaas.kms.v1.KeyVersionInfo.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	48,  // 35: quicbaas.kms.v1.ListKeyVersionsResponse.versions:type_name -> quicbaas.kms.v1.KeyVersionInfo
+	49,  // 35: quicbaas.kms.v1.ListKeyVersionsResponse.versions:type_name -> quicbaas.kms.v1.KeyVersionInfo
 	2,   // 36: quicbaas.kms.v1.UpdateKeyStatusRequest.status:type_name -> quicbaas.kms.v1.KeyStatus
 	2,   // 37: quicbaas.kms.v1.UpdateKeyStatusResponse.status:type_name -> quicbaas.kms.v1.KeyStatus
-	4,   // 38: quicbaas.kms.v1.ExportKeyRequest.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
-	5,   // 39: quicbaas.kms.v1.ExportKeyRequest.format:type_name -> quicbaas.kms.v1.ExportFormat
-	5,   // 40: quicbaas.kms.v1.ExportKeyResponse.format:type_name -> quicbaas.kms.v1.ExportFormat
-	4,   // 41: quicbaas.kms.v1.ExportKeyResponse.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
-	4,   // 42: quicbaas.kms.v1.UnwrapKeyRequest.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
+	5,   // 38: quicbaas.kms.v1.ExportKeyRequest.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
+	6,   // 39: quicbaas.kms.v1.ExportKeyRequest.format:type_name -> quicbaas.kms.v1.ExportFormat
+	6,   // 40: quicbaas.kms.v1.ExportKeyResponse.format:type_name -> quicbaas.kms.v1.ExportFormat
+	5,   // 41: quicbaas.kms.v1.ExportKeyResponse.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
+	5,   // 42: quicbaas.kms.v1.UnwrapKeyRequest.wrapping_algorithm:type_name -> quicbaas.kms.v1.WrappingAlgorithm
 	0,   // 43: quicbaas.kms.v1.UnwrapKeyRequest.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	9,   // 44: quicbaas.kms.v1.UnwrapKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
-	10,  // 45: quicbaas.kms.v1.UnwrapKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
-	61,  // 46: quicbaas.kms.v1.SafetyCheckResponse.warnings:type_name -> quicbaas.kms.v1.SafetyWarning
-	61,  // 47: quicbaas.kms.v1.SafetyReportResponse.all_items:type_name -> quicbaas.kms.v1.SafetyWarning
-	160, // 48: quicbaas.kms.v1.BackendStatusResponse.capabilities:type_name -> quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
-	71,  // 49: quicbaas.kms.v1.Secret.rotation_policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	161, // 50: quicbaas.kms.v1.Secret.tags:type_name -> quicbaas.kms.v1.Secret.TagsEntry
-	162, // 51: quicbaas.kms.v1.SecretVersion.metadata:type_name -> quicbaas.kms.v1.SecretVersion.MetadataEntry
-	163, // 52: quicbaas.kms.v1.StoreSecretRequest.metadata:type_name -> quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
-	164, // 53: quicbaas.kms.v1.StoreSecretRequest.tags:type_name -> quicbaas.kms.v1.StoreSecretRequest.TagsEntry
-	165, // 54: quicbaas.kms.v1.GetSecretResponse.metadata:type_name -> quicbaas.kms.v1.GetSecretResponse.MetadataEntry
-	166, // 55: quicbaas.kms.v1.ListSecretsRequest.filter:type_name -> quicbaas.kms.v1.ListSecretsRequest.FilterEntry
-	69,  // 56: quicbaas.kms.v1.ListSecretsResponse.secrets:type_name -> quicbaas.kms.v1.Secret
-	70,  // 57: quicbaas.kms.v1.GetSecretVersionResponse.version:type_name -> quicbaas.kms.v1.SecretVersion
-	70,  // 58: quicbaas.kms.v1.ListSecretVersionsResponse.versions:type_name -> quicbaas.kms.v1.SecretVersion
-	167, // 59: quicbaas.kms.v1.RotateSecretRequest.metadata:type_name -> quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
-	6,   // 60: quicbaas.kms.v1.UpdateSecretStatusRequest.status:type_name -> quicbaas.kms.v1.SecretStatus
-	6,   // 61: quicbaas.kms.v1.UpdateSecretStatusResponse.status:type_name -> quicbaas.kms.v1.SecretStatus
-	71,  // 62: quicbaas.kms.v1.SetRotationPolicyRequest.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	71,  // 63: quicbaas.kms.v1.SetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	71,  // 64: quicbaas.kms.v1.GetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
-	168, // 65: quicbaas.kms.v1.GetSecretsByPrefixResponse.secrets:type_name -> quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
-	169, // 66: quicbaas.kms.v1.SecretData.data:type_name -> quicbaas.kms.v1.SecretData.DataEntry
-	170, // 67: quicbaas.kms.v1.SecretData.metadata:type_name -> quicbaas.kms.v1.SecretData.MetadataEntry
-	7,   // 68: quicbaas.kms.v1.SecretChange.change_type:type_name -> quicbaas.kms.v1.SecretChangeType
-	171, // 69: quicbaas.kms.v1.SecretChange.data:type_name -> quicbaas.kms.v1.SecretChange.DataEntry
-	172, // 70: quicbaas.kms.v1.SecretChange.metadata:type_name -> quicbaas.kms.v1.SecretChange.MetadataEntry
-	105, // 71: quicbaas.kms.v1.EncryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchEncryptItem
-	107, // 72: quicbaas.kms.v1.EncryptBatchResponse.results:type_name -> quicbaas.kms.v1.BatchEncryptResult
-	109, // 73: quicbaas.kms.v1.DecryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchDecryptItem
-	111, // 74: quicbaas.kms.v1.DecryptBatchResponse.results:type_name -> quicbaas.kms.v1.BatchDecryptResult
-	8,   // 75: quicbaas.kms.v1.GenerateDataKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
-	8,   // 76: quicbaas.kms.v1.GenerateWrappedDataKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
+	10,  // 44: quicbaas.kms.v1.UnwrapKeyResponse.key:type_name -> quicbaas.kms.v1.KeyHandle
+	11,  // 45: quicbaas.kms.v1.UnwrapKeyResponse.metadata:type_name -> quicbaas.kms.v1.KeyMetadata
+	62,  // 46: quicbaas.kms.v1.SafetyCheckResponse.warnings:type_name -> quicbaas.kms.v1.SafetyWarning
+	62,  // 47: quicbaas.kms.v1.SafetyReportResponse.all_items:type_name -> quicbaas.kms.v1.SafetyWarning
+	161, // 48: quicbaas.kms.v1.BackendStatusResponse.capabilities:type_name -> quicbaas.kms.v1.BackendStatusResponse.CapabilitiesEntry
+	72,  // 49: quicbaas.kms.v1.Secret.rotation_policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
+	162, // 50: quicbaas.kms.v1.Secret.tags:type_name -> quicbaas.kms.v1.Secret.TagsEntry
+	163, // 51: quicbaas.kms.v1.SecretVersion.metadata:type_name -> quicbaas.kms.v1.SecretVersion.MetadataEntry
+	164, // 52: quicbaas.kms.v1.StoreSecretRequest.metadata:type_name -> quicbaas.kms.v1.StoreSecretRequest.MetadataEntry
+	165, // 53: quicbaas.kms.v1.StoreSecretRequest.tags:type_name -> quicbaas.kms.v1.StoreSecretRequest.TagsEntry
+	166, // 54: quicbaas.kms.v1.GetSecretResponse.metadata:type_name -> quicbaas.kms.v1.GetSecretResponse.MetadataEntry
+	167, // 55: quicbaas.kms.v1.ListSecretsRequest.filter:type_name -> quicbaas.kms.v1.ListSecretsRequest.FilterEntry
+	70,  // 56: quicbaas.kms.v1.ListSecretsResponse.secrets:type_name -> quicbaas.kms.v1.Secret
+	71,  // 57: quicbaas.kms.v1.GetSecretVersionResponse.version:type_name -> quicbaas.kms.v1.SecretVersion
+	71,  // 58: quicbaas.kms.v1.ListSecretVersionsResponse.versions:type_name -> quicbaas.kms.v1.SecretVersion
+	168, // 59: quicbaas.kms.v1.RotateSecretRequest.metadata:type_name -> quicbaas.kms.v1.RotateSecretRequest.MetadataEntry
+	7,   // 60: quicbaas.kms.v1.UpdateSecretStatusRequest.status:type_name -> quicbaas.kms.v1.SecretStatus
+	7,   // 61: quicbaas.kms.v1.UpdateSecretStatusResponse.status:type_name -> quicbaas.kms.v1.SecretStatus
+	72,  // 62: quicbaas.kms.v1.SetRotationPolicyRequest.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
+	72,  // 63: quicbaas.kms.v1.SetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
+	72,  // 64: quicbaas.kms.v1.GetRotationPolicyResponse.policy:type_name -> quicbaas.kms.v1.SecretRotationPolicy
+	169, // 65: quicbaas.kms.v1.GetSecretsByPrefixResponse.secrets:type_name -> quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry
+	170, // 66: quicbaas.kms.v1.SecretData.data:type_name -> quicbaas.kms.v1.SecretData.DataEntry
+	171, // 67: quicbaas.kms.v1.SecretData.metadata:type_name -> quicbaas.kms.v1.SecretData.MetadataEntry
+	8,   // 68: quicbaas.kms.v1.SecretChange.change_type:type_name -> quicbaas.kms.v1.SecretChangeType
+	172, // 69: quicbaas.kms.v1.SecretChange.data:type_name -> quicbaas.kms.v1.SecretChange.DataEntry
+	173, // 70: quicbaas.kms.v1.SecretChange.metadata:type_name -> quicbaas.kms.v1.SecretChange.MetadataEntry
+	106, // 71: quicbaas.kms.v1.EncryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchEncryptItem
+	108, // 72: quicbaas.kms.v1.EncryptBatchResponse.results:type_name -> quicbaas.kms.v1.BatchEncryptResult
+	110, // 73: quicbaas.kms.v1.DecryptBatchRequest.items:type_name -> quicbaas.kms.v1.BatchDecryptItem
+	112, // 74: quicbaas.kms.v1.DecryptBatchResponse.results:type_name -> quicbaas.kms.v1.BatchDecryptResult
+	9,   // 75: quicbaas.kms.v1.GenerateDataKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
+	9,   // 76: quicbaas.kms.v1.GenerateWrappedDataKeyRequest.key_spec:type_name -> quicbaas.kms.v1.KeySpec
 	3,   // 77: quicbaas.kms.v1.SignRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 78: quicbaas.kms.v1.SignResponse.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 79: quicbaas.kms.v1.VerifyRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 80: quicbaas.kms.v1.HMACRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 81: quicbaas.kms.v1.HMACResponse.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 82: quicbaas.kms.v1.VerifyHMACRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 83: quicbaas.kms.v1.HashRequest.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	3,   // 84: quicbaas.kms.v1.HashResponse.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
-	0,   // 85: quicbaas.kms.v1.DEKMetadata.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	173, // 86: quicbaas.kms.v1.DEKMetadata.tags:type_name -> quicbaas.kms.v1.DEKMetadata.TagsEntry
-	0,   // 87: quicbaas.kms.v1.CreateDEKRequest.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
-	174, // 88: quicbaas.kms.v1.CreateDEKRequest.tags:type_name -> quicbaas.kms.v1.CreateDEKRequest.TagsEntry
-	129, // 89: quicbaas.kms.v1.CreateDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	129, // 90: quicbaas.kms.v1.GetDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	129, // 91: quicbaas.kms.v1.ListDEKsResponse.deks:type_name -> quicbaas.kms.v1.DEKMetadata
-	129, // 92: quicbaas.kms.v1.GetDEKStatusResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
-	130, // 93: quicbaas.kms.v1.GetDEKStatusResponse.reencryption_progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
-	130, // 94: quicbaas.kms.v1.GetReencryptionProgressResponse.progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
-	96,  // 95: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry.value:type_name -> quicbaas.kms.v1.SecretData
-	13,  // 96: quicbaas.kms.v1.KeyManagement.GenerateKey:input_type -> quicbaas.kms.v1.GenerateKeyRequest
-	15,  // 97: quicbaas.kms.v1.KeyManagement.ImportKey:input_type -> quicbaas.kms.v1.ImportKeyRequest
-	17,  // 98: quicbaas.kms.v1.KeyManagement.GetKey:input_type -> quicbaas.kms.v1.GetKeyRequest
-	19,  // 99: quicbaas.kms.v1.KeyManagement.GetPublicKey:input_type -> quicbaas.kms.v1.GetPublicKeyRequest
-	21,  // 100: quicbaas.kms.v1.KeyManagement.ListKeys:input_type -> quicbaas.kms.v1.ListKeysRequest
-	47,  // 101: quicbaas.kms.v1.KeyManagement.ListKeyVersions:input_type -> quicbaas.kms.v1.ListKeyVersionsRequest
-	23,  // 102: quicbaas.kms.v1.KeyManagement.RotateKey:input_type -> quicbaas.kms.v1.RotateKeyRequest
-	25,  // 103: quicbaas.kms.v1.KeyManagement.RevokeKey:input_type -> quicbaas.kms.v1.RevokeKeyRequest
-	27,  // 104: quicbaas.kms.v1.KeyManagement.DeleteKey:input_type -> quicbaas.kms.v1.DeleteKeyRequest
-	50,  // 105: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:input_type -> quicbaas.kms.v1.UpdateKeyStatusRequest
-	29,  // 106: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:input_type -> quicbaas.kms.v1.GetKeyMetadataRequest
-	31,  // 107: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:input_type -> quicbaas.kms.v1.UpdateKeyMetadataRequest
-	33,  // 108: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:input_type -> quicbaas.kms.v1.SetKeyPolicyRequest
-	35,  // 109: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:input_type -> quicbaas.kms.v1.GetKeyPolicyRequest
-	37,  // 110: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:input_type -> quicbaas.kms.v1.DeleteKeyPolicyRequest
-	39,  // 111: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:input_type -> quicbaas.kms.v1.SetKeyRotationPolicyRequest
-	41,  // 112: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:input_type -> quicbaas.kms.v1.GetKeyRotationPolicyRequest
-	43,  // 113: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:input_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
-	45,  // 114: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:input_type -> quicbaas.kms.v1.GetSupportedAlgorithmsRequest
-	65,  // 115: quicbaas.kms.v1.KeyManagement.BackendStatus:input_type -> quicbaas.kms.v1.BackendStatusRequest
-	67,  // 116: quicbaas.kms.v1.KeyManagement.BackendTest:input_type -> quicbaas.kms.v1.BackendTestRequest
-	52,  // 117: quicbaas.kms.v1.KeyManagement.ExportKey:input_type -> quicbaas.kms.v1.ExportKeyRequest
-	54,  // 118: quicbaas.kms.v1.KeyManagement.UnwrapKey:input_type -> quicbaas.kms.v1.UnwrapKeyRequest
-	56,  // 119: quicbaas.kms.v1.KeyManagement.SetKeySafety:input_type -> quicbaas.kms.v1.SetKeySafetyRequest
-	58,  // 120: quicbaas.kms.v1.KeyManagement.ClearKeySafety:input_type -> quicbaas.kms.v1.ClearKeySafetyRequest
-	60,  // 121: quicbaas.kms.v1.KeyManagement.SafetyCheck:input_type -> quicbaas.kms.v1.SafetyCheckRequest
-	63,  // 122: quicbaas.kms.v1.KeyManagement.SafetyReport:input_type -> quicbaas.kms.v1.SafetyReportRequest
-	72,  // 123: quicbaas.kms.v1.SecretsManagement.StoreSecret:input_type -> quicbaas.kms.v1.StoreSecretRequest
-	74,  // 124: quicbaas.kms.v1.SecretsManagement.GetSecret:input_type -> quicbaas.kms.v1.GetSecretRequest
-	76,  // 125: quicbaas.kms.v1.SecretsManagement.ListSecrets:input_type -> quicbaas.kms.v1.ListSecretsRequest
-	78,  // 126: quicbaas.kms.v1.SecretsManagement.DeleteSecret:input_type -> quicbaas.kms.v1.DeleteSecretRequest
-	80,  // 127: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:input_type -> quicbaas.kms.v1.GetSecretVersionRequest
-	82,  // 128: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:input_type -> quicbaas.kms.v1.ListSecretVersionsRequest
-	84,  // 129: quicbaas.kms.v1.SecretsManagement.RollbackSecret:input_type -> quicbaas.kms.v1.RollbackSecretRequest
-	86,  // 130: quicbaas.kms.v1.SecretsManagement.RotateSecret:input_type -> quicbaas.kms.v1.RotateSecretRequest
-	88,  // 131: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:input_type -> quicbaas.kms.v1.UpdateSecretStatusRequest
-	90,  // 132: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:input_type -> quicbaas.kms.v1.SetRotationPolicyRequest
-	92,  // 133: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:input_type -> quicbaas.kms.v1.GetRotationPolicyRequest
-	94,  // 134: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:input_type -> quicbaas.kms.v1.GetSecretsByPrefixRequest
-	97,  // 135: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:input_type -> quicbaas.kms.v1.WatchSecretsRequest
-	153, // 136: quicbaas.kms.v1.SecretsManagement.EnsureSecret:input_type -> quicbaas.kms.v1.EnsureSecretRequest
-	99,  // 137: quicbaas.kms.v1.Crypto.Encrypt:input_type -> quicbaas.kms.v1.CryptoEncryptRequest
-	101, // 138: quicbaas.kms.v1.Crypto.Decrypt:input_type -> quicbaas.kms.v1.CryptoDecryptRequest
-	103, // 139: quicbaas.kms.v1.Crypto.Rewrap:input_type -> quicbaas.kms.v1.RewrapRequest
-	106, // 140: quicbaas.kms.v1.Crypto.EncryptBatch:input_type -> quicbaas.kms.v1.EncryptBatchRequest
-	110, // 141: quicbaas.kms.v1.Crypto.DecryptBatch:input_type -> quicbaas.kms.v1.DecryptBatchRequest
-	113, // 142: quicbaas.kms.v1.Crypto.GenerateDataKey:input_type -> quicbaas.kms.v1.GenerateDataKeyRequest
-	115, // 143: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:input_type -> quicbaas.kms.v1.GenerateWrappedDataKeyRequest
-	117, // 144: quicbaas.kms.v1.Crypto.Sign:input_type -> quicbaas.kms.v1.SignRequest
-	119, // 145: quicbaas.kms.v1.Crypto.Verify:input_type -> quicbaas.kms.v1.VerifyRequest
-	121, // 146: quicbaas.kms.v1.Crypto.GenerateHMAC:input_type -> quicbaas.kms.v1.HMACRequest
-	123, // 147: quicbaas.kms.v1.Crypto.VerifyHMAC:input_type -> quicbaas.kms.v1.VerifyHMACRequest
-	125, // 148: quicbaas.kms.v1.Crypto.GenerateRandom:input_type -> quicbaas.kms.v1.GenerateRandomRequest
-	127, // 149: quicbaas.kms.v1.Crypto.Hash:input_type -> quicbaas.kms.v1.HashRequest
-	131, // 150: quicbaas.kms.v1.DEKManagement.CreateDEK:input_type -> quicbaas.kms.v1.CreateDEKRequest
-	133, // 151: quicbaas.kms.v1.DEKManagement.GetDEK:input_type -> quicbaas.kms.v1.GetDEKRequest
-	135, // 152: quicbaas.kms.v1.DEKManagement.ListDEKs:input_type -> quicbaas.kms.v1.ListDEKsRequest
-	137, // 153: quicbaas.kms.v1.DEKManagement.RotateDEK:input_type -> quicbaas.kms.v1.RotateDEKRequest
-	139, // 154: quicbaas.kms.v1.DEKManagement.DeleteDEK:input_type -> quicbaas.kms.v1.DeleteDEKRequest
-	141, // 155: quicbaas.kms.v1.DEKManagement.GetDEKStatus:input_type -> quicbaas.kms.v1.GetDEKStatusRequest
-	143, // 156: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:input_type -> quicbaas.kms.v1.SetDefaultDEKRequest
-	145, // 157: quicbaas.kms.v1.DEKManagement.SetDEKSafety:input_type -> quicbaas.kms.v1.SetDEKSafetyRequest
-	147, // 158: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:input_type -> quicbaas.kms.v1.ClearDEKSafetyRequest
-	149, // 159: quicbaas.kms.v1.DEKManagement.StartReencryption:input_type -> quicbaas.kms.v1.StartReencryptionRequest
-	151, // 160: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:input_type -> quicbaas.kms.v1.GetReencryptionProgressRequest
-	14,  // 161: quicbaas.kms.v1.KeyManagement.GenerateKey:output_type -> quicbaas.kms.v1.GenerateKeyResponse
-	16,  // 162: quicbaas.kms.v1.KeyManagement.ImportKey:output_type -> quicbaas.kms.v1.ImportKeyResponse
-	18,  // 163: quicbaas.kms.v1.KeyManagement.GetKey:output_type -> quicbaas.kms.v1.GetKeyResponse
-	20,  // 164: quicbaas.kms.v1.KeyManagement.GetPublicKey:output_type -> quicbaas.kms.v1.GetPublicKeyResponse
-	22,  // 165: quicbaas.kms.v1.KeyManagement.ListKeys:output_type -> quicbaas.kms.v1.ListKeysResponse
-	49,  // 166: quicbaas.kms.v1.KeyManagement.ListKeyVersions:output_type -> quicbaas.kms.v1.ListKeyVersionsResponse
-	24,  // 167: quicbaas.kms.v1.KeyManagement.RotateKey:output_type -> quicbaas.kms.v1.RotateKeyResponse
-	26,  // 168: quicbaas.kms.v1.KeyManagement.RevokeKey:output_type -> quicbaas.kms.v1.RevokeKeyResponse
-	28,  // 169: quicbaas.kms.v1.KeyManagement.DeleteKey:output_type -> quicbaas.kms.v1.DeleteKeyResponse
-	51,  // 170: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:output_type -> quicbaas.kms.v1.UpdateKeyStatusResponse
-	30,  // 171: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:output_type -> quicbaas.kms.v1.GetKeyMetadataResponse
-	32,  // 172: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:output_type -> quicbaas.kms.v1.UpdateKeyMetadataResponse
-	34,  // 173: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:output_type -> quicbaas.kms.v1.SetKeyPolicyResponse
-	36,  // 174: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:output_type -> quicbaas.kms.v1.GetKeyPolicyResponse
-	38,  // 175: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:output_type -> quicbaas.kms.v1.DeleteKeyPolicyResponse
-	40,  // 176: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:output_type -> quicbaas.kms.v1.SetKeyRotationPolicyResponse
-	42,  // 177: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:output_type -> quicbaas.kms.v1.GetKeyRotationPolicyResponse
-	44,  // 178: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:output_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
-	46,  // 179: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:output_type -> quicbaas.kms.v1.GetSupportedAlgorithmsResponse
-	66,  // 180: quicbaas.kms.v1.KeyManagement.BackendStatus:output_type -> quicbaas.kms.v1.BackendStatusResponse
-	68,  // 181: quicbaas.kms.v1.KeyManagement.BackendTest:output_type -> quicbaas.kms.v1.BackendTestResponse
-	53,  // 182: quicbaas.kms.v1.KeyManagement.ExportKey:output_type -> quicbaas.kms.v1.ExportKeyResponse
-	55,  // 183: quicbaas.kms.v1.KeyManagement.UnwrapKey:output_type -> quicbaas.kms.v1.UnwrapKeyResponse
-	57,  // 184: quicbaas.kms.v1.KeyManagement.SetKeySafety:output_type -> quicbaas.kms.v1.SetKeySafetyResponse
-	59,  // 185: quicbaas.kms.v1.KeyManagement.ClearKeySafety:output_type -> quicbaas.kms.v1.ClearKeySafetyResponse
-	62,  // 186: quicbaas.kms.v1.KeyManagement.SafetyCheck:output_type -> quicbaas.kms.v1.SafetyCheckResponse
-	64,  // 187: quicbaas.kms.v1.KeyManagement.SafetyReport:output_type -> quicbaas.kms.v1.SafetyReportResponse
-	73,  // 188: quicbaas.kms.v1.SecretsManagement.StoreSecret:output_type -> quicbaas.kms.v1.StoreSecretResponse
-	75,  // 189: quicbaas.kms.v1.SecretsManagement.GetSecret:output_type -> quicbaas.kms.v1.GetSecretResponse
-	77,  // 190: quicbaas.kms.v1.SecretsManagement.ListSecrets:output_type -> quicbaas.kms.v1.ListSecretsResponse
-	79,  // 191: quicbaas.kms.v1.SecretsManagement.DeleteSecret:output_type -> quicbaas.kms.v1.DeleteSecretResponse
-	81,  // 192: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:output_type -> quicbaas.kms.v1.GetSecretVersionResponse
-	83,  // 193: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:output_type -> quicbaas.kms.v1.ListSecretVersionsResponse
-	85,  // 194: quicbaas.kms.v1.SecretsManagement.RollbackSecret:output_type -> quicbaas.kms.v1.RollbackSecretResponse
-	87,  // 195: quicbaas.kms.v1.SecretsManagement.RotateSecret:output_type -> quicbaas.kms.v1.RotateSecretResponse
-	89,  // 196: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:output_type -> quicbaas.kms.v1.UpdateSecretStatusResponse
-	91,  // 197: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:output_type -> quicbaas.kms.v1.SetRotationPolicyResponse
-	93,  // 198: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:output_type -> quicbaas.kms.v1.GetRotationPolicyResponse
-	95,  // 199: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:output_type -> quicbaas.kms.v1.GetSecretsByPrefixResponse
-	98,  // 200: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:output_type -> quicbaas.kms.v1.SecretChange
-	154, // 201: quicbaas.kms.v1.SecretsManagement.EnsureSecret:output_type -> quicbaas.kms.v1.EnsureSecretResponse
-	100, // 202: quicbaas.kms.v1.Crypto.Encrypt:output_type -> quicbaas.kms.v1.CryptoEncryptResponse
-	102, // 203: quicbaas.kms.v1.Crypto.Decrypt:output_type -> quicbaas.kms.v1.CryptoDecryptResponse
-	104, // 204: quicbaas.kms.v1.Crypto.Rewrap:output_type -> quicbaas.kms.v1.RewrapResponse
-	108, // 205: quicbaas.kms.v1.Crypto.EncryptBatch:output_type -> quicbaas.kms.v1.EncryptBatchResponse
-	112, // 206: quicbaas.kms.v1.Crypto.DecryptBatch:output_type -> quicbaas.kms.v1.DecryptBatchResponse
-	114, // 207: quicbaas.kms.v1.Crypto.GenerateDataKey:output_type -> quicbaas.kms.v1.GenerateDataKeyResponse
-	116, // 208: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:output_type -> quicbaas.kms.v1.GenerateWrappedDataKeyResponse
-	118, // 209: quicbaas.kms.v1.Crypto.Sign:output_type -> quicbaas.kms.v1.SignResponse
-	120, // 210: quicbaas.kms.v1.Crypto.Verify:output_type -> quicbaas.kms.v1.VerifyResponse
-	122, // 211: quicbaas.kms.v1.Crypto.GenerateHMAC:output_type -> quicbaas.kms.v1.HMACResponse
-	124, // 212: quicbaas.kms.v1.Crypto.VerifyHMAC:output_type -> quicbaas.kms.v1.VerifyHMACResponse
-	126, // 213: quicbaas.kms.v1.Crypto.GenerateRandom:output_type -> quicbaas.kms.v1.GenerateRandomResponse
-	128, // 214: quicbaas.kms.v1.Crypto.Hash:output_type -> quicbaas.kms.v1.HashResponse
-	132, // 215: quicbaas.kms.v1.DEKManagement.CreateDEK:output_type -> quicbaas.kms.v1.CreateDEKResponse
-	134, // 216: quicbaas.kms.v1.DEKManagement.GetDEK:output_type -> quicbaas.kms.v1.GetDEKResponse
-	136, // 217: quicbaas.kms.v1.DEKManagement.ListDEKs:output_type -> quicbaas.kms.v1.ListDEKsResponse
-	138, // 218: quicbaas.kms.v1.DEKManagement.RotateDEK:output_type -> quicbaas.kms.v1.RotateDEKResponse
-	140, // 219: quicbaas.kms.v1.DEKManagement.DeleteDEK:output_type -> quicbaas.kms.v1.DeleteDEKResponse
-	142, // 220: quicbaas.kms.v1.DEKManagement.GetDEKStatus:output_type -> quicbaas.kms.v1.GetDEKStatusResponse
-	144, // 221: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:output_type -> quicbaas.kms.v1.SetDefaultDEKResponse
-	146, // 222: quicbaas.kms.v1.DEKManagement.SetDEKSafety:output_type -> quicbaas.kms.v1.SetDEKSafetyResponse
-	148, // 223: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:output_type -> quicbaas.kms.v1.ClearDEKSafetyResponse
-	150, // 224: quicbaas.kms.v1.DEKManagement.StartReencryption:output_type -> quicbaas.kms.v1.StartReencryptionResponse
-	152, // 225: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:output_type -> quicbaas.kms.v1.GetReencryptionProgressResponse
-	161, // [161:226] is the sub-list for method output_type
-	96,  // [96:161] is the sub-list for method input_type
-	96,  // [96:96] is the sub-list for extension type_name
-	96,  // [96:96] is the sub-list for extension extendee
-	0,   // [0:96] is the sub-list for field type_name
+	4,   // 78: quicbaas.kms.v1.SignRequest.padding:type_name -> quicbaas.kms.v1.SignaturePadding
+	3,   // 79: quicbaas.kms.v1.SignRequest.mgf1_hash:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 80: quicbaas.kms.v1.SignResponse.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 81: quicbaas.kms.v1.VerifyRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 82: quicbaas.kms.v1.HMACRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 83: quicbaas.kms.v1.HMACResponse.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 84: quicbaas.kms.v1.VerifyHMACRequest.hash_algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 85: quicbaas.kms.v1.HashRequest.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	3,   // 86: quicbaas.kms.v1.HashResponse.algorithm:type_name -> quicbaas.kms.v1.HashAlgorithm
+	0,   // 87: quicbaas.kms.v1.DEKMetadata.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
+	174, // 88: quicbaas.kms.v1.DEKMetadata.tags:type_name -> quicbaas.kms.v1.DEKMetadata.TagsEntry
+	0,   // 89: quicbaas.kms.v1.CreateDEKRequest.algorithm:type_name -> quicbaas.kms.v1.KeyAlgorithm
+	175, // 90: quicbaas.kms.v1.CreateDEKRequest.tags:type_name -> quicbaas.kms.v1.CreateDEKRequest.TagsEntry
+	130, // 91: quicbaas.kms.v1.CreateDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
+	130, // 92: quicbaas.kms.v1.GetDEKResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
+	130, // 93: quicbaas.kms.v1.ListDEKsResponse.deks:type_name -> quicbaas.kms.v1.DEKMetadata
+	130, // 94: quicbaas.kms.v1.GetDEKStatusResponse.dek:type_name -> quicbaas.kms.v1.DEKMetadata
+	131, // 95: quicbaas.kms.v1.GetDEKStatusResponse.reencryption_progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
+	131, // 96: quicbaas.kms.v1.GetReencryptionProgressResponse.progress:type_name -> quicbaas.kms.v1.ReencryptionProgress
+	97,  // 97: quicbaas.kms.v1.GetSecretsByPrefixResponse.SecretsEntry.value:type_name -> quicbaas.kms.v1.SecretData
+	14,  // 98: quicbaas.kms.v1.KeyManagement.GenerateKey:input_type -> quicbaas.kms.v1.GenerateKeyRequest
+	16,  // 99: quicbaas.kms.v1.KeyManagement.ImportKey:input_type -> quicbaas.kms.v1.ImportKeyRequest
+	18,  // 100: quicbaas.kms.v1.KeyManagement.GetKey:input_type -> quicbaas.kms.v1.GetKeyRequest
+	20,  // 101: quicbaas.kms.v1.KeyManagement.GetPublicKey:input_type -> quicbaas.kms.v1.GetPublicKeyRequest
+	22,  // 102: quicbaas.kms.v1.KeyManagement.ListKeys:input_type -> quicbaas.kms.v1.ListKeysRequest
+	48,  // 103: quicbaas.kms.v1.KeyManagement.ListKeyVersions:input_type -> quicbaas.kms.v1.ListKeyVersionsRequest
+	24,  // 104: quicbaas.kms.v1.KeyManagement.RotateKey:input_type -> quicbaas.kms.v1.RotateKeyRequest
+	26,  // 105: quicbaas.kms.v1.KeyManagement.RevokeKey:input_type -> quicbaas.kms.v1.RevokeKeyRequest
+	28,  // 106: quicbaas.kms.v1.KeyManagement.DeleteKey:input_type -> quicbaas.kms.v1.DeleteKeyRequest
+	51,  // 107: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:input_type -> quicbaas.kms.v1.UpdateKeyStatusRequest
+	30,  // 108: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:input_type -> quicbaas.kms.v1.GetKeyMetadataRequest
+	32,  // 109: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:input_type -> quicbaas.kms.v1.UpdateKeyMetadataRequest
+	34,  // 110: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:input_type -> quicbaas.kms.v1.SetKeyPolicyRequest
+	36,  // 111: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:input_type -> quicbaas.kms.v1.GetKeyPolicyRequest
+	38,  // 112: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:input_type -> quicbaas.kms.v1.DeleteKeyPolicyRequest
+	40,  // 113: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:input_type -> quicbaas.kms.v1.SetKeyRotationPolicyRequest
+	42,  // 114: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:input_type -> quicbaas.kms.v1.GetKeyRotationPolicyRequest
+	44,  // 115: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:input_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyRequest
+	46,  // 116: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:input_type -> quicbaas.kms.v1.GetSupportedAlgorithmsRequest
+	66,  // 117: quicbaas.kms.v1.KeyManagement.BackendStatus:input_type -> quicbaas.kms.v1.BackendStatusRequest
+	68,  // 118: quicbaas.kms.v1.KeyManagement.BackendTest:input_type -> quicbaas.kms.v1.BackendTestRequest
+	53,  // 119: quicbaas.kms.v1.KeyManagement.ExportKey:input_type -> quicbaas.kms.v1.ExportKeyRequest
+	55,  // 120: quicbaas.kms.v1.KeyManagement.UnwrapKey:input_type -> quicbaas.kms.v1.UnwrapKeyRequest
+	57,  // 121: quicbaas.kms.v1.KeyManagement.SetKeySafety:input_type -> quicbaas.kms.v1.SetKeySafetyRequest
+	59,  // 122: quicbaas.kms.v1.KeyManagement.ClearKeySafety:input_type -> quicbaas.kms.v1.ClearKeySafetyRequest
+	61,  // 123: quicbaas.kms.v1.KeyManagement.SafetyCheck:input_type -> quicbaas.kms.v1.SafetyCheckRequest
+	64,  // 124: quicbaas.kms.v1.KeyManagement.SafetyReport:input_type -> quicbaas.kms.v1.SafetyReportRequest
+	73,  // 125: quicbaas.kms.v1.SecretsManagement.StoreSecret:input_type -> quicbaas.kms.v1.StoreSecretRequest
+	75,  // 126: quicbaas.kms.v1.SecretsManagement.GetSecret:input_type -> quicbaas.kms.v1.GetSecretRequest
+	77,  // 127: quicbaas.kms.v1.SecretsManagement.ListSecrets:input_type -> quicbaas.kms.v1.ListSecretsRequest
+	79,  // 128: quicbaas.kms.v1.SecretsManagement.DeleteSecret:input_type -> quicbaas.kms.v1.DeleteSecretRequest
+	81,  // 129: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:input_type -> quicbaas.kms.v1.GetSecretVersionRequest
+	83,  // 130: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:input_type -> quicbaas.kms.v1.ListSecretVersionsRequest
+	85,  // 131: quicbaas.kms.v1.SecretsManagement.RollbackSecret:input_type -> quicbaas.kms.v1.RollbackSecretRequest
+	87,  // 132: quicbaas.kms.v1.SecretsManagement.RotateSecret:input_type -> quicbaas.kms.v1.RotateSecretRequest
+	89,  // 133: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:input_type -> quicbaas.kms.v1.UpdateSecretStatusRequest
+	91,  // 134: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:input_type -> quicbaas.kms.v1.SetRotationPolicyRequest
+	93,  // 135: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:input_type -> quicbaas.kms.v1.GetRotationPolicyRequest
+	95,  // 136: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:input_type -> quicbaas.kms.v1.GetSecretsByPrefixRequest
+	98,  // 137: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:input_type -> quicbaas.kms.v1.WatchSecretsRequest
+	154, // 138: quicbaas.kms.v1.SecretsManagement.EnsureSecret:input_type -> quicbaas.kms.v1.EnsureSecretRequest
+	100, // 139: quicbaas.kms.v1.Crypto.Encrypt:input_type -> quicbaas.kms.v1.CryptoEncryptRequest
+	102, // 140: quicbaas.kms.v1.Crypto.Decrypt:input_type -> quicbaas.kms.v1.CryptoDecryptRequest
+	104, // 141: quicbaas.kms.v1.Crypto.Rewrap:input_type -> quicbaas.kms.v1.RewrapRequest
+	107, // 142: quicbaas.kms.v1.Crypto.EncryptBatch:input_type -> quicbaas.kms.v1.EncryptBatchRequest
+	111, // 143: quicbaas.kms.v1.Crypto.DecryptBatch:input_type -> quicbaas.kms.v1.DecryptBatchRequest
+	114, // 144: quicbaas.kms.v1.Crypto.GenerateDataKey:input_type -> quicbaas.kms.v1.GenerateDataKeyRequest
+	116, // 145: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:input_type -> quicbaas.kms.v1.GenerateWrappedDataKeyRequest
+	118, // 146: quicbaas.kms.v1.Crypto.Sign:input_type -> quicbaas.kms.v1.SignRequest
+	120, // 147: quicbaas.kms.v1.Crypto.Verify:input_type -> quicbaas.kms.v1.VerifyRequest
+	122, // 148: quicbaas.kms.v1.Crypto.GenerateHMAC:input_type -> quicbaas.kms.v1.HMACRequest
+	124, // 149: quicbaas.kms.v1.Crypto.VerifyHMAC:input_type -> quicbaas.kms.v1.VerifyHMACRequest
+	126, // 150: quicbaas.kms.v1.Crypto.GenerateRandom:input_type -> quicbaas.kms.v1.GenerateRandomRequest
+	128, // 151: quicbaas.kms.v1.Crypto.Hash:input_type -> quicbaas.kms.v1.HashRequest
+	132, // 152: quicbaas.kms.v1.DEKManagement.CreateDEK:input_type -> quicbaas.kms.v1.CreateDEKRequest
+	134, // 153: quicbaas.kms.v1.DEKManagement.GetDEK:input_type -> quicbaas.kms.v1.GetDEKRequest
+	136, // 154: quicbaas.kms.v1.DEKManagement.ListDEKs:input_type -> quicbaas.kms.v1.ListDEKsRequest
+	138, // 155: quicbaas.kms.v1.DEKManagement.RotateDEK:input_type -> quicbaas.kms.v1.RotateDEKRequest
+	140, // 156: quicbaas.kms.v1.DEKManagement.DeleteDEK:input_type -> quicbaas.kms.v1.DeleteDEKRequest
+	142, // 157: quicbaas.kms.v1.DEKManagement.GetDEKStatus:input_type -> quicbaas.kms.v1.GetDEKStatusRequest
+	144, // 158: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:input_type -> quicbaas.kms.v1.SetDefaultDEKRequest
+	146, // 159: quicbaas.kms.v1.DEKManagement.SetDEKSafety:input_type -> quicbaas.kms.v1.SetDEKSafetyRequest
+	148, // 160: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:input_type -> quicbaas.kms.v1.ClearDEKSafetyRequest
+	150, // 161: quicbaas.kms.v1.DEKManagement.StartReencryption:input_type -> quicbaas.kms.v1.StartReencryptionRequest
+	152, // 162: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:input_type -> quicbaas.kms.v1.GetReencryptionProgressRequest
+	15,  // 163: quicbaas.kms.v1.KeyManagement.GenerateKey:output_type -> quicbaas.kms.v1.GenerateKeyResponse
+	17,  // 164: quicbaas.kms.v1.KeyManagement.ImportKey:output_type -> quicbaas.kms.v1.ImportKeyResponse
+	19,  // 165: quicbaas.kms.v1.KeyManagement.GetKey:output_type -> quicbaas.kms.v1.GetKeyResponse
+	21,  // 166: quicbaas.kms.v1.KeyManagement.GetPublicKey:output_type -> quicbaas.kms.v1.GetPublicKeyResponse
+	23,  // 167: quicbaas.kms.v1.KeyManagement.ListKeys:output_type -> quicbaas.kms.v1.ListKeysResponse
+	50,  // 168: quicbaas.kms.v1.KeyManagement.ListKeyVersions:output_type -> quicbaas.kms.v1.ListKeyVersionsResponse
+	25,  // 169: quicbaas.kms.v1.KeyManagement.RotateKey:output_type -> quicbaas.kms.v1.RotateKeyResponse
+	27,  // 170: quicbaas.kms.v1.KeyManagement.RevokeKey:output_type -> quicbaas.kms.v1.RevokeKeyResponse
+	29,  // 171: quicbaas.kms.v1.KeyManagement.DeleteKey:output_type -> quicbaas.kms.v1.DeleteKeyResponse
+	52,  // 172: quicbaas.kms.v1.KeyManagement.UpdateKeyStatus:output_type -> quicbaas.kms.v1.UpdateKeyStatusResponse
+	31,  // 173: quicbaas.kms.v1.KeyManagement.GetKeyMetadata:output_type -> quicbaas.kms.v1.GetKeyMetadataResponse
+	33,  // 174: quicbaas.kms.v1.KeyManagement.UpdateKeyMetadata:output_type -> quicbaas.kms.v1.UpdateKeyMetadataResponse
+	35,  // 175: quicbaas.kms.v1.KeyManagement.SetKeyPolicy:output_type -> quicbaas.kms.v1.SetKeyPolicyResponse
+	37,  // 176: quicbaas.kms.v1.KeyManagement.GetKeyPolicy:output_type -> quicbaas.kms.v1.GetKeyPolicyResponse
+	39,  // 177: quicbaas.kms.v1.KeyManagement.DeleteKeyPolicy:output_type -> quicbaas.kms.v1.DeleteKeyPolicyResponse
+	41,  // 178: quicbaas.kms.v1.KeyManagement.SetKeyRotationPolicy:output_type -> quicbaas.kms.v1.SetKeyRotationPolicyResponse
+	43,  // 179: quicbaas.kms.v1.KeyManagement.GetKeyRotationPolicy:output_type -> quicbaas.kms.v1.GetKeyRotationPolicyResponse
+	45,  // 180: quicbaas.kms.v1.KeyManagement.DeleteKeyRotationPolicy:output_type -> quicbaas.kms.v1.DeleteKeyRotationPolicyResponse
+	47,  // 181: quicbaas.kms.v1.KeyManagement.GetSupportedAlgorithms:output_type -> quicbaas.kms.v1.GetSupportedAlgorithmsResponse
+	67,  // 182: quicbaas.kms.v1.KeyManagement.BackendStatus:output_type -> quicbaas.kms.v1.BackendStatusResponse
+	69,  // 183: quicbaas.kms.v1.KeyManagement.BackendTest:output_type -> quicbaas.kms.v1.BackendTestResponse
+	54,  // 184: quicbaas.kms.v1.KeyManagement.ExportKey:output_type -> quicbaas.kms.v1.ExportKeyResponse
+	56,  // 185: quicbaas.kms.v1.KeyManagement.UnwrapKey:output_type -> quicbaas.kms.v1.UnwrapKeyResponse
+	58,  // 186: quicbaas.kms.v1.KeyManagement.SetKeySafety:output_type -> quicbaas.kms.v1.SetKeySafetyResponse
+	60,  // 187: quicbaas.kms.v1.KeyManagement.ClearKeySafety:output_type -> quicbaas.kms.v1.ClearKeySafetyResponse
+	63,  // 188: quicbaas.kms.v1.KeyManagement.SafetyCheck:output_type -> quicbaas.kms.v1.SafetyCheckResponse
+	65,  // 189: quicbaas.kms.v1.KeyManagement.SafetyReport:output_type -> quicbaas.kms.v1.SafetyReportResponse
+	74,  // 190: quicbaas.kms.v1.SecretsManagement.StoreSecret:output_type -> quicbaas.kms.v1.StoreSecretResponse
+	76,  // 191: quicbaas.kms.v1.SecretsManagement.GetSecret:output_type -> quicbaas.kms.v1.GetSecretResponse
+	78,  // 192: quicbaas.kms.v1.SecretsManagement.ListSecrets:output_type -> quicbaas.kms.v1.ListSecretsResponse
+	80,  // 193: quicbaas.kms.v1.SecretsManagement.DeleteSecret:output_type -> quicbaas.kms.v1.DeleteSecretResponse
+	82,  // 194: quicbaas.kms.v1.SecretsManagement.GetSecretVersion:output_type -> quicbaas.kms.v1.GetSecretVersionResponse
+	84,  // 195: quicbaas.kms.v1.SecretsManagement.ListSecretVersions:output_type -> quicbaas.kms.v1.ListSecretVersionsResponse
+	86,  // 196: quicbaas.kms.v1.SecretsManagement.RollbackSecret:output_type -> quicbaas.kms.v1.RollbackSecretResponse
+	88,  // 197: quicbaas.kms.v1.SecretsManagement.RotateSecret:output_type -> quicbaas.kms.v1.RotateSecretResponse
+	90,  // 198: quicbaas.kms.v1.SecretsManagement.UpdateSecretStatus:output_type -> quicbaas.kms.v1.UpdateSecretStatusResponse
+	92,  // 199: quicbaas.kms.v1.SecretsManagement.SetRotationPolicy:output_type -> quicbaas.kms.v1.SetRotationPolicyResponse
+	94,  // 200: quicbaas.kms.v1.SecretsManagement.GetRotationPolicy:output_type -> quicbaas.kms.v1.GetRotationPolicyResponse
+	96,  // 201: quicbaas.kms.v1.SecretsManagement.GetSecretsByPrefix:output_type -> quicbaas.kms.v1.GetSecretsByPrefixResponse
+	99,  // 202: quicbaas.kms.v1.SecretsManagement.WatchSecretsByPrefix:output_type -> quicbaas.kms.v1.SecretChange
+	155, // 203: quicbaas.kms.v1.SecretsManagement.EnsureSecret:output_type -> quicbaas.kms.v1.EnsureSecretResponse
+	101, // 204: quicbaas.kms.v1.Crypto.Encrypt:output_type -> quicbaas.kms.v1.CryptoEncryptResponse
+	103, // 205: quicbaas.kms.v1.Crypto.Decrypt:output_type -> quicbaas.kms.v1.CryptoDecryptResponse
+	105, // 206: quicbaas.kms.v1.Crypto.Rewrap:output_type -> quicbaas.kms.v1.RewrapResponse
+	109, // 207: quicbaas.kms.v1.Crypto.EncryptBatch:output_type -> quicbaas.kms.v1.EncryptBatchResponse
+	113, // 208: quicbaas.kms.v1.Crypto.DecryptBatch:output_type -> quicbaas.kms.v1.DecryptBatchResponse
+	115, // 209: quicbaas.kms.v1.Crypto.GenerateDataKey:output_type -> quicbaas.kms.v1.GenerateDataKeyResponse
+	117, // 210: quicbaas.kms.v1.Crypto.GenerateWrappedDataKey:output_type -> quicbaas.kms.v1.GenerateWrappedDataKeyResponse
+	119, // 211: quicbaas.kms.v1.Crypto.Sign:output_type -> quicbaas.kms.v1.SignResponse
+	121, // 212: quicbaas.kms.v1.Crypto.Verify:output_type -> quicbaas.kms.v1.VerifyResponse
+	123, // 213: quicbaas.kms.v1.Crypto.GenerateHMAC:output_type -> quicbaas.kms.v1.HMACResponse
+	125, // 214: quicbaas.kms.v1.Crypto.VerifyHMAC:output_type -> quicbaas.kms.v1.VerifyHMACResponse
+	127, // 215: quicbaas.kms.v1.Crypto.GenerateRandom:output_type -> quicbaas.kms.v1.GenerateRandomResponse
+	129, // 216: quicbaas.kms.v1.Crypto.Hash:output_type -> quicbaas.kms.v1.HashResponse
+	133, // 217: quicbaas.kms.v1.DEKManagement.CreateDEK:output_type -> quicbaas.kms.v1.CreateDEKResponse
+	135, // 218: quicbaas.kms.v1.DEKManagement.GetDEK:output_type -> quicbaas.kms.v1.GetDEKResponse
+	137, // 219: quicbaas.kms.v1.DEKManagement.ListDEKs:output_type -> quicbaas.kms.v1.ListDEKsResponse
+	139, // 220: quicbaas.kms.v1.DEKManagement.RotateDEK:output_type -> quicbaas.kms.v1.RotateDEKResponse
+	141, // 221: quicbaas.kms.v1.DEKManagement.DeleteDEK:output_type -> quicbaas.kms.v1.DeleteDEKResponse
+	143, // 222: quicbaas.kms.v1.DEKManagement.GetDEKStatus:output_type -> quicbaas.kms.v1.GetDEKStatusResponse
+	145, // 223: quicbaas.kms.v1.DEKManagement.SetDefaultDEK:output_type -> quicbaas.kms.v1.SetDefaultDEKResponse
+	147, // 224: quicbaas.kms.v1.DEKManagement.SetDEKSafety:output_type -> quicbaas.kms.v1.SetDEKSafetyResponse
+	149, // 225: quicbaas.kms.v1.DEKManagement.ClearDEKSafety:output_type -> quicbaas.kms.v1.ClearDEKSafetyResponse
+	151, // 226: quicbaas.kms.v1.DEKManagement.StartReencryption:output_type -> quicbaas.kms.v1.StartReencryptionResponse
+	153, // 227: quicbaas.kms.v1.DEKManagement.GetReencryptionProgress:output_type -> quicbaas.kms.v1.GetReencryptionProgressResponse
+	163, // [163:228] is the sub-list for method output_type
+	98,  // [98:163] is the sub-list for method input_type
+	98,  // [98:98] is the sub-list for extension type_name
+	98,  // [98:98] is the sub-list for extension extendee
+	0,   // [0:98] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_kms_proto_init() }
@@ -11657,7 +11747,7 @@ func file_api_proto_kms_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_kms_proto_rawDesc), len(file_api_proto_kms_proto_rawDesc)),
-			NumEnums:      8,
+			NumEnums:      9,
 			NumMessages:   167,
 			NumExtensions: 0,
 			NumServices:   4,

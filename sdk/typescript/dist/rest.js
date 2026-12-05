@@ -2806,6 +2806,14 @@ function unixToISO(t) {
         return '';
     return new Date(t * 1000).toISOString();
 }
+// The REST sign handler sends an RFC 3339 string; older replies send Unix seconds.
+function signTimestampToISO(t) {
+    if (typeof t === 'string') {
+        const d = new Date(t);
+        return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+    }
+    return unixToISO(t);
+}
 // ---------------------------------------------------------------------------
 // RestCAClient — /api/v1/certificate/* and /api/v1/xkms/ca/* surface.
 // ---------------------------------------------------------------------------
@@ -3037,6 +3045,9 @@ export class RestCryptoClient {
                 message: req.message,
                 hash_algorithm: req.hash_algorithm,
                 pre_hashed: req.pre_hashed,
+                padding: req.padding,
+                pss_salt_length: req.pss_salt_length,
+                mgf1_hash: req.mgf1_hash,
             }),
         });
         return {
@@ -3044,7 +3055,7 @@ export class RestCryptoClient {
             key_version: wire.key_version,
             signature: wire.signature,
             hash_algorithm: wire.hash_algorithm,
-            timestamp: unixToISO(wire.timestamp),
+            timestamp: signTimestampToISO(wire.timestamp),
         };
     }
     async verify(req) {

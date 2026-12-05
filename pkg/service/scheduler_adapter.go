@@ -16,11 +16,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -162,14 +164,16 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err != nil {
 		return nil, err
 	}
-
 	// A job run by a reserved handler (a platform handler, or a KMS grace
 	// job) is written only by the service that owns the handler: its handler and payload are not
 	// user-editable, and no job is turned into one.
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	if req.Handler != "" || len(req.Payload) > 0 {
+	// A service-managed job filed in the tenant's namespace (the KMS grace
+	// job) also keeps the run time the service gave it; the tenant may still
+	// edit its name, labels and the like.
+	if req.Handler != "" || req.Payload != nil || (tenantID != "" && !req.ExecuteAt.IsZero()) {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
@@ -179,6 +183,10 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 		}
 		if err := schedulerRefuseReservedHandler("UpdateJob", current.Handler); err != nil {
 			return nil, err
+		}
+		if tenantID != "" && !req.ExecuteAt.IsZero() && current.Handler == schedulerhandlers.HandlerKMSGracePeriod {
+			return nil, NewError(errors.ErrForbidden, "scheduler.UpdateJob",
+				"the handler, payload and run time of a service-managed job cannot be changed by a tenant")
 		}
 	}
 
@@ -319,6 +327,13 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 	// Enforce tenant access on the returned job
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, "TriggerJob"); err != nil {
 		return nil, err
+	}
+
+	// The KMS service runs a grace job at the deadline it set; a tenant
+	// cannot run it early, as UpdateJob cannot change its run time.
+	if tenantID != "" && job.Handler == schedulerhandlers.HandlerKMSGracePeriod && time.Now().Before(job.ExecuteAt) {
+		return nil, NewError(errors.ErrForbidden, "scheduler.TriggerJob",
+			"a service-managed job cannot be triggered by a tenant before its run time")
 	}
 
 	if err := a.scheduler.TriggerJob(ctx, req.JobID, tenantID); err != nil {
@@ -550,6 +565,10 @@ func schedulerRefuseReservedHandler(operation, handler string) error {
 		"jobs of handler "+handler+" are written only by the service that owns it")
 }
 
+// maxGracePeriodVersionPages bounds the pages GetCompletedGracePeriodVersions
+// reads; a scheduler that pages past it is refused.
+const maxGracePeriodVersionPages = 10000
+
 // GetCompletedGracePeriodVersions queries the Raft-replicated scheduler storage
 // for completed grace period jobs matching the given key ID. This provides
 // cross-node visibility since scheduler storage is read via SyncRead.
@@ -560,26 +579,43 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 		Limit:   100,
 	}
 	// A tenant's grace jobs are filed in its own namespace (see RotateKey).
-	if tenantID, ok := tenantctx.Lookup(ctx); ok {
-		query.OwnerID = schedulerEngineTenant(tenantID)
-	}
-
-	jobs, _, err := a.scheduler.ListJobsWithCursor(ctx, query)
+	ownerID, err := schedulerTenantResolveID(ctx, "grace_period.completed", "")
 	if err != nil {
 		return nil, err
 	}
+	query.OwnerID = ownerID
 
+	// Read every page: the key's job may follow other keys' jobs. A cursor
+	// that repeats, or more pages than the cap, is an error: the caller
+	// fails closed rather than waiting on a scheduler that never ends.
 	result := make(map[uint64]time.Time)
-	for _, job := range jobs {
-		var payload gracePeriodPayload
-		if json.Unmarshal(job.Payload, &payload) != nil {
-			continue
+	seen := make(map[string]struct{})
+	for pages := 0; ; pages++ {
+		if pages >= maxGracePeriodVersionPages {
+			return nil, fmt.Errorf("grace-period version lookup exceeded %d pages", maxGracePeriodVersionPages)
 		}
-		if payload.KeyID == keyID {
-			result[payload.Version] = job.LastRun
+		jobs, next, err := a.scheduler.ListJobsWithCursor(ctx, query)
+		if err != nil {
+			return nil, err
 		}
+		for _, job := range jobs {
+			var payload gracePeriodPayload
+			if json.Unmarshal(job.Payload, &payload) != nil {
+				continue
+			}
+			if payload.KeyID == keyID {
+				result[payload.Version] = job.LastRun
+			}
+		}
+		if next == "" || len(jobs) == 0 {
+			return result, nil
+		}
+		if _, repeated := seen[next]; repeated {
+			return nil, fmt.Errorf("grace-period version lookup: scheduler repeated cursor %q", next)
+		}
+		seen[next] = struct{}{}
+		query.Cursor = next
 	}
-	return result, nil
 }
 
 // Compile-time interface satisfaction checks.

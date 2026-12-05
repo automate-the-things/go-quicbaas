@@ -674,6 +674,16 @@ const (
 	KeyStatusCompromised     = pkgservice.KeyStatusCompromised
 )
 
+// SignaturePadding constants.
+const (
+	SignaturePaddingPKCS1v15 = pkgservice.SignaturePaddingPKCS1v15
+	SignaturePaddingPSS      = pkgservice.SignaturePaddingPSS
+)
+
+// PSSSaltLengthAuto as a sign request's PSSSaltLength lets the signer choose
+// the RSA-PSS salt length.
+const PSSSaltLengthAuto = pkgservice.PSSSaltLengthAuto
+
 // HashAlgorithm constants.
 const (
 	HashAlgSHA256     = pkgservice.HashAlgSHA256
@@ -838,6 +848,7 @@ type (
 	GenerateWrappedDataKeyRequest  = pkgservice.GenerateWrappedDataKeyRequest
 	GenerateWrappedDataKeyResponse = pkgservice.GenerateWrappedDataKeyResponse
 	SignRequest                    = pkgservice.SignRequest
+	SignaturePadding               = pkgservice.SignaturePadding
 	SignResponse                   = pkgservice.SignResponse
 	VerifyRequest                  = pkgservice.VerifyRequest
 	VerifyResponse                 = pkgservice.VerifyResponse

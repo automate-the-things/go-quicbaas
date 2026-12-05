@@ -1225,6 +1225,117 @@ func (kb *XKMSBackend) Sign(ctx context.Context, keyID string, digest []byte, al
 	return sig, nil
 }
 
+// pssBackendSupported reports whether a backend type is verified to honor
+// both the RSA-PSS padding and the requested salt length. Only the software
+// backend is. PKCS#11 stays refused until a signature-verifying PKCS#11 test
+// exists. Other backends at the pinned go-xkms drop the padding (TPM2, GCP
+// KMS) or the salt length (AWS KMS, Azure Key Vault, Vault), or are not
+// verified, so they are refused rather than returning a signature the caller
+// did not ask for. Widening this list waits for a go-xkms change plus a
+// per-backend verification test.
+func pssBackendSupported(bt config.BackendType) bool {
+	switch bt {
+	case config.BackendTypeSoftware:
+		return true
+	default:
+		return false
+	}
+}
+
+// pssSaltLengthAuto is the wire salt length that lets the signer choose; it
+// matches service.PSSSaltLengthAuto (pkg/kms does not import pkg/service).
+const pssSaltLengthAuto = -1
+
+// pssSaltLengthOption maps a wire salt length to the rsa.PSSOptions value:
+// 0 is rsa.PSSSaltLengthEqualsHash, pssSaltLengthAuto is
+// rsa.PSSSaltLengthAuto, a positive value is kept and any other negative
+// value is refused with ErrPSSSaltLength.
+func pssSaltLengthOption(saltLength int) (int, error) {
+	switch {
+	case saltLength == 0:
+		return rsa.PSSSaltLengthEqualsHash, nil
+	case saltLength == pssSaltLengthAuto:
+		return rsa.PSSSaltLengthAuto, nil
+	case saltLength > 0:
+		return saltLength, nil
+	default:
+		return 0, fmt.Errorf("%w: %d", ErrPSSSaltLength, saltLength)
+	}
+}
+
+// SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
+// A saltLength of 0 means the salt length equals the hash length, -1 lets the
+// signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
+// refused with ErrPSSSaltLength. Non-RSA keys, and backends
+// pssBackendSupported does not list, are refused with ErrPSSNotSupported.
+// It signs with the key's current version (the base key until RotateKey adds
+// a version) and returns that version.
+func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
+	salt, err := pssSaltLengthOption(saltLength)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if !kb.IsAvailable(ctx) {
+		return nil, 0, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.SignPSS", keyID); err != nil {
+		return nil, 0, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, 0, api.NewKeyMetadataRetrievalError("XKMSBackend.SignPSS", err)
+	}
+	// PSS is an RSA scheme: refuse any other key before a signer is looked
+	// up, since an unknown algorithm would otherwise resolve to the RSA
+	// signing identity of the same name.
+	if kb.isSymmetricAlgorithm(meta.Algorithm) || !strings.HasPrefix(strings.ToUpper(meta.Algorithm), "RSA") {
+		return nil, 0, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
+	}
+
+	// Sign with the key's current version, so a rotated key keeps signing
+	// and its retired versions can be disabled.
+	version := meta.Version
+	if version < 1 {
+		version = 1
+	}
+	// The backend check follows key resolution so that a missing key is
+	// reported as missing on every backend. Nothing is signed on such a
+	// backend, so resolving ownership alone is enough there.
+	if !pssBackendSupported(kb.backendType) {
+		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
+			return nil, 0, err
+		}
+		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
+	}
+
+	// The ownership proof and the signature use the same signer instance.
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	pub, ok := signer.Public().(*rsa.PublicKey)
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
+	}
+	// Caller errors are reported as such, not as signing failures.
+	if saltLength > 0 && saltLength > pub.Size()-hash.Size()-2 {
+		return nil, 0, fmt.Errorf("%w: %d is too long for a %d-bit key and %s", ErrPSSSaltLength, saltLength, pub.N.BitLen(), hash)
+	}
+	if len(digest) != hash.Size() {
+		return nil, 0, fmt.Errorf("%w: got %d bytes, %s needs %d", ErrPSSDigestLength, len(digest), hash, hash.Size())
+	}
+
+	sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: salt, Hash: hash})
+	if err != nil {
+		return nil, 0, api.NewSigningOperationError("XKMSBackend.SignPSS", err)
+	}
+
+	return sig, version, nil
+}
+
 // Verify verifies a digital signature.
 // The digest parameter is expected to be a pre-hashed value.
 func (kb *XKMSBackend) Verify(ctx context.Context, keyID string, digest, signature []byte, algorithm string) (bool, error) {
@@ -1334,6 +1445,41 @@ func (kb *XKMSBackend) ExportPublicKey(ctx context.Context, keyID string) ([]byt
 		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKey", err)
 	}
 
+	return derBytes, nil
+}
+
+// ExportPublicKeyVersion exports the DER-encoded public key of one version of
+// an asymmetric key: version 1 is the base key, a later version the material
+// RotateKey created. A version above the key's current version, or one this
+// backend does not own as keyID's version, is ErrKeyNotFound.
+func (kb *XKMSBackend) ExportPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error) {
+	if !kb.IsAvailable(ctx) {
+		return nil, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.ExportPublicKeyVersion", keyID); err != nil {
+		return nil, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return nil, ErrKeyNotFound
+	}
+	if kb.isSymmetricAlgorithm(meta.Algorithm) {
+		return nil, api.NewNoPublicComponentError("XKMSBackend.ExportPublicKeyVersion")
+	}
+
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+
+	derBytes, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
 	return derBytes, nil
 }
 

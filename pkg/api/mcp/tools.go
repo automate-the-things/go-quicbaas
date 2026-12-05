@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -1578,6 +1579,97 @@ func getStrictBool(args map[string]interface{}, key string) (bool, error) {
 	v, ok := raw.(bool)
 	if !ok {
 		return false, &BoolArgError{Arg: key}
+	}
+	return v, nil
+}
+
+// strictIntArgError reports a tool argument that must be an integer but is not:
+// a fractional, non-finite or out-of-range number, a non-numeric string, or
+// a value of another type. It maps to an invalid-input error.
+type strictIntArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictIntArgError) Error() string {
+	return "mcp: " + e.Arg + " must be an integer"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictIntArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictInt reads an integer argument without truncating or zeroing an
+// invalid value. An absent key returns 0. A JSON number must be finite,
+// whole and within int range; a string must parse as a base-10 integer.
+// Any other value returns a strictIntArgError.
+func getStrictInt(args map[string]interface{}, key string) (int, error) {
+	raw, present := args[key]
+	if !present {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) ||
+			v < float64(math.MinInt) || v >= float64(math.MaxInt) {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case uint64:
+		n, err := conv.SafeUint64ToInt(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	case string:
+		if v == "" {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	default:
+		return 0, &strictIntArgError{Arg: key}
+	}
+}
+
+// strictStringArgError reports a tool argument that must be a string but is a value
+// of another type. It maps to an invalid-input error.
+type strictStringArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictStringArgError) Error() string {
+	return "mcp: " + e.Arg + " must be a string"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictStringArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictString reads a string argument without zeroing a value of another
+// type. An absent key or a JSON null returns "". Any other non-string value
+// returns a strictStringArgError.
+func getStrictString(args map[string]interface{}, key string) (string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", &strictStringArgError{Arg: key}
 	}
 	return v, nil
 }

@@ -5,6 +5,7 @@ package crypto
 
 import (
 	"context"
+	"encoding/base64"
 	"testing"
 
 	svc "github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -477,6 +478,153 @@ func TestClient_Sign(t *testing.T) {
 		})
 	}
 }
+
+func TestClient_Sign_PSSFields(t *testing.T) {
+	tests := []struct {
+		name     string
+		req      *SignRequest
+		wantPad  svc.SignaturePadding
+		wantSalt int
+		wantMGF1 svc.HashAlgorithm
+	}{
+		{
+			name:     "PSS with salt and MGF1",
+			req:      &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA384, Padding: svc.SignaturePaddingPSS, PSSSaltLength: 48, MGF1Hash: ptrHashAlg(HashSHA384)},
+			wantPad:  svc.SignaturePaddingPSS,
+			wantSalt: 48,
+			wantMGF1: svc.HashAlgSHA384,
+		},
+		{
+			name: "defaults stay empty",
+			req:  &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA256},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured *svc.SignRequest
+			mockT := &mockTransport{
+				requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					r, ok := req.(*svc.SignRequest)
+					if !ok {
+						t.Fatalf("expected *service.SignRequest, got %T", req)
+					}
+					captured = r
+					return &SignResponse{Signature: []byte("sig"), KeyVersion: 1}, nil
+				},
+			}
+			if _, err := NewClient(mockT).Sign(context.Background(), tc.req); err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			if captured == nil {
+				t.Fatal("transport request was not captured")
+			}
+			if captured.Padding != tc.wantPad {
+				t.Errorf("Padding = %q, want %q", captured.Padding, tc.wantPad)
+			}
+			if captured.PSSSaltLength != tc.wantSalt {
+				t.Errorf("PSSSaltLength = %d, want %d", captured.PSSSaltLength, tc.wantSalt)
+			}
+			if captured.MGF1Hash != tc.wantMGF1 {
+				t.Errorf("MGF1Hash = %q, want %q", captured.MGF1Hash, tc.wantMGF1)
+			}
+		})
+	}
+}
+
+// TestClient_Sign_MapResponse proves Sign decodes the generic map the MCP
+// transport returns, with the signature base64-encoded.
+func TestClient_Sign_MapResponse(t *testing.T) {
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			return map[string]interface{}{
+				"key_id":         "k",
+				"key_version":    float64(2),
+				"signature":      base64.StdEncoding.EncodeToString([]byte("map-sig")),
+				"hash_algorithm": "SHA256",
+			}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA256})
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	if string(resp.Signature) != "map-sig" {
+		t.Errorf("Signature = %q, want %q", resp.Signature, "map-sig")
+	}
+	if resp.KeyVersion != 2 {
+		t.Errorf("KeyVersion = %d, want 2", resp.KeyVersion)
+	}
+}
+
+// A response without a signature is an error, never an empty signature.
+func TestClient_Sign_RefusesEmptySignature(t *testing.T) {
+	responses := map[string]interface{}{
+		"map without signature":    map[string]interface{}{"key_id": "k", "key_version": float64(1)},
+		"map with nil signature":   map[string]interface{}{"key_id": "k", "signature": nil},
+		"map with empty signature": map[string]interface{}{"key_id": "k", "signature": ""},
+		"SDK response":             &SignResponse{KeyVersion: 1},
+	}
+	for name, reply := range responses {
+		t.Run(name, func(t *testing.T) {
+			mockT := &mockTransport{
+				requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					return reply, nil
+				},
+			}
+			resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{KeyID: "k", Data: []byte("d"), HashAlg: HashSHA256})
+			if err == nil {
+				t.Fatalf("Sign: no error, response %+v", resp)
+			}
+			if resp != nil {
+				t.Errorf("response = %+v, want nil", resp)
+			}
+		})
+	}
+}
+
+func TestClient_Sign_RejectsUnknownMGF1Hash(t *testing.T) {
+	calls := 0
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			calls++
+			return &SignResponse{Signature: []byte("sig"), KeyVersion: 1}, nil
+		},
+	}
+	client := NewClient(mockT)
+
+	_, err := client.Sign(context.Background(), &SignRequest{
+		KeyID:    "k",
+		Data:     []byte("d"),
+		HashAlg:  HashSHA256,
+		Padding:  svc.SignaturePaddingPSS,
+		MGF1Hash: ptrHashAlg(HashAlgorithm(999)),
+	})
+	if err == nil {
+		t.Fatal("expected an error for an unknown MGF1 hash")
+	}
+	if !errors.IsInvalidInput(err) {
+		t.Errorf("expected an invalid-input error, got %v", err)
+	}
+	if calls != 0 {
+		t.Errorf("transport called %d times, want 0", calls)
+	}
+
+	if _, err := client.Sign(context.Background(), &SignRequest{
+		KeyID:    "k",
+		Data:     []byte("d"),
+		HashAlg:  HashSHA256,
+		Padding:  svc.SignaturePaddingPSS,
+		MGF1Hash: ptrHashAlg(HashSHA384),
+	}); err != nil {
+		t.Fatalf("Sign with MGF1 SHA-384: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("transport called %d times, want 1", calls)
+	}
+}
+
+func ptrHashAlg(h HashAlgorithm) *HashAlgorithm { return &h }
 
 func TestClient_Verify_Validation(t *testing.T) {
 	mockT := &mockTransport{

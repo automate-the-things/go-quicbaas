@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -465,6 +466,17 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 
 	// Extract tenant context for multi-tenant isolation
 	tenantID, err := prepareTenantContext(ctx)
+
+	// In the system namespace a name is used unscoped, so a "tenant/..."
+	// name would address another tenant's keys and is refused, as it is
+	// when no tenant resolves. Inside a tenant the name is stored under the
+	// tenant's own prefix.
+	if strings.HasPrefix(req.Name, kmsTenantKeyPrefix) && (err != nil || qrdbsdk.IsSystemTenant(tenantID)) {
+		if k.metrics != nil {
+			k.metrics.errorsByType.With("invalid_input", "generate_key").Inc()
+		}
+		return nil, NewError(errors.ErrInvalidInput, "kms.GenerateKey", "key name uses the reserved tenant namespace")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -959,11 +971,30 @@ func (k *kmsServiceImpl) GetPublicKey(ctx context.Context, req *GetPublicKeyRequ
 		algorithm = km.Algorithm
 	}
 
+	// A requested version returns that version's public key, so a signature
+	// verifies with the key of the version that made it. Version 0 is the
+	// base key, as PKCS#1 v1.5 Sign, Verify and ExportPublicKey use it.
+	respVersion := currentVersion
+	if req.Version > 0 {
+		if req.Version > currentVersion {
+			return nil, NewError(errors.ErrNotFound, "kms.GetPublicKey", "key version not found")
+		}
+		if exporter, ok := k.kmsManager.(interfaces.PublicKeyVersionExporter); ok {
+			publicKeyBytes, err = exporter.GetPublicKeyVersion(ctx, scopedKeyID, conv.ClampUint64ToInt(req.Version))
+			if err != nil {
+				return nil, WrapError(err, managerErrorCode(err, errors.ErrNotFound), "kms.GetPublicKey", "failed to get public key version")
+			}
+		} else if req.Version != 1 {
+			return nil, NewError(errors.ErrInvalidInput, "kms.GetPublicKey", "this key manager does not export key versions")
+		}
+		respVersion = req.Version
+	}
+
 	resp := &GetPublicKeyResponse{
 		KeyID:     req.KeyID,
 		PublicKey: publicKeyBytes,
 		Algorithm: algorithm,
-		Version:   currentVersion,
+		Version:   respVersion,
 		Timestamp: time.Now(),
 	}
 
@@ -2442,6 +2473,65 @@ func (k *kmsServiceImpl) getVersionStatus(ctx context.Context, keyID string, ver
 	}
 
 	return "", nil // No explicit status, use default
+}
+
+// getVersionStatusChecked looks up a version's status like getVersionStatus
+// (cache, KV store, scheduler history), but reports a failed lookup instead
+// of treating it as "no status": a KV read error other than not-found, a
+// stored value that does not decode, and a scheduler query error each return
+// an ErrStorage error. A confirmed absence returns "", nil.
+func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID string, version uint64) (KeyStatus, error) {
+	const op = "kms.getVersionStatus"
+	const msg = "read key version status"
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+
+	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
+	if info, ok := k.versionStatus.Load(cacheKey); ok {
+		if vsi, ok := info.(*versionStatusInfo); ok {
+			return vsi.Status, nil
+		}
+	}
+
+	if k.kvStore != nil {
+		data, err := k.kvStore.Get(ctx, versionStatusKey(keyID, version))
+		if err != nil && !errors.IsNotFound(err) {
+			return "", WrapError(err, errors.ErrStorage, op, msg)
+		}
+		if err == nil && len(data) > 0 {
+			var ps persistedVersionStatus
+			if err := json.Unmarshal(data, &ps); err != nil {
+				return "", WrapError(err, errors.ErrStorage, op, msg)
+			}
+			status := KeyStatus(ps.Status)
+			var disabledAt *time.Time
+			if ps.DisabledAt != 0 {
+				t := time.Unix(0, ps.DisabledAt)
+				disabledAt = &t
+			}
+			k.versionStatus.Store(cacheKey, &versionStatusInfo{Status: status, DisabledAt: disabledAt})
+			return status, nil
+		}
+	}
+
+	if querier, ok := k.scheduler.(KMSSchedulerQuerier); ok {
+		versions, err := querier.GetCompletedGracePeriodVersions(ctx, keyID)
+		if err != nil {
+			return "", WrapError(err, errors.ErrStorage, op, msg)
+		}
+		if completedAt, found := versions[version]; found {
+			k.versionStatus.Store(cacheKey, &versionStatusInfo{Status: KeyStatusDisabled, DisabledAt: &completedAt})
+			return KeyStatusDisabled, nil
+		}
+	}
+
+	return "", nil
 }
 
 // versionStatusKey returns the KVStore key for a version status entry.

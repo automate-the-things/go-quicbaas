@@ -15,6 +15,7 @@ package crypto
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -102,6 +103,17 @@ type SignRequest struct {
 	Data      []byte
 	HashAlg   HashAlgorithm
 	PreHashed bool // When true, Data is already a hash digest (e.g., from crypto.Signer)
+
+	// Padding selects the RSA signature padding; empty means PKCS#1 v1.5.
+	Padding service.SignaturePadding
+	// PSSSaltLength is the RSA-PSS salt length in bytes; 0 means equal to
+	// the hash length and service.PSSSaltLengthAuto (-1) lets the server's
+	// signer choose. Only valid with service.SignaturePaddingPSS.
+	PSSSaltLength int
+	// MGF1Hash is the RSA-PSS MGF1 hash; nil means the signing hash. When set
+	// it must equal HashAlg. A pointer because HashAlgorithm's zero value is
+	// SHA-256. Only valid with service.SignaturePaddingPSS.
+	MGF1Hash *HashAlgorithm
 }
 
 // HashAlgorithm represents the hash algorithm for signing.
@@ -419,6 +431,11 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 		Message:       req.Data,
 		HashAlgorithm: hashAlgToServiceHashAlg(req.HashAlg),
 		PreHashed:     req.PreHashed,
+		Padding:       req.Padding,
+		PSSSaltLength: req.PSSSaltLength,
+	}
+	if req.MGF1Hash != nil {
+		svcReq.MGF1Hash = hashAlgToServiceHashAlg(*req.MGF1Hash)
 	}
 
 	resp, err := c.transport.Request(ctx, serviceName, "Sign", svcReq)
@@ -431,17 +448,38 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 	}
 
 	// Handle both SDK and service response types
+	var out *SignResponse
 	switch r := resp.(type) {
 	case *SignResponse:
-		return r, nil
+		out = r
 	case *service.SignResponse:
-		return &SignResponse{
+		out = &SignResponse{
 			Signature:  r.Signature,
 			KeyVersion: int(r.KeyVersion),
-		}, nil
+		}
+	case map[string]interface{}:
+		// The MCP transport returns the tool result as a generic map; the
+		// signature in it is base64, as encoding/json writes []byte.
+		raw, err := json.Marshal(r)
+		if err != nil {
+			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
+		}
+		var decoded service.SignResponse
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
+		}
+		out = &SignResponse{
+			Signature:  decoded.Signature,
+			KeyVersion: int(decoded.KeyVersion),
+		}
 	default:
 		return nil, errors.NewInternal("crypto.Sign", "invalid response type")
 	}
+	// A response without a signature is never returned as a signature.
+	if len(out.Signature) == 0 {
+		return nil, errors.NewInternal("crypto.Sign", "response has no signature")
+	}
+	return out, nil
 }
 
 // Verify verifies a signature using the specified key.
@@ -940,6 +978,16 @@ func validateSignRequest(req *SignRequest) error {
 	default:
 		return errors.NewInvalidInput("crypto.Sign", "invalid hash algorithm").
 			WithContext("hash_algorithm", int(req.HashAlg))
+	}
+
+	if req.MGF1Hash != nil {
+		switch *req.MGF1Hash {
+		case HashSHA256, HashSHA384, HashSHA512:
+			// Valid MGF1 hash algorithms
+		default:
+			return errors.NewInvalidInput("crypto.Sign", "invalid MGF1 hash algorithm").
+				WithContext("mgf1_hash", int(*req.MGF1Hash))
+		}
 	}
 
 	return nil
