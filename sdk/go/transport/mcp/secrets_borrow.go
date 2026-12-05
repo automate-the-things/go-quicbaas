@@ -37,3 +37,21 @@ func newSecretsGetDataUnsupportedError() error {
 	return errors.New(errors.CodeUnimplemented, "mcp.secrets.GetWithBytes",
 		"protected secret reads are not supported by the MCP transport: MCP delivers tool results as text strings, so the secret could not be kept out of unprotected memory")
 }
+
+// secretsEnsureMethod is the generate-on-first-access method the MCP
+// transport refuses.
+const secretsEnsureMethod = "Ensure"
+
+// isSecretsEnsure reports whether service/method is the secrets Ensure the
+// MCP transport refuses.
+func isSecretsEnsure(service, method string) bool {
+	return service == "quicbaas.Secrets" && method == secretsEnsureMethod
+}
+
+// newSecretsEnsureUnsupportedError is returned before any I/O for Ensure:
+// the server would store the secret, and its value would come back as a tool
+// result string that could not be wiped.
+func newSecretsEnsureUnsupportedError() error {
+	return errors.New(errors.CodeUnimplemented, "mcp.secrets.Ensure",
+		"generate-on-first-access is not supported by the MCP transport: MCP delivers tool results as text strings, so the generated secret could not be kept out of unprotected memory")
+}
