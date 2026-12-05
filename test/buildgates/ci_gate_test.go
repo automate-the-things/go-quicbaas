@@ -349,13 +349,13 @@ func TestCIGateFailureIssue_RefusesWhatItMustRefuse(t *testing.T) {
 		t.Fatalf("ci.yml itself has problems: %v", p)
 	}
 	const (
-		gateNeedsLine = "    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]\n"
-		callerNeeds   = "    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, ci-gate]\n"
+		gateNeedsLine = "    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks]\n"
+		callerNeeds   = "    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks, ci-gate]\n"
 		callerUses    = "    uses: " + failureIssueWorkflow + "\n"
 		callerIf      = "    if: " + failureIssueIf + "\n"
 	)
 	for _, c := range []struct{ name, old, new, want string }{
-		{"gate needs failure-issue", gateNeedsLine, strings.Replace(gateNeedsLine, "integration]", "integration, failure-issue]", 1), "job failure-issue is in ci-gate's needs"},
+		{"gate needs failure-issue", gateNeedsLine, strings.Replace(gateNeedsLine, "gitleaks]", "gitleaks, failure-issue]", 1), "job failure-issue is in ci-gate's needs"},
 		{"failure-issue does not need ci-gate", callerNeeds, strings.Replace(callerNeeds, ", ci-gate]", "]", 1), "job failure-issue: needs"},
 		{"failure-issue misses a job", callerNeeds, strings.Replace(callerNeeds, " lint-gates,", "", 1), "job failure-issue: needs"},
 		{"failure-issue needs a job twice", callerNeeds, strings.Replace(callerNeeds, ", ci-gate]", ", ci-gate, lint]", 1), "job failure-issue: needs"},
