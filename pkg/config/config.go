@@ -494,6 +494,7 @@ type Config struct {
 	Storage       StorageConfig       `mapstructure:"storage"`
 	Security      SecurityConfig      `mapstructure:"security"`
 	Auth          AuthConfig          `mapstructure:"auth"`
+	Services      ServicesConfig      `mapstructure:"services"`
 	IAM           IAMConfig           `mapstructure:"iam"`
 	Backup        BackupConfig        `mapstructure:"backup"`
 	ObjectStorage ObjectStorageConfig `mapstructure:"object_storage"`
