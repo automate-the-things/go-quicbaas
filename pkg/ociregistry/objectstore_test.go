@@ -14,6 +14,7 @@
 package ociregistry
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"path/filepath"
@@ -112,7 +113,24 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	require.Len(t, resp.Objects, 1)
 	k, err := catalog.ParseKey(resp.Objects[0].Key)
 	require.NoError(t, err, "catalog key %q", resp.Objects[0].Key)
-	require.NoError(t, cat.DB().Set(k.CatalogKey(), []byte("not json{"), pebble.Sync))
+	// The first ListReferrers read the signature through GetObject, which
+	// updates the record's access time in a background goroutine. Under
+	// -race that write can land after the corruption below and restore a
+	// valid record, so corrupt it again until it stays corrupted.
+	corrupt := []byte("not json{")
+	settled := false
+	for range 50 {
+		require.NoError(t, cat.DB().Set(k.CatalogKey(), corrupt, pebble.Sync))
+		time.Sleep(10 * time.Millisecond)
+		val, closer, err := cat.DB().Get(k.CatalogKey())
+		require.NoError(t, err)
+		settled = bytes.Equal(val, corrupt)
+		require.NoError(t, closer.Close())
+		if settled {
+			break
+		}
+	}
+	require.True(t, settled, "the catalog record was rewritten after every corruption")
 
 	if got, err := reg.ListReferrers(ctx, "apps/web", subject, ""); err == nil {
 		t.Errorf("ListReferrers with an unreadable catalog entry = %+v, want an error", got)
