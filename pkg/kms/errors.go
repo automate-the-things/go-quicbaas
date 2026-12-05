@@ -85,6 +85,10 @@ var (
 	// size of the named hash.
 	ErrPSSDigestLength = errors.New("RSA-PSS digest length does not match the hash")
 
+	// ErrPSSHash indicates an RSA-PSS hash other than SHA-256, SHA-384 or
+	// SHA-512.
+	ErrPSSHash = errors.New("unsupported RSA-PSS hash")
+
 	// ErrSignatureEmpty indicates signature is empty.
 	ErrSignatureEmpty = errors.New("signature cannot be empty")
 

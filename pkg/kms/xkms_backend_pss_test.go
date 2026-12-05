@@ -430,6 +430,32 @@ func TestXKMSBackend_RotateKey_ConcurrentWithSignPSS(t *testing.T) {
 	assert.Equal(t, 1+rotations, meta.Version)
 }
 
+// Both SignPSS methods refuse a hash other than SHA-256/384/512 with
+// ErrPSSHash instead of panicking in hash.Size.
+func TestSignPSS_RefusesUnsupportedHash(t *testing.T) {
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-hash"
+	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+	require.NoError(t, err)
+	svc := &KMSService{}
+	digest := make([]byte, 32)
+
+	for _, h := range []crypto.Hash{crypto.Hash(0), crypto.MD5, crypto.Hash(99)} {
+		require.NotPanics(t, func() {
+			_, _, err := kb.SignPSS(ctx, id, digest, h, 0)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrPSSHash), "backend, hash %d: got %v", uint(h), err)
+		})
+		require.NotPanics(t, func() {
+			_, _, err := svc.SignPSS(ctx, id, digest, h, 0)
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrPSSHash), "service, hash %d: got %v", uint(h), err)
+		})
+	}
+}
+
 // SignPSS proves ownership with the signer it signs with: an owned tenant
 // key signs, and a key whose material was replaced natively after the claim
 // is not found.
