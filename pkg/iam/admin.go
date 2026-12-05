@@ -17,7 +17,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,9 +193,10 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 		return nil, api.NewOperationFailedError("create assignment", err)
 	}
 
-	// Audit log
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log. A grant with no record of who made it must not stand.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: now,
 		Action:    "admin.assignment.create",
 		EventType: AuditEventUserManagement,
@@ -211,7 +214,13 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 			"admin_role":     string(opts.AdminRole),
 			"tenant_ids":     opts.TenantIDs,
 		},
-	})
+	}); err != nil {
+		auditErr := api.NewOperationFailedError("audit admin.assignment.create", err)
+		if rbErr := m.adminStorage.DeleteAssignment(ctx, assignment.ID); rbErr != nil {
+			return nil, errors.Join(auditErr, rbErr)
+		}
+		return nil, auditErr
+	}
 
 	return assignment, nil
 }
@@ -265,6 +274,11 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		}
 	}
 
+	// Snapshot before the updates change the assignment in place, so a
+	// failed audit write can restore it.
+	prev := *assignment
+	prev.Metadata = maps.Clone(assignment.Metadata)
+
 	// Apply updates
 	if opts.AdminRole != nil {
 		if !IsValidAdminRole(*opts.AdminRole) {
@@ -314,9 +328,11 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		return nil, api.NewOperationFailedError("update assignment", err)
 	}
 
-	// Audit log
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log. A change with no record must not stand: restore the
+	// assignment as it was before the update.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: time.Now().UTC(),
 		Action:    "admin.assignment.update",
 		EventType: AuditEventUserManagement,
@@ -329,7 +345,13 @@ func (m *AdminManager) updateAssignment(ctx context.Context, id string, opts Upd
 		Details: map[string]interface{}{
 			"user_id": assignment.UserID,
 		},
-	})
+	}); err != nil {
+		auditErr := api.NewOperationFailedError("audit admin.assignment.update", err)
+		if rbErr := m.adminStorage.UpdateAssignment(ctx, &prev); rbErr != nil {
+			return nil, errors.Join(auditErr, rbErr)
+		}
+		return nil, auditErr
+	}
 
 	return assignment, nil
 }
@@ -376,9 +398,11 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 		return api.NewOperationFailedError("delete assignment", err)
 	}
 
-	// Audit log
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log. A revocation with no record must not stand: put the
+	// assignment back.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:        auditID,
+		TenantID:  SystemTenantID, // admin assignments are control-plane records
 		Timestamp: time.Now().UTC(),
 		Action:    "admin.assignment.delete",
 		EventType: AuditEventUserManagement,
@@ -392,7 +416,13 @@ func (m *AdminManager) deleteAssignment(ctx context.Context, id string, check fu
 			"user_id":    assignment.UserID,
 			"admin_role": string(assignment.AdminRole),
 		},
-	})
+	}); err != nil {
+		auditErr := api.NewOperationFailedError("audit admin.assignment.delete", err)
+		if rbErr := m.adminStorage.CreateAssignment(ctx, assignment); rbErr != nil {
+			return errors.Join(auditErr, rbErr)
+		}
+		return auditErr
+	}
 
 	return nil
 }
@@ -436,7 +466,13 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 	// Track if any assignments were skipped due to expiration
 	hasExpiredAssignments := false
 
-	// Check each assignment for the required permission
+	// First pass: collect the applicable assignments (active, unexpired,
+	// tenant- and resource-matching) and deny if ANY of them denies the
+	// permission. Storage returns assignments in no fixed order, so a
+	// denial must be found before any grant is honoured; otherwise the
+	// decision would depend on which assignment happened to be visited
+	// first.
+	applicable := make([]*AdminAssignment, 0, len(assignments))
 	for _, assignment := range assignments {
 		// Skip inactive assignments
 		if !assignment.Active {
@@ -495,15 +531,17 @@ func (m *AdminManager) CheckPermission(ctx context.Context, req *AdminCheckReque
 		}
 
 		// Check if permission is explicitly denied
-		for _, deniedPerm := range assignment.DeniedPermissions {
-			if deniedPerm == req.Permission {
-				return &AdminCheckResponse{
-					Allowed: false,
-					Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
-				}, nil
-			}
+		if permissionDenied(assignment.DeniedPermissions, req.Permission) {
+			return &AdminCheckResponse{
+				Allowed: false,
+				Reason:  fmt.Sprintf("permission %s is explicitly denied", req.Permission),
+			}, nil
 		}
+		applicable = append(applicable, assignment)
+	}
 
+	// Second pass: no applicable assignment denies; grant if one grants.
+	for _, assignment := range applicable {
 		// Get permissions for this role
 		rolePerms := GetDefaultPermissions(assignment.AdminRole)
 
@@ -680,8 +718,9 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 		return nil, api.NewOperationFailedError("create impersonation session", err)
 	}
 
-	// Audit log - impersonation session start
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log - impersonation session start. A session with no record of
+	// who opened it must not stay open.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:                     session.AuditLogID,
 		TenantID:               opts.TenantID,
 		Timestamp:              now,
@@ -706,7 +745,13 @@ func (m *AdminManager) StartImpersonation(ctx context.Context, opts *StartImpers
 			"duration":        duration.String(),
 			"expires_at":      session.ExpiresAt.Format(time.RFC3339),
 		},
-	})
+	}); err != nil {
+		auditErr := api.NewOperationFailedError("audit admin.impersonation.start", err)
+		if rbErr := m.impersonationStorage.EndImpersonationSession(ctx, sessionID); rbErr != nil {
+			return nil, errors.Join(auditErr, rbErr)
+		}
+		return nil, auditErr
+	}
 
 	return session, nil
 }
@@ -751,8 +796,10 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 	endTime := time.Now().UTC()
 	duration := endTime.Sub(session.StartedAt)
 
-	// Audit log - impersonation session end with full summary
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log - impersonation session end with full summary. Ending a
+	// session only narrows access, so there is nothing to undo; the caller
+	// still learns the record was not written.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:                     auditID,
 		TenantID:               session.TenantID,
 		Timestamp:              endTime,
@@ -780,7 +827,9 @@ func (m *AdminManager) EndImpersonation(ctx context.Context, sessionID string) e
 			"duration_human":   duration.String(),
 			"operation_count":  session.OperationCount,
 		},
-	})
+	}); err != nil {
+		return api.NewOperationFailedError("audit admin.impersonation.end", err)
+	}
 
 	return nil
 }
@@ -835,8 +884,8 @@ func (m *AdminManager) RecordImpersonatedOperation(ctx context.Context, sessionI
 		auditDetails[k] = v
 	}
 
-	// Audit log the operation
-	m.logAuditEvent(ctx, &AuditEvent{
+	// Audit log the operation; the caller learns when it was not written.
+	if err := m.logAuditEvent(ctx, &AuditEvent{
 		ID:                     auditID,
 		TenantID:               session.TenantID,
 		Timestamp:              time.Now().UTC(),
@@ -854,7 +903,9 @@ func (m *AdminManager) RecordImpersonatedOperation(ctx context.Context, sessionI
 		},
 		Resource: resource,
 		Details:  auditDetails,
-	})
+	}); err != nil {
+		return api.NewOperationFailedError("audit "+operation, err)
+	}
 
 	return nil
 }
@@ -942,9 +993,11 @@ func matchResourcePattern(pattern, resourceID string) bool {
 	return false
 }
 
-// logAuditEvent logs an audit event if an audit logger is configured.
-func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) {
-	if m.auditLogger != nil {
-		_ = m.auditLogger.Log(ctx, event)
+// logAuditEvent logs an audit event if an audit logger is configured and
+// returns the logger's error, so a caller can undo a change it cannot record.
+func (m *AdminManager) logAuditEvent(ctx context.Context, event *AuditEvent) error {
+	if m.auditLogger == nil {
+		return nil
 	}
+	return m.auditLogger.Log(ctx, event)
 }
