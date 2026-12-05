@@ -148,8 +148,8 @@ func TestQRDBMembership_IsTheQRDBClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("qrdbClient: %v", err)
 	}
-	if got, ok := mc.(*qrdbsdk.Client); !ok || got != qc {
-		t.Fatalf("QRDBMembership = %T %p, want the lazily built qrdb client %p", mc, mc, qc)
+	if got, ok := mc.(*qrdbMembershipView); !ok || got.c != qc {
+		t.Fatalf("QRDBMembership = %T %p, want a membership view of the lazily built qrdb client %p", mc, mc, qc)
 	}
 	if mc.NewMembershipReconfigurer() == nil {
 		t.Error("NewMembershipReconfigurer returned nil")
@@ -223,6 +223,23 @@ func (s *stubMVCCService) PutWithLease(_ context.Context, key string, value []by
 
 func (s *stubMVCCService) PutWithLeaseAndMode(ctx context.Context, key string, value []byte, leaseID int64, _ qrdbwritemode.Mode) (*qrdbservice.KeyValue, error) {
 	return s.PutWithLease(ctx, key, value, leaseID)
+}
+
+// The membership client is a membership-only view: it is not the raw qrdb
+// client, so a caller cannot type-assert it back and reach KV or MVCC.
+func TestQRDBMembership_EmbeddedIsNotTheRawClient(t *testing.T) {
+	full := QRDBEmbeddedServicers{
+		KV: stubKVService{}, Admin: stubAdminService{},
+		Lease: &stubLeaseService{}, Watch: &stubWatchService{}, MVCC: &stubMVCCService{},
+	}
+	c := buildEmbeddedQRDBClient(t, full)
+	mc, err := c.QRDBMembership()
+	if err != nil {
+		t.Fatalf("QRDBMembership: %v", err)
+	}
+	if _, ok := mc.(*QRDBClient); ok {
+		t.Fatalf("QRDBMembership returned the raw %T; want a membership-only view", mc)
+	}
 }
 
 func TestQRDBMembership_EmbeddedWithoutLeaseWatchMVCCIsUnimplemented(t *testing.T) {

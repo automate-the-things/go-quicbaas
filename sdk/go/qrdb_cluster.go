@@ -142,7 +142,34 @@ func (c *client) QRDBMembership() (QRDBMembershipClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return qrdbClient, nil
+	return &qrdbMembershipView{c: qrdbClient}, nil
+}
+
+// qrdbMembershipView exposes only the membership methods of the qrdb
+// sub-client: a caller cannot type-assert it back to *QRDBClient and reach
+// the KV or MVCC surface.
+type qrdbMembershipView struct{ c *QRDBClient }
+
+var _ QRDBMembershipClient = (*qrdbMembershipView)(nil)
+
+func (v *qrdbMembershipView) NewMembershipManager(self QRDBRaftMember, shardID uint64, cfg QRDBMembershipConfig, opts ...QRDBMembershipOption) (*QRDBMembershipManager, error) {
+	return v.c.NewMembershipManager(self, shardID, cfg, opts...)
+}
+
+func (v *qrdbMembershipView) NewMembershipStore() QRDBMembershipStore {
+	return v.c.NewMembershipStore()
+}
+
+func (v *qrdbMembershipView) NewMembershipStoreAt(prefix string) QRDBMembershipStore {
+	return v.c.NewMembershipStoreAt(prefix)
+}
+
+func (v *qrdbMembershipView) NewMembershipReconfigurer() QRDBMembershipReconfigurer {
+	return v.c.NewMembershipReconfigurer()
+}
+
+func (v *qrdbMembershipView) NewNodeAdvertiser(self QRDBRaftMember, cfg QRDBAdvertiseConfig, opts ...QRDBAdvertiseOption) (*QRDBNodeAdvertiser, error) {
+	return v.c.NewNodeAdvertiser(self, cfg, opts...)
 }
 
 // qrdbClusterSubClient returns the qrdb client the cluster and membership
