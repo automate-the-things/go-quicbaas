@@ -37,6 +37,7 @@ type fakeSDKEncryptionKMS struct {
 	usages    map[string][]kms.KeyUsage
 	generated int
 	getErr    error
+	emptyGet  bool // GetKey answers (nil, nil)
 	genReqs   []kms.GenerateKeyRequest
 }
 
@@ -47,6 +48,9 @@ func newFakeSDKEncryptionKMS() *fakeSDKEncryptionKMS {
 func (f *fakeSDKEncryptionKMS) GetKey(_ context.Context, keyID string) (*kms.KeyInfo, error) {
 	if f.getErr != nil {
 		return nil, f.getErr
+	}
+	if f.emptyGet {
+		return nil, nil
 	}
 	if _, ok := f.keys[keyID]; !ok {
 		return nil, sdkerrors.NewNotFound("GetKey", "key "+keyID+" not found")
@@ -281,6 +285,29 @@ func TestSDKKMSClient_InternalLookupFailureCreatesNoKey(t *testing.T) {
 	}
 	if fake.generated != 0 {
 		t.Fatalf("generated = %d after a failed lookup, want 0", fake.generated)
+	}
+}
+
+func TestSDKKMSClient_EmptyLookupReplyCreatesNoKey(t *testing.T) {
+	client, fake := newTestSDKKMSClient(t)
+	fake.emptyGet = true
+	_, err := client.GetKey(context.Background(), "img-key")
+	if err == nil {
+		t.Fatal("GetKey accepted an empty KMS reply")
+	}
+	var notFound KeyNotFoundError
+	if errors.As(err, &notFound) {
+		t.Fatalf("GetKey(empty reply) = %v, want a protocol error, not a missing key", err)
+	}
+	enc, err := NewImageEncryptor(client)
+	if err != nil {
+		t.Fatalf("NewImageEncryptor: %v", err)
+	}
+	if _, err := enc.EncryptImage(context.Background(), createTestImage(t), "img-key"); err == nil {
+		t.Fatal("EncryptImage succeeded on an empty key lookup")
+	}
+	if fake.generated != 0 {
+		t.Fatalf("generated = %d after an empty lookup, want 0", fake.generated)
 	}
 }
 

@@ -35,6 +35,8 @@ type mockKMSClient struct {
 	decErr  error
 	// missLookups is how many GetKey calls report a held key as missing.
 	missLookups int
+	// emptyLookup makes GetKey answer (nil, nil).
+	emptyLookup bool
 }
 
 func newMockKMSClient() *mockKMSClient {
@@ -75,6 +77,9 @@ func (m *mockKMSClient) GenerateKey(ctx context.Context, name, algorithm string,
 func (m *mockKMSClient) GetKey(ctx context.Context, keyID string) (*KeyInfo, error) {
 	if m.getErr != nil {
 		return nil, m.getErr
+	}
+	if m.emptyLookup {
+		return nil, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -323,6 +328,23 @@ func TestEncryptImage_KeyCreationFailed(t *testing.T) {
 	var keyErr KeyCreationFailedError
 	if !errors.As(err, &keyErr) {
 		t.Errorf("expected KeyCreationFailedError, got %T", err)
+	}
+}
+
+func TestEncryptImage_EmptyKeyLookupCreatesNoKey(t *testing.T) {
+	kms := newMockKMSClient()
+	kms.emptyLookup = true
+	encryptor, _ := NewImageEncryptor(kms)
+	_, err := encryptor.EncryptImage(context.Background(), createTestImage(t), "test-key")
+	if err == nil {
+		t.Fatal("EncryptImage succeeded on an empty key lookup")
+	}
+	var keyErr KeyCreationFailedError
+	if errors.As(err, &keyErr) {
+		t.Fatalf("EncryptImage error = %v, want a lookup failure, not a creation attempt", err)
+	}
+	if len(kms.keys) != 0 {
+		t.Fatalf("keys = %d after an empty lookup, want 0", len(kms.keys))
 	}
 }
 

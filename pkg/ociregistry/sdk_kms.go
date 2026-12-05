@@ -107,8 +107,8 @@ func (c *SDKKMSClient) GenerateKey(ctx context.Context, name, algorithm string, 
 }
 
 // GetKey looks a key up in the platform KMS. A missing key is
-// KeyNotFoundError; any other failure is wrapped, so a caller can tell a
-// missing key from a lookup that did not complete.
+// KeyNotFoundError; any other failure, including an empty reply, is an
+// error that is not KeyNotFoundError, so a caller never creates a key on it.
 func (c *SDKKMSClient) GetKey(ctx context.Context, keyID string) (*KeyInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -121,7 +121,9 @@ func (c *SDKKMSClient) GetKey(ctx context.Context, keyID string) (*KeyInfo, erro
 		return nil, &WrappedError{Msg: fmt.Sprintf("registry: get key %s", keyID), Err: err}
 	}
 	if info == nil {
-		return nil, KeyNotFoundError{KeyID: keyID}
+		// An empty success is a protocol error, not a missing key: reporting it
+		// as missing would let a caller create a key the operator never made.
+		return nil, &MessageError{Msg: fmt.Sprintf("registry: get key %s: KMS returned no key", keyID)}
 	}
 	usage := make([]string, 0, len(info.Usage))
 	for _, u := range info.Usage {
