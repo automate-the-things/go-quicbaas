@@ -11,7 +11,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	qbmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport/rest"
 )
@@ -19,9 +18,11 @@ import (
 // qrdbContextDEKClient forwards to a go-qrdb tenant DEK client after binding
 // the call's context: a bearer as outgoing gRPC authorization metadata, and,
 // for an embedded client, a tenant under go-qrdb's tenant context key. The
-// embedded tenant is, in order: the call's own go-qrdb tenant, the call's
-// QuicBaaS SDK tenant (transport.ContextWithTenant), then WithTenant's. An
-// embedded call with none of them is refused before it reaches go-qrdb.
+// embedded tenant is the one the call's context binds (its own go-qrdb
+// tenant, its QuicBaaS SDK tenant from transport.ContextWithTenant, or its
+// authenticated identity's tenant; sources that disagree, or an identity
+// with no tenant, are refused), else WithTenant's. An embedded call with
+// none of them is refused before it reaches go-qrdb.
 type qrdbContextDEKClient struct {
 	inner    QRDBDEKClient
 	bearer   string
@@ -38,11 +39,12 @@ func (b *qrdbContextDEKClient) bind(ctx context.Context) (context.Context, error
 	if !b.embedded {
 		return ctx, nil
 	}
-	if _, ok := qrdbsdk.TenantFromContext(ctx); ok {
-		return ctx, nil
+	id, bound, err := qrdbCallTenant(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if t := transport.TenantFromContext(ctx); t != "" {
-		return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(t)), nil
+	if bound {
+		return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(id)), nil
 	}
 	if b.tenant != "" {
 		return qrdbsdk.ContextWithTenant(ctx, b.tenant), nil
@@ -124,8 +126,10 @@ func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTen
 //     set by WithAuthToken rides each call as authorization metadata.
 //   - Embedded (WithEmbeddedQRDB): the call dispatches in-process, where no
 //     bearer exists, so a tenant is bound under go-qrdb's tenant context key:
-//     the call's own go-qrdb tenant if it has one, else the call's QuicBaaS
-//     SDK tenant (transport.ContextWithTenant), else WithTenant's. A call
+//     the tenant the call's context binds (its own go-qrdb tenant, its
+//     QuicBaaS SDK tenant from transport.ContextWithTenant, or its
+//     authenticated identity's tenant, refused as forbidden when they
+//     disagree or the identity carries no tenant), else WithTenant's. A call
 //     with none of them is refused with an invalid-input error and never
 //     reaches go-qrdb, whose keyring service would otherwise act on the
 //     system tenant.
