@@ -81,6 +81,9 @@ func (c *sdkCryptoClient) KMSSign(ctx context.Context, req *service.SignRequest)
 	if !ok {
 		return nil, sdkerrors.NewInternal("sdkCryptoClient.KMSSign", "unexpected response type")
 	}
+	if err := checkPSSReply(ctx, c.sdk.Transport(), "sdkCryptoClient.KMSSign", req, result); err != nil {
+		return nil, err
+	}
 	return result, nil
 }
 

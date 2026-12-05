@@ -101,7 +101,14 @@ func (c *mcpCryptoClient) KMSSign(ctx context.Context, req *service.SignRequest)
 		return nil, err
 	}
 
-	return parseCryptoSignResponse(result)
+	resp, err := parseCryptoSignResponse(result)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkPSSReply(ctx, c.sdk.Transport(), "mcpCryptoClient.KMSSign", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
 }
 
 // KMSVerify verifies a signature using the specified key.
