@@ -870,6 +870,45 @@ func TestGDPRErasure_DeletesWebAuthnCredentials(t *testing.T) {
 	}
 }
 
+// lifecycleCheckingReaper records the lifecycle of the user whose
+// credentials it is asked to delete, read at the moment of the call.
+type lifecycleCheckingReaper struct {
+	recordingReaper
+	users    UserStorage
+	tenantID string
+	userID   uint64
+	seen     []string
+}
+
+func (r *lifecycleCheckingReaper) DeleteCredentials(ctx context.Context, tenantID, email string) (int, error) {
+	user, err := r.users.GetUser(ctx, r.tenantID, r.userID)
+	if err != nil {
+		r.seen = append(r.seen, "read error: "+err.Error())
+	} else {
+		r.seen = append(r.seen, string(user.Lifecycle))
+	}
+	return r.recordingReaper.DeleteCredentials(ctx, tenantID, email)
+}
+
+// TestGDPRErasure_MarksAccountDeletingBeforeCredentialSweep: an automatic
+// erasure claims the account before it sweeps credentials, so a passkey
+// registered during the sweep is refused by the deleting check.
+func TestGDPRErasure_MarksAccountDeletingBeforeCredentialSweep(t *testing.T) {
+	const tenantID, userID = "tenant1", 12
+	reaper := &lifecycleCheckingReaper{tenantID: tenantID, userID: userID}
+	mgr := newGDPRTestManagerWithReaper(t, reaper)
+	reaper.users = mgr.deps.UserStorage
+	createTestUser(t, mgr.deps.UserStorage, tenantID, userID)
+
+	request := newDueDeletionRequest(t, mgr, tenantID, userID, nil, nil)
+	if _, err := mgr.ProcessDeletion(context.Background(), request.ID); err != nil {
+		t.Fatalf("ProcessDeletion: %v", err)
+	}
+	if len(reaper.seen) != 1 || reaper.seen[0] != string(LifecycleDeleting) {
+		t.Fatalf("the credential sweep saw lifecycle %v, want [%s]", reaper.seen, LifecycleDeleting)
+	}
+}
+
 // TestGDPRErasure_FailsClosedOnCredentialFailure keeps a partial erasure from
 // reporting success. The profile must survive a failed credential revocation,
 // because once it is gone the email is gone and nothing can name the

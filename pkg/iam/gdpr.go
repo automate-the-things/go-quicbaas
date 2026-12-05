@@ -1247,6 +1247,17 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// Determine what to delete (everything except preserved)
 	shouldDelete := deletionCategorySelector(request.DeleteCategories, request.PreserveCategories)
 
+	// Claim the account before any sweep, as IdentityStore.DeleteUser does:
+	// a deleting account refuses new credentials, so a passkey registered
+	// while the sweeps below run cannot outlive the erasure. Re-marking is a
+	// no-op; on a resumed erasure a profile already gone was claimed and
+	// deleted by the earlier pass.
+	if shouldDelete("profile") {
+		if err := m.deps.UserStorage.MarkUserDeleting(ctx, request.TenantID, request.UserID); err != nil && (!resumed || !dberrors.IsNotFound(err)) {
+			return nil, api.NewOperationFailedError("mark user deleting", err)
+		}
+	}
+
 	// Delete sessions
 	if shouldDelete("sessions") && m.deps.SessionStorage != nil {
 		// A session that cannot be listed or removed fails the erasure: the
