@@ -25,23 +25,27 @@ func newEnsureStub() *ensureStub {
 	return &ensureStub{store: make(map[string][]byte)}
 }
 
+// GetSecret returns a copy of the stored value: a real KMS client hands
+// out a fresh buffer on every call, and Resolve wipes the buffer it gets.
 func (s *ensureStub) GetSecret(_ context.Context, id string) ([]byte, error) {
 	if v, ok := s.store[id]; ok {
-		return v, nil
+		return append([]byte(nil), v...), nil
 	}
 	return nil, errors.New("secrets: secret not found")
 }
 
+// EnsureSecret returns a copy of the stored value on every path, for the
+// same reason as GetSecret: Resolve wipes the buffer it receives.
 func (s *ensureStub) EnsureSecret(_ context.Context, id string, length int, encoding string) ([]byte, error) {
 	s.ensureCall++
 	s.lastLength = length
 	s.lastEnc = encoding
 	if v, ok := s.store[id]; ok {
-		return v, nil
+		return append([]byte(nil), v...), nil
 	}
 	v := []byte("generated-value-for-" + id)
 	s.store[id] = v
-	return v, nil
+	return append([]byte(nil), v...), nil
 }
 
 // getOnlyStub implements SecretsClient WITHOUT SecretsEnsurer.
