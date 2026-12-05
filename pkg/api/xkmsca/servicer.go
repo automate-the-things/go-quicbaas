@@ -1,5 +1,3 @@
-//go:build rest
-
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
@@ -13,17 +11,23 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package rest
+// Package xkmsca adapts the embedded go-xkms TrustedCA to go-xkms's transport CAService, so every quicbaas transport that serves the CA verbs (REST, MCP) goes through one adapter.
+package xkmsca
 
 import (
 	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -74,9 +78,38 @@ func newXKMSCAServicer(ca xkmssdk.TrustedCA, spiffeTrustDomain string) *xkmsCASe
 	return &xkmsCAServicer{ca: ca, spiffeTrustDomain: spiffeTrustDomain}
 }
 
+// New wraps ca in the go-xkms CAService adapter. spiffeTrustDomain is the
+// operator's SPIFFE trust domain; empty turns off SPIFFE SAN stamping.
+// It returns nil when ca is nil, so a caller can skip wiring the CA verbs.
+func New(ca xkmssdk.TrustedCA, spiffeTrustDomain string) Servicer {
+	if ca == nil {
+		return nil
+	}
+	return newXKMSCAServicer(ca, spiffeTrustDomain)
+}
+
+// Servicer is the CA surface every transport serves: go-xkms's transport
+// CAService plus CRL, the DER CRL go-xkms's REST CA handlers publish.
+type Servicer interface {
+	xkmstransport.CAService
+	CRL(ctx context.Context) ([]byte, error)
+}
+
 // GetCABundle returns the CA bundle as PEM bytes plus individual DER
 // certificates, matching the go-xkms REST contract.
-func (a *xkmsCAServicer) GetCABundle(_ context.Context, _ *xkmstransport.GetCABundleRequest) (*xkmstransport.GetCABundleResponse, error) {
+func (a *xkmsCAServicer) GetCABundle(_ context.Context, req *xkmstransport.GetCABundleRequest) (*xkmstransport.GetCABundleResponse, error) {
+	// The embedded CA serves one bundle; it cannot filter it by key store
+	// or algorithm, so a filter is refused rather than silently ignored.
+	if req != nil {
+		if v := strings.TrimSpace(req.StoreType); v != "" {
+			return nil, &XKMSCAInvalidRequestError{Field: "store_type", Value: req.StoreType,
+				Reason: "this CA does not filter its bundle by store type"}
+		}
+		if v := strings.TrimSpace(req.Algorithm); v != "" {
+			return nil, &XKMSCAInvalidRequestError{Field: "algorithm", Value: req.Algorithm,
+				Reason: "this CA does not filter its bundle by algorithm"}
+		}
+	}
 	bundlePEM, err := a.ca.CABundle()
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "get bundle", Err: err}
@@ -108,10 +141,14 @@ func (a *xkmsCAServicer) GetCABundle(_ context.Context, _ *xkmstransport.GetCABu
 
 // GetCACertificate returns the issuing CA certificate in PEM form along
 // with its subject, issuer, serial, and validity metadata.
-func (a *xkmsCAServicer) GetCACertificate(_ context.Context, _ *xkmstransport.GetCACertificateRequest) (*xkmstransport.GetCACertificateResponse, error) {
-	cert, err := a.ca.CACertificate()
+func (a *xkmsCAServicer) GetCACertificate(_ context.Context, req *xkmstransport.GetCACertificateRequest) (*xkmstransport.GetCACertificateResponse, error) {
+	identity := ""
+	if req != nil {
+		identity = strings.TrimSpace(req.Identity)
+	}
+	cert, err := a.caCertificateFor(identity)
 	if err != nil {
-		return nil, &XKMSCAOperationError{Op: "get certificate", Err: err}
+		return nil, err
 	}
 
 	certPEM := pem.EncodeToMemory(&pem.Block{
@@ -128,6 +165,42 @@ func (a *xkmsCAServicer) GetCACertificate(_ context.Context, _ *xkmstransport.Ge
 		NotAfter:       cert.NotAfter.UTC().Format("2006-01-02T15:04:05Z"),
 		IsCA:           cert.IsCA,
 	}, nil
+}
+
+// caCertificateFor returns the CA's signing certificate for an empty
+// identity, or else the certificate in the CA's chain whose subject common
+// name is identity. An identity no certificate carries is an
+// *XKMSCANotFoundError.
+func (a *xkmsCAServicer) caCertificateFor(identity string) (*x509.Certificate, error) {
+	cert, err := a.ca.CACertificate()
+	if err != nil {
+		return nil, &XKMSCAOperationError{Op: "get certificate", Err: err}
+	}
+	if identity == "" || cert.Subject.CommonName == identity {
+		return cert, nil
+	}
+	bundlePEM, err := a.ca.CABundle()
+	if err != nil {
+		return nil, &XKMSCAOperationError{Op: "get certificate", Err: err}
+	}
+	for rest := bundlePEM; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		c, perr := x509.ParseCertificate(block.Bytes)
+		if perr != nil {
+			return nil, &XKMSCAOperationError{Op: "get certificate", Err: perr}
+		}
+		if c.Subject.CommonName == identity {
+			return c, nil
+		}
+	}
+	return nil, &XKMSCANotFoundError{Identity: identity}
 }
 
 // SignCSR signs a CSR and returns the leaf and chain PEMs. Profile and
@@ -265,6 +338,18 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		Valid: req.ValidityDays,
 	}
 
+	// Honour the requested key algorithm. An empty algorithm keeps
+	// KeyAttributes nil so the CA's own default (ECDSA P-256) applies; an
+	// unknown one is refused before the CA is called, so a caller never gets
+	// back a certificate for a key type it did not ask for.
+	if algorithm := strings.TrimSpace(req.Algorithm); algorithm != "" {
+		canonical, algErr := xkms.CanonicalKeyAlgorithm(algorithm)
+		if algErr != nil {
+			return nil, algErr
+		}
+		certReq.KeyAttributes = keyAttributesFor(canonical, req.CommonName)
+	}
+
 	// Stamp the tenant-scoped SPIFFE URI SAN on the generate-and-distribute
 	// (keypair) path, symmetric with signOptionsWithSPIFFE on the CSR-sign
 	// path. The CertificateRequest SPIFFE fields are forwarded by the CA into
@@ -296,6 +381,42 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 		PrivateKeyPEM:  append([]byte(nil), issued.PrivateKeyPEM...),
 		SerialNumber:   issued.SerialNumber.Text(16),
 	}, nil
+}
+
+// keyAttributesFor maps a canonical key algorithm (see
+// xkms.CanonicalKeyAlgorithm) to the key attributes the CA generates the
+// certificate's key pair with. It mirrors the CA's own nil-attributes default
+// (software store, TLS key type, CN = common name) and changes only the
+// algorithm, its parameters and the matching hash. applyKeypairSPIFFE sets
+// request-level fields only, so these attributes reach the CA unchanged.
+func keyAttributesFor(canonical, commonName string) *xkmssdk.KeyAttributes {
+	attrs := &xkmssdk.KeyAttributes{
+		CN:        commonName,
+		StoreType: xkmssdk.StoreSoftware,
+		KeyType:   xkmssdk.KeyTypeTLS,
+		Hash:      crypto.SHA256,
+	}
+	switch canonical {
+	case xkms.KeyAlgorithmECDSAP384:
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &xkmssdk.ECCAttributes{Curve: elliptic.P384()}
+		attrs.Hash = crypto.SHA384
+	case xkms.KeyAlgorithmRSA2048:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &xkmssdk.RSAAttributes{KeySize: 2048}
+	case xkms.KeyAlgorithmRSA3072:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &xkmssdk.RSAAttributes{KeySize: 3072}
+	case xkms.KeyAlgorithmRSA4096:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &xkmssdk.RSAAttributes{KeySize: 4096}
+	case xkms.KeyAlgorithmEd25519:
+		attrs.KeyAlgorithm = x509.Ed25519
+	default: // xkms.KeyAlgorithmECDSAP256
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &xkmssdk.ECCAttributes{Curve: elliptic.P256()}
+	}
+	return attrs
 }
 
 // RevokeCertificate marks a serial as revoked using the RFC 5280 reason
@@ -508,4 +629,32 @@ type XKMSCAInvalidSerialError struct {
 // Error implements the error interface.
 func (e *XKMSCAInvalidSerialError) Error() string {
 	return "xkms ca: invalid serial number format: " + e.Value
+}
+
+// XKMSCAInvalidRequestError is returned when a CA request carries a field
+// value this CA cannot honour, such as a bundle filter it does not support.
+type XKMSCAInvalidRequestError struct {
+	// Field is the request field ("store_type", "algorithm", ...).
+	Field string
+	// Value is the refused value.
+	Value string
+	// Reason says why the value is refused.
+	Reason string
+}
+
+// Error implements the error interface.
+func (e *XKMSCAInvalidRequestError) Error() string {
+	return "xkms ca: invalid " + e.Field + " " + strconv.Quote(e.Value) + ": " + e.Reason
+}
+
+// XKMSCANotFoundError is returned when a requested CA identity matches no
+// certificate this CA holds.
+type XKMSCANotFoundError struct {
+	// Identity is the requested CA identity (a certificate common name).
+	Identity string
+}
+
+// Error implements the error interface.
+func (e *XKMSCANotFoundError) Error() string {
+	return "xkms ca: no CA certificate with identity " + strconv.Quote(e.Identity)
 }
