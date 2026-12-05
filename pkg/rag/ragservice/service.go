@@ -26,6 +26,7 @@ package ragservice
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -53,7 +54,7 @@ type QueryRequest struct {
 	Namespace        string
 	TopK             int     // <= 0 means DefaultTopK
 	MaxTokens        int     // <= 0 means DefaultMaxTokens
-	MinScore         float32 // used as given when MinScoreSet; otherwise <= 0 means DefaultMinScore
+	MinScore         float32 // used as given when MinScoreSet (must be in [0, 1]); otherwise <= 0 means DefaultMinScore
 	MinScoreSet      bool    // the caller sent MinScore, so an explicit 0 disables the filter
 	Template         string  // markdown (default), json, xml or plain
 	IncludeCitations bool
@@ -109,6 +110,10 @@ func Query(ctx context.Context, b Backends, req QueryRequest) (*Response, error)
 	}
 	if req.Namespace == "" {
 		return nil, api.NewRequiredFieldError("namespace")
+	}
+	if req.MinScoreSet && (math.IsNaN(float64(req.MinScore)) || req.MinScore < 0 || req.MinScore > 1) {
+		// An explicit min score outside [0, 1] would disable the filter.
+		return nil, api.NewInvalidFormatMessageError("min_score", "must be between 0 and 1")
 	}
 	topK := req.TopK
 	if topK <= 0 {
