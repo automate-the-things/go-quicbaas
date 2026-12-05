@@ -138,8 +138,10 @@ message BarrierUnsealRequest {
 
 // BarrierSealRequest seals the barrier. so_pin is the Security Officer PIN;
 // it may be empty only when no PIN backend with an SO PIN is configured.
+// bytes so the handler can wipe it, wire-compatible with clients that send
+// a string.
 message BarrierSealRequest {
-  string so_pin = 1;
+  bytes so_pin = 1;
 }
 
 // BarrierStatusResponse describes the current barrier state.
@@ -181,9 +183,10 @@ message BarrierShamirInitializeResponse {
   int32 share_count = 4;
 }
 
-// BarrierShamirUnsealShareRequest submits a single Shamir share.
+// BarrierShamirUnsealShareRequest submits a single Shamir share. bytes so
+// the handler can wipe it, wire-compatible with clients that send a string.
 message BarrierShamirUnsealShareRequest {
-  string share = 1;
+  bytes share = 1;
 }
 
 // BarrierShamirUnsealShareResponse reports unseal progress.
@@ -193,9 +196,10 @@ message BarrierShamirUnsealShareResponse {
   bool complete = 3;
 }
 
-// BarrierShamirUnsealSharesRequest submits multiple Shamir shares.
+// BarrierShamirUnsealSharesRequest submits multiple Shamir shares. bytes so
+// the handler can wipe them, wire-compatible with clients that send strings.
 message BarrierShamirUnsealSharesRequest {
-  repeated string shares = 1;
+  repeated bytes shares = 1;
 }
 
 // BarrierRekeyRequest generates new Shamir shares.
@@ -228,8 +232,10 @@ message BarrierRecoveryKeysResponse {
 }
 
 // BarrierRecoveryRecoverRequest unseals the barrier using recovery keys.
+// bytes so the handler can wipe them, wire-compatible with clients that
+// send strings.
 message BarrierRecoveryRecoverRequest {
-  repeated string keys = 1;
+  repeated bytes keys = 1;
 }
 
 // BarrierRecoveryStatusResponse indicates whether recovery keys exist.
@@ -237,9 +243,11 @@ message BarrierRecoveryStatusResponse {
   bool has_recovery_keys = 1;
 }
 
-// BarrierRootTokenRequest generates a root token using Shamir shares.
+// BarrierRootTokenRequest generates a root token using Shamir shares. bytes
+// so the handler can wipe them, wire-compatible with clients that send
+// strings.
 message BarrierRootTokenRequest {
-  repeated string shares = 1;
+  repeated bytes shares = 1;
 }
 
 // BarrierRootTokenResponse returns a newly generated root token.

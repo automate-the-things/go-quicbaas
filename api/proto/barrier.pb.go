@@ -150,9 +150,11 @@ func (x *BarrierUnsealRequest) GetSecret() []byte {
 
 // BarrierSealRequest seals the barrier. so_pin is the Security Officer PIN;
 // it may be empty only when no PIN backend with an SO PIN is configured.
+// bytes so the handler can wipe it, wire-compatible with clients that send
+// a string.
 type BarrierSealRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	SoPin         string                 `protobuf:"bytes,1,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
+	SoPin         []byte                 `protobuf:"bytes,1,opt,name=so_pin,json=soPin,proto3" json:"so_pin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -187,11 +189,11 @@ func (*BarrierSealRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_barrier_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *BarrierSealRequest) GetSoPin() string {
+func (x *BarrierSealRequest) GetSoPin() []byte {
 	if x != nil {
 		return x.SoPin
 	}
-	return ""
+	return nil
 }
 
 // BarrierStatusResponse describes the current barrier state.
@@ -428,10 +430,11 @@ func (x *BarrierShamirInitializeResponse) GetShareCount() int32 {
 	return 0
 }
 
-// BarrierShamirUnsealShareRequest submits a single Shamir share.
+// BarrierShamirUnsealShareRequest submits a single Shamir share. bytes so
+// the handler can wipe it, wire-compatible with clients that send a string.
 type BarrierShamirUnsealShareRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Share         string                 `protobuf:"bytes,1,opt,name=share,proto3" json:"share,omitempty"`
+	Share         []byte                 `protobuf:"bytes,1,opt,name=share,proto3" json:"share,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -466,11 +469,11 @@ func (*BarrierShamirUnsealShareRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_barrier_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *BarrierShamirUnsealShareRequest) GetShare() string {
+func (x *BarrierShamirUnsealShareRequest) GetShare() []byte {
 	if x != nil {
 		return x.Share
 	}
-	return ""
+	return nil
 }
 
 // BarrierShamirUnsealShareResponse reports unseal progress.
@@ -534,10 +537,11 @@ func (x *BarrierShamirUnsealShareResponse) GetComplete() bool {
 	return false
 }
 
-// BarrierShamirUnsealSharesRequest submits multiple Shamir shares.
+// BarrierShamirUnsealSharesRequest submits multiple Shamir shares. bytes so
+// the handler can wipe them, wire-compatible with clients that send strings.
 type BarrierShamirUnsealSharesRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Shares        []string               `protobuf:"bytes,1,rep,name=shares,proto3" json:"shares,omitempty"`
+	Shares        [][]byte               `protobuf:"bytes,1,rep,name=shares,proto3" json:"shares,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -572,7 +576,7 @@ func (*BarrierShamirUnsealSharesRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_barrier_proto_rawDescGZIP(), []int{8}
 }
 
-func (x *BarrierShamirUnsealSharesRequest) GetShares() []string {
+func (x *BarrierShamirUnsealSharesRequest) GetShares() [][]byte {
 	if x != nil {
 		return x.Shares
 	}
@@ -769,9 +773,11 @@ func (x *BarrierRecoveryKeysResponse) GetShareCount() int32 {
 }
 
 // BarrierRecoveryRecoverRequest unseals the barrier using recovery keys.
+// bytes so the handler can wipe them, wire-compatible with clients that
+// send strings.
 type BarrierRecoveryRecoverRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Keys          []string               `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	Keys          [][]byte               `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -806,7 +812,7 @@ func (*BarrierRecoveryRecoverRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_barrier_proto_rawDescGZIP(), []int{12}
 }
 
-func (x *BarrierRecoveryRecoverRequest) GetKeys() []string {
+func (x *BarrierRecoveryRecoverRequest) GetKeys() [][]byte {
 	if x != nil {
 		return x.Keys
 	}
@@ -858,10 +864,12 @@ func (x *BarrierRecoveryStatusResponse) GetHasRecoveryKeys() bool {
 	return false
 }
 
-// BarrierRootTokenRequest generates a root token using Shamir shares.
+// BarrierRootTokenRequest generates a root token using Shamir shares. bytes
+// so the handler can wipe them, wire-compatible with clients that send
+// strings.
 type BarrierRootTokenRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Shares        []string               `protobuf:"bytes,1,rep,name=shares,proto3" json:"shares,omitempty"`
+	Shares        [][]byte               `protobuf:"bytes,1,rep,name=shares,proto3" json:"shares,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -896,7 +904,7 @@ func (*BarrierRootTokenRequest) Descriptor() ([]byte, []int) {
 	return file_api_proto_barrier_proto_rawDescGZIP(), []int{14}
 }
 
-func (x *BarrierRootTokenRequest) GetShares() []string {
+func (x *BarrierRootTokenRequest) GetShares() [][]byte {
 	if x != nil {
 		return x.Shares
 	}
@@ -1066,7 +1074,7 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\x14BarrierUnsealRequest\x12\x16\n" +
 	"\x06secret\x18\x01 \x01(\fR\x06secret\"+\n" +
 	"\x12BarrierSealRequest\x12\x15\n" +
-	"\x06so_pin\x18\x01 \x01(\tR\x05soPin\"\xe9\x01\n" +
+	"\x06so_pin\x18\x01 \x01(\fR\x05soPin\"\xe9\x01\n" +
 	"\x15BarrierStatusResponse\x12\x16\n" +
 	"\x06sealed\x18\x01 \x01(\bR\x06sealed\x12\x1a\n" +
 	"\bstrategy\x18\x02 \x01(\tR\bstrategy\x12'\n" +
@@ -1086,13 +1094,13 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\vshare_count\x18\x04 \x01(\x05R\n" +
 	"shareCountJ\x04\b\x01\x10\x02R\x06shares\"7\n" +
 	"\x1fBarrierShamirUnsealShareRequest\x12\x14\n" +
-	"\x05share\x18\x01 \x01(\tR\x05share\"x\n" +
+	"\x05share\x18\x01 \x01(\fR\x05share\"x\n" +
 	" BarrierShamirUnsealShareResponse\x12\x1a\n" +
 	"\brequired\x18\x01 \x01(\x05R\brequired\x12\x1c\n" +
 	"\tsubmitted\x18\x02 \x01(\x05R\tsubmitted\x12\x1a\n" +
 	"\bcomplete\x18\x03 \x01(\bR\bcomplete\":\n" +
 	" BarrierShamirUnsealSharesRequest\x12\x16\n" +
-	"\x06shares\x18\x01 \x03(\tR\x06shares\"`\n" +
+	"\x06shares\x18\x01 \x03(\fR\x06shares\"`\n" +
 	"\x13BarrierRekeyRequest\x12\x1c\n" +
 	"\tthreshold\x18\x01 \x01(\x05R\tthreshold\x12\x14\n" +
 	"\x05total\x18\x02 \x01(\x05R\x05total\x12\x15\n" +
@@ -1107,11 +1115,11 @@ const file_api_proto_barrier_proto_rawDesc = "" +
 	"\vshare_count\x18\x04 \x01(\x05R\n" +
 	"shareCountJ\x04\b\x01\x10\x02R\x04keys\"3\n" +
 	"\x1dBarrierRecoveryRecoverRequest\x12\x12\n" +
-	"\x04keys\x18\x01 \x03(\tR\x04keys\"K\n" +
+	"\x04keys\x18\x01 \x03(\fR\x04keys\"K\n" +
 	"\x1dBarrierRecoveryStatusResponse\x12*\n" +
 	"\x11has_recovery_keys\x18\x01 \x01(\bR\x0fhasRecoveryKeys\"1\n" +
 	"\x17BarrierRootTokenRequest\x12\x16\n" +
-	"\x06shares\x18\x01 \x03(\tR\x06shares\"O\n" +
+	"\x06shares\x18\x01 \x03(\fR\x06shares\"O\n" +
 	"\x18BarrierRootTokenResponse\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1d\n" +
 	"\n" +

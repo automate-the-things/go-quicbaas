@@ -399,7 +399,7 @@ func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
 		barrierVerbOverREST(t, svc, "unseal-share", "/api/v1/barrier/shamir/unseal-share", `{"share":"s1"}`, &rest)
 		answers["rest"] = rest
 
-		g, err := grpcSrv.BarrierShamirUnsealShare(ctx, &pb.BarrierShamirUnsealShareRequest{Share: "s1"})
+		g, err := grpcSrv.BarrierShamirUnsealShare(ctx, &pb.BarrierShamirUnsealShareRequest{Share: []byte("s1")})
 		if err != nil {
 			t.Fatalf("gRPC BarrierShamirUnsealShare: %v", err)
 		}
@@ -433,7 +433,7 @@ func TestBarrierUnsealShareAndRootToken_CarryGoQrdbResponses(t *testing.T) {
 		barrierVerbOverREST(t, svc, "root-token", "/api/v1/barrier/root-token", `{"shares":["s1","s2"]}`, &rest)
 		answers["rest"] = rest
 
-		g, err := grpcSrv.BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: []string{"s1", "s2"}})
+		g, err := grpcSrv.BarrierRootToken(ctx, &pb.BarrierRootTokenRequest{Shares: [][]byte{[]byte("s1"), []byte("s2")}})
 		if err != nil {
 			t.Fatalf("gRPC BarrierRootToken: %v", err)
 		}
