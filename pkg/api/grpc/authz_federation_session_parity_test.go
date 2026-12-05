@@ -246,7 +246,11 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		srv, mgr := newTestFederationServer(t)
 		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
 		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(true))
+		// The fold's handler decides the linking permission itself, and a
+		// re-point of a link-enabled provider also needs roles:assign.
+		var asked []string
+		ctx := grantingCallerContext(&asked, "federation_linking:manage", "roles:assign")
+		_, err := srv.UpdateProvider(ctx, issuerChange(true))
 		require.NoError(t, err)
 		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
 	})
@@ -264,7 +268,10 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		srv, mgr := newTestFederationServer(t)
 		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
 		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+		// Enabling a link-enabled provider needs roles:assign on the fold.
+		var asked []string
+		ctx := grantingCallerContext(&asked, "roles:assign")
+		_, err := srv.UpdateProvider(ctx, &iampb.UpdateProviderRequest{
 			TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
 		})
 		require.NoError(t, err)
