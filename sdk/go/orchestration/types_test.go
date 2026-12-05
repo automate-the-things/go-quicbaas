@@ -119,7 +119,7 @@ func TestMeasurementLogAcrossBoundary(t *testing.T) {
 	}
 
 	// A launch entry carries the fields its measurement is rebuilt from.
-	log := sdkorch.ChainMeasurementLog([]sdkorch.MeasurementLogEntry{
+	log := pkgorch.ChainMeasurementLog([]sdkorch.MeasurementLogEntry{
 		{Kind: sdkorch.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256"},
 		{Kind: sdkorch.MeasurementLogLaunch, Image: spec.Image, ImageDigest: testDigest, ConfigDigest: configDigest,
 			PolicyDigest: policy, TrustLabel: spec.TrustLabel, PCR: 16, Bank: "sha256", Measurement: measurement},

@@ -319,9 +319,6 @@ const (
 // NewMeasurementLog returns an empty node measurement log.
 var NewMeasurementLog = pkgorch.NewMeasurementLog
 
-// ChainMeasurementLog numbers and chains entries as a node's log does.
-var ChainMeasurementLog = pkgorch.ChainMeasurementLog
-
 // VerifyMeasurementLog checks a log's numbering and hash chain.
 var VerifyMeasurementLog = pkgorch.VerifyMeasurementLog
 
