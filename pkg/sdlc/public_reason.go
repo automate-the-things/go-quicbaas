@@ -246,13 +246,27 @@ type publicCheckSummary struct {
 	WithheldBytes int
 }
 
+// withheldOutputBytes is the size of the output a public renderer keeps out of
+// publication. A command that ran to a non-zero exit reports the size measured
+// once at the exec boundary (OutputBytes), before redaction or bounding: the
+// Message and Details it carries are a trimmed stderr and a bounded stdout
+// tail, whose sum would double-count stderr and lose truncated stdout. A check
+// refused before it ran has no measured output, so its Message and Details
+// lengths stand in.
+func withheldOutputBytes(result orchestration.ValidationResult) int {
+	if result.ExitCode != 0 {
+		return result.OutputBytes
+	}
+	return len(result.Message) + len(result.Details)
+}
+
 // newPublicCheckSummary takes only the fields of result that its output does
 // not supply. Message and Details are read for their length only.
 func newPublicCheckSummary(result orchestration.ValidationResult) publicCheckSummary {
 	return publicCheckSummary{
 		Program:       checkProgram(result.Name),
 		ExitCode:      result.ExitCode,
-		WithheldBytes: len(result.Message) + len(result.Details),
+		WithheldBytes: withheldOutputBytes(result),
 	}
 }
 
