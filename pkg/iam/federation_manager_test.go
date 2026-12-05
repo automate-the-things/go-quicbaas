@@ -1499,6 +1499,48 @@ func TestUnlinkAccount(t *testing.T) {
 	}
 }
 
+// TestUnlinkAccount_KeepsLinkOfAnotherTenant: user IDs are unique only
+// within a tenant, so a link of another tenant with the same user ID and
+// provider ID must survive an unlink in this tenant.
+func TestUnlinkAccount_KeepsLinkOfAnotherTenant(t *testing.T) {
+	manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
+	ctx := context.Background()
+
+	user, err := identityStore.CreateUser(ctx, "acme", CreateUserOptions{
+		ID:       "user-123",
+		Email:    "user@example.com",
+		Username: "testuser",
+	})
+	require.NoError(t, err)
+
+	provider := createTestProvider("acme", "okta")
+	provider.ID = "provider-123"
+	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
+
+	require.NoError(t, linkStorage.CreateLink(ctx, &FederatedIdentity{
+		ID:         "link-acme",
+		UserID:     user.ID,
+		TenantID:   "acme",
+		ProviderID: provider.ID,
+		ExternalID: "external-acme",
+	}))
+	require.NoError(t, linkStorage.CreateLink(ctx, &FederatedIdentity{
+		ID:         "link-globex",
+		UserID:     user.ID,
+		TenantID:   "globex",
+		ProviderID: provider.ID,
+		ExternalID: "external-globex",
+	}))
+
+	require.NoError(t, manager.UnlinkAccount(ctx, user.ID, "acme", provider.ID))
+
+	_, err = linkStorage.GetLink(ctx, "link-acme")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the link of the unlinking tenant is removed")
+	kept, err := linkStorage.GetLink(ctx, "link-globex")
+	require.NoError(t, err, "a link of another tenant must survive the unlink")
+	assert.Equal(t, "globex", kept.TenantID)
+}
+
 // TestGetUserLinks tests the GetUserLinks method.
 func TestGetUserLinks(t *testing.T) {
 	testCases := []struct {

@@ -927,7 +927,9 @@ func (m *DefaultFederationManager) UnlinkAccount(ctx context.Context, userID uin
 			"user not found", err)
 	}
 
-	// Find the identity link
+	// Find the identity link. The lookup is scoped to the caller's tenant:
+	// user IDs are only unique within a tenant.
+	ctx = withTenant(ctx, tenantID)
 	links, err := m.linkStorage.GetLinksByUser(ctx, userID)
 	if err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
@@ -939,7 +941,7 @@ func (m *DefaultFederationManager) UnlinkAccount(ctx context.Context, userID uin
 	// and unlinking must not leave either behind.
 	var targetLinks []*FederatedIdentity
 	for _, link := range links {
-		if link.ProviderID == providerID {
+		if link.TenantID == tenantID && link.ProviderID == providerID {
 			targetLinks = append(targetLinks, link)
 		}
 	}
