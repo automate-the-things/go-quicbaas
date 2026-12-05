@@ -335,6 +335,31 @@ func TestRankerAdapter_PipelineQueryHonoursHybridWeights(t *testing.T) {
 	assert.Equal(t, []string{"keyword-best", "vector-best"}, order(0.25, 0.75))
 }
 
+// TestRankerAdapter_RankUsesConfiguredWeights: Rank fuses with the adapter's
+// configured weights, not the hybrid ranker's own defaults.
+func TestRankerAdapter_RankUsesConfiguredWeights(t *testing.T) {
+	vectorOnly := []pipeline.Result{{ID: "vector-only", Content: "alpha beta gamma delta", Score: 0.9}}
+	keywordOnly := []pipeline.Result{{ID: "keyword-only", Content: "connection pool pool settings", Score: 0.9}}
+	order := func(vectorWeight, keywordWeight float32) []string {
+		cfg := ranking.DefaultConfig()
+		cfg.EnableRerank = false
+		adapter, err := NewRankerAdapter(ranking.NewHybridRanker(cfg, nil), WithRankerConfig(&RankerConfig{
+			EnableHybrid: true, VectorWeight: vectorWeight, KeywordWeight: keywordWeight,
+		}))
+		require.NoError(t, err)
+		ranked, err := adapter.Rank(context.Background(), "pool", vectorOnly, keywordOnly)
+		require.NoError(t, err)
+		ids := make([]string, 0, len(ranked))
+		for _, r := range ranked {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+
+	assert.Equal(t, []string{"vector-only", "keyword-only"}, order(1, 0))
+	assert.Equal(t, []string{"keyword-only", "vector-only"}, order(0, 1))
+}
+
 // TestRankerAdapter_PipelineScoresAreSimilarities proves a hybrid query's
 // results report the vector similarity, not the fused RRF score (about
 // 1/60): every score is at least MinScore and is the result's own
