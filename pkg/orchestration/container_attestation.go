@@ -276,6 +276,8 @@ type TPMAttestingRuntime struct {
 	// provenance checks a signed image's software-factory provenance.
 	provenance ProvenanceVerifier
 	manifest   ClusterManifest
+	// minLevel is the node's trust floor (WithMinimumTrustLevel); a launch below it is refused.
+	minLevel TrustLevel
 
 	// logStore persists the node measurement log (WithMeasurementLogStore);
 	// nil keeps it in memory only. logRestore guards the one restore of the
@@ -460,15 +462,21 @@ func (r *TPMAttestingRuntime) prepareLaunch(ctx context.Context, spec *Container
 
 // measureLaunch extends the launch measurement into the spec's measurement
 // PCR and records it in the node measurement log; a failed extend records
-// nothing and the launch is refused. It is a no-op below TrustLevelMeasured, so Tier 0 and Tier 1 launches
-// leave the TPM untouched. It returns the recorded log entry, or nil when
-// the launch is not measured.
+// nothing and the launch is refused. A launch below the runtime's trust
+// floor (WithMinimumTrustLevel) is refused with a LaunchTrustFloorError
+// before the TPM is touched, never run unmeasured. Without a floor it is a
+// no-op below TrustLevelMeasured, so Tier 0 and Tier 1 launches leave the
+// TPM untouched. It returns the recorded log entry, or nil when the launch
+// is not measured.
 func (r *TPMAttestingRuntime) measureLaunch(ctx context.Context, spec *ContainerSpec) (*MeasurementLogEntry, error) {
 	if spec == nil {
 		return nil, &InputValidationError{Field: "spec", Message: "cannot be nil"}
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
+	}
+	if r.minLevel != TrustLevelDefault && spec.TrustLevel < r.minLevel {
+		return nil, &LaunchTrustFloorError{Requested: spec.TrustLevel, Floor: r.minLevel}
 	}
 	if !spec.TrustLevel.RequiresMeasuredLaunch() {
 		return nil, nil
@@ -1191,6 +1199,19 @@ func (e *ContainerQuoteError) Unwrap() []error {
 		return []error{ErrQuoteFailed}
 	}
 	return []error{ErrQuoteFailed, e.Cause}
+}
+
+// LaunchTrustFloorError reports a launch whose requested trust level is
+// below the runtime's trust floor (WithMinimumTrustLevel). The launch is
+// refused before the TPM is extended or the base runtime is called.
+type LaunchTrustFloorError struct {
+	Requested TrustLevel
+	Floor     TrustLevel
+}
+
+// Error names the requested level and the floor it falls below.
+func (e *LaunchTrustFloorError) Error() string {
+	return "launch trust level " + e.Requested.String() + " is below the runtime's trust floor " + e.Floor.String()
 }
 
 // hexOrAbsent renders a PCR digest for an error message, distinguishing an

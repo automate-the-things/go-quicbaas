@@ -91,6 +91,14 @@ func WithUnsignedImagePolicy(p UnsignedImagePolicy) TPMAttestingOption {
 	return func(r *TPMAttestingRuntime) { r.unsigned = p }
 }
 
+// WithMinimumTrustLevel sets the runtime's trust floor: a launch whose spec
+// asks for a lower trust level (TrustLevelDefault included) is refused with a
+// LaunchTrustFloorError instead of running unmeasured. TrustLevelDefault, the
+// zero value, sets no floor.
+func WithMinimumTrustLevel(level TrustLevel) TPMAttestingOption {
+	return func(r *TPMAttestingRuntime) { r.minLevel = level }
+}
+
 // ErrImageUnsigned is returned when a measured launch names an image with
 // no signature and no allow-unsigned grant admits it.
 var ErrImageUnsigned = errors.New("image is unsigned and no allow-unsigned grant admits it")

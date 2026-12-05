@@ -77,6 +77,10 @@ func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger
 // signature verifies (NewImageVerifier), its provenance verifies
 // (NewProvenanceVerifier) and the signed cluster manifest lists it
 // (NewClusterManifests), or when cfg.Unsigned grants an audited exception.
+// The runtime's trust floor is TrustLevelMeasured: every launch through it
+// must ask for the measured tier, and a spec asking for a lower tier (or
+// TrustLevelDefault) is refused with orchestration.LaunchTrustFloorError
+// instead of running unmeasured.
 func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, logger interfaces.Logger, opts ...AttestationOption) (*orchestration.TPMAttestingRuntime, error) {
 	if store == nil || cfg.TPM == nil || logger == nil {
 		return nil, ErrMeasuredLaunchConfig
@@ -104,6 +108,7 @@ func NewMeasuredLaunchRuntime(store AttestationStore, cfg MeasuredLaunchConfig, 
 	runtimeOpts := []orchestration.TPMAttestingOption{
 		orchestration.WithImageVerifier(images),
 		orchestration.WithClusterManifest(manifests),
+		orchestration.WithMinimumTrustLevel(orchestration.TrustLevelMeasured),
 	}
 	if cfg.Provenance != nil {
 		prov, err := NewProvenanceVerifier(store, cfg.Provenance, cfg.Builders, opts...)

@@ -132,6 +132,19 @@ func TestNewMeasuredLaunchRuntime(t *testing.T) {
 			t.Fatalf("a release no signed manifest lists must be refused: %v", err)
 		}
 	})
+
+	t.Run("RefusesBelowMeasuredTier", func(t *testing.T) {
+		rt, err := NewMeasuredLaunchRuntime(store, cfg, quietLogger{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attested := spec(true)
+		attested.TrustLevel = orchestration.TrustLevelAttested
+		var floor *orchestration.LaunchTrustFloorError
+		if _, err := rt.Run(ctx, attested); !stderrors.As(err, &floor) {
+			t.Fatalf("a launch below the measured tier must be refused: %v", err)
+		}
+	})
 }
 
 func TestResolveContainerAttestor(t *testing.T) {
