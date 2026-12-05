@@ -43,10 +43,11 @@
  * REST (sdk/typescript/src/rest.ts):
  *   - GET    /api/v1/timeseries/metrics                (probe; 1736-1739)
  *   - POST   /api/v1/timeseries/query                  (start_time/end_time, RFC 3339; 1715-1733)
- *   - DELETE /api/v1/timeseries/series?metric=<metric> (afterAll cleanup; 1742-1746)
+ *   - DELETE /api/v1/timeseries/series with body {"metric": <metric>} (afterAll cleanup; 1742-1746)
  */
 import { test, expect, type Page, type Response } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { deleteSeries } from './fixtures/timeseries_cleanup.ts';
 import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
@@ -141,14 +142,7 @@ async function openWriteDialog(page: Page) {
 }
 
 async function cleanupSeries(): Promise<void> {
-  try {
-    const del = await authFetch(`${SERIES_URL}?metric=${encodeURIComponent(METRIC)}`, { method: 'DELETE' });
-    if (!del.ok && del.status !== 404) {
-      console.warn(`afterAll: delete series ${METRIC} answered ${del.status}`);
-    }
-  } catch (err) {
-    console.warn(`afterAll: series cleanup failed: ${String(err)}`);
-  }
+  await deleteSeries(SERIES_URL, METRIC, authFetch);
 }
 
 // ---------------------------------------------------------------------------
