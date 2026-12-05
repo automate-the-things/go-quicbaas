@@ -86,7 +86,9 @@ func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 		wantStatus int
 	}{
 		{"flagged re-point without roles:assign", flagged(), false, false, repoint, http.StatusForbidden},
-		{"flagged re-point with roles:assign", flagged(), false, true, repoint, http.StatusOK},
+		// A flagged provider links accounts, and REST never changes the
+		// identity source of a link-enabled provider, roles:assign or not.
+		{"flagged re-point with roles:assign", flagged(), false, true, repoint, http.StatusForbidden},
 		{"linked re-point without roles:assign", rebindRESTProvider(), true, false, repoint, http.StatusForbidden},
 		{"linked re-point with roles:assign", rebindRESTProvider(), true, true, repoint, http.StatusOK},
 		{"flagged display name only", flagged(), false, false, rename, http.StatusOK},

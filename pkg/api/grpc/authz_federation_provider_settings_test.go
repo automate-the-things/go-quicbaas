@@ -35,6 +35,8 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 	type settingsCase struct {
 		name string
 		req  interface{}
+		// linking rows also need federation_linking:manage, asked first.
+		linking bool
 	}
 	methods := []struct {
 		method string
@@ -45,9 +47,9 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		{
 			method: "/quicbaas.iam.v1.FederationService/CreateProvider",
 			set: []settingsCase{
-				{"auto_provision", &iampb.CreateProviderRequest{AutoProvision: true}},
-				{"allow_linking", &iampb.CreateProviderRequest{AllowLinking: true}},
-				{"default_roles", &iampb.CreateProviderRequest{DefaultRoles: []string{"admin"}}},
+				{"auto_provision", &iampb.CreateProviderRequest{AutoProvision: true}, false},
+				{"allow_linking", &iampb.CreateProviderRequest{AllowLinking: true}, true},
+				{"default_roles", &iampb.CreateProviderRequest{DefaultRoles: []string{"admin"}}, false},
 			},
 			none:  &iampb.CreateProviderRequest{Name: "idp", ClientId: "c"},
 			other: &iampb.UpdateProviderRequest{},
@@ -55,9 +57,9 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		{
 			method: "/quicbaas.iam.v1.FederationService/UpdateProvider",
 			set: []settingsCase{
-				{"auto_provision", &iampb.UpdateProviderRequest{AutoProvision: true}},
-				{"allow_linking", &iampb.UpdateProviderRequest{AllowLinking: true}},
-				{"default_roles", &iampb.UpdateProviderRequest{DefaultRoles: []string{"admin"}}},
+				{"auto_provision", &iampb.UpdateProviderRequest{AutoProvision: true}, false},
+				{"allow_linking", &iampb.UpdateProviderRequest{AllowLinking: true}, true},
+				{"default_roles", &iampb.UpdateProviderRequest{DefaultRoles: []string{"admin"}}, false},
 			},
 			none:  &iampb.UpdateProviderRequest{Name: "idp"},
 			other: &iampb.CreateProviderRequest{},
@@ -82,6 +84,32 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		}
 
 		for _, tc := range m.set {
+			if tc.linking {
+				t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{"tenants:create"}, tc.req)
+					require.Error(t, err)
+					assert.Equal(t, codes.PermissionDenied, status.Code(err))
+					assert.False(t, called, "handler must not run without federation_linking:manage")
+					assert.Equal(t, []string{"tenants:create", "federation_linking:manage"}, authz.asked)
+				})
+
+				t.Run(m.method+"/tenants:create and federation_linking:manage, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{"tenants:create", "federation_linking:manage"}, tc.req)
+					require.Error(t, err)
+					assert.Equal(t, codes.PermissionDenied, status.Code(err))
+					assert.False(t, called, "handler must not run without roles:assign")
+					assert.Equal(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, authz.asked)
+				})
+
+				t.Run(m.method+"/tenants:create, federation_linking:manage and roles:assign, "+tc.name, func(t *testing.T) {
+					authz, called, err := run(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, tc.req)
+					require.NoError(t, err)
+					assert.True(t, called)
+					assert.Equal(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, authz.asked)
+				})
+				continue
+			}
+
 			t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
 				authz, called, err := run(t, []string{"tenants:create"}, tc.req)
 				require.Error(t, err)
