@@ -313,20 +313,30 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.create", Err: err}
 	}
+	// The record is written before the external index is reserved, so an
+	// index entry always names a record while its write is in flight: an
+	// entry whose record is missing was left by an interrupted write and
+	// externalLinkTaken reclaims it. A write that fails part-way removes
+	// what it already wrote, so no partial link is left behind to hold the
+	// external subject. The external index is released only while it still
+	// names this link.
+	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
+		if delErr := s.deleteIfPresent(ctx, linkRecKey(link.ID)); delErr != nil {
+			return errors.Join(err, delErr)
+		}
+		return err
+	}
 	// A released entry is left for its releaser to delete: taking it over
 	// here could be undone by that delete.
 	stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(link.ID))
 	if err != nil {
-		return err
+		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkRecKey(link.ID))
 	}
 	if !stored {
+		if delErr := s.deleteIfPresent(ctx, linkRecKey(link.ID)); delErr != nil {
+			return errors.Join(linkExternalExists(link.ExternalID), delErr)
+		}
 		return linkExternalExists(link.ExternalID)
-	}
-	// A write that fails part-way removes what it already wrote, so no
-	// partial link is left behind to hold the external subject. The external
-	// index is released only while it still names this link.
-	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
-		return s.undoLinkWrite(ctx, err, extKey, link.ID)
 	}
 	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
 		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkRecKey(link.ID))
@@ -453,9 +463,16 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 	// Only a not-found answer from the index may fall through to the legacy
 	// key: any other failure leaves the pair undecided, and treating it as
 	// free would let the write overwrite an occupied index entry.
-	if value, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
+	extKey := linkExternalIdxKey(providerID, externalID)
+	if value, err := s.kv.Get(ctx, extKey); err == nil {
 		if !isReleasedLinkIndex(value) {
-			return true, nil
+			reclaimed, err := s.reclaimOrphanExternalIndex(ctx, extKey, value)
+			if err != nil {
+				return false, err
+			}
+			if !reclaimed {
+				return true, nil
+			}
 		}
 	} else if !dberrors.IsNotFound(err) {
 		return false, err
@@ -468,6 +485,26 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 		return false, nil
 	}
 	return false, err
+}
+
+// reclaimOrphanExternalIndex removes an external index entry whose link
+// record does not exist and reports whether it did. A link write stores its
+// record before it reserves the index, so such an entry cannot belong to a
+// write in flight: it was left by an interrupted write and would otherwise
+// hold the external subject for good. The entry is removed only while it
+// still holds the value read. A record lookup error leaves the entry alone.
+func (s *BackendFederationStorage) reclaimOrphanExternalIndex(ctx context.Context, extKey string, value []byte) (bool, error) {
+	_, fullID := decodeTenantID(string(value))
+	if _, err := s.kv.Get(ctx, linkRecKey(fullID)); err == nil {
+		return false, nil
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
+	}
+	deleted, err := s.deleteExternalIndexIfOwned(ctx, extKey, string(value))
+	if err != nil {
+		return false, err
+	}
+	return deleted, nil
 }
 
 // deleteLegacyExternalIndex deletes the legacy external-id index entry of
