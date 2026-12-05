@@ -213,10 +213,14 @@ type Registry struct {
 	// no-oping (the pre-Phase-5 behavior).
 	storage *QuicBaaSStorage
 
-	// encryptor handles per-layer encryption when Push(opts.Encrypt)
-	// is requested. Set via WithEncryptor; nil disables encryption
-	// (Push with Encrypt=true is then refused).
+	// encryptor handles per-layer encryption when Push(opts.Encrypt) or
+	// EncryptByDefault asks for it. Set via WithEncryptor, or built from
+	// WithKMS; nil refuses every encrypting push.
 	encryptor *ImageEncryptor
+
+	// kms is the KMS NewRegistry builds the encryptor from when WithEncryptor
+	// is not given (WithKMS); its keys live under config.Encryption.KeyNamespace.
+	kms KMSClient
 
 	// signer signs the manifest when Push(opts.SignImage) is requested.
 	// Set via WithSigner; nil disables signing (Push with SignImage=true
@@ -281,6 +285,17 @@ func WithEncryptor(e *ImageEncryptor) RegistryOption {
 	}
 }
 
+// WithKMS gives the Registry the platform KMS its image keys live in
+// (usually NewSDKKMSClient). Unless WithEncryptor is also given, NewRegistry
+// builds the encryptor from it under config.Encryption.KeyNamespace, and an
+// encrypting Push obtains its key there, creating it only when the KMS
+// reports it missing. A registry with neither refuses every encrypting push.
+func WithKMS(kms KMSClient) RegistryOption {
+	return func(r *Registry) {
+		r.kms = kms
+	}
+}
+
 // WithSigner wires the KMS that signs manifests (SDKSigner in the daemon:
 // the key a push names is the SDK KMS key of that ID). Without one, a push
 // that asks for signing is refused with SigningNotConfiguredError.
@@ -331,6 +346,17 @@ func NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOpt
 	for _, opt := range opts {
 		opt(r)
 	}
+	if r.encryptor == nil && r.kms != nil {
+		enc, err := NewImageEncryptor(r.kms, WithKeyNamespace(config.Encryption.KeyNamespace))
+		if err != nil {
+			return nil, err
+		}
+		r.encryptor = enc
+	}
+	if config.Encryption.EncryptByDefault && r.encryptor == nil {
+		// Fail closed: every Push is refused, never stored in plaintext.
+		r.logger.Warn("encryption by default is on and no KMS is configured: every push is refused")
+	}
 
 	r.initialized.Store(true)
 
@@ -340,6 +366,7 @@ func NewRegistry(config RegistryConfig, logger *slog.Logger, opts ...RegistryOpt
 		"storage_addr", config.Storage.Addr,
 		"storage_namespace", config.Storage.Namespace,
 		"encryption_enabled", config.Encryption.EncryptByDefault,
+		"encryption_configured", r.encryptor != nil,
 		"storage_configured", r.storage != nil,
 	)
 

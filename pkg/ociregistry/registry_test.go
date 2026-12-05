@@ -978,6 +978,112 @@ func TestRegistryPush_EncryptByDefault(t *testing.T) {
 	assert.ErrorAs(t, err, &target)
 }
 
+// TestRegistryPush_DefaultConfigObtainsItsKey checks that a registry built
+// from the default configuration and a KMS encrypts a plain Push under a key
+// it obtains in config.Encryption.KeyNamespace, creating it once.
+func TestRegistryPush_DefaultConfigObtainsItsKey(t *testing.T) {
+	cfg := DefaultRegistryConfig()
+	cfg.TLS.Enabled = false
+	cfg.Storage.Encrypted = false
+	require.True(t, cfg.Encryption.EncryptByDefault)
+	ctx := context.Background()
+
+	client := newMockStorageClient()
+	storage, err := NewQuicBaaSStorage(client)
+	require.NoError(t, err)
+	kmsClient, fake := newTestSDKKMSClient(t)
+	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage), WithKMS(kmsClient))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+
+	img := digestImage("plain layer", "cfg")
+	plainDigest := img.Layers[0].Digest
+	require.NoError(t, reg.Push(ctx, "enc/img:v1", img, PushOptions{}))
+	wantKey := cfg.Encryption.KeyNamespace + "/registry-default"
+	require.Equal(t, 1, fake.generated)
+	_, ok := fake.keys[wantKey]
+	require.True(t, ok, "the key was not created under config.Encryption.KeyNamespace")
+
+	m, err := storage.GetManifest(ctx, "enc/img:v1")
+	require.NoError(t, err)
+	assert.Equal(t, "true", m.Annotations[ManifestAnnotationEncrypted])
+	assert.Equal(t, wantKey, m.Annotations[ManifestAnnotationKeyID])
+	envDigest := m.Layers[0].Annotations[LayerAnnotationEncryptedBlob]
+	require.NotEmpty(t, envDigest)
+	blob, err := storage.GetBlob(ctx, envDigest)
+	require.NoError(t, err)
+	assert.NotContains(t, string(blob), "plain layer", "default push stored the plaintext")
+	exists, err := storage.BlobExists(ctx, plainDigest)
+	require.NoError(t, err)
+	assert.False(t, exists, "default push stored a blob under the plaintext layer digest")
+	client.mu.RLock()
+	for k, v := range client.data {
+		assert.NotContains(t, string(v), "plain layer", "storage entry %s holds the plaintext", k)
+	}
+	client.mu.RUnlock()
+
+	// A second push obtains the same key and creates none.
+	require.NoError(t, reg.Push(ctx, "enc/img:v2", digestImage("plain layer", "cfg"), PushOptions{}))
+	require.Equal(t, 1, fake.generated)
+
+	pulled, err := reg.Pull(ctx, "enc/img:v1", PullOptions{})
+	require.NoError(t, err)
+	require.Len(t, pulled.Layers, 1)
+	require.Equal(t, []byte("plain layer"), pulled.Layers[0].Content)
+}
+
+// TestRegistryPush_DefaultConfigFailsClosedWithoutKey checks that, under the
+// default configuration, a Push the registry cannot obtain a key for is
+// refused and stores nothing: with no KMS at all, and with a KMS that cannot
+// be reached.
+func TestRegistryPush_DefaultConfigFailsClosedWithoutKey(t *testing.T) {
+	cfg := DefaultRegistryConfig()
+	cfg.TLS.Enabled = false
+	cfg.Storage.Encrypted = false
+	require.True(t, cfg.Encryption.EncryptByDefault)
+	ctx := context.Background()
+	stored := func(client *mockStorageClient) int {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		return len(client.data)
+	}
+
+	t.Run("no KMS", func(t *testing.T) {
+		client := newMockStorageClient()
+		storage, err := NewQuicBaaSStorage(client)
+		require.NoError(t, err)
+		reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reg.Close() })
+		before := stored(client)
+
+		err = reg.Push(ctx, "enc/img:v1", digestImage("plain layer", "cfg"), PushOptions{})
+		var notConfigured EncryptionNotConfiguredError
+		require.ErrorAs(t, err, &notConfigured)
+		require.Contains(t, err.Error(), "no KMS is configured")
+		require.Equal(t, before, stored(client), "a refused push stored data")
+	})
+
+	t.Run("KMS unreachable", func(t *testing.T) {
+		client := newMockStorageClient()
+		storage, err := NewQuicBaaSStorage(client)
+		require.NoError(t, err)
+		kmsClient, fake := newTestSDKKMSClient(t)
+		fake.getErr = errFakeKMSUnavailable
+		reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage), WithKMS(kmsClient))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = reg.Close() })
+		before := stored(client)
+
+		err = reg.Push(ctx, "enc/img:v1", digestImage("plain layer", "cfg"), PushOptions{})
+		require.Error(t, err)
+		require.Zero(t, fake.generated, "an unreachable KMS led to key creation")
+		require.Equal(t, before, stored(client), "a refused push stored data")
+		_, err = storage.GetManifest(ctx, "enc/img:v1")
+		require.Error(t, err)
+	})
+}
+
 func TestRegistry_DeleteKeepsSharedBlobWhenScanFails(t *testing.T) {
 	client := newMockStorageClient()
 	storage, err := NewQuicBaaSStorage(client)

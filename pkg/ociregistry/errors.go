@@ -540,16 +540,15 @@ func (e StorageNotConfiguredError) Error() string {
 	return fmt.Sprintf("registry: storage not configured for %s", e.Op)
 }
 
-// EncryptionNotConfiguredError is returned when a caller requests
-// per-image encryption but the encryption pipeline has not been
-// wired into the Registry. Encryption + signing land in a follow-up
-// after the unencrypted-pipeline ships.
+// EncryptionNotConfiguredError is returned when a push must be encrypted
+// (PushOptions.Encrypt or EncryptByDefault) and the registry has no KMS
+// (WithKMS) or encryptor (WithEncryptor): the push is refused, nothing is stored.
 type EncryptionNotConfiguredError struct {
 	Reference string
 }
 
 func (e EncryptionNotConfiguredError) Error() string {
-	return fmt.Sprintf("registry: encryption not configured (ref=%s)", e.Reference)
+	return fmt.Sprintf("registry: push of %s refused: encryption is required and no KMS is configured", e.Reference)
 }
 
 // SigningNotConfiguredError is returned when a push asks for the image to be
