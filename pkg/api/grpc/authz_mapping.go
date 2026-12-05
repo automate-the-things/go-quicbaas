@@ -208,6 +208,28 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
 }
 
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
+
+// RequestFieldPermissions returns the further "resource:action" permissions
+// req's own fields demand for fullMethod (grpcArgumentPermissions), on top of
+// the method's own grant. ok is false when fullMethod has no entry. A non-nil
+// error means req is not the type the entry reads; the caller refuses the call.
+// The unified server's module (pkg/apimodule) applies the same table the
+// legacy interceptor does (authorizeGRPCArguments).
+func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	if _, ok := grpcArgumentPermissions[fullMethod]; !ok {
+		return nil, false, nil
+	}
+	perms, err = grpcArgumentPermissionsFor(fullMethod, req)
+	if err != nil {
+		return nil, true, err
+	}
+	return perms, true, nil
+}
+
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
 // permission it requires. Every value is a registered qrdb permission (the join
 // resource:action exists in go-qrdb/pkg/permission/constants.go).

@@ -321,6 +321,30 @@ func requireUserCreateArguments(req interface{}) ([]string, error) {
 var grpcArgumentPermissions = map[string]func(req interface{}) ([]string, error){
 	iampb.IAMService_CreateUser_FullMethodName: requireUserCreateArguments,
 	iampb.IAMService_UpdateUser_FullMethodName: requireUserUpdateArguments,
+	// Turning federated account linking on is administrative: a create or
+	// update that sets allow_linking also needs federation_linking:manage.
+	// The update applies allow_linking only when it is true, so false asks
+	// for nothing more.
+	iampb.FederationService_CreateProvider_FullMethodName: func(req interface{}) ([]string, error) {
+		r, ok := req.(*iampb.CreateProviderRequest)
+		if !ok || r == nil {
+			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []string{federationLinkingPermission.resource + ":" + federationLinkingPermission.action}, nil
+		}
+		return nil, nil
+	},
+	iampb.FederationService_UpdateProvider_FullMethodName: func(req interface{}) ([]string, error) {
+		r, ok := req.(*iampb.UpdateProviderRequest)
+		if !ok || r == nil {
+			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []string{federationLinkingPermission.resource + ":" + federationLinkingPermission.action}, nil
+		}
+		return nil, nil
+	},
 }
 
 // grpcArgumentPermissionsFor returns the extra permissions req demands for
