@@ -29,7 +29,6 @@ import type {
   BootstrapClient,
   ClusterClient,
   BackupClient,
-  SealClient,
   SecretsClient,
   SSHKeysClient,
   SSHKnownHostsClient,
@@ -312,19 +311,13 @@ import type {
   DisableFleetNodeResponse,
   EnableFleetNodeRequest,
   EnableFleetNodeResponse,
-  RekeyRequest,
-  RekeyResponse,
   RoleReconcileResult,
   RotateKeyResponse,
-  RotateRootKeyResponse,
   RotateSecretResponse,
   RotateSessionAccountRequest,
   RotateSessionAccountResponse,
   ListSecretVersionsResponse,
   SetDefaultKeyResponse,
-  SealInitRequest,
-  SealInitResponse,
-  SealStatus,
   BarrierStatusResponse,
   BarrierInitRequest,
   BarrierUnsealRequest,
@@ -386,8 +379,6 @@ import type {
   StoreSecretRequest,
   SubscribeSessionEventsRequest,
   Task,
-  UnsealRequest,
-  UnsealResponse,
   WorkflowDefinition,
   SSHScope,
   SSHKey,
@@ -4991,69 +4982,6 @@ export class RestBootstrapClient implements BootstrapClient {
   }
 }
 
-// ---------------------------------------------------------------------------
-// RestSealClient — deprecated alias preserved for one release.
-//
-// This class warns once per construction and delegates directly to the new
-// RestBarrierClient. The legacy /api/v1/seal endpoints remain available on
-// the daemon (with Deprecation/Sunset headers) so existing callers that
-// instantiate RestSealClient out-of-band continue to work, but new code
-// should migrate to client.barrier directly.
-// ---------------------------------------------------------------------------
-
-let sealDeprecationWarned = false;
-
-// emitSealDeprecationWarning prints a single console warning describing the
-// rename. Repeated constructions are no-ops to avoid log spam.
-function emitSealDeprecationWarning(): void {
-  if (sealDeprecationWarned) {
-    return;
-  }
-  sealDeprecationWarned = true;
-  // eslint-disable-next-line no-console
-  console.warn(
-    'SealClient is deprecated, use BarrierClient (client.barrier). ' +
-      'The Seal* surface will be removed one release after the unification ships.',
-  );
-}
-
-class RestSealClient implements SealClient {
-  private readonly http: FetchHelper;
-
-  constructor(baseUrl: string, config: ClientConfig = {}) {
-    emitSealDeprecationWarning();
-    this.http = newFetchHelper(baseUrl, config);
-  }
-
-  async status(): Promise<SealStatus> {
-    return this.http.fetchJSON<SealStatus>('/api/v1/seal/status');
-  }
-
-  async unseal(req: UnsealRequest): Promise<UnsealResponse> {
-    return this.http.fetchJSON<UnsealResponse>('/api/v1/seal/unseal', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
-  }
-
-  async seal(): Promise<void> {
-    await this.http.fetchVoid('/api/v1/seal/seal', { method: 'POST' });
-  }
-
-  async rekey(req: RekeyRequest): Promise<RekeyResponse> {
-    return this.http.fetchJSON<RekeyResponse>('/api/v1/seal/rekey', {
-      method: 'POST',
-      body: JSON.stringify(req),
-    });
-  }
-
-  async rotateRootKey(): Promise<RotateRootKeyResponse> {
-    return this.http.fetchJSON<RotateRootKeyResponse>('/api/v1/seal/rotate-root', {
-      method: 'POST',
-    });
-  }
-}
-
 // =============================================================================
 // SSH error helpers
 // =============================================================================
@@ -5437,8 +5365,6 @@ export class RestClient implements Client {
   readonly bootstrap: BootstrapClient;
   readonly cluster: ClusterClient;
   readonly backups: BackupClient;
-  /** @deprecated Use barrier. The legacy seal accessor is kept for one release. */
-  readonly seal!: SealClient;
   /**
    * sshKeys is the legacy backward-compat accessor.
    * Points to the same RestSSHKeysClient instance as ssh.keys.
@@ -5481,19 +5407,6 @@ export class RestClient implements Client {
     this.bootstrap = new RestBootstrapClient(baseUrl, config);
     this.cluster = new RestClusterClient(baseUrl, config);
     this.backups = new RestBackupClient(baseUrl, config);
-    // RestSealClient is a deprecated alias retained for one release. Construction
-    // is lazy via a getter so apps that never touch `client.seal` (which is the
-    // expected case after the unification) don't pay for the deprecation
-    // warning on every client instantiation. New code must use client.barrier;
-    // this accessor will be removed one release post-cutover.
-    let _seal: SealClient | null = null;
-    Object.defineProperty(this, 'seal', {
-      get: (): SealClient => {
-        if (_seal === null) _seal = new RestSealClient(baseUrl, config);
-        return _seal;
-      },
-      enumerable: true,
-    });
     // Build the scoped SSH client group first, then alias sshKeys to ssh.keys
     // so both accessors point at the same RestSSHKeysClient instance.
     this.ssh = new RestSSHClient(baseUrl, config);
