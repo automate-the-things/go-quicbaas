@@ -851,10 +851,39 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		hashAlg = "SHA256"
 	}
 
+	// An explicit padding signs a known key version: refuse when that
+	// version's stored status is not enabled.
+	refuseDisabled := func(version uint64) error {
+		if t.kmsSvc == nil {
+			return nil
+		}
+		status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, version)
+		if err != nil {
+			// An unknown status fails closed: nothing is signed.
+			t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
+			t.metrics.errorsByType.With("sign_error").Inc()
+			return err
+		}
+		if status != "" && status != KeyStatusEnabled {
+			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
+			t.metrics.errorsByType.With("validation_error").Inc()
+			return &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "crypto.Sign",
+				Err:  &api.InvalidInputError{Message: fmt.Sprintf("key version %d is not enabled", version)},
+			}
+		}
+		return nil
+	}
+
 	if req.Padding == SignaturePaddingPKCS1v15 {
 		if err := t.refuseNonRSAPKCS1v15(ctx, scopedKeyID); err != nil {
 			t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
 			t.metrics.errorsByType.With("validation_error").Inc()
+			return nil, err
+		}
+		// PKCS#1 v1.5 signs with the base key material, version 1.
+		if err := refuseDisabled(1); err != nil {
 			return nil, err
 		}
 	}
@@ -871,30 +900,6 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 				Op:   "crypto.Sign",
 				Err:  &api.InvalidInputError{Message: "RSA-PSS signing is not supported by this key manager"},
 			}
-		}
-		// PSS signs the key's current version: refuse when that version's
-		// stored status is not enabled.
-		refuseDisabled := func(version uint64) error {
-			if t.kmsSvc == nil {
-				return nil
-			}
-			status, err := t.kmsSvc.getVersionStatusChecked(ctx, scopedKeyID, version)
-			if err != nil {
-				// An unknown status fails closed: nothing is signed.
-				t.metrics.signOperationsTotal.With(req.KeyID, "error").Inc()
-				t.metrics.errorsByType.With("sign_error").Inc()
-				return err
-			}
-			if status != "" && status != KeyStatusEnabled {
-				t.metrics.signOperationsTotal.With(req.KeyID, "invalid").Inc()
-				t.metrics.errorsByType.With("validation_error").Inc()
-				return &errors.QBError{
-					Code: errors.ErrInvalidInput,
-					Op:   "crypto.Sign",
-					Err:  &api.InvalidInputError{Message: fmt.Sprintf("key version %d is not enabled", version)},
-				}
-			}
-			return nil
 		}
 		pssKeyVersion := t.keyVersion(ctx, scopedKeyID)
 		if err := refuseDisabled(pssKeyVersion); err != nil {
