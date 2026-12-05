@@ -645,3 +645,39 @@ func TestCryptoSign_PSS_AfterRotation(t *testing.T) {
 	require.Nil(t, resp)
 	require.True(t, IsInvalidInput(err), "got %v", err)
 }
+
+// An explicit PKCS#1 v1.5 request signs with version 1, so a disabled
+// version 1 refuses it and nothing is signed.
+func TestCryptoSign_ExplicitPKCS1v15_RefusesDisabledVersion(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "pkcs1v15-disabled-version-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	cryptoSvc := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cryptoSvc.kmsSvc = kmsSvc
+	req := &SignRequest{
+		KeyID:         keyName,
+		Message:       []byte("sign me with PKCS#1 v1.5"),
+		HashAlgorithm: HashAlgSHA256,
+		Padding:       SignaturePaddingPKCS1v15,
+	}
+
+	_, err := kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusDisabled})
+	require.NoError(t, err)
+
+	resp, err := cryptoSvc.Sign(ctx, req)
+	require.Error(t, err)
+	require.Nil(t, resp)
+	require.True(t, IsInvalidInput(err), "got %v", err)
+
+	_, err = kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusEnabled})
+	require.NoError(t, err)
+
+	resp, err = cryptoSvc.Sign(ctx, req)
+	require.NoError(t, err)
+	require.NotEmpty(t, resp.Signature)
+}
