@@ -113,6 +113,18 @@ type vectorRebuildLog struct {
 	// aborted says the namespace was deleted during the rebuild, so the
 	// rebuild must not publish its index; guarded by the service's indexMu.
 	aborted bool
+	// held is the set of IDs the replacement index holds, so a replayed
+	// delete that fails for one of them fails the replay. Only the
+	// rebuild's goroutine reads or writes it.
+	held map[uint64]struct{}
+}
+
+// markHeld records that the replacement index holds id.
+func (l *vectorRebuildLog) markHeld(id uint64) {
+	if l.held == nil {
+		l.held = make(map[uint64]struct{})
+	}
+	l.held[id] = struct{}{}
 }
 
 func (l *vectorRebuildLog) add(op vectorIndexOp) {
@@ -144,7 +156,14 @@ func (l *vectorRebuildLog) replayFrom(index interfaces.VectorIndex) (int, error)
 	var err error
 	for _, op := range ops {
 		if op.delete {
-			_ = index.Delete(op.id)
+			if delErr := index.Delete(op.id); delErr != nil {
+				if _, held := l.held[op.id]; held {
+					err = fmt.Errorf("replay delete of vector %d: %w", op.id, delErr)
+					break
+				}
+				// The replacement index never held it: nothing to delete.
+			}
+			delete(l.held, op.id)
 			applied++
 			continue
 		}
@@ -152,6 +171,7 @@ func (l *vectorRebuildLog) replayFrom(index interfaces.VectorIndex) (int, error)
 		if err = index.Insert(op.id, op.embedding); err != nil {
 			break
 		}
+		l.markHeld(op.id)
 		applied++
 	}
 	l.mu.Lock()
@@ -2067,6 +2087,7 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
 				return err
 			}
+			rebuildLog.markHeld(vec.ID)
 
 			job.mu.Lock()
 			job.VectorsProcessed++
