@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"sync"
 	"time"
 
@@ -58,6 +59,40 @@ type vectorService struct {
 	// rebuildLogs holds, per index key, the replay logs of the rebuilds in
 	// progress. Guarded by indexMu.
 	rebuildLogs map[string]map[*vectorRebuildLog]struct{}
+	// idLocks stripes the vector IDs of a namespace: a write holds the
+	// stripes of its IDs from its storage commit until it has logged to
+	// the rebuild logs, so two writes of one ID log in the order they
+	// commit. A rebuild never takes them.
+	idLocks [vectorIDLockStripes]sync.Mutex
+}
+
+// vectorIDLockStripes is the number of per-ID write lock stripes.
+const vectorIDLockStripes = 64
+
+// lockIDs locks the stripes of ids in scopedNamespace, in ascending stripe
+// order, and returns the function that unlocks them in reverse.
+func (v *vectorService) lockIDs(scopedNamespace string, ids []uint64) (unlock func()) {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(scopedNamespace))
+	base := h.Sum64()
+	var want [vectorIDLockStripes]bool
+	for _, id := range ids {
+		x := base ^ (id * 0x9e3779b97f4a7c15)
+		x ^= x >> 33
+		want[x%vectorIDLockStripes] = true
+	}
+	held := make([]int, 0, len(ids))
+	for i := range want {
+		if want[i] {
+			v.idLocks[i].Lock()
+			held = append(held, i)
+		}
+	}
+	return func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			v.idLocks[held[i]].Unlock()
+		}
+	}
 }
 
 // vectorIndexOp is one write to an in-memory index: an insert, or a delete.
@@ -1077,6 +1112,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 	}
 
 	// Delegate to SDK which handles Raft consensus internally
+	unlockIDs := v.lockIDs(scopedNamespace, []uint64{req.ID})
 	done := v.beginStorageWrite(scopedNamespace)
 	sdkResp, err := vc.UpsertVector(ctx, &qrdbtransport.UpsertVectorRequest{
 		Namespace: scopedNamespace,
@@ -1088,6 +1124,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 	done()
 	v.invalidateScan(scopedNamespace)
 	if err != nil {
+		unlockIDs()
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("upsert_vector", "sdk_error").Inc()
 		}
@@ -1118,6 +1155,7 @@ func (v *vectorService) UpsertVector(ctx context.Context, req *UpsertVectorReque
 			}).Warn("failed to insert vector into local index")
 		}
 	}
+	unlockIDs()
 
 	if v.metrics != nil {
 		v.metrics.vectorsUpserted.Inc()
@@ -1240,6 +1278,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 	}
 
 	// Delegate to SDK which handles Raft consensus internally
+	unlockIDs := v.lockIDs(scopedNamespace, []uint64{req.ID})
 	done := v.beginStorageWrite(scopedNamespace)
 	sdkResp, err := vc.DeleteVector(ctx, &qrdbtransport.DeleteVectorRequest{
 		Namespace: scopedNamespace,
@@ -1249,6 +1288,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 	done()
 	v.invalidateScan(scopedNamespace)
 	if err != nil {
+		unlockIDs()
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("delete_vector", "sdk_error").Inc()
 		}
@@ -1267,6 +1307,7 @@ func (v *vectorService) DeleteVector(ctx context.Context, req *DeleteVectorReque
 			"error":     deleteErr,
 		}).Warn("failed to delete vector from local index")
 	}
+	unlockIDs()
 
 	if v.metrics != nil {
 		v.metrics.vectorsDeleted.Inc()
@@ -1330,6 +1371,11 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	}
 
 	// Delegate to SDK which handles Raft consensus internally
+	batchIDs := make([]uint64, 0, len(req.Vectors))
+	for _, vec := range req.Vectors {
+		batchIDs = append(batchIDs, vec.ID)
+	}
+	unlockIDs := v.lockIDs(scopedNamespace, batchIDs)
 	done := v.beginStorageWrite(scopedNamespace)
 	sdkResp, err := vc.BatchUpsert(ctx, &qrdbtransport.BatchUpsertRequest{
 		Namespace: scopedNamespace,
@@ -1339,6 +1385,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 	done()
 	v.invalidateScan(scopedNamespace)
 	if err != nil {
+		unlockIDs()
 		if v.metrics != nil {
 			v.metrics.operationErrors.With("batch_upsert", "sdk_error").Inc()
 		}
@@ -1371,6 +1418,7 @@ func (v *vectorService) BatchUpsert(ctx context.Context, req *BatchUpsertRequest
 			}
 		}
 	}
+	unlockIDs()
 
 	if v.metrics != nil {
 		v.metrics.vectorsUpserted.Add(float64(len(req.Vectors)))
@@ -2965,6 +3013,7 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 	scopedNamespace := vectorTenantScopedNamespace(tenantID, req.Namespace)
 
 	// Use storage batch delete if available
+	unlockIDs := v.lockIDs(scopedNamespace, req.IDs)
 	done := v.beginStorageWrite(scopedNamespace)
 	err = v.storage.BatchDeleteVectors(ctx, scopedNamespace, req.IDs)
 	done()
@@ -2982,6 +3031,8 @@ func (v *vectorService) BatchDeleteVectors(ctx context.Context, req *BatchDelete
 			}
 		}
 	}
+	// Release the IDs before the fallback: DeleteVector takes them itself.
+	unlockIDs()
 	if err != nil {
 		// Fallback to individual deletes
 		deletedCount := 0
