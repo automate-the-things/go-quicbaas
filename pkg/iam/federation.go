@@ -570,6 +570,11 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to get provider", err)
 	}
+	// A record stored under another ID or tenant is not this provider: the
+	// delete acts only on the caller's own provider.
+	if provider == nil || provider.ID != providerID || provider.TenantID != tenantID {
+		return ErrProviderNotFound
+	}
 
 	// The marker goes on the stored provider before the link check, so a
 	// link writer on any server whose provider check runs from here on
