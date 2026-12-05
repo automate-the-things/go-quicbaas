@@ -268,3 +268,44 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 	cp.Attributes = maps.Clone(user.Attributes)
 	return &cp, nil
 }
+
+// authorizeTokenAndStoredUser asks authz with the identity as presented and,
+// for a user identity, again with the stored user's current roles and
+// attributes; both must allow. A role revoked after the token was minted thus
+// no longer authorizes, and the stored record never widens what the token
+// itself carries.
+func (s *Server) authorizeTokenAndStoredUser(ctx context.Context, authz qrdbsdk.Authorizer, identity *qrdbsdk.Identity, resource, action string) error {
+	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+		return err
+	}
+	if identity == nil || auth.SubjectFromIdentity(identity).UserID == 0 {
+		return nil
+	}
+	stored, err := s.withStoredUserAttributes(ctx, identity)
+	if err != nil {
+		return err
+	}
+	return authz.Authorize(ctx, stored, resource, action)
+}
+
+// storedUserAuthorizer is the node authorizer with the stored-user re-check
+// of authorizeTokenAndStoredUser.
+type storedUserAuthorizer struct {
+	server *Server
+	node   qrdbsdk.Authorizer
+}
+
+func (a *storedUserAuthorizer) Authorize(ctx context.Context, identity *qrdbsdk.Identity, resource, action string) error {
+	return a.server.authorizeTokenAndStoredUser(ctx, a.node, identity, resource, action)
+}
+
+// mcpRoleAssignmentAuthorizer resolves the MCP roles:assign authorizer: the
+// node authorizer with the stored-user re-check, or nil while the node
+// authorizer is not yet captured.
+func (s *Server) mcpRoleAssignmentAuthorizer() qrdbsdk.Authorizer {
+	authz := s.capturedNodeAuthorizer()
+	if authz == nil {
+		return nil
+	}
+	return &storedUserAuthorizer{server: s, node: authz}
+}

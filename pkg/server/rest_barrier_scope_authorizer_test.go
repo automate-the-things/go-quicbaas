@@ -21,9 +21,55 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
+
+// revokedRoleToken returns carol's token, minted with the writer role and
+// kv:put before the role was revoked: her stored record holds no role.
+func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
+	t.Helper()
+	carol, err := f.store.CreateUser(context.Background(), "acme", iam.CreateUserOptions{
+		Username: "carol", Name: "carol", Email: "carol@example.test",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme",
+		Roles: []string{"admin"}, ScopePermissions: []string{"kv:put"}}, carol.ID)
+}
+
+func TestRESTBarrierScopeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	token := revokedRoleToken(t, f)
+	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, token, "kv", "put"),
+		"the token as presented still carries the grant")
+
+	err := (&restBarrierScopeAuthorizer{server: f.s}).Authorize(ctx, token, "kv", "put")
+	require.Error(t, err, "the revoked role no longer authorizes the user token")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+	assert.Equal(t, []string{"admin"}, token.Roles, "the caller's identity is not mutated")
+}
+
+func TestMCPRoleAssignmentAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
+	assert.Nil(t, (&Server{}).mcpRoleAssignmentAuthorizer(), "no authorizer before the node authorizer is captured")
+
+	f := newAttributeDenyFixture(t)
+	ctx := qrdbsdk.ContextWithTenant(context.Background(), "acme")
+	token := revokedRoleToken(t, f)
+	require.NoError(t, f.s.capturedNodeAuthorizer().Authorize(ctx, token, "kv", "put"),
+		"the token as presented still carries the grant")
+
+	authz := f.s.mcpRoleAssignmentAuthorizer()
+	require.NotNil(t, authz)
+	err := authz.Authorize(ctx, token, "kv", "put")
+	require.Error(t, err, "the revoked role no longer authorizes the user token")
+	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
+}
 
 // These are the unit-tier tests of the adapter: its delegation and its
 // failure handling, decided in memory against an authorizer double. What the

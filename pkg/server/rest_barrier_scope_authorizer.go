@@ -51,5 +51,5 @@ func (a *restBarrierScopeAuthorizer) Authorize(ctx context.Context, identity *qr
 	if authz == nil {
 		return &restapi.BarrierScopeAuthorizerUnavailableError{Reason: "qrdb node authorizer is not yet available"}
 	}
-	return authz.Authorize(ctx, identity, resource, action)
+	return a.server.authorizeTokenAndStoredUser(ctx, authz, identity, resource, action)
 }
