@@ -48,12 +48,9 @@ func (g grantAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resou
 	return &qrdbsdk.PermissionDeniedError{}
 }
 
-// TestModule_IAMUpdateUserWithRolesNeedsRolesAssign drives the unified
-// listener, which enforces only UpdateUser's descriptor permission: a role
-// write must still be refused without roles:assign, by the shared handler.
 // TestModule_IAMUpdateUserWithRolesNeedsRolesAssignAndUnassign drives the
-// unified listener, which enforces only UpdateUser's descriptor permission: a
-// role list replaces the user's roles, so the shared handler must still refuse
+// unified listener: a role list replaces the user's roles, so the module's
+// request-field check and the shared handler must each refuse
 // it unless both roles:assign and roles:unassign are allowed by the token's
 // scope ceiling and by the PDP.
 func TestModule_IAMUpdateUserWithRolesNeedsRolesAssignAndUnassign(t *testing.T) {
@@ -95,7 +92,8 @@ func TestModule_IAMUpdateUserWithRolesNeedsRolesAssignAndUnassign(t *testing.T) 
 }
 
 // argumentModule builds a unified module whose IAM server is backed by fake and
-// asks grants for argument permissions.
+// asks grants for argument permissions, and whose request-field check asks
+// grants too, as production wires it (pkg/server/qrdb_node.go).
 func argumentModule(t *testing.T, fake *argumentIAM, grants grantAuthorizer) *Module {
 	t.Helper()
 	srv := grpcapi.NewIAMServer(fake, testLogger(t))
@@ -103,7 +101,8 @@ func argumentModule(t *testing.T, fake *argumentIAM, grants grantAuthorizer) *Mo
 	m, err := NewModule(func() service.QuicBaaS { return &mocks.MockQuicBaaS{} }, testLogger(t),
 		WithHostGRPCServers(func() (HostGRPCServers, error) {
 			return HostGRPCServers{IAM: srv}, nil
-		}))
+		}),
+		WithRequestFieldAuthorizer(func() qrdbsdk.Authorizer { return grants }))
 	require.NoError(t, err)
 	return m
 }
