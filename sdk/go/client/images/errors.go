@@ -63,8 +63,8 @@ func (e *InvalidArgumentError) Error() string {
 	return fmt.Sprintf("images: invalid %s: %s", e.Field, e.Reason)
 }
 
-// ResponseTooLargeError reports a manifest or listing response larger than
-// the client reads.
+// ResponseTooLargeError reports a manifest, listing or blob response larger
+// than the client reads.
 type ResponseTooLargeError struct {
 	// Limit is the largest body, in bytes, the client accepts.
 	Limit int64

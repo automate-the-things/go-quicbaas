@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -489,4 +490,51 @@ func TestClient_InputValidation(t *testing.T) {
 		require.True(t, strings.HasPrefix(err.Error(), "images: invalid "), name)
 	}
 	require.Zero(t, f.count.Load())
+}
+
+func TestGetBlob_RefusesAnOversizedBody(t *testing.T) {
+	const limit = 16
+	blob := []byte(strings.Repeat("a", limit))
+	over := []byte(strings.Repeat("a", limit+1))
+	sum := sha256.Sum256(blob)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	ctx := context.Background()
+	newLimited := func(h http.HandlerFunc) *Client {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		c, err := NewClient(srv.URL, WithHTTPClient(srv.Client()), WithMaxBlobBytes(limit))
+		require.NoError(t, err)
+		return c
+	}
+
+	// A Content-Length over the limit is refused before the body is read.
+	c := newLimited(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(limit+1))
+		_, _ = w.Write(over)
+	})
+	_, err := c.GetBlob(ctx, "team/app", digest)
+	var tooLarge *ResponseTooLargeError
+	require.ErrorAs(t, err, &tooLarge)
+	require.Equal(t, int64(limit), tooLarge.Limit)
+
+	// A chunked body with no Content-Length is cut off by the bounded read.
+	c = newLimited(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		_, _ = w.Write(over)
+	})
+	_, err = c.GetBlob(ctx, "team/app", digest)
+	require.ErrorAs(t, err, &tooLarge)
+
+	// Exactly the limit, with the right digest, is accepted.
+	c = newLimited(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(blob)
+	})
+	got, err := c.GetBlob(ctx, "team/app", digest)
+	require.NoError(t, err)
+	require.Equal(t, blob, got)
+
+	// A non-positive limit keeps the default.
+	c, err = NewClient("http://registry.test", WithMaxBlobBytes(0))
+	require.NoError(t, err)
+	require.Equal(t, DefaultMaxBlobBytes, c.maxBlobBytes)
 }
