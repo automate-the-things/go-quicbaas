@@ -913,6 +913,7 @@ func (s *Server) newQuicBaaSModule() (*apimodule.Module, error) {
 		apimodule.WithShardRouting(shardRouter, vectorShardID),
 		apimodule.WithSPIFFETrustDomain(s.config.IAM.SPIFFETrustDomain),
 		apimodule.WithHostGRPCServers(s.hostGRPCServers),
+		apimodule.WithRequestFieldAuthorizer(s.capturedNodeAuthorizer),
 	)
 	if err != nil {
 		return nil, &QRDBNodeError{Stage: "new quicbaas module", Cause: err}
