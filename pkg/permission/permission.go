@@ -456,6 +456,12 @@ type contribution struct {
 	roles      []string
 	duty       duty
 
+	// noBuiltInRole marks a permission no built-in role holds: it is
+	// granted only through a tenant role that carries it (the agent runtime
+	// permissions come only from the "agent-runtime" role, SPEC D6). A
+	// marked entry declares no roles; every unmarked entry declares one.
+	noBuiltInRole bool
+
 	// scope is the permission's tenancy reach. go-qrdb#504 removed the
 	// implicit default: a contributed permission with no declared scope is
 	// REFUSED by the authorizer on every call ("no scope declared for
@@ -680,10 +686,10 @@ var contributions = []contribution{
 	// (iam.FleetRuntimeGrant), not a built-in role. Among the built-ins
 	// Admin alone may drive a daemon's runtime by hand, as with
 	// agent_accounts:materialize. No key material, no module governance.
-	{permission: AgentRuntimeSpawn, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: AgentRuntimePrompt, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: AgentRuntimeStatus, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
-	{permission: AgentRuntimeInfer, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimeSpawn, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimePrompt, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimeStatus, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AgentRuntimeInfer, noBuiltInRole: true, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// spend_policy:write caps a whole tenant's consumption, so it is
 	// administrative, like sdlc:bind: Admin alone among the built-ins. It
 	// touches no key material and no module governance.
