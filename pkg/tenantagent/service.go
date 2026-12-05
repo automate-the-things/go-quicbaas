@@ -24,6 +24,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/xkmssign"
@@ -109,9 +110,8 @@ func signingInput(purpose Purpose, payload []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownPurpose, string(purpose))
 	}
 	prefix := signatureDomain + "\x00" + string(purpose) + "\x00"
-	input := make([]byte, 0, len(prefix)+len(payload))
-	input = append(input, prefix...)
-	return append(input, payload...), nil
+	input := append([]byte(prefix), payload...)
+	return input, nil
 }
 
 // CertThumbprint returns the canonical SPKI thumbprint of cert, the value a
