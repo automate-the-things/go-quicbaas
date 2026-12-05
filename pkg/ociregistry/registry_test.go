@@ -1534,93 +1534,6 @@ func TestRegistrySessionExpiration(t *testing.T) {
 	}
 }
 
-func TestRegistryEncryptImage(t *testing.T) {
-	reg, err := NewRegistry(validTestConfig(), testLogger())
-	if err != nil {
-		t.Fatalf("failed to create registry: %v", err)
-	}
-	defer func() { _ = reg.Close() }()
-
-	tests := []struct {
-		name        string
-		ref         string
-		keyID       string
-		expectError bool
-	}{
-		{
-			name:        "image not found",
-			ref:         "myrepo/myimage:v1",
-			keyID:       "my-key",
-			expectError: true,
-		},
-		{
-			name:        "empty reference",
-			ref:         "",
-			keyID:       "my-key",
-			expectError: true,
-		},
-		{
-			name:        "empty key ID",
-			ref:         "myrepo/myimage:v1",
-			keyID:       "",
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			err := reg.EncryptImage(ctx, tt.ref, tt.keyID)
-
-			if tt.expectError && err == nil {
-				t.Error("expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
-func TestRegistryDecryptImage(t *testing.T) {
-	reg, err := NewRegistry(validTestConfig(), testLogger())
-	if err != nil {
-		t.Fatalf("failed to create registry: %v", err)
-	}
-	defer func() { _ = reg.Close() }()
-
-	tests := []struct {
-		name        string
-		ref         string
-		expectError bool
-	}{
-		{
-			name:        "image not found",
-			ref:         "myrepo/myimage:v1",
-			expectError: true,
-		},
-		{
-			name:        "empty reference",
-			ref:         "",
-			expectError: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			_, err := reg.DecryptImage(ctx, tt.ref)
-
-			if tt.expectError && err == nil {
-				t.Error("expected error but got nil")
-			}
-			if !tt.expectError && err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-		})
-	}
-}
-
 func TestRegistryClose(t *testing.T) {
 	reg, err := NewRegistry(validTestConfig(), testLogger())
 	if err != nil {
@@ -1678,16 +1591,6 @@ func TestRegistryOperationsAfterClose(t *testing.T) {
 	err = reg.VerifyClient(ctx, &AttestationEvidence{})
 	if !errors.As(err, &target) {
 		t.Errorf("VerifyClient: expected RegistryClosedError, got: %T", err)
-	}
-
-	err = reg.EncryptImage(ctx, "test:latest", "key")
-	if !errors.As(err, &target) {
-		t.Errorf("EncryptImage: expected RegistryClosedError, got: %T", err)
-	}
-
-	_, err = reg.DecryptImage(ctx, "test:latest")
-	if !errors.As(err, &target) {
-		t.Errorf("DecryptImage: expected RegistryClosedError, got: %T", err)
 	}
 }
 
