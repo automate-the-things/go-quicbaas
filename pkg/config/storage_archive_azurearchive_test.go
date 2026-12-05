@@ -18,5 +18,5 @@ package config
 import "testing"
 
 func TestArchiveBackend_AzureArchiveBuilt(t *testing.T) {
-	assertArchiveBackendBuilt(t, "azurearchive", azureArchiveTestSettings)
+	assertArchiveBackendBuilt(t, "azurearchive")
 }
