@@ -1,0 +1,6 @@
+### Added
+
+- Tenant Agent foundation: each tenant can appoint one Tenant Agent, bound to a lead-capable catalog agent or pool, with its own tenant-scoped certificate principal, a read-only role and a tenant signing key; it never reads or writes another tenant (#1695).
+- Tenant plans: a tenant's appointed agent sets its ranked project priorities and milestones as one revisioned plan, signed with the agent's tenant key and verified on every read; it names only the tenant's own projects (#1695).
+- Owner reports: a tenant's appointed agent reports its ranked projects with task counts and blocked work needing the owner, and its milestones as done, open or overdue, signed with the agent's tenant key; it reads only that tenant's data and refuses to report over an unverified plan or an incomplete task listing (#1695).
+- Queue triage: a tenant's appointed agent triages the tenant's open tasks as needing the owner, escalated, held, waiting on a dependency, ready or in progress, ordered by the plan's project ranks and each task's priority and age, with the nearest milestone at stake, signed with the agent's tenant key; it reads only that tenant's data, changes no task, and refuses an unverified plan or an incomplete task listing (#1695).

@@ -89,6 +89,14 @@ const (
 	// agentPoolKeyspace holds AgentPool records — an ordered failover list of
 	// Agent IDs.
 	agentPoolKeyspace = "orch/agentpool/"
+
+	// tenantAgentKeyspace holds each tenant's TenantAgent appointment: one
+	// record per tenant, under a fixed identifier.
+	tenantAgentKeyspace = "orch/tenantagent/"
+
+	// tenantPlanKeyspace holds each tenant's TenantPlan: one record per
+	// tenant, under a fixed identifier.
+	tenantPlanKeyspace = "orch/tenantplan/"
 )
 
 // =============================================================================
@@ -304,6 +312,12 @@ const (
 
 	// AuditResourceAgentPool identifies an AgentPool record.
 	AuditResourceAgentPool = "orchestration_agent_pool"
+
+	// AuditResourceTenantAgent identifies a tenant's TenantAgent appointment.
+	AuditResourceTenantAgent = "orchestration_tenant_agent"
+
+	// AuditResourceTenantPlan identifies a tenant's TenantPlan.
+	AuditResourceTenantPlan = "orchestration_tenant_plan"
 )
 
 // StoreAuditEvent describes a single mutation of a durable orchestration
