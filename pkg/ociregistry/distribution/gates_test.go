@@ -36,8 +36,8 @@ import (
 )
 
 const (
-	pusherID = "spiffe://example.org/ns/build/sa/pusher"
-	otherID  = "spiffe://example.org/ns/build/sa/other"
+	pusherID = "spiffe://example.org/tenant/t1/svc/pusher"
+	otherID  = "spiffe://example.org/tenant/t1/svc/other"
 )
 
 // gateAttestor accepts any quote that carries a nonce, unless fail is set.
@@ -116,11 +116,11 @@ func newGateAuthWithPolicy(t *testing.T, attestor *gateAttestor, policy ociregis
 // behind gates built from cfg.
 func gateRouter(t *testing.T, auth *ociregistry.RegistryAuthHandler, cfg ociregistry.RegistryAttestationConfig) *mux.Router {
 	t.Helper()
-	gates, err := NewAttestedGates(VerifiedPeerIdentity, auth, cfg)
+	gates, err := NewAttestedGates(workloadIdentity(t), auth, cfg)
 	require.NoError(t, err)
 	root := mux.NewRouter()
 	if auth != nil {
-		require.NoError(t, RegisterAttestationChallengeRoute(root, VerifiedPeerIdentity, auth))
+		require.NoError(t, RegisterAttestationChallengeRoute(root, workloadIdentity(t), auth))
 	}
 	require.NoError(t, RegisterOCIDistRoutes(root, slog.Default(), newFakeOCIBackend(), gates, OCIDistLimits{}))
 	return root
@@ -228,12 +228,13 @@ func TestAttestedGates_UnverifiedOrNoURIIs401(t *testing.T) {
 	requireOCIError(t, serve(router, noURI), http.StatusUnauthorized, "UNAUTHORIZED")
 }
 
-func TestVerifiedPeerIdentity_FirstURISAN(t *testing.T) {
-	id, ok := VerifiedPeerIdentity(peerRequest(t, http.MethodGet, "/v2/", pusherID))
+func TestVerifiedWorkloadIdentity_TenantServiceID(t *testing.T) {
+	identity := workloadIdentity(t)
+	id, ok := identity(peerRequest(t, http.MethodGet, "/v2/", pusherID))
 	require.True(t, ok)
 	require.Equal(t, pusherID, id)
 
-	id, ok = VerifiedPeerIdentity(httptest.NewRequest(http.MethodGet, "/v2/", nil))
+	id, ok = identity(httptest.NewRequest(http.MethodGet, "/v2/", nil))
 	require.False(t, ok)
 	require.Empty(t, id)
 
@@ -241,31 +242,63 @@ func TestVerifiedPeerIdentity_FirstURISAN(t *testing.T) {
 	u, err := url.Parse(pusherID)
 	require.NoError(t, err)
 	unverified.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{URIs: []*url.URL{u}}}}
-	id, ok = VerifiedPeerIdentity(unverified)
+	id, ok = identity(unverified)
 	require.False(t, ok)
 	require.Empty(t, id)
 
-	id, ok = VerifiedPeerIdentity(peerRequest(t, http.MethodGet, "/v2/", ""))
+	id, ok = identity(peerRequest(t, http.MethodGet, "/v2/", ""))
 	require.False(t, ok)
 	require.Empty(t, id)
 
 	for _, notSPIFFE := range []string{
-		"https://example.test/x",
-		"spiffe://example.test",
-		"spiffe://example.test/",
-		"spiffe://example.test/w?x=1",
-		"spiffe://user@example.test/w",
-		"spiffe://example.test:8443/w",
+		"https://example.org/x",
+		"spiffe://example.org",
+		"spiffe://example.org/",
+		"spiffe://example.org/w?x=1",
+		"spiffe://user@example.org/w",
+		"spiffe://example.org:8443/w",
 	} {
-		id, ok = VerifiedPeerIdentity(peerRequestURIs(t, http.MethodGet, "/v2/", notSPIFFE))
+		id, ok = identity(peerRequestURIs(t, http.MethodGet, "/v2/", notSPIFFE))
 		require.False(t, ok, notSPIFFE)
 		require.Empty(t, id, notSPIFFE)
 	}
 
-	id, ok = VerifiedPeerIdentity(peerRequestURIs(t, http.MethodGet, "/v2/",
-		"https://example.test/x", "spiffe://example.test/workload/a"))
+	id, ok = identity(peerRequestURIs(t, http.MethodGet, "/v2/",
+		"https://example.org/x", "spiffe://example.org/tenant/t1/svc/a"))
 	require.True(t, ok)
-	require.Equal(t, "spiffe://example.test/workload/a", id)
+	require.Equal(t, "spiffe://example.org/tenant/t1/svc/a", id)
+}
+
+// TestVerifiedWorkloadIdentity_RefusesNonServicePeers: a verified peer
+// whose SPIFFE ID is not a tenant-scoped service ID in the pinned trust
+// domain carries no workload identity.
+func TestVerifiedWorkloadIdentity_RefusesNonServicePeers(t *testing.T) {
+	identity := workloadIdentity(t)
+	for name, uris := range map[string][]string{
+		"user kind":           {"spiffe://example.org/tenant/t1/user/alice"},
+		"other trust domain":  {"spiffe://other.org/tenant/t1/svc/pusher"},
+		"non-tenant path":     {"spiffe://example.org/ns/build/sa/pusher"},
+		"two tenants on leaf": {"spiffe://example.org/tenant/t1/svc/pusher", "spiffe://example.org/tenant/t2/svc/pusher"},
+	} {
+		id, ok := identity(peerRequestURIs(t, http.MethodGet, "/v2/", uris...))
+		require.False(t, ok, name)
+		require.Empty(t, id, name)
+	}
+
+	for _, td := range []string{"", "  "} {
+		f, err := VerifiedWorkloadIdentity(td)
+		require.Error(t, err)
+		require.Nil(t, f)
+	}
+}
+
+// workloadIdentity is the registry's IdentityFunc pinned to the test
+// trust domain.
+func workloadIdentity(t *testing.T) IdentityFunc {
+	t.Helper()
+	identity, err := VerifiedWorkloadIdentity("example.org")
+	require.NoError(t, err)
+	return identity
 }
 
 func TestAttestedGates_UnattestedIs403ByDefault(t *testing.T) {
@@ -440,16 +473,16 @@ func TestAttestedGates_RefusesMissingArguments(t *testing.T) {
 	var noIdentity *IdentityRequiredError
 	require.ErrorAs(t, err, &noIdentity)
 
-	_, err = NewAttestedGates(VerifiedPeerIdentity, nil, ociregistry.DefaultAttestationConfig())
+	_, err = NewAttestedGates(workloadIdentity(t), nil, ociregistry.DefaultAttestationConfig())
 	var noHandler *AttestationHandlerRequiredError
 	require.ErrorAs(t, err, &noHandler)
 
-	_, err = NewAttestedGates(VerifiedPeerIdentity, nil, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+	_, err = NewAttestedGates(workloadIdentity(t), nil, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
 	require.ErrorAs(t, err, &noHandler)
 
 	root := mux.NewRouter()
 	require.ErrorAs(t, RegisterAttestationChallengeRoute(root, nil, auth), &noIdentity)
-	require.ErrorAs(t, RegisterAttestationChallengeRoute(root, VerifiedPeerIdentity, nil), &noHandler)
+	require.ErrorAs(t, RegisterAttestationChallengeRoute(root, workloadIdentity(t), nil), &noHandler)
 }
 
 func TestAttestationChallengeRoute_IssuesNonceForIdentity(t *testing.T) {
@@ -496,7 +529,7 @@ func TestNewAttestedGates_RefusesPCRsTheAuthHandlerDoesNotEnforce(t *testing.T) 
 	cfg := ociregistry.DefaultAttestationConfig()
 	cfg.RequiredPCRs = map[int][]byte{0: bytes.Repeat([]byte{0x01}, 32)}
 
-	_, err := NewAttestedGates(VerifiedPeerIdentity, newGateAuth(t, &gateAttestor{}), cfg)
+	_, err := NewAttestedGates(workloadIdentity(t), newGateAuth(t, &gateAttestor{}), cfg)
 	var mismatch *ociregistry.AttestationRestrictionMismatchError
 	require.True(t, errors.As(err, &mismatch), "err = %v", err)
 	require.Equal(t, "required_pcrs", mismatch.Restriction)
@@ -506,7 +539,7 @@ func TestNewAttestedGates_RefusesAIKsTheAuthHandlerDoesNotEnforce(t *testing.T) 
 	cfg := ociregistry.DefaultAttestationConfig()
 	cfg.AllowedAIKs = []string{"some-fingerprint"}
 
-	_, err := NewAttestedGates(VerifiedPeerIdentity, newGateAuth(t, &gateAttestor{}), cfg)
+	_, err := NewAttestedGates(workloadIdentity(t), newGateAuth(t, &gateAttestor{}), cfg)
 	var mismatch *ociregistry.AttestationRestrictionMismatchError
 	require.True(t, errors.As(err, &mismatch), "err = %v", err)
 	require.Equal(t, "allowed_aiks", mismatch.Restriction)
@@ -523,7 +556,7 @@ func restrictedRegistryHandler(t *testing.T, pcrs map[int][]byte) (http.Handler,
 	cfg.RequiredPCRs = pcrs
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
-		Identity:    VerifiedPeerIdentity,
+		Identity:    workloadIdentity(t),
 		Auth:        auth,
 		Attestation: &cfg,
 	})
@@ -562,14 +595,14 @@ func TestNewAttestedGates_RestrictionsWithoutRequireAttestationRefused(t *testin
 	} {
 		t.Run(name, func(t *testing.T) {
 			var conflict *AttestationConfigConflictError
-			_, err := NewAttestedGates(VerifiedPeerIdentity, auth, cfg)
+			_, err := NewAttestedGates(workloadIdentity(t), auth, cfg)
 			require.ErrorAs(t, err, &conflict)
 			require.Equal(t, name, conflict.Restriction)
 
 			c := cfg
 			_, err = NewRegistryHandler(RegistryHandlerConfig{
 				Backend:     newFakeOCIBackend(),
-				Identity:    VerifiedPeerIdentity,
+				Identity:    workloadIdentity(t),
 				Auth:        auth,
 				Attestation: &c,
 			})
@@ -577,7 +610,7 @@ func TestNewAttestedGates_RestrictionsWithoutRequireAttestationRefused(t *testin
 		})
 	}
 
-	_, err := NewAttestedGates(VerifiedPeerIdentity, auth, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
+	_, err := NewAttestedGates(workloadIdentity(t), auth, ociregistry.RegistryAttestationConfig{RequireAttestation: false})
 	require.NoError(t, err)
 }
 
@@ -592,12 +625,12 @@ func TestNewAttestedGates_PolicyAndLifetimesMustMatchHandler(t *testing.T) {
 		"attestation_policy":      {RequireAttestation: true, AttestationPolicy: "other.policy"},
 	} {
 		var mismatch *ociregistry.AttestationRestrictionMismatchError
-		_, err := NewAttestedGates(VerifiedPeerIdentity, auth, cfg)
+		_, err := NewAttestedGates(workloadIdentity(t), auth, cfg)
 		require.ErrorAs(t, err, &mismatch, restriction)
 		require.Equal(t, restriction, mismatch.Restriction)
 	}
 
-	_, err := NewAttestedGates(VerifiedPeerIdentity, auth, ociregistry.RegistryAttestationConfig{
+	_, err := NewAttestedGates(workloadIdentity(t), auth, ociregistry.RegistryAttestationConfig{
 		RequireAttestation:    true,
 		AttestationPolicy:     "registry.access",
 		NonceValidityDuration: ociregistry.DefaultChallengeTTL,

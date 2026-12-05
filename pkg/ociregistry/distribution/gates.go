@@ -18,9 +18,10 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
+	"strings"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
@@ -39,42 +40,35 @@ const attestationChallengePath = "/v2/_attestation/challenge"
 // false when the request carries none.
 type IdentityFunc func(*http.Request) (string, bool)
 
-// VerifiedPeerIdentity is the IdentityFunc for mTLS: the first URI SAN
-// of the leaf of the first verified client chain that is a SPIFFE ID
-// (spiffe://<trust domain>/<path>, with no user info, port, query or
-// fragment). It returns false when the connection is not TLS, the client
-// certificate was not verified, or the leaf has no SPIFFE ID among its URI
-// SANs; any other URI SAN is not a workload identity. Unverified peer
-// certificates are never trusted.
-func VerifiedPeerIdentity(r *http.Request) (string, bool) {
-	if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
-		return "", false
+// VerifiedWorkloadIdentity returns the IdentityFunc for mTLS. The identity
+// is the tenant-scoped SPIFFE service ID
+// (spiffe://<trustDomain>/tenant/<tenant>/svc/<name>) of the leaf of the
+// first verified client chain, resolved through the go-qrdb auth chain
+// (qrdbsdk.TenantFromCert) against the pinned trust domain. The returned
+// function returns false when the connection is not TLS, the client
+// certificate was not verified, or the leaf carries no such ID: a SPIFFE ID
+// from another trust domain, a user ID, a non-tenant path, or a leaf naming
+// two tenants is not a workload identity. Unverified peer certificates are
+// never trusted. An empty trust domain is an error.
+func VerifiedWorkloadIdentity(trustDomain string) (IdentityFunc, error) {
+	trustDomain = strings.TrimSpace(trustDomain)
+	if trustDomain == "" {
+		return nil, errors.New("registry: the workload identity needs a pinned SPIFFE trust domain")
 	}
-	leaf := r.TLS.VerifiedChains[0][0]
-	if leaf == nil {
-		return "", false
-	}
-	for _, u := range leaf.URIs {
-		if isSPIFFEID(u) {
-			return u.String(), true
+	return func(r *http.Request) (string, bool) {
+		if r == nil || r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
+			return "", false
 		}
-	}
-	return "", false
-}
-
-// isSPIFFEID reports whether u is a SPIFFE ID: the spiffe scheme, a trust
-// domain, a non-root path, and no user info, port, query, fragment or
-// opaque part.
-func isSPIFFEID(u *url.URL) bool {
-	return u != nil &&
-		u.Scheme == "spiffe" &&
-		u.Host != "" &&
-		u.Path != "" && u.Path != "/" &&
-		u.User == nil &&
-		u.Port() == "" &&
-		u.RawQuery == "" &&
-		u.Fragment == "" &&
-		u.Opaque == ""
+		leaf := r.TLS.VerifiedChains[0][0]
+		if leaf == nil {
+			return "", false
+		}
+		id, err := qrdbsdk.TenantFromCert(leaf, trustDomain)
+		if err != nil || id.Kind != qrdbsdk.SpiffeKindService {
+			return "", false
+		}
+		return id.String(), true
+	}, nil
 }
 
 // IdentityRequiredError is returned when the gates or the challenge route
