@@ -21,7 +21,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -324,13 +323,6 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 	// Enforce tenant access on the returned job
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, "TriggerJob"); err != nil {
 		return nil, err
-	}
-
-	// The KMS service runs a grace job at the deadline it set; a tenant
-	// cannot run it early, as UpdateJob cannot change its run time.
-	if tenantID != "" && job.Handler == schedulerhandlers.HandlerKMSGracePeriod && time.Now().Before(job.ExecuteAt) {
-		return nil, NewError(errors.ErrForbidden, "scheduler.TriggerJob",
-			"a service-managed job cannot be triggered by a tenant before its run time")
 	}
 
 	if err := a.scheduler.TriggerJob(ctx, req.JobID, tenantID); err != nil {
