@@ -71,6 +71,10 @@ const MaxManifestBytes int64 = 4 << 20
 // maxErrorBytes bounds the error envelopes the client reads.
 const maxErrorBytes int64 = 64 << 10
 
+// DefaultMaxBlobBytes bounds the blob bodies GetBlob reads unless
+// WithMaxBlobBytes sets another limit.
+const DefaultMaxBlobBytes int64 = 4 << 30
+
 var (
 	// nameRE is the OCI distribution repository name grammar.
 	nameRE = regexp.MustCompile(`^[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:\.|_|__|-+)[a-z0-9]+)*)*$`)
@@ -83,9 +87,10 @@ var (
 // Client speaks the OCI distribution API at /v2/. It is safe for concurrent
 // use.
 type Client struct {
-	base     *url.URL
-	basePath string
-	http     *http.Client
+	base         *url.URL
+	basePath     string
+	http         *http.Client
+	maxBlobBytes int64
 
 	mu      sync.Mutex
 	session string
@@ -109,6 +114,16 @@ func WithSession(id string) Option {
 	return func(c *Client) { c.session = id }
 }
 
+// WithMaxBlobBytes sets the largest blob body GetBlob reads. n <= 0
+// keeps DefaultMaxBlobBytes.
+func WithMaxBlobBytes(n int64) Option {
+	return func(c *Client) {
+		if n > 0 {
+			c.maxBlobBytes = n
+		}
+	}
+}
+
 // NewClient returns a client for the registry at baseURL, an absolute http
 // or https URL of the listener that serves /v2/.
 func NewClient(baseURL string, opts ...Option) (*Client, error) {
@@ -126,9 +141,10 @@ func NewClient(baseURL string, opts ...Option) (*Client, error) {
 		return nil, &InvalidArgumentError{Field: "baseURL", Reason: "scheme must be http or https"}
 	}
 	c := &Client{
-		base:     u,
-		basePath: strings.TrimRight(u.Path, "/"),
-		http:     http.DefaultClient,
+		base:         u,
+		basePath:     strings.TrimRight(u.Path, "/"),
+		http:         http.DefaultClient,
+		maxBlobBytes: DefaultMaxBlobBytes,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -497,9 +513,12 @@ func (c *Client) GetBlob(ctx context.Context, name, digest string) ([]byte, erro
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(resp.Body)
+	if resp.ContentLength > c.maxBlobBytes {
+		return nil, &ResponseTooLargeError{Limit: c.maxBlobBytes}
+	}
+	data, err := readBounded(resp.Body, c.maxBlobBytes)
 	if err != nil {
-		return nil, fmt.Errorf("images: read blob: %w", err)
+		return nil, err
 	}
 	if err := verify(digest, data); err != nil {
 		return nil, err
