@@ -445,10 +445,17 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 	// Check cache first. A cached entry is checked against the ownership
 	// record too: the material under its identity may have been replaced
 	// since it was cached.
+	// The entry is copied under the lock: RotateKey, DisableKey and EnableKey
+	// update the cached record in place, and a caller gets a snapshot.
 	kb.mu.RLock()
-	meta, ok := kb.metadata[keyID]
+	cached, ok := kb.metadata[keyID]
+	var snapshot KeyMetadata
+	if ok {
+		snapshot = *cached
+	}
 	kb.mu.RUnlock()
 	if ok {
+		meta := &snapshot
 		if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
 			if stderrors.Is(err, ErrKeyNotFound) {
 				kb.mu.Lock()
@@ -544,21 +551,58 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 		}
 	}
 
+	// A rotated key's versions stay claimed as "<id>_v<n>" with this key as
+	// their parent, so its current version is the last owned one. Without
+	// the probe a key read after a restart would sign with its base material.
+	version := 1
+	if !kb.isSymmetricAlgorithm(foundAlgorithm) {
+		recovered, err := kb.recoverXKMSKeyVersion(ctx, keyID, foundAlgorithm)
+		if err != nil {
+			return nil, err
+		}
+		version = recovered
+	}
+
 	// Key exists but we don't have metadata - create minimal metadata
-	meta = &KeyMetadata{
+	fresh := KeyMetadata{
 		KeyID:     keyID,
 		Algorithm: foundAlgorithm,
 		State:     KeyStateEnabled,
-		Version:   1,
+		Version:   version,
 		Created:   time.Now(),
 		Updated:   time.Now(),
 	}
 
 	kb.mu.Lock()
-	kb.metadata[keyID] = meta
+	if cached, ok := kb.metadata[keyID]; ok {
+		// Another caller cached the key meanwhile; its record wins.
+		fresh = *cached
+	} else {
+		stored := fresh
+		kb.metadata[keyID] = &stored
+	}
 	kb.mu.Unlock()
 
-	return meta, nil
+	return &fresh, nil
+}
+
+// recoverXKMSKeyVersion returns the current version of an asymmetric key
+// whose metadata is not cached: RotateKey claims each new version as
+// "<id>_v<n>" with keyID as its parent, so versions 2, 3, … are probed until
+// one is not owned, and the last owned one is current. A probe error other
+// than absence is returned, so a failed read never reports an older version.
+func (kb *XKMSBackend) recoverXKMSKeyVersion(ctx context.Context, keyID, algorithm string) (int, error) {
+	version := 1
+	for n := 2; ; n++ {
+		_, err := kb.ownedXKMSVersionSigner(ctx, keyID, n, algorithm)
+		if err != nil {
+			if stderrors.Is(err, ErrKeyNotFound) || isXKMSMaterialAbsent(err) {
+				return version, nil
+			}
+			return 0, fmt.Errorf("XKMSBackend.GetKeyMetadata: read version %d of key %q: %w", n, keyID, err)
+		}
+		version = n
+	}
 }
 
 // ListKeys lists keys matching the prefix.
@@ -671,14 +715,20 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 		return nil, err
 	}
 
-	// Get key metadata to retrieve the algorithm (with proper locking)
+	// Get key metadata to retrieve the algorithm. The entry is copied under
+	// the lock, since the cached record is updated in place.
 	kb.mu.RLock()
-	meta, exists := kb.metadata[keyID]
+	cached, exists := kb.metadata[keyID]
+	var current KeyMetadata
+	if exists {
+		current = *cached
+	}
 	kb.mu.RUnlock()
 
 	if !exists {
 		return nil, ErrKeyNotFound
 	}
+	meta := &current
 	// The cached key must still be this backend's before a version of it is
 	// generated.
 	if err := kb.checkOwnedXKMSKey(ctx, keyID, meta.Algorithm); err != nil {
@@ -722,9 +772,9 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 
 	now := time.Now()
 	// Re-fetch metadata in case it was updated between RUnlock and Lock
-	meta, exists = kb.metadata[keyID]
+	stored, exists := kb.metadata[keyID]
 	if !exists {
-		meta = &KeyMetadata{
+		stored = &KeyMetadata{
 			KeyID:   keyID,
 			State:   KeyStateEnabled,
 			Version: 1,
@@ -732,12 +782,14 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 		}
 	}
 
-	meta.Version = newVersion
-	meta.Updated = now
+	stored.Version = newVersion
+	stored.Updated = now
 
-	kb.metadata[keyID] = meta
+	kb.metadata[keyID] = stored
 
-	return meta, nil
+	// The caller gets a snapshot; the cached record stays behind the lock.
+	result := *stored
+	return &result, nil
 }
 
 // buildVersionedKeyID creates a versioned key identifier.
