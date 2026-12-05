@@ -204,7 +204,8 @@ run pull
 [ "$rc" = 1 ] || fail "(h no namespace) pull exited $rc, not 1"
 passed+=(h)
 
-# (i) ci.yml: three v1.77 pull steps and no push step.
+# (i) ci.yml: five pull steps, one in each job that builds the toolchain image
+# (lint, lint-secure-analyzer, lint-vet, image, lint-gates; registryPullSteps in test/buildgates/ci_image_registry_test.go), and no push step.
 ci="$root/.github/workflows/ci.yml"
 pulls=0 pushes=0 pushverb=0
 while IFS= read -r l; do
@@ -213,7 +214,7 @@ while IFS= read -r l; do
   [[ $l != *"Push the toolchain image"* ]] || pushes=$((pushes + 1))
   [[ $l != *"ci-image-cache.sh push"* ]] || pushverb=$((pushverb + 1))
 done < "$ci"
-[ "$pulls" = 3 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 3"
+[ "$pulls" = 5 ] || fail "(i) ci.yml has $pulls 'Pull the toolchain image from the registry cache' steps, not 5"
 [ "$pushes" = 0 ] || fail "(i) ci.yml has $pushes 'Push the toolchain image' lines, not 0"
 [ "$pushverb" = 0 ] || fail "(i) ci.yml has $pushverb 'ci-image-cache.sh push' lines, not 0"
 passed+=(i)
