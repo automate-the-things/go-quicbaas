@@ -1355,6 +1355,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/DeleteDocument":    {"collections", "delete"},
 	"/qrdb.v1.QRDBService/ListDocuments":     {"collections", "list"},
 
+	// ---- qrdb.v1.QRDBService: RAG ----
+	// Served on the Unix socket with the in-process RAG servicer. Each entry
+	// is the permission qrdb.proto declares in the method's
+	// (qrdb.v1.permission) option, and the one REST requires for the same
+	// verb (pkg/api/rest/testdata/route_permissions_rag.golden).
+	"/qrdb.v1.QRDBService/RAGIngestDocument": {"rag", "ingest"},
+	"/qrdb.v1.QRDBService/RAGQuery":          {"rag", "query"},
+	"/qrdb.v1.QRDBService/RAGDeleteDocument": {"rag", "delete_document"},
+	"/qrdb.v1.QRDBService/RAGListDocuments":  {"rag", "list_documents"},
+
 	// ---- qrdb.v1.UserAuthFactorService (user-login factor surface) ----
 	// Registered as a separate proto service by qrdbsdk.RegisterGRPCService
 	// alongside QRDBService. 1:1 with qrdb's UserAuthFactorService entries
