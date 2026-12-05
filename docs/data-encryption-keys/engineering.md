@@ -159,8 +159,9 @@ one explicit list of environment variables and no DEK key appears in it.
   keyring; that a wrong AAD is refused and the current version cannot be
   retired; and that after retirement a ciphertext under the retired version is
   unreadable while its rewrapped copy opens.
-- The re-encryption progress path needs an integration test with a real barrier;
-  a unit test cannot exercise the asynchronous handoff meaningfully.
+- The re-encryption refusal needs an integration test through a real barrier:
+  `StartReencryption` must refuse with not-implemented on every transport and
+  progress must report the idle state.
 - Any test that deletes a DEK must assert that data encrypted under it becomes
   unreadable. A test that only asserts the delete returned success proves
   nothing about the property the feature exists for.
