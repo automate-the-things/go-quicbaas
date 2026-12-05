@@ -1315,6 +1315,18 @@ func pssSaltLengthOption(saltLength int) (int, error) {
 	}
 }
 
+// checkPSSHash accepts only the hashes RSA-PSS signing supports: SHA-256,
+// SHA-384 and SHA-512. Any other value, including crypto.Hash(0) and values
+// out of range, is refused with ErrPSSHash before hash.Size can panic.
+func checkPSSHash(hash crypto.Hash) error {
+	switch hash {
+	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
+		return nil
+	default:
+		return fmt.Errorf("%w: hash %d", ErrPSSHash, uint(hash))
+	}
+}
+
 // SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
 // A saltLength of 0 means the salt length equals the hash length, -1 lets the
 // signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
@@ -1323,6 +1335,11 @@ func pssSaltLengthOption(saltLength int) (int, error) {
 // It signs with the key's current version (the base key until RotateKey adds
 // a version) and returns that version.
 func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
+	// hash.Size panics for a hash this binary does not know, so the hash is
+	// checked before anything reads it.
+	if err := checkPSSHash(hash); err != nil {
+		return nil, 0, err
+	}
 	salt, err := pssSaltLengthOption(saltLength)
 	if err != nil {
 		return nil, 0, err

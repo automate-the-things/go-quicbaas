@@ -1237,6 +1237,14 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 		}
 	}
 
+	if err := checkPSSHash(hash); err != nil {
+		return nil, 0, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.SignPSS",
+			Err:  err,
+		}
+	}
+
 	if ctx.Err() != nil {
 		return nil, 0, &errors.QBError{
 			Code: errors.ErrTimeout,
@@ -1273,7 +1281,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 		switch {
 		case stderrors.Is(err, ErrKeyNotFound):
 			code = errors.ErrNotFound
-		case stderrors.Is(err, ErrPSSNotSupported):
+		case stderrors.Is(err, ErrPSSNotSupported), stderrors.Is(err, ErrPSSHash):
 			code = errors.ErrInvalidInput
 		}
 		return nil, 0, &errors.QBError{
