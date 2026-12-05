@@ -67,6 +67,12 @@ const (
 )
 
 func requireFederationLinkingPermission(ctx context.Context, svc service.QuicBaaS, method string) error {
+	// requireAdminPermission lets a subjectless in-process call through; a
+	// linking change always needs an authenticated subject.
+	if _, bound := auth.SubjectFromContext(ctx); !bound {
+		return NewPermissionDeniedError(federationServiceName, method,
+			"the federation linking permission needs an authenticated subject")
+	}
 	return requireAdminPermission(ctx, svc, method, federationLinkingResource, federationLinkingAction)
 }
 
@@ -160,7 +166,29 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 	if err != nil {
 		return nil, err
 	}
+	// applyProviderUpdate edits existing in place: keep the stored identity
+	// source to compare against.
+	before := *existing
+	if existing.ClaimMappings != nil {
+		mappings := *existing.ClaimMappings
+		before.ClaimMappings = &mappings
+	}
+	// Apply the update to a copy: the manager may return the provider it
+	// holds, and a refused update must leave that untouched.
+	working := before
+	if before.ClaimMappings != nil {
+		mappings := *before.ClaimMappings
+		working.ClaimMappings = &mappings
+	}
+	existing = &working
 	applyProviderUpdate(existing, r)
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked, so changing it needs the linking permission too.
+	if before.AllowLinking && iam.IdentitySourceChanged(&before, existing) {
+		if err := requireFederationLinkingPermission(ctx, svc, "UpdateProvider"); err != nil {
+			return nil, err
+		}
+	}
 	if err := mgr.UpdateProvider(ctx, existing); err != nil {
 		return nil, err
 	}

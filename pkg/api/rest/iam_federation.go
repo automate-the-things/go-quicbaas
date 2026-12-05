@@ -525,6 +525,15 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked. Changing it needs the federation linking permission,
+	// which REST does not carry, so REST always refuses it.
+	if existing.AllowLinking && iam.IdentitySourceChanged(existing, &updated) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "changing the identity source of a link-enabled provider requires the federation linking permission, which REST does not carry"))
+		return
+	}
+
 	// Update provider
 	// Written only over the provider the grants above were decided on.
 	if err := iam.UpdateProviderFrom(ctx, mgr, existing, &updated); err != nil {

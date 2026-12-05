@@ -6350,26 +6350,41 @@ func TestIAMProviderUpdate_Success(t *testing.T) {
 }
 
 func TestIAMProviderUpdate_AllowedEmailDomains(t *testing.T) {
-	saved := allowedEmailDomains
-	t.Cleanup(func() { allowedEmailDomains = saved })
+	savedDomains := allowedEmailDomains
+	savedProvider, savedTenant, savedFormat := providerID, globalTenantID, iamOutputFormat
+	savedName := providerName
+	t.Cleanup(func() {
+		allowedEmailDomains = savedDomains
+		providerID, globalTenantID, iamOutputFormat = savedProvider, savedTenant, savedFormat
+		providerName = savedName
+	})
 
 	for _, tc := range []struct {
-		name   string
-		value  string
-		setNil bool
+		name    string
+		setFlag bool
+		value   string
+		setNil  bool
+		want    []string // nil means the list is left unchanged
 	}{
-		{"sets the list", "example.com", false},
-		{"clears the list", "", false},
-		{"sends a nil list as an empty list", "", true},
+		{"sets the list", true, "example.com", false, []string{"example.com"}},
+		{"clears the list", true, "", false, []string{}},
+		{"sends a nil list as an empty list", true, "", true, []string{}},
+		{"no flag leaves the list unchanged", false, "", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, cleanup := setupIAMMock(t)
+			mock, cleanup := setupIAMMock(t)
 			defer cleanup()
 			cleanupLog := testInitLogger(t)
 			defer cleanupLog()
 
+			allowedEmailDomains = nil
 			cmd := newIAMProviderUpdateCommand()
-			require.NoError(t, cmd.Flags().Set("allowed-email-domains", tc.value))
+			if tc.setFlag {
+				require.NoError(t, cmd.Flags().Set("allowed-email-domains", tc.value))
+			} else {
+				// The command needs some update flag; change only the name.
+				require.NoError(t, cmd.Flags().Set("name", "Renamed Provider"))
+			}
 			if tc.setNil {
 				allowedEmailDomains = nil
 			}
@@ -6378,7 +6393,15 @@ func TestIAMProviderUpdate_AllowedEmailDomains(t *testing.T) {
 			iamOutputFormat = "table"
 
 			err := runIAMProviderUpdateCommand(cmd, []string{})
-			assert.NoError(t, err)
+			require.NoError(t, err)
+			require.NotNil(t, mock.LastUpdateProviderOpts)
+			got := mock.LastUpdateProviderOpts.AllowedEmailDomains
+			if tc.want == nil {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
