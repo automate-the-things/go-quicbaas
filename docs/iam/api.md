@@ -1027,15 +1027,35 @@ no TOTP factor. The routes are per user under
 
 | Route | Handler | Body → response | Permission |
 |---|---|---|---|
-| `GET …/mfa/` | `GetMFAStatus` | → `MFAStatus` | `tenants:read` |
-| `DELETE …/mfa/` | `DisableMFA` | — | `tenants:delete` |
-| `POST …/mfa/enroll` | `BeginMFAEnrollment` | `MFAEnrollRequest` → `MFAEnrollResponse` (`enrollment_id`, `qr_code_uri`, `secret`, `expires_at`) | `tenants:create` |
-| `POST …/mfa/verify` | `CompleteMFAEnrollment` | `MFAVerifyRequest` (`code`, `enrollment_id`) → `MFAVerifyResponse` | `tenants:create` |
-| `DELETE …/mfa/enroll/{enrollment_id}` | `CancelMFAEnrollment` | — | `tenants:delete` |
-| `POST …/mfa/challenge` | `BeginMFAChallenge` | → `MFAChallenge` | `tenants:create` |
-| `POST …/mfa/verify-challenge` | `VerifyMFAChallenge` | `MFAVerifyRequest` (`code`, `challenge_id`, `use_backup_code`) → `MFAVerifyResponse` | `tenants:create` |
-| `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `tenants:read` |
+| `GET …/mfa/` | `GetMFAStatus` | → `MFAStatus` | `users:read` |
+| `DELETE …/mfa/` | `DisableMFA` | — | `users:delete`, plus `tenants:delete` for another user's account |
+| `POST …/mfa/enroll` | `BeginMFAEnrollment` | `MFAEnrollRequest` → `MFAEnrollResponse` (`enrollment_id`, `qr_code_uri`, `secret`, `expires_at`) | `users:update`, plus `tenants:create` for another user's account |
+| `POST …/mfa/verify` | `CompleteMFAEnrollment` | `MFAVerifyRequest` (`code`, `enrollment_id`) → `MFAVerifyResponse` | `users:update`, plus `tenants:create` for another user's account |
+| `DELETE …/mfa/enroll/{enrollment_id}` | `CancelMFAEnrollment` | — | `users:delete` |
+| `POST …/mfa/challenge` | `BeginMFAChallenge` | → `MFAChallenge` | `users:update` |
+| `POST …/mfa/verify-challenge` | `VerifyMFAChallenge` | `MFAVerifyRequest` (`code`, `challenge_id`, `use_backup_code`) → `MFAVerifyResponse` | `users:update` |
+| `GET …/mfa/backup-codes` | `GetBackupCodeStatus` | → `BackupCodeStatus` (`total`, `remaining`, `used`, `generated_at`) | `users:read` |
 | `POST …/mfa/backup-codes` | `GenerateBackupCodes` | → the new codes, shown once | `tenants:create` |
+
+A route under `…/users/` takes a `users:*` grant, with the exceptions of
+owner ruling 361c: the routes that administer a credential or bulk personal
+data keep the tenant-admin grant, so a `users:*` profile editor or reader
+cannot reach them. They are account-link creation (`POST …/links/`,
+`tenants:create`), backup-code generation (`POST …/mfa/backup-codes`,
+`tenants:create`), GDPR export (`POST …/gdpr/export`, `tenants:create`) and
+reading an export (`GET …/gdpr/export/{export_id}` and its `/download`,
+`tenants:read`). `TestTenantUserRoutesNeverTakeATenantPermission` holds every
+other route there to the `users:*` rule (#341).
+
+Three handlers also check a tenant grant beyond the route's. Enrolling
+(`POST …/mfa/enroll`) or verifying (`POST …/mfa/verify`) a second factor for
+another user's account also needs `tenants:create` in the URL tenant, because
+enrollment hands out that account's TOTP secret; a user acting on their own
+account needs only `users:update`. Disabling MFA (`DELETE …/mfa/`) for
+another user's account also needs `tenants:delete` in the URL tenant; a user
+disabling their own needs only `users:delete`. Admin session creation
+(`POST …/sessions/`, `CreateSession`) needs `tenants:create` in the URL tenant
+for every caller.
 
 The types are in `pkg/iam/mfa_types.go`.
 
