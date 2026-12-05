@@ -180,3 +180,16 @@ func TestCheckCloudFree_PinsMinIOOff(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckCloudFree_RunsInLintCore pins check-cloud-free into lint-core, the
+// target the CI Lint job runs on every event: wired only into lint-pre, the
+// gate never ran in CI.
+func TestCheckCloudFree_RunsInLintCore(t *testing.T) {
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("make not installed")
+	}
+	out := makeDryRun(t, filepath.Join(repoRoot, "Makefile"), "lint-core", "GO_BUILD_TAGS=")
+	if !strings.Contains(out, "scripts/cloudfreedeps") {
+		t.Errorf("make -n lint-core does not run check-cloud-free (no scripts/cloudfreedeps in the recipe)\n%s", out)
+	}
+}

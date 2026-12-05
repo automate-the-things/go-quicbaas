@@ -1630,19 +1630,23 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 .PHONY: check-cloud-free
 # Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
 # listed), then each umbrella alone at 1 (only its own provider may be listed,
-# and at least one of its packages must be). Run by lint-pre. MinIO is pinned
+# and at least one of its packages must be). Run by lint-core (main's Lint job, .github/workflows/ci.yml `make lint-core` step) and lint-pre. MinIO is pinned
 # off in every pass: it is not a cloud umbrella, and its AWS SDK dependency
 # would otherwise fail the non-AWS passes. The AWS and Azure passes must also
 # list the Glacier and Azure Archive packages, so an umbrella that sets KMS
 # alone does not pass. The AWS and Azure passes then run the archive backend
 # tests with that umbrella's tags, so a switch whose archiver does not register
 # fails the gate.
+# CLOUD_FREE_MAKE keeps $(MAKE) out of the recipe text, so `make -n` prints the
+# recipe instead of running it (a direct $(MAKE) line runs even under -n, and
+# its go test timings would differ between dry runs).
+CLOUD_FREE_MAKE = $(MAKE)
 check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
 	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
-	@none="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	aws="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	gcp="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
-	azure="$$($(MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	@none="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
 	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure" \
 		-require "aws:github.com/jeremyhahn/go-objstore/pkg/glacier" -require "azure:github.com/jeremyhahn/go-objstore/pkg/azurearchive" && \
 	$(GOCMD) test -count=1 -tags "$$aws" -run '^TestArchiveBackend_' ./pkg/config/ && \
@@ -3721,7 +3725,7 @@ lint-go: ## Run golangci-lint alone (the second half of `make lint`)
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
