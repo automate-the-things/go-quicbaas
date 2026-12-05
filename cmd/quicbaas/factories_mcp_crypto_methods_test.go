@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"testing"
@@ -147,15 +148,20 @@ func TestMCPCryptoClient_KMSSign(t *testing.T) {
 	})
 
 	t.Run("ForwardsPSSFields", func(t *testing.T) {
+		// The client verifies a PSS reply, so the fixture returns a real
+		// RSA-PSS signature over the 32-byte SHA-256 digest.
+		_, der := pssKey(t)
+		digest := sha256.Sum256([]byte("digest"))
 		respMap := map[string]interface{}{
 			"key_id":    "sign-key",
-			"signature": sig,
+			"signature": base64.StdEncoding.EncodeToString(pssSign(t, digest[:])),
 		}
-		tr := &sdkMockTransport{resp: respMap}
+		tr := &pssDispatchTransport{signResp: respMap, der: der}
 		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		_, err := c.KMSSign(ctx, &service.SignRequest{
 			KeyID:         "sign-key",
-			Message:       []byte("digest"),
+			Message:       digest[:],
+			HashAlgorithm: service.HashAlgSHA256,
 			PreHashed:     true,
 			Padding:       service.SignaturePaddingPSS,
 			PSSSaltLength: 32,
