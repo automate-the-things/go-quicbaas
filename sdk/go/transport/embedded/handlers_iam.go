@@ -456,6 +456,10 @@ func handleIAMUserDelete(ctx context.Context, svc service.QuicBaaS, req interfac
 // defaultIAMUserPageSize matches the identity store's default page of users.
 const defaultIAMUserPageSize = 100
 
+// maxIAMUserPageSize caps a requested page of users, so the storage layer
+// never sees a limit large enough to overflow its offset arithmetic.
+const maxIAMUserPageSize = 1000
+
 func handleIAMUserList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
 	store, err := identityStoreFor(ctx, svc)
 	if err != nil {
@@ -469,6 +473,9 @@ func handleIAMUserList(ctx context.Context, svc service.QuicBaaS, req interface{
 	pageSize := r.PageSize
 	if pageSize <= 0 {
 		pageSize = defaultIAMUserPageSize
+	}
+	if pageSize > maxIAMUserPageSize {
+		pageSize = maxIAMUserPageSize
 	}
 	offset := 0
 	if r.PageToken != "" {

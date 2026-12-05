@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -84,6 +85,22 @@ func TestEmbeddedIAMUser_ListDefaultPageSize(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 20, len(second.Users))
 	assert.Empty(t, second.Pagination.NextPageToken)
+}
+
+func TestEmbeddedIAMUser_ListClampsHugePageSize(t *testing.T) {
+	client, store := newUserClient(t)
+	seedUsers(t, store, "t-1", 3)
+	ctx := context.Background()
+
+	var resp *iamsdk.ListUsersResponse
+	require.NotPanics(t, func() {
+		var err error
+		resp, err = client.List(ctx, "t-1", &iamsdk.ListUsersRequest{PageSize: math.MaxInt, PageToken: "1"})
+		require.NoError(t, err)
+	})
+	assert.Len(t, resp.Users, 2, "the users after offset 1 are returned")
+	assert.Equal(t, 1000, resp.Pagination.PageSize, "the page size is clamped to the maximum")
+	assert.Empty(t, resp.Pagination.NextPageToken)
 }
 
 func TestEmbeddedIAMUser_ListRefusesBadPageToken(t *testing.T) {
