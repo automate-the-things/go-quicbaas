@@ -89,7 +89,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), federationSessionRequest(method), info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), grantEnforcedRequest(method), info, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "a caller holding %s must reach the handler", grant)
 			assert.Equal(t, grant, authorizer.lastPerm)
@@ -104,7 +104,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), grantEnforcedRequest(method), info, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.NotEqual(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message(),
@@ -167,6 +167,53 @@ func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 	}
 }
 
+// TestFederationProviderGRPCEmailDomainsNeedLinkingPermission: sending an
+// email domain list changes which accounts may be linked, so it takes
+// federation_linking:manage even when allow_linking is not set.
+func TestFederationProviderGRPCEmailDomainsNeedLinkingPermission(t *testing.T) {
+	cases := []struct {
+		name   string
+		method string
+		req    interface{}
+	}{
+		{"update_empty_list", "/quicbaas.iam.v1.FederationService/UpdateProvider",
+			&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", AllowedEmailDomains: &iampb.EmailDomainList{}}},
+		{"update_list", "/quicbaas.iam.v1.FederationService/UpdateProvider",
+			&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", AllowedEmailDomains: &iampb.EmailDomainList{Domains: []string{"example.com"}}}},
+		{"create_list", "/quicbaas.iam.v1.FederationService/CreateProvider",
+			&iampb.CreateProviderRequest{TenantId: "t1", Name: "corp", ClientId: "c1", AllowedEmailDomains: []string{"example.com"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			authorizer := &fakeValidatorAuthorizer{
+				token:       "good",
+				grantedPerm: "tenants:create",
+				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), tc.req, info, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, string(permission.FederationLinkingManage), authorizer.lastPerm)
+			assert.False(t, called)
+		})
+	}
+	t.Run("update_without_field", func(t *testing.T) {
+		method := "/quicbaas.iam.v1.FederationService/UpdateProvider"
+		perms, err := grpcRequestPermissions[method](&iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", Name: "renamed"})
+		require.NoError(t, err)
+		assert.Empty(t, perms)
+	})
+	t.Run("create_empty_list", func(t *testing.T) {
+		method := "/quicbaas.iam.v1.FederationService/CreateProvider"
+		perms, err := grpcRequestPermissions[method](&iampb.CreateProviderRequest{TenantId: "t1", Name: "corp", ClientId: "c1", AllowedEmailDomains: []string{}})
+		require.NoError(t, err)
+		assert.Empty(t, perms)
+	})
+}
+
 // TestFederationProviderGRPCIdentitySourceNeedsLinking proves an update that
 // changes the identity source of a link-enabled provider is refused unless the
 // request sets allow_linking, which makes the interceptor demand the linking
@@ -199,7 +246,11 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		srv, mgr := newTestFederationServer(t)
 		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
 		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(true))
+		// The fold's handler decides the linking permission itself, and a
+		// re-point of a link-enabled provider also needs roles:assign.
+		var asked []string
+		ctx := grantingCallerContext(&asked, "federation_linking:manage", "roles:assign")
+		_, err := srv.UpdateProvider(ctx, issuerChange(true))
 		require.NoError(t, err)
 		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
 	})
@@ -217,7 +268,10 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		srv, mgr := newTestFederationServer(t)
 		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
 		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+		// Enabling a link-enabled provider needs roles:assign on the fold.
+		var asked []string
+		ctx := grantingCallerContext(&asked, "roles:assign")
+		_, err := srv.UpdateProvider(ctx, &iampb.UpdateProviderRequest{
 			TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
 		})
 		require.NoError(t, err)

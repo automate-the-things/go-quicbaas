@@ -19,7 +19,10 @@ import (
 	"context"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -50,6 +53,55 @@ type IdentityServiceUnavailableError struct {
 // Error returns the error message.
 func (e *IdentityServiceUnavailableError) Error() string {
 	return fmt.Sprintf("identity service unavailable: %s", e.Reason)
+}
+
+// CallerGrantAuthorizerUnavailableError reports that a further caller
+// permission could not be decided because no authorizer is wired.
+type CallerGrantAuthorizerUnavailableError struct {
+	Reason string
+}
+
+// Error returns the error message.
+func (e *CallerGrantAuthorizerUnavailableError) Error() string {
+	return fmt.Sprintf("caller grant authorizer unavailable: %s", e.Reason)
+}
+
+// CallerGrantDeniedError reports that the caller does not hold a further
+// permission the request needs.
+type CallerGrantDeniedError struct {
+	Resource string
+	Action   string
+	Reason   string
+}
+
+// Error returns the error message.
+// ErrorCode classifies the refusal as forbidden, so a tool call answers
+// permission denied rather than an internal error.
+func (e *CallerGrantDeniedError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrForbidden
+}
+
+func (e *CallerGrantDeniedError) Error() string {
+	return fmt.Sprintf("%s:%s denied: %s", e.Resource, e.Action, e.Reason)
+}
+
+// tenantGrantDecider decides a further permission for the authenticated
+// caller in tenantID through the node authorizer. It fails closed when no
+// authorizer is wired or the caller is not authenticated.
+func (r *ToolRegistry) tenantGrantDecider(tenantID string) iam.CallerGrantDecider {
+	return func(ctx context.Context, resource, action string) error {
+		if r.grantAuthorizer == nil {
+			return &CallerGrantAuthorizerUnavailableError{Reason: "not configured"}
+		}
+		identity := qrdbsdk.IdentityFromContext(ctx)
+		if identity == nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: "authentication required"}
+		}
+		if err := r.grantAuthorizer.Authorize(qrdbsdk.ContextWithTenant(ctx, tenantID), identity, resource, action); err != nil {
+			return &CallerGrantDeniedError{Resource: resource, Action: action, Reason: resource + ":" + action + " is required in the requested tenant"}
+		}
+		return nil
+	}
 }
 
 // getFederationManager retrieves the federation manager from the QuicBaaS service.
@@ -518,6 +570,12 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 	if err != nil {
 		return nil, err
 	}
+	// base is the provider as read, before any field changes: the update is
+	// written only over it, so a provider changed since is a conflict.
+	base := *provider
+	base.Scopes = append([]string(nil), provider.Scopes...)
+	base.DefaultRoles = append([]string(nil), provider.DefaultRoles...)
+	base.AllowedEmailDomains = append([]string(nil), provider.AllowedEmailDomains...)
 
 	if name := getString(args, "name"); name != "" {
 		provider.Name = name
@@ -544,7 +602,7 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 		provider.AllowLinking = getBool(args, "allow_linking")
 	}
 
-	if err := fedMgr.UpdateProvider(ctx, provider); err != nil {
+	if err := iam.UpdateProviderFrom(ctx, fedMgr, &base, provider); err != nil {
 		return nil, err
 	}
 	return marshalResult(provider.Redacted())
@@ -556,7 +614,9 @@ func (r *ToolRegistry) executeIAMFederationDeleteProvider(ctx context.Context, a
 		return nil, err
 	}
 
-	if err := fedMgr.DeleteProvider(ctx, getString(args, "tenant_id"), getProviderIDFromArgs(args)); err != nil {
+	tenantID := getString(args, "tenant_id")
+	ctx = iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID))
+	if err := fedMgr.DeleteProvider(ctx, tenantID, getProviderIDFromArgs(args)); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{"status": "deleted"})

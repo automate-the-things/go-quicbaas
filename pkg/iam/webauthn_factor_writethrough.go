@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -161,6 +162,37 @@ func (e *WebAuthnFactorEnrollError) Unwrap() error {
 	}
 	return e.Cause
 }
+
+// WebAuthnCredentialOwnedElsewhereError is returned by Save when the fido2
+// factor for the credential is already enrolled and the registrant's own
+// factors do not hold it: another account owns the credential ID, or the
+// ownership check could not complete (Cause is then the listing failure).
+// The registration is refused, and the message deliberately names no
+// account.
+type WebAuthnCredentialOwnedElsewhereError struct {
+	// CredentialID is the base64url WebAuthn credential id (the login
+	// lookup key) the registration was attempted for.
+	CredentialID string
+
+	// Compensated reports whether the credential this call wrote was rolled
+	// back. False means the credential pre-existed and was left in place, or
+	// the rollback failed.
+	Compensated bool
+
+	// Cause is the failure that kept the ownership check from completing;
+	// nil when the check completed and found another owner.
+	Cause error
+}
+
+func (e *WebAuthnCredentialOwnedElsewhereError) Error() string {
+	msg := "iam.webauthn.factor: the credential is already registered"
+	if e.Compensated {
+		msg += "; the credential was rolled back"
+	}
+	return msg
+}
+
+func (e *WebAuthnCredentialOwnedElsewhereError) Unwrap() error { return e.Cause }
 
 // WebAuthnCredentialSnapshotError reports that a registration could not
 // establish whether the credential already existed, because the pre-write
@@ -514,10 +546,19 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// here, BEFORE the Save: refusing to enter a state whose compensation
 	// cannot be reasoned about costs the caller a retry, and getting it wrong
 	// costs them their authenticator.
-	_, getErr := s.GetByCredentialID(ctx, cred.ID)
-	credentialExisted := getErr == nil
+	prior, getErr := s.GetByCredentialID(ctx, cred.ID)
 	if getErr != nil && !errors.Is(getErr, xkmswebauthn.ErrCredentialNotFound) {
 		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: getErr}
+	}
+	if getErr != nil {
+		prior = nil
+	}
+	credentialExisted := prior != nil
+	// A credential ID already stored for another account is refused BEFORE
+	// the write: overwriting it would replace that account's passkey (owner
+	// and public key) even though the ceremony is refused afterwards.
+	if prior != nil && !bytes.Equal(prior.UserID, cred.UserID) {
+		return &WebAuthnCredentialOwnedElsewhereError{CredentialID: lookupKey}
 	}
 
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
@@ -525,32 +566,80 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	}
 
 	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
-	// A factor that is already enrolled is the same authenticator re-running
-	// the ceremony: the login-resolvable factor exists, so the registration is
-	// complete.
-	if enrollErr == nil || isFactorAlreadyEnrolled(enrollErr) {
+	if enrollErr == nil {
 		return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
 	}
-
-	compensated := false
-	if !credentialExisted {
-		// The INNER delete: the enrollment we are compensating for is the
-		// thing that failed, so there is no factor to revoke, and routing
-		// through the decorator's Delete would only go looking for one.
-		if delErr := s.CredentialStore.Delete(ctx, cred.ID); delErr != nil {
-			s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
-				"tenant_id", s.tenantID,
-				"credential_id", lookupKey,
-				"error", delErr)
-		} else {
-			compensated = true
+	// A factor that is already enrolled completes the registration ONLY when
+	// it is this registrant's own: the same authenticator re-running the
+	// ceremony on the same account. The credential ID enrolled on another
+	// account must not complete a ceremony here, and an ownership check that
+	// cannot complete fails closed the same way.
+	if isFactorAlreadyEnrolled(enrollErr) {
+		owned, ownErr := s.registrantHoldsFactor(ctx, userID, lookupKey)
+		if owned {
+			return s.confirmRegistrantStanding(ctx, cred, lookupKey, userID, registrantExisted, credentialExisted)
+		}
+		return &WebAuthnCredentialOwnedElsewhereError{
+			CredentialID: lookupKey,
+			Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
+			Cause:        ownErr,
 		}
 	}
+
 	return &WebAuthnFactorEnrollError{
 		CredentialID: lookupKey,
-		Compensated:  compensated,
+		Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
 		Cause:        enrollErr,
 	}
+}
+
+// registrantHoldsFactor reports whether the registrant's own fido2 factors
+// hold the credential, whose stored form is its base64url lookup key. A
+// listing that fails reports false with the cause, so the caller fails closed.
+func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, userID uint64, lookupKey string) (bool, error) {
+	list, err := s.factors.ListAuthFactors(ctx, &qrdbtransport.AuthFactorListRequest{UserID: userID})
+	if err != nil {
+		return false, err
+	}
+	if list == nil {
+		return false, nil
+	}
+	for _, factor := range list.Factors {
+		if factor.Type == string(qrdbtransport.FactorTypeFIDO2) && string(factor.Credential) == lookupKey {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// compensateCredential rolls back the credential this Save wrote when the
+// registration it belongs to is refused, and reports whether it did. A
+// credential that pre-existed the call is left in place.
+func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, credID []byte, lookupKey string, prior *xkmswebauthn.Credential) bool {
+	if prior != nil {
+		// The credential pre-existed for this registrant: put back the record
+		// the ceremony read, so the refused registration leaves it as it was
+		// rather than as submitted. It is reported as not rolled back either
+		// way: the pre-existing credential stays in place.
+		if restoreErr := s.CredentialStore.Save(ctx, prior); restoreErr != nil {
+			s.logger.Error("webauthn registration: failed to restore the prior credential after a factor-enrollment failure",
+				"tenant_id", s.tenantID,
+				"credential_id", lookupKey,
+				"error", restoreErr)
+		}
+		return false
+	}
+	// The INNER delete: the enrollment we are compensating for is the
+	// thing that failed, so there is no factor to revoke, and routing
+	// through the decorator's Delete would only go looking for one.
+	if delErr := s.CredentialStore.Delete(ctx, credID); delErr != nil {
+		s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
+			"tenant_id", s.tenantID,
+			"credential_id", lookupKey,
+			"error", delErr)
+		return false
+	}
+	return true
 }
 
 // registrantStanding reads the registrant's account and reports whether it
@@ -735,9 +824,8 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// Credential bytes are the base64url credential id — byte-identical to the
-// lookup key the login proof reduces to (cmd/quicbaas proveCanonicalFIDO2 and
-// go-xkms's WebAuthn factor verifier both key on that exact encoding).
+// stored Credential and the login lookup key are both the base64url text of
+// the credential ID (webAuthnCredentialLookupKey).
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,

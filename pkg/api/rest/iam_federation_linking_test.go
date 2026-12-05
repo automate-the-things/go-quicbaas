@@ -26,11 +26,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// The REST provider endpoints do not configure account linking: a request
-// that carries allow_linking or allowed_email_domains leaves linking off.
+// The REST provider endpoints do not configure account linking: a register
+// request that carries allow_linking or allowed_email_domains leaves linking
+// off, and an update that names allowed_email_domains is refused.
 func TestFederationProviderRESTCannotEnableLinking(t *testing.T) {
 	t.Run("register", func(t *testing.T) {
 		fedMgr := newMockFederationManager()
@@ -79,12 +82,52 @@ func TestFederationProviderRESTCannotEnableLinking(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.UpdateProvider(rec, req)
 
-		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
 		stored := fedMgr.providers["prov_corp"]
 		require.NotNil(t, stored)
 		assert.False(t, stored.AllowLinking, "REST must not enable linking")
 		assert.Empty(t, stored.AllowedEmailDomains)
 	})
+}
+
+// A REST provider update cannot apply allowed_email_domains, so a body that
+// names it is refused rather than answered 200 with the stored list kept.
+func TestUpdateProvider_EmailDomainsRefused(t *testing.T) {
+	for name, body := range map[string]string{
+		"a list":        `{"allowed_email_domains":["example.com"]}`,
+		"an empty list": `{"allowed_email_domains":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fedMgr := newMockFederationManager()
+			fedMgr.providers["prov_corp"] = &iam.ExternalProvider{
+				ID:                  "prov_corp",
+				TenantID:            "tenant123",
+				Name:                "corp",
+				Type:                "oidc",
+				Enabled:             true,
+				ClientID:            "cid",
+				AllowedEmailDomains: []string{"keep.example"},
+				Created:             time.Now().UTC(),
+				Updated:             time.Now().UTC(),
+			}
+			handler, _ := createFederationTestHandler(fedMgr)
+
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant123/providers/prov_corp", bytes.NewReader([]byte(body)))
+			req.Header.Set("Content-Type", "application/json")
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("tenant_id", "tenant123")
+			rctx.URLParams.Add("provider_id", "prov_corp")
+			req = req.WithContext(callerRouteContext(req.Context(), rctx))
+
+			rec := httptest.NewRecorder()
+			handler.UpdateProvider(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			stored := fedMgr.providers["prov_corp"]
+			require.NotNil(t, stored)
+			assert.Equal(t, []string{"keep.example"}, stored.AllowedEmailDomains)
+		})
+	}
 }
 
 // TestFederationProviderRESTIdentitySourceOnLinkingProvider checks that REST,
@@ -109,13 +152,17 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 	}
 	put := func(t *testing.T, fedMgr *mockFederationManager, body string) int {
 		t.Helper()
-		handler, _ := createFederationTestHandler(fedMgr)
+		handler, server := createFederationTestHandler(fedMgr)
+		// Grant roles:assign so the fold's rebind gate passes and the
+		// identity-source check is what decides the request.
+		server.SetBarrierScopeAuthorizer(&roleAssignAuthorizer{grantRolesAssign: true})
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant123/providers/prov_corp", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("tenant_id", "tenant123")
 		rctx.URLParams.Add("provider_id", "prov_corp")
-		req = req.WithContext(callerRouteContext(req.Context(), rctx))
+		ctx := qrdbsdk.WithIdentity(req.Context(), &qrdbsdk.Identity{Subject: "admin", TenantID: "tenant123"})
+		req = req.WithContext(callerRouteContext(ctx, rctx))
 		rec := httptest.NewRecorder()
 		handler.UpdateProvider(rec, req)
 		return rec.Code
