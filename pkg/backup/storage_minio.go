@@ -15,6 +15,21 @@
 
 package backup
 
-// Register MinIO storage backend with go-objstore factory.
-// Build with: go build -tags minio
-import _ "github.com/jeremyhahn/go-objstore/pkg/minio"
+import (
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
+	"github.com/jeremyhahn/go-objstore/pkg/s3"
+)
+
+// Register the MinIO storage backend with the go-objstore factory.
+// go-objstore has no dedicated MinIO package; MinIO speaks the S3 API, so
+// "minio" is served by the S3 backend. Build with: go build -tags minio
+func init() {
+	factory.RegisterStorage("minio", func(settings map[string]string, creds common.Credentials) (common.Storage, error) {
+		st := s3.New()
+		if err := st.Configure(settings, creds); err != nil {
+			return nil, err
+		}
+		return st, nil
+	})
+}

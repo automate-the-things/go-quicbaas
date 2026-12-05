@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -220,7 +221,15 @@ func NewStorageBackend(config *Config) (common.Storage, error) {
 	if err != nil {
 		return nil, err
 	}
-	storage, err := factory.NewStorage(factoryType, settings)
+	// Credentials never travel in settings: move them into protected-memory
+	// handles. The backends do not retain the handles past Configure, so
+	// they are released as soon as the storage is built.
+	clean, creds, release, err := common.ExtractCredentialSettings(settings)
+	if err != nil {
+		return nil, api.NewOperationFailedError("create storage backend", err)
+	}
+	storage, err := factory.NewStorage(factoryType, clean, creds)
+	err = errors.Join(err, release())
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
@@ -373,7 +382,7 @@ func NewMockStorage() *MockStorage {
 // common.Storage interface implementation
 
 // Configure configures the storage backend with the provided settings.
-func (s *MockStorage) Configure(settings map[string]string) error {
+func (s *MockStorage) Configure(settings map[string]string, _ common.Credentials) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
