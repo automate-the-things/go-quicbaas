@@ -1616,6 +1616,29 @@ func TestLinkKeyCover_BackendDeleteLink_IndexDeleteErrorKeepsRecord(t *testing.T
 	require.NoError(t, store.CreateLink(ctx, testLink("acme", 2, "l-y", "p", "x")))
 }
 
+// TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink: once
+// a later link of the same subject owns the external index, deleting the
+// earlier link must not release that index entry.
+func TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	a := testLink("acme", 1, "l-a", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, a))
+
+	// Link B takes over the subject's index entry.
+	require.NoError(t, fail.Delete(ctx, linkExternalIdxKey("p", "sub-1")))
+	b := testLink("acme", 2, "l-b", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, b))
+
+	require.NoError(t, store.DeleteLink(ctx, a.ID))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err, "the index entry of the later link must survive")
+	assert.Equal(t, b.ID, got.ID)
+
+	require.NoError(t, store.DeleteLink(ctx, b.ID))
+	_, err = store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+}
+
 // TestEmailLink_RefusedLinkKeepsRoles pins that an email link whose link
 // write is refused leaves the user's roles as they were.
 func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
