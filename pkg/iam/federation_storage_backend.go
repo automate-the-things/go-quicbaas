@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -35,7 +36,8 @@ const (
 	keyPrefixProviderRec     = KeyPrefixIAM + "fed/provider/"
 	keyPrefixProviderNameIdx = KeyPrefixIAM + "fed/provider_name/"
 	keyPrefixLinkRec         = KeyPrefixIAM + "fed/link/"
-	keyPrefixLinkExternalIdx = KeyPrefixIAM + "fed/link_ext/"
+	keyPrefixLinkExternalIdx = KeyPrefixIAM + "fed/link_ext2/"
+	keyPrefixLinkExtLegacy   = KeyPrefixIAM + "fed/link_ext/"
 	keyPrefixLinkUserIdx     = KeyPrefixIAM + "fed/link_user/"
 	keyPrefixFedState        = KeyPrefixIAM + "fed/state/"
 )
@@ -43,8 +45,26 @@ const (
 func providerRecKey(id string) string       { return keyPrefixProviderRec + id }
 func providerNameIdxKey(name string) string { return keyPrefixProviderNameIdx + name }
 func linkRecKey(id string) string           { return keyPrefixLinkRec + id }
+
+// linkExternalIdxKey is the external-id index key of (providerID,
+// externalID). The provider ID is length-prefixed, so the key decodes to one
+// pair only: no two distinct pairs share a key, whatever either part holds.
 func linkExternalIdxKey(providerID, externalID string) string {
-	return keyPrefixLinkExternalIdx + providerID + "/" + externalID
+	return linkExternalIdxProviderPrefix(providerID) + externalID
+}
+
+// linkExternalIdxProviderPrefix is the prefix every external-id index key of
+// providerID starts with, and that no key of another provider starts with.
+func linkExternalIdxProviderPrefix(providerID string) string {
+	return keyPrefixLinkExternalIdx + strconv.Itoa(len(providerID)) + ":" + providerID + "/"
+}
+
+// legacyLinkExternalIdxKey is the external-id index key written before the
+// length-prefixed encoding. It joins the parts with "/", so it does not
+// identify one pair; it is only read, and an entry under it counts only when
+// the record it names carries the pair asked for.
+func legacyLinkExternalIdxKey(providerID, externalID string) string {
+	return keyPrefixLinkExtLegacy + providerID + "/" + externalID
 }
 func linkUserIdxKey(userID uint64, id string) string { return linkUserIdxPrefix(userID) + id }
 func linkUserIdxPrefix(userID uint64) string {
@@ -74,6 +94,9 @@ var _ ProviderStorage = (*BackendProviderStorage)(nil)
 // the per-tenant name index used by GetProviderByName.
 func (s *BackendProviderStorage) CreateProvider(ctx context.Context, provider *ExternalProvider) error {
 	if err := provider.Validate(); err != nil {
+		return err
+	}
+	if err := validateNewProviderID(provider.ID); err != nil {
 		return err
 	}
 	ctx = withTenant(ctx, provider.TenantID)
@@ -214,11 +237,47 @@ func paginateProviders(in []*ExternalProvider, opts ListOptions) []*ExternalProv
 // context tenant for the verbs that carry no explicit tenantID.
 type BackendFederationStorage struct {
 	kv interfaces.KVStore
+	// reserver is kv's guarded-create surface; nil when kv has none, and
+	// then CreateLink refuses rather than write the external index unguarded.
+	reserver linkIndexReserver
+}
+
+// linkIndexReserver is the guarded-create surface CreateLink reserves a
+// subject's external index with, so two concurrent creates of one subject
+// cannot both win.
+type linkIndexReserver interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (swapped bool, err error)
+}
+
+// linkIndexConditionalDeleter removes a key only while it holds an expected
+// value.
+type linkIndexConditionalDeleter interface {
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (deleted bool, err error)
+}
+
+// releasedLinkIndexPrefix marks an external index entry its owner released on
+// a store without CompareAndDelete, between the swap and the delete. A reader
+// treats such an entry as naming no link.
+const releasedLinkIndexPrefix = "released:"
+
+// isReleasedLinkIndex reports whether an external index value was released.
+func isReleasedLinkIndex(value []byte) bool {
+	return strings.HasPrefix(string(value), releasedLinkIndexPrefix)
+}
+
+// LinkStoreUnguardedError reports a link store that offers no guarded create,
+// on which a link cannot be written without racing a concurrent create.
+type LinkStoreUnguardedError struct{}
+
+func (*LinkStoreUnguardedError) Error() string {
+	return "federation link store has no guarded create"
 }
 
 // NewBackendFederationStorage constructs a persistent, per-tenant link store.
 func NewBackendFederationStorage(kv interfaces.KVStore) *BackendFederationStorage {
-	return &BackendFederationStorage{kv: kv}
+	reserver, _ := kv.(linkIndexReserver)
+	return &BackendFederationStorage{kv: kv, reserver: reserver}
 }
 
 var _ FederationStorage = (*BackendFederationStorage)(nil)
@@ -229,18 +288,23 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err := link.Validate(); err != nil {
 		return err
 	}
+	if s.reserver == nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.create", Err: &LinkStoreUnguardedError{}}
+	}
 	link.ID = ensureTenantEncoded(link.TenantID, link.ID)
 	ctx = withTenant(ctx, link.TenantID)
 	if _, err := s.kv.Get(ctx, linkRecKey(link.ID)); err == nil {
 		return ErrLinkAlreadyExists
 	}
 	extKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
-	if _, err := s.kv.Get(ctx, extKey); err == nil {
-		return &dberrors.QBError{
-			Code: dberrors.ErrAlreadyExists,
-			Op:   "iam.federation.link.create",
-			Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
-		}
+	// The check still counts a link only the legacy index names; the guarded
+	// reservation below decides between concurrent creates of the subject.
+	taken, err := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
+	if err != nil {
+		return err
+	}
+	if taken {
+		return linkExternalExists(link.ExternalID)
 	}
 	if link.Created.IsZero() {
 		link.Created = time.Now()
@@ -249,13 +313,76 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.create", Err: err}
 	}
+	// A released entry is left for its releaser to delete: taking it over
+	// here could be undone by that delete.
+	stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(link.ID))
+	if err != nil {
+		return err
+	}
+	if !stored {
+		return linkExternalExists(link.ExternalID)
+	}
+	// A write that fails part-way removes what it already wrote, so no
+	// partial link is left behind to hold the external subject. The external
+	// index is released only while it still names this link.
 	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
-		return err
+		return s.undoLinkWrite(ctx, err, extKey, link.ID)
 	}
-	if err := s.kv.Put(ctx, extKey, []byte(link.ID)); err != nil {
-		return err
+	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
+		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkRecKey(link.ID))
 	}
-	return s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID))
+	return nil
+}
+
+// linkExternalExists is the refusal of a create whose external subject is
+// already linked.
+func linkExternalExists(externalID string) error {
+	return &dberrors.QBError{
+		Code: dberrors.ErrAlreadyExists,
+		Op:   "iam.federation.link.create",
+		Err:  &LinkExternalExistsError{ExternalID: externalID},
+	}
+}
+
+// deleteExternalIndexIfOwned removes the external index entry extKey only
+// while it names linkID, so a create or delete that lost a race never removes
+// the entry of the link that won it. It reports whether it removed the entry.
+// It never deletes the key unconditionally: with CompareAndDelete it deletes
+// in one step; otherwise it first swaps the entry to a released marker, which
+// readers treat as naming no link, and deletes only after the swap won.
+func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) (bool, error) {
+	if d, ok := s.kv.(linkIndexConditionalDeleter); ok {
+		return d.CompareAndDelete(ctx, extKey, []byte(linkID))
+	}
+	if s.reserver == nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.release", Err: &LinkStoreUnguardedError{}}
+	}
+	swapped, err := s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
+	if err != nil || !swapped {
+		return false, err
+	}
+	if err := s.kv.Delete(ctx, extKey); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+// undoLinkWrite deletes keys a failed CreateLink already wrote and returns
+// the write error, joined with any cleanup error (never replaced by it).
+func (s *BackendFederationStorage) undoLinkWrite(ctx context.Context, writeErr error, extKey, linkID string, keys ...string) error {
+	errs := []error{writeErr}
+	if _, err := s.deleteExternalIndexIfOwned(ctx, extKey, linkID); err != nil {
+		errs = append(errs, err)
+	}
+	for _, key := range keys {
+		if err := s.kv.Delete(ctx, key); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 1 {
+		return writeErr
+	}
+	return errors.Join(errs...)
 }
 
 // GetLink decodes the tenant from the link id and reads the record.
@@ -281,17 +408,84 @@ func (s *BackendFederationStorage) getRouted(ctx context.Context, fullID string)
 }
 
 // GetLinkByExternal routes by the request's context tenant (federation runs in
-// one tenant's request scope) and resolves the external index.
+// one tenant's request scope) and resolves the external index: the
+// length-prefixed key first, then the legacy key. It returns a link only when
+// the record carries both providerID and externalID; any other record reports
+// ErrLinkNotFound.
 func (s *BackendFederationStorage) GetLinkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
-	idData, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID))
+	link, err := s.resolveExternal(ctx, linkExternalIdxKey(providerID, externalID), providerID, externalID)
+	if err == nil || !dberrors.IsNotFound(err) {
+		return link, err
+	}
+	return s.resolveExternal(ctx, legacyLinkExternalIdxKey(providerID, externalID), providerID, externalID)
+}
+
+// resolveExternal reads the external-id index entry at key and the record it
+// names. A missing entry, a missing record, or a record whose provider or
+// external ID differs from the pair asked for reports ErrLinkNotFound.
+func (s *BackendFederationStorage) resolveExternal(ctx context.Context, key, providerID, externalID string) (*FederatedIdentity, error) {
+	idData, err := s.kv.Get(ctx, key)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
 			return nil, ErrLinkNotFound
 		}
 		return nil, err
 	}
+	if isReleasedLinkIndex(idData) {
+		return nil, ErrLinkNotFound
+	}
 	_, fullID := decodeTenantID(string(idData))
-	return s.getRouted(ctx, fullID)
+	link, err := s.getRouted(ctx, fullID)
+	if err != nil {
+		return nil, err
+	}
+	if link.ProviderID != providerID || link.ExternalID != externalID {
+		return nil, ErrLinkNotFound
+	}
+	return link, nil
+}
+
+// externalLinkTaken reports whether (providerID, externalID) already has an
+// external-id index entry: any entry under the length-prefixed key, or a
+// legacy entry whose record carries the pair. A lookup that fails other than
+// not-found is returned, so a create or update cannot proceed on it.
+func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, providerID, externalID string) (bool, error) {
+	// Only a not-found answer from the index may fall through to the legacy
+	// key: any other failure leaves the pair undecided, and treating it as
+	// free would let the write overwrite an occupied index entry.
+	if value, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
+		if !isReleasedLinkIndex(value) {
+			return true, nil
+		}
+	} else if !dberrors.IsNotFound(err) {
+		return false, err
+	}
+	_, err := s.resolveExternal(ctx, legacyLinkExternalIdxKey(providerID, externalID), providerID, externalID)
+	if err == nil {
+		return true, nil
+	}
+	if dberrors.IsNotFound(err) {
+		return false, nil
+	}
+	return false, err
+}
+
+// deleteLegacyExternalIndex deletes the legacy external-id index entry of
+// link when that entry names fullID. An entry naming another link, which the
+// legacy encoding allows, is left alone.
+func (s *BackendFederationStorage) deleteLegacyExternalIndex(ctx context.Context, link *FederatedIdentity, fullID string) error {
+	key := legacyLinkExternalIdxKey(link.ProviderID, link.ExternalID)
+	idData, err := s.kv.Get(ctx, key)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if _, indexed := decodeTenantID(string(idData)); indexed != fullID {
+		return nil
+	}
+	return s.deleteIfPresent(ctx, key)
 }
 
 // GetLinksByUser routes by the request's context tenant and returns every link
@@ -336,7 +530,11 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 	}
 	if existing.ExternalID != link.ExternalID || existing.ProviderID != link.ProviderID {
 		newExtKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
-		if _, err := s.kv.Get(ctx, newExtKey); err == nil {
+		taken, lookupErr := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if taken {
 			return &dberrors.QBError{
 				Code: dberrors.ErrAlreadyExists,
 				Op:   "iam.federation.link.update",
@@ -344,6 +542,7 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 			}
 		}
 		_ = s.kv.Delete(ctx, linkExternalIdxKey(existing.ProviderID, existing.ExternalID))
+		_ = s.deleteLegacyExternalIndex(ctx, existing, fullID)
 		if err := s.kv.Put(ctx, newExtKey, []byte(link.ID)); err != nil {
 			return err
 		}
@@ -362,6 +561,9 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 }
 
 // DeleteLink decodes the tenant and removes the record plus both indexes.
+// The record is removed last and only once its external-id index entry is
+// gone: a failed index delete returns the error and leaves a link a retry
+// can find and finish removing.
 func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string) error {
 	tenantID, fullID := decodeTenantID(linkID)
 	ctx = withTenant(ctx, tenantID)
@@ -369,7 +571,10 @@ func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string
 	if err != nil {
 		return err
 	}
-	_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+	if err := s.deleteIfPresent(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID)); err != nil {
+		return err
+	}
+	_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 	_ = s.kv.Delete(ctx, linkUserIdxKey(link.UserID, fullID))
 	return s.kv.Delete(ctx, linkRecKey(fullID))
 }
@@ -384,6 +589,7 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 	for _, link := range links {
 		_, fullID := decodeTenantID(link.ID)
 		_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+		_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 		_ = s.kv.Delete(ctx, linkUserIdxKey(userID, fullID))
 		if err := s.kv.Delete(ctx, linkRecKey(fullID)); err != nil {
 			return err

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -937,7 +938,7 @@ func TestDeleteProvider(t *testing.T) {
 				providerID = tc.setup(manager, providerStorage)
 			}
 
-			err := manager.DeleteProvider(ctx, tc.tenantID, providerID)
+			err := manager.DeleteProvider(withRolesAssign(ctx), tc.tenantID, providerID)
 
 			if tc.wantErr {
 				if err == nil {
@@ -1653,9 +1654,7 @@ func TestOAuthClientCache(t *testing.T) {
 		}
 
 		// Verify cache entry exists
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if !cached {
 			t.Error("expected OAuth config to be cached")
@@ -1684,9 +1683,7 @@ func TestOAuthClientCache(t *testing.T) {
 		_ = manager.UpdateProvider(ctx, provider)
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after update")
@@ -1705,12 +1702,10 @@ func TestOAuthClientCache(t *testing.T) {
 		_, _ = manager.BeginLogin(ctx, "tenant1", "okta", "https://app.example.com/callback")
 
 		// Delete provider
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		// Verify cache was invalidated
-		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
-		manager.clientCacheMu.RUnlock()
+		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
 
 		if cached {
 			t.Error("expected cache to be invalidated after delete")
@@ -1974,7 +1969,7 @@ func TestAuditLogging(t *testing.T) {
 		// Clear existing events
 		auditLogger.clearEvents()
 
-		_ = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+		_ = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 
 		events := auditLogger.getEvents()
 		found := false
@@ -2232,7 +2227,7 @@ func TestFederationManagerWithNilAuditLogger(t *testing.T) {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 
-	err = manager.DeleteProvider(ctx, "tenant1", provider.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant1", provider.ID)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -2858,7 +2853,7 @@ func TestProcessAuthentication_ExistingLink(t *testing.T) {
 }
 
 func TestProcessAuthentication_LinkByEmail(t *testing.T) {
-	manager, _, _, _, identityStore, _ := setupTestFederationManager(t)
+	manager, providerStorage, _, _, identityStore, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
@@ -2873,6 +2868,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	provider.ID = "provider-link"
 	provider.AllowLinking = true
 	provider.AllowedEmailDomains = []string{"example.com"}
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "new-ext-id",
@@ -2895,7 +2891,7 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 }
 
 func TestProcessAuthentication_JITProvision(t *testing.T) {
-	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	manager, providerStorage, _, _, _, _ := setupTestFederationManager(t)
 	ctx := context.Background()
 
 	provider := createTestProvider("tenant1", "okta")
@@ -2903,6 +2899,7 @@ func TestProcessAuthentication_JITProvision(t *testing.T) {
 	provider.ID = "provider-jit"
 	provider.AutoProvision = true
 	provider.AllowLinking = false
+	provider = persistTestProvider(t, providerStorage, provider)
 
 	claims := map[string]interface{}{
 		"sub":            "brand-new-user",
@@ -3233,4 +3230,67 @@ func TestMarkDeletionFailed_NonexistentDeletion(t *testing.T) {
 
 	// Should not panic on a nonexistent deletion
 	manager.markDeletionFailed("nonexistent-deletion-id", "should not crash")
+}
+
+// TestHandleCallback_RefusesReplacedProviderBeforeExchange checks that a login
+// state carries the Created time of the provider BeginLogin used, and that the
+// callback refuses a provider replaced under the same ID before it sends the
+// authorization code to the token endpoint.
+func TestHandleCallback_RefusesReplacedProviderBeforeExchange(t *testing.T) {
+	ctx := context.Background()
+	m, ps, _, ss, _, _ := setupTestFederationManager(t)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ID = "provider-123"
+	provider.TokenURL = srv.URL
+	provider.Created = time.Now().Add(-time.Minute).UTC()
+	require.NoError(t, ps.CreateProvider(ctx, provider))
+
+	saveState := func(t *testing.T, nonce string, created time.Time) {
+		t.Helper()
+		require.NoError(t, ss.SaveState(ctx, &FederationCallbackState{
+			Nonce:           nonce,
+			ProviderID:      provider.ID,
+			ProviderCreated: created,
+			TenantID:        "tenant1",
+			RedirectURI:     "https://app.example.com/callback",
+			ExpiresAt:       time.Now().Add(5 * time.Minute),
+			OIDCNonce:       "n",
+		}))
+	}
+
+	saveState(t, "s1", provider.Created.Add(-time.Hour))
+	_, err := m.HandleCallback(ctx, "s1", "code")
+	requireProviderChanged(t, err)
+	assert.Equal(t, int32(0), hits.Load(), "the code must not reach a replaced provider's token endpoint")
+
+	t.Run("BeginLogin records the provider Created time", func(t *testing.T) {
+		redirect, err := m.BeginLogin(ctx, "tenant1", "okta", "https://app.example.com/callback")
+		require.NoError(t, err)
+		stored, err := ps.GetProvider(ctx, "tenant1", provider.ID)
+		require.NoError(t, err)
+		state, err := ss.GetState(ctx, redirect.State)
+		require.NoError(t, err)
+		require.False(t, state.ProviderCreated.IsZero())
+		assert.True(t, state.ProviderCreated.Equal(stored.Created),
+			"state ProviderCreated %v, provider Created %v", state.ProviderCreated, stored.Created)
+	})
+
+	t.Run("a state without ProviderCreated still reaches the exchange", func(t *testing.T) {
+		before := hits.Load()
+		saveState(t, "s-legacy", time.Time{})
+		_, err := m.HandleCallback(ctx, "s-legacy", "code")
+		require.Error(t, err)
+		var changed *ProviderChangedError
+		assert.False(t, errors.As(err, &changed))
+		// oauth2's auth-style auto-detection may try the endpoint twice.
+		assert.Greater(t, hits.Load(), before, "a legacy state must reach the token endpoint")
+	})
 }
