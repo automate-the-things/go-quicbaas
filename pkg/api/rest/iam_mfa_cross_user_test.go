@@ -147,7 +147,7 @@ func asAccountOwner(req *http.Request) *http.Request {
 			id = userID
 		}
 	}
-	ctx := auth.SubjectIntoContext(req.Context(), interfaces.Subject{ID: id, Authenticated: true})
+	ctx := auth.SubjectIntoContext(req.Context(), interfaces.Subject{ID: id, Authenticated: true, IDKind: interfaces.SubjectIDUserID})
 	return req.WithContext(ctx)
 }
 
@@ -168,6 +168,25 @@ func TestBeginMFAEnrollment_CrossUserWithoutTenantsCreateIsForbidden(t *testing.
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a refused caller")
 	assert.NotContains(t, w.Body.String(), "secret")
+}
+
+// TestBeginMFAEnrollment_NumericUsernameIsNotSelf: a caller whose username is
+// "105" is account 7, not the user with ID 105, so it needs tenants:create.
+func TestBeginMFAEnrollment_NumericUsernameIsNotSelf(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	req := f.request("105", "")
+	req = req.WithContext(auth.SubjectIntoContext(req.Context(), interfaces.Subject{
+		ID:            "105",
+		Username:      "105",
+		IDKind:        interfaces.SubjectIDUsername,
+		UserID:        7,
+		Authenticated: true,
+	}))
+	w := httptest.NewRecorder()
+	f.handler.BeginMFAEnrollment(w, req)
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a username that only looks like the target ID")
 }
 
 func TestBeginMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {
