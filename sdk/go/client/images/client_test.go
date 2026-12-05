@@ -192,6 +192,7 @@ func TestClient_GetBlob(t *testing.T) {
 func TestClient_PutManifest(t *testing.T) {
 	body := []byte(`{"schemaVersion":2}`)
 	subject := ""
+	header := sha256Digest(body)
 	f, c := newFake(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodPut, r.Method)
 		require.Equal(t, "/v2/team/app/manifests/v1", r.URL.Path)
@@ -199,7 +200,9 @@ func TestClient_PutManifest(t *testing.T) {
 		got, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		require.Equal(t, body, got)
-		w.Header().Set(HeaderContentDigest, "sha256:abc")
+		if header != "" {
+			w.Header().Set(HeaderContentDigest, header)
+		}
 		if subject != "" {
 			w.Header().Set(HeaderOCISubject, subject)
 		}
@@ -207,13 +210,27 @@ func TestClient_PutManifest(t *testing.T) {
 	})
 	pushed, err := c.PutManifest(context.Background(), "team/app", "v1", MediaTypeOCIManifest, body)
 	require.NoError(t, err)
-	require.Equal(t, "sha256:abc", pushed.Digest)
+	require.Equal(t, sha256Digest(body), pushed.Digest)
 	require.Empty(t, pushed.Subject)
 
 	subject = testDigest
 	pushed, err = c.PutManifest(context.Background(), "team/app", "v1", MediaTypeOCIManifest, body)
 	require.NoError(t, err)
 	require.Equal(t, testDigest, pushed.Subject)
+
+	// A digest header that does not name the pushed body is refused.
+	header = testDigest
+	_, err = c.PutManifest(context.Background(), "team/app", "v1", MediaTypeOCIManifest, body)
+	var dm *DigestMismatchError
+	require.ErrorAs(t, err, &dm)
+	require.Equal(t, testDigest, dm.Want)
+	require.Equal(t, sha256Digest(body), dm.Got)
+
+	// With no header the client's own digest is returned.
+	header = ""
+	pushed, err = c.PutManifest(context.Background(), "team/app", "v1", MediaTypeOCIManifest, body)
+	require.NoError(t, err)
+	require.Equal(t, sha256Digest(body), pushed.Digest)
 
 	before := f.count.Load()
 	_, err = c.PutManifest(context.Background(), "team/app", "v1", "", body)
@@ -252,6 +269,36 @@ func TestClient_GetManifest(t *testing.T) {
 	var dm *DigestMismatchError
 	require.ErrorAs(t, err, &dm)
 	require.Equal(t, digest, dm.Want)
+}
+
+func TestClient_GetManifestRefusesAMismatchedDigestHeader(t *testing.T) {
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + MediaTypeOCIManifest + `"}`)
+	header := testDigest
+	_, c := newFake(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", MediaTypeOCIManifest)
+		if header != "" {
+			w.Header().Set(HeaderContentDigest, header)
+		}
+		_, _ = w.Write(body)
+	})
+	ctx := context.Background()
+
+	// A tag pull whose digest header names other content is refused.
+	_, err := c.GetManifest(ctx, "app", "v1")
+	var dm *DigestMismatchError
+	require.ErrorAs(t, err, &dm)
+	require.Equal(t, testDigest, dm.Want)
+	require.Equal(t, sha256Digest(body), dm.Got)
+
+	// So is a digest pull whose body matches the reference but whose header lies.
+	_, err = c.GetManifest(ctx, "app", sha256Digest(body))
+	require.ErrorAs(t, err, &dm)
+
+	// With no header the client's own digest is returned.
+	header = ""
+	m, err := c.GetManifest(ctx, "app", "v1")
+	require.NoError(t, err)
+	require.Equal(t, sha256Digest(body), m.Digest)
 }
 
 func TestClient_DeleteManifest(t *testing.T) {
