@@ -3095,6 +3095,68 @@ jobs:
   # testdata/job-output-handoff-tests.py H1 to H5 holds the rule; run it
   # with a copy's path to check that copy.
 
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
+  # the pull request, on its diff only. A leaked secret cannot be taken back
+  # once it is public, and the scan takes seconds. On a pull_request run it
+  # reads the commits the PR adds (the merge commit's second parent back to
+  # its first; the event's base and head when the checkout is not a merge),
+  # merges excluded (their content is in the commits scanned). A pinned
+  # gitleaks release is downloaded and its SHA-256 checked before it runs;
+  # a mismatch fails the job. Any finding fails it, with the secret redacted
+  # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
+  # root are read; a change to either is reviewed like code. Hosted, with a
+  # read-only token and no credentials persisted. CI Gate checks it as
+  # `diff`: required on pull_request, skipped on every other event.
+  # CUSTOMIZE (go-quicbaas): this workflow has no merge_group trigger and no
+  # mq_skip output, so the template's merge_group branch is left out.
+  gitleaks:
+    name: Gitleaks [pull request diff]
+    needs: [preflight]
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
+
   # The single required check (devops.md §1). Every job above must appear in
   # BOTH the needs list and the results check — a gate that can pass vacuously
   # is worse than no gate. Do not use join(needs.*.result); it evaluates empty
@@ -3138,7 +3200,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks]   # v1.80 gitleaks
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -3186,6 +3248,8 @@ jobs:
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           PULL: ${{ github.event_name == 'pull_request' }}
+          # v1.80: gitleaks runs on pull_request only here (a `diff` job; no merge_group trigger).
+          DIFF_EVENT: ${{ github.event_name == 'pull_request' }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -3196,12 +3260,14 @@ jobs:
           fi
           BAD=0
           echo "full tier selected: ${FULL_TIER}; nightly selected: ${NIGHTLY}"
-          check() { # <job> <result> <pr|code|scoped|full|nightly>
+          check() { # <job> <result> <pr|code|scoped|full|nightly|diff>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 if [ "${SCHEDULE_GUARD}" = proven ] && [ -n "${PROOF}" ] && [ "$3" != nightly ]; then
                   echo "SKIP $1 (tree proven by run ${PROOF})"
+                elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
+                  echo "SKIP $1 (pull_request only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
@@ -3242,6 +3308,7 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
           check integration "${{ needs.integration.result }}" full
+          check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
           exit $BAD
 
   # v1.81 (Tenant Agent order 2026-12-04 12:40Z): a failed nightly run is
@@ -3254,7 +3321,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, ci-gate]
+    needs: [preflight, publish-images, lint, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks, ci-gate]
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
