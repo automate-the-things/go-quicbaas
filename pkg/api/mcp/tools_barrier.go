@@ -719,8 +719,9 @@ func executeBarrierInitialize(ctx context.Context, svc service.BarrierServicer, 
 	if err := svc.BarrierInitialize(ctx, &qrdbtransport.BarrierInitializeRequest{
 		Secret:          secret,
 		BarrierStrategy: getString(args, "barrier_strategy"),
-		SOPin:           getString(args, "so_pin"),
-		UserPin:         getString(args, "user_pin"),
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin:   getString(args, "so_pin"),
+		UserPin: getString(args, "user_pin"),
 	}); err != nil {
 		return nil, err
 	}
@@ -763,8 +764,9 @@ func executeBarrierShamirInitialize(ctx context.Context, svc service.BarrierServ
 		Secret:      secret,
 		Threshold:   threshold,
 		TotalShares: total,
-		SOPin:       getString(args, "so_pin"),
-		UserPin:     getString(args, "user_pin"),
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin:   getString(args, "so_pin"),
+		UserPin: getString(args, "user_pin"),
 	})
 	if err != nil {
 		return nil, err
@@ -808,6 +810,7 @@ func executeBarrierRekey(ctx context.Context, svc service.BarrierServicer, args 
 		return nil, err
 	}
 	info, err := svc.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
 		SOPin:     getString(args, "so_pin"),
 		Threshold: threshold,
 		Total:     total,
@@ -828,7 +831,8 @@ func executeBarrierRecoveryGenerate(ctx context.Context, svc service.BarrierServ
 	info, err := svc.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: threshold,
 		Total:     total,
-		SOPin:     getString(args, "so_pin"),
+		//secure:unwiped injected-interface an MCP argument is a JSON string by protocol and the go-qrdb sdk/go transport request PIN fields are strings, so this PIN is unwipeable (see credentialArg).
+		SOPin: getString(args, "so_pin"),
 	})
 	if err != nil {
 		return nil, err
