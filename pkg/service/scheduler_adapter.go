@@ -162,14 +162,14 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+
 	// A job run by a reserved handler (a platform handler, or a KMS grace
 	// job) is written only by the service that owns the handler: its handler and payload are not
 	// user-editable, and no job is turned into one.
-	// A tenant's run-time edit is read the same way, so a service-managed job keeps the run time the service gave it.
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	if req.Handler != "" || len(req.Payload) > 0 || (tenantID != "" && !req.ExecuteAt.IsZero()) {
+	if req.Handler != "" || len(req.Payload) > 0 {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
