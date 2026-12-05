@@ -670,6 +670,11 @@ type e2eAgentBackend struct {
 	// on Spawn and shrinks on Close, so this is the high-water mark of it.
 	peakLive int
 	seq      int
+	// idPrefix names this backend's sessions and containers ("e2e" when
+	// empty). Two backends on one runtime each number from their own seq, so
+	// a second backend needs its own prefix or its container overwrites the
+	// first's in the runtime.
+	idPrefix string
 	prompts  []string
 	spawns   []*orchestration.SpawnRequest
 	// specs holds each spawn's workspace spec, read at spawn while the spec
@@ -702,8 +707,12 @@ func (b *e2eAgentBackend) Spawn(_ context.Context, req *orchestration.SpawnReque
 	}
 	b.mu.Lock()
 	b.seq++
-	id := "e2e-session-" + strconv.Itoa(b.seq)
-	containerID := "e2e-container-" + strconv.Itoa(b.seq)
+	name := "e2e"
+	if b.idPrefix != "" {
+		name = b.idPrefix
+	}
+	id := name + "-session-" + strconv.Itoa(b.seq)
+	containerID := name + "-container-" + strconv.Itoa(b.seq)
 	b.sessions[id] = filepath.Join(req.WorkDir, spec.Project.Name)
 	b.peakLive = max(b.peakLive, len(b.sessions))
 	b.spawns = append(b.spawns, req)
@@ -792,6 +801,21 @@ func (b *e2eAgentBackend) spawnCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return len(b.spawns)
+}
+
+// workerSpawnCount is how many sessions were spawned for workers. The merge
+// train's builder is an unprompted session on a train branch spawned on the
+// same backend, so a spawn whose spec is on a train branch is not counted.
+func (b *e2eAgentBackend) workerSpawnCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, spec := range b.specs {
+		if !sdlc.IsTrainBranch(spec.Branch.Name) {
+			n++
+		}
+	}
+	return n
 }
 
 // peakLiveSessions is the most sessions the backend held open at once over
@@ -893,23 +917,27 @@ func (c *e2eContainer) hostPath(containerDir string) (string, error) {
 }
 
 // hostArg translates an argument naming a path under one of the container's
-// mounts, alone or as the value of a key=value git config, into the host path
-// behind it; any other argument is returned as is.
+// mounts, alone or inside the value of a key=value git config, into the host
+// path behind it; any other argument is returned as is. A bare argument is
+// translated only when it starts with a mount path; in a config value every
+// mount path is translated wherever it sits, so a path inside a shell-snippet
+// helper value (the forge credential helper's `cat <file>`) is translated too.
 func (c *e2eContainer) hostArg(arg string) string {
 	key, value, isConfig := strings.Cut(arg, "=")
-	if !isConfig {
-		key, value = "", arg
+	if isConfig {
+		// A config value may carry a path anywhere in it, as the forge
+		// credential helper's shell snippet does: translate every one.
+		for _, mount := range c.mounts {
+			value = strings.ReplaceAll(value, mount.Target+"/", mount.Source+"/")
+		}
+		return key + "=" + value
 	}
 	for _, mount := range c.mounts {
-		rest, ok := strings.CutPrefix(value, mount.Target+"/")
+		rest, ok := strings.CutPrefix(arg, mount.Target+"/")
 		if !ok {
 			continue
 		}
-		host := filepath.Join(mount.Source, rest)
-		if isConfig {
-			return key + "=" + host
-		}
-		return host
+		return filepath.Join(mount.Source, rest)
 	}
 	return arg
 }
