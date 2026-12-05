@@ -45,8 +45,8 @@ Two DEK surfaces reach users through `sdk/go`:
 | `SetDefaultDEK` | Nominate the DEK used when none is named |
 | `SetDEKSafety` | Engage the safety interlock (AEAD usage limits) |
 | `ClearDEKSafety` | Release the per-DEK limits |
-| `StartReencryption` | Begin re-encrypting data under a new DEK version |
-| `GetReencryptionProgress` | Poll that operation |
+| `StartReencryption` | Refused with not-implemented (validates the request and tenant; rewrites nothing) |
+| `GetReencryptionProgress` | Report re-encryption state (idle; no operation runs) |
 
 The rest of this page is about the path-addressed store.
 
@@ -84,17 +84,18 @@ every path to the key, the API included. What it bounds today:
   node itself on the network transports), so a cap there is go-qrdb's to add;
   a QuicBaaS-side cap would not cover those transports.
 
-## Re-encryption is asynchronous
+## Re-encryption is not implemented
 
-`StartReencryption` returns as soon as the operation is accepted;
-`GetReencryptionProgress` is how you learn whether it finished. Two consequences
-for anything automating this:
+`StartReencryption` validates the request and the caller's tenant, then refuses
+with `ErrNotImplemented` (`Unimplemented` over gRPC). No data is rewritten, and
+`GetReencryptionProgress` reports an idle state because no operation runs.
+Anything automating rotation must therefore:
 
-- **Do not delete the old DEK version on the return of `StartReencryption`.**
-  It has not re-encrypted anything yet.
-- **A progress poll that stops early leaves data under mixed versions.** That is
-  a legal state — the reader resolves the version per record — but it means the
-  old version cannot be retired.
+- **Not retire or delete an old DEK version while data is still under it.**
+  Rotation leaves existing records on the version they were written with.
+- **Use the tenant keyring rewrap (go-qrdb) to move a ciphertext.** `Rewrap`
+  re-encrypts one tenant keyring ciphertext under the current version; it is
+  the way to migrate tenant keyring data today.
 
 ## Persistence and key layout
 
@@ -112,8 +113,8 @@ never stored in the clear.
 - A use past a path-addressed DEK's safety bound is refused with an AEAD-limit error. It is a
   distinct error from a permission denial — do not treat them alike, because
   the remedy (rotate the DEK) is different.
-- Re-encryption failure leaves records under their existing version. It does not
-  half-write a record.
+- A re-encryption request is refused with not-implemented and leaves every
+  record under its existing version. It writes nothing.
 
 ## Configuration
 
