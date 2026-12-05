@@ -2492,22 +2492,27 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 		defer cancel()
 	}
 
+	// The signing guard reads the replicated KV store and then the scheduler
+	// history on every call before it looks at the process-local cache:
+	// another node may have disabled the version since this node cached it.
 	cacheKey := fmt.Sprintf("%s:%d", keyID, version)
-	if info, ok := k.versionStatus.Load(cacheKey); ok {
-		if vsi, ok := info.(*versionStatusInfo); ok {
-			return vsi.Status, nil
-		}
-	}
 
 	if k.kvStore != nil {
 		data, err := k.kvStore.Get(ctx, versionStatusKey(keyID, version))
 		if err != nil && !errors.IsNotFound(err) {
 			return "", WrapError(err, errors.ErrStorage, op, msg)
 		}
-		if err == nil && len(data) > 0 {
+		if err == nil {
+			// A record that is present but carries no status fails closed.
+			if len(data) == 0 {
+				return "", WrapError(fmt.Errorf("key version status record is empty"), errors.ErrStorage, op, msg)
+			}
 			var ps persistedVersionStatus
 			if err := json.Unmarshal(data, &ps); err != nil {
 				return "", WrapError(err, errors.ErrStorage, op, msg)
+			}
+			if ps.Status == "" {
+				return "", WrapError(fmt.Errorf("key version status record has no status"), errors.ErrStorage, op, msg)
 			}
 			status := KeyStatus(ps.Status)
 			var disabledAt *time.Time
@@ -2528,6 +2533,14 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 		if completedAt, found := versions[version]; found {
 			k.versionStatus.Store(cacheKey, &versionStatusInfo{Status: KeyStatusDisabled, DisabledAt: &completedAt})
 			return KeyStatusDisabled, nil
+		}
+	}
+
+	// No replicated record: a status this node holds (the only record when
+	// there is no KV store) still applies, so a local disable is not lost.
+	if info, ok := k.versionStatus.Load(cacheKey); ok {
+		if vsi, ok := info.(*versionStatusInfo); ok {
+			return vsi.Status, nil
 		}
 	}
 
