@@ -48,13 +48,6 @@ type TrustedRegistry interface {
 	// Returns nil if the client is authorized to access the registry.
 	VerifyClient(ctx context.Context, attestation *AttestationEvidence) error
 
-	// EncryptImage encrypts an image in place using the specified key.
-	// The image must already exist in the registry.
-	EncryptImage(ctx context.Context, ref string, keyID string) error
-
-	// DecryptImage retrieves and decrypts an encrypted image.
-	DecryptImage(ctx context.Context, ref string) (*Image, error)
-
 	// Close releases all resources held by the registry.
 	Close() error
 }
@@ -1015,63 +1008,6 @@ func (r *Registry) VerifyClient(ctx context.Context, attestation *AttestationEvi
 	)
 
 	return nil
-}
-
-// EncryptImage encrypts an image in place using the specified key.
-func (r *Registry) EncryptImage(ctx context.Context, ref string, keyID string) error {
-	if err := r.checkState(); err != nil {
-		return err
-	}
-
-	if err := validateImageRef(ref); err != nil {
-		return err
-	}
-
-	if keyID == "" {
-		return InvalidConfigError{Field: "key_id", Reason: "encryption key ID required"}
-	}
-
-	r.logger.Debug("encrypting image",
-		"ref", ref,
-		"key_id", keyID,
-	)
-
-	// Implementation would:
-	// 1. Load image manifest
-	// 2. Check if already encrypted
-	// 3. For each layer:
-	//    a. Generate DEK
-	//    b. Encrypt layer with DEK
-	//    c. Wrap DEK with KEK from QuicBaaS
-	//    d. Store encrypted layer
-	// 4. Update manifest with encryption metadata
-	// 5. Store updated manifest
-
-	return ImageNotFoundError{Reference: ref}
-}
-
-// DecryptImage retrieves and decrypts an encrypted image.
-func (r *Registry) DecryptImage(ctx context.Context, ref string) (*Image, error) {
-	if err := r.checkState(); err != nil {
-		return nil, err
-	}
-
-	if err := validateImageRef(ref); err != nil {
-		return nil, err
-	}
-
-	r.logger.Debug("decrypting image", "ref", ref)
-
-	// Implementation would:
-	// 1. Load image manifest
-	// 2. Check if encrypted
-	// 3. For each layer:
-	//    a. Load encrypted layer
-	//    b. Unwrap DEK from QuicBaaS
-	//    c. Decrypt layer with DEK
-	// 4. Return decrypted image
-
-	return nil, ImageNotFoundError{Reference: ref}
 }
 
 // Close releases all resources held by the registry.
