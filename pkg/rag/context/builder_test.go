@@ -549,6 +549,35 @@ func TestBuilder_HardTruncation_SingleOversizedResult(t *testing.T) {
 	}
 }
 
+// TestBuilder_HardTruncationSmallBudget: at a budget of 250 tokens or fewer
+// an oversize first result is still cut, to no more than the budget.
+func TestBuilder_HardTruncationSmallBudget(t *testing.T) {
+	config := DefaultConfig().WithTruncationStrategy(TruncationHard)
+	tokenizer := NewSimpleTokenizerWithMultiplier(config.TokenMultiplier)
+	content := strings.Repeat("word ", 5000)
+	for tokenizer.Count(content) < 2000 {
+		content += content
+	}
+	for _, maxTokens := range []int{100, 250} {
+		builder := NewBuilderWithConfig(config)
+		results := []Result{{Content: content, FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+		got, err := builder.Build(results, maxTokens)
+		if err != nil {
+			t.Fatalf("maxTokens %d: Build() returned error: %v", maxTokens, err)
+		}
+		if !got.Truncated {
+			t.Errorf("maxTokens %d: Truncated = false for a first result of %d tokens", maxTokens, tokenizer.Count(content))
+		}
+		if len(got.Results) == 0 {
+			t.Fatalf("maxTokens %d: the first result was dropped", maxTokens)
+		}
+		if n := tokenizer.Count(got.Results[0].Content); n > maxTokens {
+			t.Errorf("maxTokens %d: first result content counts %d tokens", maxTokens, n)
+		}
+	}
+}
+
 // TestBuilder_SmartTruncation_ShortenedContentIsReported builds smart-truncated
 // context whose only result is shortened to fit: no result is dropped, yet the
 // context still reports the truncation.
