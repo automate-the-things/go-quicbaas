@@ -72,6 +72,11 @@ type iamComponents struct {
 	// a bound certificate authenticates the TLS handshake but fails
 	// FinishLogin with "factor not found".
 	certLoginFactors *iam.CertLoginFactorEnroller
+
+	// firstBootClaims is the store arbitrating which node runs first boot
+	// (first_boot_claim.go). It is nil when the IAM store cannot do guarded
+	// writes, and first boot then refuses.
+	firstBootClaims firstBootClaimStore
 }
 
 // Compile-time check that iamComponents implements service.IAMComponents.
@@ -844,6 +849,11 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		pivActivator:      pivActivator,
 		certLoginFactors:  certLoginFactors,
 	}
+	// Only a node that actually has to bootstrap refuses a store without
+	// guarded writes, so a missing claim store is not an init failure here.
+	if claims, ok := iamKV.(firstBootClaimStore); ok {
+		components.firstBootClaims = claims
+	}
 	components.provisioner = s.newTenantProvisioner(components)
 
 	// (Default tenant was created earlier, before the orchestrator
@@ -968,7 +978,13 @@ var writeFirstBootBannerFn = func(w interface{ WriteString(string) (int, error) 
 // (hasSystemAdministrator) so the function is a no-op. A boot that finds a grant
 // which administers nothing — orphaned, tenant-scoped, or on an account that
 // cannot authenticate — RE-ENTERS the (idempotent) sequence instead of skipping.
-func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error {
+//
+// First boot runs under a cluster-wide claim in the IAM store
+// (first_boot_claim.go): replicas start in parallel, and a second node
+// re-entering would supersede the credential the first is still delivering.
+// Once the claim is held, hasSystemAdministrator is checked again, so a node
+// that waited behind a holder that finished does nothing.
+func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retErr error) {
 	// Detect first boot: a usable system administrator means a prior bootstrap
 	// COMPLETED. An assignment on its own does not — see hasSystemAdministrator.
 	//
@@ -1001,6 +1017,40 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) error
 	// the SDK re-exports; quicbaas only chooses the ordering.
 	if err := s.PreflightAdminLoginFactors(ctx); err != nil {
 		return err
+	}
+
+	// Replicas start in parallel, so every step from here to the grant runs
+	// under the cluster-wide first-boot claim (first_boot_claim.go). A node
+	// that waited for the claim finds the administrator the holder created and
+	// stops; one that took over a dead holder's claim re-enters serially.
+	claim, err := acquireFirstBootClaim(ctx, c.firstBootClaims, s.logger)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "take first-boot claim", Cause: err}
+	}
+	ctx, release := claim.hold(ctx)
+	defer func() {
+		var lost *FirstBootClaimLostError
+		var claimErr *FirstBootClaimError
+		if cause := context.Cause(ctx); retErr != nil && (errors.As(cause, &lost) || errors.As(cause, &claimErr)) {
+			retErr = &FirstBootBootstrapError{Op: "hold first-boot claim", Cause: cause}
+		}
+		if releaseErr := release(); releaseErr != nil && retErr == nil {
+			// The lease expires on its own; the bootstrap itself completed.
+			s.logger.Warnf("first boot: releasing the bootstrap claim: %v", releaseErr)
+		}
+	}()
+
+	assignments, err = s.waitForAdminAssignmentsCheck(ctx, c)
+	if err != nil {
+		return &FirstBootBootstrapError{Op: "list admin assignments", Cause: err}
+	}
+	administered, err = hasSystemAdministrator(ctx, c, assignments)
+	if err != nil {
+		return err
+	}
+	if administered {
+		s.logger.Infof("first boot: another node completed the bootstrap while this node waited")
+		return nil
 	}
 
 	deps, users, err := s.firstBootDependencies(c)
