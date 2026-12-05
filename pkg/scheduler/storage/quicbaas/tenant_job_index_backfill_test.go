@@ -218,3 +218,12 @@ func TestGetJobsDueForExecution_FindsAnOlderWritersJobAfterTheBackfill(t *testin
 		t.Fatalf("due = %v, want the older writer's job", jobNames(due))
 	}
 }
+
+// jobNames lists the jobs' names, for failure messages.
+func jobNames(jobs []*scheduler.Job) []string {
+	names := make([]string, 0, len(jobs))
+	for _, j := range jobs {
+		names = append(names, j.Name)
+	}
+	return names
+}
