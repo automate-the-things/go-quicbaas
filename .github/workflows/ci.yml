@@ -1757,6 +1757,9 @@ jobs:
       - name: Code review workflow tests (v5.16.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
