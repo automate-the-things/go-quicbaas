@@ -139,8 +139,8 @@ func newQRDBRAGServiceOver(emb qrdbrag.EmbedProvider, vec qrdbrag.VectorStore, k
 	locks := &qrdbRAGDocLocks{}
 	// The mutations write through the fenced stores, which re-read the
 	// document lease before each write; with no lease store the fence passes.
-	var fencedVec qrdbrag.VectorStore = vec
-	var fencedKV qrdbrag.KVStore = kv
+	fencedVec := vec
+	fencedKV := kv
 	var fencedVectors = vectors
 	if vec != nil {
 		fencedVec = qrdbRAGFencedVectors{vec}
