@@ -47,6 +47,7 @@ fail() {
 }
 
 # run DIR ARGS...: runs the script in a fresh stub world; sets rc and out.
+# Its knobs are BX_-prefixed because the Makefile exports RUN_ID to every recipe.
 run() {
 	STUB_DIR="$1"
 	shift
@@ -55,7 +56,7 @@ run() {
 	touch "$STUB_DIR/env"
 	set +e
 	out=$(PATH="$bin:$PATH" STUB_DIR="$STUB_DIR" GITHUB_ENV="$STUB_DIR/env" \
-		GITHUB_RUN_ID="${RUN_ID:-700}" GITHUB_RUN_ATTEMPT="${ATTEMPT:-1}" GITHUB_JOB="${JOB:-unit}" \
+		GITHUB_RUN_ID="${BX_RUN_ID:-700}" GITHUB_RUN_ATTEMPT="${BX_ATTEMPT:-1}" GITHUB_JOB="${BX_JOB:-unit}" \
 		bash "$script" "$@" 2>&1)
 	rc=$?
 	set -e
@@ -87,11 +88,11 @@ a=$(name_of "$work/w2a")
 [ "$a" = ci-buildx-700-1-unit-0 ] || fail "case 2: unexpected builder name: $a"
 run "$work/w2b" create 1
 b=$(name_of "$work/w2b")
-JOB=lint run "$work/w2c" create 0
+BX_JOB=lint run "$work/w2c" create 0
 c=$(name_of "$work/w2c")
-RUN_ID=701 run "$work/w2d" create 0
+BX_RUN_ID=701 run "$work/w2d" create 0
 d=$(name_of "$work/w2d")
-ATTEMPT=2 run "$work/w2e" create 0
+BX_ATTEMPT=2 run "$work/w2e" create 0
 e=$(name_of "$work/w2e")
 uniq=$(printf '%s\n' "$a" "$b" "$c" "$d" "$e" | sort -u | wc -l)
 [ "$uniq" -eq 5 ] || fail "case 2: builder names are not unique per job: $a $b $c $d $e"
