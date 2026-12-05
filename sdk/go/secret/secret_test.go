@@ -15,6 +15,8 @@ package secret_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
@@ -31,7 +33,7 @@ var (
 	_ qrdbsecret.ResolvedStrategy = secret.StrategyLiteral
 	_ secret.ResolvedStrategy     = qrdbsecret.StrategyLiteral
 
-	_ func(string, []byte, qrdbsecret.ResolvedStrategy) (*qrdbsecret.SecretValue, error) = secret.NewSecretValue
+	_ func(context.Context, string, []byte, qrdbsecret.ResolvedStrategy) (*qrdbsecret.SecretValue, error) = secret.NewSecretValue
 )
 
 // TestStrategyConstants_AreTheGoQRDBValues pins every resolved strategy to the
@@ -59,14 +61,19 @@ func TestStrategyConstants_AreTheGoQRDBValues(t *testing.T) {
 // reference and strategy it was given.
 func TestNewSecretValue_SealsAndKeepsMetadata(t *testing.T) {
 	plaintext := []byte("db-password")
-	value, err := secret.NewSecretValue("credential://db-password", plaintext, secret.StrategyCredential)
+	value, err := secret.NewSecretValue(t.Context(), "credential://db-password", plaintext, secret.StrategyCredential)
 	if err != nil {
 		t.Fatalf("NewSecretValue: %v", err)
 	}
 	defer value.Clear()
 
-	if !bytes.Equal(value.Bytes(), []byte("db-password")) {
-		t.Fatal("Bytes did not return the sealed plaintext")
+	if err := value.WithBytes(t.Context(), func(b []byte) error {
+		if !bytes.Equal(b, []byte("db-password")) {
+			return errors.New("WithBytes did not see the sealed plaintext")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if !bytes.Equal(plaintext, []byte("db-password")) {
 		t.Fatal("NewSecretValue modified the caller's slice")
@@ -79,20 +86,30 @@ func TestNewSecretValue_SealsAndKeepsMetadata(t *testing.T) {
 // TestNewSecretValue_EmptyValueHoldsNothing proves an empty plaintext yields a
 // value whose accessor reports empty, and that Clear leaves nothing behind.
 func TestNewSecretValue_EmptyValueHoldsNothing(t *testing.T) {
-	value, err := secret.NewSecretValue("literal://", nil, secret.StrategyLiteral)
+	value, err := secret.NewSecretValue(t.Context(), "literal://", nil, secret.StrategyLiteral)
 	if err != nil {
 		t.Fatalf("NewSecretValue(empty): %v", err)
 	}
-	if len(value.Bytes()) != 0 {
-		t.Fatal("an empty value must report empty")
+	if err := value.WithBytes(t.Context(), func(b []byte) error {
+		if len(b) != 0 {
+			return errors.New("an empty value must report empty")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
-	sealed, err := secret.NewSecretValue("literal://x", []byte("x"), secret.StrategyLiteral)
+	sealed, err := secret.NewSecretValue(t.Context(), "literal://x", []byte("x"), secret.StrategyLiteral)
 	if err != nil {
 		t.Fatalf("NewSecretValue: %v", err)
 	}
 	sealed.Clear()
-	if len(sealed.Bytes()) != 0 {
-		t.Fatal("a cleared value must report empty")
+	if err := sealed.WithBytes(t.Context(), func(b []byte) error {
+		if len(b) != 0 {
+			return errors.New("a cleared value must report empty")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
