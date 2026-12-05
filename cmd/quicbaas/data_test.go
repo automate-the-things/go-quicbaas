@@ -145,6 +145,7 @@ func (m *mockSDKClient) DataStore() (quicbaas.QRDBKVStore, error) { return nil, 
 
 func (m *mockSDKClient) BarrierCeremonyMgmt() quicbaas.BarrierCeremonyService       { return nil }
 func (m *mockSDKClient) TenantMgmtService() quicbaas.TenantService                  { return nil }
+func (m *mockSDKClient) Compute() quicbaas.ComputeService                           { return nil }
 func (m *mockSDKClient) Barrier() (quicbaas.QRDBBarrierClient, error)               { return nil, nil }
 func (m *mockSDKClient) BarrierCeremony() (quicbaas.QRDBCeremonyClient, error)      { return nil, nil }
 func (m *mockSDKClient) SealStore() (quicbaas.QRDBSealStoreClient, error)           { return nil, nil }
