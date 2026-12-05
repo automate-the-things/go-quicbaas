@@ -38,7 +38,8 @@ var allowed = map[Verb][]State{
 // container runtime implements it. svc.Slot names the rollout slot the
 // instance runs in ("" for the instance Deploy launched); a service has
 // one instance per slot, so the launcher keys its instances by tenant,
-// name and slot.
+// name and slot, and serves each instance at SlotHost(&svc.Manifest,
+// svc.Slot) under the operator domain.
 type Launcher interface {
 	Launch(ctx context.Context, svc *Service) error
 	Halt(ctx context.Context, svc *Service) error
