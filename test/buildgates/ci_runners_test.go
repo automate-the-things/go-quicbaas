@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -117,6 +118,77 @@ func waiverProblem(comment string) string {
 	return ""
 }
 
+// reviewOnlyLabels are the review runners' labels. Only code-review.yml's
+// review jobs run on them; no other job may take one, waiver or not.
+var reviewOnlyLabels = []string{"codex", "qwen"}
+
+// isReviewOnlyLabel reports whether l is a review runner's label; runner
+// labels match without regard to case.
+func isReviewOnlyLabel(l string) bool {
+	return slices.ContainsFunc(reviewOnlyLabels, func(r string) bool { return strings.EqualFold(r, l) })
+}
+
+// exprLiteral is a single- or double-quoted word inside a runs-on
+// expression, which catches a label given as a string literal or inside a
+// fromJSON array.
+var exprLiteral = regexp.MustCompile(`["']([A-Za-z0-9_.-]+)["']`)
+
+// runsOnLabels returns the labels a runs-on node names: the scalar's value
+// (for an expression, every quoted word in it, any of which the expression
+// can pick), each scalar in a sequence (an expression entry read as a
+// scalar runs-on is), or the labels value (scalar or sequence) of a mapping.
+func runsOnLabels(n *yaml.Node) []string {
+	if n == nil {
+		return nil
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if strings.Contains(n.Value, "${{") {
+			var out []string
+			for _, m := range exprLiteral.FindAllStringSubmatch(n.Value, -1) {
+				out = append(out, m[1])
+			}
+			return out
+		}
+		return []string{n.Value}
+	case yaml.SequenceNode:
+		var out []string
+		for _, c := range n.Content {
+			if c.Kind == yaml.ScalarNode {
+				out = append(out, runsOnLabels(c)...)
+			}
+		}
+		return out
+	case yaml.MappingNode:
+		if l := mapValue(n, "labels"); l != nil && l.Kind != yaml.MappingNode {
+			return runsOnLabels(l)
+		}
+	}
+	return nil
+}
+
+// reviewLabelProblems reports every job of a workflow that runs on a
+// review-only label.
+func reviewLabelProblems(body []byte) []string {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(body, &doc); err != nil || len(doc.Content) == 0 {
+		return []string{"the workflow does not parse: " + errString(err)}
+	}
+	jobs := mapValue(doc.Content[0], "jobs")
+	if jobs == nil {
+		return nil
+	}
+	var problems []string
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		for _, l := range runsOnLabels(mapValue(jobs.Content[i+1], "runs-on")) {
+			if isReviewOnlyLabel(l) {
+				problems = append(problems, "job "+jobs.Content[i].Value+" runs on the review-only label "+strconv.Quote(l))
+			}
+		}
+	}
+	return problems
+}
+
 // runnerProblems lists every ci.yml job whose runs-on breaks the runner
 // rule, given the workflow's text: a job runs on hostedRunner, on one of
 // ci-template v1.48's two runs-on expressions exactly (overflowRunnerDocker,
@@ -131,6 +203,11 @@ func runnerProblems(body []byte) []string {
 	var problems []string
 	for _, j := range jobs {
 		where := "job " + j.name
+		for _, l := range runsOnLabels(j.runsOn) {
+			if isReviewOnlyLabel(l) {
+				problems = append(problems, where+" runs on the review-only label "+strconv.Quote(l)+", which only code-review.yml may use")
+			}
+		}
 		switch {
 		case j.runsOn == nil:
 			problems = append(problems, where+" has no runs-on")
@@ -257,6 +334,12 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 		{"a waiver with neither category nor reason", coverage("bigdisk  " + selfHostedWaiver), "names no category"},
 		{"a hardware waiver is allowed", coverage("gpu  " + selfHostedWaiver + "hardware: needs the GPU host"), ""},
 		{"an oversize waiver is allowed", coverage("bigdisk  " + selfHostedWaiver + "oversize: measured 40 GB of disk"), ""},
+		{"the codex review label with a waiver", coverage("codex  " + selfHostedWaiver + "hardware: x"), "review-only"},
+		{"the qwen review label with a waiver", coverage("qwen  " + selfHostedWaiver + "hardware: x"), "review-only"},
+		{"the codex review label in a list", coverage("[self-hosted, codex]"), "review-only"},
+		{"the codex review label in an expression inside a list", coverage(`[self-hosted, "${{ 'codex' }}"]`), "review-only"},
+		{"the qwen review label in an expression inside a labels mapping list", coverage(`{labels: [self-hosted, "${{ 'qwen' }}"]}`), "review-only"},
+		{"the codex review label in an expression", coverage("${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}"), "review-only"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			mutated := c.mutate(body)
@@ -264,6 +347,70 @@ func TestRunnerProblems_Mutations(t *testing.T) {
 				t.Fatal("the mutation changed nothing")
 			}
 			p := runnerProblems([]byte(mutated))
+			if c.want == "" {
+				if len(p) != 0 {
+					t.Fatalf("want no problem, got %v", p)
+				}
+				return
+			}
+			if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, c.want) }) {
+				t.Fatalf("want a problem containing %q, got %v", c.want, p)
+			}
+		})
+	}
+}
+
+// TestReviewRunnerLabelsStayInCodeReview holds the review runners' labels to
+// code-review.yml: no other workflow names codex or qwen in a runs-on.
+func TestReviewRunnerLabelsStayInCodeReview(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot, ".github", "workflows", "*.y*ml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no workflow files found")
+	}
+	for _, f := range files {
+		body, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(f) == "code-review.yml" {
+			// The review jobs run here: the gate must still see their labels.
+			p := reviewLabelProblems(body)
+			for _, l := range reviewOnlyLabels {
+				if !slices.ContainsFunc(p, func(s string) bool { return strings.HasSuffix(s, "label "+strconv.Quote(l)) }) {
+					t.Errorf("code-review.yml: the gate does not see the review label %q in any runs-on, got %v", l, p)
+				}
+			}
+			continue
+		}
+		if p := reviewLabelProblems(body); len(p) != 0 {
+			t.Errorf("%s: %v", filepath.Base(f), p)
+		}
+	}
+}
+
+func TestReviewLabelProblems_Mutations(t *testing.T) {
+	for _, c := range []struct {
+		name, runsOn, want string // want is "" when the runs-on is allowed
+	}{
+		{"a scalar review label", "codex", "job j runs on the review-only label \"codex\""},
+		{"a review label in a list", "[self-hosted, qwen]", "job j runs on the review-only label \"qwen\""},
+		{"a review label in a labels mapping", "{labels: [codex]}", "job j runs on the review-only label \"codex\""},
+		{"a hosted runner", "ubuntu-latest", ""},
+		{"a review label in an expression", "${{ github.server_url == 'https://github.com' && 'codex' || 'ubuntu-latest' }}", "job j runs on the review-only label \"codex\""},
+		{"a review label in a fromJSON array", "${{ fromJSON('[\"self-hosted\",\"qwen\"]') }}", "job j runs on the review-only label \"qwen\""},
+		{"a review label in an expression inside a list", `[self-hosted, "${{ 'codex' }}"]`, "job j runs on the review-only label \"codex\""},
+		{"a review label in an expression inside a labels mapping list", `{labels: [self-hosted, "${{ 'qwen' }}"]}`, "job j runs on the review-only label \"qwen\""},
+		{"a review label in a fromJSON expression inside a list", `[self-hosted, "${{ fromJSON('[\"linux\",\"codex\"]') }}"]`, "job j runs on the review-only label \"codex\""},
+		{"an expression inside a list with no review label", `[self-hosted, "${{ 'bigdisk' }}"]`, ""},
+		{"a review label in another case", "Codex", "job j runs on the review-only label \"Codex\""},
+		{"an expression with no review label", preflightRunner, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			body := "on: push\njobs:\n  j:\n    runs-on: " + c.runsOn + "\n    steps:\n      - run: true\n"
+			p := reviewLabelProblems([]byte(body))
 			if c.want == "" {
 				if len(p) != 0 {
 					t.Fatalf("want no problem, got %v", p)
@@ -796,6 +943,49 @@ func TestCIPreflightRunsOn(t *testing.T) {
 	}
 	if strings.Contains(runsOn.Value, "${{") {
 		t.Errorf("preflight's runs-on is an expression: %q", runsOn.Value)
+	}
+}
+
+// TestCodeReviewJobsRunHosted keeps code-review.yml's scope and gate jobs on
+// ubuntu-latest. The workflow's triggers are pull_request_target and
+// merge_group (code-review v5.14), neither of which the Dells' job hook
+// accepts (#2427), so no bigdisk route can run there.
+func TestCodeReviewJobsRunHosted(t *testing.T) {
+	b, err := os.ReadFile(codeReviewWorkflowPath)
+	if err != nil {
+		t.Fatalf("read code-review.yml: %v", err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil || len(doc.Content) == 0 {
+		t.Fatalf("parse code-review.yml: %v", err)
+	}
+	on := mapValue(doc.Content[0], "on")
+	if on == nil || on.Kind != yaml.MappingNode || len(on.Content) != 4 ||
+		mapValue(on, "pull_request_target") == nil || mapValue(on, "merge_group") == nil {
+		t.Fatal("code-review.yml's on: must have exactly pull_request_target and merge_group as its triggers; " +
+			"a new trigger means the scope and gate routing must be reviewed against the events the Dells' job hook accepts")
+	}
+	type route struct{ event, ref, head string }
+	routes := []route{
+		{"pull_request_target", mainRef, "o/r"},
+		{"pull_request_target", mainRef, "fork/r"},
+		{"pull_request_target", mainRef, ""},
+		{"merge_group", "refs/heads/gh-readonly-queue/main/pr-1-0", ""},
+	}
+	for _, job := range []string{"scope", "gate"} {
+		runsOn := mapValue(mapValue(mapValue(doc.Content[0], "jobs"), job), "runs-on")
+		if runsOn == nil || runsOn.Kind != yaml.ScalarNode {
+			t.Fatalf("code-review.yml's %s job has no scalar runs-on", job)
+		}
+		for _, r := range routes {
+			v, err := ghEval(runsOn.Value, ghContext(githubCom, r.event, r.ref, r.head))
+			if err != nil {
+				t.Fatalf("%s, %s, head %q: %v", job, r.event, r.head, err)
+			}
+			if got, _ := json.Marshal(v); string(got) != `"ubuntu-latest"` {
+				t.Errorf("code-review.yml's %s runs on %s for a %s with head %q, want \"ubuntu-latest\"", job, got, r.event, r.head)
+			}
+		}
 	}
 }
 
