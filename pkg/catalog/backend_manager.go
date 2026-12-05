@@ -245,7 +245,8 @@ func NewBackendManager(cfg *BackendManagerConfig) (BackendManager, error) {
 	}, nil
 }
 
-// GetBackend returns a storage backend by name.
+// GetBackend returns a storage backend by name. It returns an archive-only
+// backend too, for use as an archive target.
 func (m *backendManager) GetBackend(name string) (common.Storage, error) {
 	if err := m.checkClosed(); err != nil {
 		return nil, err
@@ -314,6 +315,9 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if cfg.Default && config.IsArchiveOnlyType(cfg.Type) {
+		return NewBackendArchiveOnlyError(name)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -345,8 +349,9 @@ func (m *backendManager) RegisterBackend(name string, cfg *BackendConfig) error 
 
 	m.backends[name] = entry
 
-	// Update default if this is the first backend or marked as default
-	if cfg.Default || m.config.DefaultBackend == "" {
+	// Update default if this is the first backend or marked as default; an
+	// archive-only backend is never the default.
+	if !config.IsArchiveOnly(storage) && (cfg.Default || m.config.DefaultBackend == "") {
 		m.config.DefaultBackend = name
 	}
 
@@ -383,7 +388,7 @@ func (m *backendManager) UnregisterBackend(name string) error {
 	if m.config.DefaultBackend == name {
 		m.config.DefaultBackend = ""
 		for n, e := range m.backends {
-			if e.config.Enabled {
+			if e.config.Enabled && !config.IsArchiveOnly(e.storage) {
 				m.config.DefaultBackend = n
 				break
 			}
@@ -393,7 +398,8 @@ func (m *backendManager) UnregisterBackend(name string) error {
 	return nil
 }
 
-// SelectBackend selects a backend based on criteria.
+// SelectBackend selects a backend based on criteria. Selection never returns
+// an archive-only backend.
 func (m *backendManager) SelectBackend(criteria *SelectionCriteria) (string, common.Storage, error) {
 	if err := m.checkClosed(); err != nil {
 		return "", nil, err
@@ -415,6 +421,9 @@ func (m *backendManager) SelectBackend(criteria *SelectionCriteria) (string, com
 		if !entry.config.Enabled {
 			return "", nil, NewBackendDisabledError(criteria.PreferredBackend)
 		}
+		if config.IsArchiveOnly(entry.storage) {
+			return "", nil, NewBackendArchiveOnlyError(criteria.PreferredBackend)
+		}
 		health := entry.health.Load()
 		if health != nil && !health.Healthy {
 			return "", nil, NewBackendUnhealthyError(criteria.PreferredBackend)
@@ -425,7 +434,7 @@ func (m *backendManager) SelectBackend(criteria *SelectionCriteria) (string, com
 	// Step 2: Filter enabled backends
 	candidates := make([]string, 0, len(m.backends))
 	for name, entry := range m.backends {
-		if !entry.config.Enabled {
+		if !entry.config.Enabled || config.IsArchiveOnly(entry.storage) {
 			continue
 		}
 		health := entry.health.Load()
@@ -787,7 +796,32 @@ const (
 
 	// ErrCodeBackendManagerClosed indicates the backend manager is closed.
 	ErrCodeBackendManagerClosed ErrorCode = "BACKEND_MANAGER_CLOSED"
+
+	// ErrCodeBackendArchiveOnly indicates an archive-only backend was asked
+	// to serve as ordinary storage.
+	ErrCodeBackendArchiveOnly ErrorCode = "BACKEND_ARCHIVE_ONLY"
 )
+
+// NewBackendArchiveOnlyError creates a new error for an archive-only backend
+// used as ordinary storage.
+func NewBackendArchiveOnlyError(backend string) *CatalogError {
+	return &CatalogError{
+		Code:    ErrCodeBackendArchiveOnly,
+		Message: "storage backend is archive-only: " + backend + "; use it only as an archive target",
+	}
+}
+
+// IsBackendArchiveOnly returns true if the error is a backend archive-only error.
+func IsBackendArchiveOnly(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ce *CatalogError
+	if errors.As(err, &ce) {
+		return ce.Code == ErrCodeBackendArchiveOnly
+	}
+	return false
+}
 
 // NewBackendDisabledError creates a new error for disabled backend.
 func NewBackendDisabledError(backend string) *CatalogError {

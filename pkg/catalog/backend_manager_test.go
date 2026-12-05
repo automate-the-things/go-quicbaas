@@ -25,6 +25,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
 // testStorage implements common.Storage for testing.
@@ -845,6 +847,103 @@ func TestBackendManager_SelectBackend(t *testing.T) {
 
 		_, _, err := mgr.SelectBackend(nil)
 		assert.True(t, IsBackendManagerClosed(err))
+	})
+}
+
+// nopArchiver is a common.Archiver that accepts and discards every write.
+type nopArchiver struct{}
+
+func (nopArchiver) Put(string, io.Reader) error { return nil }
+
+// addArchive registers an archive-only store under name, as the factory
+// builds it for an archive backend type.
+func addArchive(m BackendManager, name string) {
+	bm := m.(*backendManager)
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.backends[name] = &backendEntry{
+		storage: config.NewArchiveStorage("glacier", nopArchiver{}),
+		config:  &BackendConfig{Type: "glacier", Enabled: true},
+	}
+}
+
+func TestBackendManager_ArchiveOnlyBackend(t *testing.T) {
+	t.Run("default refused", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+
+		err = m.RegisterBackend("arch", &BackendConfig{
+			Type: "glacier", Enabled: true, Default: true,
+			Settings: map[string]string{"vaultName": "v"},
+		})
+		require.Error(t, err)
+		assert.True(t, IsBackendArchiveOnly(err), "error: %v", err)
+		assert.Empty(t, m.ListBackends())
+	})
+
+	t.Run("preferred refused", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+		addArchive(m, "arch")
+
+		name, s, err := m.SelectBackend(&SelectionCriteria{PreferredBackend: "arch"})
+		require.Error(t, err)
+		assert.True(t, IsBackendArchiveOnly(err), "error: %v", err)
+		assert.Empty(t, name)
+		assert.Nil(t, s)
+	})
+
+	t.Run("not a candidate", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+		addArchive(m, "arch")
+		m.(*backendManager).config.DefaultBackend = "arch"
+		require.NoError(t, m.RegisterBackend("mem", &BackendConfig{Type: "memory", Enabled: true}))
+
+		name, _, err := m.SelectBackend(nil)
+		require.NoError(t, err)
+		assert.Equal(t, "mem", name)
+
+		name, _, err = m.SelectBackend(&SelectionCriteria{Tier: TierCold})
+		require.NoError(t, err)
+		assert.Equal(t, "mem", name)
+	})
+
+	t.Run("only archive", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+		addArchive(m, "arch")
+
+		name, s, err := m.SelectBackend(nil)
+		assert.ErrorIs(t, err, ErrNoHealthyBackends)
+		assert.Empty(t, name)
+		assert.Nil(t, s)
+	})
+
+	t.Run("unregister does not hand default to archive", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+		require.NoError(t, m.RegisterBackend("mem", &BackendConfig{Type: "memory", Enabled: true, Default: true}))
+		addArchive(m, "arch")
+
+		require.NoError(t, m.UnregisterBackend("mem"))
+		assert.Equal(t, "", m.(*backendManager).config.DefaultBackend)
+	})
+
+	t.Run("still reachable by name", func(t *testing.T) {
+		m, err := NewBackendManager(nil)
+		require.NoError(t, err)
+		defer m.Close()
+		addArchive(m, "arch")
+
+		s, err := m.GetBackend("arch")
+		require.NoError(t, err)
+		assert.True(t, config.IsArchiveOnly(s))
 	})
 }
 

@@ -22,6 +22,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
@@ -237,6 +238,12 @@ func (w *ArchiveWorker) executeArchive(task *ArchiveTask) error {
 	archiveBackend, err := w.backends.GetBackend(task.TargetStore)
 	if err != nil {
 		return NewArchiveError(task.Key, task.TargetStore, err)
+	}
+
+	// An archive-only backend can never be read back, so the primary copy
+	// must stay readable: refuse before anything is written.
+	if entry.ArchivePolicy != nil && entry.ArchivePolicy.DeleteFromPrimary && config.IsArchiveOnly(archiveBackend) {
+		return NewArchiveError(task.Key, task.TargetStore, NewBackendArchiveOnlyError(task.TargetStore))
 	}
 
 	// Generate archive object reference
