@@ -55,7 +55,8 @@ func (v *imageVerifier) VerifyImageSignature(ctx context.Context, sig *orchestra
 // verifyImageSigner checks that chainPEM (leaf first) terminates at one of
 // the tenant's image-signer endorsements and that its leaf signed data,
 // with the go-xkms attestation verifier. algName is the signature
-// algorithm's name; empty takes the leaf's.
+// algorithm's name; empty takes SHA-256 with the leaf key's own algorithm
+// (never the issuer's), and a named algorithm must match the leaf key type.
 func (s *attestationService) verifyImageSigner(ctx context.Context, chainPEM [][]byte, algName string, signature, data []byte) error {
 	return s.verifyEndorsedSigner(ctx, EndorsementImageSigner, chainPEM, algName, signature, data)
 }
@@ -88,16 +89,22 @@ func (s *attestationService) verifyEndorsedSigner(ctx context.Context, kind Endo
 		return err
 	}
 	leaf := chain[0]
-	sigAlg := leaf.SignatureAlgorithm
-	if algName == algDSSE {
+	// The signature is made with the leaf's subject key, so its algorithm
+	// comes from that key. leaf.SignatureAlgorithm is how the leaf's ISSUER
+	// signed the certificate and never applies here.
+	var sigAlg x509.SignatureAlgorithm
+	if algName == "" || algName == algDSSE {
 		sigAlg, err = dsseSignatureAlgorithm(leaf)
 		if err != nil {
 			return err
 		}
-	} else if algName != "" {
+	} else {
 		parsed, ok := signatureAlgorithmByName[algName]
 		if !ok {
 			return fmt.Errorf("unsupported signature algorithm %q", algName)
+		}
+		if keyAlg := signatureKeyAlgorithm(parsed); keyAlg != leaf.PublicKeyAlgorithm {
+			return fmt.Errorf("signature algorithm %s does not match the signer key %s", parsed, leaf.PublicKeyAlgorithm)
 		}
 		sigAlg = parsed
 	}
@@ -138,5 +145,21 @@ func dsseSignatureAlgorithm(leaf *x509.Certificate) (x509.SignatureAlgorithm, er
 		return x509.SHA256WithRSA, nil
 	default:
 		return x509.UnknownSignatureAlgorithm, fmt.Errorf("DSSE signer key algorithm %s is not supported", leaf.PublicKeyAlgorithm)
+	}
+}
+
+// signatureKeyAlgorithm returns the public-key type a signature algorithm
+// is made with, or x509.UnknownPublicKeyAlgorithm when it names none.
+func signatureKeyAlgorithm(alg x509.SignatureAlgorithm) x509.PublicKeyAlgorithm {
+	switch alg {
+	case x509.MD5WithRSA, x509.SHA1WithRSA, x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS:
+		return x509.RSA
+	case x509.ECDSAWithSHA1, x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		return x509.ECDSA
+	case x509.PureEd25519:
+		return x509.Ed25519
+	default:
+		return x509.UnknownPublicKeyAlgorithm
 	}
 }
