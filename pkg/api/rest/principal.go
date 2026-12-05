@@ -221,9 +221,9 @@ func (s *Server) requireSelfOrPermissionInTenant(w http.ResponseWriter, r *http.
 		return false
 	}
 	userID := chi.URLParam(r, userIDParam)
-	if subjectUserMatches(subject, userID) {
-		return true
-	}
+	// Self holds only through the caller's resolved account ID. The subject's
+	// ID or username is no proof: a username may be all digits, so user "105"
+	// would otherwise pass as self for the user with ID 105.
 	matched, ok := callerAccountMatches(userID, s.lazyCallerAccount(w, r, subject))
 	if !ok {
 		return false
