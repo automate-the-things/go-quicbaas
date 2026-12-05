@@ -582,6 +582,36 @@ func TestOffboard_WithNoPublicURLIsSafeOnAPollOnlyRepository(t *testing.T) {
 	}
 }
 
+func TestOffboard_APollOnlyBindingLeavesEveryDelivery(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	binding := onboardTestBinding()
+	binding.Forge.WebhookSecretRef = ""
+	if err := binding.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	other := "https://other-deploy.test" + WebhookPathPrefix + binding.ProjectID
+	gitea.PutHook(other, true, "issues")
+
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard: %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Errorf("hooks = %v, want only %q; a poll-only binding deleted a delivery it never made", got, other)
+	}
+
+	unreachable, err := NewOnboarder(&giteaForges{err: errors.New("forge unreachable")}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := unreachable.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Errorf("Offboard with an unreachable forge = %v, want nil: the forge is never resolved", err)
+	}
+}
+
 // =============================================================================
 // Conformance
 // =============================================================================

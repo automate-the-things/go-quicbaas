@@ -429,9 +429,18 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 // A node with no public URL cannot rebuild the absolute URL it provisioned
 // before the URL was cleared, so it retires every delivery to this project's
 // ingress path on any host instead (go-quicbaas#2225).
+//
+// A poll-only binding (no webhook secret) never provisioned a delivery, so it
+// offboards without touching the forge at all.
 func (o *Onboarder) Offboard(ctx context.Context, tenantID string, binding *ProjectBinding) error {
 	if err := o.checkArgs(tenantID, binding); err != nil {
 		return err
+	}
+	// A binding with no webhook secret never provisioned a delivery
+	// (ensureWebhook returns early for it), so there is nothing of its own to
+	// remove, and a path match could delete a hook of another deployment.
+	if strings.TrimSpace(binding.Forge.WebhookSecretRef) == "" {
+		return nil
 	}
 	forge, err := o.forges.ForgeFor(ctx, tenantID, binding.Forge)
 	if err != nil {
