@@ -30,9 +30,14 @@ TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfb
 GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
+# Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
+# it reports in the CI-template run blocks of ci.yml and automerge.yml; bump with
+# the template release that fixes them. The currency check accepts the pin only
+# while v0.12.0 is shellcheck's latest release.
 SHELLCHECK_VERSION := v0.11.0
 SHELLCHECK_SHA256_X86_64 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_AARCH64 := 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+SHELLCHECK_HELD_RELEASE := v0.12.0
 # opencode, the ACP agent CLI the worker image carries; the SHA-256s of its release tarballs change with its version.
 OPENCODE_VERSION := v2.4.4
 OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
@@ -57,9 +62,9 @@ NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cf
 NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
 # Optional floors for packages npm bundles; empty when absent.
-UV_VERSION := 0.13.12
-UV_SHA256_X86_64 := 0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
-UV_SHA256_AARCH64 := 33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
+UV_VERSION := 0.13.13
+UV_SHA256_X86_64 := f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+UV_SHA256_AARCH64 := 0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
 
 # The language servers Serena drives, baked into the image.
 PYRIGHT_VERSION := 1.1.414
