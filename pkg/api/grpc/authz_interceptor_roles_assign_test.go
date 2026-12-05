@@ -202,6 +202,36 @@ func TestAuthorizeGRPCArguments_UpdateUserAttributesRequireRolesAssign(t *testin
 	})
 }
 
+// TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate
+// pins the REST twin: changing a user's email or auth methods needs
+// tenants:create besides users:update, with no self exemption.
+func TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate(t *testing.T) {
+	method := iampb.IAMService_UpdateUser_FullMethodName
+	reqs := map[string]*iampb.UpdateUserRequest{
+		"email":                {Email: "new@example.com"},
+		"auth methods":         {AuthMethods: &iampb.AuthMethodsUpdate{Values: []string{"password"}}},
+		"auth methods cleared": {AuthMethods: &iampb.AuthMethodsUpdate{}},
+	}
+	for name, req := range reqs {
+		t.Run(name+" with users:update only is denied", func(t *testing.T) {
+			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true}}
+			err := authorizeGRPCArguments(bearerContext("tok"), method, req, authz, authzInterceptorConfig{rbac: allowRBAC{}})
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		})
+		t.Run(name+" with tenants:create is allowed", func(t *testing.T) {
+			authz := &scopeSetAuthorizer{token: "tok", scp: map[string]bool{"users:update": true, "tenants:create": true}}
+			require.NoError(t, authorizeGRPCArguments(bearerContext("tok"), method, req, authz, authzInterceptorConfig{rbac: allowRBAC{}}))
+		})
+		t.Run(name+" asks tenants:create", func(t *testing.T) {
+			assert.Equal(t, []string{"tenants:create"}, argumentPermissions(t)(requireUserUpdateArguments(req)))
+		})
+	}
+	t.Run("an update with no email and no auth methods asks nothing extra", func(t *testing.T) {
+		assert.Empty(t, argumentPermissions(t)(requireUserUpdateArguments(&iampb.UpdateUserRequest{UserId: "7"})))
+	})
+}
+
 func TestAuthorizeGRPCArguments_CreateUserAttributesRequireRolesAssign(t *testing.T) {
 	method := iampb.IAMService_CreateUser_FullMethodName
 	attrsOnly := &iampb.CreateUserRequest{Attributes: map[string]string{"department": "finance"}}
