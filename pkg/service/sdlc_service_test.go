@@ -1014,6 +1014,36 @@ func TestSDLCService_UnbindSurvivesAnUnresolvableForgeToken(t *testing.T) {
 	}
 }
 
+func TestSDLCService_UnbindSurvivesAWithdrawnForgeTokenGrant(t *testing.T) {
+	const projectID = "proj-unbind-grant-withdrawn"
+	var logs bytes.Buffer
+	rig := newSDLCServiceRigForTenant(t, sdlcTestTenant, projectID, &logs)
+	ctx := context.Background()
+
+	binding := rig.binding()
+	binding.ProjectID = projectID
+	cfg := binding.Forge
+	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: &sdlcFakeTokenSource{token: "command-token"}}
+	rig.svc.forgeGrants = sdlcTestGrants(cfg)
+	if _, err := rig.svc.Bind(ctx, sdlcTestTenant, binding, BindOptions{}); err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+
+	// The operator withdraws the node token grant for this repository.
+	rig.svc.forgeGrants = nil
+
+	if err := rig.svc.Unbind(ctx, sdlcTestTenant, projectID); err != nil {
+		t.Fatalf("Unbind must remove a binding whose node token grant was withdrawn, got: %v", err)
+	}
+	if _, err := rig.svc.Binding(ctx, sdlcTestTenant, projectID); !errors.Is(err, sdlc.ErrNotFound) {
+		t.Fatalf("the binding must be gone after Unbind, got: %v", err)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=WARN") ||
+		!strings.Contains(out, "forge is left as it stands") {
+		t.Fatalf("the operator must be told the forge was left alone, got: %q", out)
+	}
+}
+
 // sdlcFakeTokenSource is a sdlc.ForgeTokenSource that returns a fixed token
 // or error and records the base URLs and repositories it was asked for.
 type sdlcFakeTokenSource struct {
