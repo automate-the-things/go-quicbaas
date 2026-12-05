@@ -280,9 +280,17 @@ func jobIf(job string) string {
 
 func TestOnlyLintRunsForADocsOnlyPullRequest(t *testing.T) {
 	_, jobs := ciJobs(t, readFile(t, ciWorkflowPath))
-	if cond := jobIf(jobs["lint"]); strings.Contains(cond, "docs_only") {
-		t.Errorf("the lint job is skipped on docs_only (if: %s). Lint is the one "+
-			"stage a docs-only pull request still runs.", cond)
+	// #3000: lint-secure-analyzer and lint-vet run the rest of make lint.
+	for _, name := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		job, ok := jobs[name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job", name)
+			continue
+		}
+		if cond := jobIf(job); strings.Contains(cond, "docs_only") {
+			t.Errorf("the %s job is skipped on docs_only (if: %s). Lint is the one "+
+				"stage a docs-only pull request still runs.", name, cond)
+		}
 	}
 	tiers := gateChecks(jobs[gateJobName])
 	for _, name := range []string{"image", "unit", "coverage", "unit-passes", "integration"} {
@@ -322,8 +330,11 @@ func TestLintBuildsTheToolchainImageAlone(t *testing.T) {
 		t.Fatalf("%s job has no %q step", job, name)
 		return ""
 	}
-	if lint := step("lint", "Build the toolchain image"); !strings.Contains(lint, "make docker-build-toolchain MODULE_ENV_FILE=") {
-		t.Errorf("the lint job must build the toolchain image alone (make docker-build-toolchain):\n%s", lint)
+	// #3000: the jobs make lint fans out to build the same image.
+	for _, job := range []string{"lint", "lint-secure-analyzer", "lint-vet"} {
+		if lint := step(job, "Build the toolchain image"); !strings.Contains(lint, "make docker-build-toolchain MODULE_ENV_FILE=") {
+			t.Errorf("the %s job must build the toolchain image alone (make docker-build-toolchain):\n%s", job, lint)
+		}
 	}
 	if image := step("image", "Build the devcontainer images"); !strings.Contains(image, "make docker-build MODULE_ENV_FILE=") {
 		t.Errorf("the image job must build both images (make docker-build): its stages scan the integration image:\n%s", image)
