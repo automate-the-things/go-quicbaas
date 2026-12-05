@@ -517,7 +517,7 @@ func (m *DefaultFederationManager) UpdateProviderFrom(ctx context.Context, base,
 		if errors.As(err, &qb) && qb.Code == dberrors.ErrConflict {
 			return err
 		}
-		if errors.Is(err, ErrProviderNotFound) {
+		if dberrors.IsNotFound(err) {
 			return ErrProviderNotFound
 		}
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
@@ -960,7 +960,7 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 
 	// Check if external ID is already linked
 	existingByExternal, err := m.linkByExternal(ctx, provider, externalID)
-	if err != nil && !dberrors.IsNotFound(err) && !errors.Is(err, ErrLinkNotFound) {
+	if err != nil && !dberrors.IsNotFound(err) {
 		// Only a confirmed not-found shows the external identity is free.
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
 			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
