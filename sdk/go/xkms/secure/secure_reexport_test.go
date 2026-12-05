@@ -31,20 +31,25 @@ import (
 func TestSecretRoundTrip(t *testing.T) {
 	const plaintext = "bank-api-token"
 
-	sec, err := secure.NewSecret([]byte(plaintext))
+	sec, err := secure.NewSecret(t.Context(), []byte(plaintext))
 	if err != nil {
 		t.Fatalf("NewSecret: %v", err)
 	}
 	t.Cleanup(sec.Destroy)
 
-	opened, err := sec.Open()
+	opened, err := sec.Open(t.Context())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer opened.Destroy()
 
-	if !bytes.Equal(opened.Bytes(), []byte(plaintext)) {
-		t.Errorf("Open() = %q, want %q", opened.Bytes(), plaintext)
+	if err := opened.WithBytes(func(b []byte) error {
+		if !bytes.Equal(b, []byte(plaintext)) {
+			t.Errorf("Open() = %q, want %q", b, plaintext)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes: %v", err)
 	}
 }
 
@@ -55,7 +60,7 @@ func TestSecretRoundTrip(t *testing.T) {
 func TestNewSecretWipesItsSource(t *testing.T) {
 	src := []byte("wipe-me")
 
-	sec, err := secure.NewSecret(src)
+	sec, err := secure.NewSecret(t.Context(), src)
 	if err != nil {
 		t.Fatalf("NewSecret: %v", err)
 	}
@@ -76,20 +81,25 @@ func TestSecretFromBufferRoundTrip(t *testing.T) {
 		t.Fatalf("NewBufferFromBytes: %v", err)
 	}
 
-	sec, err := secure.NewSecretFromBuffer(buf)
+	sec, err := secure.NewSecretFromBuffer(t.Context(), buf)
 	if err != nil {
 		t.Fatalf("NewSecretFromBuffer: %v", err)
 	}
 	t.Cleanup(sec.Destroy)
 
-	opened, err := sec.Open()
+	opened, err := sec.Open(t.Context())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer opened.Destroy()
 
-	if !bytes.Equal(opened.Bytes(), []byte(plaintext)) {
-		t.Errorf("Open() = %q, want %q", opened.Bytes(), plaintext)
+	if err := opened.WithBytes(func(b []byte) error {
+		if !bytes.Equal(b, []byte(plaintext)) {
+			t.Errorf("Open() = %q, want %q", b, plaintext)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes: %v", err)
 	}
 }
 
@@ -134,20 +144,25 @@ func TestAliasedValuesCrossTheModuleBoundary(t *testing.T) {
 		t.Fatalf("NewBufferFromBytes: %v", err)
 	}
 
-	sec, err := xkmssecure.NewSecretFromBuffer(buf)
+	sec, err := xkmssecure.NewSecretFromBuffer(t.Context(), buf)
 	if err != nil {
 		t.Fatalf("xkms NewSecretFromBuffer rejected a quicbaas SDK Buffer: %v", err)
 	}
 	t.Cleanup(sec.Destroy)
 
-	opened, err := sec.Open()
+	opened, err := sec.Open(t.Context())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	defer opened.Destroy()
 
-	if !bytes.Equal(opened.Bytes(), []byte(plaintext)) {
-		t.Errorf("round trip = %q, want %q", opened.Bytes(), plaintext)
+	if err := opened.WithBytes(func(b []byte) error {
+		if !bytes.Equal(b, []byte(plaintext)) {
+			t.Errorf("round trip = %q, want %q", b, plaintext)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes: %v", err)
 	}
 }
 
@@ -174,22 +189,22 @@ func TestWipeAll(t *testing.T) {
 }
 
 func wipeAllChild(t *testing.T) {
-	sec, err := secure.NewSecret([]byte("shutdown-wiped"))
+	sec, err := secure.NewSecret(t.Context(), []byte("shutdown-wiped"))
 	if err != nil {
 		t.Fatalf("NewSecret: %v", err)
 	}
-	remaining, err := secure.WipeAll()
+	remaining, err := secure.WipeAll(t.Context())
 	if err != nil {
 		t.Fatalf("WipeAll: %v", err)
 	}
 	if remaining != 0 {
 		t.Fatalf("WipeAll left %d enclaves held", remaining)
 	}
-	if opened, err := sec.Open(); err == nil {
+	if opened, err := sec.Open(t.Context()); err == nil {
 		opened.Destroy()
 		t.Fatal("a Secret opened after WipeAll destroyed the process sealer")
 	}
-	if remaining, err := secure.WipeAll(); err != nil || remaining != 0 {
+	if remaining, err := secure.WipeAll(t.Context()); err != nil || remaining != 0 {
 		t.Fatalf("a second WipeAll = %d, %v; want an idempotent 0, nil", remaining, err)
 	}
 }
