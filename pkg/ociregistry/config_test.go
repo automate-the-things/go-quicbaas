@@ -138,8 +138,8 @@ func TestDefaultEncryptionConfig(t *testing.T) {
 		t.Errorf("expected AES-256-GCM algorithm, got: %s", cfg.Algorithm)
 	}
 
-	if !cfg.EncryptByDefault {
-		t.Error("encrypt by default should be true")
+	if cfg.EncryptByDefault {
+		t.Error("encrypt by default should be off until the /v2 route encrypts")
 	}
 
 	if cfg.DEKCacheSize <= 0 {
