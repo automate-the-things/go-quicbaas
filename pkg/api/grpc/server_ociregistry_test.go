@@ -24,7 +24,16 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/distribution"
 )
 
-const ociTestSPIFFE = "spiffe://example.test/workload/oci"
+const ociTestSPIFFE = "spiffe://example.test/tenant/t1/svc/oci"
+
+// ociWorkloadIdentity is the registry's IdentityFunc pinned to the test
+// trust domain.
+func ociWorkloadIdentity(t *testing.T) distribution.IdentityFunc {
+	t.Helper()
+	identity, err := distribution.VerifiedWorkloadIdentity("example.test")
+	require.NoError(t, err)
+	return identity
+}
 
 // ociPeerContext returns a context whose gRPC peer presented a verified
 // chain with a SPIFFE leaf, or no TLS state at all when verified is false.
@@ -103,7 +112,7 @@ func TestOCIRegistryExchange_ForwardsToHandler(t *testing.T) {
 	require.Equal(t, []byte("layer-bytes"), seenBody)
 	require.Equal(t, int64(len("layer-bytes")), seen.ContentLength)
 	require.NotNil(t, seen.TLS)
-	id, ok := distribution.VerifiedPeerIdentity(seen)
+	id, ok := ociWorkloadIdentity(t)(seen)
 	require.True(t, ok)
 	require.Equal(t, ociTestSPIFFE, id)
 	require.Equal(t, "127.0.0.1:4242", seen.RemoteAddr)
@@ -164,7 +173,7 @@ func TestOCIRegistryExchange_GatesStillApply(t *testing.T) {
 	require.NoError(t, err)
 	h, err := distribution.NewRegistryHandler(distribution.RegistryHandlerConfig{
 		Backend:     ociGateBackend{},
-		Identity:    distribution.VerifiedPeerIdentity,
+		Identity:    ociWorkloadIdentity(t),
 		Auth:        auth,
 		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})

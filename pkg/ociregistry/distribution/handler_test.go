@@ -26,14 +26,14 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
 
-// registryHandler composes the /v2/ surface with VerifiedPeerIdentity,
+// registryHandler composes the /v2/ surface with VerifiedWorkloadIdentity,
 // the default attestation config and a fake backend.
 func registryHandler(t *testing.T, auth *ociregistry.RegistryAuthHandler) http.Handler {
 	t.Helper()
 	att := ociregistry.DefaultAttestationConfig()
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
-		Identity:    VerifiedPeerIdentity,
+		Identity:    workloadIdentity(t),
 		Auth:        auth,
 		Attestation: &att,
 	})
@@ -54,13 +54,13 @@ func TestRegistryHandler_UnattestedIs403ByDefault(t *testing.T) {
 }
 
 func TestRegistryHandler_MinimalConfigRequiresAttestation(t *testing.T) {
-	_, err := NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: VerifiedPeerIdentity})
+	_, err := NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: workloadIdentity(t)})
 	var authErr *AttestationHandlerRequiredError
 	require.ErrorAs(t, err, &authErr, "a handler without an attestation config must require attestation and so an Auth")
 
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:  newFakeOCIBackend(),
-		Identity: VerifiedPeerIdentity,
+		Identity: workloadIdentity(t),
 		Auth:     newGateAuth(t, &gateAttestor{}),
 	})
 	require.NoError(t, err)
@@ -97,7 +97,7 @@ func TestRegistryHandler_ChallengeThenAttestedSession(t *testing.T) {
 func TestRegistryHandler_AttestationOffNeedsIdentityOnly(t *testing.T) {
 	h, err := NewRegistryHandler(RegistryHandlerConfig{
 		Backend:     newFakeOCIBackend(),
-		Identity:    VerifiedPeerIdentity,
+		Identity:    workloadIdentity(t),
 		Auth:        newGateAuth(t, &gateAttestor{}),
 		Attestation: &ociregistry.RegistryAttestationConfig{RequireAttestation: false},
 	})
@@ -121,7 +121,7 @@ func TestRegistryHandler_RefusesMissingConfig(t *testing.T) {
 	auth := newGateAuth(t, &gateAttestor{})
 	cfg := ociregistry.DefaultAttestationConfig()
 
-	_, err := NewRegistryHandler(RegistryHandlerConfig{Identity: VerifiedPeerIdentity, Auth: auth, Attestation: &cfg})
+	_, err := NewRegistryHandler(RegistryHandlerConfig{Identity: workloadIdentity(t), Auth: auth, Attestation: &cfg})
 	var noBackend *OCIDistBackendRequiredError
 	require.ErrorAs(t, err, &noBackend)
 
@@ -129,7 +129,7 @@ func TestRegistryHandler_RefusesMissingConfig(t *testing.T) {
 	var noIdentity *IdentityRequiredError
 	require.ErrorAs(t, err, &noIdentity)
 
-	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: VerifiedPeerIdentity, Attestation: &cfg})
+	_, err = NewRegistryHandler(RegistryHandlerConfig{Backend: newFakeOCIBackend(), Identity: workloadIdentity(t), Attestation: &cfg})
 	var noHandler *AttestationHandlerRequiredError
 	require.ErrorAs(t, err, &noHandler)
 }
