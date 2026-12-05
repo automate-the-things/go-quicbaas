@@ -27,6 +27,7 @@ import (
 // reports the native model list and the native token usage.
 type qrdbServiceAdapter struct {
 	inner qrdbsdk.EmbeddingProvider
+	model string
 }
 
 var _ qrdbservice.EmbeddingProvider = (*qrdbServiceAdapter)(nil)
@@ -69,8 +70,9 @@ func (a *qrdbServiceAdapter) Models(ctx context.Context) ([]qrdbservice.ModelInf
 }
 
 // DefaultModel returns the model the wrapped provider was configured with.
+// An empty result means the provider picks its own default model.
 func (a *qrdbServiceAdapter) DefaultModel() string {
-	return a.inner.DefaultModel()
+	return a.model
 }
 
 // Close is a no-op: the embedding manager owns the wrapped provider.
@@ -81,23 +83,23 @@ func (a *qrdbServiceAdapter) Close() error {
 // QRDBServiceProvider returns the native OpenAI provider as go-qrdb's
 // service-layer EmbeddingProvider.
 func (p *OpenAIProvider) QRDBServiceProvider() qrdbservice.EmbeddingProvider {
-	return &qrdbServiceAdapter{inner: p.inner}
+	return &qrdbServiceAdapter{inner: p.inner, model: p.inner.DefaultModel()}
 }
 
 // QRDBServiceProvider returns the native Voyage provider as go-qrdb's
 // service-layer EmbeddingProvider.
 func (p *VoyageProvider) QRDBServiceProvider() qrdbservice.EmbeddingProvider {
-	return &qrdbServiceAdapter{inner: p.inner}
+	return &qrdbServiceAdapter{inner: p.inner, model: p.model}
 }
 
 // QRDBServiceProvider returns the native Ollama provider as go-qrdb's
 // service-layer EmbeddingProvider.
 func (p *OllamaProvider) QRDBServiceProvider() qrdbservice.EmbeddingProvider {
-	return &qrdbServiceAdapter{inner: p.inner}
+	return &qrdbServiceAdapter{inner: p.inner, model: p.model}
 }
 
 // QRDBServiceProvider returns the native LM Studio provider as go-qrdb's
 // service-layer EmbeddingProvider.
 func (p *LMStudioProvider) QRDBServiceProvider() qrdbservice.EmbeddingProvider {
-	return &qrdbServiceAdapter{inner: p.inner}
+	return &qrdbServiceAdapter{inner: p.inner, model: p.model}
 }
