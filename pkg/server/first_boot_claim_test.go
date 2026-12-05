@@ -163,6 +163,83 @@ func TestFirstBootBootstrap_ThreeNodesInParallelIssueOneCredential(t *testing.T)
 	}
 }
 
+func TestFirstBootBootstrap_ThreeNodesReEnteringInParallelReissueOneCredential(t *testing.T) {
+	// The reviewer's race: a replica re-entering first boot (admin user
+	// present, grant missing) while another re-enters too would reissue a
+	// second certificate and revoke the one being delivered. The claim and
+	// its recheck let exactly one node reissue.
+	for i := 0; i < 5; i++ {
+		t.Run(fmt.Sprintf("iteration-%d", i), func(t *testing.T) {
+			shortenFirstBootClaimTimings(t)
+			banners := recordFirstBootBanners(t)
+			c, factors := buildTestIAMComponentsWithFactors(t)
+			ca := newFakeTrustedCA(t)
+			nodes := []*Server{firstBootNode(t, ca), firstBootNode(t, ca), firstBootNode(t, ca)}
+			ctx := context.Background()
+
+			// Boot 1, serial: makes the admin user exist.
+			require.NoError(t, nodes[0].firstBootBootstrap(ctx, c))
+			first := banners.all()
+			require.Len(t, first, 1)
+			firstPEM, err := os.ReadFile(first[0].CertPath)
+			require.NoError(t, err)
+			firstCert, err := parseCertLoginPEM(firstPEM)
+			require.NoError(t, err)
+
+			// Make it a re-entry: the user survives, the grant is gone.
+			assignments := activeAdminAssignments(t, c)
+			require.Len(t, assignments, 1)
+			require.NoError(t, c.adminManager.DeleteAssignment(ctx, assignments[0].ID))
+
+			start := make(chan struct{})
+			errs := make([]error, len(nodes))
+			var wg sync.WaitGroup
+			for n, srv := range nodes {
+				wg.Add(1)
+				go func(n int, srv *Server) {
+					defer wg.Done()
+					<-start
+					errs[n] = srv.firstBootBootstrap(ctx, c)
+				}(n, srv)
+			}
+			close(start)
+			wg.Wait()
+			for n, err := range errs {
+				require.NoError(t, err, "node %d", n)
+			}
+
+			var delivered []adminEnrollmentBanner
+			for _, b := range banners.all()[1:] {
+				if b.CertPath != "" && b.KeyPath != "" {
+					delivered = append(delivered, b)
+				}
+			}
+			require.Len(t, delivered, 1, "exactly one node reissues and delivers the admin credential")
+
+			pem, err := os.ReadFile(delivered[0].CertPath)
+			require.NoError(t, err)
+			cert, err := parseCertLoginPEM(pem)
+			require.NoError(t, err)
+			assert.NotEqual(t, qrdbsdk.ComputeSPKIThumbprint(firstCert), qrdbsdk.ComputeSPKIThumbprint(cert),
+				"the delivered credential is the reissued one")
+
+			admin, err := c.identityStore.GetUserByUsername(ctx, qrdbsdk.SystemTenantID, bootstrapAdminUsername)
+			require.NoError(t, err)
+			assert.Equal(t, qrdbsdk.ComputeSPKIThumbprint(cert), admin.SPKIThumbprint(),
+				"the delivered certificate must be the one bound to the admin")
+			requireActiveCertFactor(t, factors, cert)
+
+			_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSCredentialKey(firstCert))
+			require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+			_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(firstCert))
+			require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
+
+			assert.Len(t, activeAdminAssignments(t, c), 1, "exactly one super-admin grant")
+			requireFirstBootClaimGone(t, c)
+		})
+	}
+}
+
 func TestFirstBootBootstrap_WaitsForAHeldClaimThenFindsTheAdministrator(t *testing.T) {
 	shortenFirstBootClaimTimings(t)
 	banners := recordFirstBootBanners(t)
