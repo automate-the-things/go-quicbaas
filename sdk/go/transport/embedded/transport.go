@@ -36,6 +36,37 @@ type streamHandlerFunc func(ctx context.Context, svc service.QuicBaaS, req inter
 type Transport struct {
 	service service.QuicBaaS
 	closed  atomic.Bool
+	// defaultTenant is the tenant an in-process call binds when its context
+	// names none (the client's WithTenant). Empty keeps the system tenant.
+	defaultTenant string
+}
+
+// Option configures a Transport built by New.
+type Option func(*Transport)
+
+// WithDefaultTenant makes every in-process call whose context names no
+// tenant (neither a bound tenantctx tenant nor transport.ContextWithTenant)
+// run as tenantID instead of the system tenant. A tenant the call names
+// itself still wins.
+func WithDefaultTenant(tenantID string) Option {
+	return func(t *Transport) {
+		t.defaultTenant = tenantID
+	}
+}
+
+// withDefaultTenant names the transport's default tenant on ctx when the
+// call names no tenant of its own, before inProcessTenant binds it.
+func (t *Transport) withDefaultTenant(ctx context.Context) context.Context {
+	if t.defaultTenant == "" {
+		return ctx
+	}
+	if _, ok := tenantctx.Lookup(ctx); ok {
+		return ctx
+	}
+	if transport.TenantFromContext(ctx) != "" {
+		return ctx
+	}
+	return transport.ContextWithTenant(ctx, t.defaultTenant)
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.
@@ -558,13 +589,19 @@ var streamHandlers = map[string]streamHandlerFunc{
 }
 
 // New creates a new embedded transport with the given service.
-func New(svc service.QuicBaaS) (*Transport, error) {
+func New(svc service.QuicBaaS, opts ...Option) (*Transport, error) {
 	if svc == nil {
 		return nil, ErrNilService
 	}
-	return &Transport{
+	t := &Transport{
 		service: svc,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t, nil
 }
 
 // Request sends a unary request and returns the response.
@@ -584,7 +621,7 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 		return nil, classifyServiceError(svcName, method, err)
 	}
 
-	ctx = inProcessTenant(ctx)
+	ctx = inProcessTenant(t.withDefaultTenant(ctx))
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
 	}
@@ -651,7 +688,7 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, NewStreamNotSupportedError(svcName, method)
 	}
 
-	ctx = inProcessTenant(ctx)
+	ctx = inProcessTenant(t.withDefaultTenant(ctx))
 	s := newStream(ctx, 100)
 
 	go runStreamHandler(ctx, svcName, method, handler, t.service, req, s)
