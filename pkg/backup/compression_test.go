@@ -337,6 +337,126 @@ func TestCreateBackup_WithCompressionAndEncryption(t *testing.T) {
 	assert.Equal(t, 2, len(backup.Shards))
 }
 
+// A backup created with AES-256-GCM and compression restores and verifies:
+// create writes encrypt(compress(json)), which restore and verify read.
+func TestBackupManager_EncryptedCompressedRoundTrip(t *testing.T) {
+	for _, compression := range []CompressionType{CompressionGzip, CompressionZstd} {
+		t.Run(string(compression), func(t *testing.T) {
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			require.NoError(t, memStorage.Set([]byte("round-trip-key"), []byte("round-trip-value")))
+
+			log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+			require.NoError(t, err)
+
+			encKey := make([]byte, 32)
+			for i := range encKey {
+				encKey[i] = byte(i + 20)
+			}
+
+			manager, err := NewBackupManager(&Config{
+				StorageBackend:     "mock",
+				DefaultCompression: compression,
+				DefaultEncryption:  EncryptionAES256GCM,
+				EncryptionKey:      encKey,
+				WorkDir:            t.TempDir(),
+				Timeout:            5 * time.Minute,
+				StorageConfig:      map[string]string{"path": t.TempDir()},
+			}, memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			defer manager.Close()
+
+			ctx := context.Background()
+			backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+			require.NoError(t, err)
+
+			require.NoError(t, memStorage.Delete([]byte("round-trip-key")))
+			require.NoError(t, manager.RestoreBackup(ctx, backup.ID, &RestoreOptions{VerifyChecksum: true}))
+			value, err := memStorage.Get([]byte("round-trip-key"))
+			require.NoError(t, err)
+			assert.Equal(t, []byte("round-trip-value"), value)
+
+			result, err := manager.VerifyBackup(ctx, backup.ID)
+			require.NoError(t, err)
+			assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+		})
+	}
+}
+
+// TestBackupManager_StoredObjectsDiscloseNoSnapshotPayload checks that an
+// encrypted backup's two stored objects expose no keyspace data: metadata.json
+// carries each shard's identity and checksum without its Data, and the data
+// object holds no plaintext.
+func TestBackupManager_StoredObjectsDiscloseNoSnapshotPayload(t *testing.T) {
+	plaintext := []byte("disclosure-plaintext-value")
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("disclosure-key"), plaintext))
+
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+
+	encKey := make([]byte, 32)
+	for i := range encKey {
+		encKey[i] = byte(i + 40)
+	}
+
+	manager, err := NewBackupManager(&Config{
+		StorageBackend:     "mock",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionAES256GCM,
+		EncryptionKey:      encKey,
+		WorkDir:            t.TempDir(),
+		Timeout:            5 * time.Minute,
+		StorageConfig:      map[string]string{"path": t.TempDir()},
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	defer manager.Close()
+
+	ctx := context.Background()
+	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+	require.NotEmpty(t, backup.Shards)
+
+	readObject := func(key string) []byte {
+		rc, err := manager.backend.GetWithContext(ctx, key)
+		require.NoError(t, err)
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		return b
+	}
+	dataObject := readObject(manager.dataKey(backup.ID))
+	metadataObject := readObject(manager.metadataKey(backup.ID))
+
+	assert.False(t, bytes.Contains(dataObject, plaintext), "the encrypted data object holds plaintext")
+	assert.False(t, bytes.Contains(metadataObject, plaintext), "metadata.json holds plaintext")
+
+	var stored Backup
+	assert.NoError(t, json.Unmarshal(metadataObject, &stored))
+	assert.Len(t, stored.Shards, len(backup.Shards))
+	for id, s := range stored.Shards {
+		if !assert.NotNil(t, s, "shard %d", id) {
+			continue
+		}
+		assert.Empty(t, s.Data, "metadata.json carries the snapshot payload of shard %d", id)
+		if orig := backup.Shards[id]; assert.NotNil(t, orig, "shard %d", id) {
+			assert.Equal(t, orig.Checksum, s.Checksum, "shard %d checksum", id)
+		}
+	}
+	for id, s := range backup.Shards {
+		assert.NotEmpty(t, s.Data, "the returned backup lost the Data of shard %d", id)
+	}
+
+	require.NoError(t, memStorage.Delete([]byte("disclosure-key")))
+	require.NoError(t, manager.RestoreBackup(ctx, backup.ID, &RestoreOptions{VerifyChecksum: true}))
+	value, err := memStorage.Get([]byte("disclosure-key"))
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, value)
+
+	result, err := manager.VerifyBackup(ctx, backup.ID)
+	require.NoError(t, err)
+	assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+}
+
 // ---------------------------------------------------------------------------
 // createShardSnapshot - cover GetShardRaftState error path
 // ---------------------------------------------------------------------------
@@ -1981,16 +2101,20 @@ func TestCreateBackup_EncryptorError(t *testing.T) {
 
 // TestCreateBackup_NilNodeInfo tests CreateBackup when Raft node info is nil.
 // nil GetNodeHostInfo now succeeds with zero shards (graceful degradation).
-func TestCreateBackup_NilNodeInfo(t *testing.T) {
+func TestCreateBackup_NilNodeInfoFails(t *testing.T) {
 	manager, _, _ := setupTestBackupManager(t)
 	manager.raft = &mockRaftNodeNilInfo{}
 
 	ctx := context.Background()
 	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-	assert.NoError(t, err, "nil node info should produce a zero-shard backup")
-	if err == nil {
-		assert.Equal(t, 0, backup.Metadata.NumShards)
-	}
+	require.Error(t, err, "nil node info must fail: a zero-shard backup restores nothing")
+	assert.Nil(t, backup)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, list.Backups, "no backup may be uploaded")
 }
 
 // TestRestoreBackup_DecryptError tests RestoreBackup when the backup
@@ -2728,22 +2852,6 @@ func TestMockStorage_DeleteBackupCleansUp(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestMockStorage_PutWithMetadataNilMeta tests PutWithMetadata with nil metadata.
-func TestMockStorage_PutWithMetadataNilMeta(t *testing.T) {
-	storage := NewMockStorage()
-	ctx := context.Background()
-
-	data := bytes.NewReader([]byte("test data"))
-	err := storage.PutWithMetadata(ctx, "test-key", data, nil)
-	require.NoError(t, err)
-
-	storage.mu.RLock()
-	stored, exists := storage.data["test-key"]
-	storage.mu.RUnlock()
-	assert.True(t, exists)
-	assert.Equal(t, []byte("test data"), stored)
-}
-
 func TestNonceWriteError_WithCause(t *testing.T) {
 	err := &NonceWriteError{Cause: fmt.Errorf("underlying")}
 	assert.Contains(t, err.Error(), "failed to write nonce")
@@ -3074,11 +3182,16 @@ func TestNewStorageBackend_ValidatesBackendType(t *testing.T) {
 			StorageBackend: name,
 			StorageConfig:  map[string]string{},
 		}
-		// These will fail at factory creation but pass validation
-		_, err := NewStorageBackend(config)
-		// We only care that it doesn't fail with "unsupported" error
+		// These may fail at engine creation (a provider whose build tag is
+		// not set, or missing settings) but must pass name validation,
+		// whose rejection lists the supported backends.
+		backend, err := NewStorageBackend(config)
 		if err != nil {
-			assert.NotContains(t, err.Error(), "unsupported")
+			assert.NotContains(t, err.Error(), "(supported: ")
+			continue
+		}
+		if c, ok := backend.(io.Closer); ok {
+			_ = c.Close()
 		}
 	}
 }
@@ -3234,33 +3347,6 @@ func TestAES256GCM_DecryptTooShort(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// MockStorage PutWithMetadata (storage_local.go:274 -- 88.9%)
-// ---------------------------------------------------------------------------
-
-func TestMockStorage_PutWithMetadata_94(t *testing.T) {
-	mock := NewMockStorage()
-
-	data := bytes.NewReader([]byte("test data"))
-	err := mock.PutWithMetadata(context.Background(), "test-key", data, nil)
-	require.NoError(t, err)
-
-	reader, err := mock.Get("test-key")
-	require.NoError(t, err)
-	defer reader.Close()
-
-	result, readErr := io.ReadAll(reader)
-	require.NoError(t, readErr)
-	assert.Equal(t, []byte("test data"), result)
-}
-
-func TestMockStorage_PutWithMetadata_Error(t *testing.T) {
-	mock := NewMockStorage()
-
-	err := mock.PutWithMetadata(context.Background(), "test-key", &errorReader{}, nil)
-	require.Error(t, err)
-}
-
-// ---------------------------------------------------------------------------
 // LocalStorage Upload encoding error (storage_local.go:54 -- 95.5% edge case)
 // ---------------------------------------------------------------------------
 
@@ -3405,23 +3491,6 @@ func TestUnsupportedCompressionError(t *testing.T) {
 	err := &UnsupportedCompressionError{Type: "lz4"}
 	assert.Contains(t, err.Error(), "lz4")
 	assert.Contains(t, err.Error(), "unsupported")
-}
-
-// ---------------------------------------------------------------------------
-// MockStorage - ListWithOptions (storage_local.go:393 -- 97% covered, edge cases)
-// ---------------------------------------------------------------------------
-
-func TestMockStorage_ListWithOptionsAllDefaults(t *testing.T) {
-	mock := NewMockStorage()
-
-	err := mock.Put("key1", bytes.NewReader([]byte("val1")))
-	require.NoError(t, err)
-	err = mock.Put("key2", bytes.NewReader([]byte("val2")))
-	require.NoError(t, err)
-
-	keys, err := mock.List("")
-	require.NoError(t, err)
-	assert.Len(t, keys, 2)
 }
 
 func TestMockStorage_ListWithPrefix(t *testing.T) {

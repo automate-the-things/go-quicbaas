@@ -16,6 +16,8 @@ package backup
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -584,6 +586,40 @@ func TestBackupManager_DeleteBackup(t *testing.T) {
 	exists, err = mockBackend.Exists(ctx, backup.ID+"/metadata.json")
 	require.NoError(t, err)
 	assert.False(t, exists, "backup metadata should not exist after deletion")
+}
+
+// TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup checks that a
+// failed metadata delete fails the backup delete before the data is touched, so
+// the backup stays listed and readable, and a later delete succeeds.
+func TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup(t *testing.T) {
+	manager, _, mockBackend := setupTestBackupManagerWithErrors(t)
+	ctx := context.Background()
+
+	b, err := manager.CreateBackup(ctx, BackupTypeFull)
+	require.NoError(t, err)
+
+	mockBackend.SetPutError(nil, 0)
+	mockBackend.SetDeleteError(errors.New("permission denied"))
+
+	err = manager.DeleteBackup(ctx, b.ID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete backup metadata")
+
+	mockBackend.SetDeleteError(nil)
+
+	_, err = manager.GetBackup(ctx, b.ID)
+	require.NoError(t, err, "backup must stay listed after a failed metadata delete")
+
+	rc, err := mockBackend.GetWithContext(ctx, manager.dataKey(b.ID))
+	require.NoError(t, err, "backup data must survive a failed metadata delete")
+	require.NoError(t, rc.Close())
+
+	require.NoError(t, manager.DeleteBackup(ctx, b.ID))
+
+	_, err = manager.GetBackup(ctx, b.ID)
+	require.Error(t, err)
+	var notFound *BackupNotFoundError
+	assert.ErrorAs(t, err, &notFound)
 }
 
 func TestBackupManager_ChecksumValidation(t *testing.T) {
@@ -1270,7 +1306,57 @@ func TestNewBackupManager_WorkDirCreation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestBackupManager_CreateBackupNoShards(t *testing.T) {
+// The manager removes its work directory on close, so a local backup
+// destination that is, holds or is held by the work directory would lose
+// every durable backup on a graceful stop. NewBackupManager refuses it.
+func TestNewBackupManager_RefusesWorkDirOverlappingLocalStorage(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+
+	newConfig := func(workDir, path string) *Config {
+		return &Config{
+			StorageBackend:     "local",
+			DefaultCompression: CompressionNone,
+			DefaultEncryption:  EncryptionNone,
+			WorkDir:            workDir,
+			Timeout:            5 * time.Minute,
+			StorageConfig:      map[string]string{"path": path, "prefix": "backups"},
+		}
+	}
+
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		workDir string
+		path    string
+	}{
+		{"same directory", filepath.Join(root, "a"), filepath.Join(root, "a")},
+		{"storage path inside work dir", filepath.Join(root, "b"), filepath.Join(root, "b", "backups")},
+		{"work dir inside storage path", filepath.Join(root, "c", "work"), filepath.Join(root, "c")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			manager, err := NewBackupManager(newConfig(tc.workDir, tc.path), memStorage, nil, log)
+			require.Error(t, err)
+			assert.Nil(t, manager)
+			var cfgErr *InvalidConfigError
+			require.ErrorAs(t, err, &cfgErr)
+			assert.Equal(t, "work_dir", cfgErr.Field)
+		})
+	}
+
+	t.Run("separate directories", func(t *testing.T) {
+		memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+		manager, err := NewBackupManager(
+			newConfig(filepath.Join(root, "d", "work"), filepath.Join(root, "d", "backups")),
+			memStorage, nil, log)
+		require.NoError(t, err)
+		require.NoError(t, manager.Close())
+	})
+}
+
+func TestBackupManager_CreateBackupNoShardsFails(t *testing.T) {
 	memStorage := &mockStorage{
 		MemoryStorage: memory.New(nil),
 	}
@@ -1305,15 +1391,61 @@ func TestBackupManager_CreateBackupNoShards(t *testing.T) {
 		metrics: initBackupMetrics(),
 	}
 
+	// A raft node that reports no shards must not produce a backup: an
+	// empty backup would upload and later restore nothing.
 	ctx := context.Background()
 	backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-	require.NoError(t, err)
+	require.Error(t, err)
+	assert.Nil(t, backup)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+	assert.Equal(t, "backup.CreateBackup", noShards.Op)
 
-	assert.NotNil(t, backup)
-	assert.Empty(t, backup.Shards)
-	assert.Equal(t, 0, backup.Metadata.NumShards)
+	// Nothing was uploaded.
+	list, err := manager.ListBackups(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, list.Backups)
 
 	manager.Close()
+}
+
+// TestBackupManager_RestoreRefusesZeroShardBackup stores a backup whose
+// Shards map is empty, in the same format CreateBackup writes, and asserts
+// that RestoreBackup fails instead of restoring nothing and reporting success.
+func TestBackupManager_RestoreRefusesZeroShardBackup(t *testing.T) {
+	manager, memStorage, _ := setupTestBackupManager(t)
+	defer manager.Close()
+	ctx := context.Background()
+
+	backup := &Backup{
+		ID:          "zero-shard-backup",
+		Type:        BackupTypeFull,
+		Timestamp:   time.Now(),
+		Compression: CompressionNone,
+		Encryption:  EncryptionNone,
+		Shards:      map[uint64]*ShardSnapshot{},
+		Metadata: &BackupMetadata{
+			Tags: make(map[string]string),
+		},
+	}
+
+	var buf bytes.Buffer
+	require.NoError(t, json.NewEncoder(&buf).Encode(backup))
+	backup.Checksum = ComputeChecksum(buf.Bytes())
+	backup.Size = int64(buf.Len())
+	require.NoError(t, manager.uploadBackup(ctx, backup, bytes.NewReader(buf.Bytes())))
+
+	err := manager.RestoreBackup(ctx, backup.ID, nil)
+	require.Error(t, err)
+	var noShards *NoShardsError
+	require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+	assert.Equal(t, "backup.RestoreBackup", noShards.Op)
+	assert.Equal(t, backup.ID, noShards.BackupID)
+
+	// The live store is untouched.
+	val, err := memStorage.Get([]byte("key1"))
+	require.NoError(t, err)
+	assert.Equal(t, []byte("value1"), val)
 }
 
 func TestWriteUint32(t *testing.T) {
@@ -1422,9 +1554,9 @@ func TestNoneEncryptor_ReturnReadCloser(t *testing.T) {
 }
 
 func TestBackupManager_CreateBackupErrorPaths(t *testing.T) {
-	t.Run("nil node host info produces zero-shard backup", func(t *testing.T) {
-		// nil GetNodeHostInfo no longer produces an error; the backup manager
-		// treats it as zero shards (graceful degradation for the qrdb-node path).
+	t.Run("nil node host info fails with no shards", func(t *testing.T) {
+		// nil GetNodeHostInfo reports zero shards, and a backup with no
+		// shards is refused instead of uploading an empty backup.
 		memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
 		mockRaft := &mockRaftNodeNilInfo{}
 
@@ -1456,10 +1588,14 @@ func TestBackupManager_CreateBackupErrorPaths(t *testing.T) {
 
 		ctx := context.Background()
 		backup, err := manager.CreateBackup(ctx, BackupTypeFull)
-		assert.NoError(t, err, "nil NodeHostInfo should succeed with zero shards")
-		if err == nil {
-			assert.Equal(t, 0, backup.Metadata.NumShards)
-		}
+		require.Error(t, err, "nil NodeHostInfo must fail: a zero-shard backup restores nothing")
+		assert.Nil(t, backup)
+		var noShards *NoShardsError
+		require.True(t, errors.As(err, &noShards), "expected *NoShardsError, got %T: %v", err, err)
+
+		list, err := manager.ListBackups(ctx, 100)
+		require.NoError(t, err)
+		assert.Empty(t, list.Backups, "no backup may be uploaded")
 	})
 }
 
@@ -1767,4 +1903,292 @@ func TestMockStorage_DeleteCoverage(t *testing.T) {
 	// Get should fail after delete
 	_, err = storage.Get("del-key")
 	assert.Error(t, err)
+}
+
+// TestBackupManager_GetBackup pins the direct metadata lookup: a missing
+// backup is BackupNotFoundError, and a metadata read or decode failure is
+// returned as itself, never as not found.
+func TestBackupManager_GetBackup(t *testing.T) {
+	t.Run("found", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		created, err := manager.CreateBackup(ctx, BackupTypeFull)
+		require.NoError(t, err)
+
+		got, err := manager.GetBackup(ctx, created.ID)
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, created.ID, got.ID)
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+
+		got, err := manager.GetBackup(context.Background(), "nonexistent-backup")
+		assert.Nil(t, got)
+		var notFound *BackupNotFoundError
+		require.True(t, errors.As(err, &notFound), "expected *BackupNotFoundError, got %T: %v", err, err)
+		assert.Equal(t, "nonexistent-backup", notFound.ID)
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		const id = "corrupt-backup"
+		require.NoError(t, manager.backend.PutWithContext(ctx, manager.metadataKey(id), bytes.NewReader([]byte("{not json"))))
+
+		got, err := manager.GetBackup(ctx, id)
+		require.Error(t, err)
+		assert.Nil(t, got)
+		var notFound *BackupNotFoundError
+		assert.False(t, errors.As(err, &notFound), "corrupt metadata must not read as not found: %v", err)
+
+		// The list keeps skipping a backup whose metadata cannot be read.
+		list, err := manager.ListBackups(ctx, 0)
+		require.NoError(t, err)
+		for _, b := range list.Backups {
+			assert.NotEqual(t, id, b.ID)
+		}
+	})
+
+	t.Run("read failure", func(t *testing.T) {
+		manager, _, _ := setupTestBackupManager(t)
+		defer manager.Close()
+		ctx := context.Background()
+
+		created, err := manager.CreateBackup(ctx, BackupTypeFull)
+		require.NoError(t, err)
+
+		failing := &MockStorageWithErrors{MockStorage: NewMockStorage()}
+		require.NoError(t, failing.PutWithContext(ctx, manager.metadataKey(created.ID), bytes.NewReader([]byte("{}"))))
+		readErr := errors.New("metadata read refused")
+		failing.SetGetError(readErr)
+		manager.backend = failing
+
+		got, err := manager.GetBackup(ctx, created.ID)
+		assert.Nil(t, got)
+		require.ErrorIs(t, err, readErr)
+		var notFound *BackupNotFoundError
+		assert.False(t, errors.As(err, &notFound), "a read failure must not read as not found: %v", err)
+
+		list, err := manager.ListBackups(ctx, 0)
+		require.NoError(t, err)
+		assert.Empty(t, list.Backups, "the list skips a backup whose metadata cannot be read")
+	})
+}
+
+// TestValidateBackupID pins that only a single path component is a backup ID.
+func TestValidateBackupID(t *testing.T) {
+	for _, tc := range []struct {
+		id string
+		ok bool
+	}{
+		{"backup-20260101-000000", true},
+		{"bk.1", true},
+		{"", false},
+		{".", false},
+		{"..", false},
+		{"../other", false},
+		{"a/b", false},
+		{`a\b`, false},
+		{"/abs", false},
+		{"trailing/", false},
+		{"..\\x", false},
+	} {
+		err := ValidateBackupID(tc.id)
+		if tc.ok {
+			assert.NoError(t, err, "id %q", tc.id)
+			continue
+		}
+		var invalid *InvalidBackupIDError
+		assert.True(t, errors.As(err, &invalid), "id %q: got %v", tc.id, err)
+	}
+}
+
+func newLocalTestManager(t *testing.T, workDir, storagePath string) *BackupManager {
+	t.Helper()
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	require.NoError(t, memStorage.Set([]byte("key1"), []byte("value1")))
+	mgr, err := NewBackupManager(&Config{
+		StorageBackend:     "local",
+		DefaultCompression: CompressionNone,
+		DefaultEncryption:  EncryptionNone,
+		WorkDir:            workDir,
+		Timeout:            time.Minute,
+		StorageConfig:      map[string]string{"path": storagePath},
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	return mgr
+}
+
+// TestBackupManager_CloseKeepsWorkDirContents pins that Close removes only
+// the manager's scratch subdirectory: a file an earlier release left in the
+// work directory survives.
+func TestBackupManager_CloseKeepsWorkDirContents(t *testing.T) {
+	workDir := t.TempDir()
+	old := filepath.Join(workDir, "old-backup", "data")
+	require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o750))
+	require.NoError(t, os.WriteFile(old, []byte("kept"), 0o600))
+
+	mgr := newLocalTestManager(t, workDir, t.TempDir())
+	require.NotEmpty(t, mgr.scratchDir)
+	_, err := os.Stat(mgr.scratchDir)
+	require.NoError(t, err)
+
+	require.NoError(t, mgr.Close())
+	_, err = os.Stat(old)
+	assert.NoError(t, err, "a file in the work directory must survive Close")
+	_, err = os.Stat(mgr.scratchDir)
+	assert.True(t, os.IsNotExist(err), "the scratch directory must be gone: %v", err)
+}
+
+// TestBackupManager_CloseKeepsBackupsBehindSymlink pins that a storage path
+// reaching into the work directory through a symlink keeps its backups when
+// the manager closes.
+func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
+	workDir := t.TempDir()
+	target := filepath.Join(workDir, "store")
+	require.NoError(t, os.MkdirAll(target, 0o750))
+	link := filepath.Join(t.TempDir(), "store-link")
+	require.NoError(t, os.Symlink(target, link))
+
+	mgr := newLocalTestManager(t, workDir, link)
+	b, err := mgr.CreateBackup(context.Background(), BackupTypeFull)
+	require.NoError(t, err)
+	require.NoError(t, mgr.Close())
+
+	var files []string
+	require.NoError(t, filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, filepath.Base(p))
+		}
+		return err
+	}))
+	assert.Contains(t, files, "data")
+	assert.Contains(t, files, "metadata.json")
+
+	reopened := newLocalTestManager(t, workDir, link)
+	defer reopened.Close()
+	got, err := reopened.GetBackup(context.Background(), b.ID)
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, got.ID)
+	has, err := reopened.HasBackupData(context.Background(), b.ID)
+	require.NoError(t, err)
+	assert.True(t, has)
+}
+
+// TestBackupManager_Persistent pins that only the mock backend is not durable.
+func TestBackupManager_Persistent(t *testing.T) {
+	mock, _, _ := setupTestBackupManager(t)
+	assert.False(t, mock.Persistent())
+	assert.False(t, (*BackupManager)(nil).Persistent())
+
+	local := newLocalTestManager(t, t.TempDir(), t.TempDir())
+	defer local.Close()
+	assert.True(t, local.Persistent())
+}
+
+// cancelOnDataPutStorage cancels the caller's context during the data Put,
+// fails the metadata Put with context.Canceled, and honours a canceled
+// context on Delete, as a real provider does.
+type cancelOnDataPutStorage struct {
+	*MockStorage
+	cancel  context.CancelFunc
+	metaKey string
+}
+
+func (s *cancelOnDataPutStorage) PutWithContext(ctx context.Context, key string, r io.Reader) error {
+	if key == s.metaKey {
+		return context.Canceled
+	}
+	err := s.MockStorage.PutWithContext(ctx, key, r)
+	s.cancel()
+	return err
+}
+
+func (s *cancelOnDataPutStorage) DeleteWithContext(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.MockStorage.DeleteWithContext(ctx, key)
+}
+
+// TestUploadBackup_CanceledMetadataPutCleansUpData pins that a metadata Put
+// failed by a canceled caller still removes the data object it uploaded.
+func TestUploadBackup_CanceledMetadataPutCleansUpData(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store := &cancelOnDataPutStorage{MockStorage: NewMockStorage(), cancel: cancel}
+	manager.backend = store
+
+	b := &Backup{ID: "bk-cancel"}
+	store.metaKey = manager.metadataKey(b.ID)
+	err := manager.uploadBackup(ctx, b, bytes.NewReader([]byte("payload")))
+	require.Error(t, err)
+	exists, err := store.Exists(context.Background(), manager.dataKey(b.ID))
+	require.NoError(t, err)
+	assert.False(t, exists, "the data object must be cleaned up after a failed metadata Put")
+}
+
+// TestVerifyBackup_ZeroShardBackupIsInvalid pins that verification reports a
+// backup with no shards as invalid, as RestoreBackup refuses it.
+func TestVerifyBackup_ZeroShardBackupIsInvalid(t *testing.T) {
+	manager, _, store := setupTestBackupManager(t)
+	ctx := context.Background()
+
+	b := &Backup{
+		ID:          "bk-empty",
+		Shards:      map[uint64]*ShardSnapshot{},
+		Compression: CompressionNone,
+		Encryption:  EncryptionNone,
+	}
+	data, err := json.Marshal(b)
+	require.NoError(t, err)
+	b.Checksum = ComputeChecksum(data)
+	meta, err := json.Marshal(b)
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, manager.dataKey(b.ID), bytes.NewReader(data)))
+	require.NoError(t, store.PutWithContext(ctx, manager.metadataKey(b.ID), bytes.NewReader(meta)))
+
+	vr, err := manager.VerifyBackup(ctx, b.ID)
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.True(t, vr.ChecksumValid, "the object checksum matched")
+	assert.Contains(t, vr.Errors, "backup holds no shards")
+
+	err = manager.RestoreBackup(ctx, b.ID, nil)
+	assert.True(t, errors.As(err, new(*NoShardsError)), "restore: got %v", err)
+}
+
+// TestVerifyBackup_StorageFailureSetsStorageError pins that a backup that
+// cannot be read reports the storage failure in StorageError.
+func TestVerifyBackup_StorageFailureSetsStorageError(t *testing.T) {
+	manager, _, _ := setupTestBackupManager(t)
+	ctx := context.Background()
+
+	// The metadata is there but the data object is not: a download failure.
+	store := NewMockStorageWithErrors()
+	manager.backend = store
+	meta, err := json.Marshal(&Backup{ID: "bk-nodata", Checksum: "c"})
+	require.NoError(t, err)
+	require.NoError(t, store.PutWithContext(ctx, manager.metadataKey("bk-nodata"), bytes.NewReader(meta)))
+	vr, err := manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError, "a download failure sets StorageError")
+
+	// Every read fails.
+	store.SetGetError(errors.New("access denied"))
+	vr, err = manager.VerifyBackup(ctx, "bk-nodata")
+	require.NoError(t, err)
+	assert.False(t, vr.Valid)
+	assert.Error(t, vr.StorageError)
 }

@@ -172,3 +172,45 @@ type NonceTooShortError struct {
 func (e *NonceTooShortError) Error() string {
 	return fmt.Sprintf("data too short for nonce: expected at least %d bytes, got %d", e.Expected, e.Actual)
 }
+
+// NoShardsError indicates that a backup holds no shards. Creating such a
+// backup would upload an empty snapshot that restores nothing, and restoring
+// one would report success without writing any data, so both operations
+// refuse it.
+type NoShardsError struct {
+	Op       string // Operation that was attempted (e.g., "backup.CreateBackup")
+	BackupID string // Backup involved, when known
+}
+
+// Error implements the error interface.
+func (e *NoShardsError) Error() string {
+	if e.BackupID != "" {
+		return fmt.Sprintf("%s: backup %s contains no shards: nothing to back up or restore", e.Op, e.BackupID)
+	}
+	return e.Op + ": backup contains no shards: nothing to back up or restore"
+}
+
+// InvalidBackupIDError reports a backup ID that is not a single path
+// component. Backup IDs name storage keys under the manager's prefix, so an
+// ID such as "../other" or "a/b" would reach keys outside it.
+type InvalidBackupIDError struct {
+	ID string
+}
+
+// Error implements the error interface.
+func (e *InvalidBackupIDError) Error() string {
+	return fmt.Sprintf("invalid backup ID %q: a backup ID must be a single path component", e.ID)
+}
+
+// BackupNotFoundError reports that a backup's metadata object does not
+// exist. Only a missing metadata object is reported this way: a metadata
+// read that fails for any other reason, or metadata that cannot be decoded,
+// is returned as its own error.
+type BackupNotFoundError struct {
+	ID string // The backup that was looked up
+}
+
+// Error implements the error interface.
+func (e *BackupNotFoundError) Error() string {
+	return "backup " + e.ID + " not found"
+}

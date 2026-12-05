@@ -443,6 +443,54 @@ func TestCovPush_StartBackupManager_GzipCompression(t *testing.T) {
 	}
 }
 
+// TestCovPush_StartBackupManager_NamedBackend pins that backup.storage_backend
+// naming an object_storage.backends entry uses that entry's type and
+// settings, and that a literal "local" still writes under <data_dir>/backups.
+func TestCovPush_StartBackupManager_NamedBackend(t *testing.T) {
+	ctx := context.Background()
+
+	srv := newBackupTestServer(t)
+	namedDir := t.TempDir()
+	srv.config.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{
+		"primary": {Type: "local", Config: map[string]string{"path": namedDir}},
+	}
+	srv.config.Backup.StorageBackend = "primary"
+	startBackupTestNode(t, srv)
+	require.NoError(t, srv.startBackupManager())
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
+	_, err := srv.backupManager.CreateBackup(ctx, backup.BackupTypeFull)
+	require.NoError(t, err)
+	assert.Positive(t, countBackupFiles(t, namedDir), "the backup lands in the named backend's path")
+	assert.Zero(t, countBackupFiles(t, filepath.Join(srv.config.Storage.DataDir, "backups")))
+	require.NoError(t, srv.stopBackupManager())
+
+	srv.config.Backup.StorageBackend = "local"
+	require.NoError(t, srv.startBackupManager())
+	_, err = srv.backupManager.CreateBackup(ctx, backup.BackupTypeFull)
+	require.NoError(t, err)
+	assert.Positive(t, countBackupFiles(t, filepath.Join(srv.config.Storage.DataDir, "backups")))
+}
+
+// countBackupFiles counts the regular files under dir; a missing dir holds none.
+func countBackupFiles(t *testing.T, dir string) int {
+	t.Helper()
+	n := 0
+	err := filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			n++
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	return n
+}
+
 func TestCovPush_StartBackupManager_NoneCompression(t *testing.T) {
 	cfg := createFTConfig(t)
 	cfg.Backup.Enabled = true

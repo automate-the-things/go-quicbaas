@@ -173,11 +173,12 @@ type VerificationResult struct {
 
 	// Errors contains any verification errors encountered.
 	Errors []string
-}
 
-// StorageBackend is now deprecated. Use common.Storage from go-objstore directly.
-// This type alias is kept for backward compatibility during migration.
-// type StorageBackend = common.Storage
+	// StorageError is the storage failure (metadata, download or read)
+	// that stopped verification, or nil. It is not a verdict on the
+	// backup's contents, so callers report it as a storage failure.
+	StorageError error `json:"-"`
+}
 
 // RetentionPolicy defines backup retention rules.
 type RetentionPolicy struct {
