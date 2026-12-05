@@ -196,6 +196,37 @@ func TestRotateSessionAccount_PrefersInPlaceRotation(t *testing.T) {
 	}
 }
 
+func TestRotateSessionAccount_CodexExecRotatesInPlace(t *testing.T) {
+	backend, store, secretStore := newTestCodexExecBackendWithAccountPool(t)
+	seed := context.Background()
+	for _, acct := range []struct{ id, token string }{{"acct-a", "sk-a"}, {"acct-b", "sk-b"}} {
+		if err := store.Create(seed, &Account{ID: acct.id, TenantID: "tenant-a", Provider: AccountProviderCodex}); err != nil {
+			t.Fatalf("Create(%s): %v", acct.id, err)
+		}
+		if err := secretStore.Put(seed, "tenant-a", acct.id, &AccountCredential{
+			AccessTokenEnvKey: "OPENAI_API_KEY", AccessToken: acct.token,
+		}); err != nil {
+			t.Fatalf("Put(%s): %v", acct.id, err)
+		}
+	}
+	h := newRotationHarness(t, backend)
+	ctx := ContextWithTenant(context.Background(), "tenant-a")
+
+	sessionID := spawnRotatableSession(t, h, ctx, nil)
+
+	result, err := h.service.RotateSessionAccount(ctx, &RotateSessionAccountRequest{SessionID: sessionID})
+	if err != nil {
+		t.Fatalf("RotateSessionAccount: %v", err)
+	}
+	if result.Mode != AccountRotationModeInPlace {
+		t.Fatalf("Mode = %q, want %q", result.Mode, AccountRotationModeInPlace)
+	}
+	want := map[string]string{"acct-a": "acct-b", "acct-b": "acct-a"}[result.PreviousAccountID]
+	if want == "" || result.AccountID != want {
+		t.Fatalf("rotation moved %q -> %q, want a move to the other seeded account", result.PreviousAccountID, result.AccountID)
+	}
+}
+
 // =============================================================================
 // Policy and history persistence
 // =============================================================================
