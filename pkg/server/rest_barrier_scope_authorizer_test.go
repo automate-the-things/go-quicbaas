@@ -29,17 +29,31 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
-// revokedRoleToken returns carol's token, minted with the writer role and
-// kv:put before the role was revoked: her stored record holds no role.
+// revokedRoleWriter is the role carol's token was minted with. The fixture
+// node defines it with kv:put; her stored record no longer holds it.
+const revokedRoleWriter = "kv-writer"
+
+// revokedRoleToken returns carol's token, minted with the kv-writer role and
+// kv:put before the role was revoked: her stored record holds no role, while
+// the node still defines the role the token names.
 func revokedRoleToken(t *testing.T, f attributeDenyFixture) *qrdbsdk.Identity {
 	t.Helper()
-	carol, err := f.store.CreateUser(context.Background(), "acme", iam.CreateUserOptions{
+	ctx := context.Background()
+	roles := iam.NewIdentityStore(iam.IdentityStoreOptions{
+		UserStorage: iam.NewMemoryStorage(),
+		RoleStorage: iam.NewQRDBRoleStorage(newPlatformRoleClientResolver(newNodeBackedShardedClient(f.s.qrdbNode))),
+	})
+	_, err := roles.CreateRole(ctx, "acme", iam.CreateRoleOptions{
+		ID: revokedRoleWriter, Name: revokedRoleWriter, Permissions: []string{"kv:put"},
+	})
+	require.NoError(t, err)
+	carol, err := f.store.CreateUser(ctx, "acme", iam.CreateUserOptions{
 		Username: "carol", Name: "carol", Email: "carol@example.test",
 		Lifecycle: iam.LifecycleActive,
 	})
 	require.NoError(t, err)
 	return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme",
-		Roles: []string{"admin"}, ScopePermissions: []string{"kv:put"}}, carol.ID)
+		Roles: []string{revokedRoleWriter}, ScopePermissions: []string{"kv:put"}}, carol.ID)
 }
 
 func TestRESTBarrierScopeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
@@ -52,7 +66,7 @@ func TestRESTBarrierScopeAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) 
 	err := (&restBarrierScopeAuthorizer{server: f.s}).Authorize(ctx, token, "kv", "put")
 	require.Error(t, err, "the revoked role no longer authorizes the user token")
 	assert.True(t, isQRDBDenial(err), "the refusal is go-qrdb's typed denial: %v", err)
-	assert.Equal(t, []string{"admin"}, token.Roles, "the caller's identity is not mutated")
+	assert.Equal(t, []string{revokedRoleWriter}, token.Roles, "the caller's identity is not mutated")
 }
 
 func TestMCPRoleAssignmentAuthorizer_RevokedRoleNoLongerAuthorizes(t *testing.T) {
