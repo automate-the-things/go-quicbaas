@@ -54,7 +54,7 @@ func AuthDataPlane(t *testing.T, baseURL string) string {
 // uses either principal calls this from TestMain after m.Run. Releasing when
 // nothing was provisioned is a no-op.
 func ReleaseDataPlaneTenants() error {
-	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupBudget())
 	defer cancel()
 	return errors.Join(
 		dataPlaneAuth.release(ctx, deleteTenantAsSystemAdmin),
