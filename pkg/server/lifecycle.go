@@ -2165,8 +2165,16 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
-	if s.opts.servicePlane != nil {
-		resolve := s.servicePlaneResolver(*s.opts.servicePlane)
+	servicePlane := s.opts.servicePlane
+	if servicePlane == nil {
+		configured, err := s.configuredServicePlaneRuntime()
+		if err != nil {
+			return fmt.Errorf("service plane: %w", err)
+		}
+		servicePlane = configured
+	}
+	if servicePlane != nil {
+		resolve := s.servicePlaneResolver(*servicePlane)
 		builder = builder.WithServicePlane(resolve)
 		// Abandoned claims (a crash mid-verb, a lost settlement) are
 		// settled halted, so their owners can act on them again.
