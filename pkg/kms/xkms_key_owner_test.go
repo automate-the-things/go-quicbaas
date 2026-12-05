@@ -15,6 +15,7 @@ package kms
 
 import (
 	"context"
+	"crypto/fips140"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,6 +44,24 @@ func newOwnerTestBackend(t *testing.T, ctx context.Context, store xkmssdk.Storag
 	kb, ok := b.(*XKMSBackend)
 	require.True(t, ok)
 	return kb
+}
+
+// chachaRefusedUnderFIPS reports whether alg is a ChaCha20 AEAD that
+// fips140=only refuses: go-xkms cannot encrypt the ownership proof with it, so
+// CreateKey fails and rolls the generated key back.
+func chachaRefusedUnderFIPS(alg string) bool {
+	return fips140.Enabled() && (alg == AlgChaCha20Poly1305 || alg == AlgXChaCha20Poly1305)
+}
+
+// requireChaChaCreateRefused asserts the FIPS refusal of a ChaCha20 CreateKey:
+// an *XKMSKeyOwnershipError, and no key left behind after the rollback.
+func requireChaChaCreateRefused(t *testing.T, ctx context.Context, store xkmssdk.StorageBackend, id string, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var ownErr *XKMSKeyOwnershipError
+	require.True(t, errors.As(err, &ownErr), "want *XKMSKeyOwnershipError, got %T: %v", err, err)
+	_, err = newOwnerTestBackend(t, ctx, store).GetKeyMetadata(ctx, id)
+	require.ErrorIs(t, err, ErrKeyNotFound, "the rollback must remove the unclaimed key")
 }
 
 func listedKeyIDs(t *testing.T, ctx context.Context, kb *XKMSBackend, prefix string) []string {
@@ -559,6 +578,10 @@ func TestXKMSBackend_EverySymmetricAlgorithmResolvesAfterRestart(t *testing.T) {
 		t.Run(alg, func(t *testing.T) {
 			id := "tenant/acme/restart-" + alg
 			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, alg))
+			if chachaRefusedUnderFIPS(alg) {
+				requireChaChaCreateRefused(t, ctx, store, id, err)
+				return
+			}
 			require.NoError(t, err)
 			ct, err := kb.Encrypt(ctx, id, []byte("survives a restart"), nil)
 			require.NoError(t, err)
@@ -1184,6 +1207,10 @@ func TestXKMSBackend_ProofMismatchIsNotOwned(t *testing.T) {
 			kb := newOwnerTestBackend(t, ctx, store)
 			id := "tenant/acme/mismatch-" + strings.ToLower(alg)
 			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, alg))
+			if chachaRefusedUnderFIPS(alg) {
+				requireChaChaCreateRefused(t, ctx, store, id, err)
+				return
+			}
 			require.NoError(t, err)
 
 			attrs := kb.xkmsKeyAttributes(id, alg)
@@ -1215,7 +1242,13 @@ func TestXKMSBackend_ProofMismatchIsNotOwned(t *testing.T) {
 // TestIsXKMSProofMismatch checks that only AEAD authentication failures
 // classify as a proof mismatch.
 func TestIsXKMSProofMismatch(t *testing.T) {
-	require.Len(t, xkmsAEADOpenErrors, 3)
+	// ChaCha20-Poly1305 is not available under fips140=only, so only the two
+	// AES-GCM open errors are captured there: no ChaCha20 ciphertext can exist.
+	wantOpenErrors := 3
+	if fips140.Enabled() {
+		wantOpenErrors = 2
+	}
+	require.Len(t, xkmsAEADOpenErrors, wantOpenErrors)
 	for _, e := range xkmsAEADOpenErrors {
 		require.Error(t, e)
 	}

@@ -219,6 +219,39 @@ func (e *ContainerInteractiveStartError) Unwrap() []error {
 	return []error{ErrContainerInteractiveStart}
 }
 
+// ContainerLaunchedError reports a launch that failed after the runtime had
+// already started the container: a post-launch check refused it. The
+// container may still run under ContainerID, so a caller must remove it
+// before it releases anything the container holds (its volumes, its
+// devices). The error reads and matches as its Cause.
+type ContainerLaunchedError struct {
+	ContainerID string
+	Cause       error
+}
+
+// Error implements the error interface.
+func (e *ContainerLaunchedError) Error() string {
+	if e.Cause == nil {
+		return "container " + e.ContainerID + " started but its launch failed"
+	}
+	return e.Cause.Error()
+}
+
+// Unwrap returns the cause for errors.Is/As support.
+func (e *ContainerLaunchedError) Unwrap() error {
+	return e.Cause
+}
+
+// launchedContainerID returns the ID of a container a failed launch had
+// already started, or "" when err does not name one.
+func launchedContainerID(err error) string {
+	var launched *ContainerLaunchedError
+	if errors.As(err, &launched) {
+		return launched.ContainerID
+	}
+	return ""
+}
+
 // ContainerEnvFileError indicates the private --env-file carrying a
 // container's environment could not be materialized. The launch fails: there
 // is deliberately no fallback to inline "-e KEY=VALUE" arguments, which would
