@@ -334,6 +334,7 @@ func TestProcessAuthentication_ReturningUserResolvesWithoutBoundTenant(t *testin
 	for _, tenant := range []string{"acme", "globex"} {
 		p := createTestProvider(tenant, "idp")
 		p.ID = "p"
+		p.AllowedEmailDomains = []string{tenant + ".example.com"}
 		p.ApplyDefaults()
 		loaded[tenant] = persistTestProvider(t, providers, p)
 		u, err := identityStore.CreateUser(ctx, tenant, CreateUserOptions{
