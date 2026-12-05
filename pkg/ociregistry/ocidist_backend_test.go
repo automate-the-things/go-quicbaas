@@ -501,6 +501,43 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 	}
 }
 
+// TestOCIDistBackend_DefaultConfigAcceptsPush checks that the default
+// configuration does not refuse every /v2 write.
+func TestOCIDistBackend_DefaultConfigAcceptsPush(t *testing.T) {
+	ctx := context.Background()
+	content := []byte("layer bytes")
+	digest := sha256Digest(content)
+
+	storage, err := NewQuicBaaSStorage(newMockStorageClient())
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	cfg := DefaultRegistryConfig()
+	cfg.TLS.Enabled = false
+	cfg.Storage.Encrypted = false
+	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	if err := reg.PutBlob(ctx, "alpine", digest, content); err != nil {
+		t.Fatalf("PutBlob with the default config: %v", err)
+	}
+	const mediaType = "application/vnd.oci.image.manifest.v1+json"
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
+	got, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, manifest)
+	if err != nil {
+		t.Fatalf("PutManifest with the default config: %v", err)
+	}
+	if got != sha256Digest(manifest) {
+		t.Fatalf("PutManifest digest = %s, want %s", got, sha256Digest(manifest))
+	}
+	if _, _, err := reg.GetManifest(ctx, "alpine", "3.20"); err != nil {
+		t.Fatalf("GetManifest after a default-config push: %v", err)
+	}
+}
+
 // TestOCIDistBackend_ManifestBytesRoundTrip checks that a manifest GET
 // serves the bytes that were pushed, so they hash to the digest.
 func TestOCIDistBackend_ManifestBytesRoundTrip(t *testing.T) {

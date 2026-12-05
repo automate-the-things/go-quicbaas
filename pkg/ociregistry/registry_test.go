@@ -942,7 +942,7 @@ func TestRegistryPush_EncryptByDefault(t *testing.T) {
 	cfg := DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
 	cfg.Storage.Encrypted = false
-	require.True(t, cfg.Encryption.EncryptByDefault)
+	cfg.Encryption.EncryptByDefault = true // opt in: the default is off
 	ctx := context.Background()
 
 	storage, err := NewQuicBaaSStorage(newMockStorageClient())
