@@ -18,9 +18,10 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
-	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 )
 
 // assertArchiveBackendBuilt checks that the build tag linked the archiver
