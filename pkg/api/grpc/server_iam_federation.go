@@ -70,8 +70,7 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	// The settings that bind accounts take their further grants here as
 	// well as in the method table, so a server that serves this handler
 	// without the table's interceptor still decides them.
-	setsDomains := len(req.GetAllowedEmailDomains()) > 0
-	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), setsDomains, req.GetDefaultRoles())); err != nil {
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
 		return nil, err
 	}
 
@@ -127,10 +126,9 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	if req.ProviderId == "" {
 		return nil, status.Error(codes.InvalidArgument, "provider_id is required")
 	}
-	// As in CreateProvider: an update names a domain list whenever the
-	// field is present, an empty list (clearing the stored one) included.
-	setsDomains := req.GetAllowedEmailDomains() != nil
-	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), setsDomains, req.GetDefaultRoles())); err != nil {
+	// As in CreateProvider: the settings that bind accounts take their
+	// further grants here as well as in the method table.
+	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
 		return nil, err
 	}
 
@@ -460,8 +458,6 @@ func convertProtoToExternalProvider(req *iampb.CreateProviderRequest) *iam.Exter
 		AutoProvision: req.AutoProvision,
 		AllowLinking:  req.AllowLinking,
 		DefaultRoles:  req.DefaultRoles,
-
-		AllowedEmailDomains: req.AllowedEmailDomains,
 	}
 
 	if req.ClaimMappings != nil {
@@ -533,11 +529,6 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 	if req.ClaimMappings != nil {
 		provider.ClaimMappings = mergeProtoClaimMappings(req.ClaimMappings, existing.ClaimMappings)
 	}
-	// A set domain list replaces the stored one (an empty list clears it);
-	// an unset field keeps it.
-	if req.AllowedEmailDomains != nil {
-		provider.AllowedEmailDomains = append([]string(nil), req.AllowedEmailDomains.GetDomains()...)
-	}
 
 	return &provider
 }
@@ -597,10 +588,8 @@ func convertExternalProviderToProto(p *iam.ExternalProvider) *iampb.ExternalProv
 		AutoProvision: p.AutoProvision,
 		AllowLinking:  p.AllowLinking,
 		DefaultRoles:  p.DefaultRoles,
-
-		AllowedEmailDomains: p.AllowedEmailDomains,
-		CreatedAt:           timestamppb.New(p.Created),
-		UpdatedAt:           timestamppb.New(p.Updated),
+		CreatedAt:     timestamppb.New(p.Created),
+		UpdatedAt:     timestamppb.New(p.Updated),
 	}
 
 	// Don't return client secret in responses

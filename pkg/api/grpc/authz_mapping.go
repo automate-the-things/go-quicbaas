@@ -243,19 +243,14 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
 		}
-		// A create sends a domain list when the list is non-empty.
-		setsDomains := len(r.GetAllowedEmailDomains()) > 0
-		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), setsDomains, r.GetDefaultRoles()), nil
+		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
 	},
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.UpdateProviderRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
 		}
-		// An update sends a domain list whenever the field is set, an
-		// empty list (clearing the stored one) included.
-		setsDomains := r.GetAllowedEmailDomains() != nil
-		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), setsDomains, r.GetDefaultRoles()), nil
+		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
 	},
 }
 
@@ -283,13 +278,11 @@ func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string
 // providerSettingsPermissions is the further grant a federation provider
 // create or update takes for its provisioning, account-linking and
 // default-role settings: federation_linking:manage first when allow_linking
-// is set or an email domain list is sent (changing the domain list changes
-// which accounts may be linked, so it needs the same permission as turning
-// linking on), then roles:assign when auto-provision, allow_linking or
-// default roles is set, none otherwise.
-func providerSettingsPermissions(autoProvision, allowLinking, setsEmailDomains bool, defaultRoles []string) []methodPermission {
+// is set, then roles:assign when auto-provision, allow_linking or default
+// roles is set, none otherwise.
+func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
 	var perms []methodPermission
-	if allowLinking || setsEmailDomains {
+	if allowLinking {
 		perms = append(perms, federationLinkingPermission)
 	}
 	if autoProvision || allowLinking || len(defaultRoles) > 0 {
