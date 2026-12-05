@@ -17,6 +17,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -298,7 +299,7 @@ func (v *vectorService) loadNamespaces() error {
 		// Initialize vector index for namespace using factory if available
 		if v.indexFactory != nil {
 			config := interfaces.DefaultVectorIndexConfig()
-			config.DistanceMetric = "l2"
+			config.DistanceMetric = indexDistanceMetric(ns.DistanceMetric)
 
 			index, err := v.indexFactory.CreateIndex(config)
 			if err != nil {
@@ -308,6 +309,8 @@ func (v *vectorService) loadNamespaces() error {
 				}).Warn("failed to create vector index for namespace")
 				continue
 			}
+
+			v.loadIndexVectors(ctx, ns.Name, index)
 
 			v.indexMu.Lock()
 			v.indexes[ns.Name] = index
@@ -321,6 +324,26 @@ func (v *vectorService) loadNamespaces() error {
 	}
 
 	return nil
+}
+
+// indexDistanceMetric maps a namespace's stored distance metric to the
+// metric name of its in-memory vector index (cosine, dot_product, manhattan,
+// or l2 for anything else). Both index builders
+// (loadNamespaces at startup and ensureIndex on first use) use it, so an
+// index's metric always equals the stored namespace metric that
+// GetNamespaceInfo reports, which callers rely on to convert distances to
+// similarities.
+func indexDistanceMetric(stored string) string {
+	switch stored {
+	case "COSINE", "cosine":
+		return "cosine"
+	case "DOT_PRODUCT", "dot_product":
+		return "dot_product"
+	case "MANHATTAN", "manhattan":
+		return "manhattan"
+	default:
+		return "l2"
+	}
 }
 
 // ensureIndex ensures that a vector index exists for the given namespace.
@@ -352,20 +375,9 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 		return nil, err
 	}
 
-	// Parse distance metric from storage
-	var distanceMetric string
-	switch info.DistanceMetric {
-	case "COSINE", "cosine":
-		distanceMetric = "cosine"
-	case "DOT_PRODUCT", "dot_product":
-		distanceMetric = "dot_product"
-	default:
-		distanceMetric = "l2"
-	}
-
-	// Create vector index via factory
+	// Create vector index via factory, with the namespace's stored metric
 	config := interfaces.DefaultVectorIndexConfig()
-	config.DistanceMetric = distanceMetric
+	config.DistanceMetric = indexDistanceMetric(info.DistanceMetric)
 
 	newIndex, err := v.indexFactory.CreateIndex(config)
 	if err != nil {
@@ -373,23 +385,7 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 	}
 
 	// Load all vectors from storage into the index
-	vectors, err := v.storage.ScanNamespace(ctx, namespace, nil)
-	if err != nil {
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": namespace,
-			"error":     err,
-		}).Warn("failed to scan vectors for index rebuild")
-	} else {
-		for _, vec := range vectors {
-			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"vector_id": vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into index")
-			}
-		}
-	}
+	loaded := v.loadIndexVectors(ctx, namespace, newIndex)
 
 	// Store the index (check again in case another goroutine created it)
 	v.indexMu.Lock()
@@ -402,10 +398,51 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 
 	v.logger.WithFields(map[string]interface{}{
 		"namespace": namespace,
-		"vectors":   len(vectors),
+		"vectors":   loaded,
 	}).Info("lazily created vector index for namespace")
 
 	return newIndex, nil
+}
+
+// loadIndexVectors pages through every vector stored in namespace, inserts
+// each distinct vector into index and returns how many it loaded. Paging
+// stops at a short page, or at a page that holds no vector not already
+// loaded, so a store that repeats vectors across pages cannot loop forever.
+// A scan failure stops the load at the pages read so far; scan and insert
+// failures are logged and do not stop the index from being used.
+func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) int {
+	opts := &interfaces.VectorScanOptions{Limit: 1000, IncludeVectors: true}
+	loaded := make(map[uint64]struct{})
+	for offset := 0; ; {
+		opts.Offset = offset
+		page, err := v.storage.ScanNamespace(ctx, namespace, opts)
+		if err != nil {
+			v.logger.WithFields(map[string]interface{}{
+				"namespace": namespace,
+				"error":     err,
+			}).Warn("failed to scan vectors for index rebuild")
+			return len(loaded)
+		}
+		added := 0
+		for _, vec := range page {
+			if _, seen := loaded[vec.ID]; seen {
+				continue
+			}
+			loaded[vec.ID] = struct{}{}
+			added++
+			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+				v.logger.WithFields(map[string]interface{}{
+					"namespace": namespace,
+					"vector_id": vec.ID,
+					"error":     err,
+				}).Warn("failed to insert vector into index")
+			}
+		}
+		offset += len(page)
+		if len(page) < opts.Limit || added == 0 {
+			return len(loaded)
+		}
+	}
 }
 
 // =============================================================================
@@ -751,11 +788,18 @@ func (v *vectorService) GetNamespaceInfo(ctx context.Context, req *GetNamespaceI
 	// Get namespace info from storage
 	info, err := v.storage.GetNamespaceInfo(ctx, scopedNamespace)
 	if err != nil {
+		// Only a confirmed missing namespace is NotFound; any other storage
+		// failure is internal, so callers do not mistake an outage for a miss.
+		code, reason := qbErrors.ErrInternal, "storage_error"
+		var nsErr *qrdbtransport.NamespaceNotFoundError
+		if qbErrors.IsNotFound(err) || errors.As(err, &nsErr) {
+			code, reason = qbErrors.ErrNotFound, "not_found"
+		}
 		if v.metrics != nil {
-			v.metrics.operationErrors.With("get_namespace_info", "not_found").Inc()
+			v.metrics.operationErrors.With("get_namespace_info", reason).Inc()
 		}
 		return nil, &qbErrors.QBError{
-			Code: qbErrors.ErrNotFound,
+			Code: code,
 			Op:   "vector.GetNamespaceInfo",
 			Err:  &api.OperationFailedError{Operation: "find namespace", Cause: err},
 		}

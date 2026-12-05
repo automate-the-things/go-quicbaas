@@ -243,6 +243,33 @@ func TestBuilder_Build_MaxResultsPerChunk(t *testing.T) {
 	if len(context.Results) > 3 {
 		t.Errorf("Got %d results, want at most 3", len(context.Results))
 	}
+	// Dropping results past MaxResultsPerChunk is a truncation, whatever
+	// the truncation strategy: the caller must learn results were left out.
+	if !context.Truncated {
+		t.Error("Truncated = false after 7 of 10 results were dropped")
+	}
+
+	for _, strategy := range []TruncationStrategy{TruncationHard, TruncationNone} {
+		cfg := DefaultConfig()
+		cfg.MaxResultsPerChunk = 3
+		cfg.TruncationStrategy = strategy
+		got, err := NewBuilderWithConfig(cfg).Build(results, 8000)
+		if err != nil {
+			t.Fatalf("%s: Build() returned error: %v", strategy, err)
+		}
+		if len(got.Results) != 3 || !got.Truncated {
+			t.Errorf("%s: got %d results, Truncated=%v; want 3, true", strategy, len(got.Results), got.Truncated)
+		}
+	}
+
+	// At or under the cap nothing is dropped and nothing is reported.
+	got, err := builder.Build(results[:3], 8000)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if got.Truncated {
+		t.Error("Truncated = true with no result dropped")
+	}
 }
 
 func TestBuilder_Build_TruncationStrategies(t *testing.T) {
@@ -497,6 +524,50 @@ func TestBuilder_Build_Truncated(t *testing.T) {
 	// Verify token limit respected
 	if context.Tokens > 1200 { // Allow some variance
 		t.Errorf("Context has %d tokens, exceeds limit", context.Tokens)
+	}
+}
+
+// TestBuilder_HardTruncation_SingleOversizedResult builds hard-truncated
+// context from one result far larger than the budget: the result is
+// shortened to fit and the context reports the truncation.
+func TestBuilder_HardTruncation_SingleOversizedResult(t *testing.T) {
+	builder := NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationHard))
+	results := []Result{{Content: strings.Repeat("word ", 5000), FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+	got, err := builder.Build(results, 400)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false after an oversized result was cut to the budget")
+	}
+	if got.Tokens > 400 {
+		t.Errorf("Tokens = %d, exceeds the budget of 400", got.Tokens)
+	}
+	if results[0].Content != strings.Repeat("word ", 5000) {
+		t.Error("the caller's result was modified")
+	}
+}
+
+// TestBuilder_SmartTruncation_ShortenedContentIsReported builds smart-truncated
+// context whose only result is shortened to fit: no result is dropped, yet the
+// context still reports the truncation.
+func TestBuilder_SmartTruncation_ShortenedContentIsReported(t *testing.T) {
+	builder := NewBuilderWithConfig(DefaultConfig().WithTruncationStrategy(TruncationSmart))
+	results := []Result{{Content: strings.Repeat("word ", 5000), FusionScore: 0.9, Metadata: Metadata{FilePath: "big.go"}}}
+
+	got, err := builder.Build(results, 400)
+	if err != nil {
+		t.Fatalf("Build() returned error: %v", err)
+	}
+	if len(got.Results) != 1 {
+		t.Fatalf("got %d results, want 1", len(got.Results))
+	}
+	if !got.Truncated {
+		t.Error("Truncated = false after the only result was shortened")
+	}
+	if got.Tokens > 400 {
+		t.Errorf("Tokens = %d, exceeds the budget of 400", got.Tokens)
 	}
 }
 

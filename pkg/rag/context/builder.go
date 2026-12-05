@@ -83,19 +83,30 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 		maxTokens = b.config.DefaultMaxTokens
 	}
 
-	// Limit results to max per chunk
+	// Limit results to max per chunk. Results dropped here are a
+	// truncation too, whatever the strategy, so the caller learns of them.
+	truncated := false
 	if len(results) > b.config.MaxResultsPerChunk {
 		results = results[:b.config.MaxResultsPerChunk]
+		truncated = true
 	}
 
 	// Apply truncation strategy
-	truncated := false
 	originalCount := len(results)
 
 	switch b.config.TruncationStrategy {
 	case TruncationSmart:
-		results = SmartTruncate(results, maxTokens, b.tokenizer)
-		truncated = len(results) < originalCount
+		kept := SmartTruncate(results, maxTokens, b.tokenizer)
+		truncated = truncated || len(kept) < originalCount
+		// SmartTruncate keeps a prefix; a kept result whose content was
+		// shortened is a truncation even when none was dropped.
+		for i := range kept {
+			if kept[i].Content != results[i].Content {
+				truncated = true
+				break
+			}
+		}
+		results = kept
 
 	case TruncationHard:
 		// Calculate how many results fit
@@ -108,6 +119,15 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 				fitResults[i] = results[idx]
 			}
 			results = fitResults
+		}
+		// A first result larger than the whole budget is kept, cut to the
+		// budget left after the formatting and metadata overhead.
+		if budget := maxTokens - 250; len(results) > 0 && budget > 0 {
+			if cut := TruncateContent(results[0].Content, budget, b.tokenizer); cut != results[0].Content {
+				results = append([]Result(nil), results...)
+				results[0].Content = cut
+				truncated = true
+			}
 		}
 
 	case TruncationNone:
