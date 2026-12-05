@@ -786,7 +786,11 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 			s := flow.setup(t)
 			writeDone := make(chan error, 1)
 			go func() { writeDone <- s.run() }()
-			<-s.links.paused
+			select {
+			case <-s.links.paused:
+			case err := <-writeDone:
+				t.Fatalf("link write returned before it reached the paused link store: %v", err)
+			}
 
 			replaceDone := make(chan error, 1)
 			go func() {
