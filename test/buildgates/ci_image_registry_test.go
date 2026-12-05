@@ -21,8 +21,9 @@ const registrySecretLine = "CI_IMAGE_REGISTRY: ${{ runner.environment != 'github
 const registryVarRead = "vars" + ".CI_IMAGE_REGISTRY"
 
 // registryPullSteps is the registry pull steps, one in each job that builds
-// the toolchain image (lint, image, lint-gates, unit, coverage, unit-pass).
-const registryPullSteps = 6
+// the toolchain image (lint, lint-secure-analyzer, lint-vet, image,
+// lint-gates, unit, coverage, unit-pass).
+const registryPullSteps = 8
 
 const (
 	registryPullStep = "Pull the toolchain image from the registry cache"
