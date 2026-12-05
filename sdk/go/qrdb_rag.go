@@ -111,7 +111,55 @@ func (c *client) qrdbRAG() (QRDBRAGClient, error) {
 		(c.opts.transportType == TransportGRPC || c.opts.transportType == TransportUnix) {
 		return &qrdbBearerRAGClient{inner: rc, bearer: "Bearer " + c.opts.authToken}, nil
 	}
+	if embedded {
+		return &qrdbTenantRAGClient{inner: rc}, nil
+	}
 	return rc, nil
+}
+
+// qrdbTenantRAGClient forwards to the in-process go-qrdb RAG client with the
+// SDK-bound tenant carried as go-qrdb's tenant binding, the way the embedded
+// KV path binds it, so the servicer runs as that tenant and not the default.
+type qrdbTenantRAGClient struct {
+	inner QRDBRAGClient
+}
+
+var _ QRDBRAGClient = (*qrdbTenantRAGClient)(nil)
+
+// RAGIngestDocument forwards to go-qrdb's RAGIngestDocument as the bound tenant.
+func (t *qrdbTenantRAGClient) RAGIngestDocument(ctx context.Context, req *QRDBRAGIngestRequest) (*QRDBRAGIngestResponse, error) {
+	ctx, err := bindQRDBCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.inner.RAGIngestDocument(ctx, req)
+}
+
+// RAGQuery forwards to go-qrdb's RAGQuery as the bound tenant.
+func (t *qrdbTenantRAGClient) RAGQuery(ctx context.Context, req *QRDBRAGQueryRequest) (*QRDBRAGQueryResponse, error) {
+	ctx, err := bindQRDBCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.inner.RAGQuery(ctx, req)
+}
+
+// RAGDeleteDocument forwards to go-qrdb's RAGDeleteDocument as the bound tenant.
+func (t *qrdbTenantRAGClient) RAGDeleteDocument(ctx context.Context, req *QRDBRAGDeleteDocumentRequest) (*QRDBRAGDeleteDocumentResponse, error) {
+	ctx, err := bindQRDBCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.inner.RAGDeleteDocument(ctx, req)
+}
+
+// RAGListDocuments forwards to go-qrdb's RAGListDocuments as the bound tenant.
+func (t *qrdbTenantRAGClient) RAGListDocuments(ctx context.Context, req *QRDBRAGListDocumentsRequest) (*QRDBRAGListDocumentsResponse, error) {
+	ctx, err := bindQRDBCallTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return t.inner.RAGListDocuments(ctx, req)
 }
 
 // qrdbBearerRAGClient forwards to go-qrdb's RAG client and adds the platform

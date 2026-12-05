@@ -15,6 +15,7 @@ import (
 
 	qrdbapigrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
+	qrdbtenant "github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
@@ -23,6 +24,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	qbtransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // fakeRAGServicer is go-qrdb's RAG servicer with fixed answers; it records
@@ -278,6 +280,85 @@ func TestQRDBRAG_EmbeddedRoutesToServicer(t *testing.T) {
 	assert.Equal(t, "d", fake.ingests[0].DocumentID)
 	require.Len(t, fake.queries, 1)
 	assert.Equal(t, "q", fake.queries[0].Query)
+}
+
+// tenantRAGServicer records go-qrdb's tenant binding on every RAG verb it
+// serves and counts the calls that reach it.
+type tenantRAGServicer struct {
+	fakeRAGServicer
+	tmu     sync.Mutex
+	tenants map[string]string
+	calls   int
+}
+
+func (s *tenantRAGServicer) record(ctx context.Context, verb string) {
+	id, _ := qrdbtenant.IDFromContext(ctx)
+	s.tmu.Lock()
+	defer s.tmu.Unlock()
+	s.tenants[verb] = id
+	s.calls++
+}
+
+func (s *tenantRAGServicer) IngestDocument(ctx context.Context, req *qrdbservice.IngestDocumentRequest) (*qrdbservice.IngestDocumentResponse, error) {
+	s.record(ctx, "ingest")
+	return s.fakeRAGServicer.IngestDocument(ctx, req)
+}
+
+func (s *tenantRAGServicer) Query(ctx context.Context, req *qrdbservice.RAGQueryRequest) (*qrdbservice.RAGQueryResponse, error) {
+	s.record(ctx, "query")
+	return s.fakeRAGServicer.Query(ctx, req)
+}
+
+func (s *tenantRAGServicer) DeleteDocument(ctx context.Context, req *qrdbservice.DeleteRAGDocumentRequest) (*qrdbservice.DeleteRAGDocumentResponse, error) {
+	s.record(ctx, "delete")
+	return s.fakeRAGServicer.DeleteDocument(ctx, req)
+}
+
+func (s *tenantRAGServicer) ListDocuments(ctx context.Context, req *qrdbservice.ListRAGDocumentsRequest) (*qrdbservice.ListRAGDocumentsResponse, error) {
+	s.record(ctx, "list")
+	return s.fakeRAGServicer.ListDocuments(ctx, req)
+}
+
+// On the embedded transport, every RAG verb reaches the servicer with the
+// SDK-bound tenant as go-qrdb's tenant binding, and conflicting bindings are
+// refused before the servicer runs.
+func TestQRDBRAG_EmbeddedBindsSDKTenant(t *testing.T) {
+	srv := &tenantRAGServicer{tenants: map[string]string{}}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, RAG: srv})
+	t.Cleanup(func() { _ = c.Close() })
+
+	rc, err := QRDBRAG(c)
+	require.NoError(t, err)
+	ctx := qbtransport.ContextWithTenant(context.Background(), "rag1672-tenant-b")
+
+	_, err = rc.RAGIngestDocument(ctx, &QRDBRAGIngestRequest{DocumentID: "d", Text: "hello", Namespace: "ns"})
+	require.NoError(t, err)
+	_, err = rc.RAGQuery(ctx, &QRDBRAGQueryRequest{Query: "q", Namespace: "ns", TopK: 1})
+	require.NoError(t, err)
+	_, err = rc.RAGDeleteDocument(ctx, &QRDBRAGDeleteDocumentRequest{DocumentID: "d", Namespace: "ns"})
+	require.NoError(t, err)
+	_, err = rc.RAGListDocuments(ctx, &QRDBRAGListDocumentsRequest{Namespace: "ns"})
+	require.NoError(t, err)
+
+	srv.tmu.Lock()
+	for _, verb := range []string{"ingest", "query", "delete", "list"} {
+		assert.Equal(t, "rag1672-tenant-b", srv.tenants[verb], verb)
+	}
+	before := srv.calls
+	srv.tmu.Unlock()
+
+	conflict := qrdbsdk.ContextWithTenant(qbtransport.ContextWithTenant(context.Background(), "rag1672-tenant-b"), "rag1672-tenant-c")
+	_, err = rc.RAGIngestDocument(conflict, &QRDBRAGIngestRequest{DocumentID: "d", Text: "x", Namespace: "ns"})
+	assert.True(t, sdkerrors.IsForbidden(err), "ingest: %v", err)
+	_, err = rc.RAGQuery(conflict, &QRDBRAGQueryRequest{Query: "q", Namespace: "ns", TopK: 1})
+	assert.True(t, sdkerrors.IsForbidden(err), "query: %v", err)
+	_, err = rc.RAGDeleteDocument(conflict, &QRDBRAGDeleteDocumentRequest{DocumentID: "d", Namespace: "ns"})
+	assert.True(t, sdkerrors.IsForbidden(err), "delete: %v", err)
+	_, err = rc.RAGListDocuments(conflict, &QRDBRAGListDocumentsRequest{Namespace: "ns"})
+	assert.True(t, sdkerrors.IsForbidden(err), "list: %v", err)
+	srv.tmu.Lock()
+	assert.Equal(t, before, srv.calls, "a refused call reached the servicer")
+	srv.tmu.Unlock()
 }
 
 // ragAdapterTransport is a quicbaas transport with its own go-qrdb RAG adapter.
