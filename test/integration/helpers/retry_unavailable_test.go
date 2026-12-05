@@ -132,3 +132,85 @@ func TestRetryUnavailableLogsEachRetry(t *testing.T) {
 		t.Errorf("logged %d retry lines, want 2; log:\n%s", retries, buf.String())
 	}
 }
+
+func TestWithDefaultDeadline(t *testing.T) {
+	t.Run("no deadline gets the default", func(t *testing.T) {
+		ctx, cancel := withDefaultDeadline(context.Background(), time.Minute)
+		defer cancel()
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("ctx has no deadline, want the default one")
+		}
+		if left := time.Until(deadline); left <= 0 || left > time.Minute {
+			t.Errorf("deadline in %v, want within 1m", left)
+		}
+	})
+
+	t.Run("caller deadline is kept", func(t *testing.T) {
+		parent, parentCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer parentCancel()
+		want, _ := parent.Deadline()
+		ctx, cancel := withDefaultDeadline(parent, time.Hour)
+		defer cancel()
+		got, ok := ctx.Deadline()
+		if !ok || !got.Equal(want) {
+			t.Errorf("deadline = %v (ok=%v), want the caller's %v", got, ok, want)
+		}
+	})
+
+	t.Run("always 503 stops at the default deadline", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		const bound = 500 * time.Millisecond
+		ctx, cancel := withDefaultDeadline(context.Background(), bound)
+		defer cancel()
+		start := time.Now()
+		err := retryUnavailable(ctx, "test op", func() error { return postStatus(ctx, srv.URL) })
+		if err == nil {
+			t.Fatal("retryUnavailable = nil, want an error once the deadline passes")
+		}
+		if elapsed := time.Since(start); elapsed > bound+5*time.Second {
+			t.Errorf("retryUnavailable returned after %v, want close to %v", elapsed, bound)
+		}
+	})
+}
+
+// TestProvisionTenant_AlwaysUnavailableStopsAtTheDefaultDeadline: a caller
+// with no deadline (AuthDataPlane passes context.Background()) must not
+// retry a persistent 503 until the package timeout.
+func TestProvisionTenant_AlwaysUnavailableStopsAtTheDefaultDeadline(t *testing.T) {
+	// TLS: postJSON's client (NewHTTPClient) speaks HTTPS only.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	trustOnlyForTest(t, srv.Certificate())
+
+	const bound = 500 * time.Millisecond
+	old := tenantProvisionRetryTimeout
+	tenantProvisionRetryTimeout = bound
+	t.Cleanup(func() { tenantProvisionRetryTimeout = old })
+
+	start := time.Now()
+	got, err := ProvisionTenant(context.Background(), srv.URL, "t-deadline", "bearer")
+	if got != nil {
+		t.Errorf("ProvisionTenant = %+v, want nil", got)
+	}
+	var perr *TenantProvisionError
+	if !errors.As(err, &perr) {
+		t.Fatalf("ProvisionTenant error = %v, want a *TenantProvisionError", err)
+	}
+	if perr.Step != "provision" {
+		t.Errorf("Step = %q, want %q (err %v)", perr.Step, "provision", err)
+	}
+	var bad *AuthBadStatusError
+	if !errors.As(err, &bad) || bad.Status != http.StatusServiceUnavailable {
+		t.Errorf("ProvisionTenant error = %v, want the last 503", err)
+	}
+	if elapsed := time.Since(start); elapsed > bound+5*time.Second {
+		t.Errorf("ProvisionTenant returned after %v, want close to %v", elapsed, bound)
+	}
+}
