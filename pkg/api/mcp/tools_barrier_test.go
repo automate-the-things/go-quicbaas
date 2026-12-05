@@ -277,10 +277,10 @@ func TestRedactToolArgs_HidesNestedCredentials(t *testing.T) {
 	}
 
 	got := redactToolArgs(args)
-	printed := fmt.Sprintf("%v", got)
-	assert.NotContains(t, printed, "tok", "a credential object must not be logged")
-	assert.NotContains(t, printed, ":p ", "a nested password must not be logged")
-	assert.NotContains(t, printed, ":p]", "a nested password must not be logged")
+	rendered := fmt.Sprintf("%v", got)
+	assert.NotContains(t, rendered, "tok", "a credential object must not be logged")
+	assert.NotContains(t, rendered, ":p ", "a nested password must not be logged")
+	assert.NotContains(t, rendered, ":p]", "a nested password must not be logged")
 	assert.Equal(t, "[REDACTED]", got["credential"])
 	items, ok := got["items"].([]interface{})
 	require.True(t, ok && len(items) == 1, "items must stay a one-element list")
