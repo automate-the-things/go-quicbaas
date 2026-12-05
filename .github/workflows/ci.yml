@@ -2678,9 +2678,14 @@ jobs:
           - {shard: cli-3, minutes: 90}
           - {shard: iam, minutes: 60}
           - {shard: core, minutes: 90}
-          - {shard: rest, minutes: 90}
+          - {shard: secrets, minutes: 60}
+          - {shard: rest1, minutes: 90}
+          - {shard: rest2, minutes: 90}
     # CUSTOMIZE: setup takes about 17 minutes, plus the shard's per-package
     # limits in test/integration/run_packages.sh.
+    # Eight shards (#3002): cli-1..cli-3 split the cli package by test file
+    # (#3015), iam, core, secrets, and rest1 (the catch-all) and rest2 halve the
+    # rest; the test binaries are pre-built while the cluster starts.
     timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
