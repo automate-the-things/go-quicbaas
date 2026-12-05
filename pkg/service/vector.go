@@ -310,11 +310,17 @@ func (v *vectorService) loadNamespaces() error {
 				continue
 			}
 
-			v.loadIndexVectors(ctx, ns.Name, index)
-
-			v.indexMu.Lock()
-			v.indexes[ns.Name] = index
-			v.indexMu.Unlock()
+			if _, err := v.loadIndexVectors(ctx, ns.Name, index); err != nil {
+				// Publish no partial index: ensureIndex rebuilds it on first use.
+				v.logger.WithFields(map[string]interface{}{
+					"namespace": ns.Name,
+					"error":     err,
+				}).Warn("failed to load vector index for namespace")
+			} else {
+				v.indexMu.Lock()
+				v.indexes[ns.Name] = index
+				v.indexMu.Unlock()
+			}
 		}
 
 		// Update metrics
@@ -385,7 +391,11 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 	}
 
 	// Load all vectors from storage into the index
-	loaded := v.loadIndexVectors(ctx, namespace, newIndex)
+	loaded, err := v.loadIndexVectors(ctx, namespace, newIndex)
+	if err != nil {
+		// Publish no partial index; the next call rebuilds it.
+		return nil, &api.OperationFailedError{Operation: "load vector index", Cause: err}
+	}
 
 	// Store the index (check again in case another goroutine created it)
 	v.indexMu.Lock()
@@ -408,39 +418,32 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 // each distinct vector into index and returns how many it loaded. Paging
 // stops at a short page, or at a page that holds no vector not already
 // loaded, so a store that repeats vectors across pages cannot loop forever.
-// A scan failure stops the load at the pages read so far; scan and insert
-// failures are logged and do not stop the index from being used.
-func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) int {
+// A scan or insert failure stops the load and is returned (wrapped with the
+// namespace or the vector ID); the caller must then not publish the index,
+// which holds only part of the namespace.
+func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) (int, error) {
 	opts := &interfaces.VectorScanOptions{Limit: 1000, IncludeVectors: true}
 	loaded := make(map[uint64]struct{})
 	for offset := 0; ; {
 		opts.Offset = offset
 		page, err := v.storage.ScanNamespace(ctx, namespace, opts)
 		if err != nil {
-			v.logger.WithFields(map[string]interface{}{
-				"namespace": namespace,
-				"error":     err,
-			}).Warn("failed to scan vectors for index rebuild")
-			return len(loaded)
+			return len(loaded), fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
 		}
 		added := 0
 		for _, vec := range page {
 			if _, seen := loaded[vec.ID]; seen {
 				continue
 			}
+			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+				return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
+			}
 			loaded[vec.ID] = struct{}{}
 			added++
-			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"vector_id": vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into index")
-			}
 		}
 		offset += len(page)
 		if len(page) < opts.Limit || added == 0 {
-			return len(loaded)
+			return len(loaded), nil
 		}
 	}
 }
