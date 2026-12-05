@@ -362,7 +362,7 @@ func TestToolchainCurrency_HoldsInToolchainMKHoldTheirPinBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"GOSEC_HELD_RELEASE", "GOLANGCI_HELD_RELEASE"} {
+	for _, want := range []string{"GOSEC_HELD_RELEASE", "GOLANGCI_HELD_RELEASE", "SHELLCHECK_HELD_RELEASE"} {
 		if _, ok := pins[want]; !ok {
 			t.Errorf("toolchain.mk has no %s", want)
 		}
