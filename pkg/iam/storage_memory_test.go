@@ -1426,6 +1426,39 @@ func TestMemoryStorage_CreateApp_DuplicateClientID(t *testing.T) {
 	}
 }
 
+// TestMemoryStorage_ListApps_PagesInIDOrder pins that ListApps pages over one
+// stable ID order, so consecutive pages neither repeat nor skip an app.
+func TestMemoryStorage_ListApps_PagesInIDOrder(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	for _, id := range []string{"app-d", "app-b", "app-e", "app-a", "app-c"} {
+		app := &Application{TenantID: "tenant1", ClientID: id, Name: id}
+		if err := storage.CreateApp(ctx, app); err != nil {
+			t.Fatalf("CreateApp %s failed: %v", id, err)
+		}
+	}
+	if err := storage.CreateApp(ctx, &Application{TenantID: "tenant2", ClientID: "app-0"}); err != nil {
+		t.Fatalf("CreateApp other tenant failed: %v", err)
+	}
+
+	for round := 0; round < 3; round++ {
+		var got []string
+		for _, offset := range []int{0, 2, 4} {
+			page, err := storage.ListApps(ctx, "tenant1", ListOptions{Limit: 2, Offset: offset})
+			if err != nil {
+				t.Fatalf("ListApps offset %d failed: %v", offset, err)
+			}
+			for _, app := range page {
+				got = append(got, app.ClientID)
+			}
+		}
+		want := []string{"app-a", "app-b", "app-c", "app-d", "app-e"}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("round %d: pages gave %v, want %v", round, got, want)
+		}
+	}
+}
+
 func TestMemoryStorage_UpdateApp_NotFound(t *testing.T) {
 	ctx := context.Background()
 	storage := NewMemoryStorage()
