@@ -1639,6 +1639,25 @@ func TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink(t *test
 	require.ErrorIs(t, err, ErrLinkNotFound)
 }
 
+// TestCreateLink_OrphanIndexFromInterruptedWriteIsReclaimed: an external
+// index entry naming a link record that does not exist (what a write
+// stopped between reserving the index and storing the record left) must
+// not hold the subject for good.
+func TestCreateLink_OrphanIndexFromInterruptedWriteIsReclaimed(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	orphanID := ensureTenantEncoded("acme", "l-lost")
+	require.NoError(t, fail.Put(ctx, linkExternalIdxKey("p", "sub-1"), []byte(orphanID)))
+
+	_, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+
+	link := testLink("acme", 1, "l-new", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, link))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+}
+
 // TestEmailLink_RefusedLinkKeepsRoles pins that an email link whose link
 // write is refused leaves the user's roles as they were.
 func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
