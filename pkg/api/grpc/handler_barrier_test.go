@@ -62,6 +62,10 @@ type mockBarrierService struct {
 	// assert the PINs were forwarded.
 	gotInit       *transport.BarrierInitializeRequest
 	gotInitShamir *transport.BarrierInitializeShamirRequest
+	// Copies of the rekey and recovery-generate requests, so tests can
+	// assert the SO PIN was forwarded.
+	gotRekey    *transport.BarrierRekeyRequest
+	gotRecovery *transport.BarrierGenerateRecoveryKeysRequest
 }
 
 var _ service.BarrierServicer = (*mockBarrierService)(nil)
@@ -120,6 +124,8 @@ func (m *mockBarrierService) BarrierUnsealWithShares(ctx context.Context, shares
 }
 
 func (m *mockBarrierService) BarrierRekey(ctx context.Context, req *transport.BarrierRekeyRequest) (*transport.BarrierRekeyResponse, error) {
+	got := *req
+	m.gotRekey = &got
 	if m.rekeyFn != nil {
 		return m.rekeyFn(ctx, req.Threshold, req.Total)
 	}
@@ -127,6 +133,8 @@ func (m *mockBarrierService) BarrierRekey(ctx context.Context, req *transport.Ba
 }
 
 func (m *mockBarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, req *transport.BarrierGenerateRecoveryKeysRequest) (*transport.BarrierRecoveryKeysResponse, error) {
+	got := *req
+	m.gotRecovery = &got
 	if m.generateRecoveryFn != nil {
 		return m.generateRecoveryFn(ctx, req.Threshold, req.Total)
 	}
@@ -495,6 +503,58 @@ func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
 		Secret: []byte("s"), Threshold: 2, TotalShares: 3, UserPin: "user-2",
 	})
 	assertGRPCCode(t, err, codes.PermissionDenied)
+}
+
+// allZero reports whether every byte of b is zero (b was wiped).
+func allZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func TestBarrierServer_RekeyForwardsSOPIN(t *testing.T) {
+	mock := &mockBarrierService{}
+	srv := newTestBarrierServer(mock)
+	req := &pb.BarrierRekeyRequest{Threshold: 2, Total: 3, SoPin: []byte("so-3")}
+	if _, err := srv.BarrierRekey(context.Background(), req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mock.gotRekey == nil || mock.gotRekey.SOPin != "so-3" {
+		t.Fatalf("facade did not get the SO PIN (request seen: %v, SOPin length %d)",
+			mock.gotRekey != nil, func() int {
+				if mock.gotRekey == nil {
+					return 0
+				}
+				return len(mock.gotRekey.SOPin)
+			}())
+	}
+	if !allZero(req.GetSoPin()) {
+		t.Fatal("request SoPin bytes were not wiped after the call")
+	}
+}
+
+func TestBarrierServer_RecoveryGenerateForwardsSOPIN(t *testing.T) {
+	mock := &mockBarrierService{}
+	srv := newTestBarrierServer(mock)
+	req := &pb.BarrierRecoveryGenerateRequest{Threshold: 2, Total: 3, SoPin: []byte("so-3")}
+	if _, err := srv.BarrierRecoveryGenerate(context.Background(), req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mock.gotRecovery == nil || mock.gotRecovery.SOPin != "so-3" {
+		t.Fatalf("facade did not get the SO PIN (request seen: %v, SOPin length %d)",
+			mock.gotRecovery != nil, func() int {
+				if mock.gotRecovery == nil {
+					return 0
+				}
+				return len(mock.gotRecovery.SOPin)
+			}())
+	}
+	if !allZero(req.GetSoPin()) {
+		t.Fatal("request SoPin bytes were not wiped after the call")
+	}
 }
 
 func TestBarrierShamirInitialize_NilRequest(t *testing.T) {
