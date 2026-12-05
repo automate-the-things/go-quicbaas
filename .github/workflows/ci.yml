@@ -1604,6 +1604,29 @@ jobs:
       - name: Code review five-round tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
+      # code-review v5.16.0 carrier (Tenant Agent order 2026-12-05 09:46Z): the
+      # carried suites run against the workflow.
+      - name: Code review workflow tests (v5.12.10)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v51210-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.12.7)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5127-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.13.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.14.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5150-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.15.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.16.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2093,6 +2116,9 @@ jobs:
   # v1.30: the job runs only on the guard's `run` and never on a docs-only
   # pull request; CI Gate reads it as `code`. Its steps keep their DOCS_ONLY
   # guards.
+  #
+  # CUSTOMIZE (#3003): unit, coverage and unit-pass pull the toolchain image
+  # toolchain-image.yml publishes and build it only on a miss.
   unit:
     name: Unit tests -race (shard ${{ matrix.shard }})
     # #2427 (owner order): every shard runs on the preflight runner_docker
@@ -2119,6 +2145,9 @@ jobs:
       # memory); no cap only on a GitHub-hosted runner (the preflight
       # runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}
+    permissions:            # CUSTOMIZE (#3003): packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -2161,13 +2190,35 @@ jobs:
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' && env.DOCS_ONLY != 'true' }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          # CUSTOMIZE (#3003): the removal runs in the background; the
+          # toolchain build below waits for it on a cache miss.
+          touch "$RUNNER_TEMP/disk-freeing"
+          ( sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; rm -f "$RUNNER_TEMP/disk-freeing" ) >/dev/null 2>&1 &
           docker image prune --all --force
           df -h /
 
-      - name: Build the toolchain image
-        if: ${{ env.DOCS_ONLY != 'true' }}
+      # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
+      # registry, falls through to the local build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.DOCS_ONLY != 'true' }}   # CUSTOMIZE (#3003)
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
         run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ env.DOCS_ONLY != 'true' && steps.tcache.outputs.hit != 'true' }}   # CUSTOMIZE (#3003)
+        run: |
+          while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
@@ -2218,6 +2269,9 @@ jobs:
       # cap only on a GitHub-hosted runner (the preflight runner_docker output
       # is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
+    permissions:            # CUSTOMIZE (#3003): packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -2261,13 +2315,35 @@ jobs:
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' && env.DOCS_ONLY != 'true' }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          # CUSTOMIZE (#3003): the removal runs in the background; the
+          # toolchain build below waits for it on a cache miss.
+          touch "$RUNNER_TEMP/disk-freeing"
+          ( sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; rm -f "$RUNNER_TEMP/disk-freeing" ) >/dev/null 2>&1 &
           docker image prune --all --force
           df -h /
 
-      - name: Build the toolchain image
-        if: ${{ env.DOCS_ONLY != 'true' }}
+      # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
+      # registry, falls through to the local build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.DOCS_ONLY != 'true' }}   # CUSTOMIZE (#3003)
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
         run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ env.DOCS_ONLY != 'true' && steps.tcache.outputs.hit != 'true' }}   # CUSTOMIZE (#3003)
+        run: |
+          while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
@@ -2328,6 +2404,9 @@ jobs:
       # -race); no cap only on a GitHub-hosted runner (the preflight
       # runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '16g' || 'none' }}
+    permissions:            # CUSTOMIZE (#3003): packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -2370,13 +2449,35 @@ jobs:
       - name: Free runner disk
         if: ${{ runner.environment == 'github-hosted' && env.DOCS_ONLY != 'true' }}
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          # CUSTOMIZE (#3003): the removal runs in the background; the
+          # toolchain build below waits for it on a cache miss.
+          touch "$RUNNER_TEMP/disk-freeing"
+          ( sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc; rm -f "$RUNNER_TEMP/disk-freeing" ) >/dev/null 2>&1 &
           docker image prune --all --force
           df -h /
 
-      - name: Build the toolchain image
-        if: ${{ env.DOCS_ONLY != 'true' }}
+      # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
+      # registry, falls through to the local build below.
+      - name: Pull the toolchain image from the registry cache
+        id: tcache
+        if: ${{ env.DOCS_ONLY != 'true' }}   # CUSTOMIZE (#3003)
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
         run: |
+          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
+          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
+          # build step below does not run; a miss builds, as before.
+          if scripts/ci-image-cache.sh pull; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
+
+      - name: Build the toolchain image
+        if: ${{ env.DOCS_ONLY != 'true' && steps.tcache.outputs.hit != 'true' }}   # CUSTOMIZE (#3003)
+        run: |
+          while [ -e "$RUNNER_TEMP/disk-freeing" ]; do sleep 5; done   # the background disk cleanup
           ( umask 077; : > "$RUNNER_TEMP/gomodauth.env" )
           make docker-build-toolchain-image MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
           rm -f "$RUNNER_TEMP/gomodauth.env"
