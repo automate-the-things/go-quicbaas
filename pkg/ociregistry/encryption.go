@@ -256,6 +256,9 @@ func (e *ImageEncryptor) getOrCreateKey(ctx context.Context, keyID string) (*Key
 	switch {
 	case err == nil && keyInfo != nil:
 		return keyInfo, nil
+	case err == nil:
+		// An empty success is not a missing key: never create one on it.
+		return nil, &MessageError{Msg: fmt.Sprintf("registry: look up key %s: KMS returned no key", canon)}
 	case err != nil:
 		var notFound KeyNotFoundError
 		if !errors.As(err, &notFound) {
