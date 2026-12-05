@@ -631,7 +631,18 @@ func (s *BackendDeletionStorage) UpdateDeletionRequest(ctx context.Context, req 
 
 // DeletionTenants returns the tenants a sweep lists one at a time.
 func (s *BackendDeletionStorage) DeletionTenants(ctx context.Context) ([]string, error) {
-	return sweepTenantIDs(ctx, s.tenants)
+	ids, err := sweepTenantIDs(ctx, s.tenants)
+	if err != nil || s.tenants == nil {
+		return ids, err
+	}
+	// The tenant catalog does not list the system tenant, whose accounts
+	// can also ask for erasure: the worker sweeps it too.
+	for _, id := range ids {
+		if id == SystemTenantID {
+			return ids, nil
+		}
+	}
+	return append(ids, SystemTenantID), nil
 }
 
 // UpdateDeletionRequestIf writes req only when cond holds for the stored
