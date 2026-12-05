@@ -230,6 +230,56 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		}
 		return nil, nil
 	},
+	// Turning federated account linking on is administrative: a create or
+	// update that sets allow_linking also needs federation_linking:manage.
+	// The update applies allow_linking only when it is true, so false asks
+	// for nothing more.
+	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.CreateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
+	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.UpdateProviderRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
+		}
+		if r.GetAllowLinking() {
+			return []methodPermission{federationLinkingPermission}, nil
+		}
+		return nil, nil
+	},
+}
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
+
+// RequestFieldPermissions returns the further "resource:action" permissions
+// req's own fields demand for fullMethod (grpcRequestPermissions), on top of
+// the method's own grant. ok is false when fullMethod has no entry. A non-nil
+// error means req is not the type the entry reads; the caller refuses the call.
+// The unified server's module (pkg/apimodule) applies the same table the
+// legacy interceptor does (authorizeGRPCRequestFields).
+func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string, ok bool, err error) {
+	fields, ok := grpcRequestPermissions[fullMethod]
+	if !ok {
+		return nil, false, nil
+	}
+	needed, err := fields(req)
+	if err != nil {
+		return nil, true, err
+	}
+	for _, p := range needed {
+		perms = append(perms, p.resource+":"+p.action)
+	}
+	return perms, true, nil
 }
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
@@ -341,6 +391,14 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
+
+	// ---- quicbaas.iam.v1.AuditService ----
+	// The same permissions REST and MCP require for these verbs (#1751):
+	// GET /api/v1/iam/audit (audit:query), GET /api/v1/iam/audit/{id}
+	// (audit:read) and POST /api/v1/iam/audit (audit_events:record).
+	"/quicbaas.iam.v1.AuditService/QueryAuditEvents": {"audit", "query"},
+	"/quicbaas.iam.v1.AuditService/GetAuditEvent":    {"audit", "read"},
+	"/quicbaas.iam.v1.AuditService/RecordAuditEvent": {"audit_events", "record"},
 
 	// ---- quicbaas.iam.v1.IAMService: built-in role reconciliation ----
 	//
@@ -458,16 +516,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.SessionService/RevokeAllSessions": {"users", "update"},
 	// POST /api/v1/iam/sessions/revoke-others
 	"/quicbaas.iam.v1.SessionService/RevokeOtherSessions": {"users", "update"},
-
-	// ---- quicbaas.iam.v1.AuditService ----
-	//
-	// Each RPC takes the grant its REST twin requires. RecordAuditEvent stays
-	// unmapped, so it is default-denied on the node.
-	//
-	// GET /api/v1/iam/audit
-	"/quicbaas.iam.v1.AuditService/QueryAuditEvents": {"audit", "query"},
-	// GET /api/v1/iam/audit/{id}
-	"/quicbaas.iam.v1.AuditService/GetAuditEvent": {"audit", "read"},
 
 	// ---- quicbaas.iam.v1.PEPService ----
 	//
@@ -1134,7 +1182,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
 	// actually wires — barrier, backup, ceremony, credential, user,
-	// user-auth-factor, timeseries — plus Health (public, above) and Status.
+	// user-auth-factor, timeseries — plus Health (public, above), Status, and
+	// the audit query service registerQRDBService wires next to them.
 	// The KV, MVCC, batch, transaction, collection and index methods dispatch
 	// through the node's registry, and time-series through its scoped
 	// registry. Every other qrdb.v1 method (lease, lock, watch, vector, ...)
@@ -1149,6 +1198,13 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Health is public (see publicGRPCMethods). Status mirrors both qrdb's
 	// AdminStatus entry and the broker's own ClusterStatus mapping.
 	"/qrdb.v1.QRDBService/Status": {"admin", "status"},
+
+	// ---- qrdb.v1.AuditService ----
+	// Query mirrors go-qrdb's own audit:query permission option and the
+	// broker's QueryAuditEvents mapping. go-qrdb confines the query to the
+	// caller's tenant (bound by this interceptor), so the grant reads only
+	// that tenant's events.
+	"/qrdb.v1.AuditService/Query": {"audit", "query"},
 
 	// ---- qrdb.v1.QRDBService: time-series ----
 	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
