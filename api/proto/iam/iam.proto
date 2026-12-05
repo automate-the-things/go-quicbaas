@@ -183,21 +183,21 @@ service IAMService {
   rpc GetActiveImpersonations(GetActiveImpersonationsRequest) returns (ImpersonationSessionList);
 
   // GDPR Consent Management
-  // GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its tenants:create grant.
+  // GrantConsent mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent and takes its users:update grant.
   rpc GrantConsent(GrantConsentRequest) returns (Consent) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:update";
   }
-  // WithdrawConsent mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw and takes its tenants:create grant.
+  // WithdrawConsent mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose}/withdraw and takes its users:update grant.
   rpc WithdrawConsent(WithdrawConsentRequest) returns (WithdrawConsentResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:update";
   }
-  // GetConsent mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} and takes its tenants:read grant.
+  // GetConsent mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consent/{purpose} and takes its users:read grant.
   rpc GetConsent(GetConsentRequest) returns (Consent) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "users:read";
   }
-  // ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its tenants:read grant.
+  // ListUserConsents mirrors REST GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/consents and takes its users:read grant.
   rpc ListUserConsents(ListUserConsentsRequest) returns (ConsentList) {
-      option (qrdb.v1.permission) = "tenants:read";
+      option (qrdb.v1.permission) = "users:read";
   }
 
   // GDPR Data Export
@@ -206,9 +206,9 @@ service IAMService {
   rpc GenerateExport(GenerateExportRequest) returns (UserDataExport);
 
   // GDPR Data Deletion
-  // RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its tenants:create grant.
+  // RequestDeletion mirrors REST POST /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion and takes its users:delete grant.
   rpc RequestDeletion(RequestDeletionRequest) returns (DataDeletionRequest) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "users:delete";
   }
   rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse);
   rpc ProcessDeletion(ProcessDeletionRequest) returns (DeletionSummary);
