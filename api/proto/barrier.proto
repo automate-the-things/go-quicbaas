@@ -123,9 +123,11 @@ message BarrierInitializeRequest {
   // secret is the raw master-key material, carried as bytes end to end.
   bytes secret = 1;
   // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  string so_pin = 2;
+  // bytes so the handler can wipe it.
+  bytes so_pin = 2;
   // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  string user_pin = 3;
+  // bytes so the handler can wipe it.
+  bytes user_pin = 3;
 }
 
 // BarrierUnsealRequest unseals the barrier with a master key.
@@ -160,9 +162,11 @@ message BarrierShamirInitializeRequest {
   int32 threshold = 2;
   int32 total_shares = 3;
   // so_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  string so_pin = 4;
+  // bytes so the handler can wipe it.
+  bytes so_pin = 4;
   // user_pin is forwarded to the barrier facade; accepted only on a never-initialized barrier with no SO PIN set.
-  string user_pin = 5;
+  // bytes so the handler can wipe it.
+  bytes user_pin = 5;
 }
 
 // BarrierShamirInitializeResponse is go-qrdb's share-free answer: each share

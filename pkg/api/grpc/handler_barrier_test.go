@@ -464,19 +464,23 @@ func pinRefusedError() error {
 func TestBarrierServer_InitializeForwardsPINs(t *testing.T) {
 	mock := &mockBarrierService{}
 	srv := newTestBarrierServer(mock)
-	_, err := srv.BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{
-		Secret: []byte("s"), SoPin: "so-1", UserPin: "user-1",
-	})
+	req := &pb.BarrierInitializeRequest{
+		Secret: []byte("s"), SoPin: []byte("so-1"), UserPin: []byte("user-1"),
+	}
+	_, err := srv.BarrierInitialize(context.Background(), req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if mock.gotInit == nil || mock.gotInit.SOPin != "so-1" || mock.gotInit.UserPin != "user-1" {
-		t.Fatalf("facade got %+v, want SOPin so-1 and UserPin user-1", mock.gotInit)
+		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInit != nil)
+	}
+	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
+		t.Fatal("request SoPin/UserPin bytes were not wiped after the call")
 	}
 
 	refusing := &mockBarrierService{initFn: func(context.Context, []byte) error { return pinRefusedError() }}
 	_, err = newTestBarrierServer(refusing).BarrierInitialize(context.Background(), &pb.BarrierInitializeRequest{
-		Secret: []byte("s"), SoPin: "so-1",
+		Secret: []byte("s"), SoPin: []byte("so-1"),
 	})
 	assertGRPCCode(t, err, codes.PermissionDenied)
 }
@@ -484,14 +488,18 @@ func TestBarrierServer_InitializeForwardsPINs(t *testing.T) {
 func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
 	mock := &mockBarrierService{}
 	srv := newTestBarrierServer(mock)
-	_, err := srv.BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
-		Secret: []byte("s"), Threshold: 2, TotalShares: 3, SoPin: "so-2", UserPin: "user-2",
-	})
+	req := &pb.BarrierShamirInitializeRequest{
+		Secret: []byte("s"), Threshold: 2, TotalShares: 3, SoPin: []byte("so-2"), UserPin: []byte("user-2"),
+	}
+	_, err := srv.BarrierShamirInitialize(context.Background(), req)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if mock.gotInitShamir == nil || mock.gotInitShamir.SOPin != "so-2" || mock.gotInitShamir.UserPin != "user-2" {
-		t.Fatalf("facade got %+v, want SOPin so-2 and UserPin user-2", mock.gotInitShamir)
+		t.Fatalf("facade did not get the forwarded SO and user PINs (request seen: %v)", mock.gotInitShamir != nil)
+	}
+	if !allZero(req.GetSoPin()) || !allZero(req.GetUserPin()) {
+		t.Fatal("request SoPin/UserPin bytes were not wiped after the call")
 	}
 
 	refusing := &mockBarrierService{
@@ -500,7 +508,7 @@ func TestBarrierServer_ShamirInitializeForwardsPINs(t *testing.T) {
 		},
 	}
 	_, err = newTestBarrierServer(refusing).BarrierShamirInitialize(context.Background(), &pb.BarrierShamirInitializeRequest{
-		Secret: []byte("s"), Threshold: 2, TotalShares: 3, UserPin: "user-2",
+		Secret: []byte("s"), Threshold: 2, TotalShares: 3, UserPin: []byte("user-2"),
 	})
 	assertGRPCCode(t, err, codes.PermissionDenied)
 }
