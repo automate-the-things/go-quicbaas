@@ -56,9 +56,9 @@ When FIPS mode is enabled (`security.fips_mode: true`), QuicBaaS restricts to FI
 QuicBaaS does not implement a CA. Certificate issuance, profiles, key types,
 key usages and SAN rules are go-xkms's and are documented once there:
 
-- [Certificate Authority — Engineering](../../../go-xkms/docs/certificate-authority/engineering.md)
-- [Certificate types](../../../go-xkms/docs/ca/certificate-types.md)
-- [CA configuration](../../../go-xkms/docs/ca/configuration.md)
+- [Certificate Authority — Engineering](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/engineering.md)
+- [Certificate types](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/certificate-types.md)
+- [CA configuration](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/configuration.md)
 
 Who creates a private key, and where, is QuicBaaS's own rule:
 [key-custody.md](key-custody.md).

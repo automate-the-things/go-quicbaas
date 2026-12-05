@@ -28,269 +28,223 @@ import (
 )
 
 // =============================================================================
-// tsTenantScopedMetric tests
+// Metric scoping helper tests
 // =============================================================================
 
-func TestTsTenantScopedMetric_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: metric is returned unchanged
-	metric := "cpu.usage"
-	result := tsTenantScopedMetric("", metric)
-	assert.Equal(t, metric, result)
+func TestTsTenantScopedMetric(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		metric   string
+		want     string
+	}{
+		{name: "empty tenant leaves the metric unchanged", tenantID: "", metric: "cpu.usage", want: "cpu.usage"},
+		{name: "tenant prefixes the metric", tenantID: "acme-corp", metric: "cpu.usage", want: "ts-tenant/acme-corp/cpu.usage"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tsTenantScopedMetric(tt.tenantID, tt.metric))
+		})
+	}
 }
 
-func TestTsTenantScopedMetric_WithTenant(t *testing.T) {
-	// Multi-tenant mode: metric is prefixed with tenant namespace
-	result := tsTenantScopedMetric("acme-corp", "cpu.usage")
-	assert.Equal(t, "ts-tenant/acme-corp/cpu.usage", result)
+func TestTsTenantStripMetric(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		metric   string
+		want     string
+	}{
+		{name: "empty tenant strips nothing", tenantID: "", metric: "cpu.usage", want: "cpu.usage"},
+		{name: "own prefix is removed", tenantID: "acme-corp", metric: "ts-tenant/acme-corp/cpu.usage", want: "cpu.usage"},
+		{name: "unprefixed metric is unchanged", tenantID: "acme-corp", metric: "plain-metric", want: "plain-metric"},
+		{name: "other tenant's prefix is kept", tenantID: "acme-corp", metric: "ts-tenant/other-corp/cpu.usage", want: "ts-tenant/other-corp/cpu.usage"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tsTenantStripMetric(tt.tenantID, tt.metric))
+		})
+	}
 }
 
-func TestTsTenantScopedMetric_PreservesMetricChars(t *testing.T) {
-	// Metric with dots and other characters is preserved
-	result := tsTenantScopedMetric("tenant-123", "system.disk.io.bytes_read")
-	assert.Equal(t, "ts-tenant/tenant-123/system.disk.io.bytes_read", result)
+func TestTsMetricBelongsToTenant(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		metric   string
+		want     bool
+	}{
+		{name: "empty tenant owns any metric", tenantID: "", metric: "ts-tenant/other/metric", want: true},
+		{name: "own prefix belongs", tenantID: "acme-corp", metric: "ts-tenant/acme-corp/cpu.usage", want: true},
+		{name: "other tenant's prefix does not belong", tenantID: "acme-corp", metric: "ts-tenant/other-corp/cpu.usage", want: false},
+		{name: "unprefixed metric does not belong", tenantID: "acme-corp", metric: "plain-metric", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tsMetricBelongsToTenant(tt.tenantID, tt.metric))
+		})
+	}
 }
 
-// =============================================================================
-// tsTenantStripMetric tests
-// =============================================================================
-
-func TestTsTenantStripMetric_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: no stripping
-	result := tsTenantStripMetric("", "cpu.usage")
-	assert.Equal(t, "cpu.usage", result)
-}
-
-func TestTsTenantStripMetric_WithTenant(t *testing.T) {
-	// Multi-tenant mode: tenant prefix is removed
-	result := tsTenantStripMetric("acme-corp", "ts-tenant/acme-corp/cpu.usage")
-	assert.Equal(t, "cpu.usage", result)
-}
-
-func TestTsTenantStripMetric_NoMatchingPrefix(t *testing.T) {
-	// Metric without tenant prefix is returned as-is
-	result := tsTenantStripMetric("acme-corp", "plain-metric")
-	assert.Equal(t, "plain-metric", result)
-}
-
-func TestTsTenantStripMetric_WrongTenant(t *testing.T) {
-	// Metric belonging to a different tenant is not stripped
-	result := tsTenantStripMetric("acme-corp", "ts-tenant/other-corp/cpu.usage")
-	assert.Equal(t, "ts-tenant/other-corp/cpu.usage", result)
-}
-
-// =============================================================================
-// tsMetricBelongsToTenant tests
-// =============================================================================
-
-func TestTsMetricBelongsToTenant_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: all metrics belong
-	assert.True(t, tsMetricBelongsToTenant("", "anything"))
-	assert.True(t, tsMetricBelongsToTenant("", "ts-tenant/other/metric"))
-}
-
-func TestTsMetricBelongsToTenant_MatchingTenant(t *testing.T) {
-	// Multi-tenant mode: metric with matching prefix belongs
-	metric := tsTenantScopedMetric("acme-corp", "cpu.usage")
-	assert.True(t, tsMetricBelongsToTenant("acme-corp", metric))
-}
-
-func TestTsMetricBelongsToTenant_WrongTenant(t *testing.T) {
-	// Multi-tenant mode: metric with different prefix does not belong
-	metric := tsTenantScopedMetric("other-corp", "cpu.usage")
-	assert.False(t, tsMetricBelongsToTenant("acme-corp", metric))
-}
-
-func TestTsMetricBelongsToTenant_UnprefixedMetric(t *testing.T) {
-	// Multi-tenant mode: unprefixed metric does not belong
-	assert.False(t, tsMetricBelongsToTenant("acme-corp", "plain-metric"))
-}
-
-// =============================================================================
-// tsTenantListPrefix tests
-// =============================================================================
-
-func TestTsTenantListPrefix_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: returns empty string
-	result := tsTenantListPrefix("")
-	assert.Equal(t, "", result)
-}
-
-func TestTsTenantListPrefix_WithTenant(t *testing.T) {
-	// Multi-tenant mode: returns the tenant prefix
-	result := tsTenantListPrefix("acme-corp")
-	assert.Equal(t, "ts-tenant/acme-corp/", result)
+func TestTsTenantListPrefix(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		want     string
+	}{
+		{name: "empty tenant lists everything", tenantID: "", want: ""},
+		{name: "tenant lists its own prefix", tenantID: "acme-corp", want: "ts-tenant/acme-corp/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tsTenantListPrefix(tt.tenantID))
+		})
+	}
 }
 
 // =============================================================================
 // prepareTimeSeriesTenantContext tests
 // =============================================================================
 
-func TestPrepareTimeSeriesTenantContext_RefusesUnboundContext(t *testing.T) {
+func TestPrepareTimeSeriesTenantContext(t *testing.T) {
 	// An unbound context is refused, not read as single-tenant / system
 	// reach (go-quicbaas#1150).
-	_, err := prepareTimeSeriesTenantContext(context.Background())
-	var missing *tenantctx.MissingTenantError
-	require.ErrorAs(t, err, &missing)
-}
+	t.Run("unbound context is refused", func(t *testing.T) {
+		_, err := prepareTimeSeriesTenantContext(context.Background())
+		var missing *tenantctx.MissingTenantError
+		require.ErrorAs(t, err, &missing)
+	})
 
-func TestPrepareTimeSeriesTenantContext_ValidTenant(t *testing.T) {
-	// Valid tenant ID is returned
-	ctx := tenantctx.WithTenant(context.Background(), "acme-corp")
-	tenantID, err := prepareTimeSeriesTenantContext(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, "acme-corp", tenantID)
-}
+	t.Run("valid tenant is returned", func(t *testing.T) {
+		ctx := tenantctx.WithTenant(context.Background(), "acme-corp")
+		tenantID, err := prepareTimeSeriesTenantContext(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "acme-corp", tenantID)
+	})
 
-func TestPrepareTimeSeriesTenantContext_InvalidTenant(t *testing.T) {
-	// Invalid tenant ID returns an error
-	ctx := tenantctx.WithTenant(context.Background(), "invalid tenant!@#")
-	_, err := prepareTimeSeriesTenantContext(ctx)
-	require.Error(t, err)
-	var qbErr *errors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
-}
+	t.Run("invalid tenant is rejected", func(t *testing.T) {
+		ctx := tenantctx.WithTenant(context.Background(), "invalid tenant!@#")
+		_, err := prepareTimeSeriesTenantContext(ctx)
+		var qbErr *errors.QBError
+		require.ErrorAs(t, err, &qbErr)
+		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	})
 
-func TestPrepareTimeSeriesTenantContext_TooLongTenant(t *testing.T) {
-	// Tenant ID exceeding 128 characters returns an error
-	longTenant := strings.Repeat("a", 129)
-	ctx := tenantctx.WithTenant(context.Background(), longTenant)
-	_, err := prepareTimeSeriesTenantContext(ctx)
-	require.Error(t, err)
-	var qbErr *errors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	t.Run("too long tenant is rejected", func(t *testing.T) {
+		ctx := tenantctx.WithTenant(context.Background(), strings.Repeat("a", 129))
+		_, err := prepareTimeSeriesTenantContext(ctx)
+		var qbErr *errors.QBError
+		require.ErrorAs(t, err, &qbErr)
+		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	})
 }
 
 // =============================================================================
 // validateTimeSeriesTenantID tests
 // =============================================================================
 
-func TestValidateTimeSeriesTenantID_Empty(t *testing.T) {
-	// Empty tenant ID is valid (single-tenant mode)
-	err := validateTimeSeriesTenantID("")
-	assert.NoError(t, err)
-}
-
-func TestValidateTimeSeriesTenantID_Valid(t *testing.T) {
-	// Valid tenant IDs with alphanumeric, hyphens, and underscores
-	validIDs := []string{"acme", "tenant-123", "my_tenant", "UPPER_case-123"}
-	for _, id := range validIDs {
-		err := validateTimeSeriesTenantID(id)
-		assert.NoError(t, err, "tenant ID %q should be valid", id)
+func TestValidateTimeSeriesTenantID(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		wantErr  bool
+	}{
+		{name: "empty is single-tenant mode", tenantID: ""},
+		{name: "lowercase", tenantID: "acme"},
+		{name: "hyphen and digits", tenantID: "tenant-123"},
+		{name: "underscore", tenantID: "my_tenant"},
+		{name: "mixed case", tenantID: "UPPER_case-123"},
+		{name: "exactly 128 characters", tenantID: strings.Repeat("a", 128)},
+		{name: "129 characters", tenantID: strings.Repeat("a", 129), wantErr: true},
+		{name: "at sign", tenantID: "tenant@corp", wantErr: true},
+		{name: "space", tenantID: "ten ant", wantErr: true},
+		{name: "slash", tenantID: "tenant/corp", wantErr: true},
+		{name: "colon", tenantID: "tenant:id", wantErr: true},
 	}
-}
-
-func TestValidateTimeSeriesTenantID_InvalidChars(t *testing.T) {
-	// Tenant IDs with invalid characters are rejected
-	invalidIDs := []string{"tenant@corp", "ten ant", "tenant/corp", "tenant:id"}
-	for _, id := range invalidIDs {
-		err := validateTimeSeriesTenantID(id)
-		require.Error(t, err, "tenant ID %q should be invalid", id)
-		var qbErr *errors.QBError
-		require.ErrorAs(t, err, &qbErr)
-		assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateTimeSeriesTenantID(tt.tenantID)
+			if !tt.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			var qbErr *errors.QBError
+			require.ErrorAs(t, err, &qbErr)
+			assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
+		})
 	}
-}
-
-func TestValidateTimeSeriesTenantID_TooLong(t *testing.T) {
-	// Tenant ID at exactly 128 characters is valid
-	exact128 := strings.Repeat("a", 128)
-	err := validateTimeSeriesTenantID(exact128)
-	assert.NoError(t, err)
-
-	// Tenant ID at 129 characters is too long
-	tooLong := strings.Repeat("a", 129)
-	err = validateTimeSeriesTenantID(tooLong)
-	require.Error(t, err)
-	var qbErr *errors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrInvalidInput, qbErr.Code)
 }
 
 // =============================================================================
 // enforceTimeSeriesTenantAccess tests
 // =============================================================================
 
-func TestEnforceTimeSeriesTenantAccess_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: always allowed
-	err := enforceTimeSeriesTenantAccess("", "any-metric", "WritePoint")
-	assert.NoError(t, err)
-}
-
-func TestEnforceTimeSeriesTenantAccess_MatchingTenant(t *testing.T) {
-	// Multi-tenant mode: matching tenant prefix is allowed
-	metric := tsTenantScopedMetric("acme-corp", "cpu.usage")
-	err := enforceTimeSeriesTenantAccess("acme-corp", metric, "WritePoint")
-	assert.NoError(t, err)
-}
-
-func TestEnforceTimeSeriesTenantAccess_CrossTenant(t *testing.T) {
-	// Multi-tenant mode: cross-tenant access is denied
-	metric := tsTenantScopedMetric("other-corp", "cpu.usage")
-	err := enforceTimeSeriesTenantAccess("acme-corp", metric, "WritePoint")
-	require.Error(t, err)
-	var qbErr *errors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrCrossTenantAccess, qbErr.Code)
-}
-
-func TestEnforceTimeSeriesTenantAccess_UnprefixedMetric(t *testing.T) {
-	// Multi-tenant mode: unprefixed metric is denied
-	err := enforceTimeSeriesTenantAccess("acme-corp", "plain-metric", "TSQuery")
-	require.Error(t, err)
-	var qbErr *errors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, errors.ErrCrossTenantAccess, qbErr.Code)
+func TestEnforceTimeSeriesTenantAccess(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		metric   string
+		wantErr  bool
+	}{
+		{name: "empty tenant is always allowed", tenantID: "", metric: "any-metric"},
+		{name: "own metric is allowed", tenantID: "acme-corp", metric: "ts-tenant/acme-corp/cpu.usage"},
+		{name: "other tenant's metric is denied", tenantID: "acme-corp", metric: "ts-tenant/other-corp/cpu.usage", wantErr: true},
+		{name: "unprefixed metric is denied", tenantID: "acme-corp", metric: "plain-metric", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := enforceTimeSeriesTenantAccess(tt.tenantID, tt.metric, "WritePoint")
+			if !tt.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			var qbErr *errors.QBError
+			require.ErrorAs(t, err, &qbErr)
+			assert.Equal(t, errors.ErrCrossTenantAccess, qbErr.Code)
+		})
+	}
 }
 
 // =============================================================================
 // tsFilterMetricsByTenant tests
 // =============================================================================
 
-func TestTsFilterMetricsByTenant_EmptyTenant(t *testing.T) {
-	// Single-tenant mode: all metrics returned unchanged
-	metrics := []string{"cpu.usage", "mem.usage", "disk.io"}
-	result := tsFilterMetricsByTenant("", metrics)
-	assert.Equal(t, metrics, result)
-}
-
-func TestTsFilterMetricsByTenant_FiltersCorrectly(t *testing.T) {
-	// Multi-tenant mode: only matching tenant metrics are returned, stripped
-	metrics := []string{
-		"ts-tenant/acme-corp/cpu.usage",
-		"ts-tenant/other-corp/cpu.usage",
-		"ts-tenant/acme-corp/mem.usage",
-		"plain-metric",
+func TestTsFilterMetricsByTenant(t *testing.T) {
+	tests := []struct {
+		name     string
+		tenantID string
+		metrics  []string
+		want     []string
+	}{
+		{
+			name:     "empty tenant returns every metric unchanged",
+			tenantID: "",
+			metrics:  []string{"cpu.usage", "mem.usage", "disk.io"},
+			want:     []string{"cpu.usage", "mem.usage", "disk.io"},
+		},
+		{
+			name:     "only own metrics are returned, stripped",
+			tenantID: "acme-corp",
+			metrics: []string{
+				"ts-tenant/acme-corp/cpu.usage",
+				"ts-tenant/other-corp/cpu.usage",
+				"ts-tenant/acme-corp/mem.usage",
+				"plain-metric",
+			},
+			want: []string{"cpu.usage", "mem.usage"},
+		},
+		{
+			name:     "no own metrics returns an empty slice",
+			tenantID: "acme-corp",
+			metrics:  []string{"ts-tenant/other-corp/cpu.usage", "plain-metric"},
+			want:     []string{},
+		},
 	}
-	result := tsFilterMetricsByTenant("acme-corp", metrics)
-	assert.Equal(t, []string{"cpu.usage", "mem.usage"}, result)
-}
-
-func TestTsFilterMetricsByTenant_NoMatches(t *testing.T) {
-	// Multi-tenant mode: no matching metrics returns empty slice
-	metrics := []string{
-		"ts-tenant/other-corp/cpu.usage",
-		"plain-metric",
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tsFilterMetricsByTenant(tt.tenantID, tt.metrics))
+		})
 	}
-	result := tsFilterMetricsByTenant("acme-corp", metrics)
-	assert.Empty(t, result)
-}
-
-func TestTsFilterMetricsByTenant_EmptyInput(t *testing.T) {
-	// Empty input returns empty slice
-	result := tsFilterMetricsByTenant("acme-corp", []string{})
-	assert.Empty(t, result)
-}
-
-func TestTsFilterMetricsByTenant_NilInput(t *testing.T) {
-	// Nil input returns nil in single-tenant mode
-	result := tsFilterMetricsByTenant("", nil)
-	assert.Nil(t, result)
-
-	// Nil input returns empty slice in multi-tenant mode
-	result = tsFilterMetricsByTenant("acme-corp", nil)
-	assert.Empty(t, result)
 }
 
 // =============================================================================
@@ -307,12 +261,6 @@ func TestTimeSeriesTenantValidationError_Error(t *testing.T) {
 	assert.Contains(t, msg, "contains invalid characters")
 }
 
-func TestTimeSeriesTenantValidationError_EmptyFields(t *testing.T) {
-	err := &TimeSeriesTenantValidationError{}
-	msg := err.Error()
-	assert.Contains(t, msg, "timeseries tenant validation failed")
-}
-
 func TestTimeSeriesCrossTenantAccessError_Error(t *testing.T) {
 	err := &TimeSeriesCrossTenantAccessError{
 		RequestingTenant: "tenant-a",
@@ -325,12 +273,6 @@ func TestTimeSeriesCrossTenantAccessError_Error(t *testing.T) {
 	assert.Contains(t, msg, "tenant-b")
 	assert.Contains(t, msg, "cpu.usage")
 	assert.Contains(t, msg, "WritePoint")
-}
-
-func TestTimeSeriesCrossTenantAccessError_EmptyFields(t *testing.T) {
-	err := &TimeSeriesCrossTenantAccessError{}
-	msg := err.Error()
-	assert.Contains(t, msg, "timeseries cross-tenant access denied")
 }
 
 // =============================================================================

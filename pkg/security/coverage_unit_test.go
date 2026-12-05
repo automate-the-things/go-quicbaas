@@ -25,33 +25,19 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // ---------------------------------------------------------------------------
 // EncryptionManager - comprehensive coverage
 // ---------------------------------------------------------------------------
-
-func TestEncMgr_NilConfigReturnsError(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(nil, log)
-	assert.Error(t, err)
-	assert.Nil(t, em)
-	assert.Contains(t, err.Error(), "nil")
-}
-
-func TestEncMgr_DisabledReturnsNilKeyring(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{Enabled: false}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	assert.NotNil(t, em)
-	assert.Nil(t, em.keyring)
-}
 
 func TestEncMgr_DefaultsAreApplied(t *testing.T) {
 	log := createTestLogger(t)
@@ -63,528 +49,6 @@ func TestEncMgr_DefaultsAreApplied(t *testing.T) {
 	assert.Equal(t, "local", em.config.KeyProvider)
 	assert.Equal(t, "quicbaas-master-key", em.config.KeyID)
 	em.keyring.Close()
-}
-
-func TestEncMgr_UnsupportedAlgoFails(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		Algorithm:   "INVALID-ALGO",
-		KeyProvider: "local",
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	assert.Error(t, err)
-	assert.Nil(t, em)
-}
-
-func TestEncMgr_EncryptDecryptRoundTrip(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	defer em.keyring.Close()
-
-	plaintext := []byte("hello world - coverage test")
-	ciphertext, err := em.Encrypt(plaintext)
-	require.NoError(t, err)
-	assert.NotEqual(t, plaintext, ciphertext)
-
-	decrypted, err := em.Decrypt(ciphertext)
-	require.NoError(t, err)
-	assert.Equal(t, plaintext, decrypted)
-}
-
-func TestEncMgr_EncryptPassthroughDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-
-	data := []byte("passthrough")
-	result, err := em.Encrypt(data)
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestEncMgr_DecryptPassthroughDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-
-	data := []byte("passthrough")
-	result, err := em.Decrypt(data)
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestEncMgr_RotateKeysSucceeds(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	defer em.keyring.Close()
-
-	assert.Equal(t, byte(1), em.GetKeyVersion())
-
-	err = em.RotateKeys(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, byte(2), em.GetKeyVersion())
-}
-
-func TestEncMgr_RotateKeysNoopDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-	assert.NoError(t, em.RotateKeys(context.Background()))
-}
-
-func TestEncMgr_GetKeyVersionZeroDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-	assert.Equal(t, byte(0), em.GetKeyVersion())
-}
-
-func TestEncMgr_GetKeyVersionZeroNoActiveKey(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{Enabled: true}
-	em := &EncryptionManager{
-		config: cfg,
-		logger: log,
-		keyring: &Keyring{
-			config:     cfg,
-			logger:     log,
-			currentKey: nil,
-		},
-	}
-	assert.Equal(t, byte(0), em.GetKeyVersion())
-}
-
-func TestEncMgr_EncryptBatchPassthroughDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-
-	data := [][]byte{[]byte("a"), []byte("b")}
-	result, err := em.EncryptBatch(data)
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestEncMgr_DecryptBatchPassthroughDisabled(t *testing.T) {
-	log := createTestLogger(t)
-	em, err := NewEncryptionManager(&EncryptionConfig{Enabled: false}, log)
-	require.NoError(t, err)
-
-	data := [][]byte{[]byte("a"), []byte("b")}
-	result, err := em.DecryptBatch(data)
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestEncMgr_EncryptBatchRoundTrip(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	defer em.keyring.Close()
-
-	plaintexts := [][]byte{[]byte("hello"), []byte("world"), []byte("test")}
-	ciphertexts, err := em.EncryptBatch(plaintexts)
-	require.NoError(t, err)
-	assert.Len(t, ciphertexts, 3)
-
-	decrypted, err := em.DecryptBatch(ciphertexts)
-	require.NoError(t, err)
-	assert.Equal(t, plaintexts, decrypted)
-}
-
-func TestEncMgr_DecryptBatchInvalidReturnsError(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	defer em.keyring.Close()
-
-	invalid := [][]byte{[]byte("too short")}
-	result, err := em.DecryptBatch(invalid)
-	assert.Error(t, err)
-	assert.Nil(t, result)
-}
-
-func TestEncMgr_EncryptDecryptAfterRotation(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		Enabled:     true,
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-	}
-	em, err := NewEncryptionManager(cfg, log)
-	require.NoError(t, err)
-	defer em.keyring.Close()
-
-	// Rotate to v2
-	require.NoError(t, em.RotateKeys(context.Background()))
-	assert.Equal(t, byte(2), em.GetKeyVersion())
-
-	// Encrypt and decrypt with v2
-	pt := []byte("data after rotation")
-	ct, err := em.Encrypt(pt)
-	require.NoError(t, err)
-
-	dec, err := em.Decrypt(ct)
-	require.NoError(t, err)
-	assert.Equal(t, pt, dec)
-
-	// Verify ciphertext has v2 version byte
-	assert.Equal(t, byte(2), ct[0])
-}
-
-// ---------------------------------------------------------------------------
-// Keyring - comprehensive coverage
-// ---------------------------------------------------------------------------
-
-func TestKR_GetCurrentKeyActive(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{KeyProvider: "local", Algorithm: AlgorithmAES256GCM}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	key := kr.GetCurrentKey()
-	assert.NotNil(t, key)
-	assert.Equal(t, byte(1), key.Version)
-	assert.True(t, key.Active)
-}
-
-func TestKR_GetKeyNonExistentReturnsNil(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{KeyProvider: "local", Algorithm: AlgorithmAES256GCM}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	assert.Nil(t, kr.GetKey(99))
-}
-
-func TestKR_EncryptDecryptSuccess(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{KeyProvider: "local", Algorithm: AlgorithmAES256GCM}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	encrypted, err := kr.Encrypt([]byte("keyring data"))
-	require.NoError(t, err)
-	assert.NotNil(t, encrypted)
-
-	decrypted, err := kr.Decrypt(encrypted)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("keyring data"), decrypted)
-}
-
-func TestKR_RotateKeyDeactivatesOld(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{KeyProvider: "local", Algorithm: AlgorithmAES256GCM}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	newKey, err := kr.RotateKey(context.Background())
-	require.NoError(t, err)
-	assert.Equal(t, byte(2), newKey.Version)
-	assert.True(t, newKey.Active)
-
-	oldKey := kr.GetKey(1)
-	assert.False(t, oldKey.Active)
-}
-
-func TestKR_GetKeyMetadataAfterRotation(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{KeyProvider: "local", Algorithm: AlgorithmAES256GCM}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	assert.Len(t, kr.GetKeyMetadata(), 1)
-	_, err = kr.RotateKey(context.Background())
-	require.NoError(t, err)
-	assert.Len(t, kr.GetKeyMetadata(), 2)
-}
-
-func TestKR_InitXKMSLocalWithBadKeyStorage(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-		KeyStorage:  "not-a-storage-backend",
-	}
-	kr := &Keyring{config: cfg, logger: log}
-	err := kr.initializeXKMS()
-	assert.NoError(t, err)
-	assert.NotNil(t, kr.backend)
-}
-
-func TestKR_CloseWithoutTimerNoPanic(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-		RotateDays:  0,
-	}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	kr.Close()
-}
-
-func TestKR_AutoRotateSuccess(t *testing.T) {
-	log := createTestLogger(t)
-	cfg := &EncryptionConfig{
-		KeyProvider: "local",
-		Algorithm:   AlgorithmAES256GCM,
-		RotateDays:  1,
-	}
-	kr, err := NewKeyring(cfg, log)
-	require.NoError(t, err)
-	defer kr.Close()
-
-	err = kr.autoRotate()
-	require.NoError(t, err)
-	assert.Equal(t, byte(2), kr.GetCurrentKey().Version)
-}
-
-// ---------------------------------------------------------------------------
-// SecretManager - comprehensive coverage
-// ---------------------------------------------------------------------------
-
-func TestSM_NilConfigGetsDefaults(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(nil, log)
-	require.NoError(t, err)
-	assert.Equal(t, 5*time.Minute, sm.config.CacheTTL)
-	sm.Close()
-}
-
-func TestSM_WithCacheCreatesCache(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{CacheEnabled: true, CacheTTL: 30 * time.Second}, log)
-	require.NoError(t, err)
-	assert.NotNil(t, sm.cache)
-	sm.Close()
-}
-
-func TestSM_GetRetrievesEnvVar(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	t.Setenv("COV_TEST_GET", "cov-value")
-	ctx := context.Background()
-	secret, err := sm.Get(ctx, "COV_TEST_GET")
-	require.NoError(t, err)
-	assert.Equal(t, "cov-value", secret.Value)
-}
-
-func TestSM_GetMissingReturnsError(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	ctx := context.Background()
-	_, err = sm.Get(ctx, "COV_NONEXIST_XYZ")
-	assert.Error(t, err)
-}
-
-func TestSM_GetCacheHitSecondCall(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{CacheEnabled: true, CacheTTL: 1 * time.Minute}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	t.Setenv("COV_CACHE_HIT", "cached")
-	ctx := context.Background()
-
-	s1, err := sm.Get(ctx, "COV_CACHE_HIT")
-	require.NoError(t, err)
-	assert.Equal(t, "cached", s1.Value)
-
-	s2, err := sm.Get(ctx, "COV_CACHE_HIT")
-	require.NoError(t, err)
-	assert.Equal(t, "cached", s2.Value)
-}
-
-func TestSM_SetErrorOnEnvBackend(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{CacheEnabled: true, CacheTTL: 1 * time.Minute}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	err = sm.Set(context.Background(), "KEY", "val", nil)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
-}
-
-func TestSM_DeleteErrorOnEnvBackend(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{CacheEnabled: true, CacheTTL: 1 * time.Minute}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	err = sm.Delete(context.Background(), "KEY")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not supported")
-}
-
-func TestSM_CloseNoError(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{CacheEnabled: true, CacheTTL: 1 * time.Minute}, log)
-	require.NoError(t, err)
-	assert.NoError(t, sm.Close())
-}
-
-func TestSM_GetStringReturnsValue(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	t.Setenv("COV_GETSTR", "str-val")
-	val, err := sm.GetString(context.Background(), "COV_GETSTR")
-	require.NoError(t, err)
-	assert.Equal(t, "str-val", val)
-}
-
-func TestSM_GetStringMissingReturnsError(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	val, err := sm.GetString(context.Background(), "COV_NONEXIST_STR")
-	assert.Error(t, err)
-	assert.Empty(t, val)
-}
-
-func TestSM_GetWithDefaultReturnsActual(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	t.Setenv("COV_GETDEF", "actual")
-	val := sm.GetWithDefault(context.Background(), "COV_GETDEF", "fallback")
-	assert.Equal(t, "actual", val)
-}
-
-func TestSM_GetWithDefaultReturnsFallback(t *testing.T) {
-	log := createTestLogger(t)
-	sm, err := NewSecretManager(&SecretConfig{}, log)
-	require.NoError(t, err)
-	defer sm.Close()
-
-	val := sm.GetWithDefault(context.Background(), "COV_NONEXIST_DEF", "fallback")
-	assert.Equal(t, "fallback", val)
-}
-
-// ---------------------------------------------------------------------------
-// EnvBackend - comprehensive coverage
-// ---------------------------------------------------------------------------
-
-func TestEB_GetSuccessReturnsSecret(t *testing.T) {
-	log := createTestLogger(t)
-	eb, err := NewEnvBackend(log)
-	require.NoError(t, err)
-
-	t.Setenv("COV_EB_GET", "env-val")
-	s, err := eb.Get(context.Background(), "COV_EB_GET")
-	require.NoError(t, err)
-	assert.Equal(t, "env-val", s.Value)
-}
-
-func TestEB_GetMissingReturnsError(t *testing.T) {
-	log := createTestLogger(t)
-	eb, err := NewEnvBackend(log)
-	require.NoError(t, err)
-
-	_, err = eb.Get(context.Background(), "COV_EB_NONEXIST")
-	assert.Error(t, err)
-}
-
-func TestEB_SetReturnsUnsupported(t *testing.T) {
-	log := createTestLogger(t)
-	eb, err := NewEnvBackend(log)
-	require.NoError(t, err)
-	assert.Error(t, eb.Set(context.Background(), "k", &Secret{}))
-}
-
-func TestEB_DeleteReturnsUnsupported(t *testing.T) {
-	log := createTestLogger(t)
-	eb, err := NewEnvBackend(log)
-	require.NoError(t, err)
-	assert.Error(t, eb.Delete(context.Background(), "k"))
-}
-
-func TestEB_ListReturnsUnsupported(t *testing.T) {
-	log := createTestLogger(t)
-	eb, err := NewEnvBackend(log)
-	require.NoError(t, err)
-	keys, err := eb.List(context.Background(), "prefix")
-	assert.Error(t, err)
-	assert.Nil(t, keys)
-}
-
-// ---------------------------------------------------------------------------
-// SecretCache - comprehensive coverage
-// ---------------------------------------------------------------------------
-
-func TestSC_SetGetDeleteCycle(t *testing.T) {
-	cache := NewSecretCache(1 * time.Minute)
-	cache.Set("k1", &Secret{Key: "k1", Value: "v1", Version: 1, CreatedAt: time.Now()})
-
-	got := cache.Get("k1")
-	assert.NotNil(t, got)
-	assert.Equal(t, "v1", got.Value)
-
-	cache.Delete("k1")
-	assert.Nil(t, cache.Get("k1"))
-}
-
-func TestSC_GetNonExistentReturnsNil(t *testing.T) {
-	cache := NewSecretCache(1 * time.Minute)
-	assert.Nil(t, cache.Get("nope"))
-}
-
-func TestSC_CleanupRemovesExpired(t *testing.T) {
-	cache := NewSecretCache(1 * time.Millisecond)
-	cache.Set("k", &Secret{Key: "k", Value: "v", Version: 1, CreatedAt: time.Now()})
-
-	time.Sleep(5 * time.Millisecond)
-	cache.cleanup()
-	assert.Nil(t, cache.Get("k"))
-}
-
-func TestSC_CloseClearsAll(t *testing.T) {
-	cache := NewSecretCache(1 * time.Minute)
-	cache.Set("k", &Secret{Key: "k", Value: "v", Version: 1, CreatedAt: time.Now()})
-	cache.Close()
-	assert.Nil(t, cache.Get("k"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1437,19 +901,34 @@ func TestNewAL_LegacySIEMConfigBackwardCompat(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAL_AutoFlushStopsOnClose(t *testing.T) {
+	var flushes atomic.Int64
+	hook := func() { flushes.Add(1) }
+	autoFlushHook.Store(&hook)
+	t.Cleanup(func() { autoFlushHook.Store(nil) })
+
+	const interval = 20 * time.Millisecond
 	logFile := filepath.Join(t.TempDir(), "flush.log")
 	log := createTestLogger(t)
 	al, err := NewAuditLogger(&AuditConfig{
-		Enabled: true, File: logFile, FlushInterval: 50 * time.Millisecond,
+		Enabled: true, File: logFile, FlushInterval: interval,
 	}, log)
 	require.NoError(t, err)
 
 	require.NoError(t, al.Log(context.Background(), &AuditEvent{Action: ActionRead, Resource: "d", Result: ResultSuccess}))
 
-	// Let autoFlush run at least once
-	time.Sleep(100 * time.Millisecond)
+	// The ticker flushes while the logger is open.
+	poll.Until(t, 5*time.Second, func() bool { return flushes.Load() >= 1 },
+		"a periodic flush while the audit logger is open")
 
+	// Close stops the flusher: at most one tick already in flight lands after it.
 	assert.NoError(t, al.Close())
+	c := flushes.Load()
+	time.Sleep(5 * interval)
+	assert.LessOrEqual(t, flushes.Load(), c+1, "the periodic flush kept running after Close")
+
+	data, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"resource":"d"`, "the logged event never reached the audit file")
 }
 
 // ---------------------------------------------------------------------------

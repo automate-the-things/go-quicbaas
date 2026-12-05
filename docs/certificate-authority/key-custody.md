@@ -21,7 +21,7 @@ exactly one file, checked by the build.
 
 go-xkms cannot hand back a private key, on any backend; its keystore custody is
 documented in
-[Key Management — Architecture](../../../go-xkms/docs/key-management/architecture.md).
+[Key Management — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md).
 So
 `TrustedCA.IssueCertificate` returns `IssuedCertificate.PrivateKeyPEM` as
 `nil` — always. That is pinned by

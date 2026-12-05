@@ -5,9 +5,9 @@
 
 The `ca`, `acme` and `trust` verbs reach go-xkms services. What a CA, ACME or
 trust operation does is documented once, in go-xkms:
-[CA CLI](../../../go-xkms/docs/certificate-authority/cli.md),
-[ACME CLI](../../../go-xkms/docs/acme-issuance/cli.md),
-[Trust Bootstrap CLI](../../../go-xkms/docs/trust-bootstrap/cli.md). This page
+[CA CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/cli.md),
+[ACME CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/cli.md),
+[Trust Bootstrap CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/cli.md). This page
 lists only the QuicBaaS verbs, their flags and their transports.
 
 > **Being removed.** The `ca` and `acme` verbs run today on QuicBaaS's own
@@ -138,7 +138,7 @@ quicbaas ca revoke 0x7a4f3c1d           # 0x prefix accepted
 
 The serial is the hex-encoded big-integer serial returned by `issue`
 or `list`. Revocation and CRL publication are go-xkms behaviour; see its
-[CA user guide](../../../go-xkms/docs/certificate-authority/user.md).
+[CA user guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md).
 
 Output (table form):
 
@@ -206,8 +206,8 @@ matrix):
 
 ACME verbs against the active QuicBaaS daemon. ACME itself (orders,
 challenges, `enroll-01`, renewal) is go-xkms's: see
-[ACME Issuance — CLI](../../../go-xkms/docs/acme-issuance/cli.md) and its
-[user guide](../../../go-xkms/docs/acme-issuance/user.md).
+[ACME Issuance — CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/cli.md) and its
+[user guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/user.md).
 
 > **Being removed.** These verbs drive QuicBaaS's own `/api/v1/acme/*` control
 > verbs and ACME handling, a parallel implementation removed on the owner's
@@ -275,8 +275,8 @@ bundle, i.e. `Security().Trust().Bootstrap()`) is **not** duplicated here — it
 has a canonical home at `quicbaas bootstrap`. This tree covers
 the three server-side trust-artifact verbs only. What DANE publication,
 cross-signed roots and AIA import do is go-xkms behaviour, documented in its
-[DANE](../../../go-xkms/docs/ca/dane.md) and
-[Trust Bootstrap](../../../go-xkms/docs/trust-bootstrap/architecture.md) pages.
+[DANE](https://github.com/automate-the-things/go-xkms/blob/main/docs/ca/dane.md) and
+[Trust Bootstrap](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/architecture.md) pages.
 
 Source: [`cmd/quicbaas/trust.go`](../../cmd/quicbaas/trust.go).
 

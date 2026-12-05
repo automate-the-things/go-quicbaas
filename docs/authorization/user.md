@@ -4,9 +4,9 @@
 > Task-oriented usage, in the order tasks are done. Feature folder: `docs/authorization/`.
 
 Roles, permissions and the decision itself are go-qrdb's. Read
-[go-qrdb roles](../../../go-qrdb/docs/auth/roles.md) for the built-in roles and
+[go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md) for the built-in roles and
 what each may do, and the
-[ABAC decorator](../../../go-qrdb/docs/auth/abac.md) for how a policy changes a
+[ABAC decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md) for how a policy changes a
 role-based decision. A request is decided within the tenant named by the
 caller's OU.
 
@@ -23,7 +23,7 @@ A custom role is created with `quicbaas iam role create`. Every role verb is in
 ## 2. Write a tenant ABAC policy
 
 A policy is a YAML document in go-qrdb's
-[policy schema](../../../go-qrdb/docs/auth/abac.md#policy-schema).
+[policy schema](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#policy-schema).
 The CLI applies it to the tenant named in `metadata.tenant`. Validate it
 before applying it:
 

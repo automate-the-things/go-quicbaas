@@ -4,9 +4,9 @@
 > Every verb and flag. Feature folder: `docs/kms/`.
 
 Key management and crypto operations are go-xkms's, and their CLI is
-documented there: [Key Management — CLI](../../../go-xkms/docs/key-management/cli.md),
-[Symmetric Encryption & AEAD — CLI](../../../go-xkms/docs/symmetric-aead/cli.md),
-[Signing — CLI](../../../go-xkms/docs/signing/cli.md). This page lists only the
+documented there: [Key Management — CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/cli.md),
+[Symmetric Encryption & AEAD — CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/symmetric-aead/cli.md),
+[Signing — CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/signing/cli.md). This page lists only the
 QuicBaaS verbs, their flags and the SDK calls behind them.
 
 > **Being removed.** `quicbaas kms` and `quicbaas crypto` drive QuicBaaS's own
@@ -46,7 +46,7 @@ over the configured transport; the route and permission for each call are in
 [`quicbaas dek`](../data-encryption-keys/cli.md).
 
 AEAD usage limits (`key set-safety`, `safety check`, `safety report`) are
-go-xkms's: [AEAD bytes tracking](../../../go-xkms/docs/configuration/aead-bytes-tracking.md).
+go-xkms's: [AEAD bytes tracking](https://github.com/automate-the-things/go-xkms/blob/main/docs/configuration/aead-bytes-tracking.md).
 
 ```bash
 quicbaas kms key generate prod/api-key --algorithm AES-256-GCM

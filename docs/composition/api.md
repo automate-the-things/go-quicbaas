@@ -42,7 +42,7 @@ go-xkms's. Their routes and MCP tools are in the
 The gRPC `quicbaas.piv.v1.PIVService` (`pkg/api/grpc/server_piv.go`) and the
 `xkms.piv.*` MCP tools forward to go-xkms's PIV service
 (`xkmstransport.PIVService`). Slots, algorithms, request types and errors:
-[PIV Smart Card — API](../../../go-xkms/docs/piv-smartcard/api.md).
+[PIV Smart Card — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/api.md).
 
 | gRPC method | Permission |
 |-------------|------------|
@@ -57,7 +57,7 @@ The gRPC `quicbaas.piv.v1.PIVService` (`pkg/api/grpc/server_piv.go`) and the
 go-xkms relying-party service per tenant (go-xkms runs exactly one) and
 wraps each in go-xkms's FIDO2 servicer adapter. The verbs take go-xkms's wire
 types (`xkmstransport.BeginRegistrationRequest`, …). For the ceremonies, see
-[WebAuthn Relying Party — API](../../../go-xkms/docs/webauthn/api.md).
+[WebAuthn Relying Party — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/api.md).
 
 ```go
 type FIDO2Service interface {
@@ -94,7 +94,7 @@ attestation and records the credential and its attestation level.
 ## Certificate Authority (CA)
 
 The CA is go-xkms's:
-[Certificate Authority — API](../../../go-xkms/docs/certificate-authority/api.md).
+[Certificate Authority — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md).
 QuicBaaS serves it through `pkg/server/ca_service.go` (`NewCAService`, an
 adapter over go-xkms's `TrustedCA` returning `xkmstransport.CAService`), and
 `pkg/service/ca.go` declares a local `CAService` interface that
@@ -105,7 +105,7 @@ service and CA adapters give way to a re-export of the go-xkms `CAService`
 ## PIN Management
 
 PIN management is go-xkms's:
-[PIN Management — API](../../../go-xkms/docs/pin-management/api.md). The SDK
+[PIN Management — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/pin-management/api.md). The SDK
 re-exports the interface as `XKMSPINService` (`sdk/go/services.go`). The
 `PINService` interface and its types in `pkg/service/pin.go` are not
 implemented or referenced anywhere.
@@ -422,7 +422,7 @@ go-trusted-platform needs no private copy: `State`, `ClearForReprovision`,
 `TrustedPlatformModule`, the software verifier side
 (`ActivationKeyName`, `NewCredentialChallenge`) and the `ErrTPM*` sentinels.
 The aliases add no behaviour; what each verb does is documented in go-xkms:
-[TPM 2.0 — API](../../../go-xkms/docs/tpm2/api.md), section "Provisioning
+[TPM 2.0 — API](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md), section "Provisioning
 state, reprovisioning, and an EK credential challenge without a TPM".
 
 ### Trust resolver SDK re-exports and quicbaasd trust: config (Phase C)

@@ -10,9 +10,9 @@ CLI verbs, the permissions and the transports that reach them.
 
 | To learn about | Read (go-xkms) |
 |---|---|
-| Issuing, checking and revoking certificates; CRLs; profiles | [Certificate Authority — User Guide](../../../go-xkms/docs/certificate-authority/user.md) |
-| Getting a certificate over ACME (RFC 8555, `enroll-01`) | [ACME Issuance — User Guide](../../../go-xkms/docs/acme-issuance/user.md) |
-| Getting the trust bundle safely before you trust the server | [Trust Bootstrap — User Guide](../../../go-xkms/docs/trust-bootstrap/user.md) |
+| Issuing, checking and revoking certificates; CRLs; profiles | [Certificate Authority — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/user.md) |
+| Getting a certificate over ACME (RFC 8555, `enroll-01`) | [ACME Issuance — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/user.md) |
+| Getting the trust bundle safely before you trust the server | [Trust Bootstrap — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/user.md) |
 
 > **Being removed.** The `ca` and `acme` verbs below still run on QuicBaaS's
 > own certificate service and its own `/api/v1/certificate` and

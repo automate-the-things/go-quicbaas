@@ -5,9 +5,9 @@
 
 Keys, algorithms, backends, rotation and AEAD safety limits are go-xkms's and
 are documented there:
-[Key Management — User Guide](../../../go-xkms/docs/key-management/user.md),
-[Symmetric Encryption & AEAD — User Guide](../../../go-xkms/docs/symmetric-aead/user.md),
-[Backends](../../../go-xkms/docs/backends/README.md). This page covers only
+[Key Management — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/user.md),
+[Symmetric Encryption & AEAD — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/symmetric-aead/user.md),
+[Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md). This page covers only
 switching the KMS on in QuicBaaS and reaching it through the `quicbaas` CLI.
 
 > **Being removed.** `quicbaas kms` and `quicbaas crypto` drive QuicBaaS's own

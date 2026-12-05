@@ -2322,11 +2322,18 @@ func (al *AuditLogger) autoFlush() {
 		select {
 		case <-ticker.C:
 			_ = al.Flush() // Ignore flush error during periodic flush
+			if hook := autoFlushHook.Load(); hook != nil {
+				(*hook)()
+			}
 		case <-al.shutdown:
 			return
 		}
 	}
 }
+
+// autoFlushHook, when set, runs after each periodic flush. It is nil in
+// production; tests set it to observe the ticker's flush.
+var autoFlushHook atomic.Pointer[func()]
 
 // Flush flushes any buffered audit logs.
 func (al *AuditLogger) Flush() error {

@@ -10,13 +10,13 @@ can live in (software, TPM 2.0, PKCS#11, AWS KMS, GCP KMS, Azure Key Vault,
 HashiCorp Vault, post-quantum) belong to go-xkms. Their design is documented
 there:
 
-- [Key Management — Architecture](../../../go-xkms/docs/key-management/architecture.md):
+- [Key Management — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/architecture.md):
   the composite keystore, key identifiers, backend registry and data flow
-- [Crypto Backends — Architecture](../../../go-xkms/docs/crypto-backends/architecture.md):
+- [Crypto Backends — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/crypto-backends/architecture.md):
   the `Backend` contract and each backend's declared capabilities
-- [Symmetric Encryption & AEAD — Architecture](../../../go-xkms/docs/symmetric-aead/architecture.md):
+- [Symmetric Encryption & AEAD — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/symmetric-aead/architecture.md):
   symmetric keys, cipher modes and AEAD nonce and byte limits
-- [Signing — Architecture](../../../go-xkms/docs/signing/architecture.md)
+- [Signing — Architecture](https://github.com/automate-the-things/go-xkms/blob/main/docs/signing/architecture.md)
 
 QuicBaaS re-exports the KMS through `sdk/go` on every transport
 ([SPEC](../SPEC.md) row `kms`).
@@ -71,8 +71,8 @@ does not document that implementation's internals as the product.
 ## Build tags
 
 Which go-xkms backends are compiled in is a build decision; what each backend
-does is go-xkms's ([Build system](../../../go-xkms/docs/configuration/build-system.md),
-[Backends](../../../go-xkms/docs/backends/README.md)). QuicBaaS maps each tag
+does is go-xkms's ([Build system](https://github.com/automate-the-things/go-xkms/blob/main/docs/configuration/build-system.md),
+[Backends](https://github.com/automate-the-things/go-xkms/blob/main/docs/backends/README.md)). QuicBaaS maps each tag
 to a Makefile variable:
 
 | Tag | Backend | Makefile variable |
@@ -102,7 +102,7 @@ A backend configured but not compiled in fails daemon start with a typed
 `ServiceConfig.KMSRotationScanInterval` (default five minutes) and rotates each key whose
 rotation policy is enabled, set to auto-rotate and past its next-rotation time.
 It runs once per firing on a cluster. Key rotation and versions are go-xkms's:
-see [Key Management — User Guide](../../../go-xkms/docs/key-management/user.md).
+see [Key Management — User Guide](https://github.com/automate-the-things/go-xkms/blob/main/docs/key-management/user.md).
 
 ## Removed: application-level envelope DEK
 

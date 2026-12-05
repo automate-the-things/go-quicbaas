@@ -2718,12 +2718,12 @@ never a wrapper, so a value crosses the boundary without conversion and
 | `sdk/go/xkms/{backend,certstore,fido2,luks,secure,ssh,storage,transport,trust}` | Keystore backends, certificate stores, FIDO2, LUKS, protected memory, SSH, storage, transport and trust bootstrap |
 
 The aliased names behave exactly as go-xkms documents them:
-[TPM 2.0](../../../go-xkms/docs/tpm2/api.md),
-[TPM Policies](../../../go-xkms/docs/tpm-policies/api.md),
-[Certificate Authority](../../../go-xkms/docs/certificate-authority/api.md),
-[ACME Issuance](../../../go-xkms/docs/acme-issuance/api.md),
-[Attestation Evidence](../../../go-xkms/docs/attestation-evidence/api.md) and
-[Trust Bootstrap](../../../go-xkms/docs/trust-bootstrap/api.md).
+[TPM 2.0](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm2/api.md),
+[TPM Policies](https://github.com/automate-the-things/go-xkms/blob/main/docs/tpm-policies/api.md),
+[Certificate Authority](https://github.com/automate-the-things/go-xkms/blob/main/docs/certificate-authority/api.md),
+[ACME Issuance](https://github.com/automate-the-things/go-xkms/blob/main/docs/acme-issuance/api.md),
+[Attestation Evidence](https://github.com/automate-the-things/go-xkms/blob/main/docs/attestation-evidence/api.md) and
+[Trust Bootstrap](https://github.com/automate-the-things/go-xkms/blob/main/docs/trust-bootstrap/api.md).
 
 ### Obtaining the PKCS#11 provider module (`libxkms_pkcs11.so`)
 

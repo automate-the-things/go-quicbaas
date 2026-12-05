@@ -295,7 +295,7 @@ quicbaas iam app rotate-secret <client-id>
 
 These commands manage the tenant's policy documents. Decisions are made by
 go-qrdb's ABAC authorizer
-([ABAC Authorization Decorator](../../../go-qrdb/docs/auth/abac.md)); see
+([ABAC Authorization Decorator](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md)); see
 [Authorization (ABAC) and the PEP](architecture.md#authorization-abac-and-the-pep).
 
 ### policy apply
@@ -492,8 +492,8 @@ quicbaas iam session revoke-all --tenant <tenant-id>
 
 Users, built-in roles and role bindings are go-qrdb's; `quicbaas iam user`
 and `quicbaas iam role` above drive them through the SDK. See
-[go-qrdb identity and RBAC CLI](../../../go-qrdb/docs/identity-rbac/cli.md)
-and [go-qrdb roles](../../../go-qrdb/docs/auth/roles.md). A new user is
+[go-qrdb identity and RBAC CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/identity-rbac/cli.md)
+and [go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/roles.md). A new user is
 `pending` until they enroll a hardware authenticator.
 
 ### iam webauthn
@@ -520,10 +520,10 @@ quicbaas iam webauthn delete --tenant <tenant-id> --user <user-id> --all
 
 `quicbaas auth` mirrors go-qrdb's `qrdb auth` verb for verb; the factor model,
 the verbs and the last-factor rule are documented once in
-[go-qrdb auth-factors CLI](../../../go-qrdb/docs/auth-factors/cli.md). The
+[go-qrdb auth-factors CLI](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth-factors/cli.md). The
 client-side FIDO2 and PIV proofs come from go-xkms
-([WebAuthn CLI](../../../go-xkms/docs/webauthn/cli.md),
-[PIV smart card CLI](../../../go-xkms/docs/piv-smartcard/cli.md)). This
+([WebAuthn CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/webauthn/cli.md),
+[PIV smart card CLI](https://github.com/automate-the-things/go-xkms/blob/main/docs/piv-smartcard/cli.md)). This
 section lists QuicBaaS's flags.
 
 All verbs go through `Security().Auth()`; the global `--transport` flag picks

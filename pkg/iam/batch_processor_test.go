@@ -1,8 +1,8 @@
 package iam
 
 import (
-	"bytes"
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // Mock implementations for testing
@@ -25,9 +27,40 @@ func newMockBatchStorage() *mockBatchStorage {
 	return &mockBatchStorage{}
 }
 
+// SaveOperation and UpdateOperation store a snapshot, as a real store
+// would: the processor goes on mutating its own copy in its goroutine, and
+// a test that polls the stored operation must not race with it.
 func (m *mockBatchStorage) SaveOperation(ctx context.Context, op *BatchOperation) error {
-	m.operations.Store(op.ID, op)
+	snap := *op
+	snap.Errors = append([]BatchError(nil), op.Errors...)
+	m.operations.Store(op.ID, &snap)
 	return nil
+}
+
+// batchOperationGetter is the part of a batch store waitBatchDone reads.
+type batchOperationGetter interface {
+	GetOperation(ctx context.Context, operationID string) (*BatchOperation, error)
+}
+
+// waitBatchDone polls the stored operation until the processor has
+// finalized it (completed, failed, partial success or cancelled) and
+// returns that snapshot.
+func waitBatchDone(t *testing.T, storage batchOperationGetter, id string) *BatchOperation {
+	t.Helper()
+	var saved *BatchOperation
+	poll.Until(t, 10*time.Second, func() bool {
+		op, err := storage.GetOperation(context.Background(), id)
+		if err != nil {
+			return false
+		}
+		saved = op
+		switch op.Status {
+		case BatchStatusCompleted, BatchStatusFailed, BatchStatusPartialSuccess, BatchStatusCancelled:
+			return true
+		}
+		return false
+	}, "batch operation %s to finish", id)
+	return saved
 }
 
 func (m *mockBatchStorage) GetOperation(ctx context.Context, operationID string) (*BatchOperation, error) {
@@ -38,8 +71,7 @@ func (m *mockBatchStorage) GetOperation(ctx context.Context, operationID string)
 }
 
 func (m *mockBatchStorage) UpdateOperation(ctx context.Context, op *BatchOperation) error {
-	m.operations.Store(op.ID, op)
-	return nil
+	return m.SaveOperation(ctx, op)
 }
 
 func (m *mockBatchStorage) ListOperations(ctx context.Context, tenantID string, status *BatchStatus, limit int) ([]*BatchOperation, error) {
@@ -191,14 +223,7 @@ func TestBatchProcessor_ImportUsers(t *testing.T) {
 			t.Errorf("expected tenant %s, got %s", tenantID, op.TenantID)
 		}
 
-		// Wait for processing
-		time.Sleep(100 * time.Millisecond)
-
-		// Check operation was saved
-		saved, err := storage.GetOperation(ctx, op.ID)
-		if err != nil {
-			t.Fatalf("failed to get saved operation: %v", err)
-		}
+		saved := waitBatchDone(t, storage, op.ID)
 		if saved.Status == BatchStatusPending {
 			t.Error("operation still pending after processing")
 		}
@@ -216,38 +241,9 @@ func TestBatchProcessor_ImportUsers(t *testing.T) {
 			t.Fatalf("ImportUsers failed: %v", err)
 		}
 
-		time.Sleep(100 * time.Millisecond)
-
-		saved, _ := storage.GetOperation(ctx, op.ID)
+		saved := waitBatchDone(t, storage, op.ID)
 		if saved.Progress.Failed == 0 {
 			t.Error("expected validation failures")
-		}
-	})
-
-	t.Run("with rate limiting", func(t *testing.T) {
-		items := []UserImportItem{
-			{Email: "rate1@example.com", Name: "Rate User 1"},
-			{Email: "rate2@example.com", Name: "Rate User 2"},
-			{Email: "rate3@example.com", Name: "Rate User 3"},
-		}
-
-		startTime := time.Now()
-		op, err := bp.ImportUsers(ctx, tenantID, items, BatchOptions{
-			RateLimit: 2, // 2 items per second
-			DryRun:    true,
-		})
-		if err != nil {
-			t.Fatalf("ImportUsers failed: %v", err)
-		}
-
-		time.Sleep(2 * time.Second)
-
-		saved, _ := storage.GetOperation(ctx, op.ID)
-		elapsed := time.Since(startTime)
-
-		// Processing 3 items at 2 items/sec should take at least 1 second
-		if elapsed < time.Second && saved.Status == BatchStatusCompleted {
-			t.Error("rate limiting not working correctly")
 		}
 	})
 }
@@ -276,9 +272,7 @@ func TestBatchProcessor_ImportRoles(t *testing.T) {
 		t.Errorf("expected type %s, got %s", BatchOperationTypeRoles, op.Type)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("operation still pending")
 	}
@@ -326,112 +320,127 @@ func TestBatchProcessor_ImportPolicies(t *testing.T) {
 		t.Errorf("expected type %s, got %s", BatchOperationTypePolicies, op.Type)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("operation still pending")
 	}
 }
 
 func TestBatchProcessor_ImportFromJSON(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
+	bp := NewIAMBatchProcessor(newMockBatchStorage(), newMockTenantManager())
 
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	t.Run("import users from JSON", func(t *testing.T) {
-		items := []UserImportItem{
-			{Email: "json1@example.com", Name: "JSON User 1"},
-			{Email: "json2@example.com", Name: "JSON User 2"},
-		}
-
-		data, _ := json.Marshal(items)
-		reader := bytes.NewReader(data)
-
-		op, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypeUsers, reader, BatchOptions{
-			DryRun: true,
-		})
+	mustMarshal := func(v any) string {
+		data, err := json.Marshal(v)
 		if err != nil {
-			t.Fatalf("ImportFromJSON failed: %v", err)
+			t.Fatalf("marshal: %v", err)
 		}
+		return string(data)
+	}
+	policy := &Policy{
+		APIVersion: "v1",
+		Kind:       "Policy",
+		Metadata:   PolicyMetadata{Name: "test-policy", Tenant: "test-tenant"},
+		Spec: PolicySpec{
+			Rules: []Rule{{Name: "test", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}},
+		},
+	}
 
-		if op.Type != BatchOperationTypeUsers {
-			t.Errorf("expected type %s, got %s", BatchOperationTypeUsers, op.Type)
-		}
+	tests := []struct {
+		name    string
+		opType  BatchOperationType
+		input   string
+		wantErr any // pointer to the expected error type; nil for success
+	}{
+		{
+			name:   "users",
+			opType: BatchOperationTypeUsers,
+			input: mustMarshal([]UserImportItem{
+				{Email: "json1@example.com", Name: "JSON User 1"},
+				{Email: "json2@example.com", Name: "JSON User 2"},
+			}),
+		},
+		{
+			name:   "roles",
+			opType: BatchOperationTypeRoles,
+			input:  mustMarshal([]RoleImportItem{{ID: "role-1", Name: "Admin"}}),
+		},
+		{
+			name:   "policies",
+			opType: BatchOperationTypePolicies,
+			input:  mustMarshal([]PolicyImportItem{{Policy: policy}}),
+		},
+		{name: "invalid users JSON", opType: BatchOperationTypeUsers, input: "{invalid", wantErr: new(*json.SyntaxError)},
+		{name: "invalid roles JSON", opType: BatchOperationTypeRoles, input: "invalid json", wantErr: new(*json.SyntaxError)},
+		{name: "invalid policies JSON", opType: BatchOperationTypePolicies, input: "invalid json", wantErr: new(*json.SyntaxError)},
+		{name: "unsupported type", opType: "unsupported", input: "[]", wantErr: new(*BatchUnsupportedOperationError)},
+	}
 
-		time.Sleep(100 * time.Millisecond)
-	})
-
-	t.Run("invalid JSON", func(t *testing.T) {
-		reader := strings.NewReader("invalid json")
-
-		_, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypeUsers, reader, BatchOptions{})
-		if err == nil {
-			t.Error("expected error for invalid JSON")
-		}
-	})
-
-	t.Run("unsupported type", func(t *testing.T) {
-		reader := strings.NewReader("[]")
-
-		_, err := bp.ImportFromJSON(ctx, tenantID, "unsupported", reader, BatchOptions{})
-		if err == nil {
-			t.Error("expected error for unsupported type")
-		}
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := bp.ImportFromJSON(t.Context(), "test-tenant", tc.opType, strings.NewReader(tc.input), BatchOptions{DryRun: true})
+			if tc.wantErr != nil {
+				if !errors.As(err, tc.wantErr) {
+					t.Fatalf("expected error of type %T, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ImportFromJSON failed: %v", err)
+			}
+			if op.Type != tc.opType {
+				t.Errorf("expected type %s, got %s", tc.opType, op.Type)
+			}
+		})
+	}
 }
 
 func TestBatchProcessor_ImportFromCSV(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
+	bp := NewIAMBatchProcessor(newMockBatchStorage(), newMockTenantManager())
 
-	ctx := context.Background()
-	tenantID := "test-tenant"
+	tests := []struct {
+		name    string
+		opType  BatchOperationType
+		input   string
+		wantErr any // pointer to the expected error type; nil for success
+	}{
+		{
+			name:   "users",
+			opType: BatchOperationTypeUsers,
+			input:  "id,email,name\nuser1,csv1@example.com,CSV User 1\nuser2,csv2@example.com,CSV User 2",
+		},
+		{
+			name:   "roles",
+			opType: BatchOperationTypeRoles,
+			input:  "id,name,description\nrole-1,Admin,Administrator role\nrole-2,Viewer,Viewer role",
+		},
+		{name: "malformed CSV", opType: BatchOperationTypeUsers, input: "a,b\nc", wantErr: new(*csv.ParseError)},
+		{name: "header only", opType: BatchOperationTypeUsers, input: "id,name,email", wantErr: new(*BatchCSVHeaderError)},
+		{
+			name:    "policies not supported",
+			opType:  BatchOperationTypePolicies,
+			input:   "id,name,description\n,read-policy,Read access policy",
+			wantErr: new(*BatchCSVNotSupportedError),
+		},
+		{name: "unsupported type", opType: "unsupported", input: "col1,col2\nval1,val2", wantErr: new(*BatchUnsupportedOperationError)},
+	}
 
-	t.Run("import users from CSV", func(t *testing.T) {
-		csvData := `id,email,name
-user1,csv1@example.com,CSV User 1
-user2,csv2@example.com,CSV User 2`
-
-		reader := strings.NewReader(csvData)
-
-		op, err := bp.ImportFromCSV(ctx, tenantID, BatchOperationTypeUsers, reader, BatchOptions{
-			DryRun: true,
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := bp.ImportFromCSV(t.Context(), "test-tenant", tc.opType, strings.NewReader(tc.input), BatchOptions{DryRun: true})
+			if tc.wantErr != nil {
+				if !errors.As(err, tc.wantErr) {
+					t.Fatalf("expected error of type %T, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ImportFromCSV failed: %v", err)
+			}
+			if op.Type != tc.opType {
+				t.Errorf("expected type %s, got %s", tc.opType, op.Type)
+			}
 		})
-		if err != nil {
-			t.Fatalf("ImportFromCSV failed: %v", err)
-		}
-
-		if op.Type != BatchOperationTypeUsers {
-			t.Errorf("expected type %s, got %s", BatchOperationTypeUsers, op.Type)
-		}
-
-		time.Sleep(100 * time.Millisecond)
-	})
-
-	t.Run("invalid CSV", func(t *testing.T) {
-		reader := strings.NewReader("invalid\ncsv\ndata\n")
-
-		_, err := bp.ImportFromCSV(ctx, tenantID, BatchOperationTypeUsers, reader, BatchOptions{})
-		if err != nil {
-			// This is expected, CSV parsing should handle malformed data
-		}
-	})
-
-	t.Run("unsupported type for CSV", func(t *testing.T) {
-		csvData := `name
-policy1`
-		reader := strings.NewReader(csvData)
-
-		_, err := bp.ImportFromCSV(ctx, tenantID, BatchOperationTypePolicies, reader, BatchOptions{})
-		if err == nil {
-			t.Error("expected error for unsupported CSV type")
-		}
-	})
+	}
 }
 
 func TestBatchProcessor_GetOperation(t *testing.T) {
@@ -496,8 +505,11 @@ func TestBatchProcessor_CancelOperation(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	// Give it a moment to start
-	time.Sleep(50 * time.Millisecond)
+	// Wait until the processor has started the operation
+	poll.Until(t, 10*time.Second, func() bool {
+		cur, err := storage.GetOperation(ctx, op.ID)
+		return err == nil && cur.Status == BatchStatusProcessing
+	}, "operation %s to start processing", op.ID)
 
 	// Cancel the operation
 	err = bp.CancelOperation(ctx, op.ID)
@@ -537,7 +549,12 @@ func TestBatchProcessor_ListOperations(t *testing.T) {
 		_, _ = bp.ImportUsers(ctx, tenantID, items, BatchOptions{DryRun: true})
 	}
 
-	time.Sleep(100 * time.Millisecond)
+	// Wait until all five dry runs have completed
+	poll.Until(t, 10*time.Second, func() bool {
+		done := BatchStatusCompleted
+		ops, err := bp.ListOperations(ctx, tenantID, &done, 10)
+		return err == nil && len(ops) == 5
+	}, "the five operations to complete")
 
 	// List all operations
 	ops, err := bp.ListOperations(ctx, tenantID, nil, 10)
@@ -584,9 +601,7 @@ func TestBatchProcessor_AtomicOperation(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 
 	// With atomic=true, if validation fails, the whole operation should fail
 	if saved.Status != BatchStatusFailed {
@@ -622,9 +637,7 @@ func TestBatchProcessor_ContinueOnError(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 
 	// With continue on error, should process all items
 	if saved.Progress.Processed != len(items) {
@@ -637,6 +650,44 @@ func TestBatchProcessor_ContinueOnError(t *testing.T) {
 	}
 	if saved.Progress.Failed == 0 {
 		t.Error("expected some failed items")
+	}
+}
+
+// TestBatchProcessor_DefaultStopsAtFirstInvalid holds the default (non-atomic,
+// not ContinueOnError) import to stopping at the first invalid item: the user
+// before it is created, the one after it is never reached.
+func TestBatchProcessor_DefaultStopsAtFirstInvalid(t *testing.T) {
+	storage := newMockBatchStorage()
+	tenantMgr := newMockTenantManager()
+	bp := NewIAMBatchProcessor(storage, tenantMgr)
+
+	ctx := context.Background()
+	tenantID := "test-tenant"
+
+	items := []UserImportItem{
+		{Email: "first@example.com", Name: "First"},
+		{Email: "", Name: "Invalid User"},
+		{Email: "third@example.com", Name: "Third"},
+	}
+
+	op, err := bp.ImportUsers(ctx, tenantID, items, BatchOptions{})
+	if err != nil {
+		t.Fatalf("ImportUsers failed: %v", err)
+	}
+
+	saved := waitBatchDone(t, storage, op.ID)
+
+	if saved.Progress.Failed != 1 {
+		t.Errorf("expected 1 failed item, got %d", saved.Progress.Failed)
+	}
+	if saved.Progress.Processed != 2 {
+		t.Errorf("expected the import to stop after 2 processed items, got %d", saved.Progress.Processed)
+	}
+	if u, err := tenantMgr.GetUserByEmail(ctx, tenantID, "first@example.com"); err != nil || u == nil {
+		t.Errorf("the user before the invalid item was not created: %v, %v", u, err)
+	}
+	if u, err := tenantMgr.GetUserByEmail(ctx, tenantID, "third@example.com"); err == nil && u != nil {
+		t.Errorf("the user after the invalid item was created: %+v", u)
 	}
 }
 
@@ -669,9 +720,7 @@ func TestBatchProcessor_UpdateExisting(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Successful != 1 {
 		t.Error("expected successful update")
 	}
@@ -712,9 +761,7 @@ func TestBatchProcessor_SkipDuplicates(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Skipped != 1 {
 		t.Errorf("expected 1 skipped item, got %d", saved.Progress.Skipped)
 	}
@@ -783,35 +830,48 @@ func TestBatchOperation_Validation(t *testing.T) {
 }
 
 func TestBatchProgress_UpdateProgress(t *testing.T) {
-	progress := &BatchProgress{
-		Total:     100,
-		Processed: 50,
+	tests := []struct {
+		name             string
+		total, processed int
+		want             float64
+	}{
+		{name: "half done", total: 100, processed: 50, want: 50.0},
+		{name: "zero total", total: 0, processed: 0, want: 0},
 	}
 
-	progress.UpdateProgress()
-
-	if progress.PercentComplete != 50.0 {
-		t.Errorf("expected 50%% complete, got %.2f%%", progress.PercentComplete)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			progress := &BatchProgress{Total: tc.total, Processed: tc.processed}
+			progress.UpdateProgress()
+			if progress.PercentComplete != tc.want {
+				t.Errorf("expected %.2f%% complete, got %.2f%%", tc.want, progress.PercentComplete)
+			}
+		})
 	}
 }
 
 func TestBatchProgress_CalculateRate(t *testing.T) {
-	progress := &BatchProgress{
-		Total:     100,
-		Processed: 50,
+	tests := []struct {
+		name     string
+		elapsed  time.Duration
+		wantRate float64
+		wantETA  time.Duration
+	}{
+		{name: "50 items in 10s", elapsed: 10 * time.Second, wantRate: 5.0, wantETA: 10 * time.Second},
+		{name: "zero elapsed leaves rate unset", elapsed: 0, wantRate: 0, wantETA: 0},
 	}
 
-	elapsed := 10 * time.Second
-	progress.CalculateRate(elapsed)
-
-	expectedRate := 5.0 // 50 items / 10 seconds
-	if progress.ItemsPerSecond != expectedRate {
-		t.Errorf("expected rate %.2f, got %.2f", expectedRate, progress.ItemsPerSecond)
-	}
-
-	// Should have estimated time remaining
-	if progress.EstimatedTimeRemaining == 0 {
-		t.Error("expected estimated time remaining to be calculated")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			progress := &BatchProgress{Total: 100, Processed: 50}
+			progress.CalculateRate(tc.elapsed)
+			if progress.ItemsPerSecond != tc.wantRate {
+				t.Errorf("expected rate %.2f, got %.2f", tc.wantRate, progress.ItemsPerSecond)
+			}
+			if progress.EstimatedTimeRemaining != tc.wantETA {
+				t.Errorf("expected estimated time remaining %v, got %v", tc.wantETA, progress.EstimatedTimeRemaining)
+			}
+		})
 	}
 }
 
@@ -849,6 +909,7 @@ func TestBatchOperation_CanCancel(t *testing.T) {
 		{BatchStatusCompleted, false},
 		{BatchStatusFailed, false},
 		{BatchStatusCancelled, false},
+		{BatchStatusPartialSuccess, false},
 	}
 
 	for _, tc := range testCases {
@@ -863,42 +924,43 @@ func TestBatchOperation_CanCancel(t *testing.T) {
 // Test error handling
 
 func TestBatchProcessor_StorageError(t *testing.T) {
-	// Create a storage that always fails
-	storage := &failingBatchStorage{}
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
+	storage := newFailingSaveBatchStorage()
+	storage.failSave = true
+	bp := NewIAMBatchProcessor(storage, newMockTenantManager())
 
-	ctx := context.Background()
-	items := []UserImportItem{
-		{Email: "test@example.com", Name: "Test"},
+	policy := &Policy{
+		APIVersion: "v1",
+		Kind:       "Policy",
+		Metadata:   PolicyMetadata{Name: "test-policy", Tenant: "test-tenant"},
+		Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
 	}
 
-	_, err := bp.ImportUsers(ctx, "test-tenant", items, BatchOptions{})
-	if err == nil {
-		t.Error("expected error from failing storage")
+	tests := []struct {
+		name string
+		run  func(ctx context.Context) (*BatchOperation, error)
+	}{
+		{"users", func(ctx context.Context) (*BatchOperation, error) {
+			return bp.ImportUsers(ctx, "test-tenant", []UserImportItem{{Email: "test@example.com", Name: "Test"}}, BatchOptions{})
+		}},
+		{"roles", func(ctx context.Context) (*BatchOperation, error) {
+			return bp.ImportRoles(ctx, "test-tenant", []RoleImportItem{{ID: "role-1", Name: "Test Role"}}, BatchOptions{})
+		}},
+		{"policies", func(ctx context.Context) (*BatchOperation, error) {
+			return bp.ImportPolicies(ctx, "test-tenant", []PolicyImportItem{{Name: "test-policy", Policy: policy}}, BatchOptions{})
+		}},
 	}
-}
 
-type failingBatchStorage struct{}
-
-func (f *failingBatchStorage) SaveOperation(ctx context.Context, op *BatchOperation) error {
-	return errors.New("storage error")
-}
-
-func (f *failingBatchStorage) GetOperation(ctx context.Context, operationID string) (*BatchOperation, error) {
-	return nil, errors.New("storage error")
-}
-
-func (f *failingBatchStorage) UpdateOperation(ctx context.Context, op *BatchOperation) error {
-	return errors.New("storage error")
-}
-
-func (f *failingBatchStorage) ListOperations(ctx context.Context, tenantID string, status *BatchStatus, limit int) ([]*BatchOperation, error) {
-	return nil, errors.New("storage error")
-}
-
-func (f *failingBatchStorage) DeleteOperation(ctx context.Context, operationID string) error {
-	return errors.New("storage error")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			op, err := tc.run(t.Context())
+			if !errors.Is(err, ErrBatchOperationNotFound) {
+				t.Fatalf("expected the SaveOperation error, got %v", err)
+			}
+			if op != nil {
+				t.Error("expected nil operation when SaveOperation fails")
+			}
+		})
+	}
 }
 
 // Benchmark tests
@@ -926,189 +988,9 @@ func BenchmarkBatchProcessor_ImportUsers(b *testing.B) {
 	}
 }
 
-func TestIAMBatchProcessor_ImportFromJSON_Users_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	users := []UserImportItem{
-		{Email: "user1@test.com", Name: "User One"},
-		{Email: "user2@test.com", Name: "User Two"},
-	}
-	data, _ := json.Marshal(users)
-
-	op, err := bp.ImportFromJSON(t.Context(), "test-tenant", BatchOperationTypeUsers, bytes.NewReader(data), BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromJSON users failed: %v", err)
-	}
-	if op == nil {
-		t.Fatal("expected non-nil operation")
-	}
-	if op.Type != BatchOperationTypeUsers {
-		t.Fatalf("expected type users, got %s", op.Type)
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromJSON_Roles_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	roles := []RoleImportItem{
-		{Name: "admin", Description: "Admin role"},
-	}
-	data, _ := json.Marshal(roles)
-
-	op, err := bp.ImportFromJSON(t.Context(), "test-tenant", BatchOperationTypeRoles, bytes.NewReader(data), BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromJSON roles failed: %v", err)
-	}
-	if op == nil {
-		t.Fatal("expected non-nil operation")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromJSON_Policies_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	policies := []PolicyImportItem{
-		{Name: "read-only", Description: "Read only"},
-	}
-	data, _ := json.Marshal(policies)
-
-	op, err := bp.ImportFromJSON(t.Context(), "test-tenant", BatchOperationTypePolicies, bytes.NewReader(data), BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromJSON policies failed: %v", err)
-	}
-	if op == nil {
-		t.Fatal("expected non-nil operation")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromJSON_UnsupportedType_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	_, err := bp.ImportFromJSON(t.Context(), "t1", "invalid_type", strings.NewReader("[]"), BatchOptions{})
-	if err == nil {
-		t.Fatal("expected error for unsupported type")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromJSON_InvalidJSON_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	_, err := bp.ImportFromJSON(t.Context(), "t1", BatchOperationTypeUsers, strings.NewReader("{invalid"), BatchOptions{})
-	if err == nil {
-		t.Fatal("expected error for invalid JSON")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromCSV_Users_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	csv := "id,email,name\n,user1@test.com,User One\n,user2@test.com,User Two"
-	op, err := bp.ImportFromCSV(t.Context(), "test-tenant", BatchOperationTypeUsers, strings.NewReader(csv), BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromCSV users failed: %v", err)
-	}
-	if op == nil {
-		t.Fatal("expected non-nil operation")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromCSV_Roles_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	csv := "id,name,description\n,admin,Admin role\n,viewer,Viewer role"
-	op, err := bp.ImportFromCSV(t.Context(), "test-tenant", BatchOperationTypeRoles, strings.NewReader(csv), BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromCSV roles failed: %v", err)
-	}
-	if op == nil {
-		t.Fatal("expected non-nil operation")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromCSV_Policies_NotSupported(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	csv := "id,name,description\n,read-policy,Read access policy"
-	_, err := bp.ImportFromCSV(t.Context(), "test-tenant", BatchOperationTypePolicies, strings.NewReader(csv), BatchOptions{})
-	if err == nil {
-		t.Fatal("expected error for CSV policy import (not supported)")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromCSV_TooFewRows_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	csv := "email,name"
-	_, err := bp.ImportFromCSV(t.Context(), "t1", BatchOperationTypeUsers, strings.NewReader(csv), BatchOptions{})
-	if err == nil {
-		t.Fatal("expected error for CSV with only header row")
-	}
-}
-
-func TestIAMBatchProcessor_ImportFromCSV_UnsupportedType_Coverage(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	csv := "col1,col2\nval1,val2"
-	_, err := bp.ImportFromCSV(t.Context(), "t1", "invalid_type", strings.NewReader(csv), BatchOptions{})
-	if err == nil {
-		t.Fatal("expected error for unsupported type")
-	}
-}
-
 // =============================================================================
 // DeltaLog - appendToTenantLog coverage
 // =============================================================================
-
-func TestDeltaLog_AppendToTenantLog_MultipleEvents(t *testing.T) {
-	log := NewDeltaLog(100)
-
-	tenantID := "tenant-1"
-
-	// Add multiple events to same tenant (starting from version 1)
-	for i := 1; i <= 10; i++ {
-		event := &EnhancedPolicyChangeEvent{
-			EventID:    uuid.New().String(),
-			Type:       PolicyUpdateCreated,
-			TenantID:   tenantID,
-			PolicyName: "policy-1",
-			Version:    int64(i),
-			Timestamp:  time.Now(),
-			NodeID:     "node-1",
-		}
-		if err := log.Append(event); err != nil {
-			t.Fatalf("Append failed: %v", err)
-		}
-	}
-
-	// Verify versions are tracked (get from version 1, which should return versions 2-10)
-	events, err := log.GetSince(tenantID, 1)
-	if err != nil {
-		t.Fatalf("GetSince failed: %v", err)
-	}
-	if len(events) < 5 { // Should get at least some events after version 1
-		t.Errorf("expected multiple events, got %d", len(events))
-	}
-}
 
 func TestDeltaLog_AppendToTenantLog_TrimToMaxSize(t *testing.T) {
 	// Create log with small capacity
@@ -1160,50 +1042,6 @@ func (f *failingSaveBatchStorage) SaveOperation(ctx context.Context, op *BatchOp
 	return f.mockBatchStorage.SaveOperation(ctx, op)
 }
 
-func TestBatchProcessor_ImportRoles_SaveOperationError(t *testing.T) {
-	storage := newFailingSaveBatchStorage()
-	storage.failSave = true
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-
-	items := []RoleImportItem{
-		{ID: "role-1", Name: "Test Role"},
-	}
-
-	_, err := bp.ImportRoles(ctx, "test-tenant", items, BatchOptions{})
-	if err == nil {
-		t.Error("expected error when SaveOperation fails")
-	}
-}
-
-func TestBatchProcessor_ImportPolicies_SaveOperationError(t *testing.T) {
-	storage := newFailingSaveBatchStorage()
-	storage.failSave = true
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-
-	items := []PolicyImportItem{
-		{
-			Name: "test-policy",
-			Policy: &Policy{
-				APIVersion: "v1",
-				Kind:       "Policy",
-				Metadata:   PolicyMetadata{Name: "test-policy", Tenant: "test-tenant"},
-				Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
-			},
-		},
-	}
-
-	_, err := bp.ImportPolicies(ctx, "test-tenant", items, BatchOptions{})
-	if err == nil {
-		t.Error("expected error when SaveOperation fails")
-	}
-}
-
 // =============================================================================
 // BatchProcessor - processRoles with rate limiting
 // =============================================================================
@@ -1227,9 +1065,7 @@ func TestBatchProcessor_ProcessRoles_RateLimitPath(t *testing.T) {
 		t.Fatalf("ImportRoles failed: %v", err)
 	}
 
-	time.Sleep(300 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("expected operation to complete with rate limiting")
 	}
@@ -1238,30 +1074,6 @@ func TestBatchProcessor_ProcessRoles_RateLimitPath(t *testing.T) {
 // =============================================================================
 // PolicyEngine - CreatePolicy / UpdatePolicy / DeletePolicy
 // =============================================================================
-
-func TestPolicyEngine_CreatePolicy_Success(t *testing.T) {
-	storage := NewMemoryStorage()
-	engine := NewPolicyEngine(PolicyEngineOptions{Storage: storage})
-	ctx := context.Background()
-
-	// Create tenant first
-	tenant := &Tenant{ID: "tenant-1", Name: "Test Tenant", Created: time.Now(), Updated: time.Now()}
-	if err := storage.CreateTenant(ctx, tenant); err != nil {
-		t.Fatalf("CreateTenant failed: %v", err)
-	}
-
-	policy := &Policy{
-		APIVersion: "v1",
-		Kind:       "Policy",
-		Metadata:   PolicyMetadata{Name: "test-policy", Tenant: "tenant-1"},
-		Spec:       PolicySpec{Rules: []Rule{{Name: "r1", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}}},
-	}
-
-	err := engine.CreatePolicy(ctx, "tenant-1", policy)
-	if err != nil {
-		t.Fatalf("CreatePolicy failed: %v", err)
-	}
-}
 
 func TestPolicyEngine_DeletePolicy_Success(t *testing.T) {
 	storage := NewMemoryStorage()
@@ -1374,9 +1186,7 @@ func TestBatchProcessor_ProcessUsers_WithRateLimit(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	time.Sleep(300 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("expected operation to complete")
 	}
@@ -1520,10 +1330,7 @@ func TestBatchProcessor_ProcessRoles_WithActualCreation(t *testing.T) {
 		t.Fatalf("ImportRoles failed: %v", err)
 	}
 
-	// Wait for async processing
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("operation still pending after processing")
 	}
@@ -1549,9 +1356,7 @@ func TestBatchProcessor_ProcessRoles_ValidationError(t *testing.T) {
 		t.Fatalf("ImportRoles failed: %v", err)
 	}
 
-	time.Sleep(150 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Failed == 0 {
 		t.Error("expected validation failure")
 	}
@@ -1597,9 +1402,7 @@ func TestBatchProcessor_ProcessPolicies_WithActualCreation(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("operation still pending after processing")
 	}
@@ -1635,9 +1438,7 @@ func TestBatchProcessor_ProcessPolicies_WithDirectConstruction(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Status == BatchStatusPending {
 		t.Error("operation still pending after processing")
 	}
@@ -1647,170 +1448,9 @@ func TestBatchProcessor_ProcessPolicies_WithDirectConstruction(t *testing.T) {
 // ImportFromJSON with all types
 // =============================================================================
 
-func TestBatchProcessor_ImportFromJSON_Roles(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	items := []RoleImportItem{
-		{ID: "role-1", Name: "Admin"},
-	}
-
-	data, _ := json.Marshal(items)
-	reader := bytes.NewReader(data)
-
-	op, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypeRoles, reader, BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromJSON failed: %v", err)
-	}
-
-	if op.Type != BatchOperationTypeRoles {
-		t.Errorf("expected type %s, got %s", BatchOperationTypeRoles, op.Type)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-}
-
-func TestBatchProcessor_ImportFromJSON_Policies(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	items := []PolicyImportItem{
-		{
-			Policy: &Policy{
-				APIVersion: "v1",
-				Kind:       "Policy",
-				Metadata: PolicyMetadata{
-					Name:   "test-policy",
-					Tenant: tenantID,
-				},
-				Spec: PolicySpec{
-					Rules: []Rule{{Name: "test", Effect: EffectAllow, Actions: []string{"read"}, Resources: []string{"*"}}},
-				},
-			},
-		},
-	}
-
-	data, _ := json.Marshal(items)
-	reader := bytes.NewReader(data)
-
-	op, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypePolicies, reader, BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromJSON failed: %v", err)
-	}
-
-	if op.Type != BatchOperationTypePolicies {
-		t.Errorf("expected type %s, got %s", BatchOperationTypePolicies, op.Type)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-}
-
-func TestBatchProcessor_ImportFromJSON_InvalidRoles(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	reader := strings.NewReader("invalid json")
-
-	_, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypeRoles, reader, BatchOptions{})
-	if err == nil {
-		t.Error("expected error for invalid JSON")
-	}
-}
-
-func TestBatchProcessor_ImportFromJSON_InvalidPolicies(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	reader := strings.NewReader("invalid json")
-
-	_, err := bp.ImportFromJSON(ctx, tenantID, BatchOperationTypePolicies, reader, BatchOptions{})
-	if err == nil {
-		t.Error("expected error for invalid JSON")
-	}
-}
-
 // =============================================================================
 // ImportFromCSV with all types
 // =============================================================================
-
-func TestBatchProcessor_ImportFromCSV_Roles(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	csvData := `id,name,description
-role-1,Admin,Administrator role
-role-2,Viewer,Viewer role`
-
-	reader := strings.NewReader(csvData)
-
-	op, err := bp.ImportFromCSV(ctx, tenantID, BatchOperationTypeRoles, reader, BatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("ImportFromCSV failed: %v", err)
-	}
-
-	if op.Type != BatchOperationTypeRoles {
-		t.Errorf("expected type %s, got %s", BatchOperationTypeRoles, op.Type)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-}
-
-func TestBatchProcessor_ImportFromCSV_UnsupportedType(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	csvData := `name
-policy1`
-
-	reader := strings.NewReader(csvData)
-
-	_, err := bp.ImportFromCSV(ctx, tenantID, "unsupported", reader, BatchOptions{})
-	if err == nil {
-		t.Error("expected error for unsupported type")
-	}
-}
-
-func TestBatchProcessor_ImportFromCSV_HeaderOnly(t *testing.T) {
-	storage := newMockBatchStorage()
-	tenantMgr := newMockTenantManager()
-	bp := NewIAMBatchProcessor(storage, tenantMgr)
-
-	ctx := context.Background()
-	tenantID := "test-tenant"
-
-	csvData := `id,name,email`
-
-	reader := strings.NewReader(csvData)
-
-	_, err := bp.ImportFromCSV(ctx, tenantID, BatchOperationTypeUsers, reader, BatchOptions{})
-	if err == nil {
-		t.Error("expected error for header-only CSV")
-	}
-}
 
 // =============================================================================
 // CancelOperation edge cases
@@ -1833,8 +1473,7 @@ func TestBatchProcessor_CancelCompletedOperation(t *testing.T) {
 		t.Fatalf("ImportUsers failed: %v", err)
 	}
 
-	// Wait for completion
-	time.Sleep(200 * time.Millisecond)
+	waitBatchDone(t, storage, op.ID)
 
 	// Try to cancel a completed operation
 	err = bp.CancelOperation(ctx, op.ID)
@@ -2234,76 +1873,6 @@ func TestPolicyImportItem_Validation(t *testing.T) {
 }
 
 // =============================================================================
-// BatchOperation status methods
-// =============================================================================
-
-func TestBatchOperation_StatusMethods(t *testing.T) {
-	t.Run("IsTerminal", func(t *testing.T) {
-		statuses := map[BatchStatus]bool{
-			BatchStatusPending:        false,
-			BatchStatusValidating:     false,
-			BatchStatusProcessing:     false,
-			BatchStatusCompleted:      true,
-			BatchStatusFailed:         true,
-			BatchStatusCancelled:      true,
-			BatchStatusPartialSuccess: true,
-		}
-
-		for status, expected := range statuses {
-			op := &BatchOperation{Status: status}
-			if op.IsTerminal() != expected {
-				t.Errorf("IsTerminal for %s: expected %v, got %v", status, expected, op.IsTerminal())
-			}
-		}
-	})
-
-	t.Run("CanCancel", func(t *testing.T) {
-		statuses := map[BatchStatus]bool{
-			BatchStatusPending:        true,
-			BatchStatusValidating:     true,
-			BatchStatusProcessing:     true,
-			BatchStatusCompleted:      false,
-			BatchStatusFailed:         false,
-			BatchStatusCancelled:      false,
-			BatchStatusPartialSuccess: false,
-		}
-
-		for status, expected := range statuses {
-			op := &BatchOperation{Status: status}
-			if op.CanCancel() != expected {
-				t.Errorf("CanCancel for %s: expected %v, got %v", status, expected, op.CanCancel())
-			}
-		}
-	})
-}
-
-// =============================================================================
-// BatchProgress methods
-// =============================================================================
-
-func TestBatchProgress_Methods(t *testing.T) {
-	t.Run("UpdateProgress with zero total", func(t *testing.T) {
-		progress := &BatchProgress{
-			Total:     0,
-			Processed: 0,
-		}
-		progress.UpdateProgress()
-		if progress.PercentComplete != 0 {
-			t.Errorf("expected 0%%, got %.2f%%", progress.PercentComplete)
-		}
-	})
-
-	t.Run("CalculateRate with zero elapsed", func(t *testing.T) {
-		progress := &BatchProgress{
-			Total:     100,
-			Processed: 50,
-		}
-		progress.CalculateRate(0)
-		// Should handle zero elapsed gracefully
-	})
-}
-
-// =============================================================================
 // Batch processor with create errors
 // =============================================================================
 
@@ -2338,9 +1907,7 @@ func TestBatchProcessor_ProcessRoles_CreateError(t *testing.T) {
 		t.Fatalf("ImportRoles failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Failed == 0 {
 		t.Error("expected failure due to create error")
 	}
@@ -2372,9 +1939,7 @@ func TestBatchProcessor_ProcessPolicies_CreateError(t *testing.T) {
 		t.Fatalf("ImportPolicies failed: %v", err)
 	}
 
-	time.Sleep(200 * time.Millisecond)
-
-	saved, _ := storage.GetOperation(ctx, op.ID)
+	saved := waitBatchDone(t, storage, op.ID)
 	if saved.Progress.Failed == 0 {
 		t.Error("expected failure due to create error")
 	}

@@ -5,8 +5,8 @@
 
 The ABAC policy language, its condition operators, variables, resource
 patterns and evaluation order are go-qrdb's; see
-[policy schema](../../../go-qrdb/docs/auth/abac.md#policy-schema) and
-[decorator semantics](../../../go-qrdb/docs/auth/abac.md#decorator-semantics).
+[policy schema](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#policy-schema) and
+[decorator semantics](https://github.com/automate-the-things/go-qrdb/blob/main/docs/auth/abac.md#decorator-semantics).
 This page covers the go-quicbaas policy engine that stores policies per tenant
 and feeds them to go-qrdb ([architecture](architecture.md#the-abac-policy-store)).
 
