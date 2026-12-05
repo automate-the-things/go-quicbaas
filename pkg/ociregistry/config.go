@@ -143,11 +143,12 @@ type EncryptionConfig struct {
 	// Algorithm is the encryption algorithm (e.g., "AES-256-GCM")
 	Algorithm string `yaml:"algorithm" json:"algorithm"`
 
-	// EncryptByDefault encrypts every image Registry.Push stores. It is off by
-	// default: the OCI distribution (/v2) route has no encryption path yet and
-	// refuses every write while it is on (DistributionEncryptionUnsupportedError),
-	// so turning it on today disables docker push. Push still encrypts an image
-	// whose PushOptions.Encrypt is set.
+	// EncryptByDefault encrypts every image Registry.Push stores, under a key the
+	// registry obtains from its KMS (WithKMS or WithEncryptor). It is on by default
+	// and fails closed: with no KMS, or when the key cannot be obtained, Push is
+	// refused and nothing is stored. The OCI distribution (/v2) route has no
+	// encryption path yet and refuses writes while it is on
+	// (DistributionEncryptionUnsupportedError). Changing this default is the owner's call.
 	EncryptByDefault bool `yaml:"encrypt_by_default" json:"encrypt_by_default"`
 
 	// KeyRotationInterval is how often to rotate encryption keys
@@ -224,7 +225,7 @@ func DefaultEncryptionConfig() EncryptionConfig {
 		QuicBaaSAddr:        "localhost:9000",
 		KeyNamespace:        "registry-keys",
 		Algorithm:           "AES-256-GCM",
-		EncryptByDefault:    false,               // see EncryptionConfig.EncryptByDefault
+		EncryptByDefault:    true,
 		KeyRotationInterval: 30 * 24 * time.Hour, // 30 days
 		DEKCacheSize:        1000,
 		DEKCacheTTL:         1 * time.Hour,

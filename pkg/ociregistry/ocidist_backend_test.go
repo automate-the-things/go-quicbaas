@@ -501,40 +501,48 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 	}
 }
 
-// TestOCIDistBackend_DefaultConfigAcceptsPush checks that the default
-// configuration does not refuse every /v2 write.
-func TestOCIDistBackend_DefaultConfigAcceptsPush(t *testing.T) {
+// TestOCIDistBackend_DefaultConfigStoresNoPlaintext checks that the default
+// configuration, which encrypts by default, refuses /v2 writes (the route has
+// no encryption path yet) and stores nothing, rather than storing plaintext.
+func TestOCIDistBackend_DefaultConfigStoresNoPlaintext(t *testing.T) {
 	ctx := context.Background()
 	content := []byte("layer bytes")
 	digest := sha256Digest(content)
 
-	storage, err := NewQuicBaaSStorage(newMockStorageClient())
+	client := newMockStorageClient()
+	storage, err := NewQuicBaaSStorage(client)
 	if err != nil {
 		t.Fatalf("NewQuicBaaSStorage: %v", err)
 	}
 	cfg := DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
 	cfg.Storage.Encrypted = false
+	if !cfg.Encryption.EncryptByDefault {
+		t.Fatal("the default configuration must encrypt by default")
+	}
 	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage))
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
+	stored := func() int {
+		client.mu.RLock()
+		defer client.mu.RUnlock()
+		return len(client.data)
+	}
+	before := stored()
 
-	if err := reg.PutBlob(ctx, "alpine", digest, content); err != nil {
-		t.Fatalf("PutBlob with the default config: %v", err)
+	var refused DistributionEncryptionUnsupportedError
+	if err := reg.PutBlob(ctx, "alpine", digest, content); !errors.As(err, &refused) {
+		t.Fatalf("PutBlob with the default config = %v, want DistributionEncryptionUnsupportedError", err)
 	}
 	const mediaType = "application/vnd.oci.image.manifest.v1+json"
 	manifest := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	got, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, manifest)
-	if err != nil {
-		t.Fatalf("PutManifest with the default config: %v", err)
+	if _, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, manifest); !errors.As(err, &refused) {
+		t.Fatalf("PutManifest with the default config = %v, want DistributionEncryptionUnsupportedError", err)
 	}
-	if got != sha256Digest(manifest) {
-		t.Fatalf("PutManifest digest = %s, want %s", got, sha256Digest(manifest))
-	}
-	if _, _, err := reg.GetManifest(ctx, "alpine", "3.20"); err != nil {
-		t.Fatalf("GetManifest after a default-config push: %v", err)
+	if after := stored(); after != before {
+		t.Fatalf("refused /v2 writes stored %d entries", after-before)
 	}
 }
 
