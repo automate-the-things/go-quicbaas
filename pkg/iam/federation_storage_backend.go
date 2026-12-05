@@ -541,7 +541,7 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 				Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
 			}
 		}
-		_ = s.kv.Delete(ctx, linkExternalIdxKey(existing.ProviderID, existing.ExternalID))
+		_ = s.releaseExternalIndex(ctx, existing)
 		_ = s.deleteLegacyExternalIndex(ctx, existing, fullID)
 		if err := s.kv.Put(ctx, newExtKey, []byte(link.ID)); err != nil {
 			return err
@@ -571,12 +571,46 @@ func (s *BackendFederationStorage) DeleteLink(ctx context.Context, linkID string
 	if err != nil {
 		return err
 	}
-	if err := s.deleteIfPresent(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID)); err != nil {
+	if err := s.releaseExternalIndex(ctx, link); err != nil {
 		return err
 	}
 	_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 	_ = s.kv.Delete(ctx, linkUserIdxKey(link.UserID, fullID))
 	return s.kv.Delete(ctx, linkRecKey(fullID))
+}
+
+// releaseExternalIndex removes the external index entry of a stored link
+// only while the entry names that link: an entry a later link of the same
+// subject has taken over is left alone. An entry still carrying the link's
+// own released marker (left by an earlier release whose final Delete
+// failed) is removed. When the final Delete fails here, the entry is put
+// back to name the link, so the link that stays stored still resolves.
+func (s *BackendFederationStorage) releaseExternalIndex(ctx context.Context, link *FederatedIdentity) error {
+	key := linkExternalIdxKey(link.ProviderID, link.ExternalID)
+	deleted, err := s.deleteExternalIndexIfOwned(ctx, key, link.ID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		if deleted && s.reserver != nil {
+			_, _ = s.reserver.CompareAndSwap(ctx, key, []byte(releasedLinkIndexPrefix+link.ID), []byte(link.ID))
+		}
+		return err
+	}
+	if deleted {
+		return nil
+	}
+	value, err := s.kv.Get(ctx, key)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if string(value) == releasedLinkIndexPrefix+link.ID {
+		return s.deleteIfPresent(ctx, key)
+	}
+	return nil
 }
 
 // DeleteUserLinks routes by the request's context tenant and removes every link
@@ -588,7 +622,7 @@ func (s *BackendFederationStorage) DeleteUserLinks(ctx context.Context, userID u
 	}
 	for _, link := range links {
 		_, fullID := decodeTenantID(link.ID)
-		_ = s.kv.Delete(ctx, linkExternalIdxKey(link.ProviderID, link.ExternalID))
+		_ = s.releaseExternalIndex(ctx, link)
 		_ = s.deleteLegacyExternalIndex(ctx, link, fullID)
 		_ = s.kv.Delete(ctx, linkUserIdxKey(userID, fullID))
 		if err := s.kv.Delete(ctx, linkRecKey(fullID)); err != nil {
