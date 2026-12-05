@@ -408,17 +408,17 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
 
-	// Mirrors REST POST .../users/{user_id}/gdpr/consent (tenants:create).
-	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
-	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (tenants:create).
-	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
-	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (tenants:read).
-	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
-	// Mirrors REST GET .../users/{user_id}/gdpr/consents (tenants:read).
-	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
+	// Mirrors REST POST .../users/{user_id}/gdpr/consent (users:update).
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"users", "update"},
+	// Mirrors REST PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw (users:update).
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"users", "update"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consent/{purpose} (users:read).
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
+	// Mirrors REST GET .../users/{user_id}/gdpr/consents (users:read).
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
 
-	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
-	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (users:delete).
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
