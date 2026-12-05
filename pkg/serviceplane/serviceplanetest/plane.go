@@ -31,6 +31,9 @@ type Launcher struct {
 	fail     error
 	launched []string
 	halted   []string
+	// serving maps the host an instance is served at to its release
+	// version ("" when the instance has no release).
+	serving map[string]string
 }
 
 // Fail makes every launch fail with err until Fail(nil).
@@ -48,6 +51,14 @@ func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 		return l.fail
 	}
 	l.launched = append(l.launched, svc.Tenant+"/"+svc.Name)
+	version := ""
+	if svc.Release != nil {
+		version = svc.Release.Version
+	}
+	if l.serving == nil {
+		l.serving = make(map[string]string)
+	}
+	l.serving[serviceplane.SlotHost(&svc.Manifest, svc.Slot)] = version
 	return nil
 }
 
@@ -56,6 +67,7 @@ func (l *Launcher) Halt(_ context.Context, svc *serviceplane.Service) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.halted = append(l.halted, svc.Tenant+"/"+svc.Name)
+	delete(l.serving, serviceplane.SlotHost(&svc.Manifest, svc.Slot))
 	return nil
 }
 
@@ -64,6 +76,17 @@ func (l *Launcher) Launched() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]string(nil), l.launched...)
+}
+
+// Serving is the stub of a request reaching the launcher: it reports which
+// instance answers a request to host (a serviceplane.SlotHost, without the
+// domain), by the version of its release ("" when it has none), and whether
+// any instance serves host.
+func (l *Launcher) Serving(host string) (version string, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	version, ok = l.serving[host]
+	return version, ok
 }
 
 // Grant is a stub grant of one kind. Its reference is kind:tenant/name.

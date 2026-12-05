@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"math/big"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -406,8 +407,14 @@ type Name struct {
 // Kind answers name.
 func (*Name) Kind() serviceplane.GrantKind { return serviceplane.GrantName }
 
-// Grant registers the name at <name>.<tenant>.<domain>:<first port>. Its
-// reference is <lease>@<address>, or <lease>@<address>#<slot> when the
+// slotLabel is the DNS label a slot must be to form a slot host.
+var slotLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// Grant registers the name at the slot host of the slot the instance runs
+// in (serviceplane.SlotHost) under the domain, with the first port:
+// <name>.<tenant>.<domain>:<port> for the deployed instance and
+// <slot>.<name>.<tenant>.<domain>:<port> for a slot instance, so resolving
+// the name reaches the active slot. Its reference is <lease>@<address>, or <lease>@<address>#<slot> when the
 // context carries the A/B slot (serviceplane.WithSlot) the instance runs in;
 // the registration's metadata then names the slot. On a redeploy at the same
 // address and slot the prior lease is renewed, or registered anew when it
@@ -422,11 +429,14 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 	if err != nil {
 		return "", err
 	}
-	addr := m.Name + "." + m.Tenant + "." + g.Domain
+	slot := serviceplane.SlotOf(ctx)
+	if slot != "" && !slotLabel.MatchString(slot) {
+		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "slot is not a DNS label"}
+	}
+	addr := serviceplane.SlotHost(m, slot) + "." + g.Domain
 	if len(m.Ports) > 0 {
 		addr += ":" + strconv.Itoa(int(m.Ports[0].Port))
 	}
-	slot := serviceplane.SlotOf(ctx)
 	tctx := tenantCtx(ctx, m)
 	stale := int64(0)
 	if prior != "" {
