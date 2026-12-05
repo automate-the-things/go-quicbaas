@@ -30,6 +30,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry/registrytest"
@@ -348,6 +349,73 @@ func TestPlane_SwitchSlotMovesTheRegisteredName(t *testing.T) {
 	_, err = plane.RenewNames(ctx)
 	require.NoError(t, err)
 	named("a", onA)
+}
+
+func TestPlane_DeployRefusesAPrefixWithExistingSecrets(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	m := serviceplanetest.Manifest("acme", "web")
+
+	left := map[string][]byte{"data": []byte("not the new workload's")}
+	require.NoError(t, e.secrets.Store(acme, secretPath(m, "services/web/x"), left, nil))
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.ErrorIs(t, err, serviceplane.ErrGrant)
+	require.ErrorIs(t, err, ErrSecretsInUse)
+	_, _, err = e.secrets.Get(acme, bindingPath(m))
+	assert.True(t, qberrors.IsNotFound(err), "no binding is written: %v", err)
+	data, _, err := e.secrets.Get(acme, secretPath(m, "services/web/x"))
+	require.NoError(t, err)
+	assert.Equal(t, left["data"], data["data"], "the existing secret is unchanged")
+}
+
+func TestPlane_UndeployLeftoverSecretBlocksANewDeploy(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	m := serviceplanetest.Manifest("acme", "web")
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	// The workload keeps a secret in its namespace, which outlives it.
+	require.NoError(t, e.secrets.Store(acme, secretPath(m, "services/web/db"), map[string][]byte{"data": []byte("pw")}, nil))
+	require.NoError(t, plane.Undeploy(ctx, "acme", "web"))
+
+	_, err = plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.ErrorIs(t, err, serviceplane.ErrGrant)
+	require.ErrorIs(t, err, ErrSecretsInUse)
+	_, _, err = e.secrets.Get(acme, bindingPath(m))
+	assert.True(t, qberrors.IsNotFound(err), "no binding is written: %v", err)
+}
+
+func TestPlane_RedeployKeepsItsSecretsBinding(t *testing.T) {
+	e := newEnv(t)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+	m := serviceplanetest.Manifest("acme", "web")
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	require.NoError(t, e.secrets.Store(acme, secretPath(m, "services/web/db"), map[string][]byte{"data": []byte("pw")}, nil))
+
+	svc, err := plane.Replace(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	assert.Equal(t, SecretPrefix(m), svc.Grants[serviceplane.GrantSecrets])
+	data, _, err := e.secrets.Get(acme, bindingPath(m))
+	require.NoError(t, err)
+	id, err := workloadID(serviceplane.GrantSecrets, trustDomain, m)
+	require.NoError(t, err)
+	assert.Equal(t, id, string(data["spiffe_id"]), "the binding stays the service's")
 }
 
 func TestName_AnExpiredLeaseIsRegisteredAgain(t *testing.T) {
