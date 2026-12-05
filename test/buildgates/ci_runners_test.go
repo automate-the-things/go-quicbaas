@@ -338,6 +338,7 @@ var jobRunners = map[string]string{
 	"lint-gates":     overflowRunnerDocker,
 	"integration":    overflowRunnerDocker,
 	"ci-gate":        overflowRunnerGate,
+	"gitleaks":       hostedRunner, // ci-template v1.80: the PR-diff secret scan
 }
 
 // jobRunnerProblems lists each ci.yml job whose runs-on is not its jobRunners
