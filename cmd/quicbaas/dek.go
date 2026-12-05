@@ -148,8 +148,8 @@ Verbs:
   set-default         Mark a DEK as the default for its path level
   set-safety          Configure AEAD safety limits
   clear-safety        Remove custom AEAD safety limits
-  reencrypt           Start background re-encryption to a new DEK version
-  reencrypt-progress  Show re-encryption progress
+  reencrypt           Refused: re-encryption is not implemented
+  reencrypt-progress  Show re-encryption state (no operation runs)
   tenant              Per-tenant DEK keyring (status, rotate, retire)
 
 All verbs route through Security().DEK() on the active SDK transport
@@ -330,7 +330,8 @@ func newDEKRotateCommand() *cobra.Command {
 		Use:   "rotate <path>",
 		Short: "Create a new version of a DEK",
 		Long: `Rotate a DEK, creating a new version. Existing data stays readable under
-the previous version until it is re-encrypted; use 'dek reencrypt' to migrate.
+the previous version. Re-encryption of existing data is not implemented, so do
+not retire or delete the previous version while data uses it.
 
 Examples:
   quicbaas dek rotate /tenants/acme
@@ -641,9 +642,11 @@ func runDEKClearSafety(cmd *cobra.Command, args []string) error {
 func newDEKReencryptCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reencrypt <path>",
-		Short: "Start background re-encryption to a new DEK version",
-		Long: `Start a background job that re-encrypts data from one DEK version to
-another. Track it with 'dek reencrypt-progress'.
+		Short: "Refused: re-encryption of existing data is not implemented",
+		Long: `Re-encryption of existing data is not implemented. The server validates
+the flags and the tenant, then refuses the request with not-implemented.
+Nothing is rewritten, so do not retire the old DEK version on the basis of
+this command.
 
 Examples:
   quicbaas dek reencrypt /tenants/acme --from-version 1 --to-version 2
@@ -717,8 +720,9 @@ func runDEKReencrypt(cmd *cobra.Command, args []string) error {
 func newDEKReencryptProgressCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reencrypt-progress <path>",
-		Short: "Show re-encryption progress",
-		Long: `Report the progress of a running or completed re-encryption for a DEK.
+		Short: "Show re-encryption state",
+		Long: `Report the re-encryption state for a DEK. No re-encryption runs today,
+so this reports an idle state.
 
 Examples:
   quicbaas dek reencrypt-progress /tenants/acme
