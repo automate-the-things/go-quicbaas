@@ -62,6 +62,7 @@ func newKeyTestManager(t *testing.T, providers ProviderStorage, links Federation
 		WithStateStorage(NewMemoryStateStorage()),
 		WithFederationIdentityStore(identityStore),
 		WithFederationAuditLogger(audit),
+		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
 	)
 	require.NoError(t, err)
 	return manager, identityStore, audit
@@ -334,7 +335,7 @@ func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
 		}
 		manager, identityStore, _ := newKeyTestManager(t, providers, links)
 
-		srv := userInfoServer(t, `{"sub":"ext-1","email":"caller@example.com","name":"Caller"}`)
+		srv := userInfoServer(t, `{"sub":"ext-1","email":"caller@example.com","email_verified":true,"name":"Caller"}`)
 		provider := createTestProvider("tenant1", "idp-p1")
 		provider.ID = "p1"
 		provider.UserInfoURL = srv.URL
@@ -629,7 +630,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				served.Store(true)
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 			}))
 			t.Cleanup(srv.Close)
 
@@ -757,7 +758,7 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 		{"LinkAccount", func(t *testing.T) flowSetup {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+				_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 			}))
 			t.Cleanup(srv.Close)
 			provider := createTestProvider("tenant1", "okta")
@@ -940,7 +941,7 @@ func TestLinkAccount_RefusesProviderRecreatedDuringClaims(t *testing.T) {
 			hookErrs <- err
 		})
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","name":"U"}`))
+		_, _ = w.Write([]byte(`{"sub":"ext-abc","email":"u@example.com","email_verified":true,"name":"U"}`))
 	}))
 	t.Cleanup(srv.Close)
 
