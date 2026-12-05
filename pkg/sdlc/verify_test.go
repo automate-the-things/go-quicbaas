@@ -162,6 +162,31 @@ func TestValidateInContainer_TheEvidenceIsBoundedToTheOutputsTail(t *testing.T) 
 	}
 }
 
+func TestValidateInContainer_AFailureMeasuresItsWholeOutput(t *testing.T) {
+	rig := newVerifyRig(t, "/workspace/api", "make test")
+	var out strings.Builder
+	for out.Len() <= 2*VerificationEvidenceBytes {
+		out.WriteString("ok  \tpkg/thing\t0.01s\n")
+	}
+	out.WriteString("FAIL\n")
+	stdout := out.String()
+	const stderr = "make: *** [test] Error 1\n"
+	rig.result = &orchestration.ExecResult{ExitCode: 2, Stdout: stdout, Stderr: stderr}
+
+	result, err := ValidateInContainer(context.Background(), rig.job,
+		orchestration.ReviewCriterion{Name: "make test", Config: "make test"})
+	if err != nil {
+		t.Fatalf("ValidateInContainer: %v", err)
+	}
+	if want := len(stdout) + len(stderr); result.OutputBytes != want {
+		t.Errorf("OutputBytes = %d, want %d (the whole stdout and stderr)", result.OutputBytes, want)
+	}
+	if len(result.Message)+len(result.Details) >= result.OutputBytes {
+		t.Errorf("the evidence (%d bytes) should be bounded below the measured output (%d bytes)",
+			len(result.Message)+len(result.Details), result.OutputBytes)
+	}
+}
+
 // TestValidateInContainer_ShortOutputIsHandedOverWhole: nothing under the
 // bound is touched or annotated.
 func TestValidateInContainer_ShortOutputIsHandedOverWhole(t *testing.T) {

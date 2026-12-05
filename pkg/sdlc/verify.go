@@ -111,6 +111,7 @@ func ValidateInContainer(ctx context.Context, job *orchestration.JobContext, cri
 	failed.Message = strings.TrimSpace(redacted.Stderr)
 	failed.Details = verificationEvidence(&redacted)
 	failed.ExitCode = result.ExitCode
+	failed.OutputBytes = len(result.Stdout) + len(result.Stderr)
 	return failed, nil
 }
 

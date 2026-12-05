@@ -214,6 +214,20 @@ func TestRunSummary_ProgramIsTheCommandsBaseName(t *testing.T) {
 	}
 }
 
+func TestRunSummary_WithheldBytesIsTheMeasuredOutput(t *testing.T) {
+	failed := []orchestration.ValidationResult{{
+		Name: "make test", ExitCode: 2,
+		Message: "short", Details: "exit code: 2\n\ntail", OutputBytes: 90000,
+	}}
+	s := summarizeRun(runSummaryInput{Err: &EscalatedError{}, FailedChecks: failed, JobID: "job-1"})
+	if len(s.Checks) != 1 {
+		t.Fatalf("checks = %+v, want one", s.Checks)
+	}
+	if got := s.Checks[0].WithheldBytes; got != 90000 {
+		t.Errorf("WithheldBytes = %d, want 90000: the size measured at exec, not Message+Details", got)
+	}
+}
+
 func TestRunSummary_BoundsTheChecks(t *testing.T) {
 	failed := make([]orchestration.ValidationResult, 11)
 	for i := range failed {

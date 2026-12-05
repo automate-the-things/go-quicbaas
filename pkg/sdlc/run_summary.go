@@ -176,7 +176,7 @@ func summarizeRun(in runSummaryInput) RunSummary {
 			Index:         i + 1,
 			Program:       checkProgram(result.Name),
 			ExitCode:      result.ExitCode,
-			WithheldBytes: len(result.Message) + len(result.Details),
+			WithheldBytes: withheldOutputBytes(result),
 		})
 	}
 	if len(s.Checks) > 0 && s.AuditRecord == "" {

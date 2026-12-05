@@ -251,7 +251,7 @@ func TestPublicOutput_InvalidUTF8DoesNotEraseTheDiagnostic(t *testing.T) {
 func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 	const bare = "recovery phrase: plover kestrel amber ninety"
 	failed := []orchestration.ValidationResult{
-		{Name: "make test", ExitCode: 2, Message: bare + "\nmake: *** Error 1", Details: "--- FAIL: TestX"},
+		{Name: "make test", ExitCode: 2, Message: bare + "\nmake: *** Error 1", Details: "--- FAIL: TestX", OutputBytes: 40000},
 		{Name: "go `vet`", Message: "refused"},
 	}
 	got := publicVerificationSummary("job-7", failed, publicOutputLimit)
@@ -260,9 +260,10 @@ func TestPublicVerificationSummary_CarriesNoOutput(t *testing.T) {
 			t.Errorf("the summary carries output %q:\n%s", output, got)
 		}
 	}
-	withheld := len(failed[0].Message) + len(failed[0].Details)
+	// A command that ran reports the output size measured at exec, not the
+	// length of its trimmed stderr plus its bounded stdout tail.
 	for _, want := range []string{
-		"- `make` exited 2; " + fmt.Sprint(withheld) + " bytes of output withheld from publication",
+		"- `make` exited 2; 40000 bytes of output withheld from publication",
 		"- `go` failed; 7 bytes",
 		"`" + auditVerification + "` audit record of job job-7.",
 	} {
