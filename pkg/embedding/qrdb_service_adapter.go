@@ -68,6 +68,11 @@ func (a *qrdbServiceAdapter) Models(ctx context.Context) ([]qrdbservice.ModelInf
 	return models, nil
 }
 
+// DefaultModel returns the model the wrapped provider was configured with.
+func (a *qrdbServiceAdapter) DefaultModel() string {
+	return a.inner.DefaultModel()
+}
+
 // Close is a no-op: the embedding manager owns the wrapped provider.
 func (a *qrdbServiceAdapter) Close() error {
 	return nil
