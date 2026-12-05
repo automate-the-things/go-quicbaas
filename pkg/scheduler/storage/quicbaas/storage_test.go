@@ -698,6 +698,42 @@ func TestListJobs_TenantJobs(t *testing.T) {
 	}
 }
 
+// System and delegated jobs share one key prefix; a listing by owner type
+// returns only jobs of that type.
+func TestListJobs_SystemAndDelegatedDoNotMix(t *testing.T) {
+	ctx := context.Background()
+	storage := NewStorage(newMockKVStore())
+
+	sysJob := createTestJob("sys-job", scheduler.OwnerTypeSystem, "")
+	if err := storage.CreateJob(ctx, sysJob); err != nil {
+		t.Fatalf("CreateJob system: %v", err)
+	}
+	delJob := createTestJob("delegated-job", scheduler.OwnerTypeDelegated, "")
+	if err := storage.CreateJob(ctx, delJob); err != nil {
+		t.Fatalf("CreateJob delegated: %v", err)
+	}
+
+	for _, tc := range []struct {
+		ownerType scheduler.OwnerType
+		wantName  string
+	}{
+		{scheduler.OwnerTypeDelegated, "delegated-job"},
+		{scheduler.OwnerTypeSystem, "sys-job"},
+	} {
+		jobs, _, err := storage.ListJobs(ctx, &scheduler.JobQuery{OwnerType: tc.ownerType})
+		if err != nil {
+			t.Fatalf("ListJobs %s: %v", tc.ownerType, err)
+		}
+		if len(jobs) != 1 || jobs[0].Name != tc.wantName {
+			names := make([]string, 0, len(jobs))
+			for _, j := range jobs {
+				names = append(names, j.Name)
+			}
+			t.Errorf("ListJobs %s = %v, want [%s]", tc.ownerType, names, tc.wantName)
+		}
+	}
+}
+
 func TestListJobs_ScanError(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore()
