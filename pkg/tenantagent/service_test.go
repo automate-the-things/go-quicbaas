@@ -109,7 +109,7 @@ type testCA struct {
 var (
 	sharedCAOnce sync.Once
 	sharedCA     *testCA
-	sharedCAErr  error
+	errSharedCA  error
 )
 
 // sharedTestCA returns the one CA every fixture's tenants trust.
@@ -123,8 +123,8 @@ func sharedTestCA(t *testing.T) *testCA {
 }
 
 func loadSharedCA() (*testCA, error) {
-	sharedCAOnce.Do(func() { sharedCA, sharedCAErr = createTestCA("tenant-ca") })
-	return sharedCA, sharedCAErr
+	sharedCAOnce.Do(func() { sharedCA, errSharedCA = createTestCA("tenant-ca") })
+	return sharedCA, errSharedCA
 }
 
 // testTenantCA is the fixtures' TenantCA: every tenant trusts the shared CA.
