@@ -189,7 +189,9 @@ func handleIAMFederationUpdateProvider(ctx context.Context, svc service.QuicBaaS
 			return nil, err
 		}
 	}
-	if err := mgr.UpdateProvider(ctx, existing); err != nil {
+	// The update is written only over the provider the checks above read;
+	// one changed since is refused as a conflict, never retried here.
+	if err := iam.UpdateProviderFrom(ctx, mgr, &before, existing); err != nil {
 		return nil, err
 	}
 	updated, err := mgr.GetProvider(ctx, tenantID, r.ProviderID)
