@@ -18,5 +18,5 @@ package config
 import "testing"
 
 func TestArchiveBackend_GlacierNotBuilt(t *testing.T) {
-	assertArchiveBackendNotBuilt(t, "glacier", "WITH_GLACIER", glacierTestSettings)
+	assertArchiveBackendNotBuilt(t, "glacier")
 }

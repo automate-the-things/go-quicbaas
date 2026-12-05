@@ -18,5 +18,5 @@ package config
 import "testing"
 
 func TestArchiveBackend_AzureArchiveNotBuilt(t *testing.T) {
-	assertArchiveBackendNotBuilt(t, "azurearchive", "WITH_AZURE_ARCHIVE", azureArchiveTestSettings)
+	assertArchiveBackendNotBuilt(t, "azurearchive")
 }

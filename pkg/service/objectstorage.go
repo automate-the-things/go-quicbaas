@@ -18,7 +18,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -272,12 +271,6 @@ func (s *objectStorageService) PutObject(ctx context.Context, req *PutObjectRequ
 			s.metrics.operationErrors.WithLabelValues("put_object", "backend_not_found").Inc()
 		}
 		return nil, api.NewBackendUnavailableError("objectstorage.PutObject", err)
-	}
-	if config.IsArchiveOnly(backend) {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("put_object", "archive_only").Inc()
-		}
-		return nil, api.NewUnsupportedOperationError("objectstorage.PutObject", "write an object to an archive-only backend", backendName)
 	}
 
 	// Compute checksum
@@ -571,23 +564,9 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 	}
 
 	size := entry.Size
-	allLocations := entry.GetAllLocations()
-
-	// An archive-only backend (Glacier, Azure Archive) cannot delete what it
-	// stores, so the delete is refused before any copy or the catalog entry
-	// is removed. Nothing is deleted on this path.
-	for _, loc := range allLocations {
-		backend, err := s.backendMgr.GetBackend(loc.Store)
-		if err == nil && config.IsArchiveOnly(backend) {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("delete_object", "archive_only").Inc()
-			}
-			return nil, api.NewUnsupportedOperationError("objectstorage.DeleteObject", "delete an object whose archive copy is on an archive-only backend", loc.Store)
-		}
-	}
 
 	// Delete from all backends
-	var deleteErrs []error
+	allLocations := entry.GetAllLocations()
 	for _, loc := range allLocations {
 		backend, err := s.backendMgr.GetBackend(loc.Store)
 		if err != nil {
@@ -605,17 +584,7 @@ func (s *objectStorageService) DeleteObject(ctx context.Context, req *DeleteObje
 				"store": loc.Store,
 				"error": err.Error(),
 			}).Warn("failed to delete object from backend")
-			deleteErrs = append(deleteErrs, fmt.Errorf("%s: %w", loc.Store, err))
 		}
-	}
-
-	// Keep the catalog entry when any copy failed to delete, so a retry can
-	// finish the job instead of orphaning the remaining bytes.
-	if len(deleteErrs) > 0 {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("delete_object", "backend_error").Inc()
-		}
-		return nil, api.NewBackendUnavailableError("objectstorage.DeleteObject", errors.Join(deleteErrs...))
 	}
 
 	// Delete catalog entry
@@ -1059,12 +1028,6 @@ func (s *objectStorageService) CopyObject(ctx context.Context, req *CopyObjectRe
 
 // ReplicateObject replicates an object to target backends.
 func (s *objectStorageService) ReplicateObject(ctx context.Context, req *ReplicateObjectRequest) (*ReplicateObjectResponse, error) {
-	return s.replicateObject(ctx, req, false)
-}
-
-// replicateObject copies an object to each target backend. archive is true
-// only for ArchiveObject, which may write to an archive-only target.
-func (s *objectStorageService) replicateObject(ctx context.Context, req *ReplicateObjectRequest, archive bool) (*ReplicateObjectResponse, error) {
 	start := time.Now()
 	defer func() {
 		if s.metrics != nil && s.metrics.operationDuration != nil {
@@ -1163,14 +1126,6 @@ func (s *objectStorageService) replicateObject(ctx context.Context, req *Replica
 			allSuccess = false
 			continue
 		}
-		if !archive && config.IsArchiveOnly(targetBackend) {
-			result.Success = false
-			result.Error = catalog.NewBackendArchiveOnlyError(target).Error()
-			result.Duration = time.Since(replicationStart).Milliseconds()
-			results[target] = result
-			allSuccess = false
-			continue
-		}
 
 		// Generate new object ref for replica
 		replicaRef := s.generateObjectRef(req.Key + ":" + target)
@@ -1194,23 +1149,12 @@ func (s *objectStorageService) replicateObject(ctx context.Context, req *Replica
 			SyncedAt:   time.Now().UnixNano(),
 		}
 
-		// An archive-only copy can never be read back, so it is the archive
-		// location only and never counts as a replica (go-quicbaas#2487 review).
-		var catalogErr error
-		if archive && config.IsArchiveOnly(targetBackend) {
-			catalogErr = s.catalogMgr.Update(ctx, req.Key, func(e *catalog.CatalogEntry) error {
-				e.SetArchiveStore(loc)
-				return nil
-			})
-		} else {
-			catalogErr = s.catalogMgr.AddLocation(ctx, req.Key, loc)
-		}
-		if catalogErr != nil {
+		if err := s.catalogMgr.AddLocation(ctx, req.Key, loc); err != nil {
 			// Best effort - location added but catalog update failed
 			s.logger.WithFields(map[string]interface{}{
 				"key":    req.Key,
 				"target": target,
-				"error":  catalogErr.Error(),
+				"error":  err.Error(),
 			}).Warn("failed to add replica location to catalog")
 		}
 
@@ -1269,13 +1213,6 @@ func (s *objectStorageService) MigrateObject(ctx context.Context, req *MigrateOb
 	}
 
 	sourceBackend := entry.PrimaryStore.Store
-
-	if b, err := s.backendMgr.GetBackend(req.TargetBackend); err == nil && config.IsArchiveOnly(b) {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("migrate_object", "archive_only").Inc()
-		}
-		return nil, api.NewUnsupportedOperationError("objectstorage.MigrateObject", "migrate an object to an archive-only backend", req.TargetBackend)
-	}
 
 	// Replicate to target first
 	replicateReq := &ReplicateObjectRequest{
@@ -1407,23 +1344,7 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		return nil, api.NewNotConfiguredError("objectstorage.ArchiveObject", "archive store")
 	}
 
-	// An archive-only backend can never be read back, so the primary copy
-	// must stay readable: refuse before anything is written.
-	if req.DeleteFromPrimary {
-		archiveBackend, err := s.backendMgr.GetBackend(archiveStore)
-		if err != nil {
-			return nil, err
-		}
-		if config.IsArchiveOnly(archiveBackend) {
-			if s.metrics != nil && s.metrics.operationErrors != nil {
-				s.metrics.operationErrors.WithLabelValues("archive_object", "archive_only").Inc()
-			}
-			return nil, api.NewUnsupportedOperationError("objectstorage.ArchiveObject", "delete the primary copy after archiving to an archive-only backend", archiveStore)
-		}
-	}
-
-	// Replicate to archive store; this is the one path that may write to an
-	// archive-only backend.
+	// Replicate to archive store
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
 		Targets:     []string{archiveStore},
@@ -1431,23 +1352,9 @@ func (s *objectStorageService) ArchiveObject(ctx context.Context, req *ArchiveOb
 		Synchronous: true,
 	}
 
-	resp, err := s.replicateObject(ctx, replicateReq, true)
+	_, err = s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
 		return nil, err
-	}
-
-	// replicateObject reports a target failure only in its per-target
-	// result. A failed archive write leaves the object active so the archive
-	// can be retried (go-quicbaas#2487 review).
-	if resp == nil || resp.Results[archiveStore] == nil || !resp.Results[archiveStore].Success {
-		cause := fmt.Errorf("replication to %s did not succeed", archiveStore)
-		if resp != nil && resp.Results[archiveStore] != nil && resp.Results[archiveStore].Error != "" {
-			cause = fmt.Errorf("replication to %s failed: %s", archiveStore, resp.Results[archiveStore].Error)
-		}
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("archive_object", "replication_failed").Inc()
-		}
-		return nil, api.NewStorageOperationError("objectstorage.ArchiveObject", "archive replica", cause)
 	}
 
 	// Get the archive location
@@ -1575,19 +1482,6 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		return nil, api.NewNoTargetSpecifiedError("objectstorage.RestoreObject", "target backend")
 	}
 
-	// An archive-only backend can never be read back, so it can never be
-	// the restored primary.
-	restoreBackend, err := s.backendMgr.GetBackend(targetBackend)
-	if err != nil {
-		return nil, err
-	}
-	if config.IsArchiveOnly(restoreBackend) {
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("restore_object", "archive_only").Inc()
-		}
-		return nil, api.NewUnsupportedOperationError("objectstorage.RestoreObject", "restore to an archive-only backend", targetBackend)
-	}
-
 	// Replicate from archive to target
 	replicateReq := &ReplicateObjectRequest{
 		Key:         req.Key,
@@ -1596,19 +1490,9 @@ func (s *objectStorageService) RestoreObject(ctx context.Context, req *RestoreOb
 		Synchronous: true,
 	}
 
-	resp, err := s.ReplicateObject(ctx, replicateReq)
+	_, err = s.ReplicateObject(ctx, replicateReq)
 	if err != nil {
 		return nil, err
-	}
-	if resp == nil || resp.Results[targetBackend] == nil || !resp.Results[targetBackend].Success {
-		cause := fmt.Errorf("replication to %s did not succeed", targetBackend)
-		if resp != nil && resp.Results[targetBackend] != nil && resp.Results[targetBackend].Error != "" {
-			cause = fmt.Errorf("replication to %s failed: %s", targetBackend, resp.Results[targetBackend].Error)
-		}
-		if s.metrics != nil && s.metrics.operationErrors != nil {
-			s.metrics.operationErrors.WithLabelValues("restore_object", "replication_failed").Inc()
-		}
-		return nil, api.NewStorageOperationError("objectstorage.RestoreObject", "restore replica", cause)
 	}
 
 	// Set restored location as primary
@@ -1697,14 +1581,11 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 	// Determine stores to verify
 	storesToVerify := req.Stores
 	if len(storesToVerify) == 0 {
-		// Verify every readable location. A write-only archive cannot be
-		// read back, so default verification covers only readable copies
-		// (go-quicbaas#2487 review).
-		for _, loc := range entry.GetAllLocations() {
-			if b, berr := s.backendMgr.GetBackend(loc.Store); berr == nil && config.IsArchiveOnly(b) {
-				continue
-			}
-			storesToVerify = append(storesToVerify, loc.Store)
+		// Verify all locations
+		locations := entry.GetAllLocations()
+		storesToVerify = make([]string, len(locations))
+		for i, loc := range locations {
+			storesToVerify[i] = loc.Store
 		}
 	}
 
@@ -1731,16 +1612,6 @@ func (s *objectStorageService) VerifyObject(ctx context.Context, req *VerifyObje
 		if err != nil {
 			result.Valid = false
 			result.Error = fmt.Sprintf("backend unavailable: %v", err)
-			results[store] = result
-			allValid = false
-			continue
-		}
-
-		// An explicitly requested write-only archive cannot be read back,
-		// so it is reported as unverifiable rather than as corrupt.
-		if config.IsArchiveOnly(backend) {
-			result.Valid = false
-			result.Error = "archive-only backend: a write-only archive cannot be read back to verify"
 			results[store] = result
 			allValid = false
 			continue
