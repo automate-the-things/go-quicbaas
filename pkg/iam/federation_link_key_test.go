@@ -1541,7 +1541,7 @@ func TestLinkKeyCover_UpdateProvider_Refusals(t *testing.T) {
 func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	ctx := context.Background()
 	var body atomic.Value
-	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-1","email":"a@example.com","email_verified":true}`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(body.Load().(string)))
@@ -1570,7 +1570,7 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 
 	body.Store(`{"email":"a@example.com"}`)
 	require.Error(t, manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok"), "a userinfo answer without a subject links nothing")
-	body.Store(`{"sub":"ext-1","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-1","email":"a@example.com","email_verified":true}`)
 
 	links.createErr = errLinkCoverKV
 	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
@@ -1584,7 +1584,7 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, bobLinks)
 
-	body.Store(`{"sub":"ext-2","email":"a@example.com"}`)
+	body.Store(`{"sub":"ext-2","email":"a@example.com","email_verified":true}`)
 	err = manager.LinkAccount(ctx, alice.ID, "tenant1", provider.ID, "tok")
 	assert.ErrorIs(t, err, ErrFederatedIdentityAlreadyLinked, "a user has one link per provider")
 
@@ -1632,6 +1632,7 @@ func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: "linkable@example.com", Username: "linkable"})
 	require.NoError(t, err)
 	require.NoError(t, identityStore.AssignRole(ctx, "tenant1", user.ID, roleA.ID))
+	manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 
 	provider := createTestProvider("tenant1", "okta")
 	provider.ApplyDefaults()
