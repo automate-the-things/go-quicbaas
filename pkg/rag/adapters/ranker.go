@@ -121,7 +121,7 @@ func NewRankerAdapter(ranker *ranking.HybridRanker, opts ...RankerOption) (*Rank
 // It ranks the provided results using the hybrid ranker and converts
 // the results back to pipeline types.
 func (a *RankerAdapter) Rank(ctx context.Context, query string, vectorResults, keywordResults []pipeline.Result) ([]pipeline.Result, error) {
-	return a.rank(ctx, query, vectorResults, keywordResults, a.hybridRanker.RankHybrid)
+	return a.RankWeighted(ctx, query, vectorResults, keywordResults, a.config.VectorWeight, a.config.KeywordWeight)
 }
 
 // RankWeighted ranks as Rank does, fusing hybrid results with the given
