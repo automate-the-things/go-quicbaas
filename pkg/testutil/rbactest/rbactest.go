@@ -74,7 +74,11 @@ func (r *RoleRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.Perm
 	if identity == nil {
 		return nil, nil
 	}
-	return r.ListPermissions(ctx, identity)
+	return r.ListPermissions(ctx, &qrdbtransport.Identity{
+		Subject:  identity.Subject,
+		TenantID: identity.TenantID,
+		Roles:    identity.Roles,
+	})
 }
 
 // Authorize permits the action only when a role of identity lists the exact
