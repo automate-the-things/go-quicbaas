@@ -352,13 +352,6 @@ type Server struct {
 	// allowlist with the handlers the unix and gRPC windows serve.
 	sealedWindowHandler http.Handler
 
-	// sealedAdmission is the sealed window's shared listener probe (see
-	// SetSealedWindowAdmission); sealedMounted routes exactly the entries
-	// mountSealedWindowRoutes gave sealedWindowHandler, which admits its
-	// own requests on the same probe.
-	sealedAdmission sealedListenerProbe
-	sealedMounted   *chi.Mux
-
 	// sealedBypass is the shared sealed-window authentication-bypass
 	// predicate (probe + canonical-table lookup), derived by
 	// SetSealedWindowGate from the same probe that drives the sealed gate.
@@ -545,13 +538,6 @@ func (s *Server) setupRouter() {
 	// Timeout middleware
 	if s.config.RequestTimeout > 0 {
 		r.Use(TimeoutMiddleware(s.config.RequestTimeout))
-	}
-
-	// Sealed-window admission sits inside the timeout wrapper: the handler
-	// goroutine, which outlives a timed-out request, holds the admission
-	// until it returns, so an unseal never runs beside it.
-	if s.sealedAdmission != nil {
-		r.Use(s.sealedWindowAdmissionMiddleware)
 	}
 
 	// Rate limiting middleware: on unless the operator opted out. The
