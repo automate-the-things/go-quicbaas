@@ -119,7 +119,12 @@ func retryTenantSetup(ctx context.Context, op, tenantID string, call func() erro
 // returned as is. The helper never deletes a tenant to retry, because qrdb
 // retires a deleted tenant ID for good and the conflicting tenant may not be
 // ours.
+//
+// A ctx without a deadline gets tenantProvisionRetryTimeout, so a persistent
+// outage fails setup instead of hanging until the package timeout.
 func ProvisionTenant(ctx context.Context, baseURL, tenantID, systemBearer string) (*ProvisionedTenant, error) {
+	ctx, cancel := withDefaultDeadline(ctx, tenantProvisionRetryTimeout)
+	defer cancel()
 	var certPEM, keyPEM []byte
 	var stepErr error
 	err := retryTenantSetup(ctx, "provision", tenantID, func() error {
@@ -192,3 +197,9 @@ var tenantSetupRequestTimeout = 30 * time.Second
 func tenantSetupBudget() time.Duration {
 	return 2*tenantSetupRetryWindow + 3*tenantSetupRequestTimeout
 }
+
+// tenantProvisionRetryTimeout bounds ProvisionTenant when the caller's ctx
+// has no deadline of its own (AuthDataPlane passes context.Background()): it
+// is the budget fixture callers give tenant setup. It is a var so a test can
+// shorten it.
+var tenantProvisionRetryTimeout = tenantSetupBudget()
