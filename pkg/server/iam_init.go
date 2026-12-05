@@ -1333,7 +1333,7 @@ func reportUnusableAdministrators(ctx context.Context, c *iamComponents, assignm
 // the tenant/roles/admin without issuing a certificate — the admin then
 // enrolls through the PIV path or a later ceremony.
 func (s *Server) firstBootDependencies(c *iamComponents) (*qrdbsdk.FirstBootDependencies, *qrdbadapter.UserAdapter, error) {
-	users := qrdbadapter.WrapUser(c.identityStore).WithAdminEmail(s.config.IAM.BootstrapAdminEmail)
+	users := qrdbadapter.WrapUser(c.identityStore)
 	roles := qrdbadapter.WrapRole(c.identityStore)
 	deps := &qrdbsdk.FirstBootDependencies{
 		Tenants: qrdbadapter.WrapTenant(c.tenantManager),

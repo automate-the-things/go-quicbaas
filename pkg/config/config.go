@@ -456,12 +456,6 @@ type IAMConfig struct {
 	// qrdb mTLS authenticator and the xkms CA at startup.
 	SPIFFETrustDomain string `mapstructure:"spiffe_trust_domain"`
 
-	// BootstrapAdminEmail is the address first boot gives the platform
-	// admin it creates in the system tenant (#1827). Empty keeps the
-	// synthetic default, admin@system.qrdb.local. It is read at first boot
-	// and on a re-entered first boot, so set it before the first start.
-	BootstrapAdminEmail string `mapstructure:"bootstrap_admin_email"`
-
 	// GDPR holds the data-subject-request settings.
 	GDPR IAMGDPRConfig `mapstructure:"gdpr"`
 }
