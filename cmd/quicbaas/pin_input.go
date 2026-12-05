@@ -139,6 +139,11 @@ func resolvePINs(cmd *cobra.Command, op string, inputs ...pinInput) (resolvedPIN
 
 func resolvePIN(cmd *cobra.Command, op string, in pinInput, stdinClaim *string) (*secure.Buffer, error) {
 	path, _ := cmd.Flags().GetString(in.fileFlag)
+	if path == "" && cmd.Flags().Changed(in.fileFlag) {
+		// A typed but empty file path is an operator error: never fall
+		// back to the environment or argv in its place.
+		return nil, errors.Newf(errors.ErrInvalidInput, op, "--%s is empty", in.fileFlag)
+	}
 	if path == "-" {
 		if *stdinClaim != "" {
 			return nil, errors.Newf(errors.ErrInvalidInput, op,
