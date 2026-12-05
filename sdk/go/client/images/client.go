@@ -167,7 +167,7 @@ func (c *Client) setSession(id string) {
 
 // PushedManifest is the registry's answer to a manifest push.
 type PushedManifest struct {
-	// Digest is the manifest's digest.
+	// Digest is the digest of the pushed bytes, computed by the client.
 	Digest string
 	// Subject is the subject the registry echoed, or "".
 	Subject string
@@ -179,7 +179,7 @@ type Manifest struct {
 	Body []byte
 	// MediaType is the manifest's media type.
 	MediaType string
-	// Digest is the manifest's digest.
+	// Digest is the digest of Body, computed by the client.
 	Digest string
 }
 
@@ -410,6 +410,24 @@ func sha256Digest(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// manifestDigest returns the digest of a manifest body. A Docker-Content-Digest
+// header the registry sent must name body under its algorithm, or the answer
+// is refused: the digest is always computed here, never taken on trust.
+func manifestDigest(header string, body []byte) (string, error) {
+	computed := sha256Digest(body)
+	if header == "" {
+		return computed, nil
+	}
+	got, err := digestOf(header, body)
+	if err != nil {
+		return "", &DigestMismatchError{Want: header, Got: computed}
+	}
+	if got != header {
+		return "", &DigestMismatchError{Want: header, Got: got}
+	}
+	return got, nil
+}
+
 // Ping checks that the registry serves the distribution API and accepts the
 // caller.
 func (c *Client) Ping(ctx context.Context) error {
@@ -554,9 +572,9 @@ func (c *Client) PutManifest(ctx context.Context, name, reference, mediaType str
 		return nil, err
 	}
 	_ = resp.Body.Close()
-	digest := resp.Header.Get(HeaderContentDigest)
-	if digest == "" {
-		digest = sha256Digest(body)
+	digest, err := manifestDigest(resp.Header.Get(HeaderContentDigest), body)
+	if err != nil {
+		return nil, err
 	}
 	return &PushedManifest{Digest: digest, Subject: resp.Header.Get(HeaderOCISubject)}, nil
 }
@@ -570,7 +588,7 @@ var manifestAccept = strings.Join([]string{
 }, ", ")
 
 // GetManifest pulls the manifest at reference (a tag or a digest) from
-// repository name. When reference is a digest it checks the body against it.
+// repository name. When reference is a digest it checks the body against it; a Docker-Content-Digest header that does not name the body is refused.
 func (c *Client) GetManifest(ctx context.Context, name, reference string) (*Manifest, error) {
 	if err := checkName(name); err != nil {
 		return nil, err
@@ -597,14 +615,17 @@ func (c *Client) GetManifest(ctx context.Context, name, reference string) (*Mani
 	if err != nil {
 		return nil, err
 	}
-	digest := resp.Header.Get(HeaderContentDigest)
 	if isDigest {
 		if err := verify(reference, body); err != nil {
 			return nil, err
 		}
+	}
+	digest, err := manifestDigest(resp.Header.Get(HeaderContentDigest), body)
+	if err != nil {
+		return nil, err
+	}
+	if isDigest {
 		digest = reference
-	} else if digest == "" {
-		digest = sha256Digest(body)
 	}
 	return &Manifest{Body: body, MediaType: resp.Header.Get("Content-Type"), Digest: digest}, nil
 }
