@@ -55,7 +55,7 @@ func (s *Server) configuredServicePlaneRuntime() (*service.ServicePlaneRuntime, 
 	}
 	engine, err := newServiceContainers(logger.NewAdapter(s.logger))
 	if err != nil {
-		return nil, fmt.Errorf("%w: no container engine for services: %v", errServicesConfig, err)
+		return nil, fmt.Errorf("%w: no container engine for services: %w", errServicesConfig, err)
 	}
 	return &service.ServicePlaneRuntime{
 		Launcher: &containerLauncher{engine: engine},
@@ -77,7 +77,7 @@ func loadManifestKeyring(files map[string]string) (serviceplane.Keyring, error) 
 		}
 		pub, err := readPublicKeyPEM(path)
 		if err != nil {
-			return nil, fmt.Errorf("%w: manifest key %q: %v", errServicesConfig, id, err)
+			return nil, fmt.Errorf("%w: manifest key %q: %w", errServicesConfig, id, err)
 		}
 		keyring[id] = pub
 	}
