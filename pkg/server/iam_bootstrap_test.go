@@ -744,12 +744,19 @@ func buildTestIAMComponentsOver(
 	certLoginFactors, err := iam.NewCertLoginFactorEnroller(certFactors)
 	require.NoError(t, err)
 
+	// First boot takes its cluster-wide claim through a guarded store, as the
+	// production IAM store provides.
+	var memKV any = qrdbsdk.NewMemoryKVStore()
+	claims, ok := memKV.(firstBootClaimStore)
+	require.True(t, ok, "qrdb's memory store must do guarded writes")
+
 	return &iamComponents{
 		tenantManager:    tenantManager,
 		identityStore:    identityStore,
 		adminManager:     adminManager,
 		inviteStore:      iamtest.NewMemoryInviteStore(),
 		certLoginFactors: certLoginFactors,
+		firstBootClaims:  claims,
 	}, certFactors
 }
 
