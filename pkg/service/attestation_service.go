@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // AttestationService is the verify-and-compose surface QuicBaaS exposes under
@@ -603,6 +604,18 @@ func (s *attestationService) AttestContainer(ctx context.Context, req *AttestCon
 			Op:   "AttestationService.AttestContainer",
 			Err:  stderrors.New("attestor returned no evidence"),
 		}
+	}
+	// The measurement log is node-wide: it records every launch on the
+	// node, for every tenant (image, digest, policy and trust label), and
+	// its hash chain forbids filtering or redacting entries. Handing it to
+	// a tenant caller would disclose other tenants' workloads, so a tenant
+	// gets the response without it; platform and system callers keep it.
+	// Server-side appraisal reads the host evidence, not this response, so
+	// no check is lost. The attestor's value is copied, never mutated.
+	if tenantID, ok := tenantctx.Lookup(ctx); ok && !tenantctx.IsSystem(tenantID) {
+		out := *resp
+		out.MeasurementLog = nil
+		resp = &out
 	}
 	return resp, nil
 }
