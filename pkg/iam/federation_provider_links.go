@@ -294,7 +294,7 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 			}
 			continue
 		}
-		if link.ProviderID != providerID {
+		if link.ProviderID != providerID || link.TenantID != tenantID {
 			continue
 		}
 		// The external index entries drive the scan above, so they go

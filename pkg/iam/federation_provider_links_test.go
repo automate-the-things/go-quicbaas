@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -299,6 +300,31 @@ func TestBackendFederationStorage_HasLinksForProvider_CountsOnlyResolvingLinks(t
 	linked, err = store.HasLinksForProvider(ctx, "acme", "p1/x")
 	require.NoError(t, err)
 	assert.True(t, linked)
+}
+
+// A link record of another tenant that a provider's index entry points at is
+// not the caller's: the cascade leaves it and its entries in place.
+func TestBackendDeleteLinksForProvider_SkipsLinkOfAnotherTenant(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 40004, "l4", "p1", "ext-4")))
+	value, err := kv.Get(ctx, linkExternalIdxKey("p1", "ext-4"))
+	require.NoError(t, err)
+	_, fullID := decodeTenantID(string(value))
+	data, err := json.Marshal(testLink("globex", 40004, "l4", "p1", "ext-4"))
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, linkRecKey(fullID), data))
+
+	removed, err := store.DeleteLinksForProvider(ctx, "acme", "p1")
+	require.NoError(t, err)
+	assert.Empty(t, removed)
+	_, err = kv.Get(ctx, linkRecKey(fullID))
+	require.NoError(t, err, "the other tenant's link record stays")
+	_, err = kv.Get(ctx, linkExternalIdxKey("p1", "ext-4"))
+	require.NoError(t, err, "its index entry stays")
 }
 
 // TestDeleteProvider_RefusedWhenLinksCannotBeRemoved pins that a delete is
