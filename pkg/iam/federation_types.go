@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -337,6 +338,14 @@ var (
 		Err:  &AccountLinkingDisabledError{},
 	}
 
+	// ErrLinkTargetIneligible is returned when the local account is not
+	// eligible to receive a federated identity link.
+	ErrLinkTargetIneligible = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.federation.linking",
+		Err:  &LinkTargetIneligibleError{},
+	}
+
 	// ErrJITProvisioningDisabled is returned when JIT provisioning is disabled.
 	ErrJITProvisioningDisabled = &dberrors.QBError{
 		Code: dberrors.ErrForbidden,
@@ -487,7 +496,10 @@ type ExternalProvider struct {
 	// AutoProvision enables JIT user provisioning.
 	AutoProvision bool `json:"auto_provision"`
 
-	// AllowLinking enables account linking by email.
+	// AllowLinking enables linking a federated identity to an existing local
+	// account. A link requires a non-empty AllowedEmailDomains list containing
+	// the verified email's domain, and an eligible account (not administrative
+	// and without a second factor).
 	AllowLinking bool `json:"allow_linking"`
 
 	// DefaultRoles are assigned to auto-provisioned users.
@@ -501,8 +513,12 @@ type ExternalProvider struct {
 
 	// AllowedEmailDomains restricts which IdP-asserted email domains may
 	// authenticate through this provider. When non-empty, a federated login
-	// whose verified email's domain is not in the list (case-insensitive) is
-	// rejected. An empty list allows all domains (back-compatible default).
+	// whose verified email's domain is not in the list is rejected. Domains
+	// are compared in their IDNA lookup (punycode) form, lowercased, so the
+	// Unicode, punycode and differently cased spellings of one domain match.
+	// The match is exact: listing a domain does not allow its sub-domains,
+	// which must be listed themselves. Linking to an existing account requires a non-empty list; an
+	// empty list allows every domain only for provisioning a new user.
 	AllowedEmailDomains []string `json:"allowed_email_domains,omitempty"`
 
 	// RequireExplicitRoleMapping, when true, fails the login closed if neither
@@ -517,6 +533,34 @@ type ExternalProvider struct {
 
 	// Updated is the last modification timestamp.
 	Updated time.Time `json:"updated"`
+}
+
+// IdentitySourceChanged reports whether an update from before to after
+// changes who vouches for the provider's identities: the provider type, its
+// issuer, client or endpoints, or the claims read as the subject and email.
+// On a linking provider such a change decides which accounts can be linked,
+// so it needs the linking permission.
+func IdentitySourceChanged(before, after *ExternalProvider) bool {
+	if before == nil || after == nil {
+		return before != after
+	}
+	if before.Type != after.Type ||
+		before.IssuerURL != after.IssuerURL ||
+		before.ClientID != after.ClientID ||
+		before.AuthURL != after.AuthURL ||
+		before.TokenURL != after.TokenURL ||
+		before.UserInfoURL != after.UserInfoURL ||
+		before.JWKSURL != after.JWKSURL {
+		return true
+	}
+	var bSubject, bEmail, aSubject, aEmail string
+	if before.ClaimMappings != nil {
+		bSubject, bEmail = before.ClaimMappings.Subject, before.ClaimMappings.Email
+	}
+	if after.ClaimMappings != nil {
+		aSubject, aEmail = after.ClaimMappings.Subject, after.ClaimMappings.Email
+	}
+	return bSubject != aSubject || bEmail != aEmail
 }
 
 // Redacted returns a shallow copy of the provider with ClientSecret cleared,
@@ -562,6 +606,18 @@ func (p *ExternalProvider) Validate() error {
 		if p.IssuerURL == "" {
 			return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate", "issuer URL is required for OIDC providers", nil)
 		}
+	}
+	// Every allowlist entry must be a domain the login check can match, so a
+	// provider never enables linking with an allowlist that matches nothing.
+	for _, d := range p.AllowedEmailDomains {
+		if _, ok := normalizeEmailDomain(d); !ok {
+			return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate",
+				fmt.Sprintf("allowed email domain %q is not a valid domain", d), nil)
+		}
+	}
+	if p.AllowLinking && len(p.AllowedEmailDomains) == 0 {
+		return NewIAMError(ErrProviderInvalid, "iam.federation.provider.validate",
+			"account linking requires at least one allowed email domain", nil)
 	}
 	return nil
 }
