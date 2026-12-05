@@ -20,7 +20,8 @@ import (
 // the call's context: a bearer as outgoing gRPC authorization metadata, and,
 // for an embedded client, a tenant under go-qrdb's tenant context key. The
 // embedded tenant is, in order: the call's own go-qrdb tenant, the call's
-// QuicBaaS SDK tenant (transport.ContextWithTenant), then WithTenant's.
+// QuicBaaS SDK tenant (transport.ContextWithTenant), then WithTenant's. An
+// embedded call with none of them is refused before it reaches go-qrdb.
 type qrdbContextDEKClient struct {
 	inner    QRDBDEKClient
 	bearer   string
@@ -30,53 +31,83 @@ type qrdbContextDEKClient struct {
 
 var _ QRDBDEKClient = (*qrdbContextDEKClient)(nil)
 
-func (b *qrdbContextDEKClient) bind(ctx context.Context) context.Context {
+func (b *qrdbContextDEKClient) bind(ctx context.Context) (context.Context, error) {
 	if b.bearer != "" {
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", b.bearer)
 	}
 	if !b.embedded {
-		return ctx
+		return ctx, nil
 	}
 	if _, ok := qrdbsdk.TenantFromContext(ctx); ok {
-		return ctx
+		return ctx, nil
 	}
 	if t := transport.TenantFromContext(ctx); t != "" {
-		return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(t))
+		return qrdbsdk.ContextWithTenant(ctx, qrdbsdk.NormalizeTenantID(t)), nil
 	}
 	if b.tenant != "" {
-		ctx = qrdbsdk.ContextWithTenant(ctx, b.tenant)
+		return qrdbsdk.ContextWithTenant(ctx, b.tenant), nil
 	}
-	return ctx
+	return nil, errEmbeddedDEKNoTenant()
+}
+
+// errEmbeddedDEKNoTenant refuses an embedded tenant DEK call that names no
+// tenant: go-qrdb would otherwise act on the system tenant's keyring.
+func errEmbeddedDEKNoTenant() error {
+	return sdkerrors.NewInvalidInput("TenantDEK", "an embedded tenant DEK call names no tenant; bind one with qrdbsdk.ContextWithTenant, transport.ContextWithTenant or WithTenant")
 }
 
 // TenantDEKStatus forwards to go-qrdb's TenantDEKStatus on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKStatus(ctx context.Context, req *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error) {
-	return b.inner.TenantDEKStatus(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKStatus(ctx, req)
 }
 
 // TenantDEKRotate forwards to go-qrdb's TenantDEKRotate on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKRotate(ctx context.Context, req *QRDBTenantDEKRequest) (*QRDBTenantDEKStatusResponse, error) {
-	return b.inner.TenantDEKRotate(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKRotate(ctx, req)
 }
 
 // TenantDEKRetire forwards to go-qrdb's TenantDEKRetire on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKRetire(ctx context.Context, req *QRDBTenantDEKRetireRequest) (*QRDBTenantDEKStatusResponse, error) {
-	return b.inner.TenantDEKRetire(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKRetire(ctx, req)
 }
 
 // TenantDEKEncrypt forwards to go-qrdb's TenantDEKEncrypt on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKEncrypt(ctx context.Context, req *QRDBTenantDEKEncryptRequest) (*QRDBTenantDEKEncryptResponse, error) {
-	return b.inner.TenantDEKEncrypt(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKEncrypt(ctx, req)
 }
 
 // TenantDEKDecrypt forwards to go-qrdb's TenantDEKDecrypt on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKDecrypt(ctx context.Context, req *QRDBTenantDEKDecryptRequest) (*QRDBTenantDEKDecryptResponse, error) {
-	return b.inner.TenantDEKDecrypt(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKDecrypt(ctx, req)
 }
 
 // TenantDEKRewrap forwards to go-qrdb's TenantDEKRewrap on the bound context.
 func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTenantDEKRewrapRequest) (*QRDBTenantDEKRewrapResponse, error) {
-	return b.inner.TenantDEKRewrap(b.bind(ctx), req)
+	ctx, err := b.bind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return b.inner.TenantDEKRewrap(ctx, req)
 }
 
 // qrdbTenantDEK returns the tenant DEK keyring client for the active
@@ -94,8 +125,10 @@ func (b *qrdbContextDEKClient) TenantDEKRewrap(ctx context.Context, req *QRDBTen
 //   - Embedded (WithEmbeddedQRDB): the call dispatches in-process, where no
 //     bearer exists, so a tenant is bound under go-qrdb's tenant context key:
 //     the call's own go-qrdb tenant if it has one, else the call's QuicBaaS
-//     SDK tenant (transport.ContextWithTenant), else WithTenant's. Without
-//     any of them go-qrdb's keyring service would act on the system tenant.
+//     SDK tenant (transport.ContextWithTenant), else WithTenant's. A call
+//     with none of them is refused with an invalid-input error and never
+//     reaches go-qrdb, whose keyring service would otherwise act on the
+//     system tenant.
 func (c *client) qrdbTenantDEK() (QRDBDEKClient, error) {
 	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
 	if !embedded {
