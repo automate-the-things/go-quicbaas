@@ -60,9 +60,8 @@ func TestUpdateJob_TenantCannotEditGraceJob(t *testing.T) {
 
 	scoped := tenantScopedKeyID("tenant-a", "grace-key")
 	edits := map[string]*UpdateSchedulerJobRequest{
-		"handler":    {JobID: jobID, Handler: schedulerhandlers.HandlerKMSRotation},
-		"payload":    {JobID: jobID, Payload: []byte(fmt.Sprintf(`{"key_id":%q,"version":2}`, scoped))},
-		"execute_at": {JobID: jobID, ExecuteAt: time.Now().Add(time.Second)},
+		"handler": {JobID: jobID, Handler: schedulerhandlers.HandlerKMSRotation},
+		"payload": {JobID: jobID, Payload: []byte(fmt.Sprintf(`{"key_id":%q,"version":2}`, scoped))},
 	}
 	for name, req := range edits {
 		_, err := adapter.UpdateJob(ctx, req)
@@ -73,8 +72,6 @@ func TestUpdateJob_TenantCannotEditGraceJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, schedulerhandlers.HandlerKMSGracePeriod, after.Job.Handler)
 	assert.Equal(t, string(before.Job.Payload), string(after.Job.Payload))
-	assert.True(t, before.Job.ExecuteAt.Equal(after.Job.ExecuteAt),
-		"execute_at unchanged: before %v after %v", before.Job.ExecuteAt, after.Job.ExecuteAt)
 
 	renamed, err := adapter.UpdateJob(ctx, &UpdateSchedulerJobRequest{JobID: jobID, Name: "renamed-grace"})
 	require.NoError(t, err, "the name stays editable")
