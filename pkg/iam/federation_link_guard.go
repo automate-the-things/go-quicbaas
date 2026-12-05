@@ -16,6 +16,8 @@ package iam
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -82,6 +84,16 @@ type LinkTargetGuardConfig struct {
 	// is resolved on every check because the store comes up independently
 	// of IAM. A nil resolver, or one returning nil, refuses every link.
 	Factors func() qrdbsdk.ActiveFactorChecker
+	// Admins lists the account's delegated admin assignments. An account with
+	// an active assignment, in any tenant scope, is never linked. Nil refuses
+	// every link.
+	Admins LinkTargetAdminLister
+}
+
+// LinkTargetAdminLister lists delegated admin assignments. AdminManager
+// satisfies it.
+type LinkTargetAdminLister interface {
+	ListAssignments(ctx context.Context, opts ListAdminAssignmentsOptions) ([]*AdminAssignment, error)
 }
 
 // linkTargetGuard refuses a link to the tenant owner, to an account holding a
@@ -183,7 +195,7 @@ func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, 
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 	cfg := g.cfg
-	if cfg.Users == nil || cfg.RoleNames == nil || cfg.Roles == nil || cfg.MFA == nil {
+	if cfg.Users == nil || cfg.RoleNames == nil || cfg.Roles == nil || cfg.MFA == nil || cfg.Admins == nil {
 		return &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
 	}
 	lookupCtx := tenantctx.WithTenant(ctx, tenantID)
@@ -229,6 +241,17 @@ func (g *linkTargetGuard) checkPrivilege(ctx context.Context, tenantID string, u
 			if isAdministrativePermission(admin, p) {
 				return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
 			}
+		}
+	}
+	// Delegated admin assignments grant administrative access outside the
+	// account's roles; any active one refuses the link.
+	assignments, err := g.cfg.Admins.ListAssignments(ctx, ListAdminAssignmentsOptions{UserID: user.ID, ActiveOnly: true})
+	if err != nil {
+		return &linkTargetRefusalError{Reason: linkRefusalAdministrator, Cause: err}
+	}
+	for _, a := range assignments {
+		if a != nil && a.UserID == user.ID {
+			return &linkTargetRefusalError{Reason: linkRefusalAdministrator}
 		}
 	}
 	return nil
@@ -316,17 +339,20 @@ func WithFederationLinkTargetGuard(g LinkTargetGuard) FederationManagerOption {
 
 // Link refusal reasons recorded by the manager itself, next to the guard's.
 const (
-	linkRefusalMissingEmail   = "email_missing"
-	linkRefusalUnverified     = "email_not_verified"
-	linkRefusalEmailMismatch  = "email_mismatch"
-	linkRefusalDomain         = "email_domain_not_allowed"
-	linkRefusalAlreadyLinked  = "already_linked"
-	linkRefusalLinkWrite      = "link_write_failed"
-	linkRefusalRoleSync       = "role_sync_failed"
-	linkRefusalAdminRoleGrant = "role_sync_grants_administrative_permission"
-	linkRefusalDisabled       = "linking_disabled"
-	linkRefusalClaims         = "claims_unavailable"
-	linkRefusalMissingSubject = "subject_missing"
+	linkRefusalMissingEmail        = "email_missing"
+	linkRefusalUnverified          = "email_not_verified"
+	linkRefusalEmailMismatch       = "email_mismatch"
+	linkRefusalDomain              = "email_domain_not_allowed"
+	linkRefusalAlreadyLinked       = "already_linked"
+	linkRefusalLinkWrite           = "link_write_failed"
+	linkRefusalRoleSync            = "role_sync_failed"
+	linkRefusalAdminRoleGrant      = "role_sync_grants_administrative_permission"
+	linkRefusalDisabled            = "linking_disabled"
+	linkRefusalClaims              = "claims_unavailable"
+	linkRefusalMissingSubject      = "subject_missing"
+	linkRefusalLookup              = "link_lookup_failed"
+	linkRefusalUserNotFound        = "user_not_found"
+	linkRefusalProviderUnavailable = "provider_unavailable"
 )
 
 // auditLinkRefusal writes the audit event for a refused link and returns err.
@@ -336,6 +362,18 @@ func (m *DefaultFederationManager) auditLinkRefusal(ctx context.Context, tenantI
 	m.logLinkEvent(ctx, tenantID, user, provider, "link", false, map[string]interface{}{
 		"reason":           reason,
 		"external_subject": externalID,
+	})
+	return err
+}
+
+// auditPreResolutionLinkRefusal records a link refused before the user or the
+// provider could be resolved, naming the requested IDs, and returns err. The
+// external token is never recorded.
+func (m *DefaultFederationManager) auditPreResolutionLinkRefusal(ctx context.Context, tenantID string, user *User, userID uint64, providerID, reason string, err error) error {
+	m.logLinkEvent(ctx, tenantID, user, nil, "link", false, map[string]interface{}{
+		"reason":            reason,
+		"requested_user_id": strconv.FormatUint(userID, 10),
+		"provider_id":       providerID,
 	})
 	return err
 }
@@ -380,6 +418,84 @@ func (m *DefaultFederationManager) checkLinkAllowed(ctx context.Context, provide
 				"account is not eligible for federated linking", &LinkTargetIneligibleError{}))
 	}
 	return nil
+}
+
+// recheckLinkTarget runs the link-target guard again once the link is
+// written, against the account as stored now, so a grant made between the
+// first check and the write does not leave an ineligible account linked. On a
+// refusal it deletes the link, audits the guard's reason and returns
+// ErrLinkTargetIneligible; a failed delete is named in the returned error.
+func (m *DefaultFederationManager) recheckLinkTarget(ctx context.Context, tenantID string, user *User, provider *ExternalProvider, identity *FederatedIdentity, op string) error {
+	var guardErr error
+	if m.linkGuard == nil {
+		guardErr = &linkTargetRefusalError{Reason: linkRefusalNoGuard}
+	} else {
+		current, err := m.identityStore.GetUser(ctx, tenantID, user.ID)
+		if err != nil || current == nil {
+			guardErr = &linkTargetRefusalError{Reason: linkRefusalUnresolvable}
+		} else {
+			guardErr = m.linkGuard.CheckLinkTarget(ctx, tenantID, current)
+		}
+	}
+	if guardErr == nil {
+		return nil
+	}
+	reason := "ineligible"
+	var refusal *linkTargetRefusalError
+	if errors.As(guardErr, &refusal) {
+		reason = refusal.Reason
+	}
+	var refused error = NewIAMError(ErrLinkTargetIneligible, op,
+		"account is not eligible for federated linking", &LinkTargetIneligibleError{})
+	if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil {
+		refused = errors.Join(refused,
+			fmt.Errorf("failed to delete identity link %s after the eligibility re-check: %w", identity.ID, delErr))
+	}
+	return m.auditLinkRefusal(ctx, tenantID, user, provider, identity.ExternalID, reason, refused)
+}
+
+// userRoleIDs returns the IDs of the roles the user holds now.
+func (m *DefaultFederationManager) userRoleIDs(ctx context.Context, tenantID string, userID uint64) (map[string]struct{}, error) {
+	roles, err := m.identityStore.GetUserRoles(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{}, len(roles))
+	for _, role := range roles {
+		ids[role.ID] = struct{}{}
+	}
+	return ids, nil
+}
+
+// restoreUserRoles puts the user's roles back to before after a failed role
+// sync: it revokes every role held now that is not in before and re-assigns
+// every role in before that is no longer held.
+func (m *DefaultFederationManager) restoreUserRoles(ctx context.Context, tenantID string, userID uint64, before map[string]struct{}) error {
+	now, err := m.userRoleIDs(ctx, tenantID, userID)
+	if err != nil {
+		return fmt.Errorf("failed to read roles to restore: %w", err)
+	}
+	var errs []error
+	for roleID := range now {
+		if _, keep := before[roleID]; keep {
+			continue
+		}
+		if err := m.identityStore.RevokeRole(ctx, tenantID, userID, roleID); err != nil {
+			errs = append(errs, fmt.Errorf("failed to revoke role %s while restoring roles: %w", roleID, err))
+		}
+	}
+	for roleID := range before {
+		if _, held := now[roleID]; held {
+			continue
+		}
+		// coded-sentinel-ok: the CLASS is the intent. Re-assigning a role the
+		// account already holds again is idempotent, so any already-exists
+		// answer means the role is held, which is exactly what the restore wants.
+		if err := m.identityStore.AssignRole(ctx, tenantID, userID, roleID); err != nil && !errors.Is(err, ErrRoleAlreadyAssigned) {
+			errs = append(errs, fmt.Errorf("failed to re-assign role %s while restoring roles: %w", roleID, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkLinkRoleSync refuses a linking login whose federated role sync would

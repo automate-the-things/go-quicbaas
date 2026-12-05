@@ -259,6 +259,132 @@ func setupTestFederationManager(t *testing.T) (*DefaultFederationManager, *Memor
 	return manager, providerStorage, linkStorage, stateStorage, identityStore, auditLogger
 }
 
+// TestGetOAuthConfig_ConcurrentDiscovery runs discovery-built configs while
+// another goroutine invalidates the client cache: getOAuthConfig must return
+// the config it built, never a map entry read after the lock was released.
+func TestGetOAuthConfig_ConcurrentDiscovery(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/.well-known/openid-configuration" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(OIDCDiscoveryDocument{
+			Issuer:                srv.URL,
+			AuthorizationEndpoint: srv.URL + "/authorize",
+			TokenEndpoint:         srv.URL + "/token",
+			JwksURI:               srv.URL + "/jwks",
+		})
+	}))
+	t.Cleanup(srv.Close)
+
+	manager, _, _, _, _, _ := setupTestFederationManager(t)
+	provider := &ExternalProvider{
+		ID:        "concurrent-discovery",
+		TenantID:  "tenant-a",
+		Type:      ProviderTypeOIDC,
+		IssuerURL: srv.URL,
+		ClientID:  "client",
+	}
+
+	stop := make(chan struct{})
+	invalidated := make(chan struct{})
+	go func() {
+		defer close(invalidated)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				manager.invalidateClientCache(provider.TenantID, provider.ID)
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				cfg, err := manager.getOAuthConfig(context.Background(), provider)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if cfg == nil {
+					errs <- errors.New("nil config")
+					return
+				}
+				if cfg.Endpoint.AuthURL != srv.URL+"/authorize" || cfg.Endpoint.TokenURL != srv.URL+"/token" {
+					errs <- fmt.Errorf("endpoints = %q, %q", cfg.Endpoint.AuthURL, cfg.Endpoint.TokenURL)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(stop)
+	<-invalidated
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+// TestProviderValidate_UnusableDomainRejected: an allowlist entry the login
+// check can never match is rejected, with or without linking.
+func TestProviderValidate_UnusableDomainRejected(t *testing.T) {
+	ctx := context.Background()
+	newProvider := func(id string, linking bool, domains []string) *ExternalProvider {
+		p := &ExternalProvider{
+			ID:                  id,
+			TenantID:            "tenant-a",
+			Name:                id,
+			Type:                ProviderTypeOIDC,
+			Enabled:             true,
+			ClientID:            "client",
+			IssuerURL:           "https://idp.example",
+			AllowLinking:        linking,
+			AllowedEmailDomains: domains,
+		}
+		p.ApplyDefaults()
+		return p
+	}
+
+	for _, bad := range []string{"exa mple.com", "bad/domain"} {
+		for _, linking := range []bool{true, false} {
+			name := fmt.Sprintf("%q linking=%v", bad, linking)
+			t.Run(name, func(t *testing.T) {
+				manager, _, _, _, _, _ := setupTestFederationManager(t)
+				err := manager.RegisterProvider(ctx, newProvider("p", linking, []string{bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("RegisterProvider error = %v, want ErrProviderInvalid", err)
+				}
+				if err := manager.RegisterProvider(ctx, newProvider("p", false, []string{"acme.com"})); err != nil {
+					t.Fatalf("register valid provider: %v", err)
+				}
+				err = manager.UpdateProvider(ctx, newProvider("p", linking, []string{"acme.com", bad}))
+				if !errors.Is(err, ErrProviderInvalid) {
+					t.Fatalf("UpdateProvider error = %v, want ErrProviderInvalid", err)
+				}
+			})
+		}
+	}
+
+	t.Run("valid domain", func(t *testing.T) {
+		manager, _, _, _, _, _ := setupTestFederationManager(t)
+		if err := manager.RegisterProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+			t.Fatalf("RegisterProvider: %v", err)
+		}
+		if err := manager.UpdateProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+			t.Fatalf("UpdateProvider: %v", err)
+		}
+	})
+}
+
 // createTestProvider creates a valid test provider.
 func createTestProvider(tenantID, name string) *ExternalProvider {
 	return &ExternalProvider{
@@ -1528,7 +1654,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache entry exists
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if !cached {
@@ -1559,7 +1685,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache was invalidated
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if cached {
@@ -1583,7 +1709,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Verify cache was invalidated
 		manager.clientCacheMu.RLock()
-		_, cached := manager.clientCache[provider.ID]
+		_, cached := manager.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		manager.clientCacheMu.RUnlock()
 
 		if cached {

@@ -134,7 +134,7 @@ type DefaultFederationManager struct {
 	// ID-token validator cache (keyed by providerID). Each entry validates the
 	// UPSTREAM IdP's ID token (JWKS/iss/aud), distinct from the quicbaas
 	// platformtoken validator.
-	idTokenValidators   map[string]*IDTokenValidator
+	idTokenValidators   map[string]*idTokenValidatorEntry
 	idTokenValidatorsMu sync.RWMutex
 
 	// now is the clock used for ID-token freshness and JWKS-cache expiry. It is
@@ -280,7 +280,7 @@ func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationMa
 	m := &DefaultFederationManager{
 		httpClient:        http.DefaultClient,
 		clientCache:       make(map[string]*oauthClientCacheEntry),
-		idTokenValidators: make(map[string]*IDTokenValidator),
+		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
 		stateExpiry:       5 * time.Minute,
 		now:               time.Now,
@@ -463,7 +463,7 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 	}
 
 	// Invalidate cache
-	m.invalidateClientCache(provider.ID)
+	m.invalidateClientCache(provider.TenantID, provider.ID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "update", true, nil)
@@ -524,7 +524,7 @@ func (m *DefaultFederationManager) UpdateProviderFrom(ctx context.Context, base,
 			"failed to update provider", err)
 	}
 
-	m.invalidateClientCache(provider.ID)
+	m.invalidateClientCache(provider.TenantID, provider.ID)
 	m.logProviderEvent(ctx, provider, "update", true, nil)
 	return nil
 }
@@ -634,7 +634,7 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	}
 
 	// Invalidate cache
-	m.invalidateClientCache(providerID)
+	m.invalidateClientCache(tenantID, providerID)
 
 	// Log audit event
 	m.logProviderEvent(ctx, provider, "delete", true, nil)
@@ -886,18 +886,21 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// Verify user exists
 	user, err := m.identityStore.GetUser(ctx, tenantID, userID)
 	if err != nil {
-		return NewIAMError(ErrUserNotFound, "iam.federation.link",
-			"user not found", err)
+		return m.auditPreResolutionLinkRefusal(ctx, tenantID, nil, userID, providerID, linkRefusalUserNotFound,
+			NewIAMError(ErrUserNotFound, "iam.federation.link",
+				"user not found", err))
 	}
 
 	// Get provider
 	provider, err := m.providerStorage.GetProvider(ctx, tenantID, providerID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
-			return ErrProviderNotFound
+			return m.auditPreResolutionLinkRefusal(ctx, tenantID, user, userID, providerID, linkRefusalProviderUnavailable,
+				ErrProviderNotFound)
 		}
-		return NewIAMError(ErrProviderInvalid, "iam.federation.link",
-			"failed to get provider", err)
+		return m.auditPreResolutionLinkRefusal(ctx, tenantID, user, userID, providerID, linkRefusalProviderUnavailable,
+			NewIAMError(ErrProviderInvalid, "iam.federation.link",
+				"failed to get provider", err))
 	}
 
 	if !provider.AllowLinking {
@@ -937,7 +940,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 			NewIAMError(ErrMissingEmailClaim, "iam.federation.link",
 				"email claim missing from IdP token", &MissingEmailClaimError{}))
 	}
-	if !claimEmailVerified(claims) {
+	// email_verified vouches only for the standard email claim, so the mapped
+	// address must be that same mailbox.
+	if !verifiedLinkEmail(claims, email) {
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalUnverified,
 			NewIAMError(ErrEmailNotVerified, "iam.federation.link",
 				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
@@ -955,6 +960,12 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 
 	// Check if external ID is already linked
 	existingByExternal, err := m.linkByExternal(ctx, provider, externalID)
+	if err != nil && !dberrors.IsNotFound(err) && !errors.Is(err, ErrLinkNotFound) {
+		// Only a confirmed not-found shows the external identity is free.
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
+			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+				"failed to look up existing links", err))
+	}
 	if err == nil && existingByExternal != nil {
 		if existingByExternal.UserID == userID {
 			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
@@ -967,13 +978,16 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 
 	// Check if user already has a link to this provider
 	existingLinks, err := m.linkStorage.GetLinksByUser(ctx, userID)
-	if err == nil {
-		for _, link := range existingLinks {
-			// A link of a deleted incarnation of the provider no longer counts.
-			if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
-				return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
-					ErrFederatedIdentityAlreadyLinked)
-			}
+	if err != nil {
+		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
+			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
+				"failed to look up existing links", err))
+	}
+	for _, link := range existingLinks {
+		// A link of a deleted incarnation of the provider no longer counts.
+		if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
+			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
+				ErrFederatedIdentityAlreadyLinked)
 		}
 	}
 
@@ -998,6 +1012,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	// is the last step before the link is written.
 	if err := m.createLinkForCurrentProvider(ctx, tenantID, provider, "iam.federation.link", identity); err != nil {
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLinkWrite, err)
+	}
+	if err := m.recheckLinkTarget(ctx, tenantID, user, provider, identity, "iam.federation.link"); err != nil {
+		return err
 	}
 
 	m.auditLinkSuccess(ctx, tenantID, user, provider, identity)
@@ -1088,7 +1105,7 @@ func (m *DefaultFederationManager) GetUserLinks(ctx context.Context, userID uint
 func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider *ExternalProvider) (*oauth2.Config, error) {
 	// Check cache
 	m.clientCacheMu.RLock()
-	entry, ok := m.clientCache[provider.ID]
+	entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 	m.clientCacheMu.RUnlock()
 
 	if ok && time.Now().Before(entry.expiresAt) {
@@ -1112,24 +1129,27 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 			authURL = discovery.AuthorizationEndpoint
 			tokenURL = discovery.TokenEndpoint
 
-			// Cache with discovery info
-			m.clientCacheMu.Lock()
-			m.clientCache[provider.ID] = &oauthClientCacheEntry{
-				config: &oauth2.Config{
-					ClientID:     provider.ClientID,
-					ClientSecret: provider.ClientSecret,
-					Endpoint: oauth2.Endpoint{
-						AuthURL:  authURL,
-						TokenURL: tokenURL,
-					},
-					Scopes: provider.Scopes,
+			cfg := &oauth2.Config{
+				ClientID:     provider.ClientID,
+				ClientSecret: provider.ClientSecret,
+				Endpoint: oauth2.Endpoint{
+					AuthURL:  authURL,
+					TokenURL: tokenURL,
 				},
+				Scopes: provider.Scopes,
+			}
+
+			// Cache with discovery info. Return the local config: another
+			// goroutine may invalidate the entry once the lock is released.
+			m.clientCacheMu.Lock()
+			m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
+				config:    cfg,
 				discovery: discovery,
 				expiresAt: time.Now().Add(m.cacheTTL),
 			}
 			m.clientCacheMu.Unlock()
 
-			return m.clientCache[provider.ID].config, nil
+			return cfg, nil
 		}
 	} else {
 		// Non-OIDC provider - use explicit endpoints
@@ -1149,7 +1169,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 
 	// Cache
 	m.clientCacheMu.Lock()
-	m.clientCache[provider.ID] = &oauthClientCacheEntry{
+	m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
 		config:    config,
 		expiresAt: time.Now().Add(m.cacheTTL),
 	}
@@ -1243,7 +1263,7 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 	if userInfoURL == "" {
 		// Try to get from cached discovery
 		m.clientCacheMu.RLock()
-		entry, ok := m.clientCache[provider.ID]
+		entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
 		m.clientCacheMu.RUnlock()
 		if ok && entry.discovery != nil {
 			userInfoURL = entry.discovery.UserinfoEndpoint
@@ -1292,22 +1312,26 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 // (and resolving the JWKS URL from the provider config or OIDC discovery) on
 // first use. Each provider has its own issuer/JWKS/clientID.
 func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provider *ExternalProvider) (*IDTokenValidator, error) {
+	key := providerCacheKey(provider.TenantID, provider.ID)
+	trust := idTokenTrustKey(provider)
+
 	m.idTokenValidatorsMu.RLock()
-	v, ok := m.idTokenValidators[provider.ID]
+	entry, ok := m.idTokenValidators[key]
 	m.idTokenValidatorsMu.RUnlock()
-	if ok {
-		return v, nil
+	if ok && entry.trust == trust {
+		return entry.validator, nil
 	}
 
-	// Resolve the JWKS URL: explicit override, cached discovery, or fresh
-	// discovery from the issuer.
+	// Resolve the JWKS URL: explicit override, cached discovery for this
+	// issuer, or fresh discovery from the issuer.
 	jwksURL := provider.JWKSURL
 	if jwksURL == "" {
 		m.clientCacheMu.RLock()
-		entry, cached := m.clientCache[provider.ID]
+		cachedEntry, cached := m.clientCache[key]
 		m.clientCacheMu.RUnlock()
-		if cached && entry.discovery != nil {
-			jwksURL = entry.discovery.JwksURI
+		if cached && cachedEntry.discovery != nil &&
+			strings.TrimSuffix(cachedEntry.discovery.Issuer, "/") == strings.TrimSuffix(provider.IssuerURL, "/") {
+			jwksURL = cachedEntry.discovery.JwksURI
 		}
 	}
 	// If still unknown, the validator discovers it lazily from the issuer.
@@ -1325,15 +1349,30 @@ func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provide
 			"failed to build ID token validator", err)
 	}
 
+	// Reuse a validator stored concurrently only when it was built for the
+	// same trust configuration; otherwise this one replaces it.
 	m.idTokenValidatorsMu.Lock()
-	if existing, ok := m.idTokenValidators[provider.ID]; ok {
-		validator = existing
+	if existing, ok := m.idTokenValidators[key]; ok && existing.trust == trust {
+		validator = existing.validator
 	} else {
-		m.idTokenValidators[provider.ID] = validator
+		m.idTokenValidators[key] = &idTokenValidatorEntry{validator: validator, trust: trust}
 	}
 	m.idTokenValidatorsMu.Unlock()
 
 	return validator, nil
+}
+
+// idTokenValidatorEntry binds a cached ID-token validator to the provider
+// trust configuration it was built for.
+type idTokenValidatorEntry struct {
+	validator *IDTokenValidator
+	trust     string
+}
+
+// idTokenTrustKey identifies the provider fields an ID-token validator trusts:
+// a change to any of them (e.g. on another node) forces a rebuild.
+func idTokenTrustKey(provider *ExternalProvider) string {
+	return provider.IssuerURL + "\x00" + provider.ClientID + "\x00" + provider.JWKSURL
 }
 
 // processAuthentication handles user provisioning, account linking, and
@@ -1377,6 +1416,13 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		if !claimEmailVerified(claims) {
 			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
 				"IdP email is not verified", &EmailNotVerifiedError{Email: email}))
+		}
+		// A linking provider may bind this login to an existing account by
+		// the mapped address, and email_verified vouches only for the
+		// standard email claim: the two must be the same mailbox.
+		if provider.AllowLinking && !verifiedLinkEmail(claims, email) {
+			return refuse(linkRefusalUnverified, NewIAMError(ErrEmailNotVerified, "iam.federation.process",
+				"the mapped email is not the IdP's verified email", &EmailNotVerifiedError{Email: email}))
 		}
 		if !emailDomainAllowed(provider.AllowedEmailDomains, email) {
 			return refuse(linkRefusalDomain, NewIAMError(ErrEmailDomainNotAllowed, "iam.federation.process",
@@ -1443,8 +1489,29 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 	// No existing link - try to link by email if allowed
 	if provider.AllowLinking && email != "" {
-		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, email)
+		// Look the account up by the canonical form of the address the IdP
+		// verified. An address that has no canonical form cannot be linked.
+		lookup, ok := canonicalLinkEmail(email)
+		if !ok {
+			return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, linkRefusalDomain,
+				NewIAMError(ErrLinkTargetIneligible, "iam.federation.process",
+					"the IdP email address cannot be linked", &LinkTargetIneligibleError{}))
+		}
+		user, err := m.identityStore.GetUserByEmail(ctx, state.TenantID, lookup)
+		if err != nil && !IsUserNotFound(err) && !dberrors.IsNotFound(err) {
+			// Only a confirmed not-found may fall through to provisioning.
+			return nil, m.auditLinkRefusal(ctx, state.TenantID, nil, provider, externalID, linkRefusalLookup,
+				NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
+					"failed to look up the account to link", err))
+		}
 		if err == nil && user != nil && user.TenantID == state.TenantID {
+			// The store compares addresses case-insensitively; link only the
+			// mailbox the IdP named, never another spelling of it.
+			if !sameLinkEmail(email, user.Email) {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalEmailMismatch,
+					NewIAMError(ErrLinkTargetIneligible, "iam.federation.process",
+						"the IdP email address does not match the account", &LinkTargetIneligibleError{}))
+			}
 			// Linking by email needs an explicit domain list and an eligible
 			// account, and the role sync below must not make the account
 			// administrative. A refusal ends the login; it never falls
@@ -1460,10 +1527,12 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 				return nil, err
 			}
 
-			// Re-sync roles from the current IdP groups. The check above
-			// refused any sync that grants an administrative permission.
-			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
-				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
+			// Snapshot the roles so a failed sync can be undone.
+			rolesBefore, err := m.userRoleIDs(ctx, state.TenantID, user.ID)
+			if err != nil {
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync,
+					NewIAMError(ErrUserInvalid, "iam.federation.process",
+						"failed to read the account's roles", err))
 			}
 
 			// Link to existing user
@@ -1483,6 +1552,24 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 			if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
 				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalLinkWrite, err)
+			}
+			if err := m.recheckLinkTarget(ctx, state.TenantID, user, provider, identity, "iam.federation.process"); err != nil {
+				return nil, err
+			}
+
+			// Re-sync roles from the current IdP groups, only once the link
+			// is written and the account re-checked. The role-sync check
+			// above refused any sync that grants an administrative
+			// permission.
+			if err := m.syncUserRoles(ctx, state.TenantID, user.ID, resolution); err != nil {
+				// Undo the partial sync, then the link.
+				if restoreErr := m.restoreUserRoles(ctx, state.TenantID, user.ID, rolesBefore); restoreErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to restore roles after the role sync failed: %w", restoreErr))
+				}
+				if delErr := m.linkStorage.DeleteLink(ctx, identity.ID); delErr != nil {
+					err = errors.Join(err, fmt.Errorf("failed to delete identity link %s after the role sync failed: %w", identity.ID, delErr))
+				}
+				return nil, m.auditLinkRefusal(ctx, state.TenantID, user, provider, externalID, linkRefusalRoleSync, err)
 			}
 			m.auditLinkSuccess(ctx, state.TenantID, user, provider, identity)
 
@@ -1839,14 +1926,23 @@ func (m *DefaultFederationManager) extractClaim(claims map[string]interface{}, m
 
 // invalidateClientCache removes a provider from the OAuth client cache and the
 // ID-token validator cache so config changes (issuer/JWKS/clientID) take effect.
-func (m *DefaultFederationManager) invalidateClientCache(providerID string) {
+func (m *DefaultFederationManager) invalidateClientCache(tenantID, providerID string) {
+	key := providerCacheKey(tenantID, providerID)
+
 	m.clientCacheMu.Lock()
-	delete(m.clientCache, providerID)
+	delete(m.clientCache, key)
 	m.clientCacheMu.Unlock()
 
 	m.idTokenValidatorsMu.Lock()
-	delete(m.idTokenValidators, providerID)
+	delete(m.idTokenValidators, key)
 	m.idTokenValidatorsMu.Unlock()
+}
+
+// providerCacheKey returns the key of a provider's cached OAuth config and ID
+// token validator. Provider IDs repeat across tenants, so the key carries the
+// tenant too; the NUL separator cannot occur in either identifier.
+func providerCacheKey(tenantID, providerID string) string {
+	return tenantID + "\x00" + providerID
 }
 
 // generateSecureNonce generates a cryptographically secure nonce.
