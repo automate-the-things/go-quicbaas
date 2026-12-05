@@ -418,14 +418,19 @@ func TestCodeReviewGateTwin(t *testing.T) {
 				review: "APPROVED",
 				later:  []gateReview{{state: "CHANGES_REQUESTED", at: "2026-11-02T00:00:00Z", dismissed: true}},
 			},
-			wantCode: 0, wantText: gateReviewer + " approved " + gateHeadSHA,
+			// code-review v5.16.0 (handbook suite case 22b): the
+			// same login's later dismissed review revives no earlier approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
 		},
 		"changes requested, then a dismissed approval": {
 			tc: gateCase{
 				review: "CHANGES_REQUESTED",
 				later:  []gateReview{{state: "APPROVED", at: "2026-11-02T00:00:00Z", dismissed: true}},
 			},
-			wantCode: 3, wantText: gateReviewer + " requested changes on " + gateHeadSHA,
+			// code-review v5.16.0: the login's latest decisive
+			// review is the dismissed one, so no change request stands and no
+			// approval counts; the gate fails for want of an approval.
+			wantCode: 3, wantText: "no " + gateReviewer + " approval of " + gateHeadSHA, notText: gateReviewer + " approved",
 		},
 		"approved, then commented": {
 			tc: gateCase{
