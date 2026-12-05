@@ -1723,8 +1723,16 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
-	// Create new vector index via factory
+	// Create new vector index via factory, with the namespace's stored metric
 	config := interfaces.DefaultVectorIndexConfig()
+	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+	if err != nil {
+		job.mu.Lock()
+		job.Error = err
+		job.mu.Unlock()
+		return err
+	}
+	config.DistanceMetric = indexDistanceMetric(info.DistanceMetric)
 
 	// Parse custom config if provided
 	if indexConfig != nil {
