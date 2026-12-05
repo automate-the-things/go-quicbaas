@@ -150,6 +150,24 @@ func TestIAMServer_UpdateUserAttributesNeedRolesAssign(t *testing.T) {
 	assert.False(t, svc.updated)
 }
 
+func TestIAMServer_UpdateUserEmailNeedsTenantsCreate(t *testing.T) {
+	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
+	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
+		TenantId: argumentTenant, UserId: "7", Email: "new@example.com",
+	})
+	requireDenied(t, err)
+	assert.False(t, svc.updated)
+}
+
+func TestIAMServer_UpdateUserAuthMethodsNeedTenantsCreate(t *testing.T) {
+	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
+	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
+		TenantId: argumentTenant, UserId: "7", AuthMethods: &iampb.AuthMethodsUpdate{Values: []string{"password"}},
+	})
+	requireDenied(t, err)
+	assert.False(t, svc.updated)
+}
+
 func TestIAMServer_UpdateUserLifecycleNeedsEnableOrDisable(t *testing.T) {
 	t.Run("active without users:enable", func(t *testing.T) {
 		srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update", "users:disable"))

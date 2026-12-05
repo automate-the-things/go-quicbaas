@@ -321,8 +321,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
 	// looks its object up by ID with no tenant check, so a grant would let a
 	// caller reach another tenant's record.
-	// AssignRole, RevokeRole and UpdateUser stay unmapped too, pending a
-	// separate change that gates role assignment on each of them.
+	// AssignRole and RevokeRole stay unmapped too, pending a separate change
+	// that gates role assignment on each of them. UpdateUser is mapped below;
+	// requireUserUpdateArguments adds roles:assign/unassign for a role list,
+	// users:enable/disable for a lifecycle and tenants:create for an email or
+	// auth-method change.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// User create and update take the grants their REST twins require
