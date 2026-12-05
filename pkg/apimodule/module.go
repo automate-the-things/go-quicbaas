@@ -165,7 +165,12 @@
 // grpcMethodPermissions table by scripts/protoannotate) — an unannotated RPC
 // is DEFAULT-DENY there, matching the legacy interceptor's posture for
 // unmapped methods. The handlers therefore carry no second in-handler RBAC
-// pass: the interceptor is the gate. The small set of methods the legacy
+// pass: the interceptor is the gate. The permissions a request's own fields
+// demand on top of the method grant (pkg/api/grpc grpcRequestPermissions:
+// federation_linking:manage for a provider create or update that sets
+// allow_linking, roles:assign for a CreateUser naming roles) are decided by
+// the module itself, through the authorizer WithRequestFieldAuthorizer
+// supplies, exactly as the legacy interceptor decides them. The small set of methods the legacy
 // gRPC interceptor exempts from authentication entirely (Health, the login
 // ceremony, and the FIDO2 authentication ceremony) are declared through
 // PublicGRPCMethods, below.
@@ -173,6 +178,7 @@ package apimodule
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 
 	"google.golang.org/grpc"
@@ -323,6 +329,20 @@ func WithHostGRPCServers(resolve HostGRPCResolver) Option {
 	}
 }
 
+// RequestFieldAuthorizer returns the authorizer that decides the further
+// permissions a request's own fields demand (grpcapi.RequestFieldPermissions),
+// or nil while the host has none yet.
+type RequestFieldAuthorizer func() qrdbsdk.Authorizer
+
+// WithRequestFieldAuthorizer wires the authorizer the unified server decides
+// request-field permissions with (federation_linking:manage on a provider
+// create or update that sets allow_linking, roles:assign on a CreateUser
+// naming roles). Without it, a request whose fields demand a permission is
+// refused.
+func WithRequestFieldAuthorizer(resolve RequestFieldAuthorizer) Option {
+	return func(m *Module) { m.resolveFieldAuthz = resolve }
+}
+
 // Module is go-quicbaas's broker capability plane and quicbaas-native core
 // plane as a qrdb ServiceModule. It registers the Scheduler, Orchestrator,
 // Project, Account, SSH, Messaging, and Embedding broker surfaces, plus the
@@ -362,6 +382,8 @@ type Module struct {
 	// resolveHost carries the WithHostGRPCServers option; nil leaves every
 	// HostGRPCServers service answering Unavailable.
 	resolveHost HostGRPCResolver
+	// resolveFieldAuthz yields the authorizer for request-field permissions.
+	resolveFieldAuthz RequestFieldAuthorizer
 
 	// servers memoizes the lazily-constructed gRPC server bundle. Lock-free:
 	// concurrent first calls may both construct, and CompareAndSwap keeps
@@ -570,7 +592,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -588,7 +610,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields), nil)
 	}
 }
 
@@ -872,7 +894,7 @@ func (m *Module) bind() (*grpcServers, error) {
 // the REST and MCP surfaces do, so services read their caller the same way
 // on every transport. When that chain bound no tenant, the tenant of a
 // verified client certificate is bound under trustDomain (peerTenantContext).
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string) *grpc.ServiceDesc {
+func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, gate func(ctx context.Context, fullMethod string, req any) error) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -882,6 +904,9 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 	}
 	for _, md := range src.Methods {
 		handler := md.Handler
+		// From the descriptor, not from info: the QUIC registrar may call
+		// with a nil chain and no info.
+		fullMethod := "/" + src.ServiceName + "/" + md.MethodName
 		desc.Methods = append(desc.Methods, grpc.MethodDesc{
 			MethodName: md.MethodName,
 			Handler: func(_ any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
@@ -889,7 +914,7 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 				if err != nil {
 					return nil, err
 				}
-				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain))
+				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain, fullMethod, gate))
 			},
 		})
 	}
@@ -921,12 +946,17 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 // sit innermost: qrdb's auth chain is what binds the identity. The verified
 // certificate's tenant is bound at the same point, so it sees what the chain
 // bound and never replaces it.
-func projectingInterceptor(chain grpc.UnaryServerInterceptor, trustDomain string) grpc.UnaryServerInterceptor {
+func projectingInterceptor(chain grpc.UnaryServerInterceptor, trustDomain, fullMethod string, gate func(context.Context, string, any) error) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		project := func(ctx context.Context, req any) (any, error) {
 			ctx, err := peerTenantContext(ctx, trustDomain)
 			if err != nil {
 				return nil, err
+			}
+			if gate != nil {
+				if err := gate(ctx, fullMethod, req); err != nil {
+					return nil, err
+				}
 			}
 			return handler(auth.ContextWithIdentitySubject(ctx), req)
 		}
@@ -935,6 +965,42 @@ func projectingInterceptor(chain grpc.UnaryServerInterceptor, trustDomain string
 		}
 		return chain(ctx, req, info, project)
 	}
+}
+
+// authorizeRequestFields decides the permissions req's own fields demand on
+// top of the method grant qrdb's interceptor already decided. A method with
+// no table entry, or a request demanding nothing, passes. Otherwise it fails
+// closed: an unreadable request, a call without a verified qrdb identity, a
+// missing authorizer, or any denied permission refuses the call.
+func (m *Module) authorizeRequestFields(ctx context.Context, fullMethod string, req any) error {
+	perms, ok, err := grpcapi.RequestFieldPermissions(fullMethod, req)
+	if !ok {
+		return nil
+	}
+	if err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	if len(perms) == 0 {
+		return nil
+	}
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	var authz qrdbsdk.Authorizer
+	if m.resolveFieldAuthz != nil {
+		authz = m.resolveFieldAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.Unavailable, "request permissions cannot be decided: no authorizer yet")
+	}
+	for _, perm := range perms {
+		resource, action, _ := strings.Cut(perm, ":")
+		if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+			return status.Error(codes.PermissionDenied, "permission denied: "+perm)
+		}
+	}
+	return nil
 }
 
 // subjectStream serves a stream under the context its handler reads, the one
