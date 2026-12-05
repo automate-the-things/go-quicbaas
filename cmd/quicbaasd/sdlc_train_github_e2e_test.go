@@ -143,7 +143,7 @@ func registerGitHubTrainProject(t *testing.T, srv *server.Server, backend *e2eAg
 	// The review backend shares the worker backend's container runtime: the
 	// agent service holds one runtime, and both backends' containers must
 	// resolve in it.
-	reviewBackend := &githubTrainReviewBackend{&e2eAgentBackend{sessions: map[string]string{}, runtime: backend.runtime}}
+	reviewBackend := &githubTrainReviewBackend{&e2eAgentBackend{sessions: map[string]string{}, runtime: backend.runtime, idPrefix: "e2e-review"}}
 	require.NoError(t, agents.RegisterBackend(orchCtx, &orchestration.RegisterBackendRequest{Name: githubTrainReviewBackendName, Backend: reviewBackend}))
 	reviewAgent := defineGitHubTrainReviewer(t, orchCtx, agents)
 	reviewerLogin, err := scratch.ReviewerLogin(ctx)
@@ -317,8 +317,8 @@ func (r *githubTrainRig) awaitSettled(t *testing.T, cars ...githubitest.PullRequ
 		numbers = append(numbers, car.Number)
 	}
 	pollGitHub(t, "every car lands or is ejected", func(ctx context.Context) (bool, error) {
-		if spawned := r.backend.spawnCount(); spawned > 1 {
-			t.Fatalf("%d worker sessions spawned; adopting a pull request no train opened must not start a worker attempt", spawned)
+		if spawned := r.backend.workerSpawnCount(); spawned > 1 {
+			t.Fatalf("%d worker sessions spawned (the train builder is not counted); adopting a pull request no train opened must not start a worker attempt", spawned)
 		}
 		entries, err := r.srv.SDLCService().Store().ListTrainEntries(factoryCtx(), loopE2ETenant, r.projectID)
 		if err != nil {
