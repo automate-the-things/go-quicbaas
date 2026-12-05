@@ -604,6 +604,65 @@ func TestMeasuredLaunch_BankMismatchRefusedBeforeExtend(t *testing.T) {
 	}
 }
 
+func TestMeasuredLaunch_RefusesBelowTrustFloor(t *testing.T) {
+	below := map[string]TrustLevel{
+		"Pinned":   TrustLevelPinned,
+		"Attested": TrustLevelAttested,
+		"Default":  TrustLevelDefault,
+	}
+	for name, level := range below {
+		t.Run(name, func(t *testing.T) {
+			tpm := newFakeHostTPM()
+			rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+			WithMinimumTrustLevel(TrustLevelMeasured)(rt)
+			spec := measuredTestSpec("floor")
+			spec.TrustLevel = level
+
+			_, err := rt.Run(t.Context(), spec)
+			var floor *LaunchTrustFloorError
+			if !errors.As(err, &floor) {
+				t.Fatalf("Run error = %v, want LaunchTrustFloorError", err)
+			}
+			if floor.Requested != level || floor.Floor != TrustLevelMeasured {
+				t.Fatalf("floor error = %+v, want requested %v below %v", floor, level, TrustLevelMeasured)
+			}
+			if _, err := rt.RunInteractive(t.Context(), spec); !errors.As(err, &floor) {
+				t.Fatalf("RunInteractive error = %v, want LaunchTrustFloorError", err)
+			}
+			if tpm.extendCalls != 0 {
+				t.Fatalf("extended %d times; a launch below the floor must not touch the TPM", tpm.extendCalls)
+			}
+			if entries := rt.MeasurementLog().Entries(); len(entries) != 0 {
+				t.Fatalf("log holds %d entries, want none", len(entries))
+			}
+			if len(base.runSpecs) != 0 {
+				t.Fatal("the container must not start")
+			}
+		})
+	}
+
+	t.Run("MeasuredStillRuns", func(t *testing.T) {
+		spec := measuredTestSpec("floor")
+		measurement, err := LaunchMeasurement(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zero := make([]byte, sha256.Size)
+		tpm := newFakeHostTPM()
+		rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{
+			7:                             zero,
+			uint32(MeasurementPCRDefault): expectedExtend(zero, measurement),
+		})
+		WithMinimumTrustLevel(TrustLevelMeasured)(rt)
+		if _, err := rt.Run(t.Context(), spec); err != nil {
+			t.Fatalf("a measured launch at the floor must run: %v", err)
+		}
+		if tpm.extendCalls != 1 || len(base.runSpecs) != 1 {
+			t.Fatalf("extends = %d, runs = %d; want 1 and 1", tpm.extendCalls, len(base.runSpecs))
+		}
+	})
+}
+
 // NewTestHostAppraiser builds the Verifier a runtime test appraises against:
 // its tenant endorses akRoot as the ak-root and, when reference is non-nil,
 // stores reference as the signed reference values "golden". The service
