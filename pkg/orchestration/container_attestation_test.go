@@ -563,7 +563,7 @@ func TestAttest_UnsignedLaunchNotAttestedWithLaterSignedLaunch(t *testing.T) {
 
 	t.Run("OlderConfigDigestBindingIsRefused", func(t *testing.T) {
 		rt.launchedMu.Lock()
-		rt.launched["container-a"] = entryA.ConfigDigest
+		rt.launched["container-a"] = launchBinding{Chain: entryA.ConfigDigest, Tenant: SystemTenantID}
 		rt.launchedMu.Unlock()
 		if _, err := rt.Attest(t.Context(), signedSpec, "container-a"); err == nil {
 			t.Fatal("a binding that holds a config digest must be refused")
@@ -574,6 +574,50 @@ func TestAttest_UnsignedLaunchNotAttestedWithLaterSignedLaunch(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAttest_LaunchBindingIsAttestedOnlyToItsLaunchingTenant(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(zero, signed)},
+	})
+	ctxA := tenantctx.WithTenant(t.Context(), "tenant-a")
+	base.nextID = "container-a"
+	if _, err := rt.Run(ctxA, spec); err != nil {
+		t.Fatalf("Run A: %v", err)
+	}
+
+	_, err = rt.Attest(tenantctx.WithTenant(t.Context(), "tenant-b"), spec, "container-a")
+	var unavailable *AttestationUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("tenant B attesting A's container: err = %v, want AttestationUnavailableError", err)
+	}
+	if _, err := rt.Attest(ctxA, spec, "container-a"); err != nil {
+		t.Fatalf("tenant A attesting its own container: %v", err)
+	}
+}
+
+func TestLaunchBinding_RestoredBindingKeepsItsTenant(t *testing.T) {
+	rt := &TPMAttestingRuntime{}
+	stored := map[string]string{
+		"container-a":   launchBinding{Chain: "abcd", Tenant: "tenant-a"}.encode(),
+		"container-old": "abcd",
+	}
+	rt.adoptLaunchBindings(stored)
+	got, ok := rt.launchedConfig("container-a")
+	if !ok || got.Chain != "abcd" || got.Tenant != "tenant-a" {
+		t.Fatalf("restored binding = %+v, %v; want chain abcd for tenant-a", got, ok)
+	}
+	if _, ok := rt.launchedConfig("container-old"); ok {
+		t.Fatal("a stored binding without a tenant must be dropped")
+	}
 }
 
 func TestMeasuredLaunch_BankMismatchRefusedBeforeExtend(t *testing.T) {
