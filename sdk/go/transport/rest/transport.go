@@ -284,6 +284,14 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 	return context.WithValue(ctx, secretHopKey{}, verb)
 }
 
+// WithSecretReferenceHop marks ctx as a kms:// secret-reference resolution,
+// so the REST transport sends the bearer and reads secret bytes only over a
+// configured https origin and refuses a plaintext or redirected hop. Other
+// transports ignore the value.
+func WithSecretReferenceHop(ctx context.Context) context.Context {
+	return withSecretHop(withTenantBearerHop(ctx), "ResolveSecretReference")
+}
+
 // secretHopRoundTripper refuses, before anything is sent, any hop of a
 // request whose context withSecretHop marked when the hop is a redirect
 // (net/http sets Request.Response on every hop it follows) or is not
@@ -1443,6 +1451,8 @@ func (t *Transport) statusCodeToErrorCode(statusCode int) errors.ErrorCode {
 		return errors.CodeRateLimited
 	case http.StatusInternalServerError:
 		return errors.CodeInternal
+	case http.StatusNotImplemented:
+		return errors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.CodeUnavailable
 	case http.StatusGatewayTimeout:
