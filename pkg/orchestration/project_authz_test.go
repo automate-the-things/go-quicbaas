@@ -103,20 +103,22 @@ func TestProjectAuthz_LeadCanClaimLeadTask(t *testing.T) {
 	}
 }
 
-func TestProjectAuthz_LegacyUnscopedProjectAllowsAll(t *testing.T) {
+func TestProjectAuthz_EmptyMatrixDeniesNamedAgent(t *testing.T) {
 	ctx := context.Background()
-	// Project with empty FleetNodeRoles map — legacy unscoped.
+	// Project with an empty FleetNodeRoles map: it grants no agent a role.
 	project := &orchestration.Project{
 		ID:       "proj-3",
 		TenantID: "tenant-1",
-		Name:     "legacy",
+		Name:     "no-grants",
 	}
 	authz := orchestration.NewProjectAuthz(seedStore(ctx, t, project))
 
-	// Any agent should be allowed even with the strictest role requirement.
-	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", orchestration.ProjectRoleLead)
-	if err != nil {
-		t.Fatalf("legacy project should allow all agents: %v", err)
+	for _, required := range []orchestration.ProjectRole{orchestration.ProjectRoleObserver, orchestration.ProjectRoleLead} {
+		err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", required)
+		var denied *orchestration.ProjectAccessDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("required=%s: want *ProjectAccessDeniedError on a project with no grants, got %v", required, err)
+		}
 	}
 }
 
@@ -242,5 +244,44 @@ func TestProjectAuthz_EmptyProjectIDSkipsCheck(t *testing.T) {
 	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "", "agent-A", orchestration.ProjectRoleLead)
 	if err != nil {
 		t.Fatalf("empty projectID should be a no-op: %v", err)
+	}
+}
+
+// TestProjectAuthz_EmptyAgentOnNamedProjectIsDenied: a project-scoped check
+// that names no agent is refused, even on a project whose matrix is empty.
+func TestProjectAuthz_EmptyAgentOnNamedProjectIsDenied(t *testing.T) {
+	ctx := context.Background()
+	store := orchestration.NewInMemoryProjectStore()
+	projects := []*orchestration.Project{
+		newScopedProject("proj-1", "tenant-1", map[string]orchestration.ProjectRole{
+			"agent-A": orchestration.ProjectRoleWorker,
+		}),
+		newScopedProject("proj-2", "tenant-1", map[string]orchestration.ProjectRole{}),
+	}
+	projects[1].Name = "test-project-empty-matrix"
+	for _, p := range projects {
+		if err := store.Create(ctx, p); err != nil {
+			t.Fatalf("create %s: %v", p.ID, err)
+		}
+	}
+	authz := orchestration.NewProjectAuthz(store)
+
+	for _, p := range projects {
+		t.Run(p.ID, func(t *testing.T) {
+			err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", p.ID, "", orchestration.ProjectRoleObserver)
+			var denied *orchestration.ProjectAccessDeniedError
+			if !errors.As(err, &denied) {
+				t.Fatalf("expected *ProjectAccessDeniedError, got %T: %v", err, err)
+			}
+			if denied.ActualRole != orchestration.ProjectRoleDenied {
+				t.Errorf("ActualRole = %q, want %q", denied.ActualRole, orchestration.ProjectRoleDenied)
+			}
+			if denied.ProjectID != p.ID {
+				t.Errorf("ProjectID = %q, want %q", denied.ProjectID, p.ID)
+			}
+			if !errors.Is(err, orchestration.ErrProjectAccessDenied) {
+				t.Errorf("errors.Is(err, ErrProjectAccessDenied) = false for %v", err)
+			}
+		})
 	}
 }

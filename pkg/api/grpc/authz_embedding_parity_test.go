@@ -75,7 +75,7 @@ func TestUnaryAuthorizationInterceptor_EmbeddingGrant(t *testing.T) {
 					Scopes:   []string{c.perm},
 				},
 			}
-			interceptor := UnaryAuthorizationInterceptor(authorizer)
+			interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 			resp, err := interceptor(ctxWithBearer("good"), nil,
 				&grpc.UnaryServerInfo{FullMethod: fullMethod},
@@ -92,7 +92,7 @@ func TestUnaryAuthorizationInterceptor_EmbeddingGrant(t *testing.T) {
 					grantedPerm: granted,
 					authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "automatethethings"},
 				}
-				interceptor := UnaryAuthorizationInterceptor(authorizer)
+				interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
 
 				_, err := interceptor(ctxWithBearer("good"), nil,
 					&grpc.UnaryServerInfo{FullMethod: fullMethod},
