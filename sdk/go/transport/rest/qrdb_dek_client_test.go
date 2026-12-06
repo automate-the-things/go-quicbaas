@@ -323,6 +323,49 @@ func TestQRDBDEKClient_RefusesResponseWithoutCiphertext(t *testing.T) {
 	}
 }
 
+// TestQRDBDEKClient_DecryptRefusesIncompleteResponse pins that a decrypt
+// response must carry its plaintext field and a key version: a body with
+// neither, or a plaintext without a version, is refused, while an explicit
+// empty plaintext under version 1 is a valid zero-byte decrypt.
+func TestQRDBDEKClient_DecryptRefusesIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		body    string
+		wantErr bool
+	}{
+		{`{}`, true},
+		{`{"plaintext":"cA=="}`, true},
+		{`{"plaintext":"","version":1}`, false},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/health" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		for trName, tr := range tenantRedirectTransports(t, srv) {
+			t.Run(tc.body+"/"+trName, func(t *testing.T) {
+				resp, err := tr.QRDBDEK().TenantDEKDecrypt(context.Background(), &qrdbtransport.TenantDEKDecryptRequest{Ciphertext: []byte("c")})
+				if tc.wantErr {
+					if err == nil || resp != nil {
+						t.Fatalf("TenantDEKDecrypt on %s = (%v, %v), want (nil, error)", tc.body, resp, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("TenantDEKDecrypt on %s: %v", tc.body, err)
+				}
+				if resp.Plaintext == nil || len(resp.Plaintext) != 0 || resp.Version != 1 {
+					t.Fatalf("TenantDEKDecrypt on %s = %+v, want zero-byte plaintext at version 1", tc.body, resp)
+				}
+			})
+		}
+		srv.Close()
+	}
+}
+
 // qrdbDEKRoundTrip runs the six verbs against TestQRDBDEKClient_HTTPSRoundTrip's
 // server and checks every response body.
 func qrdbDEKRoundTrip(t *testing.T, c *QRDBDEKClient) {

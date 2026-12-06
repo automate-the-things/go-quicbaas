@@ -379,3 +379,38 @@ func TestDEKHop_MissingCiphertextRefused(t *testing.T) {
 		t.Fatal("rewrap: result without a ciphertext accepted")
 	}
 }
+
+// TestDEKHop_DecryptRefusesIncompleteResult pins that a decrypt tool result
+// must carry its plaintext field and a key version: a result with neither,
+// or a plaintext without a version, is refused, while an explicit empty
+// plaintext under version 1 is a valid zero-byte decrypt.
+func TestDEKHop_DecryptRefusesIncompleteResult(t *testing.T) {
+	cases := []struct {
+		result  string
+		wantErr bool
+	}{
+		{`{}`, true},
+		{`{"plaintext":"cA=="}`, true},
+		{`{"plaintext":"","version":1}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.result, func(t *testing.T) {
+			tr := newDEKResultServer(t, func(string) *mcpgo.CallToolResult {
+				return mcpgo.NewToolResultText(tc.result)
+			})
+			resp, err := tr.QRDBDEK().TenantDEKDecrypt(context.Background(), &qrdbtransport.TenantDEKDecryptRequest{TenantID: dekHopTenant, Ciphertext: []byte(dekHopCiphertext)})
+			if tc.wantErr {
+				if err == nil || resp != nil {
+					t.Fatalf("decrypt on %s = (%v, %v), want (nil, error)", tc.result, resp, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("decrypt on %s: %v", tc.result, err)
+			}
+			if resp.Plaintext == nil || len(resp.Plaintext) != 0 || resp.Version != 1 {
+				t.Fatalf("decrypt on %s = %+v, want zero-byte plaintext at version 1", tc.result, resp)
+			}
+		})
+	}
+}
