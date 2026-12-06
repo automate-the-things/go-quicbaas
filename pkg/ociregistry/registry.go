@@ -859,7 +859,10 @@ func (r *Registry) Delete(ctx context.Context, ref string) error {
 
 	r.logger.Debug("deleting image", "ref", ref)
 
-	manifest, err := r.storage.GetManifest(ctx, ref)
+	// A digest-pinned name@sha256:<hex> is stored as name:sha256:<hex>,
+	// the way Pull reads it.
+	storageRef := pinnedStorageRef(ref)
+	manifest, err := r.storage.GetManifest(ctx, storageRef)
 	if err != nil {
 		var notFound ManifestNotFoundError
 		if errors.As(err, &notFound) {
@@ -871,6 +874,12 @@ func (r *Registry) Delete(ctx context.Context, ref string) error {
 		return ImageNotFoundError{Reference: ref}
 	}
 
+	// Deleting by digest goes through the distribution digest-deletion
+	// path, so every tag that names the digest is removed with it.
+	if digest := pushRefDigest(ref); digest != "" {
+		name, _ := splitPushRef(ref)
+		return r.DeleteManifest(ctx, name, digest)
+	}
 	return r.storage.DeleteManifest(ctx, ref)
 }
 
