@@ -69,6 +69,15 @@ func (g mapGuard) Swap(_ context.Context, key string, held, next []byte) (bool, 
 	return true, nil
 }
 
+func (g mapGuard) Delete(_ context.Context, key string, held []byte) (bool, error) {
+	cur, ok := g.kv[key]
+	if !ok || string(cur) != string(held) {
+		return false, nil
+	}
+	delete(g.kv, key)
+	return true, nil
+}
+
 func TestQRDBReader_NotFoundIsAbsentAndScanIsOrdered(t *testing.T) {
 	kv := mapKV{}
 	if QRDBReader(nil) != nil {

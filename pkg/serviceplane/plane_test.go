@@ -1,6 +1,7 @@
 package serviceplane
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -557,6 +558,39 @@ func TestUndeploy_HaltsRevokesInReverseAndRemoves(t *testing.T) {
 		t.Fatalf("undeployed service still stored: %v", err)
 	}
 	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrNotFound)
+}
+
+func TestUndeploy_StaleHolderDoesNotDeleteNewerRecord(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	// Between Undeploy's load and its final delete another holder rewrites
+	// the record: the stale holder's delete must leave the newer one.
+	var newer []byte
+	f.guard.beforeDelete = func(ctx context.Context, key string) {
+		f.guard.beforeDelete = nil
+		if key != serviceKey("acme", "web") {
+			t.Errorf("delete of %q, want the service record", key)
+		}
+		raw, err := f.guard.kv.Get(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newer = append(append([]byte(nil), raw...), ' ')
+		if err := f.guard.kv.Put(ctx, key, newer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrConflict)
+	got, err := f.guard.kv.Get(ctx, serviceKey("acme", "web"))
+	if err != nil {
+		t.Fatalf("newer record was deleted: %v", err)
+	}
+	if !bytes.Equal(got, newer) {
+		t.Fatalf("record = %q, want the newer holder's %q", got, newer)
+	}
+	if _, err := f.plane.Get(ctx, "acme", "web"); err != nil {
+		t.Fatalf("Get after a stale delete = %v", err)
+	}
 }
 
 func TestUndeploy_SlowRevokesDoNotSpendTheNextWritesBound(t *testing.T) {
