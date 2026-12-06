@@ -1648,11 +1648,12 @@ func (s *Server) startBackupManager() error {
 		storageBackend = "local"
 	}
 
-	// Build storage config from backup config. The local backup
-	// destination is always <data_dir>/backups. backup.work_dir is where
-	// the manager creates its own scratch subdirectory; on close the
-	// manager removes only that subdirectory, never the work directory, so
-	// backups an earlier release kept there survive.
+	// Build storage config from backup config. A literal local backend
+	// with no named path keeps backups under backup.work_dir when it is
+	// set (prefix "backups"), as earlier releases did, else under
+	// <data_dir>/backups. The manager creates its scratch space as a fresh
+	// subdirectory of the work directory and on close removes only that
+	// subdirectory, so backups sharing the work tree survive.
 	//
 	// backup.storage_backend names an entry of object_storage.backends when
 	// one exists: that entry's type and settings (bucket, credentials, path)
@@ -1668,7 +1669,11 @@ func (s *Server) startBackupManager() error {
 		storageConfig["prefix"] = "backups"
 	}
 	if strings.EqualFold(storageBackend, "local") && storageConfig["path"] == "" {
-		storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
+		if s.config.Backup.WorkDir != "" {
+			storageConfig["path"] = s.config.Backup.WorkDir
+		} else {
+			storageConfig["path"] = filepath.Join(s.config.Storage.DataDir, "backups")
+		}
 	}
 
 	// Determine compression type
