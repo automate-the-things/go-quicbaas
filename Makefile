@@ -149,12 +149,19 @@ WITH_L2_REDIS    ?= 0
 # KMS Backends (default: disabled, software backend always available)
 # See docs/security/kms.md for details on each backend.
 # ------------------------------------------------------------------------------
-# AWS KMS (and S3 for object storage)
-WITH_AWS         ?= 0
-# GCP Cloud KMS (and GCS for object storage)
-WITH_GCP         ?= 0
-# Azure Key Vault (and Azure Blob for object storage)
-WITH_AZURE       ?= 0
+# Cloud provider umbrellas: unset by default; 1 = every service on, 0 = every
+# service off, overriding the toggles. Left unset, the service toggles below
+# (WITH_AWS_KMS, WITH_GCP_STORAGE, ...) decide.
+# AWS: KMS, S3 and Glacier
+WITH_AWS         ?=
+# GCP: Cloud KMS and Cloud Storage
+WITH_GCP         ?=
+# Azure: Key Vault, Blob Storage and Archive
+WITH_AZURE       ?=
+# Per-service KMS toggles
+WITH_AWS_KMS     ?= 0
+WITH_GCP_KMS     ?= 0
+WITH_AZURE_KV    ?= 0
 # HashiCorp Vault
 WITH_VAULT       ?= 0
 # PKCS#11 (HSM/smart cards) - requires CGO
@@ -166,14 +173,47 @@ WITH_QUANTUM     ?= 0
 # Object Storage Backends (default: disabled for local builds, enabled for integration tests)
 # Used by backup/restore system. See docs/backup.md for details.
 # ------------------------------------------------------------------------------
+# The older names WITH_AWSS3, WITH_GCS and WITH_AZUREBLOB are accepted aliases.
 # AWS S3
-WITH_AWSS3       ?= 0
+WITH_AWS_S3        ?= $(if $(WITH_AWSS3),$(WITH_AWSS3),0)
+# AWS Glacier
+WITH_GLACIER       ?= 0
 # GCP Cloud Storage
-WITH_GCS         ?= 0
+WITH_GCP_STORAGE   ?= $(if $(WITH_GCS),$(WITH_GCS),0)
 # Azure Blob Storage
-WITH_AZUREBLOB   ?= 0
+WITH_AZURE_BLOB    ?= $(if $(WITH_AZUREBLOB),$(WITH_AZUREBLOB),0)
+# Azure Archive Storage
+WITH_AZURE_ARCHIVE ?= 0
 # MinIO (S3-compatible, commonly used for local testing)
-WITH_MINIO       ?= 0
+WITH_MINIO         ?= 0
+
+# Cloud umbrellas (ruling 683 (1) form): 1 turns on, 0 forces off, every
+# service of the provider, over the individual toggles.
+ifeq ($(WITH_AWS),1)
+  override WITH_AWS_KMS := 1
+  override WITH_AWS_S3 := 1
+  override WITH_GLACIER := 1
+else ifeq ($(WITH_AWS),0)
+  override WITH_AWS_KMS := 0
+  override WITH_AWS_S3 := 0
+  override WITH_GLACIER := 0
+endif
+ifeq ($(WITH_GCP),1)
+  override WITH_GCP_KMS := 1
+  override WITH_GCP_STORAGE := 1
+else ifeq ($(WITH_GCP),0)
+  override WITH_GCP_KMS := 0
+  override WITH_GCP_STORAGE := 0
+endif
+ifeq ($(WITH_AZURE),1)
+  override WITH_AZURE_KV := 1
+  override WITH_AZURE_BLOB := 1
+  override WITH_AZURE_ARCHIVE := 1
+else ifeq ($(WITH_AZURE),0)
+  override WITH_AZURE_KV := 0
+  override WITH_AZURE_BLOB := 0
+  override WITH_AZURE_ARCHIVE := 0
+endif
 
 # ==============================================================================
 # Dependency Validation
@@ -242,13 +282,13 @@ ifeq ($(WITH_L2_REDIS),1)
 endif
 
 # KMS/XKMS backend tags (passed to go-xkms)
-ifeq ($(WITH_AWS),1)
+ifeq ($(WITH_AWS_KMS),1)
   BUILD_TAGS += awskms
 endif
-ifeq ($(WITH_GCP),1)
+ifeq ($(WITH_GCP_KMS),1)
   BUILD_TAGS += gcpkms
 endif
-ifeq ($(WITH_AZURE),1)
+ifeq ($(WITH_AZURE_KV),1)
   BUILD_TAGS += azurekv
 endif
 ifeq ($(WITH_VAULT),1)
@@ -261,15 +301,21 @@ ifeq ($(WITH_QUANTUM),1)
   BUILD_TAGS += quantum
 endif
 
-# Object storage backend tags (for backup/restore)
-ifeq ($(WITH_AWSS3),1)
+# Object storage backend tags. glacier and azurearchive build archive-only backends: object-storage archive targets, not backup stores.
+ifeq ($(WITH_AWS_S3),1)
   BUILD_TAGS += awss3
 endif
-ifeq ($(WITH_GCS),1)
+ifeq ($(WITH_GLACIER),1)
+  BUILD_TAGS += glacier
+endif
+ifeq ($(WITH_GCP_STORAGE),1)
   BUILD_TAGS += gcpstorage
 endif
-ifeq ($(WITH_AZUREBLOB),1)
+ifeq ($(WITH_AZURE_BLOB),1)
   BUILD_TAGS += azureblob
+endif
+ifeq ($(WITH_AZURE_ARCHIVE),1)
+  BUILD_TAGS += azurearchive
 endif
 ifeq ($(WITH_MINIO),1)
   BUILD_TAGS += minio
@@ -1341,6 +1387,8 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #                               need live cloud credentials / endpoints;
 #                               the awskms seal tests in pkg/server that run
 #                               on httptest have their own pass, test-awskms
+#   glacier azurearchive        cloud SDK archive backends; run by hand with
+#                               -tags glacier / -tags azurearchive
 #   gpu                         needs an NVIDIA GPU
 # openvino_live drives a REAL OpenVINO Model Server on a REAL NPU
 # (pkg/orchestration/openvino_backend_live_test.go). It is exempt for the
@@ -1352,7 +1400,7 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
-	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio \
+	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
 	openvino_live
 
@@ -1472,11 +1520,14 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 # runs DEVCONTAINER_BUILD's compose and plain docker build paths the same way.
 # scripts/reap-stale-ci-stacks_test.sh proves the reaper removes a cancelled
 # run's orphaned stack volumes and that the Integration job tears its stack
-# down through the integration compose file.
+# down through the integration compose file. scripts/ci-buildx-builder_test.sh
+# proves the self-hosted image builder pins BuildKit by digest, is named per
+# job, and is removed at the end of every job that creates it, even on failure.
 check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
+	@bash scripts/ci-buildx-builder_test.sh
 
 .PHONY: check-local-keygen
 # go-xkms owns keys and certificates for the whole stack; go-quicbaas composes
@@ -1575,6 +1626,31 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 	fi; \
 	[ -z "$$new$$stale" ]
 	@echo "$(GREEN)Every //nolint is on the allowlist$(NC)"
+
+.PHONY: check-cloud-free
+# Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
+# listed), then each umbrella alone at 1 (only its own provider may be listed,
+# and at least one of its packages must be). Run by lint-core (main's Lint job, .github/workflows/ci.yml `make lint-core` step) and lint-pre. MinIO is pinned
+# off in every pass: it is not a cloud umbrella, and its AWS SDK dependency
+# would otherwise fail the non-AWS passes. The AWS and Azure passes must also
+# list the Glacier and Azure Archive packages, so an umbrella that sets KMS
+# alone does not pass. The AWS and Azure passes then run the archive backend
+# tests with that umbrella's tags, so a switch whose archiver does not register
+# fails the gate.
+# CLOUD_FREE_MAKE keeps $(MAKE) out of the recipe text, so `make -n` prints the
+# recipe instead of running it (a direct $(MAKE) line runs even under -n, and
+# its go test timings would differ between dry runs).
+CLOUD_FREE_MAKE = $(MAKE)
+check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
+	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
+	@none="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure" \
+		-require "aws:github.com/jeremyhahn/go-objstore/pkg/glacier" -require "azure:github.com/jeremyhahn/go-objstore/pkg/azurearchive" && \
+	$(GOCMD) test -count=1 -tags "$$aws" -run '^TestArchiveBackend_' ./pkg/config/ && \
+	$(GOCMD) test -count=1 -tags "$$azure" -run '^TestArchiveBackend_' ./pkg/config/
 
 .PHONY: check-build-tags
 # The -pass / -localpass split is not cosmetic: -pass means CI RUNS IT, and a
@@ -2286,10 +2362,11 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local 2>/dev/null || true; \
-	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true' EXIT; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all 2>/dev/null || true; \
+	trap '$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true' EXIT; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 		docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
@@ -2302,6 +2379,13 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	done; \
 	echo "$(YELLOW)Building cluster-test image...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster (nodes 1-3, bootstrap group)...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
@@ -2311,7 +2395,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	NODE2_HTTP_PORT=$${NODE2_HTTP##*:}; \
 	NODE3_HTTP_PORT=$${NODE3_HTTP##*:}; \
 	echo "$(YELLOW)Waiting for all 3 cluster nodes to become ready (up to 120s)...$(NC)"; \
-	NODE_URLS="http://localhost:$$NODE1_HTTP_PORT http://localhost:$$NODE2_HTTP_PORT http://localhost:$$NODE3_HTTP_PORT"; \
+	NODE_URLS="https://localhost:$$NODE1_HTTP_PORT https://localhost:$$NODE2_HTTP_PORT https://localhost:$$NODE3_HTTP_PORT"; \
 	bash test/integration/wait_stack.sh ready "cluster nodes 1-3" 120 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Granting host read access to node data dirs (test runner needs to walk SST files)...$(NC)"; \
 	docker run --rm -v "$$PWD/$$CLUSTER_DIR/cluster-data:/data" alpine sh -c \
@@ -2323,7 +2407,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	echo "$(YELLOW)Adding node4 to the Raft cluster via REST AddNode API (trying all nodes to find the leader)...$(NC)"; \
 	bash test/integration/wait_stack.sh add-node 45 $$NODE_URLS || exit 1; \
 	echo "$(YELLOW)Waiting for node4 to become ready (up to 90s)...$(NC)"; \
-	if ! bash test/integration/wait_stack.sh ready node4 90 http://localhost:$$NODE4_HTTP_PORT; then \
+	if ! bash test/integration/wait_stack.sh ready node4 90 https://localhost:$$NODE4_HTTP_PORT; then \
 		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE logs quicbaas-node4 --tail=50; \
 		exit 1; \
 	fi; \
@@ -2331,10 +2415,10 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/data" alpine sh -c \
 		"chmod -R a+rX /data 2>/dev/null; true" || true; \
 	echo "$(YELLOW)Running cluster integration tests (including AtRest + DynamicMembership)...$(NC)"; \
-	QUICBAAS_NODE1_URL="http://localhost:$$NODE1_HTTP_PORT" \
-	QUICBAAS_NODE2_URL="http://localhost:$$NODE2_HTTP_PORT" \
-	QUICBAAS_NODE3_URL="http://localhost:$$NODE3_HTTP_PORT" \
-	QUICBAAS_NODE4_URL="http://localhost:$$NODE4_HTTP_PORT" \
+	QUICBAAS_NODE1_URL="https://localhost:$$NODE1_HTTP_PORT" \
+	QUICBAAS_NODE2_URL="https://localhost:$$NODE2_HTTP_PORT" \
+	QUICBAAS_NODE3_URL="https://localhost:$$NODE3_HTTP_PORT" \
+	QUICBAAS_NODE4_URL="https://localhost:$$NODE4_HTTP_PORT" \
 	QUICBAAS_NODE1_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node1" \
 	QUICBAAS_NODE2_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node2" \
 	QUICBAAS_NODE3_DATADIR="$$PWD/$$CLUSTER_DIR/cluster-data/node3" \
@@ -2343,7 +2427,7 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	$(GOTEST) -v -tags integration -timeout 900s ./test/integration/cluster/...; \
 	RESULT=$$?; \
 	echo "$(BLUE)Stopping cluster stack...$(NC)"; \
-	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all; \
 	if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 		docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
 	fi; \
@@ -2355,15 +2439,75 @@ integration-test-cluster: ## Phase F: Run 3+1-node Raft cluster integration test
 	fi; \
 	exit $$RESULT
 
+# The deployment row's 3-node proof: every node runs one go-quicbaas build
+# (one image, built once, VERSION and the commit compiled in), the nodes form
+# a cluster and serve a replicated write, and the survivors take over after
+# the leader is stopped. The formation test records the leader; this target
+# (not the test runner, which never gets the Docker socket) stops that node's
+# container. The tests carry the deployment_proof build tag, so only this
+# target compiles them.
 .PHONY: integration-test-cluster-failover
-integration-test-cluster-failover: ## Phase F: Run leader-failover integration test only (requires a running cluster stack)
-	@echo "$(BLUE)Running Phase F leader-failover integration test...$(NC)"
-	@if [ -z "$(QUICBAAS_NODE1_URL)" ] || [ -z "$(QUICBAAS_NODE2_URL)" ] || [ -z "$(QUICBAAS_NODE3_URL)" ]; then \
-		echo "$(RED)Error: QUICBAAS_NODE1_URL, NODE2_URL, NODE3_URL must be set$(NC)"; \
+integration-test-cluster-failover: ## Prove one build, formation, smoke and leader failover on the 3-node cluster (Docker)
+	@echo "$(BLUE)Running deployment proof (one build, 3-node formation, smoke, leader failover)...$(NC)"
+	@if ! docker compose version > /dev/null 2>&1 && ! command -v docker-compose > /dev/null 2>&1; then \
+		echo "$(RED)Error: Docker Compose is not installed$(NC)"; \
 		exit 1; \
 	fi
-	@$(GOTEST) -v -tags integration -timeout 180s -run TestQRDBCluster_LeaderFailoverRecovers \
-		./test/integration/cluster/...
+	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
+	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
+	CLUSTER_DIR="test/integration"; \
+	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
+	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/deployment-proof.env"; \
+	cleanup() { \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true; \
+		if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
+			docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
+		fi; \
+		rm -rf $$CLUSTER_DIR/cluster-data $$CLUSTER_DIR/cluster-logs 2>/dev/null || true; \
+	}; \
+	echo "$(YELLOW)Cleaning up any previous cluster-test containers and bind-mount data dirs...$(NC)"; \
+	cleanup; \
+	trap cleanup EXIT; \
+	for N in node1 node2 node3; do \
+		mkdir -p $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
+		chmod 0777 $$CLUSTER_DIR/cluster-data/$$N $$CLUSTER_DIR/cluster-logs/$$N; \
+	done; \
+	echo "$(YELLOW)Building cluster node image $$QUICBAAS_CLUSTER_IMAGE once (version $$QUICBAAS_VERSION, commit $$GIT_COMMIT)...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
+	echo "$(YELLOW)Starting 3-node quicbaas cluster on that one image...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
+	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
+	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
+	NODE3_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 8080); \
+	export QUICBAAS_NODE1_URL="https://localhost:$${NODE1_HTTP##*:}"; \
+	export QUICBAAS_NODE2_URL="https://localhost:$${NODE2_HTTP##*:}"; \
+	export QUICBAAS_NODE3_URL="https://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
+	export QUICBAAS_DEPLOYMENT_PROOF_STATE="$$STATE_FILE"; \
+	export QUICBAAS_EXPECTED_VERSION="$(VERSION)"; \
+	export QUICBAAS_EXPECTED_COMMIT="$(GIT_COMMIT)"; \
+	echo "$(YELLOW)One build, formation and smoke on all three nodes...$(NC)"; \
+	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_OneBuildFormsAndServes$$' ./test/integration/cluster/ || exit $$?; \
+	DEPLOYMENT_PROOF_LEADER_NODE_ID=$$(sed -n 's/^DEPLOYMENT_PROOF_LEADER_NODE_ID=//p' "$$STATE_FILE"); \
+	case "$$DEPLOYMENT_PROOF_LEADER_NODE_ID" in 1|2|3) ;; *) echo "$(RED)Error: $$STATE_FILE records leader node '$$DEPLOYMENT_PROOF_LEADER_NODE_ID', not 1, 2 or 3$(NC)"; exit 1;; esac; \
+	echo "$(YELLOW)Stopping platform-shard leader quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID...$(NC)"; \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE stop quicbaas-node$$DEPLOYMENT_PROOF_LEADER_NODE_ID || exit 1; \
+	echo "$(YELLOW)After leader stop: the survivors elect a leader, keep the data and accept writes...$(NC)"; \
+	$(GOTEST) -v -tags 'integration deployment_proof' -timeout 300s -run '^TestDeploymentProof_AfterLeaderStop$$' ./test/integration/cluster/; \
+	RESULT=$$?; \
+	if [ $$RESULT -eq 0 ]; then \
+		echo "$(GREEN)✓ Deployment proof PASSED$(NC)"; \
+	else \
+		echo "$(RED)✗ Deployment proof FAILED (exit $$RESULT)$(NC)"; \
+	fi; \
+	exit $$RESULT
 
 .PHONY: integration-test-cluster-membership
 integration-test-cluster-membership: ## Phase F: Run dynamic-membership integration test only (requires QUICBAAS_NODE4_URL)
@@ -2385,11 +2529,12 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	fi
 	@COMPOSE_FILE="test/integration/docker-compose.cluster.yml"; \
 	COMPOSE_PROJECT_NAME="$(COMPOSE_PROJECT_CLUSTER)"; \
+	export QUICBAAS_CLUSTER_IMAGE="quicbaas-cluster-node:$(VERSION)-$(RUN_ID_SLUG)"; export QUICBAAS_VERSION="$(VERSION)"; export GIT_COMMIT="$(GIT_COMMIT)"; \
 	CLUSTER_DIR="test/integration"; \
 	ABS_CLUSTER_DIR="$$PWD/$$CLUSTER_DIR"; \
 	STATE_FILE="$$ABS_CLUSTER_DIR/cluster-logs/scheduler-proof.env"; \
 	cleanup() { \
-		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; \
+		$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi all >/dev/null 2>&1 || true; \
 		if [ -d "$$ABS_CLUSTER_DIR/cluster-data" ]; then \
 			docker run --rm -v "$$ABS_CLUSTER_DIR/cluster-data:/cleanup" alpine sh -c "rm -rf /cleanup/*" 2>/dev/null || true; \
 		fi; \
@@ -2404,14 +2549,21 @@ integration-test-cluster-scheduler: ## #105: Prove leader-gated scheduler firing
 	done; \
 	echo "$(YELLOW)Building cluster-test image...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE build 2>&1 | while IFS= read -r line; do echo "  $$line"; done; \
+	echo "$(YELLOW)Generating the cluster's fixture certificates...$(NC)"; \
+	$(GOCMD) run ./test/integration/certfixture/cmd test/integration/cluster-certs || exit 1; \
 	echo "$(YELLOW)Starting 3-node quicbaas cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d quicbaas-node1 quicbaas-node2 quicbaas-node3 || exit 1; \
 	NODE1_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node1 8080); \
 	NODE2_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node2 8080); \
 	NODE3_HTTP=$$($(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE port quicbaas-node3 8080); \
-	export QUICBAAS_NODE1_URL="http://localhost:$${NODE1_HTTP##*:}"; \
-	export QUICBAAS_NODE2_URL="http://localhost:$${NODE2_HTTP##*:}"; \
-	export QUICBAAS_NODE3_URL="http://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_NODE1_URL="https://localhost:$${NODE1_HTTP##*:}"; \
+	export QUICBAAS_NODE2_URL="https://localhost:$${NODE2_HTTP##*:}"; \
+	export QUICBAAS_NODE3_URL="https://localhost:$${NODE3_HTTP##*:}"; \
+	export QUICBAAS_INTEGRATION_CA_FILE="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_PIV_CERT="$$ABS_CLUSTER_DIR/cluster-certs/admin.crt"; \
+	export QUICBAAS_TEST_PIV_KEY="$$ABS_CLUSTER_DIR/cluster-certs/admin.key"; \
+	export QUICBAAS_TEST_PIV_CA="$$ABS_CLUSTER_DIR/cluster-certs/ca.crt"; \
+	export QUICBAAS_TEST_CERTS_DIR="$$ABS_CLUSTER_DIR/cluster-certs"; \
 	export QUICBAAS_SCHEDULER_PROOF_STATE="$$STATE_FILE"; \
 	echo "$(YELLOW)Control: a job pinned to one follower runs only there...$(NC)"; \
 	$(GOTEST) -v -tags 'integration scheduler_proof' -timeout 300s -run '^TestSchedulerLeaderFiring_NodeAffinity$$' ./test/integration/cluster/ || exit $$?; \
@@ -2805,7 +2957,8 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	if [ $$START_LOCAL_OLLAMA -eq 1 ]; then OLLAMA_UP_SERVICES="ollama ollama-setup"; fi; \
 	echo "$(BLUE)  Ollama mode: enabled=$$OLLAMA_ENABLED gpu=$$TEST_GPU local-container=$$START_LOCAL_OLLAMA url=$$OLLAMA_URL$(NC)"; \
 	TORN_DOWN=0; \
-	trap '$(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; fi' EXIT; \
+	PREBUILD_PID=; \
+	trap '[ -z "$$PREBUILD_PID" ] || kill $$PREBUILD_PID 2>/dev/null; $(GOMODAUTH_CLEAR); if [ $$TORN_DOWN -eq 0 ]; then echo "$(YELLOW)Tearing down the integration stack...$(NC)"; $(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true; fi' EXIT; \
 	cp go.mod "$(GOMOD_BACKUP)"; \
 	cp sdk/go/go.mod "$(SDK_GOMOD_BACKUP)"; \
 	echo "$(YELLOW)CLI binary and mTLS certificates are produced inside the stack$(NC)"; \
@@ -2829,6 +2982,9 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	echo ""; \
 	echo "$(YELLOW)Starting integration test cluster...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE up -d test-node1 test-node2 test-node3 test-selfreg floci minio azurite fake-gcs-server $$OLLAMA_UP_SERVICES; \
+	echo "$(YELLOW)Pre-building the shard's test binaries while the cluster starts...$(NC)"; \
+	PREBUILD_LOG=$$(mktemp); \
+	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T --no-deps -e QUICBAAS_PREBUILD_ONLY=1 -e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" -e QUICBAAS_TEST_SHARD="$(QUICBAAS_TEST_SHARD)" -e QUICBAAS_TEST_OLLAMA="$$OLLAMA_ENABLED" -e QUICBAAS_TEST_GPU="$$TEST_GPU" integration-test >"$$PREBUILD_LOG" 2>&1 & PREBUILD_PID=$$!; \
 	echo ""; \
 	echo "$(YELLOW)Waiting for cluster nodes to be healthy (checking every 5s, max 120s)...$(NC)"; \
 	WAIT_COUNT=0; \
@@ -2908,6 +3064,7 @@ integration-test: ## Run integration tests in Docker (Ollama tests EXCLUDED by d
 	sleep 5; \
 	echo "$(GREEN)Cluster is ready for $(QUICBAAS_TEST_FILTER:-all) tests$(NC)"; \
 	echo ""; \
+	wait $$PREBUILD_PID; PREBUILD_RC=$$?; PREBUILD_PID=; cat "$$PREBUILD_LOG"; rm -f "$$PREBUILD_LOG"; if [ $$PREBUILD_RC -ne 0 ]; then echo "$(YELLOW)Background pre-build exited $$PREBUILD_RC; the test run's own pre-build reports the compile errors$(NC)"; fi; \
 	echo "$(BLUE)=========================================================================================================$(NC)"; \
 	echo "$(BLUE)RUNNING INTEGRATION TESTS$(NC)"; \
 	echo "$(BLUE)=========================================================================================================$(NC)"; \
@@ -3548,7 +3705,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # 2026-10-16 (load average 70-217): vet-integration 153 s, verify-naming and
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s. secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint)
+lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
@@ -3568,7 +3725,7 @@ lint-go: ## Run golangci-lint alone (the second half of `make lint`)
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
