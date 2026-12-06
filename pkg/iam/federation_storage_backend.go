@@ -257,8 +257,8 @@ type linkIndexConditionalDeleter interface {
 }
 
 // releasedLinkIndexPrefix marks an external index entry its owner released on
-// a store without CompareAndDelete, between the swap and the delete. A reader
-// treats such an entry as naming no link.
+// a store without CompareAndDelete. The marker stays as a tombstone: a reader
+// treats it as naming no link, and a creator claims it with CompareAndSwap.
 const releasedLinkIndexPrefix = "released:"
 
 // isReleasedLinkIndex reports whether an external index value was released.
@@ -326,9 +326,9 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 		}
 		return err
 	}
-	// A released entry is left for its releaser to delete: taking it over
-	// here could be undone by that delete.
-	stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(link.ID))
+	// A released tombstone is claimed: its releaser never deletes it, so no
+	// delayed release can remove this reservation.
+	stored, err := s.reserveExternalIndex(ctx, extKey, link.ID)
 	if err != nil {
 		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkRecKey(link.ID))
 	}
@@ -358,8 +358,10 @@ func linkExternalExists(externalID string) error {
 // while it names linkID, so a create or delete that lost a race never removes
 // the entry of the link that won it. It reports whether it removed the entry.
 // It never deletes the key unconditionally: with CompareAndDelete it deletes
-// in one step; otherwise it first swaps the entry to a released marker, which
-// readers treat as naming no link, and deletes only after the swap won.
+// in one step; otherwise it swaps the entry to a released marker that stays
+// as a tombstone, which readers treat as naming no link and a creator claims
+// (reserveExternalIndex). With no delete after the swap, a delayed release
+// cannot remove a later reservation.
 func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) (bool, error) {
 	if d, ok := s.kv.(linkIndexConditionalDeleter); ok {
 		return d.CompareAndDelete(ctx, extKey, []byte(linkID))
@@ -368,13 +370,35 @@ func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Contex
 		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.release", Err: &LinkStoreUnguardedError{}}
 	}
 	swapped, err := s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
-	if err != nil || !swapped {
+	if err != nil {
 		return false, err
 	}
-	if err := s.kv.Delete(ctx, extKey); err != nil {
-		return true, err
+	return swapped, nil
+}
+
+// reserveExternalIndex reserves extKey for linkID: it stores the entry when
+// absent, or claims it with CompareAndSwap when it holds a released tombstone.
+// It reports whether linkID now holds the entry.
+func (s *BackendFederationStorage) reserveExternalIndex(ctx context.Context, extKey, linkID string) (bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(linkID))
+		if err != nil || stored {
+			return stored, err
+		}
+		value, err := s.kv.Get(ctx, extKey)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				// Released by CompareAndDelete since the PutIfAbsent: retry once.
+				continue
+			}
+			return false, err
+		}
+		if !isReleasedLinkIndex(value) {
+			return false, nil
+		}
+		return s.reserver.CompareAndSwap(ctx, extKey, value, []byte(linkID))
 	}
-	return true, nil
+	return false, nil
 }
 
 // undoLinkWrite deletes keys a failed CreateLink already wrote and returns
@@ -634,19 +658,9 @@ func (s *BackendFederationStorage) releaseExternalIndex(ctx context.Context, lin
 		}
 		return err
 	}
-	if deleted {
-		return nil
-	}
-	value, err := s.kv.Get(ctx, key)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return nil
-		}
-		return err
-	}
-	if string(value) == releasedLinkIndexPrefix+link.ID {
-		return s.deleteIfPresent(ctx, key)
-	}
+	// An entry that names another link, or holds this link's released
+	// marker, is not this link's to remove: a released marker stays a
+	// tombstone, since deleting it could remove a creator's claim.
 	return nil
 }
 

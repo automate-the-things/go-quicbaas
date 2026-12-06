@@ -1277,8 +1277,11 @@ func TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex(t *testing.T) {
 	require.ErrorIs(t, err, errLinkCoverKV)
 
 	extKey := linkExternalIdxKey("p", "subject")
-	_, err = fail.Get(ctx, extKey)
-	assert.True(t, dberrors.IsNotFound(err), "the reserved index is released: %v", err)
+	released, err := fail.Get(ctx, extKey)
+	require.NoError(t, err)
+	assert.True(t, isReleasedLinkIndex(released), "the reserved index is left a released tombstone: %q", released)
+	_, err = store.GetLinkByExternal(ctx, "p", "subject")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "a released index names no link")
 	_, err = fail.Get(ctx, linkRecKey(link.ID))
 	assert.True(t, dberrors.IsNotFound(err), "the record is removed: %v", err)
 
@@ -1292,6 +1295,31 @@ func TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex(t *testing.T) {
 	got, err := store.GetLinkByExternal(ctx, "p", "subject")
 	require.NoError(t, err)
 	assert.Equal(t, retry.ID, got.ID)
+}
+
+// A released marker an interrupted release left behind is a tombstone a later
+// link claims, and a repeated release of the old link never removes it.
+func TestCreateLink_ClaimsReleasedIndexTombstone(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "sub-1")
+	require.NoError(t, fail.Put(withTenant(ctx, "acme"), extKey,
+		[]byte(releasedLinkIndexPrefix+ensureTenantEncoded("acme", "l-gone"))))
+
+	link := testLink("acme", 1, "l-new", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, link))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+
+	// A release of a link, then a second delete of it, leaves a newer
+	// link's claim in place.
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	newer := testLink("acme", 2, "l-newer", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, newer))
+	_ = store.DeleteLink(ctx, link.ID)
+	got, err = store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, newer.ID, got.ID)
 }
 
 // unguardedKV hides the routing store's guarded-create verbs.
@@ -1602,7 +1630,7 @@ func TestLinkKeyCover_BackendDeleteLink_IndexDeleteErrorKeepsRecord(t *testing.T
 	link := testLink("acme", 1, "l-x", "p", "x")
 	require.NoError(t, store.CreateLink(ctx, link))
 
-	fail.failOn("Delete", linkExternalIdxKey("p", "x"))
+	fail.failOn("Put", linkExternalIdxKey("p", "x"))
 	require.ErrorIs(t, store.DeleteLink(ctx, link.ID), errLinkCoverKV)
 	fail.failOn("", "")
 
