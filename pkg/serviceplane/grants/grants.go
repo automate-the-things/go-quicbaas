@@ -685,15 +685,16 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 }
 
 // vacant answers ErrSecretsInUse when m's namespace holds anything other
-// than the plane's own entries for it: the binding, the SVID and the TLS
-// leaf.
+// than the plane's own binding for it. The secrets grant runs before the
+// identity and certificate grants, so an SVID or TLS leaf already in the
+// namespace is not the plane's and refuses the deploy.
 func (g *Secrets) vacant(ctx context.Context, m *serviceplane.Manifest) error {
 	prefix := secretPath(m, SecretPrefix(m))
 	paths, err := g.Secrets.List(ctx, prefix)
 	if err != nil {
 		return fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
 	}
-	own := map[string]bool{bindingPath(m): true, svidPath(m): true, tlsPath(m): true}
+	own := map[string]bool{bindingPath(m): true}
 	for _, p := range paths {
 		full := p
 		if !strings.HasPrefix(full, prefix) {
@@ -760,11 +761,11 @@ func All(c Config) ([]serviceplane.Grant, error) {
 		nameTTL = DefaultNameTTL
 	}
 	return []serviceplane.Grant{
+		&Secrets{Secrets: c.Secrets, TrustDomain: td},
 		&Identity{CA: c.CA, Secrets: c.Secrets, TrustDomain: td, Validity: c.SVIDValidity},
 		&Certificate{CA: c.CA, Secrets: c.Secrets, Domain: c.Domain},
 		&Name{Registry: c.Registry, TTL: nameTTL, Domain: c.Domain, TrustDomain: td},
 		&RBAC{Roles: c.Roles, Secrets: c.Secrets, TrustDomain: td},
-		&Secrets{Secrets: c.Secrets, TrustDomain: td},
 	}, nil
 }
 
