@@ -17,8 +17,10 @@ import (
 	"context"
 	"sync/atomic"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -54,19 +56,49 @@ func WithDefaultTenant(tenantID string) Option {
 	}
 }
 
-// withDefaultTenant names the transport's default tenant on ctx when the
-// call names no tenant of its own, before inProcessTenant binds it.
-func (t *Transport) withDefaultTenant(ctx context.Context) context.Context {
-	if t.defaultTenant == "" {
-		return ctx
+// callTenant resolves the tenant an embedded call acts for from the go-qrdb
+// binding, the SDK's tenant metadata and the authenticated identity. An
+// identity that carries no tenant is refused, as is any pair of named tenants
+// that differ. An identity-only call acts for the identity's tenant; a call
+// with no source at all falls back to the transport's default tenant, before
+// inProcessTenant binds it.
+func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
+	bound, boundOK := tenantctx.Lookup(ctx)
+	named := transport.TenantFromContext(ctx)
+	identity := qrdbsdk.IdentityFromContext(ctx)
+
+	if identity != nil && identity.TenantID == "" {
+		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+			Err: &tenantctx.MissingTenantError{Operation: op}}
 	}
-	if _, ok := tenantctx.Lookup(ctx); ok {
-		return ctx
+
+	sources := make([]string, 0, 3)
+	if identity != nil {
+		sources = append(sources, identity.TenantID)
 	}
-	if transport.TenantFromContext(ctx) != "" {
-		return ctx
+	if bound != "" {
+		sources = append(sources, bound)
 	}
-	return transport.ContextWithTenant(ctx, t.defaultTenant)
+	if named != "" {
+		sources = append(sources, named)
+	}
+	for _, other := range sources[min(1, len(sources)):] {
+		if other != sources[0] {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: sources[0], TargetTenant: other}}
+		}
+	}
+
+	switch {
+	case boundOK || named != "":
+		return ctx, nil
+	case identity != nil:
+		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+	case t.defaultTenant != "":
+		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
+	default:
+		return ctx, nil
+	}
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.
@@ -621,7 +653,11 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 		return nil, classifyServiceError(svcName, method, err)
 	}
 
-	ctx = inProcessTenant(t.withDefaultTenant(ctx))
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
+	ctx = inProcessTenant(ctx)
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
 	}
@@ -688,7 +724,11 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, NewStreamNotSupportedError(svcName, method)
 	}
 
-	ctx = inProcessTenant(t.withDefaultTenant(ctx))
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
+	ctx = inProcessTenant(ctx)
 	s := newStream(ctx, 100)
 
 	go runStreamHandler(ctx, svcName, method, handler, t.service, req, s)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
@@ -53,5 +54,92 @@ func TestTransport_DefaultTenantBindsInProcessCalls(t *testing.T) {
 				t.Fatalf("bound tenant = %q (set=%v), want %q", bound, boundOK, tc.want)
 			}
 		})
+	}
+}
+
+// identityCtx returns a context carrying an authenticated identity for tenant.
+func identityCtx(tenant string) context.Context {
+	return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "u", TenantID: tenant})
+}
+
+// probeTenantHandlers installs a unary and a stream probe that record the
+// tenant each call is bound to and whether it ran.
+func probeTenantHandlers(t *testing.T) (bound *string, ran *bool) {
+	t.Helper()
+	const svc = "test.TenantProbe/Record"
+	var b string
+	var r bool
+	unaryHandlers[svc] = func(ctx context.Context, _ service.QuicBaaS, _ interface{}) (interface{}, error) {
+		r = true
+		b, _ = tenantctx.Lookup(ctx)
+		return struct{}{}, nil
+	}
+	streamHandlers[svc] = func(ctx context.Context, _ service.QuicBaaS, _ interface{}, _ *stream) error {
+		r = true
+		return nil
+	}
+	t.Cleanup(func() {
+		delete(unaryHandlers, svc)
+		delete(streamHandlers, svc)
+	})
+	return &b, &r
+}
+
+func newTenantProbeTransport(t *testing.T, defaultTenant string) *Transport {
+	t.Helper()
+	tr, err := New(&testutil.MockQuicBaaS{}, WithDefaultTenant(defaultTenant))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return tr
+}
+
+// TestTransport_IdentityTenantWinsOverDefault pins that an identity-only call
+// acts for the identity's tenant, not the transport's default.
+func TestTransport_IdentityTenantWinsOverDefault(t *testing.T) {
+	bound, _ := probeTenantHandlers(t)
+	tr := newTenantProbeTransport(t, "acme")
+	if _, err := tr.Request(identityCtx("beta"), "test.TenantProbe", "Record", struct{}{}); err != nil {
+		t.Fatalf("Request: %v", err)
+	}
+	if *bound != "beta" {
+		t.Fatalf("bound tenant = %q, want beta", *bound)
+	}
+}
+
+// TestTransport_ConflictingTenantSourcesRefused pins that an identity for one
+// tenant and SDK metadata naming another are refused on unary and stream
+// calls before any handler runs.
+func TestTransport_ConflictingTenantSourcesRefused(t *testing.T) {
+	_, ran := probeTenantHandlers(t)
+	tr := newTenantProbeTransport(t, "")
+	ctx := transport.ContextWithTenant(identityCtx("beta"), "acme")
+
+	if _, err := tr.Request(ctx, "test.TenantProbe", "Record", struct{}{}); err == nil {
+		t.Fatal("unary call with conflicting tenants succeeded")
+	}
+	if _, err := tr.RequestStream(ctx, "test.TenantProbe", "Record", struct{}{}); err == nil {
+		t.Fatal("stream call with conflicting tenants succeeded")
+	}
+	if *ran {
+		t.Fatal("a handler ran for a refused call")
+	}
+}
+
+// TestTransport_TenantlessIdentityRefused pins that an authenticated identity
+// with no tenant is refused even when the transport has a default tenant.
+func TestTransport_TenantlessIdentityRefused(t *testing.T) {
+	_, ran := probeTenantHandlers(t)
+	tr := newTenantProbeTransport(t, "acme")
+	ctx := identityCtx("")
+
+	if _, err := tr.Request(ctx, "test.TenantProbe", "Record", struct{}{}); err == nil {
+		t.Fatal("unary call with a tenantless identity succeeded")
+	}
+	if _, err := tr.RequestStream(ctx, "test.TenantProbe", "Record", struct{}{}); err == nil {
+		t.Fatal("stream call with a tenantless identity succeeded")
+	}
+	if *ran {
+		t.Fatal("a handler ran for a refused call")
 	}
 }
