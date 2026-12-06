@@ -27,7 +27,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/go-msgpack/v2 v2.1.5
 	github.com/hashicorp/vault/api v1.23.0
-	github.com/jeremyhahn/go-auth v0.5.2-alpha
+	github.com/jeremyhahn/go-auth v0.5.3-alpha
 	github.com/jeremyhahn/go-blockstore v0.4.0-alpha
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha
