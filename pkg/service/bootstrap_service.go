@@ -16,7 +16,6 @@ package service
 import (
 	"context"
 	"encoding/base64"
-	"encoding/hex"
 	stderrors "errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +24,7 @@ import (
 	xkbootstrap "github.com/jeremyhahn/go-xkms/sdk/go/bootstrap"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
 // =============================================================================
@@ -322,31 +322,11 @@ func noiseSuiteByte(name string) (byte, error) {
 // a pinned suite needs its own server key. The empty suite (0) selects by
 // policy and needs none here.
 func noiseSuiteKeyCheck(suite byte, req *BootstrapRequest) error {
-	switch suite {
-	case xkbootstrap.SuiteP256AESGCM:
-		if req.NoiseP256StaticKey == "" {
-			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyMissing}
-		}
-		// A malformed pinned key is refused here, before dispatch, so Auto
-		// cannot fall back to another method instead of answering 400.
-		key, err := hex.DecodeString(req.NoiseP256StaticKey)
-		if err != nil || len(key) != xkbootstrap.P256PublicKeySize || key[0] != 0x04 {
-			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyInvalid}
-		}
-	case xkbootstrap.SuiteNoiseNK:
-		if req.NoiseStaticKey == "" {
-			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyMissing}
-		}
-		key, err := hex.DecodeString(req.NoiseStaticKey)
-		if err != nil || len(key) != noiseNKStaticKeySize {
-			return &xkbootstrap.SuiteError{Suite: suite, Cause: xkbootstrap.ErrSuiteKeyInvalid}
-		}
-	}
-	return nil
+	// A malformed, off-curve or unavailable pinned key is refused here,
+	// before dispatch, so Auto cannot fall back to another method instead of
+	// answering 400.
+	return dbxkms.CheckPinnedNoiseKey(suite, req.NoiseStaticKey, req.NoiseP256StaticKey)
 }
-
-// noiseNKStaticKeySize is the length of a Curve25519 static public key.
-const noiseNKStaticKeySize = 32
 
 // applySPKI attaches an SPKI sub-config when an SPKI pin is present.
 func (s *BootstrapService) applySPKI(cfg *xkbootstrap.Config, req *BootstrapRequest) {
