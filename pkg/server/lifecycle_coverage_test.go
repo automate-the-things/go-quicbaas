@@ -748,12 +748,12 @@ func TestLC_StartBackupManager_AES256GCMNoKey(t *testing.T) {
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 
-	// Should succeed but disable encryption (logs a warning)
+	// aes-256-gcm without a key refuses to start rather than writing
+	// plaintext backups.
 	err := srv.startBackupManager()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.backupManager)
-
-	require.NoError(t, srv.stopBackupManager())
+	require.Error(t, err, "aes-256-gcm without a key must refuse to start")
+	assert.Contains(t, err.Error(), "backup.encryption_key")
+	assert.Nil(t, srv.backupManager)
 }
 
 func TestLC_StartBackupManager_CustomWorkDir(t *testing.T) {
