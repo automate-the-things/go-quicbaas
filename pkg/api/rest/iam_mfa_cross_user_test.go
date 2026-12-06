@@ -83,6 +83,18 @@ type crossUserService struct {
 	*testutil.MockQuicBaaS
 	mfa      *crossUserMFAManager
 	sessions *crossUserSessionManager
+	// resolveAs, when non-zero, is the account ID ResolveCallerAccount
+	// returns for any subject.
+	resolveAs uint64
+}
+
+// ResolveCallerAccount returns resolveAs when set, otherwise delegates to the
+// embedded mock.
+func (s *crossUserService) ResolveCallerAccount(ctx context.Context, subject interfaces.Subject) (uint64, error) {
+	if s.resolveAs != 0 {
+		return s.resolveAs, nil
+	}
+	return s.MockQuicBaaS.ResolveCallerAccount(ctx, subject)
 }
 
 func (s *crossUserService) GetMFAManager(context.Context) (MFAManager, error) { return s.mfa, nil }
@@ -187,6 +199,28 @@ func TestBeginMFAEnrollment_NumericUsernameIsNotSelf(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a username that only looks like the target ID")
+}
+
+// TestBeginMFAEnrollment_ServiceTokenNamedLikeAUserIsNotSelf pins that a
+// service token (a token subject with no bound user) whose subject resolves
+// to a user's account never takes the self exemption.
+func TestBeginMFAEnrollment_ServiceTokenNamedLikeAUserIsNotSelf(t *testing.T) {
+	f := newCrossUserFixture(t, true)
+	f.svc.resolveAs = 42
+	req := f.request("42", "")
+	ctx := qrdbsdk.WithIdentity(req.Context(), auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "svc-client", TenantID: "acme"}, 0))
+	ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
+		ID:            "svc-client",
+		Username:      "svc-client",
+		IDKind:        interfaces.SubjectIDUsername,
+		Authenticated: true,
+	})
+	req = req.WithContext(ctx)
+	w := httptest.NewRecorder()
+	f.handler.BeginMFAEnrollment(w, req)
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, f.svc.mfa.begun, "BeginEnrollment must not run for a service token named like the target user")
 }
 
 func TestBeginMFAEnrollment_CrossUserWithTenantsCreatePasses(t *testing.T) {

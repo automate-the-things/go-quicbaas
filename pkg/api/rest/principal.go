@@ -220,6 +220,11 @@ func (s *Server) requireSelfOrPermissionInTenant(w http.ResponseWriter, r *http.
 	if !ok {
 		return false
 	}
+	// A service token carries no bound user (UserID 0); its subject may still
+	// equal a username, so it never takes the self exemption.
+	if id := qrdbsdk.IdentityFromContext(r.Context()); auth.IsTokenSubject(id) && auth.SubjectFromIdentity(id).UserID == 0 {
+		return s.authorizePermissionInTenant(w, r, tenantID, resource, action)
+	}
 	userID := chi.URLParam(r, userIDParam)
 	// Self holds only through the caller's resolved account ID. The subject's
 	// ID or username is no proof: a username may be all digits, so user "105"
