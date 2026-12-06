@@ -321,14 +321,23 @@ func TestCreateLinkRollback_SingleFailureLeavesNothing(t *testing.T) {
 	if err := store.CreateLink(ctx, link); !errors.Is(err, errRacingUserIdxKV) {
 		t.Fatalf("CreateLink err = %v, want the injected failure", err)
 	}
-	if _, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-one")); err == nil {
-		t.Fatal("external index survived the rollback")
+	// On a store without a conditional delete the released index stays as a
+	// tombstone: it names no link, and a later link of the pair claims it.
+	if v, err := base.Get(ctx, linkExternalIdxKey("p1", "ext-one")); err == nil && !isReleasedLinkIndex(v) {
+		t.Fatalf("external index still names a link after the rollback: %q", v)
 	}
 	if _, err := store.GetLinkByExternal(ctx, "p1", "ext-one"); !errors.Is(err, ErrLinkNotFound) {
 		t.Fatalf("GetLinkByExternal err = %v, want ErrLinkNotFound", err)
 	}
 	if _, err := store.GetLink(ctx, link.ID); !errors.Is(err, ErrLinkNotFound) {
 		t.Fatalf("record survived the rollback: %v", err)
+	}
+	if err := store.CreateLink(ctx, testLink("acme", 30002, "lb", "p1", "ext-one")); err != nil {
+		t.Fatalf("CreateLink of the released pair: %v", err)
+	}
+	got, err := store.GetLinkByExternal(ctx, "p1", "ext-one")
+	if err != nil || got.ID != ensureTenantEncoded("acme", "lb") {
+		t.Fatalf("GetLinkByExternal = %v, %v; want the new link", got, err)
 	}
 }
 
