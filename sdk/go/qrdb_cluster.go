@@ -239,5 +239,7 @@ func (c *client) QRDBRebalance() (QRDBRebalanceClient, error) {
 	if c.opts != nil && c.opts.embeddedQRDB == nil && c.opts.authToken != "" && qrdbSubClientSpeaksGRPC(c.opts.transportType) {
 		return &qrdbBearerRebalanceClient{inner: rc, bearer: "Bearer " + c.opts.authToken}, nil
 	}
-	return rc, nil
+	// A view, not rc itself: the embedded transport also implements the KV
+	// and MVCC data clients, and a caller must not type-assert its way there.
+	return &qrdbRebalanceView{inner: rc}, nil
 }

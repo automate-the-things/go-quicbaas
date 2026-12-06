@@ -351,6 +351,21 @@ func TestQRDBRebalance_EmbeddedReachesRebalanceServicer(t *testing.T) {
 	}
 }
 
+func TestQRDBRebalance_EmbeddedIsNotTheDataTransport(t *testing.T) {
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Rebalance: &stubRebalanceService{}})
+
+	rc, err := c.QRDBRebalance()
+	if err != nil {
+		t.Fatalf("QRDBRebalance: %v", err)
+	}
+	if _, ok := rc.(QRDBKVClient); ok {
+		t.Fatalf("QRDBRebalance returned %T, which is a QRDBKVClient; want a rebalance-only view", rc)
+	}
+	if _, ok := rc.(QRDBMVCCClient); ok {
+		t.Fatalf("QRDBRebalance returned %T, which is a QRDBMVCCClient; want a rebalance-only view", rc)
+	}
+}
+
 // TestQRDBRebalance_BearerOnlyOverGRPCAndUnix: the WithAuthToken bearer wraps
 // the rebalance client only where the qrdb sub-client speaks gRPC. A token
 // over REST, QUIC or MCP is refused, which
