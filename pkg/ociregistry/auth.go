@@ -238,7 +238,14 @@ func (h *RegistryAuthHandler) CheckAttestationRestrictions(cfg RegistryAttestati
 	if cfg.AttestationPolicy != "" && cfg.AttestationPolicy != h.policyName {
 		return &AttestationRestrictionMismatchError{Restriction: "attestation_policy", Reason: fmt.Sprintf("the handler evaluates policy %q", h.policyName)}
 	}
-	if cfg.NonceValidityDuration > 0 && cfg.NonceValidityDuration != h.challengeTTL {
+	// A nonce lives at most the shorter of NonceValidityDuration and
+	// QuoteMaxAge, as Registry.IssueChallenge issues it: the nonce's life
+	// bounds the age of the quote that answers it.
+	if maxAge := cfg.QuoteMaxAge; maxAge > 0 && (cfg.NonceValidityDuration <= 0 || maxAge < cfg.NonceValidityDuration) {
+		if h.challengeTTL <= 0 || h.challengeTTL > maxAge {
+			return &AttestationRestrictionMismatchError{Restriction: "quote_max_age", Reason: fmt.Sprintf("the handler issues challenges valid for %s", h.challengeTTL)}
+		}
+	} else if cfg.NonceValidityDuration > 0 && cfg.NonceValidityDuration != h.challengeTTL {
 		return &AttestationRestrictionMismatchError{Restriction: "nonce_validity_duration", Reason: fmt.Sprintf("the handler issues challenges valid for %s", h.challengeTTL)}
 	}
 	if cfg.CacheSessionDuration > 0 && cfg.CacheSessionDuration != h.sessionDuration {
