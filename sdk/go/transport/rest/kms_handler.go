@@ -667,25 +667,42 @@ func (h *kmsRESTHandler) handleListKeyVersions(ctx context.Context, req interfac
 }
 
 func (h *kmsRESTHandler) handleSetKeyPolicy(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*kmsclient.SetKeyPolicyRequest)
-	if !ok || r == nil {
+	var body *service.SetKeyPolicyRequest
+	switch r := req.(type) {
+	case *service.SetKeyPolicyRequest:
+		// The service request is already the wire body.
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
+		}
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
+		}
+		if r.Policy == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
+		}
+		body = r
+	case *kmsclient.SetKeyPolicyRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
+		}
+		if r.KeyID == "" {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
+		}
+		if r.Policy == nil {
+			return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
+		}
+		policy, err := kmsSDKPolicyToService(r.KeyID, r.Policy)
+		if err != nil {
+			return nil, err
+		}
+		body = &service.SetKeyPolicyRequest{
+			KeyID:  r.KeyID,
+			Policy: policy,
+		}
+	default:
 		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "request is required")
 	}
-	if r.KeyID == "" {
-		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "key ID is required")
-	}
-	if r.Policy == nil {
-		return nil, errors.NewInvalidInput("rest.kms.SetKeyPolicy", "policy is required")
-	}
-	policy, err := kmsSDKPolicyToService(r.KeyID, r.Policy)
-	if err != nil {
-		return nil, err
-	}
-	body := &service.SetKeyPolicyRequest{
-		KeyID:  r.KeyID,
-		Policy: policy,
-	}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/policy"
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(body.KeyID) + "/policy"
 	var wire kmsSetKeyPolicyWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, body, &wire); err != nil {
 		return nil, err
@@ -776,26 +793,46 @@ func (h *kmsRESTHandler) handleGetKeyMetadata(ctx context.Context, req interface
 }
 
 func (h *kmsRESTHandler) handleUpdateKeyMetadata(ctx context.Context, req interface{}) (interface{}, error) {
-	r, ok := req.(*kmsclient.UpdateKeyMetadataRequest)
-	if !ok || r == nil {
+	var keyID string
+	var body *kmsUpdateKeyMetadataRequest
+	switch r := req.(type) {
+	case *service.UpdateKeyMetadataRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
+		}
+		keyID = r.KeyID
+		// Name and Description are already pointers: nil leaves the field
+		// unchanged, as on the server.
+		body = &kmsUpdateKeyMetadataRequest{
+			Name:        r.Name,
+			Description: r.Description,
+			Tags:        r.Tags,
+			RemoveTags:  r.RemoveTags,
+		}
+	case *kmsclient.UpdateKeyMetadataRequest:
+		if r == nil {
+			return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
+		}
+		keyID = r.KeyID
+		body = &kmsUpdateKeyMetadataRequest{
+			Tags:       r.Tags,
+			RemoveTags: r.RemoveTags,
+		}
+		if r.Name != "" {
+			name := r.Name
+			body.Name = &name
+		}
+		if r.Description != "" {
+			description := r.Description
+			body.Description = &description
+		}
+	default:
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "request is required")
 	}
-	if r.KeyID == "" {
+	if keyID == "" {
 		return nil, errors.NewInvalidInput("rest.kms.UpdateKeyMetadata", "key ID is required")
 	}
-	body := &kmsUpdateKeyMetadataRequest{
-		Tags:       r.Tags,
-		RemoveTags: r.RemoveTags,
-	}
-	if r.Name != "" {
-		name := r.Name
-		body.Name = &name
-	}
-	if r.Description != "" {
-		description := r.Description
-		body.Description = &description
-	}
-	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/metadata"
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID) + "/metadata"
 	var wire kmsKeyMetadataEnvelopeWire
 	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, body, &wire); err != nil {
 		return nil, err
