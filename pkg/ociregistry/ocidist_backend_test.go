@@ -738,6 +738,8 @@ func TestOCIDistBackend_PutManifestRefusesNonManifestJSON(t *testing.T) {
 		{"bad layer digest", ociManifest, `{"schemaVersion":2,"mediaType":"` + ociManifest + `",` + config +
 			`,"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"sha256:zz","size":1}]}`},
 		{"index without manifests", ociIndex, `{"schemaVersion":2,"mediaType":"` + ociIndex + `"}`},
+		{"layers absent", ociManifest, `{"schemaVersion":2,"mediaType":"` + ociManifest + `",` + config + `}`},
+		{"layers null", ociManifest, `{"schemaVersion":2,"mediaType":"` + ociManifest + `",` + config + `,"layers":null}`},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -749,6 +751,38 @@ func TestOCIDistBackend_PutManifestRefusesNonManifestJSON(t *testing.T) {
 			}
 			if _, _, err := reg.GetManifest(ctx, "alpine", tag); err == nil {
 				t.Fatalf("GetManifest of refused tag %s succeeded", tag)
+			}
+		})
+	}
+}
+
+// TestCheckManifestShape_LayersArray pins that an image manifest must carry a
+// layers array: an absent or null layers key is refused, an empty array is
+// accepted.
+func TestCheckManifestShape_LayersArray(t *testing.T) {
+	const ociManifest = "application/vnd.oci.image.manifest.v1+json"
+	head := `{"schemaVersion":2,"mediaType":"` + ociManifest + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4}`
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{"absent", head + `}`, true},
+		{"null", head + `,"layers":null}`, true},
+		{"empty", head + `,"layers":[]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkManifestShape([]byte(tc.body), ociManifest)
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("checkManifestShape = %v, want nil", err)
+				}
+				return
+			}
+			var invalid InvalidManifestError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("checkManifestShape = %v, want InvalidManifestError", err)
 			}
 		})
 	}

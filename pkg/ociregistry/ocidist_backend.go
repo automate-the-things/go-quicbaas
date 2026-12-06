@@ -578,7 +578,7 @@ type ociShapeDescriptor struct {
 type ociShape struct {
 	SchemaVersion *int                  `json:"schemaVersion"`
 	Config        *ociShapeDescriptor   `json:"config"`
-	Layers        []ociShapeDescriptor  `json:"layers"`
+	Layers        *[]ociShapeDescriptor `json:"layers"`
 	Manifests     *[]ociShapeDescriptor `json:"manifests"`
 }
 
@@ -611,8 +611,13 @@ func checkManifestShape(body []byte, mediaType string) error {
 	if err := checkShapeDescriptor("config", s.Config); err != nil {
 		return err
 	}
-	for i := range s.Layers {
-		if err := checkShapeDescriptor("layers", &s.Layers[i]); err != nil {
+	// An absent or null layers key decodes to nil; an image manifest must
+	// carry a layers array (an empty one is valid).
+	if s.Layers == nil {
+		return InvalidManifestError{Reason: "manifest has no layers array"}
+	}
+	for i := range *s.Layers {
+		if err := checkShapeDescriptor("layers", &(*s.Layers)[i]); err != nil {
 			return err
 		}
 	}
