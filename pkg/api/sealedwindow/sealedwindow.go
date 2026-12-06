@@ -72,7 +72,7 @@ import (
 
 	ggrpc "google.golang.org/grpc"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 )
@@ -258,7 +258,7 @@ var Verbs = []Verb{
 // The verbs keep their full entries in Table so the quicbaas table still
 // diffs mechanically against qrdb's, and every derivation below skips them,
 // including the qrdb.v1 methods consumed verbatim from
-// qrdbsdk.GRPCSealedWindowAllowlist. Excluding them here means they are
+// qrdbserver.GRPCSealedWindowAllowlist. Excluding them here means they are
 // neither served while sealed (the deny gate rejects them with 503) nor
 // exempt from authentication (the bypass never admits them), so the only way
 // to reach them is an authenticated, authorized call on an unsealed daemon —
@@ -786,7 +786,7 @@ func methodTail(fullMethod string) string {
 // Two sources compose it, in derivation order:
 //
 //  1. The qrdb.v1.QRDBService composition surface, taken verbatim from qrdb's
-//     own canonical derivation (qrdbsdk.GRPCSealedWindowAllowlist). quicbaas
+//     own canonical derivation (qrdbserver.GRPCSealedWindowAllowlist). quicbaas
 //     registers that service through qrdbsdk.RegisterGRPCService, so consuming
 //     qrdb's list directly makes drift on the qrdb.v1 surface impossible.
 //  2. The quicbaas mirror services in grpcMirrorServices, qualified with the
@@ -828,7 +828,7 @@ func GRPCFullMethodAllowlistScoped(s Scope) []string {
 		return false
 	}
 
-	size := len(qrdbsdk.GRPCSealedWindowAllowlist) + len(tails)*len(grpcMirrorServices)
+	size := len(qrdbserver.GRPCSealedWindowAllowlist) + len(tails)*len(grpcMirrorServices)
 	seen := make(map[string]struct{}, size)
 	out := make([]string, 0, size)
 	appendMethod := func(m string) {
@@ -838,7 +838,7 @@ func GRPCFullMethodAllowlistScoped(s Scope) []string {
 		seen[m] = struct{}{}
 		out = append(out, m)
 	}
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbserver.GRPCSealedWindowAllowlist {
 		if !qualifies(m) {
 			continue
 		}
