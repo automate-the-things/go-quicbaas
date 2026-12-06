@@ -33,8 +33,8 @@
 //	barrier unseal-shares  --share <s1> [--share <s2> ...]   (repeatable)
 //	                       | --shares-file <path>       ('-' = stdin)
 //	barrier seal           [--so-pin-stdin] [-y|--assume-yes]
-//	barrier rekey          [--so-pin <pin>]
-//	                       [--threshold N --total M]    (paired; for Shamir rekey)
+//	barrier rekey          --threshold N --total M [--so-pin-file <path>|-]
+//	                       (quorum paired and required by the server)
 //	barrier recovery generate   --threshold N --total M [--so-pin <pin>]
 //	barrier recovery recover    --share <s1> [--share <s2> ...]   (repeatable)
 //	                            | --shares-file <path>       ('-' = stdin)
@@ -296,7 +296,7 @@ Verbs mirror qrdbctl / xkmsctl so operators have a consistent surface:
   unseal         Unseal with --passphrase
   unseal-shares  Unseal with one or more Shamir shares (--share/--shares-file)
   seal           Seal the barrier
-  rekey          Rotate the barrier master key (optionally regenerate Shamir shares)
+  rekey          Rotate the barrier master key and Shamir shares (--threshold/--total required)
   recovery       Generate or use recovery keys (generate | recover)
   root-token     Mint a break-glass root token from a Shamir quorum
   enable-encryption
@@ -791,19 +791,20 @@ The server generates a fresh unseal key, re-wraps the root key under it,
 and seals new shares to the enrolled Security Officers; all previously
 distributed shares are cryptographically revoked. No secret material
 travels on the request. --so-pin is required when a PINBackend is
-configured. --threshold and --total are paired and instruct the server
-to regenerate the share set with a new M/N.
+configured. --threshold and --total are paired and required by the
+server for a rekey: they set the M/N of the new share set (repeat the
+current quorum to keep it). A rekey without them is refused.
 
 Examples:
-  printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --so-pin-file -
-  quicbaas barrier rekey --threshold 3 --total 5`,
+  printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
+  quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin`,
 		RunE: runBarrierRekeyCommand,
 	}
 	addPINFlags(cmd, "required when a PINBackend is configured; ", soPINInput(&barrierSOPin))
 	cmd.Flags().IntVar(&barrierThreshold, "threshold", 0,
-		"New Shamir threshold (paired with --total)")
+		"New Shamir threshold (required by the server; paired with --total)")
 	cmd.Flags().IntVar(&barrierTotalShares, "total", 0,
-		"New Shamir total share count (paired with --threshold)")
+		"New Shamir total share count (required by the server; paired with --threshold)")
 	return cmd
 }
 

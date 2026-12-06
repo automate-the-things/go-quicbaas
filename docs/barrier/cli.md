@@ -42,9 +42,9 @@ quicbaas barrier unseal-shares  --share <s1> [--share <s2> ...]
                                 | --shares-file <path>        ('-' = stdin)
 quicbaas barrier seal           [--so-pin-stdin]              (SO PIN; required with a PIN backend -- #946)
                                 [-y | --assume-yes]           (pair with --so-pin-stdin)
-quicbaas barrier rekey          [--so-pin <pin>]              (NO --user-pin on rekey)
-                                [--threshold N --total M]     (paired; Shamir share regeneration;
+quicbaas barrier rekey          --threshold N --total M       (paired; required by the server;
                                                                no secret on the wire)
+                                [--so-pin-file <path>|-]      (NO --user-pin on rekey)
 quicbaas barrier recovery generate
                                 --threshold N --total M
                                 [--so-pin <pin>]
@@ -338,20 +338,23 @@ quicbaas barrier init --barrier-strategy none
 # Data is stored in cleartext. Do NOT use this in production.
 ```
 
-### Rekey (share layout preserved)
+### Rekey (same share layout)
 
 The server generates a fresh unseal key and share set itself — no
 secret material travels on the request. All previously distributed
-shares are cryptographically revoked.
+shares are cryptographically revoked. `--threshold` and `--total` are
+required by the server on every rekey (a rekey without them is
+refused); to keep the current layout, repeat the current M/N. Read the
+SO PIN from a file or stdin, never from argv.
 
 ```bash
-quicbaas barrier rekey --so-pin SO12345
+printf '%s\n' "$SO_PIN" | quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file -
 ```
 
 ### Rekey + new Shamir share layout
 
 ```bash
-quicbaas barrier rekey --threshold 3 --total 5
+quicbaas barrier rekey --threshold 4 --total 7 --so-pin-file /run/secrets/so-pin
 ```
 
 ### Disaster-recovery key set
