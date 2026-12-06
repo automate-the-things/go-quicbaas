@@ -2105,6 +2105,7 @@ func TestHandleCompactNamespace(t *testing.T) {
 			name: "the service's operation ID is returned",
 			body: map[string]interface{}{
 				"namespace": "test-ns",
+				"async":     true,
 			},
 			setupMock: func(m *MockVectorService) {
 				m.On("CompactNamespace", mock.Anything, mock.MatchedBy(func(req *service.CompactNamespaceRequest) bool {
@@ -2120,6 +2121,28 @@ func TestHandleCompactNamespace(t *testing.T) {
 				err := json.NewDecoder(w.Body).Decode(&resp)
 				require.NoError(t, err)
 				assert.Equal(t, "op-42", resp.OperationID)
+			},
+		},
+		{
+			name: "without async the compaction runs synchronously",
+			body: map[string]interface{}{
+				"namespace": "test-ns",
+			},
+			setupMock: func(m *MockVectorService) {
+				m.On("CompactNamespace", mock.Anything, mock.MatchedBy(func(req *service.CompactNamespaceRequest) bool {
+					return req.Namespace == "test-ns" && !req.Async
+				})).Return(&service.CompactNamespaceResponse{
+					OperationID: "op-43",
+					StartedAt:   time.Now().UnixNano(),
+					Success:     true,
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusOK,
+			checkResponse: func(t *testing.T, w *httptest.ResponseRecorder) {
+				var resp CompactNamespaceResponse
+				err := json.NewDecoder(w.Body).Decode(&resp)
+				require.NoError(t, err)
+				assert.Equal(t, "op-43", resp.OperationID)
 			},
 		},
 		{
