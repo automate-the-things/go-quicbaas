@@ -1433,17 +1433,15 @@ func TestFederationCache_SameProviderIDTwoTenants(t *testing.T) {
 	// Updating tenant A's provider drops only tenant A's entries.
 	updated := *provA
 	updated.Scopes = []string{"openid", "email", "profile"}
-	if err := manager.UpdateProvider(ctx, &updated); err != nil {
+	if err := manager.UpdateProvider(ctx, withReadVersion(t, manager, &updated)); err != nil {
 		t.Fatalf("update A: %v", err)
 	}
-	keyA := providerCacheKey("tenant-a", "okta")
-	keyB := providerCacheKey("tenant-b", "okta")
+	cachedA, validatorCachedA := cachedForProvider(manager, "tenant-a", "okta")
+	keyB := providerCacheKey(provB)
 	manager.clientCacheMu.RLock()
-	_, cachedA := manager.clientCache[keyA]
 	_, cachedB := manager.clientCache[keyB]
 	manager.clientCacheMu.RUnlock()
 	manager.idTokenValidatorsMu.RLock()
-	_, validatorCachedA := manager.idTokenValidators[keyA]
 	keptB := manager.idTokenValidators[keyB]
 	manager.idTokenValidatorsMu.RUnlock()
 	if cachedA || validatorCachedA {
