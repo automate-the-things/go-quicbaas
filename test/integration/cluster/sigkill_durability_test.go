@@ -111,6 +111,19 @@ func containerGRPCClients(t *testing.T, containers []string) []pb.QuicBaaSClient
 	return clients
 }
 
+// containerRESTURLs returns each container's REST URL on its current published
+// 8080/tcp host port, in the scheme of the suite's first REST endpoint.
+func containerRESTURLs(t *testing.T, containers []string) []string {
+	t.Helper()
+	rest, err := url.Parse(helpers.GetRESTEndpoints()[0])
+	require.NoError(t, err, "parse the first REST endpoint")
+	urls := make([]string, len(containers))
+	for i, name := range containers {
+		urls[i] = rest.Scheme + "://localhost:" + containerHostPort(t, name, "8080/tcp")
+	}
+	return urls
+}
+
 // containerHostPort returns the host port docker published for the
 // container's port, such as "50051/tcp".
 func containerHostPort(t *testing.T, name, containerPort string) string {
@@ -198,9 +211,15 @@ func TestSIGKILLAllVotersAcknowledgedWritesSurvive(t *testing.T) {
 	}
 	t.Logf("cluster acknowledged %d writes; SIGKILL %v", len(acked), containers)
 
+	urlsBefore := containerRESTURLs(t, containers)
 	runDocker(t, append([]string{"kill", "-s", "KILL"}, containers...)...)
 	runDocker(t, append([]string{"start"}, containers...)...)
 	clients = containerGRPCClients(t, containers)
+	// docker start can publish new host ports: point the suite's node URLs
+	// at the restarted containers so later tests do not dial the old ports.
+	urlsAfter := containerRESTURLs(t, containers)
+	require.NoError(t, helpers.RebindNodeURLs(urlsBefore, urlsAfter),
+		"rebind the suite's node URLs to the restarted containers")
 
 	for n, client := range clients {
 		pollUntil(t, sigkillRecoveryTimeout, fmt.Sprintf("node %d sees a leader after SIGKILL", n+1),
