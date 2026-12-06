@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"encoding/json"
 	stderrors "errors"
 	"testing"
 
@@ -742,4 +743,53 @@ func TestCryptoSign_OmittedPadding_RefusesDisabledVersion(t *testing.T) {
 	resp, err = cryptoSvc.Sign(ctx, req)
 	require.NoError(t, err)
 	require.NotEmpty(t, resp.Signature)
+}
+
+// failingPutStatusKVStore holds a stored enabled status record and fails
+// every write.
+type failingPutStatusKVStore struct {
+	covMockKVStore
+	stored []byte
+}
+
+func (s *failingPutStatusKVStore) Get(_ context.Context, _ string) ([]byte, error) {
+	return s.stored, nil
+}
+
+func (s *failingPutStatusKVStore) Put(_ context.Context, _ string, _ []byte) error {
+	return stderrors.New("storage unavailable")
+}
+
+// TestKMSUpdateKeyStatus_FailedStatusWriteIsNotAcknowledged: a version status
+// that cannot be stored is reported as a storage error, and neither the
+// stored record nor the local cache changes.
+func TestKMSUpdateKeyStatus_FailedStatusWriteIsNotAcknowledged(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "failed-status-write-key"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	stored, err := json.Marshal(&persistedVersionStatus{Status: string(KeyStatusEnabled)})
+	require.NoError(t, err)
+	kmsSvc.kvStore = &failingPutStatusKVStore{stored: stored}
+
+	resp, err := kmsSvc.UpdateKeyStatus(ctx, &UpdateKeyStatusRequest{KeyID: keyName, Version: 1, Status: KeyStatusDisabled})
+	require.Error(t, err)
+	require.Nil(t, resp)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "got %v", err)
+	require.Equal(t, errors.ErrStorage, qbErr.Code, "got %v", err)
+
+	status, err := kmsSvc.getVersionStatusChecked(ctx, keyName, 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusEnabled, status)
+	kmsSvc.versionStatus.Range(func(key, value any) bool {
+		info, ok := value.(*versionStatusInfo)
+		require.True(t, ok)
+		require.NotEqual(t, KeyStatusDisabled, info.Status, "cache entry %v", key)
+		return true
+	})
 }

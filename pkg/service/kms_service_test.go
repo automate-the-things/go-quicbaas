@@ -3476,7 +3476,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		disabledAt := time.Now()
 
 		// Set version status
-		svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusDisabled, &disabledAt))
 
 		// Get version status
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
@@ -3495,7 +3495,7 @@ func TestKMSService_SetVersionStatus(t *testing.T) {
 		keyID := "test-key-456"
 		version := uint64(1)
 
-		svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil)
+		require.NoError(t, svc.setVersionStatus(keyID, version, KeyStatusEnabled, nil))
 
 		status, disabledTime := svc.getVersionStatus(systemTenantCtx(), keyID, version)
 		assert.Equal(t, KeyStatusEnabled, status)
@@ -5121,7 +5121,7 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
 		// Set version as disabled
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
 
 		status, disabledAt := k.getVersionStatus(nil, "test-key", 1)
 		assert.Equal(t, KeyStatusDisabled, status)
@@ -5131,8 +5131,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different versions have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("test-key", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("test-key", 2, KeyStatusEnabled, nil))
 
 		status1, _ := k.getVersionStatus(nil, "test-key", 1)
 		status2, _ := k.getVersionStatus(nil, "test-key", 2)
@@ -5144,8 +5144,8 @@ func TestKMSService_VersionStatusTracking(t *testing.T) {
 	t.Run("different keys have independent statuses", func(t *testing.T) {
 		k := newTestKMSServiceForValidation()
 
-		k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil)
-		k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil)
+		require.NoError(t, k.setVersionStatus("key-a", 1, KeyStatusDisabled, nil))
+		require.NoError(t, k.setVersionStatus("key-b", 1, KeyStatusEnabled, nil))
 
 		statusA, _ := k.getVersionStatus(nil, "key-a", 1)
 		statusB, _ := k.getVersionStatus(nil, "key-b", 1)
