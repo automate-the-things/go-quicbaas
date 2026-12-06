@@ -21,6 +21,9 @@ package quicbaas
 // QuicBaaS-side logic sits between the caller and go-qrdb.
 
 import (
+	"context"
+	"time"
+
 	qrdbcluster "github.com/jeremyhahn/go-qrdb/pkg/cluster"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -142,13 +145,20 @@ func (c *client) QRDBMembership() (QRDBMembershipClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &qrdbMembershipView{c: qrdbClient}, nil
+	embedded := c.opts != nil && c.opts.embeddedQRDB != nil
+	return &qrdbMembershipView{c: qrdbClient, embedded: embedded}, nil
 }
 
 // qrdbMembershipView exposes only the membership methods of the qrdb
 // sub-client: a caller cannot type-assert it back to *QRDBClient and reach
 // the KV or MVCC surface.
-type qrdbMembershipView struct{ c *QRDBClient }
+type qrdbMembershipView struct {
+	c *QRDBClient
+	// embedded is set when the stores run on the node's own servicers: no
+	// server-side tenant check sits between the caller and the system
+	// keyspace, so the stores refuse a tenant-bound call themselves.
+	embedded bool
+}
 
 var _ QRDBMembershipClient = (*qrdbMembershipView)(nil)
 
@@ -157,11 +167,57 @@ func (v *qrdbMembershipView) NewMembershipManager(self QRDBRaftMember, shardID u
 }
 
 func (v *qrdbMembershipView) NewMembershipStore() QRDBMembershipStore {
-	return v.c.NewMembershipStore()
+	return v.guardStore(v.c.NewMembershipStore())
 }
 
 func (v *qrdbMembershipView) NewMembershipStoreAt(prefix string) QRDBMembershipStore {
-	return v.c.NewMembershipStoreAt(prefix)
+	return v.guardStore(v.c.NewMembershipStoreAt(prefix))
+}
+
+func (v *qrdbMembershipView) guardStore(s QRDBMembershipStore) QRDBMembershipStore {
+	if !v.embedded || s == nil {
+		return s
+	}
+	return &systemOnlyMembershipStore{inner: s}
+}
+
+// systemOnlyMembershipStore refuses a call bound to a non-system tenant
+// before the embedded node's KV, lease, watch or MVCC servicers see it, as
+// QRDBData does: membership lives in the system keyspace.
+type systemOnlyMembershipStore struct{ inner QRDBMembershipStore }
+
+var _ QRDBMembershipStore = (*systemOnlyMembershipStore)(nil)
+
+func (s *systemOnlyMembershipStore) PutMember(ctx context.Context, nodeID uint64, data []byte, ttl time.Duration) error {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return err
+	}
+	return s.inner.PutMember(ctx, nodeID, data, ttl)
+}
+
+func (s *systemOnlyMembershipStore) DeleteMember(ctx context.Context, nodeID uint64) error {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return err
+	}
+	return s.inner.DeleteMember(ctx, nodeID)
+}
+
+func (s *systemOnlyMembershipStore) WatchMembers(ctx context.Context) (<-chan qrdbcluster.MemberEvent, error) {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.inner.WatchMembers(ctx)
+}
+
+func (s *systemOnlyMembershipStore) ListMembers(ctx context.Context) ([]qrdbcluster.Member, error) {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.inner.ListMembers(ctx)
 }
 
 func (v *qrdbMembershipView) NewMembershipReconfigurer() QRDBMembershipReconfigurer {
