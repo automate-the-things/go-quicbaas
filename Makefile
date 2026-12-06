@@ -2313,6 +2313,11 @@ integration-test-session-attach: build-daemon ## Run session attach integration 
 		$(MAKE) stop-local >/dev/null 2>&1 || true; \
 		exit $$TEST_RESULT
 
+.PHONY: integration-test-multiprotocol
+integration-test-multiprotocol: build-daemon build-cli ## Run multiprotocol integration tests (the package starts its own daemon: REST, gRPC, QUIC, MCP, Unix)
+	@echo "$(BLUE)Running multiprotocol integration tests...$(NC)"
+	$(GOTEST) -v -tags integration -timeout=15m ./test/integration/multiprotocol/...
+
 .PHONY: integration-test-gui
 integration-test-gui: test-e2e ## Run GUI Playwright tests — alias for test-e2e
 
