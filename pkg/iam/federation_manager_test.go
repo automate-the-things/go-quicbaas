@@ -380,7 +380,7 @@ func TestProviderValidate_UnusableDomainRejected(t *testing.T) {
 		if err := manager.RegisterProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
 			t.Fatalf("RegisterProvider: %v", err)
 		}
-		if err := manager.UpdateProvider(ctx, newProvider("p", true, []string{"acme.com"})); err != nil {
+		if err := manager.UpdateProvider(ctx, withReadVersion(t, manager, newProvider("p", true, []string{"acme.com"}))); err != nil {
 			t.Fatalf("UpdateProvider: %v", err)
 		}
 	})
@@ -863,6 +863,10 @@ func TestUpdateProvider(t *testing.T) {
 			provider := tc.setup(manager, providerStorage)
 			if tc.update != nil {
 				tc.update(provider)
+			}
+			// The update carries the version its caller read.
+			if stored, err := providerStorage.GetProvider(ctx, provider.TenantID, provider.ID); err == nil {
+				provider.Created, provider.Updated = stored.Created, stored.Updated
 			}
 
 			err := manager.UpdateProvider(ctx, provider)

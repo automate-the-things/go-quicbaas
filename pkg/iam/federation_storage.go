@@ -205,6 +205,17 @@ func (m *MemoryProviderStorage) GetProviderByName(ctx context.Context, tenantID,
 
 // UpdateProvider updates an existing provider.
 func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *ExternalProvider) error {
+	return m.updateProvider(provider, nil)
+}
+
+// updateProviderAt writes provider only while the stored record is still
+// the version read, so an update never lands on a version its caller was
+// not authorized against.
+func (m *MemoryProviderStorage) updateProviderAt(ctx context.Context, provider *ExternalProvider, read providerVersion) error {
+	return m.updateProvider(provider, &read)
+}
+
+func (m *MemoryProviderStorage) updateProvider(provider *ExternalProvider, read *providerVersion) error {
 	if err := provider.Validate(); err != nil {
 		return err
 	}
@@ -216,6 +227,9 @@ func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *Ex
 	oldProvider, exists := m.providers[key]
 	if !exists {
 		return ErrProviderNotFound
+	}
+	if read != nil && !read.matches(oldProvider) {
+		return providerChangedConflict("iam.federation.provider.update", provider.ID)
 	}
 
 	// Handle name change
@@ -244,6 +258,28 @@ func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *Ex
 	m.providersByName[nameKey] = &p
 
 	return nil
+}
+
+// providerVersion is the version of a provider record its caller read: the
+// incarnation of the ID (Created) and its last write (Updated).
+type providerVersion struct {
+	Created time.Time
+	Updated time.Time
+}
+
+func (v providerVersion) matches(p *ExternalProvider) bool {
+	return p != nil && p.Created.Equal(v.Created) && p.Updated.Equal(v.Updated)
+}
+
+// providerVersionedUpdater writes a provider only over the version read.
+type providerVersionedUpdater interface {
+	updateProviderAt(ctx context.Context, provider *ExternalProvider, read providerVersion) error
+}
+
+// providerChangedConflict is the refusal of a write whose provider record
+// changed since its caller read it.
+func providerChangedConflict(op, providerID string) error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: &ProviderChangedError{ProviderID: providerID}}
 }
 
 // DeleteProvider removes a provider.

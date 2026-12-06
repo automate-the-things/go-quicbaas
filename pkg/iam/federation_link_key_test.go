@@ -992,8 +992,14 @@ func TestUpdateProvider_KeepsCreated(t *testing.T) {
 	provider.AllowLinking = false
 	loaded := persistTestProvider(t, providerStorage, provider)
 
+	// A snapshot that names another incarnation is refused and changes
+	// nothing; the snapshot of the read version is written.
+	other := *loaded
+	other.Created = loaded.Created.Add(time.Hour)
+	other.Scopes = []string{"openid", "email"}
+	requireErrorCode(t, manager.UpdateProvider(ctx, &other), dberrors.ErrConflict)
+
 	update := *loaded
-	update.Created = loaded.Created.Add(time.Hour)
 	update.Scopes = []string{"openid", "email"}
 	require.NoError(t, manager.UpdateProvider(ctx, &update))
 

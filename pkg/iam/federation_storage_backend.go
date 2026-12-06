@@ -186,6 +186,61 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
 }
 
+// updateProviderAt writes provider only while the stored record is still
+// the version read: it compares the raw record it read and swaps it with
+// CompareAndSwap, so an update authorized against one version never lands
+// on another. A store without CompareAndSwap is refused.
+func (s *BackendProviderStorage) updateProviderAt(ctx context.Context, provider *ExternalProvider, read providerVersion) error {
+	const op = "iam.federation.provider.update"
+	if err := provider.Validate(); err != nil {
+		return err
+	}
+	reserver, ok := s.kv.(linkIndexReserver)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: &LinkStoreUnguardedError{}}
+	}
+	ctx = withTenant(ctx, provider.TenantID)
+	raw, err := s.kv.Get(ctx, providerRecKey(provider.ID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return ErrProviderNotFound
+		}
+		return err
+	}
+	var existing ExternalProvider
+	if err := json.Unmarshal(raw, &existing); err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if !read.matches(&existing) {
+		return providerChangedConflict(op, provider.ID)
+	}
+	if existing.Name != provider.Name {
+		if _, err := s.kv.Get(ctx, providerNameIdxKey(provider.Name)); err == nil {
+			return &dberrors.QBError{
+				Code: dberrors.ErrAlreadyExists,
+				Op:   op,
+				Err:  &ProviderNameExistsError{Name: provider.Name},
+			}
+		}
+	}
+	provider.Updated = time.Now()
+	data, err := json.Marshal(provider)
+	if err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	swapped, err := reserver.CompareAndSwap(ctx, providerRecKey(provider.ID), raw, data)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		return providerChangedConflict(op, provider.ID)
+	}
+	if existing.Name != provider.Name {
+		_ = s.kv.Delete(ctx, providerNameIdxKey(existing.Name))
+	}
+	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
+}
+
 // DeleteProvider routes by tenantID and removes the record plus name index.
 func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	ctx = withTenant(ctx, tenantID)

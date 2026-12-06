@@ -443,12 +443,28 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 		}
 	}
 
-	// Created identifies this incarnation of the provider ID; a login in
-	// flight compares it before linking, so an update never changes it.
-	provider.Created = existing.Created
+	// The snapshot carries the version its caller read and authorized
+	// against (Created, the incarnation of the ID a login in flight compares,
+	// and Updated, its last write). An update over any other version is
+	// refused, so it never lands on a version, say one with a rotated issuer,
+	// whose grant its caller was not checked for.
+	read := providerVersion{Created: existing.Created, Updated: existing.Updated}
+	if !read.matches(provider) {
+		return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.update", Err: &ProviderChangedError{ProviderID: provider.ID}}
+	}
 	provider.Updated = time.Now()
 
-	if err := m.providerStorage.UpdateProvider(ctx, provider); err != nil {
+	var werr error
+	if vu, ok := m.providerStorage.(providerVersionedUpdater); ok {
+		werr = vu.updateProviderAt(ctx, provider, read)
+	} else {
+		werr = m.providerStorage.UpdateProvider(ctx, provider)
+	}
+	if err := werr; err != nil {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			return err
+		}
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
 			"failed to update provider", err)
 	}
