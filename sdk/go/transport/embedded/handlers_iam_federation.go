@@ -204,10 +204,17 @@ func handleIAMFederationDeleteProvider(ctx context.Context, svc service.QuicBaaS
 	if err != nil {
 		return nil, err
 	}
-	// The embedded transport is not an authorization boundary: the host
-	// process calls the manager directly, so the further grant a linked
-	// provider's delete takes is held.
-	if err := mgr.DeleteProvider(iam.WithInProcessCaller(ctx), tenantID, providerID); err != nil {
+	// A call that carries a bound subject decides the further grant a
+	// linked provider's delete takes with that subject's policy. Only a
+	// subjectless host call, where the embedded transport is not an
+	// authorization boundary, holds the grant in-process.
+	grantCtx := iam.WithInProcessCaller(ctx)
+	if _, bound := auth.SubjectFromContext(ctx); bound {
+		grantCtx = iam.WithCallerGrantDecider(ctx, func(c context.Context, resource, action string) error {
+			return requireAdminPermission(c, svc, "DeleteProvider", resource, action)
+		})
+	}
+	if err := mgr.DeleteProvider(grantCtx, tenantID, providerID); err != nil {
 		return nil, err
 	}
 	return nil, nil

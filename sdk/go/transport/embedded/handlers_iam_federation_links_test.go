@@ -69,6 +69,25 @@ func TestEmbeddedFederationDeleteHoldsFurtherGrants(t *testing.T) {
 	assert.NoError(t, probe.grantErr)
 }
 
+// A delete that carries a bound subject decides the further grant with that
+// subject's policy: a viewer whose policy denies roles:assign does not hold
+// it.
+func TestEmbeddedFederationDeleteBoundSubjectNeedsItsGrant(t *testing.T) {
+	probe := &callerGrantProbe{iamFederationStore: newIAMFederationStore()}
+	probe.providers["tenant-a/okta"] = &iam.ExternalProvider{ID: "okta", TenantID: "tenant-a"}
+	svc := &federationPolicyMock{
+		mockQuicBaaS: &mockQuicBaaS{},
+		mgr:          probe,
+		policy:       iam.NewPolicyEngine(iam.PolicyEngineOptions{RBACAuthorizer: linkingRoleAuthorizer{}}),
+	}
+
+	_, _ = handleIAMFederationDeleteProvider(linkingSubject("viewer"), svc,
+		&struct{ TenantID, ProviderID string }{TenantID: "tenant-a", ProviderID: "okta"})
+	require.True(t, probe.asked)
+	var denied *PermissionDeniedError
+	assert.ErrorAs(t, probe.grantErr, &denied)
+}
+
 // callerGrantProbe records the caller grant decision its delete sees.
 type callerGrantProbe struct {
 	*iamFederationStore
