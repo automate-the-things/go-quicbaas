@@ -449,6 +449,45 @@ func TestPlane_DeployRefusesAPrefixWithExistingSecrets(t *testing.T) {
 	assert.Equal(t, left["data"], data["data"], "the existing secret is unchanged")
 }
 
+// TestDeploy_ExistingSecretAtCredentialPathIsRefused: a secret the tenant
+// already keeps where the plane would write the SVID or the TLS leaf refuses
+// the deploy before any credential is issued, and the secret is unchanged.
+func TestDeploy_ExistingSecretAtCredentialPathIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(*serviceplane.Manifest) string
+	}{
+		{"svid", svidPath},
+		{"tls", tlsPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			ca := &revokeFailCA{CA: e.ca, fail: big.NewInt(-1)}
+			var err error
+			e.grants, err = All(Config{CA: ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "svc.example", TrustDomain: trustDomain})
+			require.NoError(t, err)
+			rt := serviceplanetest.NewRuntime(t)
+			rt.Grants = e.grants
+			plane := rt.Plane(t)
+			ctx := context.Background()
+			acme := tenantctx.WithTenant(ctx, "acme")
+			m := serviceplanetest.Manifest("acme", "web")
+
+			kept := map[string][]byte{"data": []byte("the tenant's own")}
+			require.NoError(t, e.secrets.Store(acme, tc.path(m), kept, nil))
+
+			_, err = plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+			require.ErrorIs(t, err, ErrSecretsInUse)
+			data, _, err := e.secrets.Get(acme, tc.path(m))
+			require.NoError(t, err)
+			assert.Equal(t, kept["data"], data["data"], "the existing secret is unchanged")
+			ca.mu.Lock()
+			defer ca.mu.Unlock()
+			assert.Empty(t, ca.signed, "no credential is issued")
+		})
+	}
+}
+
 func TestPlane_UndeployLeftoverSecretBlocksANewDeploy(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)

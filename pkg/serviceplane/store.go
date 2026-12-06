@@ -38,8 +38,10 @@ const (
 )
 
 // GrantKinds is every grant kind, in the order deploy grants them: the
-// certificate and the secrets are bound to the identity, so it comes first.
-var GrantKinds = []GrantKind{GrantIdentity, GrantCertificate, GrantName, GrantRBAC, GrantSecrets}
+// secrets grant comes first, so the namespace is reserved before any
+// credential is written into it; the certificate is bound to the identity,
+// so the identity comes before it.
+var GrantKinds = []GrantKind{GrantSecrets, GrantIdentity, GrantCertificate, GrantName, GrantRBAC}
 
 // Service is the stored record of a deployed service.
 type Service struct {

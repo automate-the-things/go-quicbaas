@@ -17,7 +17,7 @@ func TestDeploy_GrantsAllFiveInOrderAndLaunches(t *testing.T) {
 	if svc.State != StateRunning || svc.Revision != 1 || svc.Verb != "" {
 		t.Fatalf("deployed service = %+v", svc)
 	}
-	want := "grant identity prior=,grant certificate prior=,grant name prior=,grant rbac prior=,grant secrets prior="
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=,grant name prior=,grant rbac prior="
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("grants = %s, want %s", got, want)
 	}
@@ -95,8 +95,8 @@ func TestDeploy_AFailedGrantRevokesTheMadeOnesAndReleasesTheName(t *testing.T) {
 	f.grants[GrantRBAC].fail = errors.New("role store down")
 	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 	wantErr(t, err, ErrGrant)
-	want := "grant identity prior=,grant certificate prior=,grant name prior=," +
-		"revoke name:web:operator,revoke certificate:web:operator,revoke identity:web:operator"
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=,grant name prior=," +
+		"revoke name:web:operator,revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator"
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("ledger = %s, want %s", got, want)
 	}
@@ -126,7 +126,7 @@ func TestDeploy_AFailedRollbackKeepsTheRecordForUndeploy(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatalf("undeploy: %v", err)
 	}
-	if got := f.ledger.String(); !strings.HasSuffix(got, ",revoke identity:web:operator,revoke identity:web:operator") {
+	if got := f.ledger.String(); !strings.HasSuffix(got, ",revoke identity:web:operator,revoke secrets:web:operator,revoke identity:web:operator") {
 		t.Fatalf("ledger = %s, want the undeploy to revoke the identity again", got)
 	}
 	if _, err := f.plane.Get(ctx, "acme", "web"); err == nil {
@@ -284,8 +284,8 @@ func TestDeploy_ALostSettlementKeepsEveryGrantForUndeploy(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
-	want := "revoke secrets:web:operator,revoke rbac:web:operator,revoke name:web:operator," +
-		"revoke certificate:web:operator,revoke identity:web:operator"
+	want := "revoke rbac:web:operator,revoke name:web:operator," +
+		"revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator"
 	if got := f.ledger.String(); !strings.HasSuffix(got, want) {
 		t.Fatalf("ledger = %s, want it to end with %s", got, want)
 	}
@@ -293,12 +293,12 @@ func TestDeploy_ALostSettlementKeepsEveryGrantForUndeploy(t *testing.T) {
 
 func TestDeploy_AFailedCheckpointRollsBackTheGrant(t *testing.T) {
 	f := newFixture(t)
-	// The identity checkpoint is written; the certificate's is lost.
+	// The secrets checkpoint is written; the identity's is lost.
 	f.guard.setLoseAfter(1)
 	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 	wantErr(t, err, ErrGrant)
-	want := "grant identity prior=,grant certificate prior=," +
-		"revoke certificate:web:operator,revoke identity:web:operator"
+	want := "grant secrets prior=,grant identity prior=," +
+		"revoke identity:web:operator,revoke secrets:web:operator"
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("ledger = %s, want %s", got, want)
 	}
@@ -318,15 +318,17 @@ func TestRedeploy_AFailedCheckpointRestoresAReplacedGrant(t *testing.T) {
 	f.ledger.reset()
 	m := validManifest()
 	m.Role = "admin"
-	// The claim and the identity, certificate and name checkpoints are
-	// written; the RBAC one is lost.
-	f.guard.setLoseOnce(4)
+	// The claim and the secrets, identity, certificate and name checkpoints
+	// are written; the RBAC one is lost.
+	f.guard.setLoseOnce(5)
 	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
-	want := "grant identity prior=identity:web:operator,grant certificate prior=certificate:web:operator," +
+	want := "grant secrets prior=secrets:web:operator," +
+		"grant identity prior=identity:web:operator,grant certificate prior=certificate:web:operator," +
 		"grant name prior=name:web:operator,grant rbac prior=rbac:web:operator," +
 		"grant rbac prior=rbac:web:admin,grant name prior=name:web:admin," +
-		"grant certificate prior=certificate:web:admin,grant identity prior=identity:web:admin"
+		"grant certificate prior=certificate:web:admin,grant identity prior=identity:web:admin," +
+		"grant secrets prior=secrets:web:admin"
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("ledger = %s, want %s", got, want)
 	}
@@ -349,7 +351,7 @@ func TestRedeploy_AFailedRestoreKeepsTheReplacementForUndeploy(t *testing.T) {
 	m := validManifest()
 	m.Role = "admin"
 	// The name checkpoint is lost, and giving the operator name back fails.
-	f.guard.setLoseOnce(3)
+	f.guard.setLoseOnce(4)
 	f.grants[GrantName].failRole = "operator"
 	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
@@ -547,8 +549,8 @@ func TestUndeploy_HaltsRevokesInReverseAndRemoves(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasSuffix(f.ledger.String(), "revoke secrets:web:operator,revoke rbac:web:operator,"+
-		"revoke name:web:operator,revoke certificate:web:operator,revoke identity:web:operator") {
+	if !strings.HasSuffix(f.ledger.String(), "revoke rbac:web:operator,"+
+		"revoke name:web:operator,revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator") {
 		t.Fatalf("ledger = %s", f.ledger.String())
 	}
 	if _, err := f.plane.Get(ctx, "acme", "web"); !errors.Is(err, ErrNotFound) {
@@ -600,7 +602,7 @@ func TestUndeploy_AFailedRevokeDropsTheRevokedGrants(t *testing.T) {
 	if _, err := f.plane.Replace(ctx, "acme", f.sign(t, validManifest())); err != nil {
 		t.Fatalf("redeploy: %v", err)
 	}
-	want := "grant identity prior=,grant certificate prior=certificate:web:operator,grant name prior=,grant rbac prior=,grant secrets prior="
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=certificate:web:operator,grant name prior=,grant rbac prior="
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("redeploy grants = %s, want %s", got, want)
 	}
