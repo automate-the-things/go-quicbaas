@@ -98,6 +98,9 @@ func productionPostureConfig(t *testing.T, kmsEnabled bool) *config.Config {
 	// failure refuses the boot instead of warning, so a config claiming a
 	// production posture has to actually be one.
 	cfg.IAM.SPIFFETrustDomain = testTrustDomain
+	// A production posture encrypts its backups: aes-256-gcm without a key
+	// refuses to start, so the posture carries a 32-byte key.
+	cfg.Backup.EncryptionKey = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 	return cfg
 }
 
