@@ -33,6 +33,7 @@ func IsRegistryScope(ctx context.Context) bool {
 var registryKeyPrefixes = []string{
 	"registry_blob:",
 	"registry_blob_repo:",
+	"registry_blob_size:",
 	"registry_manifest:",
 	"registry_tag:",
 	"registry_session:",
