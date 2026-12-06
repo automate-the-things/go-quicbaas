@@ -906,7 +906,10 @@ func (s *qrdbRAGService) deleteDocument(ctx context.Context, req *qrdbservice.De
 		if err != nil {
 			return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
 		}
-		through = max(through, scanned)
+		// go-qrdb writes chunk i's vector before its chunk key, so an
+		// interrupted ingest can leave a vector at the scanned bound with no
+		// chunk key: remove one ordinal past the scanned keys.
+		through = max(through, scanned+1)
 	}
 	if err := qrdbRAGRemoveChunks(ctx, s.kv, s.vectors, req.Namespace, req.DocumentID, 0, through); err != nil {
 		return nil, &qrdbservice.RAGDeleteError{ID: req.DocumentID, Cause: err}
@@ -1014,11 +1017,15 @@ func (a *qrdbRAGIngestor) ingest(ctx context.Context, req *qrdbservice.IngestDoc
 		if err != nil {
 			return nil, fmt.Errorf("document %q: %w", req.DocumentID, err)
 		}
-		old = max(old, scanned)
+		// go-qrdb writes chunk i's vector before its chunk key, so an
+		// interrupted ingest can leave a vector at the scanned bound with no
+		// chunk key: clean one ordinal past the scanned keys.
+		old = max(old, scanned+1)
 	}
 	// The marker is durable before go-qrdb writes any chunk, a first ingest
 	// included, so an ingest that stops before publishing its count leaves a
-	// record that the retry or a delete scans for the ordinals it wrote.
+	// record that the retry or a delete scans for the ordinals it wrote, and
+	// one past them for the vector written before its chunk key.
 	b, err := json.Marshal(qrdbRAGCleanupMarker{Through: old})
 	if err != nil {
 		return nil, fmt.Errorf("document %q: encode cleanup marker: %w", req.DocumentID, err)

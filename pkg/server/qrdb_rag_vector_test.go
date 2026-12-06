@@ -1089,6 +1089,51 @@ func TestQRDBRAG_InterruptedFirstIngestIsDeletable(t *testing.T) {
 	require.ErrorAs(t, err, &nf, "with neither metadata nor marker the document is not found")
 }
 
+// TestQRDBRAG_VectorWithoutChunkKeyIsRemoved: go-qrdb writes chunk i's vector
+// before its chunk key, so an ingest interrupted at chunk key 1 leaves vector 1
+// with no chunk key. Delete and the retry re-ingest must both remove it.
+func TestQRDBRAG_VectorWithoutChunkKeyIsRemoved(t *testing.T) {
+	interrupt := func(t *testing.T) (*fakeRAGVectors, *fakeRAGKV, func(text string) error, func() error) {
+		t.Helper()
+		svc, vec, kv := qrdbRAGTestStores()
+		ingest := func(text string) error {
+			_, err := svc.IngestDocument(context.Background(), &qrdbservice.IngestDocumentRequest{
+				DocumentID:  "doc-1",
+				Text:        text,
+				Namespace:   "docs",
+				ChunkConfig: &qrdbservice.ChunkConfig{Strategy: "paragraph", ChunkSize: 60, MinSize: 1},
+			})
+			return err
+		}
+		del := func() error {
+			_, err := svc.DeleteDocument(context.Background(), &qrdbservice.DeleteRAGDocumentRequest{DocumentID: "doc-1", Namespace: "docs"})
+			return err
+		}
+		kv.mu.Lock()
+		kv.failPutOnce = map[string]error{qrdbRAGChunkKey("docs", "doc-1", 1): errors.New("fake kv: node stopped")}
+		kv.mu.Unlock()
+		require.Error(t, ingest(qrdbRAGTwoParagraphs))
+		require.NotEmpty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 0)), "chunk key 0 was written")
+		require.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 1)), "chunk key 1 was not written")
+		require.Len(t, qrdbRAGTestVectorIDs(vec), 2, "vector 1 was written before its chunk key")
+		return vec, kv, ingest, del
+	}
+
+	t.Run("delete", func(t *testing.T) {
+		vec, kv, _, del := interrupt(t)
+		require.NoError(t, del())
+		assert.Empty(t, qrdbRAGTestKeys(kv, "rag"))
+		assert.Empty(t, qrdbRAGTestVectorIDs(vec))
+	})
+
+	t.Run("retry re-ingest", func(t *testing.T) {
+		vec, kv, ingest, _ := interrupt(t)
+		require.NoError(t, ingest("The first paragraph is about apples and orchards."))
+		require.Empty(t, qrdbRAGTestKeys(kv, qrdbRAGChunkKey("docs", "doc-1", 1)))
+		assert.Len(t, qrdbRAGTestVectorIDs(vec), 1, "only the retry's one chunk keeps a vector")
+	})
+}
+
 // A growing re-ingest that stops before publishing its count leaves ordinals
 // past the old count; a shorter retry removes them all.
 func TestQRDBRAG_InterruptedGrowingReingestRetryShrinks(t *testing.T) {
