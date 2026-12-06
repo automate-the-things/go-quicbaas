@@ -19,6 +19,8 @@ import (
 	mcpapi "github.com/jeremyhahn/go-quicbaas/pkg/api/mcp"
 	qbsealedwindow "github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // newMCP is a seam injection point for unit testing buildMCPServer.
@@ -78,7 +80,18 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 	// Wire the embedded TrustedCA behind the xkms.ca.* tools through the
 	// same xkmsca adapter the REST CA routes use (go-quicbaas#1631).
 	if s.xkmsCA != nil {
-		mcpServer.SetCAService(xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain, xkmsca.RefuseServiceKind()))
+		mcpServer.SetCAService(xkmsca.New(s.xkmsCA, s.config.IAM.SPIFFETrustDomain,
+			xkmsca.RefuseServiceKind(),
+			// The MCP server is memoized, so it resolves the CA per call
+			// and follows UpdateCA's rotation instead of keeping the old CA.
+			xkmsca.WithCAResolver(func() xkmssdk.TrustedCA {
+				if s.caAdapter != nil {
+					if ca := s.caAdapter.getCA(); ca != nil {
+						return ca
+					}
+				}
+				return s.CA()
+			})))
 		s.logger.Info("CA service wired into MCP server")
 	}
 

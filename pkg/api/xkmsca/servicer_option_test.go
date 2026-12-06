@@ -14,10 +14,15 @@
 package xkmsca
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	stderrors "errors"
+	"sync"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -54,6 +59,63 @@ func TestXKMSCAServicer_RefuseServiceKind(t *testing.T) {
 
 	if err := issueWithProfile(t, s, "client"); err != nil {
 		t.Fatalf("client profile with RefuseServiceKind: %v", err)
+	}
+}
+
+func TestXKMSCAServicer_CAResolverFollowsRotation(t *testing.T) {
+	caA := testca.New(t, "xkmsca-rotate-a")
+	caB := testca.New(t, "xkmsca-rotate-b")
+	var mu sync.Mutex
+	current := caA
+	s := New(caA, "", WithCAResolver(func() xkmssdk.TrustedCA {
+		mu.Lock()
+		defer mu.Unlock()
+		return current
+	}))
+
+	certOf := func(ca xkmssdk.TrustedCA) []byte {
+		c, err := ca.CACertificate()
+		if err != nil {
+			t.Fatalf("CACertificate: %v", err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
+	}
+	get := func() []byte {
+		resp, err := s.GetCACertificate(context.Background(), &xkmstransport.GetCACertificateRequest{})
+		if err != nil {
+			t.Fatalf("GetCACertificate: %v", err)
+		}
+		return resp.CertificatePEM
+	}
+
+	if !bytes.Equal(get(), certOf(caA)) {
+		t.Fatal("before rotation GetCACertificate did not return CA a")
+	}
+	mu.Lock()
+	current = caB
+	mu.Unlock()
+	if !bytes.Equal(get(), certOf(caB)) {
+		t.Fatal("after rotation GetCACertificate did not return CA b")
+	}
+
+	// Issuance after the swap is signed by the new CA.
+	resp, err := s.IssueCertificate(tenantctx.WithSystem(context.Background()), &xkmstransport.IssueCertificateRequest{
+		CommonName: "leaf.example.test", ValidityDays: 1,
+	})
+	if err != nil {
+		t.Fatalf("issue after rotation: %v", err)
+	}
+	block, _ := pem.Decode(resp.CertificatePEM)
+	if block == nil {
+		t.Fatal("issued certificate is not PEM")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatalf("parse issued certificate: %v", err)
+	}
+	caBCert, _ := caB.CACertificate()
+	if err := leaf.CheckSignatureFrom(caBCert); err != nil {
+		t.Fatalf("issued leaf not signed by the rotated CA: %v", err)
 	}
 }
 
