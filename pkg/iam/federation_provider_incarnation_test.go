@@ -237,7 +237,9 @@ func TestBackendLinkStore_StaleLinkCleanupRetriesAfterIndexDeleteError(t *testin
 		}
 	}
 
-	fail.failOn("Delete", linkExternalIdxKey("p", "ext-1"))
+	// The release swaps the index to a tombstone; failing that swap fails
+	// the cleanup.
+	fail.failOn("Put", linkExternalIdxKey("p", "ext-1"))
 	require.Error(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", newLink()))
 	fail.failOn("", "")
 
