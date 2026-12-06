@@ -15,9 +15,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,6 +54,9 @@ func TestQRDBDEKOverQuicBaaSGRPC_ServesNodeKeyring(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode())
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	// startService publishes the data-plane barrier; with none, the server
+	// is unsealed once the pending window closes.
+	srv.dataPlaneBarrierPending.Store(false)
 	require.NotNil(t, srv.GetQRDBDEKServicer(), "the embedded node must expose its DEK service")
 
 	client := serveQRDBDEKGuarded(t, srv, bindTenantInterceptor("acme"))
@@ -77,6 +82,9 @@ func TestQRDBDEKOverQuicBaaSGRPC_UnboundTenantRefused(t *testing.T) {
 	srv := withTempServer(t)
 	require.NoError(t, srv.initStandaloneQRDBNode())
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	// startService publishes the data-plane barrier; with none, the server
+	// is unsealed once the pending window closes.
+	srv.dataPlaneBarrierPending.Store(false)
 
 	unbound := serveQRDBDEKGuarded(t, srv)
 	system := serveQRDBDEKGuarded(t, srv, func(ctx context.Context, req interface{}, _ *ggrpc.UnaryServerInfo, handler ggrpc.UnaryHandler) (interface{}, error) {
@@ -96,6 +104,38 @@ func TestQRDBDEKOverQuicBaaSGRPC_UnboundTenantRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, before.GetCurrentVersion(), after.GetCurrentVersion(),
 		"a refused rotate must leave the system keyring's version unchanged")
+}
+
+// TestQRDBDEKServicer_RefusesAfterSealing checks the proxy the embedded CLI
+// holds consults the server's seal state on every call: sealing after the
+// proxy was taken refuses Status and Rotate as go-qrdb's
+// ServiceNotConfiguredError (answered as Unimplemented), and unsealing
+// restores service.
+func TestQRDBDEKServicer_RefusesAfterSealing(t *testing.T) {
+	srv := withTempServer(t)
+	require.NoError(t, srv.initStandaloneQRDBNode())
+	t.Cleanup(func() { _ = srv.stopQRDBNode() })
+	// startService publishes the data-plane barrier; with none, the server
+	// is unsealed once the pending window closes.
+	srv.dataPlaneBarrierPending.Store(false)
+
+	p := srv.QRDBDEKServicer()
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := p.Status(ctx, "acme")
+	require.NoError(t, err)
+
+	srv.dataPlaneBarrierPending.Store(true)
+	var notConfigured *qrdbgrpc.ServiceNotConfiguredError
+	_, err = p.Status(ctx, "acme")
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &notConfigured), "Status while sealed: %v", err)
+	_, err = p.Rotate(ctx, "acme")
+	require.Error(t, err)
+	assert.True(t, errors.As(err, &notConfigured), "Rotate while sealed: %v", err)
+
+	srv.dataPlaneBarrierPending.Store(false)
+	_, err = p.Status(ctx, "acme")
+	require.NoError(t, err)
 }
 
 // TestQRDBDEKOverQuicBaaSGRPC_UnimplementedWithoutNode checks the TenantDEK
