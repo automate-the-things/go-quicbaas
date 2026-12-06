@@ -180,6 +180,8 @@ export class GrpcWebBarrierClient {
     async initializeShamir(_req) { return notImpl('barrier.initializeShamir'); }
     async unsealWithShare(_req) { return notImpl('barrier.unsealWithShare'); }
     async unsealWithShares(_req) { return notImpl('barrier.unsealWithShares'); }
+    async quorumBegin(_req) { return notImpl('barrier.quorumBegin'); }
+    async quorumSubmit(_req) { return notImpl('barrier.quorumSubmit'); }
     async rekey(_req) { return notImpl('barrier.rekey'); }
     async generateRecoveryKeys(_req) { return notImpl('barrier.generateRecoveryKeys'); }
     async recoverWithKeys(_req) { return notImpl('barrier.recoverWithKeys'); }

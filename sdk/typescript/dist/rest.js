@@ -3318,6 +3318,18 @@ export class RestBarrierClient {
             body: JSON.stringify(req),
         });
     }
+    async quorumBegin(req) {
+        return this.http.fetchJSON('/v1/barrier/quorum/begin', {
+            method: 'POST',
+            body: JSON.stringify(req),
+        });
+    }
+    async quorumSubmit(req) {
+        return this.http.fetchJSON('/v1/barrier/quorum/submit', {
+            method: 'POST',
+            body: JSON.stringify(req),
+        });
+    }
     async rekey(req) {
         return this.http.fetchJSON('/api/v1/barrier/rekey', {
             method: 'POST',

@@ -1612,6 +1612,43 @@ export interface BarrierUnsealShareResponse {
     /** True when the quorum threshold has been met. */
     complete: boolean;
 }
+export interface BarrierQuorumBeginRequest {
+    domain: string;
+    op: string;
+    username: string;
+    /** Second factor to challenge; the server picks the holder's default when omitted. */
+    factor?: string;
+}
+export interface BarrierQuorumChallenge {
+    challenge_id: string;
+    domain: string;
+    op: string;
+    username: string;
+    factor: string;
+    nonce?: string;
+    method_data?: Record<string, string>;
+    expires_at?: string;
+}
+export interface BarrierQuorumSubmitRequest {
+    domain: string;
+    op: string;
+    username: string;
+    challenge_id: string;
+    factor: string;
+    /** Factor response (base64). */
+    response: string;
+    /** The holder's share (base64). */
+    share: string;
+}
+export interface BarrierQuorumOutcome {
+    domain: string;
+    op: string;
+    required: number;
+    submitted: number;
+    complete: boolean;
+    /** One-time root token, set only when a root-token round completes. */
+    root_token?: string;
+}
 export interface BarrierUnsealSharesRequest {
     /** Complete set of Shamir shares. */
     shares: string[];
