@@ -72,6 +72,11 @@ func SignGoldenValues(gv *GoldenValues, signer crypto.Signer, chain []*x509.Cert
 	if signer == nil {
 		return nil, fmt.Errorf("%w: a signer is required", ErrGoldenValues)
 	}
+	for i, cert := range chain {
+		if cert == nil {
+			return nil, fmt.Errorf("%w: certificate %d of the chain is nil", ErrGoldenValues, i)
+		}
+	}
 	alg, err := coseAlgorithmOf(signer.Public())
 	if err != nil {
 		return nil, err

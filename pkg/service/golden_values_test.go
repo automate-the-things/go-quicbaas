@@ -95,3 +95,22 @@ func TestSignGoldenValues_Rejects(t *testing.T) {
 		t.Errorf("nil service: %v", err)
 	}
 }
+
+// TestSignGoldenValues_NilChainCertificate: a chain holding a nil
+// certificate is refused with ErrGoldenValues instead of panicking on its
+// DER bytes, both when signing and when importing.
+func TestSignGoldenValues_NilChainCertificate(t *testing.T) {
+	w := newVerifierWorld(t)
+	chains := map[string][]*x509.Certificate{
+		"only nil":   {nil},
+		"nil second": {w.signerCert, nil},
+	}
+	for name, chain := range chains {
+		if _, err := SignGoldenValues(goldenFrom(w.pcrs), w.signerKey, chain); !stderrors.Is(err, ErrGoldenValues) {
+			t.Errorf("sign %s: %v", name, err)
+		}
+		if _, err := ImportGoldenValues(w.ctx, w.svc, "golden", goldenFrom(w.pcrs), w.signerKey, chain); !stderrors.Is(err, ErrGoldenValues) {
+			t.Errorf("import %s: %v", name, err)
+		}
+	}
+}
