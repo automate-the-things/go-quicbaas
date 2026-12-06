@@ -3532,7 +3532,13 @@ func (k *kmsServiceImpl) GetReencryptionProgress(ctx context.Context, req *GetRe
 		progress.EstimatedCompletion = &estimatedCompletion
 	}
 
+	var path string
+	if req != nil {
+		path = req.Path
+	}
 	return &GetReencryptionProgressResponse{
+		Path:      path,
+		Status:    progress.Status,
 		Progress:  progress,
 		Timestamp: time.Now(),
 	}, nil
