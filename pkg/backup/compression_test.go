@@ -491,6 +491,37 @@ func TestBackupManager_RestoresAndVerifiesPreVersionEncoding(t *testing.T) {
 	}
 }
 
+// TestVerifyBackup_MalformedMetadataIsCorrupt proves metadata that was read
+// from storage but does not decode is reported as a corrupt backup, not as a
+// storage failure: the result is invalid, names the corruption, and leaves
+// StorageError nil.
+func TestVerifyBackup_MalformedMetadataIsCorrupt(t *testing.T) {
+	memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	manager, err := NewBackupManager(&Config{
+		StorageBackend: "mock",
+		WorkDir:        t.TempDir(),
+		Timeout:        5 * time.Minute,
+	}, memStorage, &mockRaftNode{shardCount: 1}, log)
+	require.NoError(t, err)
+	defer manager.Close()
+	ctx := context.Background()
+
+	backupID := "backup-" + uuid.New().String()
+	require.NoError(t, manager.backend.PutWithContext(ctx, manager.dataKey(backupID), bytes.NewReader([]byte("data"))))
+	require.NoError(t, manager.backend.PutWithContext(ctx, manager.metadataKey(backupID), bytes.NewReader([]byte("{not json"))))
+
+	result, err := manager.VerifyBackup(ctx, backupID)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.False(t, result.Valid)
+	assert.Equal(t, "backup metadata is corrupt", result.Message)
+	assert.Nil(t, result.StorageError, "malformed metadata is not a storage failure")
+	require.NotEmpty(t, result.Errors)
+	assert.Contains(t, result.Errors[0], "backup metadata")
+}
+
 // TestBackupManager_StoredObjectsDiscloseNoSnapshotPayload checks that an
 // encrypted backup's two stored objects expose no keyspace data: metadata.json
 // carries each shard's identity and checksum without its Data, and the data

@@ -761,6 +761,15 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 	if err != nil {
 		result.Valid = false
 		result.ChecksumValid = false
+		// Metadata that was read but does not decode is a corrupt
+		// backup, not a storage failure: StorageError stays nil so
+		// callers do not retry or report the store as unreachable.
+		var decodeErr *api.DecodeError
+		if errors.As(err, &decodeErr) {
+			result.Message = "backup metadata is corrupt"
+			result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
+			return result, nil
+		}
 		result.Message = "Failed to load backup metadata"
 		result.StorageError = err
 		result.Errors = append(result.Errors, fmt.Sprintf("metadata error: %v", err))
