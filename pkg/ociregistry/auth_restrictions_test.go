@@ -60,6 +60,23 @@ func TestCheckAttestationRestrictions(t *testing.T) {
 			restriction: "allowed_aiks",
 		},
 		{
+			name:        "challenge outlives a shorter quote max age",
+			opts:        []AuthHandlerOption{WithChallengeTTL(5 * time.Minute)},
+			cfg:         RegistryAttestationConfig{NonceValidityDuration: 5 * time.Minute, QuoteMaxAge: time.Minute},
+			restriction: "quote_max_age",
+		},
+		{
+			name: "challenge within a shorter quote max age",
+			opts: []AuthHandlerOption{WithChallengeTTL(time.Minute)},
+			cfg:  RegistryAttestationConfig{NonceValidityDuration: 5 * time.Minute, QuoteMaxAge: time.Minute},
+		},
+		{
+			name:        "longer quote max age keeps the nonce match",
+			opts:        []AuthHandlerOption{WithChallengeTTL(time.Minute)},
+			cfg:         RegistryAttestationConfig{NonceValidityDuration: 5 * time.Minute, QuoteMaxAge: 10 * time.Minute},
+			restriction: "nonce_validity_duration",
+		},
+		{
 			name: "empty cfg",
 			opts: []AuthHandlerOption{WithRequiredPCRs(map[int][]byte{0: zeros}), WithAllowedAIKs([]string{"a"})},
 			cfg:  RegistryAttestationConfig{RequiredPCRs: map[int][]byte{}},

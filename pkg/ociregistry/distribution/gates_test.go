@@ -638,3 +638,35 @@ func TestNewAttestedGates_PolicyAndLifetimesMustMatchHandler(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+// The gates bound evidence age by QuoteMaxAge when it is shorter than the
+// nonce validity, as Registry.IssueChallenge does: a handler whose
+// challenges outlive QuoteMaxAge is refused, and evidence older than
+// QuoteMaxAge is denied (Codex round 15 P1).
+func TestAttestedGates_EvidenceOlderThanQuoteMaxAgeIs403(t *testing.T) {
+	const maxAge = 200 * time.Millisecond
+	cfg := ociregistry.DefaultAttestationConfig()
+	cfg.QuoteMaxAge = maxAge
+
+	var mismatch *ociregistry.AttestationRestrictionMismatchError
+	_, err := NewAttestedGates(workloadIdentity(t), newGateAuth(t, &gateAttestor{}), cfg)
+	require.ErrorAs(t, err, &mismatch)
+	require.Equal(t, "quote_max_age", mismatch.Restriction)
+
+	auth, err := ociregistry.NewRegistryAuthHandler(&gateAttestor{}, allowPolicy{}, &memSessions{},
+		ociregistry.WithChallengeTTL(maxAge))
+	require.NoError(t, err)
+	router := gateRouter(t, auth, cfg)
+
+	fresh := peerRequest(t, http.MethodGet, "/v2/", pusherID)
+	fresh.Header.Set(ociregistry.HeaderAttestationEvidence, evidenceFor(t, auth, pusherID))
+	rec := serve(router, fresh)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	stale := peerRequest(t, http.MethodGet, "/v2/", pusherID)
+	stale.Header.Set(ociregistry.HeaderAttestationEvidence, evidenceFor(t, auth, pusherID))
+	time.Sleep(2 * maxAge)
+	rec = serve(router, stale)
+	requireOCIError(t, rec, http.StatusForbidden, "DENIED")
+	require.Empty(t, rec.Header().Get(HeaderRegistrySession))
+}
