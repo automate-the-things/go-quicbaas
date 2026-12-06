@@ -589,36 +589,64 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 	if err != nil {
 		return err
 	}
-	if existing.ExternalID != link.ExternalID || existing.ProviderID != link.ProviderID {
-		newExtKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
+	moved := existing.ExternalID != link.ExternalID || existing.ProviderID != link.ProviderID
+	newExtKey := linkExternalIdxKey(link.ProviderID, link.ExternalID)
+	if moved {
+		if s.reserver == nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.update", Err: &LinkStoreUnguardedError{}}
+		}
+		refused := &dberrors.QBError{
+			Code: dberrors.ErrAlreadyExists,
+			Op:   "iam.federation.link.update",
+			Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
+		}
 		taken, lookupErr := s.externalLinkTaken(ctx, link.ProviderID, link.ExternalID)
 		if lookupErr != nil {
 			return lookupErr
 		}
 		if taken {
-			return &dberrors.QBError{
-				Code: dberrors.ErrAlreadyExists,
-				Op:   "iam.federation.link.update",
-				Err:  &LinkExternalExistsError{ExternalID: link.ExternalID},
-			}
+			return refused
 		}
-		_ = s.releaseExternalIndex(ctx, existing)
-		_ = s.deleteLegacyExternalIndex(ctx, existing, fullID)
-		if err := s.kv.Put(ctx, newExtKey, []byte(link.ID)); err != nil {
+		// The destination is reserved before the source is released, so a
+		// concurrent create of the destination either wins the reservation
+		// or loses to it, and a failed move leaves the old index naming the
+		// link.
+		reserved, err := s.reserveExternalIndex(ctx, newExtKey, link.ID)
+		if err != nil {
 			return err
 		}
+		if !reserved {
+			return refused
+		}
+	}
+	// undo releases the reserved destination after a later write failed.
+	undo := func(err error) error {
+		if !moved {
+			return err
+		}
+		if _, cleanupErr := s.deleteExternalIndexIfOwned(ctx, newExtKey, link.ID); cleanupErr != nil {
+			return errors.Join(err, cleanupErr)
+		}
+		return err
 	}
 	if existing.UserID != link.UserID {
 		_ = s.kv.Delete(ctx, linkUserIdxKey(existing.UserID, link.ID))
 		if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
-			return err
+			return undo(err)
 		}
 	}
 	data, err := json.Marshal(link)
 	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.update", Err: err}
+		return undo(&dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.update", Err: err})
 	}
-	return s.kv.Put(ctx, linkRecKey(fullID), data)
+	if err := s.kv.Put(ctx, linkRecKey(fullID), data); err != nil {
+		return undo(err)
+	}
+	if moved {
+		_ = s.releaseExternalIndex(ctx, existing)
+		_ = s.deleteLegacyExternalIndex(ctx, existing, fullID)
+	}
+	return nil
 }
 
 // DeleteLink decodes the tenant and removes the record plus both indexes.

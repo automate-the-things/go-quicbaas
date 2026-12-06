@@ -1322,6 +1322,57 @@ func TestCreateLink_ClaimsReleasedIndexTombstone(t *testing.T) {
 	assert.Equal(t, newer.ID, got.ID)
 }
 
+// hideOnceKV reports the key hidden as not found on its first Get: a
+// concurrent create that reserves the key after the taken-check passed.
+type hideOnceKV struct {
+	*linkCoverFailKV
+	hidden string
+	done   bool
+}
+
+func (k *hideOnceKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.hidden && !k.done {
+		k.done = true
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "test.get"}
+	}
+	return k.linkCoverFailKV.Get(ctx, key)
+}
+
+// A link move reserves its destination before it releases its source: a
+// destination reserved by another link after the taken-check refuses the
+// move and leaves both links resolvable; a write that fails after the
+// reservation releases it and keeps the old index.
+func TestUpdateLink_ReservesNewIndexBeforeRelease(t *testing.T) {
+	fail, _, ctx := newLinkCoverBackend(t)
+	kv := &hideOnceKV{linkCoverFailKV: fail, hidden: linkExternalIdxKey("p", "b")}
+	store := NewBackendFederationStorage(kv)
+
+	a := testLink("acme", 1, "l-a", "p", "a")
+	require.NoError(t, store.CreateLink(ctx, a))
+	b := testLink("acme", 2, "l-b", "p", "b")
+	require.NoError(t, store.CreateLink(ctx, b))
+	kv.done = false
+
+	moved := testLink("acme", 1, "l-a", "p", "b")
+	err := store.UpdateLink(ctx, moved)
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	got, err := store.GetLinkByExternal(ctx, "p", "b")
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, got.ID)
+	got, err = store.GetLinkByExternal(ctx, "p", "a")
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.ID)
+
+	fail.failOn("Put", keyPrefixLinkUserIdx)
+	require.ErrorIs(t, store.UpdateLink(ctx, testLink("acme", 3, "l-a", "p", "c")), errLinkCoverKV)
+	fail.failOn("", "")
+	_, err = store.GetLinkByExternal(ctx, "p", "c")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "a failed move releases its reservation")
+	got, err = store.GetLinkByExternal(ctx, "p", "a")
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.ID)
+}
+
 // unguardedKV hides the routing store's guarded-create verbs.
 type unguardedKV struct {
 	interfaces.KVStore
