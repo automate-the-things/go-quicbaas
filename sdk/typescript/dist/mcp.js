@@ -639,6 +639,12 @@ export class McpBarrierClient {
     async unsealWithShares(req) {
         await this.session.callTool('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
     }
+    async quorumBegin(req) {
+        return this.session.callTool('qrdb_barrier_quorum_begin', { ...req });
+    }
+    async quorumSubmit(req) {
+        return this.session.callTool('qrdb_barrier_quorum_submit', { ...req });
+    }
     // Like initializeShamir, the rekey tool reports the new quorum but no shares.
     async rekey(req) {
         const reply = await this.session.callTool('qrdb_barrier_rekey', {

@@ -173,6 +173,8 @@ export class QuicBarrierClient {
     async initializeShamir(_req) { return frameOnly('barrier', 'initializeShamir'); }
     async unsealWithShare(_req) { return frameOnly('barrier', 'unsealWithShare'); }
     async unsealWithShares(_req) { return frameOnly('barrier', 'unsealWithShares'); }
+    async quorumBegin(_req) { return frameOnly('barrier', 'quorumBegin'); }
+    async quorumSubmit(_req) { return frameOnly('barrier', 'quorumSubmit'); }
     async rekey(_req) { return frameOnly('barrier', 'rekey'); }
     async generateRecoveryKeys(_req) { return frameOnly('barrier', 'generateRecoveryKeys'); }
     async recoverWithKeys(_req) { return frameOnly('barrier', 'recoverWithKeys'); }
