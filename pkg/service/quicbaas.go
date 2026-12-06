@@ -2004,7 +2004,7 @@ func (t *transactionService) Transaction(ctx context.Context, req *TransactionRe
 	if !result.Succeeded {
 		ops = req.Failure
 	}
-	responses := t.transactionOpResponses(ctx, shardID, ops, result.Responses)
+	responses := t.transactionOpResponses(ops, result.Responses)
 
 	resp := &TransactionResponse{
 		Succeeded: result.Succeeded,
@@ -2176,24 +2176,27 @@ var transactionOpTypes = map[TransactionOpType]qrdbtransport.OpType{
 }
 
 // qrdbTransactionOps translates the puts and deletes of one branch of a
-// transaction into qrdb ops. A Get is checked through keyOf but is not sent
-// to qrdb: transactionOpResponses answers it with a KV read after the commit.
+// transaction into qrdb ops. A Get is refused with invalid input: qrdb's
+// transaction carries no read, and a read answered outside it would see the
+// branch's own writes and could fail after they committed. buildQRDBTransaction
+// translates both branches before dispatch, so the refusal comes before any
+// write.
 func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport.Op, error) {
 	out := make([]qrdbtransport.Op, 0, len(ops))
 	for _, op := range ops {
 		if op == nil {
 			return nil, &api.NilInputError{Name: "transaction operation"}
 		}
+		if op.OpType == TransactionOpTypeGet {
+			return nil, &api.InvalidInputError{Message: "a transaction does not read a key; use the KV client's Get"}
+		}
 		opType, ok := transactionOpTypes[op.OpType]
-		if !ok && op.OpType != TransactionOpTypeGet {
+		if !ok {
 			return nil, &api.InvalidInputError{Message: "unsupported transaction operation type"}
 		}
 		key, err := keyOf(op.EntityType, op.ID)
 		if err != nil {
 			return nil, err
-		}
-		if op.OpType == TransactionOpTypeGet {
-			continue
 		}
 		qrdbOp := qrdbtransport.Op{Type: opType, Key: key}
 		if opType == qrdbtransport.OpPut {
@@ -2206,54 +2209,19 @@ func qrdbTransactionOps(ops []*TransactionOp, keyOf keyBuilder) ([]qrdbtransport
 
 // transactionOpResponses pairs the executed branch with qrdb's per-operation
 // results, which arrive in the branch's order.
-func (t *transactionService) transactionOpResponses(ctx context.Context, shardID uint64, ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
+func (t *transactionService) transactionOpResponses(ops []*TransactionOp, results []qrdbtransport.OpResponse) []*TransactionOpResponse {
 	timestamp := time.Now().UnixNano()
 	responses := make([]*TransactionOpResponse, 0, len(ops))
-	next := 0
-	for _, op := range ops {
-		if op.OpType == TransactionOpTypeGet {
-			resp := t.executeGetOp(ctx, shardID, op)
-			resp.Timestamp = timestamp
-			responses = append(responses, resp)
-			continue
-		}
-		resp := &TransactionOpResponse{
+	for i, op := range ops {
+		responses = append(responses, &TransactionOpResponse{
 			OpType:     op.OpType,
 			EntityType: op.EntityType,
 			ID:         op.ID,
-			Success:    next < len(results) && results[next].Succeeded,
+			Success:    i < len(results) && results[i].Succeeded,
 			Timestamp:  timestamp,
-		}
-		next++
-		responses = append(responses, resp)
+		})
 	}
 	return responses
-}
-
-// executeGetOp answers one Get of a transaction branch with a KV read. The
-// key is built by the keyspace resolver, so the read stays in the caller's
-// tenant keyspace. A failed read is reported on the response, not returned.
-func (t *transactionService) executeGetOp(ctx context.Context, shardID uint64, op *TransactionOp) *TransactionOpResponse {
-	resp := &TransactionOpResponse{OpType: op.OpType, EntityType: op.EntityType, ID: op.ID}
-	key, err := t.svc.keyspaceResolver.BuildKey(ctx, op.EntityType, op.ID)
-	if err != nil {
-		resp.Error = err.Error()
-		return resp
-	}
-	client, err := t.svc.qrdbForShard(shardID)
-	if err != nil {
-		resp.Error = err.Error()
-		return resp
-	}
-	data, err := client.KV().Get(ctx, string(key))
-	if err != nil {
-		resp.Error = err.Error()
-		return resp
-	}
-	resp.Data = data
-	resp.Version = 1
-	resp.Success = true
-	return resp
 }
 
 func (t *transactionService) validateTransactionRequest(req *TransactionRequest) error {

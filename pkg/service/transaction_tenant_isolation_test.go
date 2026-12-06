@@ -180,14 +180,6 @@ func putUser(data string) *TransactionRequest {
 	}
 }
 
-func getUser() *TransactionRequest {
-	return &TransactionRequest{
-		Success: []*TransactionOp{
-			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
-		},
-	}
-}
-
 func deleteUser() *TransactionRequest {
 	return &TransactionRequest{
 		Success: []*TransactionOp{
@@ -352,22 +344,17 @@ func TestTransactionService_Transaction_GetRefused(t *testing.T) {
 	}
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
-			svc, _ := newKVMapTestService(t)
+			svc, kv := newKVMapTestService(t)
 
-			// A Get is no longer refused: it is answered, in branch order,
-			// with a read in the caller's tenant keyspace after the commit.
+			// A transaction carries no read: a Get in either branch is
+			// refused with invalid input before qrdb is called.
 			resp, err := svc.Transaction(ctx, req)
-			require.NoError(t, err)
-			require.NotNil(t, resp)
-			branch := req.Success
-			if !resp.Succeeded {
-				branch = req.Failure
-			}
-			require.Len(t, resp.Responses, len(branch))
-			for i, op := range branch {
-				assert.Equal(t, op.OpType, resp.Responses[i].OpType)
-				assert.Equal(t, op.ID, resp.Responses[i].ID)
-			}
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			requireQBCode(t, err, qberrors.ErrInvalidInput)
+
+			_, writes := kv.accessCount()
+			assert.Zero(t, writes, "a refused transaction must not write the store")
 		})
 	}
 }
