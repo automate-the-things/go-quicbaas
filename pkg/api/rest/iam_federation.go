@@ -509,7 +509,6 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
 	}
-	updated.Updated = time.Now()
 
 	// An update that rebinds a provider which grants roles or already has
 	// linked accounts also takes roles:assign. The decision fails closed: an
