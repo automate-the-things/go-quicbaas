@@ -2591,6 +2591,8 @@ export interface BarrierRekeyRequest {
   threshold: number;
   /** New total share count. */
   total: number;
+  /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+  so_pin?: string;
 }
 
 // BarrierRekeyResponse is go-qrdb's share-free rekey result.
@@ -2690,6 +2692,8 @@ export interface BarrierGenerateRecoveryKeysRequest {
   threshold: number;
   /** Total recovery keys to generate. */
   total: number;
+  /** Security Officer PIN. Required when the server has a PIN backend with an SO PIN set. */
+  so_pin?: string;
 }
 
 // BarrierRecoveryKeysResponse is go-qrdb's key-free recovery generation result.

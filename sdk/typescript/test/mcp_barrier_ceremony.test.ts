@@ -207,6 +207,50 @@ describe('McpBarrierClient tools', () => {
     await expect(new McpClient(endpoint).barrier.status()).rejects.toBeInstanceOf(McpError);
   });
 
+  const soPINVerbs = [
+    [
+      'rekey',
+      'qrdb_barrier_rekey',
+      (c: McpClient, so_pin?: string) => c.barrier.rekey({ threshold: 2, total: 3, so_pin }),
+      { threshold: 2, total_shares: 3, share_count: 3 },
+    ],
+    [
+      'generateRecoveryKeys',
+      'qrdb_barrier_recovery_generate',
+      (c: McpClient, so_pin?: string) => c.barrier.generateRecoveryKeys({ threshold: 2, total: 3, so_pin }),
+      { threshold: 2, total: 3, share_count: 3 },
+    ],
+  ] as const;
+
+  it.each(soPINVerbs)('%s sends the SO PIN to %s over https', async (_name, tool, call, reply) => {
+    scriptServer(fetchMock, (msg) => jsonReply(toolText(msg.id as number, reply)));
+
+    await call(new McpClient(endpoint), 'so-pin-1234');
+
+    const calls = toolCalls(fetchMock);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params?.name).toBe(tool);
+    expect(calls[0].params?.arguments).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+  });
+
+  it.each(soPINVerbs)('%s sends no SO PIN to %s when none is set', async (_name, tool, call, reply) => {
+    scriptServer(fetchMock, (msg) => jsonReply(toolText(msg.id as number, reply)));
+
+    await call(new McpClient(endpoint));
+
+    const calls = toolCalls(fetchMock);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params?.name).toBe(tool);
+    expect(calls[0].params?.arguments).toEqual({ threshold: 2, total: 3 });
+  });
+
+  it.each(soPINVerbs)('%s refuses to send an SO PIN to %s over plaintext http', async (_name, _tool, call) => {
+    const err = await call(new McpClient(plainEndpoint), 'so-pin-1234').catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(SOPINRequiresTLSError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
 });
 
 describe('McpCeremonyClient tools', () => {
