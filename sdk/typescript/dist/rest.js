@@ -1645,6 +1645,21 @@ class RestEmbeddingsClient {
     async setProviderStatus(name, enabled) {
         return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}/status`, { method: 'PUT', body: JSON.stringify({ enabled }) });
     }
+    // getCacheStats maps to GET /api/v1/embedding/cache/stats
+    async getCacheStats() {
+        return this.fetchJSON('/api/v1/embedding/cache/stats');
+    }
+    // clearCache maps to DELETE /api/v1/embedding/cache
+    async clearCache(req) {
+        return this.fetchJSON('/api/v1/embedding/cache', {
+            method: 'DELETE',
+            body: JSON.stringify(req ?? {}),
+        });
+    }
+    // getProvider maps to GET /api/v1/embedding/providers/{provider}
+    async getProvider(name) {
+        return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}`);
+    }
 }
 // RestMessagingClient implements MessagingClient over the QuicBaaS REST API.
 // Endpoints live under /api/v1/messaging.
