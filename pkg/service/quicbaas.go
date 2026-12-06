@@ -2140,7 +2140,9 @@ func qrdbCompare(cmp *CompareCondition, keyOf keyBuilder) (qrdbtransport.Compare
 		}
 		return compare, nil
 	case CompareTargetVersion:
-		if cmp.Version >= math.MaxInt64 {
+		// A version above MaxInt64 is not representable in qrdb's int64
+		// version; MaxInt64 itself is, for every operator.
+		if cmp.Version > math.MaxInt64 {
 			return qrdbtransport.Compare{}, &api.InvalidInputError{Message: "compare version out of range"}
 		}
 		compare.Target = qrdbtransport.CompareVersion
@@ -2151,6 +2153,13 @@ func qrdbCompare(cmp *CompareCondition, keyOf keyBuilder) (qrdbtransport.Compare
 			compare.Version--
 			return compare, nil
 		case CompareOperatorLessEqual:
+			if compare.Version == math.MaxInt64 {
+				// Every present key's version is <= MaxInt64, so the
+				// compare means "the key exists": version > 0.
+				compare.Result = qrdbtransport.CompareGreater
+				compare.Version = 0
+				return compare, nil
+			}
 			compare.Result = qrdbtransport.CompareLess
 			compare.Version++
 			return compare, nil
