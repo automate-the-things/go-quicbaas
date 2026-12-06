@@ -56,6 +56,40 @@ type QRDBTransport = qrdbtransport.Transport
 // QRDBKVClient is a re-export of the qrdb KVClient interface.
 type QRDBKVClient = qrdbtransport.KVClient
 
+// QRDBGuardedKVClient is a re-export of the qrdb GuardedKVClient interface:
+// a KVClient that also offers PutIfAbsent, decided by the store.
+type QRDBGuardedKVClient = qrdbtransport.GuardedKVClient
+
+// QRDBCreateIfAbsent writes value under key only when the key is absent and
+// reports whether this call wrote it. created is true when this call stored
+// the value; false with a nil error means the key already existed and was
+// left as it was.
+//
+// The decision is made atomically by the store (in its state machine), so it
+// holds for every client across processes and nodes; it is never emulated by
+// Exists then Put. The call takes the kv put permission and passes the same
+// tenant guard as Put.
+//
+// kv is whatever QRDBData().KV() returns: the embedded seam, gRPC and Unix,
+// with or without an auth token, all carry the store-decided call. On REST,
+// QUIC and MCP the go-quicbaas server does not serve the call yet (issue
+// #3064). A kv without the store-decided call yields an Unimplemented error;
+// a nil kv or an empty key yields an InvalidInput error.
+func QRDBCreateIfAbsent(ctx context.Context, kv QRDBKVClient, key string, value []byte) (created bool, err error) {
+	if kv == nil {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "kv client is nil")
+	}
+	if key == "" {
+		return false, sdkerrors.NewInvalidInput("QRDBCreateIfAbsent", "key is empty")
+	}
+	guarded, ok := kv.(QRDBGuardedKVClient)
+	if !ok {
+		return false, sdkerrors.NewUnimplemented("QRDBCreateIfAbsent",
+			"kv client does not offer the store-decided PutIfAbsent call")
+	}
+	return guarded.PutIfAbsent(ctx, key, value)
+}
+
 // QRDBAdminClient is a re-export of the qrdb AdminClient interface.
 type QRDBAdminClient = qrdbtransport.AdminClient
 
