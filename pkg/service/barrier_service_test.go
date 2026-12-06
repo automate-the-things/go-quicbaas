@@ -360,6 +360,37 @@ func TestBarrierService_InitializeRefusesStrategyMismatch(t *testing.T) {
 	})
 }
 
+// TestBarrierService_FreshBarrierUsesConfiguredStrategy pins that a fresh
+// barrier (status reports no strategy) checks the first Initialize against
+// the node's configured strategy instead of skipping the check.
+func TestBarrierService_FreshBarrierUsesConfiguredStrategy(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("matching strategy forwarded", func(t *testing.T) {
+		mc := &mockBarrierClient{statusResp: &transport.BarrierStatusResponse{Sealed: true}}
+		svc := service.NewBarrierService(mc)
+		svc.SetConfiguredStrategy("passphrase")
+		req := &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "passphrase"}
+		require.NoError(t, svc.BarrierInitialize(ctx, req))
+		assert.Same(t, req, mc.gotInit)
+	})
+
+	t.Run("mismatch refused, nothing forwarded", func(t *testing.T) {
+		mc := &mockBarrierClient{statusResp: &transport.BarrierStatusResponse{Sealed: true}}
+		svc := service.NewBarrierService(mc)
+		svc.SetConfiguredStrategy("passphrase")
+		err := svc.BarrierInitialize(ctx, &transport.BarrierInitializeRequest{Secret: []byte("s"), BarrierStrategy: "shamir"})
+		var qbErr *dberrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, dberrors.ErrInvalidInput, qbErr.Code)
+		var mismatch *service.BarrierStrategyMismatchError
+		require.True(t, errors.As(err, &mismatch))
+		assert.Equal(t, "shamir", mismatch.Requested)
+		assert.Equal(t, "passphrase", mismatch.Configured)
+		assert.Nil(t, mc.gotInit)
+	})
+}
+
 func TestBarrierService_InitializePINs_RefusedUnlessFirstInit(t *testing.T) {
 	const (
 		soPIN   = "so-pin-1234"
