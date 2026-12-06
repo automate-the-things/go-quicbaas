@@ -18,6 +18,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -267,9 +270,9 @@ func runBootstrapVerb(t *testing.T, args ...string) (string, error) {
 // TestBootstrapAuto_SDKClient_BuildsNoiseConfig: the noise verb maps the
 // approved-suite flags onto the go-xkms Noise config.
 func TestBootstrapAuto_SDKClient_BuildsNoiseConfig(t *testing.T) {
-	// Obvious fake hex of the right shape: an uncompressed point tag and
-	// P256PublicKeySize-1 filler bytes. The fetch seam never decodes it.
-	p256Hex := "04" + strings.Repeat("ab", trustbootstrap.P256PublicKeySize-1)
+	// A real uncompressed point: the pinned key is checked on the curve
+	// before the fetch seam runs.
+	p256Hex := testP256PublicKeyHex(t)
 
 	cfg := captureFetch(t)
 	out, err := runBootstrapVerb(t, "noise",
@@ -424,6 +427,42 @@ func TestBootstrapAuto_RejectsNoiseSuiteWithoutItsKey(t *testing.T) {
 			"--hostname", "kms.example.com", "--noise-suite", "p256_aesgcm")
 		require.NoError(t, err)
 	})
+}
+
+// testP256PublicKeyHex returns the hex of a fresh uncompressed P-256 public
+// key, a point on the curve.
+func testP256PublicKeyHex(t *testing.T) string {
+	t.Helper()
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return hex.EncodeToString(key.PublicKey().Bytes())
+}
+
+// TestBootstrapAuto_RejectsMalformedPinnedNoiseKey: a pinned suite whose key
+// is truncated, not hex or off the curve is refused before any fetch, with
+// the same check the REST bootstrap applies, so auto cannot fall back to
+// another method.
+func TestBootstrapAuto_RejectsMalformedPinnedNoiseKey(t *testing.T) {
+	const serverURL = "https://kms.example.com:8443"
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"p256 truncated", []string{"--noise-suite", "p256_aesgcm",
+			"--noise-p256-static-key", "04" + strings.Repeat("ab", 10)}},
+		{"p256 off curve", []string{"--noise-suite", "p256_aesgcm",
+			"--noise-p256-static-key", "04" + strings.Repeat("22", 32) + strings.Repeat("33", 32)}},
+		{"noise_nk not hex", []string{"--noise-suite", "noise_nk",
+			"--noise-static-key", "zz"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refuseFetch(t)
+			args := append([]string{"auto", "--server-url", serverURL}, tc.args...)
+			_, err := runBootstrapVerb(t, args...)
+			assert.ErrorIs(t, err, trustbootstrap.ErrSuiteKeyInvalid)
+		})
+	}
 }
 
 // TestBootstrapAuto_FetchErrorSurfaces: a fetch error reaches the command

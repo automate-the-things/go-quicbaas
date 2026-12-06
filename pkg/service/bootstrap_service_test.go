@@ -15,7 +15,10 @@ package service
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	stderrors "errors"
 	"strings"
 	"testing"
@@ -368,12 +371,22 @@ func TestBootstrapService_Auto_P256Material(t *testing.T) {
 }
 
 // Well-formed pinned keys: a pinned suite's key is checked before dispatch.
-const (
-	testNoiseNKKey   = "1111111111111111111111111111111111111111111111111111111111111111"
-	testNoiseP256Key = "04" +
-		"2222222222222222222222222222222222222222222222222222222222222222" +
-		"3333333333333333333333333333333333333333333333333333333333333333"
-)
+const testNoiseNKKey = "1111111111111111111111111111111111111111111111111111111111111111"
+
+// testNoiseP256Key is an uncompressed P-256 point on the curve.
+var testNoiseP256Key = func() string {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(key.PublicKey().Bytes())
+}()
+
+// testNoiseP256OffCurveKey is uncompressed and the right length, but its
+// point is not on the curve.
+const testNoiseP256OffCurveKey = "04" +
+	"2222222222222222222222222222222222222222222222222222222222222222" +
+	"3333333333333333333333333333333333333333333333333333333333333333"
 
 // TestBootstrapService_Auto_MalformedPinnedNoiseKey_IsInvalidInput: a pinned
 // suite with a key that does not decode is refused as invalid input before
@@ -387,6 +400,9 @@ func TestBootstrapService_Auto_MalformedPinnedNoiseKey_IsInvalidInput(t *testing
 		{"noise_nk short", BootstrapRequest{NoiseStaticKey: "deadbeef", NoiseSuite: BootstrapNoiseSuiteNK}},
 		{"p256 not hex", BootstrapRequest{NoiseP256StaticKey: "zz", NoiseSuite: BootstrapNoiseSuiteP256}},
 		{"p256 compressed", BootstrapRequest{NoiseP256StaticKey: "02" + testNoiseP256Key[2:], NoiseSuite: BootstrapNoiseSuiteP256}},
+		// Direct is available (the fake fetch succeeds), so only the
+		// pre-dispatch check stops Auto from answering via another method.
+		{"p256 off curve", BootstrapRequest{NoiseP256StaticKey: testNoiseP256OffCurveKey, NoiseSuite: BootstrapNoiseSuiteP256}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false

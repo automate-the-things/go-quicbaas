@@ -35,6 +35,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 	trustbootstrap "github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/trust/bootstrap"
 )
 
@@ -263,21 +264,12 @@ func bootstrapNoiseSuiteByte(name string) (byte, error) {
 	}
 }
 
-// bootstrapNoiseSuiteKeyCheck refuses a pinned suite whose own server key is
-// missing: a pinned suite needs its own server key. The empty suite (0)
-// selects by policy and needs none here.
+// bootstrapNoiseSuiteKeyCheck refuses, before any fetch, a pinned suite whose
+// own server key is missing, malformed or off the curve, or that this binary
+// cannot run, with the same check the REST bootstrap applies. The empty
+// suite (0) selects by policy and needs none here.
 func bootstrapNoiseSuiteKeyCheck(suite byte, req *BootstrapAutoRequest) error {
-	switch suite {
-	case trustbootstrap.SuiteP256AESGCM:
-		if req.NoiseP256StaticKey == "" {
-			return &trustbootstrap.SuiteError{Suite: suite, Cause: trustbootstrap.ErrSuiteKeyMissing}
-		}
-	case trustbootstrap.SuiteNoiseNK:
-		if req.NoiseStaticKey == "" {
-			return &trustbootstrap.SuiteError{Suite: suite, Cause: trustbootstrap.ErrSuiteKeyMissing}
-		}
-	}
-	return nil
+	return dbxkms.CheckPinnedNoiseKey(suite, req.NoiseStaticKey, req.NoiseP256StaticKey)
 }
 
 // =============================================================================
