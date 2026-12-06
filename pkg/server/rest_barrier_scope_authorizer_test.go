@@ -182,6 +182,24 @@ func TestRESTBarrierScopeAuthorizer_DenialPassesThrough(t *testing.T) {
 	}
 }
 
+// TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable pins that a
+// user identity whose stored record cannot be read (no identity store) is
+// refused as unavailable (REST 503), not as a permission denial (403).
+func TestRESTBarrierScopeAuthorizer_StoredUserOutageIsUnavailable(t *testing.T) {
+	inner := &recordingAuthorizer{}
+	authz := &restBarrierScopeAuthorizer{server: serverWithNodeAuthorizer(inner)}
+	identity := auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "carol", TenantID: "acme"}, 42)
+	if auth.SubjectFromIdentity(identity).UserID == 0 {
+		t.Fatal("fixture identity carries no user ID")
+	}
+
+	err := authz.Authorize(context.Background(), identity, "seal", "enable_encryption")
+	var unavailable *restapi.BarrierScopeAuthorizerUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("Authorize = %v, want BarrierScopeAuthorizerUnavailableError", err)
+	}
+}
+
 // The node is resolved per call, not at construction: an adapter built before
 // the node (as lifecycle builds it) fails closed until the capture records the
 // node's authorizer, and delegates from then on.
