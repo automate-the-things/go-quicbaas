@@ -3,6 +3,7 @@ package serviceplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -87,6 +88,9 @@ type Service struct {
 type Guard interface {
 	Create(ctx context.Context, key string, value []byte) (bool, error)
 	Swap(ctx context.Context, key string, held, next []byte) (bool, error)
+	// Delete removes key only while it still holds held; false means
+	// another writer replaced or removed it first.
+	Delete(ctx context.Context, key string, held []byte) (bool, error)
 }
 
 // Reader reads and removes records; interfaces.KVStore satisfies it.
@@ -172,11 +176,23 @@ func (s *Store) swap(ctx context.Context, op string, cur *stored, next *Service)
 	return &stored{svc: next, raw: raw}, nil
 }
 
-func (s *Store) remove(ctx context.Context, op string, svc *Service) error {
-	if err := s.kv.Delete(ctx, serviceKey(svc.Tenant, svc.Name)); err != nil && !qberrors.IsNotFound(err) {
+func (s *Store) remove(ctx context.Context, op string, cur *stored) error {
+	svc := cur.svc
+	ok, err := s.guard.Delete(ctx, serviceKey(svc.Tenant, svc.Name), cur.raw)
+	if err != nil {
 		return s.fail(op, svc.Tenant, svc.Name, ErrStore, err)
 	}
-	return nil
+	if ok {
+		return nil
+	}
+	// The record no longer holds what this holder read: removed already is
+	// success, any other record is a newer holder's and is left alone.
+	if _, err := s.load(ctx, op, svc.Tenant, svc.Name); errors.Is(err, ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.fail(op, svc.Tenant, svc.Name, ErrConflict, nil)
 }
 
 // Get returns the tenant's service name.
