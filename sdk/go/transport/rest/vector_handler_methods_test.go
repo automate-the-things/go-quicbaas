@@ -151,3 +151,82 @@ func TestVectorHandler_GetStats_MalformedResponse(t *testing.T) {
 		t.Fatal("expected decode error")
 	}
 }
+
+// TestVectorHandler_GetIndexProgress_SendsOperationID starts a rebuild and
+// polls its progress with the returned operation ID; the server answers 400
+// without the operation_id query parameter.
+func TestVectorHandler_GetIndexProgress_SendsOperationID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.EscapedPath() {
+		case "/api/v1/vector/namespaces/docs/index/rebuild":
+			_, _ = w.Write([]byte(`{"operation_id":"op 1/a","status":"running"}`))
+		case "/api/v1/vector/namespaces/docs/index/progress":
+			if got := r.URL.Query().Get("operation_id"); got != "op 1/a" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"operation_id is required"}`))
+				t.Errorf("operation_id = %q, want %q", got, "op 1/a")
+				return
+			}
+			_, _ = w.Write([]byte(`{"operation_id":"op 1/a","status":"completed","percent_complete":100}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.EscapedPath())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	tr := newTestTransport(t, server)
+	defer tr.Close()
+
+	started, err := tr.Request(context.Background(), "quicbaas.Vector", "RebuildIndex", &vector.RebuildIndexRequest{Namespace: "docs", Async: true})
+	if err != nil {
+		t.Fatalf("RebuildIndex failed: %v", err)
+	}
+	opID := started.(*vector.RebuildIndexResponse).OperationID
+	result, err := tr.Request(context.Background(), "quicbaas.Vector", "GetIndexProgress", &vector.GetIndexProgressRequest{Namespace: "docs", OperationID: opID})
+	if err != nil {
+		t.Fatalf("GetIndexProgress failed: %v", err)
+	}
+	if resp := result.(*vector.GetIndexProgressResponse); resp.Status != "completed" {
+		t.Errorf("status = %q, want completed", resp.Status)
+	}
+}
+
+// TestVectorHandler_GetCompactionProgress_SendsOperationID starts a
+// compaction and polls its progress with the returned operation ID.
+func TestVectorHandler_GetCompactionProgress_SendsOperationID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/vector/admin/compact":
+			_, _ = w.Write([]byte(`{"operation_id":"cmp&1","status":"running"}`))
+		case "/api/v1/vector/admin/compact/progress":
+			if got := r.URL.Query().Get("operation_id"); got != "cmp&1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"operation_id is required"}`))
+				t.Errorf("operation_id = %q, want %q", got, "cmp&1")
+				return
+			}
+			_, _ = w.Write([]byte(`{"operation_id":"cmp&1","status":"completed","bytes_compacted":64,"space_reclaimed_bytes":64}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	tr := newTestTransport(t, server)
+	defer tr.Close()
+
+	started, err := tr.Request(context.Background(), "quicbaas.Vector", "Compact", &vector.CompactRequest{Namespace: "docs"})
+	if err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+	opID := started.(*vector.CompactResponse).OperationID
+	result, err := tr.Request(context.Background(), "quicbaas.Vector", "GetCompactionProgress", &vector.GetCompactionProgressRequest{Namespace: "docs", OperationID: opID})
+	if err != nil {
+		t.Fatalf("GetCompactionProgress failed: %v", err)
+	}
+	if resp := result.(*vector.GetCompactionProgressResponse); resp.Status != "completed" || resp.SpaceReclaimedBytes != 64 {
+		t.Errorf("unexpected progress: %+v", resp)
+	}
+}
