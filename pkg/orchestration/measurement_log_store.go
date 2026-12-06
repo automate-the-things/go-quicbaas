@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // MeasurementLogStore persists a node's measurement log so that a restarted
@@ -18,9 +21,9 @@ type MeasurementLogStore interface {
 	SaveMeasurementLog(ctx context.Context, entries []MeasurementLogEntry) error
 
 	// LoadLaunchBindings returns the stored launch bindings (the ID of each
-	// running measured container to the hex Chain of its launch's log
-	// entry), or nil when none are stored. A binding stored by an older
-	// version holds a config digest instead; it matches no Chain and the
+	// running measured container to "<hex Chain of its launch's log
+	// entry>@<launching tenant>"), or nil when none are stored. A binding
+	// stored by an older version carries no tenant; it is dropped and the
 	// container's attestation is refused.
 	LoadLaunchBindings(ctx context.Context) (map[string]string, error)
 
@@ -104,6 +107,43 @@ func (r *TPMAttestingRuntime) restoreMeasurementLog(ctx context.Context) error {
 
 // adoptLaunchBindings adds the restored bindings; a binding this runtime
 // already holds is kept.
+// launchBinding is a measured container's launch: the hex Chain of its log
+// entry and the tenant that launched it.
+type launchBinding struct {
+	Chain  string
+	Tenant string
+}
+
+// launchBindingSep separates the Chain from the tenant in a stored binding.
+// The Chain is hex, so the first separator ends it.
+const launchBindingSep = "@"
+
+// encode returns the stored form of b.
+func (b launchBinding) encode() string {
+	return b.Chain + launchBindingSep + b.Tenant
+}
+
+// decodeLaunchBinding parses a stored binding. A value stored by an older
+// version carries no tenant; it is not a binding, so the container's
+// attestation is refused (fail safe).
+func decodeLaunchBinding(v string) (launchBinding, bool) {
+	chain, tenant, ok := strings.Cut(v, launchBindingSep)
+	if !ok || chain == "" || tenant == "" {
+		return launchBinding{}, false
+	}
+	return launchBinding{Chain: chain, Tenant: tenant}, true
+}
+
+// launchTenant returns the tenant a measured launch or attest acts for: the
+// authenticated tenant bound to ctx, else the orchestration tenant, else the
+// system tenant (an in-process caller with no tenant, as StorageTenant).
+func launchTenant(ctx context.Context) string {
+	if tenantID, err := tenantctx.FromContext(ctx, "TPMAttestingRuntime"); err == nil && tenantID != "" {
+		return tenantID
+	}
+	return StorageTenant(ctx)
+}
+
 func (r *TPMAttestingRuntime) adoptLaunchBindings(bindings map[string]string) {
 	if len(bindings) == 0 {
 		return
@@ -111,11 +151,15 @@ func (r *TPMAttestingRuntime) adoptLaunchBindings(bindings map[string]string) {
 	r.launchedMu.Lock()
 	defer r.launchedMu.Unlock()
 	if r.launched == nil {
-		r.launched = make(map[string]string, len(bindings))
+		r.launched = make(map[string]launchBinding, len(bindings))
 	}
-	for id, digest := range bindings {
-		if _, ok := r.launched[id]; !ok && id != "" && digest != "" {
-			r.launched[id] = digest
+	for id, stored := range bindings {
+		binding, ok := decodeLaunchBinding(stored)
+		if !ok || id == "" {
+			continue
+		}
+		if _, held := r.launched[id]; !held {
+			r.launched[id] = binding
 		}
 	}
 }
@@ -138,8 +182,8 @@ func (r *TPMAttestingRuntime) saveLaunchBindings(ctx context.Context) error {
 	defer r.bindSave.Unlock()
 	r.launchedMu.Lock()
 	snapshot := make(map[string]string, len(r.launched))
-	for id, digest := range r.launched {
-		snapshot[id] = digest
+	for id, binding := range r.launched {
+		snapshot[id] = binding.encode()
 	}
 	r.launchedMu.Unlock()
 	if err := r.logStore.SaveLaunchBindings(ctx, snapshot); err != nil {

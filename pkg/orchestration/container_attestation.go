@@ -288,13 +288,14 @@ type TPMAttestingRuntime struct {
 	logSave    sync.Mutex
 
 	// launched maps the ID of each container this runtime started with a
-	// measured launch to the hex Chain of its launch's log entry, so Attest
-	// finds the launch though an attest request carries only the image and
-	// trust metadata. With a logStore it is persisted with the log and
+	// measured launch to the hex Chain of its launch's log entry and the
+	// tenant that launched it, so Attest finds the launch though an attest
+	// request carries only the image and trust metadata, and attests it to
+	// that tenant only. With a logStore it is persisted with the log and
 	// restored with it on the same boot; Remove forgets an ID. bindSave
 	// orders the saves.
 	launchedMu sync.Mutex
-	launched   map[string]string
+	launched   map[string]launchBinding
 	bindSave   sync.Mutex
 }
 
@@ -380,9 +381,9 @@ func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID st
 	}
 	r.launchedMu.Lock()
 	if r.launched == nil {
-		r.launched = make(map[string]string)
+		r.launched = make(map[string]launchBinding)
 	}
-	r.launched[containerID] = entry.Chain
+	r.launched[containerID] = launchBinding{Chain: entry.Chain, Tenant: launchTenant(ctx)}
 	r.launchedMu.Unlock()
 	// The container is running: a failed save does not stop it. It fails
 	// safe, as after a restart the container has no binding and its
@@ -396,14 +397,14 @@ func (r *TPMAttestingRuntime) rememberLaunch(ctx context.Context, containerID st
 // measured launch recorded, if this runtime launched it measured. A binding
 // restored from an older store holds a config digest, which matches no
 // Chain, so Attest refuses it.
-func (r *TPMAttestingRuntime) launchedConfig(containerID string) (string, bool) {
+func (r *TPMAttestingRuntime) launchedConfig(containerID string) (launchBinding, bool) {
 	if containerID == "" {
-		return "", false
+		return launchBinding{}, false
 	}
 	r.launchedMu.Lock()
 	defer r.launchedMu.Unlock()
-	digest, ok := r.launched[containerID]
-	return digest, ok
+	binding, ok := r.launched[containerID]
+	return binding, ok
 }
 
 // Remove removes the container through the base runtime and, on success,
@@ -623,11 +624,23 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 	// cannot borrow another container's launch. An empty ID attests the
 	// request's own image and configuration against the log, naming no
 	// container.
-	chain, hasBinding := r.launchedConfig(containerID)
+	// A binding is attested only to the tenant that launched the container
+	// (or the system tenant): another tenant naming the container ID is
+	// refused before any appraisal, so it learns nothing of the launch.
+	binding, hasBinding := r.launchedConfig(containerID)
+	chain := binding.Chain
 	if !hasBinding && containerID != "" && spec.TrustLevel.RequiresMeasuredLaunch() {
 		return nil, &AttestationUnavailableError{
 			TrustLevel: spec.TrustLevel,
 			Reason:     "container was not launched measured by this node",
+		}
+	}
+	if hasBinding {
+		if caller := launchTenant(ctx); caller != SystemTenantID && caller != binding.Tenant {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "container was not launched measured by this node",
+			}
 		}
 	}
 
