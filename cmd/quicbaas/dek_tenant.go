@@ -175,6 +175,27 @@ func runDEKTenantCall[T any](cmd *cobra.Command, verb string,
 	return format(resp, dekOutputFmt, cmd.OutOrStdout())
 }
 
+// DEKTenantEmbeddedRefusedError refuses a verb that produces ciphertext on the
+// embedded transport: the CLI's embedded node keeps its keyring in a temporary
+// directory that is removed when the command exits, so the ciphertext could
+// never be opened again.
+type DEKTenantEmbeddedRefusedError struct {
+	Verb string
+}
+
+func (e *DEKTenantEmbeddedRefusedError) Error() string {
+	return "dek tenant " + e.Verb + " is refused on the embedded transport: its keyring is discarded when the command exits, so the ciphertext could never be decrypted; use a server transport"
+}
+
+// refuseEmbeddedCiphertextVerb refuses verb before any client is built when
+// the selected transport is the CLI's disposable embedded node.
+func refuseEmbeddedCiphertextVerb(verb string) error {
+	if tr, _ := selectTransport(); tr == "embedded" {
+		return formatError(&DEKTenantEmbeddedRefusedError{Verb: verb})
+	}
+	return nil
+}
+
 // tenantDEKCiphertext decodes the base64 --ciphertext flag of verb.
 func tenantDEKCiphertext(cmd *cobra.Command, verb string) ([]byte, error) {
 	text := dekTenantCiphertext
@@ -236,6 +257,9 @@ history and the process list.`,
   quicbaas dek tenant encrypt --plaintext "card 4111" --aad order-42`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseEmbeddedCiphertextVerb("encrypt"); err != nil {
+				return err
+			}
 			plaintext, err := tenantDEKPlaintext(cmd)
 			if err != nil {
 				return formatError(err)
@@ -329,6 +353,9 @@ A ciphertext too long for the command line can be given with --ciphertext-file o
   quicbaas dek tenant rewrap --ciphertext-file ./card.ct --aad order-42`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseEmbeddedCiphertextVerb("rewrap"); err != nil {
+				return err
+			}
 			ct, err := tenantDEKCiphertext(cmd, "rewrap")
 			if err != nil {
 				return err
