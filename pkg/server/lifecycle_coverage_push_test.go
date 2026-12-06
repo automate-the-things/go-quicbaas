@@ -607,12 +607,9 @@ func TestCovPush_StartBackupManager_AESEncryption_NoKey(t *testing.T) {
 	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
 
 	err = srv.startBackupManager()
-	assert.NoError(t, err)
-	assert.NotNil(t, srv.backupManager)
-
-	if srv.backupManager != nil {
-		_ = srv.backupManager.Close()
-	}
+	require.Error(t, err, "aes-256-gcm without a key must refuse to start")
+	assert.Contains(t, err.Error(), "backup.encryption_key")
+	assert.Nil(t, srv.backupManager)
 }
 
 func TestCovPush_StartBackupManager_AESEncryption_RawKey(t *testing.T) {

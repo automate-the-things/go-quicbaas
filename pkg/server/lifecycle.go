@@ -1700,10 +1700,10 @@ func (s *Server) startBackupManager() error {
 				return api.NewEncryptionKeySizeError("server.startBackupManager", 32, len(encryptionKey))
 			}
 		} else {
-			s.logger.WithFields(map[string]interface{}{
-				"component": "server",
-			}).Warn("AES-256-GCM encryption configured but no key provided, disabling backup encryption")
-			encryption = backup.EncryptionNone
+			// Never fall back to plaintext: a named cloud target would
+			// receive unencrypted backups the operator asked to encrypt.
+			return api.NewConfigValidationError("server.startBackupManager",
+				"backup.default_encryption aes-256-gcm needs backup.encryption_key; set the key or set default_encryption to none")
 		}
 	case "none", "":
 		encryption = backup.EncryptionNone
