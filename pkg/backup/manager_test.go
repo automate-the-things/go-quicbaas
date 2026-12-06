@@ -607,7 +607,7 @@ func TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup(t *testing.
 
 	mockBackend.SetDeleteError(nil)
 
-	_, err = manager.GetBackup(ctx, b.ID)
+	_, err = manager.getBackup(ctx, b.ID)
 	require.NoError(t, err, "backup must stay listed after a failed metadata delete")
 
 	rc, err := mockBackend.GetWithContext(ctx, manager.dataKey(b.ID))
@@ -616,7 +616,7 @@ func TestBackupManager_DeleteBackup_MetadataDeleteFailureKeepsBackup(t *testing.
 
 	require.NoError(t, manager.DeleteBackup(ctx, b.ID))
 
-	_, err = manager.GetBackup(ctx, b.ID)
+	_, err = manager.getBackup(ctx, b.ID)
 	require.Error(t, err)
 	var notFound *BackupNotFoundError
 	assert.ErrorAs(t, err, &notFound)
@@ -1867,7 +1867,7 @@ func TestBackupManager_GetBackup(t *testing.T) {
 		created, err := manager.CreateBackup(ctx, BackupTypeFull)
 		require.NoError(t, err)
 
-		got, err := manager.GetBackup(ctx, created.ID)
+		got, err := manager.getBackup(ctx, created.ID)
 		require.NoError(t, err)
 		require.NotNil(t, got)
 		assert.Equal(t, created.ID, got.ID)
@@ -1877,7 +1877,7 @@ func TestBackupManager_GetBackup(t *testing.T) {
 		manager, _, _ := setupTestBackupManager(t)
 		defer manager.Close()
 
-		got, err := manager.GetBackup(context.Background(), "nonexistent-backup")
+		got, err := manager.getBackup(context.Background(), "nonexistent-backup")
 		assert.Nil(t, got)
 		var notFound *BackupNotFoundError
 		require.True(t, errors.As(err, &notFound), "expected *BackupNotFoundError, got %T: %v", err, err)
@@ -1892,7 +1892,7 @@ func TestBackupManager_GetBackup(t *testing.T) {
 		const id = "corrupt-backup"
 		require.NoError(t, manager.backend.PutWithContext(ctx, manager.metadataKey(id), bytes.NewReader([]byte("{not json"))))
 
-		got, err := manager.GetBackup(ctx, id)
+		got, err := manager.getBackup(ctx, id)
 		require.Error(t, err)
 		assert.Nil(t, got)
 		var notFound *BackupNotFoundError
@@ -1920,7 +1920,7 @@ func TestBackupManager_GetBackup(t *testing.T) {
 		failing.SetGetError(readErr)
 		manager.backend = failing
 
-		got, err := manager.GetBackup(ctx, created.ID)
+		got, err := manager.getBackup(ctx, created.ID)
 		assert.Nil(t, got)
 		require.ErrorIs(t, err, readErr)
 		var notFound *BackupNotFoundError
@@ -2084,10 +2084,10 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 
 	reopened := newLocalTestManager(t, workDir, link)
 	defer reopened.Close()
-	got, err := reopened.GetBackup(context.Background(), b.ID)
+	got, err := reopened.getBackup(context.Background(), b.ID)
 	require.NoError(t, err)
 	assert.Equal(t, b.ID, got.ID)
-	has, err := reopened.HasBackupData(context.Background(), b.ID)
+	has, err := reopened.hasBackupData(context.Background(), b.ID)
 	require.NoError(t, err)
 	assert.True(t, has)
 }
@@ -2095,12 +2095,12 @@ func TestBackupManager_CloseKeepsBackupsBehindSymlink(t *testing.T) {
 // TestBackupManager_Persistent pins that only the mock backend is not durable.
 func TestBackupManager_Persistent(t *testing.T) {
 	mock, _, _ := setupTestBackupManager(t)
-	assert.False(t, mock.Persistent())
-	assert.False(t, (*BackupManager)(nil).Persistent())
+	assert.False(t, mock.persistent())
+	assert.False(t, (*BackupManager)(nil).persistent())
 
 	local := newLocalTestManager(t, t.TempDir(), t.TempDir())
 	defer local.Close()
-	assert.True(t, local.Persistent())
+	assert.True(t, local.persistent())
 }
 
 // cancelOnDataPutStorage cancels the caller's context during the data Put,
