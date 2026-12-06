@@ -335,7 +335,8 @@ func TestAuthBypass_NativeQUIC(t *testing.T) {
 		// trust root.
 		{"ceremony initialize excluded", opCeremony, []byte{subCeremonyInitialize}, false, false},
 		{"ceremony sign-csr excluded", opCeremony, []byte{subCeremonySignCSR}, false, false},
-		{"ceremony enroll-officer excluded", opCeremony, []byte{subCeremonyEnrollExternalOfficer}, false, false},
+		// 0x08 was ceremony enroll-external-officer, removed at go-qrdb v0.58.7.
+		{"ceremony enroll-officer removed", opCeremony, []byte{0x08}, false, false},
 
 		// 0x04 is barrier seal — deliberately excluded from the allowlist.
 		{"barrier seal denied", opBarrier, []byte{0x04}, false, false},

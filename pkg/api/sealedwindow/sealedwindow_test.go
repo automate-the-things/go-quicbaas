@@ -26,11 +26,31 @@ import (
 )
 
 // TestTable_EveryVerbPresent asserts every canonical verb has a Table entry
-// and the verb count is go-qrdb's canonical 27-verb table (v0.25) plus
-// quicbaas's two documented divergences: the ceremony officer list (a
-// quicbaas extra) and the strictly excluded external officer enrollment.
+// and the verb set is exactly go-qrdb v0.58.7's table less ceremony-status,
+// which quicbaas keeps out of the window (a sealed node refuses it on every
+// transport). There are no quicbaas-owned verbs: ceremony-enroll-external-
+// officer left with v0.58.7. The set is compared exactly against both a
+// pinned list and go-qrdb's own Verbs, so drift on either side fails here.
 func TestTable_EveryVerbPresent(t *testing.T) {
-	require.Len(t, Verbs, 16, "verb set must be go-qrdb v0.58.7's table exactly, with no quicbaas-owned verbs")
+	require.Len(t, Verbs, 15, "verb set must be go-qrdb v0.58.7's table exactly, with no quicbaas-owned verbs")
+	want := []Verb{
+		"barrier-status", "barrier-initialize", "barrier-unseal",
+		"shamir-initialize",
+		"officer-register", "share-claim-begin", "share-claim-complete",
+		"recovery-officer-register", "recovery-share-claim-begin", "recovery-share-claim-complete",
+		"quorum-begin", "quorum-submit",
+		"ceremony-initialize", "ceremony-sign-csr",
+		"barrier-cluster-unseal",
+	}
+	assert.Equal(t, want, Verbs, "verb set and order must equal the pinned go-qrdb v0.58.7 set")
+	var upstream []Verb
+	for _, v := range qrdbsealedwindow.Verbs {
+		if string(v) == "ceremony-status" {
+			continue
+		}
+		upstream = append(upstream, Verb(v))
+	}
+	assert.Equal(t, upstream, Verbs, "verb set and order must equal go-qrdb's Verbs less ceremony-status")
 	seen := make(map[Verb]struct{}, len(Verbs))
 	for _, v := range Verbs {
 		_, dup := seen[v]
@@ -556,7 +576,7 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 		// The trust-minting ceremony sub-ops are withheld (strict model).
 		{Opcode: opCeremony, SubOp: subCeremonyInitialize},
 		{Opcode: opCeremony, SubOp: subCeremonySignCSR},
-		{Opcode: opCeremony, SubOp: subCeremonyEnrollExternalOfficer},
+		{Opcode: opCeremony, SubOp: 0x08}, // enroll-external-officer, removed at go-qrdb v0.58.7
 	} {
 		_, ok := QUICAllowlist()[op]
 		assert.Falsef(t, ok, "opcode 0x%02X sub 0x%02X must NOT be on the native QUIC allowlist", op.Opcode, op.SubOp)
