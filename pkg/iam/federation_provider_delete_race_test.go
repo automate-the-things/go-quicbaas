@@ -189,6 +189,14 @@ func (k *failFirstDeleteKV) CompareAndSwap(ctx context.Context, key string, expe
 	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
 }
 
+func (k *failFirstDeleteKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if key == k.key && !k.failed {
+		k.failed = true
+		return false, errors.New("index delete failed")
+	}
+	return k.KVStore.(linkIndexConditionalDeleter).CompareAndDelete(ctx, key, expected)
+}
+
 func (k *failFirstDeleteKV) Delete(ctx context.Context, key string) error {
 	if key == k.key && !k.failed {
 		k.failed = true

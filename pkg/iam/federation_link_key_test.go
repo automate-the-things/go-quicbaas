@@ -1194,6 +1194,49 @@ func newLinkCoverBackend(t *testing.T) (*linkCoverFailKV, *BackendFederationStor
 	return fail, NewBackendFederationStorage(fail), tenantctx.WithTenant(context.Background(), "acme")
 }
 
+// reclaimOnGetKV runs onGet once, before the first Get of key.
+type reclaimOnGetKV struct {
+	*linkCoverFailKV
+	key   string
+	onGet func()
+}
+
+func (k *reclaimOnGetKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.key && k.onGet != nil {
+		hook := k.onGet
+		k.onGet = nil
+		hook()
+	}
+	return k.linkCoverFailKV.Get(ctx, key)
+}
+
+// TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile pins that orphan
+// cleanup removes a record-less entry only while it still holds the value the
+// scan read: a link that claimed the key between the scan and the removal
+// keeps its index.
+func TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "s")
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 7, "l-new", "p", "s")))
+	newID := ensureTenantEncoded("acme", "l-new")
+	goneID := ensureTenantEncoded("acme", "l-gone")
+	// The entry the scan reads names a link whose record is gone.
+	require.NoError(t, fail.Put(ctx, extKey, []byte(goneID)))
+
+	hooked := &reclaimOnGetKV{linkCoverFailKV: fail, key: linkRecKey(goneID)}
+	hooked.onGet = func() {
+		// The reclaim races the scan: the new link owns the key again.
+		require.NoError(t, fail.Put(ctx, extKey, []byte(newID)))
+	}
+	racing := NewBackendFederationStorage(hooked)
+
+	require.NoError(t, racing.DeleteOrphanLinkIndexes(ctx, "acme", "p"))
+	require.Nil(t, hooked.onGet, "the scan must read the gone link's record")
+	got, err := racing.GetLinkByExternal(ctx, "p", "s")
+	require.NoError(t, err, "the reclaimed index must survive the cleanup")
+	assert.Equal(t, newID, got.ID)
+}
+
 // TestCreateLink_ClaimsReleasedIndexTombstone pins that a released external
 // index is a tombstone a later link of the pair claims.
 func TestCreateLink_ClaimsReleasedIndexTombstone(t *testing.T) {
