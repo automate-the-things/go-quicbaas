@@ -86,6 +86,12 @@ type Backup struct {
 
 	// BaseBackupID is the ID of the previous backup for incremental backups.
 	BaseBackupID string `json:"base_backup_id,omitempty"`
+
+	// FormatVersion is the snapshot encoding the stored bytes use. 0 means
+	// the backup was written before versioning: with both compression and
+	// encryption set it holds compress(encrypt(json)). 1 holds
+	// encrypt(compress(json)).
+	FormatVersion int `json:"format_version,omitempty"`
 }
 
 // ShardSnapshot represents a Raft snapshot for a single shard.
@@ -173,11 +179,12 @@ type VerificationResult struct {
 
 	// Errors contains any verification errors encountered.
 	Errors []string
-}
 
-// StorageBackend is now deprecated. Use common.Storage from go-objstore directly.
-// This type alias is kept for backward compatibility during migration.
-// type StorageBackend = common.Storage
+	// StorageError is the storage failure (metadata, download or read)
+	// that stopped verification, or nil. It is not a verdict on the
+	// backup's contents, so callers report it as a storage failure.
+	StorageError error `json:"-"`
+}
 
 // RetentionPolicy defines backup retention rules.
 type RetentionPolicy struct {

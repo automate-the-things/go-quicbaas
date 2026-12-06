@@ -58,6 +58,10 @@ Over a network transport `CreateBackup` returns `Unimplemented`, because a
 quicbaas node's go-qrdb backup service keeps backups in memory only; use
 `sdk/go/client/backup` for durable backups.
 QuicBaaS's own gRPC servers (the Unix socket and the sealed-window server) refuse a direct qrdb.v1 `BackupCreate` RPC with `Unimplemented` for the same reason.
+Each call needs its own permission as the system tenant: `backup:create` for
+`CreateBackup`, `backup:list` for `ListBackups`, `backup:read` for
+`GetBackup`, `backup:delete` for `DeleteBackup`, `backup:restore` for
+`RestoreBackup` and `backup:verify` for `VerifyBackup`.
 Over gRPC and Unix the `WithAuthToken` bearer is sent on every call; over
 REST, QUIC and MCP a client with credentials gets `Unimplemented` from
 `QRDBBackup()`.
