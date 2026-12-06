@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"context"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -210,6 +211,32 @@ func TestQRDBClusterAccessors_TokenOverRESTQUICMCPIsRefused(t *testing.T) {
 		rc, err = c.QRDBRebalance()
 		assert.NoError(t, err, "%v without a token: QRDBRebalance", tt)
 		assert.NotNil(t, rc, "%v without a token: QRDBRebalance client", tt)
+	}
+}
+
+// TestQRDBClusterAccessors_TokenRefusedBeforeConnect pins that a token on a
+// transport the sub-client cannot carry it over is refused before the qrdb
+// client connects: a failing connect must not mask the InvalidInput refusal.
+func TestQRDBClusterAccessors_TokenRefusedBeforeConnect(t *testing.T) {
+	for _, tt := range []TransportType{TransportREST, TransportQUIC, TransportMCP} {
+		opts := defaultOptions()
+		require.NoError(t, WithAuthToken("t-1649")(opts))
+		opts.transportType = tt
+		c := &client{opts: opts, address: "127.0.0.1:1"}
+		connectErr := errors.New("connect failed")
+		c.qrdb.once.Do(func() { c.qrdb.err = connectErr })
+
+		_, err := c.QRDBCluster()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%v: QRDBCluster err = %v, want InvalidInput", tt, err)
+		assert.False(t, errors.Is(err, connectErr), "%v: QRDBCluster returned the connect error", tt)
+
+		_, err = c.QRDBMembership()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%v: QRDBMembership err = %v, want InvalidInput", tt, err)
+		assert.False(t, errors.Is(err, connectErr), "%v: QRDBMembership returned the connect error", tt)
+
+		_, err = c.QRDBRebalance()
+		assert.True(t, sdkerrors.IsInvalidInput(err), "%v: QRDBRebalance err = %v, want InvalidInput", tt, err)
+		assert.False(t, errors.Is(err, connectErr), "%v: QRDBRebalance returned the connect error", tt)
 	}
 }
 
