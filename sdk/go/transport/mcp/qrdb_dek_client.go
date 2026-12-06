@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	stderrors "errors"
 	"strings"
 
@@ -176,11 +177,38 @@ func (c *QRDBDEKClient) TenantDEKDecrypt(ctx context.Context, req *qrdbtransport
 	if req == nil {
 		return nil, qrdbDEKNilRequest("TenantDEKDecrypt")
 	}
-	var resp qrdbtransport.TenantDEKDecryptResponse
-	if err := c.call(ctx, "TenantDEKDecrypt", "qrdb_dek_decrypt", qrdbDEKDataArgs(req.TenantID, "ciphertext", req.Ciphertext, req.AAD), &resp, true); err != nil {
+	var wire tenantDEKDecryptWire
+	if err := c.call(ctx, "TenantDEKDecrypt", "qrdb_dek_decrypt", qrdbDEKDataArgs(req.TenantID, "ciphertext", req.Ciphertext, req.AAD), &wire, true); err != nil {
 		return nil, err
 	}
-	return &resp, nil
+	return wire.response("mcp.QRDBDEK.TenantDEKDecrypt")
+}
+
+// tenantDEKDecryptWire is go-qrdb's TenantDEKDecryptResponse as the tool
+// result carries it. Plaintext stays raw so an absent key (empty) is told
+// apart from an explicit empty or null plaintext, a valid zero-byte decrypt.
+type tenantDEKDecryptWire struct {
+	Plaintext json.RawMessage `json:"plaintext"`
+	Version   uint64          `json:"version"`
+}
+
+// response refuses a decrypt result with no plaintext field or no key
+// version, then fills the typed response.
+func (w *tenantDEKDecryptWire) response(op string) (*qrdbtransport.TenantDEKDecryptResponse, error) {
+	if len(w.Plaintext) == 0 {
+		return nil, errors.NewInternal(op, "response carries no plaintext")
+	}
+	if w.Version < 1 {
+		return nil, errors.NewInternal(op, "response carries no key version")
+	}
+	resp := &qrdbtransport.TenantDEKDecryptResponse{Version: w.Version}
+	if err := json.Unmarshal(w.Plaintext, &resp.Plaintext); err != nil {
+		return nil, errors.NewInternal(op, "response plaintext is not base64")
+	}
+	if resp.Plaintext == nil {
+		resp.Plaintext = []byte{}
+	}
+	return resp, nil
 }
 
 // TenantDEKRewrap calls qrdb_dek_rewrap.
