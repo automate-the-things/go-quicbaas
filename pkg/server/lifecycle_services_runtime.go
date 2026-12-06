@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -103,13 +105,16 @@ type containerLauncher struct {
 }
 
 // serviceContainerName names the container of one service instance. The
-// instance Deploy launched has no slot and is named "live".
+// instance Deploy launched has no slot and is named "live". Tenants and
+// names may hold hyphens, so the pair is hashed with a separator neither
+// can contain: two services never share a container name.
 func serviceContainerName(svc *serviceplane.Service) string {
 	slot := svc.Slot
 	if slot == "" {
 		slot = "live"
 	}
-	return "qbsvc-" + svc.Tenant + "-" + svc.Name + "-" + slot
+	sum := sha256.Sum256([]byte(svc.Tenant + "\x00" + svc.Name))
+	return "qbsvc-" + hex.EncodeToString(sum[:12]) + "-" + slot
 }
 
 // Launch pulls the manifest's image by digest and runs it. A container
