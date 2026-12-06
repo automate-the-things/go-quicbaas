@@ -684,49 +684,9 @@ func (s *Server) HandleImportKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fallback: call KMS manager directly (no tenant isolation)
-	kmsMgr := s.service.KMSManager()
-	if kmsMgr == nil {
-		RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
-		return
-	}
-
-	// Use user-provided name directly, or generate unique key ID if not provided
-	keyID := req.Name
-	if keyID == "" {
-		keyID = fmt.Sprintf("key-import-%d", time.Now().UnixNano())
-	}
-
-	// Determine algorithm from request
-	algorithm := "AES-256-GCM" // Default
-	if req.KeyAttributes != nil && req.KeyAttributes.Algorithm != "" {
-		algorithm = req.KeyAttributes.Algorithm
-	}
-
-	// Call KMS manager to import key
-	exportable := req.KeyAttributes != nil && req.KeyAttributes.Exportable
-	result, err := kmsMgr.ImportKey(ctx, keyID, req.KeyMaterial, algorithm, exportable)
-	if err != nil {
-		s.handleKMSError(w, r, err)
-		return
-	}
-
-	// Type assert to *kms.KeyMetadata
-	metadata, ok := result.(*kms.KeyMetadata)
-	if !ok {
-		RespondError(w, r, http.StatusInternalServerError, ErrUnexpectedKMSResponse)
-		return
-	}
-
-	now := time.Now()
-
-	resp := &GenerateKeyRESTResponse{
-		Key:       kmsMetadataToKeyHandle(metadata),
-		Metadata:  kmsMetadataToResponseFull(metadata),
-		Timestamp: now.Unix(),
-	}
-
-	RespondJSON(w, r, http.StatusCreated, resp)
+	// Without the tenant-scoped KMS service there is no tenant isolation, so
+	// the import is refused rather than sent to the KMS manager directly.
+	RespondError(w, r, http.StatusInternalServerError, ErrKMSServiceUnavailable)
 }
 
 // HandleGetKey handles GET /v1/kms/keys/{name} - Get key metadata.
