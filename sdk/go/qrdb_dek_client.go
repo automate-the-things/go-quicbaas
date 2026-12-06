@@ -20,9 +20,10 @@ import (
 // for an embedded client, a tenant under go-qrdb's tenant context key. The
 // embedded tenant is the one the call's context binds (its own go-qrdb
 // tenant, its QuicBaaS SDK tenant from transport.ContextWithTenant, or its
-// authenticated identity's tenant; sources that disagree, or an identity
-// with no tenant, are refused), else WithTenant's. An embedded call with
-// none of them is refused before it reaches go-qrdb.
+// authenticated identity's tenant; sources that disagree are refused), else
+// WithTenant's. An authenticated identity with no tenant is refused whatever
+// else the context binds, and WithTenant's default never stands in for it.
+// An embedded call with none of them is refused before it reaches go-qrdb.
 type qrdbContextDEKClient struct {
 	inner    QRDBDEKClient
 	bearer   string
@@ -38,6 +39,13 @@ func (b *qrdbContextDEKClient) bind(ctx context.Context) (context.Context, error
 	}
 	if !b.embedded {
 		return ctx, nil
+	}
+	// A tenantless identity is refused before any binding is chosen: an SDK
+	// or go-qrdb binding, or WithTenant's default, never stands in for the
+	// tenant the authenticated caller lacks.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID == "" {
+		return nil, sdkerrors.NewForbidden("QRDBData",
+			"the call's authenticated identity carries no tenant")
 	}
 	id, bound, err := qrdbCallTenant(ctx)
 	if err != nil {

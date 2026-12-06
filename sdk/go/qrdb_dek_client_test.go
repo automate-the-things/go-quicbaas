@@ -699,6 +699,38 @@ func TestTenantDEK_EmbeddedIdentityTenant(t *testing.T) {
 	})
 }
 
+// TestTenantDEK_EmbeddedTenantlessIdentityRefusedWithBinding pins that an
+// authenticated identity carrying no tenant is refused as forbidden even when
+// the context, or WithTenant, binds a tenant: no binding stands in for the
+// tenant the caller lacks, and go-qrdb receives no call.
+func TestTenantDEK_EmbeddedTenantlessIdentityRefusedWithBinding(t *testing.T) {
+	tenantless := func() context.Context {
+		return qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{Subject: "u"})
+	}
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		tenant string
+	}{
+		{"SDK binding", transport.ContextWithTenant(tenantless(), "acme"), ""},
+		{"go-qrdb binding", qrdbsdk.ContextWithTenant(tenantless(), "acme"), ""},
+		{"WithTenant default", tenantless(), "acme"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &countingDEKClient{}
+			keyring := &qrdbContextDEKClient{inner: inner, tenant: tc.tenant, embedded: true}
+			_, err := keyring.TenantDEKRotate(tc.ctx, &QRDBTenantDEKRequest{})
+			require.Error(t, err)
+			assert.Equal(t, errors.CodeForbidden, errors.Code(err))
+			_, err = keyring.TenantDEKEncrypt(tc.ctx, &QRDBTenantDEKEncryptRequest{Plaintext: []byte("x")})
+			require.Error(t, err)
+			assert.Equal(t, errors.CodeForbidden, errors.Code(err))
+			assert.Empty(t, inner.calls, "a tenantless identity may not reach go-qrdb")
+		})
+	}
+}
+
 // TestTenantDEK_NewClientWithTransport: the transport installed by
 // NewClientWithTransport decides which tenant DEK client is used.
 func TestTenantDEK_NewClientWithTransport(t *testing.T) {
