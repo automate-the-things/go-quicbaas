@@ -276,6 +276,34 @@ func TestContainerLauncher_HaltReportsOtherErrors(t *testing.T) {
 	}
 }
 
+// rejectedImage starts the container and then reports the pinned-image check
+// failing, as orchestration.ExecContainerRuntime.Run does after a detached
+// start.
+type rejectedImage struct{ fakeServiceContainers }
+
+func (f *rejectedImage) Run(_ context.Context, spec *orchestration.ContainerSpec) (string, error) {
+	f.runs = append(f.runs, spec)
+	return "started-123", errors.New("image digest does not match the pin")
+}
+
+func TestContainerLauncher_RemovesContainerWhenImageVerificationFails(t *testing.T) {
+	fake := &rejectedImage{}
+	l := &containerLauncher{engine: fake}
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
+	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Resources.MemoryBytes = 64 << 20
+	svc.Manifest.Resources.MilliCPU = 250
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
+
+	err := l.Launch(context.Background(), svc)
+	if err == nil {
+		t.Fatal("Launch reported success for a rejected image")
+	}
+	if n := len(fake.removed); n == 0 || fake.removed[n-1] != "started-123" {
+		t.Fatalf("Launch: %v; removed %v, want the started container started-123 last", err, fake.removed)
+	}
+}
+
 type failingStop struct{ fakeServiceContainers }
 
 func (f *failingStop) Stop(context.Context, string) error { return errors.New("engine down") }
