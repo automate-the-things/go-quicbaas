@@ -1539,10 +1539,10 @@ const PSSSaltLengthAuto = -1
 // passed through: 0 is a salt equal to the hash length, PSSSaltLengthAuto (-1)
 // accepts any salt length, and n > 0 is exactly n bytes.
 func PSSVerifySaltLength(wire int) int {
-	switch {
-	case wire == 0:
+	switch wire {
+	case 0:
 		return rsa.PSSSaltLengthEqualsHash
-	case wire == PSSSaltLengthAuto:
+	case PSSSaltLengthAuto:
 		return rsa.PSSSaltLengthAuto
 	default:
 		return wire
