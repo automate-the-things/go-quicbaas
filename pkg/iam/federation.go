@@ -869,8 +869,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 				"external identity already linked to another user", nil))
 	}
 
-	// Check if user already has a link to this provider
-	existingLinks, err := m.linkStorage.GetLinksByUser(ctx, userID)
+	// Check if user already has a link to this provider. User IDs are only
+	// unique within a tenant, so only the links of this tenant count.
+	existingLinks, err := m.linkStorage.GetLinksByUser(withTenant(ctx, tenantID), userID)
 	if err != nil {
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
 			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
@@ -878,7 +879,8 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	}
 	for _, link := range existingLinks {
 		// A link of a deleted incarnation of the provider no longer counts.
-		if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
+		if link.TenantID == tenantID && link.ProviderID == providerID &&
+			(link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
 			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
 				ErrFederatedIdentityAlreadyLinked)
 		}
