@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsealedwindow "github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // TestTable_EveryVerbPresent asserts every canonical verb has a Table entry
@@ -68,7 +68,7 @@ func TestRESTAllowlist_NoDriftFromQRDB(t *testing.T) {
 	excludedPaths["/v1/init/"] = struct{}{}
 	excludedPaths["/api/v1/init/"] = struct{}{}
 
-	for _, canonical := range qrdbsdk.SealedWindowRESTAllowlist() {
+	for _, canonical := range qrdbserver.SealedWindowRESTAllowlist() {
 		if canonical == "/v1/cluster/" {
 			_, ok := ours["/api/v1/cluster/secret"]
 			assert.True(t, ok, "quicbaas substitution for qrdb %q missing", canonical)
@@ -134,7 +134,7 @@ func TestGRPCAllowlist_NoDriftFromQRDB(t *testing.T) {
 	// genuine drift is still caught.
 	excludedTails := excludedGRPCTails()
 	canonical := make(map[string]struct{})
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbserver.GRPCSealedWindowAllowlist {
 		tail := methodTail(m)
 		canonical[tail] = struct{}{}
 		if _, strict := excludedTails[tail]; strict {
@@ -180,7 +180,7 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 	// exclusions quicbaas deliberately withholds (qrdb keeps them; quicbaas
 	// does not — see StrictCeremonyExclusions).
 	excludedTails := excludedGRPCTails()
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbserver.GRPCSealedWindowAllowlist {
 		_, ok := set[m]
 		if _, strict := excludedTails[methodTail(m)]; strict {
 			assert.False(t, ok,
@@ -267,7 +267,7 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 		}
 	}
 
-	for m := range qrdbsdk.QUICSealedWindowAllowlist {
+	for m := range qrdbserver.QUICSealedWindowAllowlist {
 		if _, strict := excluded[m]; strict {
 			_, present := ours[m]
 			assert.False(t, present,
@@ -282,7 +282,7 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 	// the one quicbaas-only entry — except that the strict model excludes it,
 	// leaving no extras at all.
 	for m := range ours {
-		_, ok := qrdbsdk.QUICSealedWindowAllowlist[m]
+		_, ok := qrdbserver.QUICSealedWindowAllowlist[m]
 		assert.True(t, ok, "unexpected quicbaas-only qrdb-quic bridge allowlist method %q", m)
 	}
 }
@@ -292,7 +292,7 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 // extras are exactly the documented quicbaas-native tool names.
 func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 	ours := MCPAllowlist()
-	canonical := qrdbsdk.MCPSealedWindowAllowlist
+	canonical := qrdbserver.MCPSealedWindowAllowlist
 
 	// As on every other transport, the trust-minting ceremony verbs are
 	// withheld (StrictCeremonyExclusions).
