@@ -1038,6 +1038,46 @@ func (r *e2eContainerRuntime) Exec(ctx context.Context, containerID string, spec
 	return result, nil
 }
 
+// TestE2EContainerRuntime_TheForgeCredentialHelperReadsTheMountedToken
+// runs the forge credential helper the publish step configures (the same
+// three -c values sdlc's credentialHelperArgs builds) through Exec, and
+// proves `git credential fill` answers with the token the runner mounted on
+// the credential tier, not with anything from the host's git config.
+func TestE2EContainerRuntime_TheForgeCredentialHelperReadsTheMountedToken(t *testing.T) {
+	credDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(credDir, "forge-token"), []byte("token-xyz"), 0o600))
+
+	rt := newE2EContainerRuntime()
+	rt.containers["c1"] = &e2eContainer{
+		hostDir:      t.TempDir(),
+		checkoutRoot: "/workspace",
+		mounts: []orchestration.ContainerMount{
+			{Source: credDir, Target: orchestration.WorkspaceCredentialDir},
+		},
+	}
+
+	helper := "!f(){ echo username=x-access-token; echo \"password=$(cat " +
+		orchestration.WorkspaceForgeCredentialFile + ")\"; }; f"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := rt.Exec(ctx, "c1", &orchestration.ExecSpec{
+		WorkDir: "/workspace",
+		Cmd: []string{
+			"git",
+			"-c", "credential.helper=",
+			"-c", "credential.useHttpPath=true",
+			"-c", "credential.https://forge.test/o/r.helper=" + helper,
+			"credential", "fill",
+		},
+		Env:   map[string]string{"GIT_TERMINAL_PROMPT": "0"},
+		Stdin: []byte("protocol=https\nhost=forge.test\npath=o/r\n\n"),
+	})
+	require.NoError(t, err)
+	require.Zero(t, res.ExitCode, res.Stderr)
+	require.Contains(t, res.Stdout, "username=x-access-token")
+	require.Contains(t, res.Stdout, "password=token-xyz")
+}
+
 // commandsRun renders every command the runner ran in a container.
 func (r *e2eContainerRuntime) commandsRun() []string {
 	r.mu.Lock()
