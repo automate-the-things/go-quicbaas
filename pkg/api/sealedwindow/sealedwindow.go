@@ -105,9 +105,8 @@ const (
 	VerbQuorumBegin  Verb = "quorum-begin"
 	VerbQuorumSubmit Verb = "quorum-submit"
 
-	VerbCeremonyInitialize       Verb = "ceremony-initialize"
-	VerbCeremonySignCSR          Verb = "ceremony-sign-csr"
-	VerbCeremonyEnrollExtOfficer Verb = "ceremony-enroll-external-officer"
+	VerbCeremonyInitialize Verb = "ceremony-initialize"
+	VerbCeremonySignCSR    Verb = "ceremony-sign-csr"
 
 	// VerbBarrierClusterUnseal clears a cluster-wide seal of the node
 	// barrier. It is AuthenticatedOnly: in the sealed window, never exempt
@@ -203,15 +202,14 @@ const (
 	subBarrierRecoveryRecover    byte = 0x0E
 	subBarrierRootToken          byte = 0x11
 
-	subCeremonyInitialize            byte = 0x01
-	subCeremonyStatus                byte = 0x02
-	subCeremonyClaimCertBegin        byte = 0x03
-	subCeremonyClaimCertComplete     byte = 0x04
-	subCeremonyBeginClaimShare       byte = 0x05
-	subCeremonySignCSR               byte = 0x06
-	subCeremonyListOfficers          byte = 0x07
-	subCeremonyEnrollExternalOfficer byte = 0x08
-	subCeremonyCompleteClaimShare    byte = 0x09
+	subCeremonyInitialize         byte = 0x01
+	subCeremonyStatus             byte = 0x02
+	subCeremonyClaimCertBegin     byte = 0x03
+	subCeremonyClaimCertComplete  byte = 0x04
+	subCeremonyBeginClaimShare    byte = 0x05
+	subCeremonySignCSR            byte = 0x06
+	subCeremonyListOfficers       byte = 0x07
+	subCeremonyCompleteClaimShare byte = 0x09
 )
 
 // Verbs is the canonical verb list in stable derivation order (identical to
@@ -232,13 +230,12 @@ var Verbs = []Verb{
 	VerbCeremonyInitialize,
 	VerbCeremonySignCSR,
 	VerbBarrierClusterUnseal,
-	VerbCeremonyEnrollExtOfficer,
 }
 
 // StrictCeremonyExclusions names the canonical verbs quicbaas withholds from
 // its sealed window on EVERY transport, mapped to the reason. qrdb allowlists
 // ceremony initialize and sign-csr (it withdrew external officer enrollment
-// itself in v0.25); quicbaas withholds all three (owner decision — adopt go-xkms's strict
+// itself in v0.25, and quicbaas dropped it at v0.58.7); quicbaas withholds both (owner decision — adopt go-xkms's strict
 // model).
 //
 // The verbs keep their full entries in Table so the quicbaas table still
@@ -256,8 +253,6 @@ var StrictCeremonyExclusions = map[Verb]string{
 		"Runs in-process during `quicbaasd init`.",
 	VerbCeremonySignCSR: "issues a certificate from the ceremony CA. Requires the SO PIN and " +
 		"an already-enrolled operator, so it stays authenticated and authorized.",
-	VerbCeremonyEnrollExtOfficer: "writes an officer trust record and seals a Shamir share to an " +
-		"operator-supplied public key; enrolling an attacker-controlled key pre-auth subverts the quorum.",
 }
 
 // Excluded reports whether v is withheld from the quicbaas sealed window by
@@ -421,17 +416,6 @@ var Table = map[Verb]Names{
 		QRDBQUIC:          []string{"barrier.ClusterUnseal"},
 		MCP:               []string{"qrdb_barrier_cluster_unseal"},
 		AuthenticatedOnly: true,
-	},
-
-	// EXCLUDED by StrictCeremonyExclusions (see VerbCeremonyInitialize).
-	// REST serves this verb at /v1/init/enroll-external-officer (mounted at
-	// the quicbaas router root) plus its /api/v1/init mirror; quicbaas also
-	// carries it on its native QUIC opcode surface and the qrdb-quic bridge.
-	VerbCeremonyEnrollExtOfficer: {
-		REST:     []string{"/v1/init/enroll-external-officer", "/api/v1/init/enroll-external-officer"},
-		GRPC:     []string{"CeremonyEnrollExternalOfficer"},
-		QUIC:     []QUICOp{{Opcode: opCeremony, SubOp: subCeremonyEnrollExternalOfficer}},
-		QRDBQUIC: []string{"ceremony.EnrollExternalOfficer"},
 	},
 }
 
