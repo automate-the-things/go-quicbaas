@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
+	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/measurementlogtest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 )
 
@@ -96,7 +97,7 @@ func TestAppraiseLaunchLog(t *testing.T) {
 // chainedLog numbers and chains entries the way the node's log does.
 func chainedLog(t *testing.T, entries []orchestration.MeasurementLogEntry) []orchestration.MeasurementLogEntry {
 	t.Helper()
-	out := orchestration.ChainMeasurementLog(entries)
+	out := measurementlogtest.ChainMeasurementLog(entries)
 	if err := orchestration.VerifyMeasurementLog(out); err != nil {
 		t.Fatalf("VerifyMeasurementLog: %v", err)
 	}
