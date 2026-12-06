@@ -23,7 +23,7 @@
  *     asserted in the dialog and annotated `refused`.
  *     Both refusals count only when the daemon answered the request the
  *     click sent (POST /api/v1/messaging/channels, POST
- *     /api/v1/messaging/publish/{channel}) non-2xx and the dialog shows its
+ *     /api/v1/messaging/publish/{channel}) 501 or 503 and the dialog shows its
  *     error message (fixtures/refusal.ts); success needs a 2xx answer.
  *  7. Delete — the confirmation dialog, then the row is gone.
  *
@@ -53,7 +53,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -178,7 +178,7 @@ test.describe.serial('Async > Messaging — create, publish to and delete a chan
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create channel:' });
     await expect(failure.or(page.getByText(`Channel "${NAME}" created.`)).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure);
+      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
@@ -229,7 +229,7 @@ test.describe.serial('Async > Messaging — create, publish to and delete a chan
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Publish failed:' });
     await expect(published.or(failure).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure);
+      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
       test.info().annotations.push({
         type: 'refused',
         description: `The server refused the publish: ${message}`,

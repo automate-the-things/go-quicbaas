@@ -11,12 +11,12 @@
  *   4. Creating a namespace (dim 4, euclidean) closes the dialog, shows the
  *      created toast and lists a card with "dim 4" and "euclidean" (or the
  *      server's refusal in the dialog). The refusal counts only when the
- *      daemon answered POST /api/v1/vector/namespaces non-2xx and the dialog
+ *      daemon answered POST /api/v1/vector/namespaces 501 or 503 and the dialog
  *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
  *   5. Clicking the card selects it into the search panel's Namespace select.
  *   6. Searching with an empty query shows "Enter a search query."; a real
  *      query must reach the daemon: a 2xx answer with n results shows
- *      "Results (n)" (or "No results." when n is 0) and no error; a non-2xx
+ *      "Results (n)" (or "No results." when n is 0) and no error; a 501 or 503
  *      answer counts only when the search card shows its error message
  *      (fixtures/refusal.ts).
  *   7. Delete asks for confirmation, shows the deleted toast and removes the card.
@@ -46,7 +46,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -189,7 +189,7 @@ test.describe.serial('Data > Vectors — create, select, search and delete a nam
     const created = page.getByText(`Namespace "${NAME}" created.`, { exact: true });
     await expect(failure.or(created).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure);
+      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
@@ -240,7 +240,7 @@ test.describe.serial('Data > Vectors — create, select, search and delete a nam
 
     let outcome: string;
     if (!resp.ok()) {
-      outcome = `The search was refused: ${await expectDaemonRefusal(resp, error)}`;
+      outcome = `The search was refused: ${await expectDaemonRefusal(resp, error, SUBSYSTEM_UNAVAILABLE)}`;
     } else {
       expectDaemonSuccess(resp);
       await expect(error).toHaveCount(0);
