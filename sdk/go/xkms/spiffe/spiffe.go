@@ -81,7 +81,6 @@ var (
 	ErrTrustDomainEmpty      = xkmsspiffe.ErrTrustDomainEmpty
 	ErrTrustDomainCharacters = xkmsspiffe.ErrTrustDomainCharacters
 	ErrTrustDomainTooLong    = xkmsspiffe.ErrTrustDomainTooLong
-	ErrTrustDomainMismatch   = xkmsspiffe.ErrTrustDomainMismatch
 	ErrSchemeInvalid         = xkmsspiffe.ErrSchemeInvalid
 	ErrSegmentEmpty          = xkmsspiffe.ErrSegmentEmpty
 	ErrSegmentDotted         = xkmsspiffe.ErrSegmentDotted
