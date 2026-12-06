@@ -107,6 +107,20 @@ func TestEmbeddedRAG_QueryIsTheSharedQuery(t *testing.T) {
 	assert.Equal(t, 45, got.Citations[0].EndLine)
 }
 
+// TestEmbeddedRAG_NegativeMinScoreIsRefused checks that a non-zero MinScore
+// counts as set without MinScoreSet, as over gRPC and REST, so an out-of-range
+// value is refused instead of silently becoming the default.
+func TestEmbeddedRAG_NegativeMinScoreIsRefused(t *testing.T) {
+	var search service.SearchSimilarRequest
+	m := ragBackends(&search)
+
+	_, err := newRAGTransport(t, m).Request(context.Background(), ragServiceName, "Query", &rag.QueryRequest{
+		Query: "connection pooling", Namespace: "code", TopK: 4, MinScore: -0.1,
+	})
+	require.Error(t, err)
+	assert.Equal(t, service.SearchSimilarRequest{}, search, "the search backend must not be called")
+}
+
 func TestEmbeddedRAG_BuildContextIsTheSharedBuildContext(t *testing.T) {
 	in := []rag.ResultInput{
 		{Content: "func main() {}", Score: 0.92, Metadata: map[string]string{"file_path": "main.go", "start_line": "1", "end_line": "20"}},
