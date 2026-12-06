@@ -606,7 +606,7 @@ func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := h.commitBlob(r.Context(), name, digest, body); err != nil {
-			writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
+			h.writeCommitError(w, r, err)
 			return
 		}
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/%s", name, digest))
@@ -723,7 +723,7 @@ func (h *OCIDistHandlers) putUpload(w http.ResponseWriter, r *http.Request) {
 	err := h.commitBlob(r.Context(), sess.name, digest, buf)
 	h.inFlight.Add(-int64(len(buf)))
 	if err != nil {
-		writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
+		h.writeCommitError(w, r, err)
 		return
 	}
 	w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/%s", sess.name, digest))
@@ -739,9 +739,37 @@ func (h *OCIDistHandlers) commitBlob(ctx context.Context, name, digest string, c
 	want := strings.TrimPrefix(digest, "sha256:")
 	got := sha256.Sum256(content)
 	if hex.EncodeToString(got[:]) != want {
-		return &MessageError{Msg: fmt.Sprintf("digest mismatch: claimed %s, computed sha256:%x", digest, got)}
+		return &DigestMismatchError{Claimed: digest, Computed: "sha256:" + hex.EncodeToString(got[:])}
 	}
 	return h.backend.PutBlob(ctx, name, digest, content)
+}
+
+// DigestMismatchError reports uploaded content whose sha256 differs from
+// the digest the client claimed.
+type DigestMismatchError struct {
+	Claimed  string
+	Computed string
+}
+
+func (e *DigestMismatchError) Error() string {
+	return fmt.Sprintf("digest mismatch: claimed %s, computed %s", e.Claimed, e.Computed)
+}
+
+// writeCommitError answers a failed blob commit: a digest mismatch or a
+// malformed digest is 400 DIGEST_INVALID, and anything else is a server
+// error whose backend detail is logged, not sent.
+func (h *OCIDistHandlers) writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
+	var mismatch *DigestMismatchError
+	var badDigest ociregistry.InvalidDigestError
+	switch {
+	case errors.As(err, &mismatch):
+		writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", mismatch.Error())
+	case errors.As(err, &badDigest):
+		writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", "invalid digest")
+	default:
+		h.logger.Error("registry blob commit failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", "internal server error")
+	}
 }
 
 // deleteUpload cancels an in-progress upload (spec § cancelling an

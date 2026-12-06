@@ -544,6 +544,39 @@ func TestOCIDist_BlobMonolithicDigestMismatch(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "DIGEST_INVALID")
 }
 
+// A backend failure while storing an uploaded blob is a server error with
+// a fixed message on both the monolithic and the chunked path, not a 400
+// DIGEST_INVALID carrying the backend's text (Codex round 15 P1).
+func TestOCIDist_BlobCommitStorageFailureIs500(t *testing.T) {
+	const sentinel = "backend disk full at /var/secret"
+	backend := newFakeOCIBackend()
+	backend.failPut = &MessageError{Msg: sentinel}
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+	blob := []byte("layer")
+
+	rec := do(router, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+sha256Of(blob), blob, nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "DIGEST_INVALID")
+	assert.NotContains(t, rec.Body.String(), sentinel)
+
+	id := startUploadFor(t, router, "apps/web")
+	rec = do(router, http.MethodPatch, "/v2/apps/web/blobs/uploads/"+id, blob, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	rec = do(router, http.MethodPut, "/v2/apps/web/blobs/uploads/"+id+"?digest="+sha256Of(blob), nil, nil)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "DIGEST_INVALID")
+	assert.NotContains(t, rec.Body.String(), sentinel)
+
+	// A real mismatch on the chunked path is still DIGEST_INVALID.
+	backend.failPut = nil
+	id = startUploadFor(t, router, "apps/web")
+	rec = do(router, http.MethodPatch, "/v2/apps/web/blobs/uploads/"+id, blob, nil)
+	require.Equal(t, http.StatusAccepted, rec.Code)
+	rec = do(router, http.MethodPut, "/v2/apps/web/blobs/uploads/"+id+"?digest="+sha256Of([]byte("other")), nil, nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "DIGEST_INVALID")
+}
+
 func startUploadFor(t *testing.T, router http.Handler, name string) string {
 	t.Helper()
 	rec := do(router, http.MethodPost, "/v2/"+name+"/blobs/uploads/", nil, nil)
