@@ -22,8 +22,8 @@
  *     "Claim failed:" (annotated `refused`).
  *     Both refusals count only when the daemon answered the request the
  *     click sent (POST /api/v1/orchestrator/tasks, POST
- *     /api/v1/orchestrator/tasks/{id}/claim) 501 or 503 and the view shows its
- *     error message (fixtures/refusal.ts); success needs a 2xx answer.
+ *     /api/v1/orchestrator/tasks/{id}/claim) 503 "orchestrator service not
+ *     available" and the view shows that message (fixtures/refusal.ts); success needs a 2xx answer.
  *  6. Complete — "Task marked complete".
  *  7. Kanban — the card shows under "Kanban layout"; back to "Table layout".
  *  8. Open — clicking the row routes to #/tasks/<id> with the "Task" heading.
@@ -59,7 +59,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, ORCHESTRATOR_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -188,7 +188,7 @@ test.describe.serial('Orchestrator > Tasks — create, search, claim, complete a
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create task:' });
     await expect(created.or(failure).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
+      const message = await expectDaemonRefusal(resp, failure, ORCHESTRATOR_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
@@ -227,7 +227,7 @@ test.describe.serial('Orchestrator > Tasks — create, search, claim, complete a
     const failed = page.getByText(/^Claim failed:/);
     await expect(claimed.or(failed).first()).toBeVisible();
     if (await failed.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failed, SUBSYSTEM_UNAVAILABLE);
+      const message = await expectDaemonRefusal(resp, failed, ORCHESTRATOR_UNAVAILABLE);
       claimRefused = true;
       test.info().annotations.push({
         type: 'refused',

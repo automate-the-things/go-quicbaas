@@ -16,8 +16,8 @@
  *     with a file chosen and the key cleared, "Object key is required.".
  *  3. Upload — key `e2e-obj-<ts>/hello.txt`; the uploaded toast and the row.
  *     The PUT /api/v1/objects/{key} the click sends must be answered 2xx. A
- *     refusal counts only when the daemon answered it 501 or 503 and the dialog
- *     shows the daemon's error message (fixtures/refusal.ts); it is annotated
+ *     refusal counts only when the daemon answered it 503 "object storage
+ *     service not available" and the dialog shows that message (fixtures/refusal.ts); it is annotated
  *     `refused` and the row tests return. An error alert after a 2xx answer,
  *     or no request at all, fails.
  *  4. Prefix filter — the test prefix keeps the row; an unknown prefix shows
@@ -53,7 +53,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, OBJECTS_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -189,7 +189,7 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const failure = dialog.locator('.alert.alert-error');
     await expect(uploaded.or(failure).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
+      const message = await expectDaemonRefusal(resp, failure, OBJECTS_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',

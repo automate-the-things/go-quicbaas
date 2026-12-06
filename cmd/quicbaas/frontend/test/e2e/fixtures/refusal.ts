@@ -10,17 +10,26 @@
  * before the click, awaits it after (a request that was never sent fails
  * through the wait's timeout), and hands the response to
  * `expectDaemonRefusal`, which requires a non-2xx answer carrying one of the
- * endpoint's expected statuses (the caller's `allowed` list, for example
- * SUBSYSTEM_UNAVAILABLE: 501 not compiled, 503 not configured) whose error
- * message the alert shows. Any other status (a 400 from a client
- * serialization bug, a 401, a 404, a 500) fails instead of counting as a
- * refusal. The success path calls `expectDaemonSuccess`.
+ * endpoint's own (status, error message) pairs (the caller's `expected`
+ * list, for example VECTOR_UNAVAILABLE: 503 "vector service not available"),
+ * and that the alert shows that message. Any other answer (a 400 from a
+ * client serialization bug, a 401, a 404, the right status with another
+ * message) fails instead of counting as a refusal. The success path calls `expectDaemonSuccess`.
  */
 
 import { expect, type Locator, type Response } from '@playwright/test';
-import { checkRefusalStatus } from './refusal_status.ts';
+import { checkRefusal, type ExpectedRefusal } from './refusal_status.ts';
 
-export { SUBSYSTEM_UNAVAILABLE } from './refusal_status.ts';
+export {
+  type ExpectedRefusal,
+  ACCOUNTS_UNAVAILABLE,
+  MESSAGING_UNAVAILABLE,
+  OBJECTS_UNAVAILABLE,
+  SCHEDULER_UNAVAILABLE,
+  ORCHESTRATOR_UNAVAILABLE,
+  TIMESERIES_UNAVAILABLE,
+  VECTOR_UNAVAILABLE,
+} from './refusal_status.ts';
 
 // respondsTo matches the response to a request with the given method whose
 // URL path equals `path` (a string) or matches it (a RegExp). The query string
@@ -57,15 +66,15 @@ async function daemonErrorMessage(resp: Response): Promise<string> {
 export async function expectDaemonRefusal(
   resp: Response,
   alert: Locator,
-  allowed: readonly number[],
+  expected: ExpectedRefusal,
 ): Promise<string> {
   const what = `${resp.request().method()} ${new URL(resp.url()).pathname}`;
   expect(
     resp.ok(),
     `${what} answered ${resp.status()}, yet the view shows an error: the client failed after a successful answer`,
   ).toBe(false);
-  checkRefusalStatus(what, resp.status(), allowed);
   const message = await daemonErrorMessage(resp);
+  checkRefusal(what, resp.status(), message, expected);
   await expect(alert, `the alert shows the daemon's error for ${what} (${resp.status()})`).toContainText(message);
   return `${what} answered ${resp.status()}: ${message}`;
 }

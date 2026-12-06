@@ -11,8 +11,9 @@
  *   4. Writing a point (value 42.5, tags {"e2e":"<ts>"}) shows
  *      "Data point written.", closes the dialog and lists the metric (or the
  *      server's refusal in the dialog). The refusal counts only when the
- *      daemon answered POST /api/v1/timeseries/write 501 or 503 and the dialog
- *      shows its error message (fixtures/refusal.ts); success needs a 2xx.
+ *      daemon answered POST /api/v1/timeseries/write 501 "timeseries support
+ *      not compiled - build with -tags timeseries" or 500 "timeseries service
+ *      not available" and the dialog shows that message (fixtures/refusal.ts); success needs a 2xx.
  *   5. The query card, with Start/End five minutes either side of the write,
  *      is re-run (bounded, 15 s) until the results show the 42.5 point with
  *      its e2e tag; "No data points found" fails. Each query must answer
@@ -48,7 +49,7 @@
 import { test, expect, type Page, type Response } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
 import { cleanupSeriesIfWritten } from './fixtures/timeseries_cleanup.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, TIMESERIES_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -223,7 +224,7 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     const written = page.getByText('Data point written.', { exact: true });
     await expect(failure.or(written).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
+      const message = await expectDaemonRefusal(resp, failure, TIMESERIES_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
