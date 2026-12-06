@@ -18,9 +18,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -576,6 +578,8 @@ func TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential(t *testing.T) {
 	secondCert, err := os.ReadFile(banner.CertPath)
 	require.NoError(t, err)
 	assert.NotEqual(t, firstCert, secondCert, "the delivered certificate must be the reissued one")
+	_, err = tls.LoadX509KeyPair(banner.CertPath, banner.KeyPath)
+	require.NoError(t, err, "the delivered key must match the reissued certificate")
 
 	admin, err = c.identityStore.GetUser(ctx, qrdbsdk.SystemTenantID, srv.bootstrapAdminUserID)
 	require.NoError(t, err)
@@ -596,6 +600,39 @@ func TestFirstBootBootstrap_ReEntryReissuesTheAdminCredential(t *testing.T) {
 	_, err = factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, iam.MTLSSPKICredentialKey(oldCert))
 	require.ErrorAs(t, err, new(*qrdbsdk.FactorRevokedError), "the superseded certificate must not resolve for login")
 	requireActiveCertFactor(t, factors, cert)
+}
+
+func TestFirstBootBootstrap_CSRRetryRemovesTheStaleGeneratedKey(t *testing.T) {
+	// A generated-key boot wrote admin.crt and admin.key and stopped before
+	// the grant. The retry signs the operator's CSR instead: it must not leave
+	// the generated key beside the CSR-signed certificate.
+	srv, c, _, _ := bootOnceAndDropTheGrant(t)
+	ctx := context.Background()
+	keyPath := filepath.Join(srv.config.Storage.DataDir, adminBundleDirName, adminKeyFileName)
+	_, err := os.Stat(keyPath)
+	require.NoError(t, err, "the generated-key boot must have written admin.key")
+
+	csrPath, operatorKeyPEM := writeTestAdminCSRWithKey(t, t.TempDir())
+	srv.config.Auth.BootstrapAdminCSRPath = csrPath
+
+	var banner adminEnrollmentBanner
+	restore := captureFirstBootBanner(t, &banner)
+	defer restore()
+
+	require.NoError(t, srv.firstBootBootstrap(ctx, c), "the CSR retry must complete")
+	require.NotEmpty(t, banner.CertPath)
+	assert.Empty(t, banner.KeyPath, "the CSR retry delivers no private key")
+	_, err = os.Stat(keyPath)
+	require.True(t, os.IsNotExist(err), "the stale generated admin.key must be removed, got %v", err)
+
+	certPEM, err := os.ReadFile(banner.CertPath)
+	require.NoError(t, err)
+	_, err = tls.X509KeyPair(certPEM, operatorKeyPEM)
+	require.NoError(t, err, "admin.crt must be the certificate for the operator's key")
+
+	after, err := c.adminManager.ListAssignments(ctx, iam.ListAdminAssignmentsOptions{ActiveOnly: true})
+	require.NoError(t, err)
+	assert.Len(t, after, 1, "the CSR retry completes with the grant")
 }
 
 // requireActiveCertFactor asserts cert resolves to an active mtls factor by

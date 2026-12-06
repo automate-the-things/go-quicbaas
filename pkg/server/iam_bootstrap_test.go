@@ -794,6 +794,15 @@ func (s *recordingInviteStore) Create(
 // the operator whose key never reaches the daemon.
 func writeTestAdminCSR(t *testing.T, dir string) string {
 	t.Helper()
+	path, _ := writeTestAdminCSRWithKey(t, dir)
+	return path
+}
+
+// writeTestAdminCSRWithKey writes an admin CSR into dir and returns its path
+// and the operator-held private key, PEM-encoded, so a test can load the
+// signed certificate against the key that never touched the server.
+func writeTestAdminCSRWithKey(t *testing.T, dir string) (string, []byte) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
@@ -803,5 +812,7 @@ func writeTestAdminCSR(t *testing.T, dir string) string {
 	csrPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
 	path := filepath.Join(dir, "admin.csr")
 	require.NoError(t, os.WriteFile(path, csrPEM, 0o600))
-	return path
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }

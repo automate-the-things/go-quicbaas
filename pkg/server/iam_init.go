@@ -1597,7 +1597,11 @@ type adminEnrollmentBanner struct {
 // generate-and-distribute path, the private key) first-boot issued into
 // <data-dir>/admin so the operator can collect it. It returns the banner
 // describing what was written; when no certificate was issued the banner is
-// empty and nothing is written.
+// empty and nothing is written. A bundle without a private key (the CSR-sign
+// and adopted-certificate paths) removes any admin.key an earlier
+// generated-key boot left in the directory, so a retry never publishes the new
+// certificate beside an obsolete key; a failure to remove it fails the boot
+// before the grant.
 func (s *Server) writeAdminBundle(result *qrdbsdk.FirstBootResult) (adminEnrollmentBanner, error) {
 	var banner adminEnrollmentBanner
 	if result == nil || len(result.AdminCertPEM) == 0 {
@@ -1631,9 +1635,16 @@ func (s *Server) writeAdminBundle(result *qrdbsdk.FirstBootResult) (adminEnrollm
 
 	// AdminKeyPEM is nil for the CSR-sign path (Path B) and for an adopted
 	// certificate (Path C) — the admin kept their key and there is nothing here
-	// to distribute. On Path A it holds the keypair go-xkms generated.
+	// to distribute. On Path A it holds the keypair go-xkms generated. A
+	// keyless bundle removes the key an earlier generated-key boot wrote, which
+	// no longer matches admin.crt.
+	keyPath := filepath.Join(dir, adminKeyFileName)
+	if len(result.AdminKeyPEM) == 0 {
+		if err := os.Remove(keyPath); err != nil && !os.IsNotExist(err) {
+			return banner, &FirstBootBootstrapError{Op: "remove stale " + keyPath, Cause: err}
+		}
+	}
 	if len(result.AdminKeyPEM) > 0 {
-		keyPath := filepath.Join(dir, adminKeyFileName)
 		if err := os.WriteFile(keyPath, result.AdminKeyPEM, 0o600); err != nil {
 			return banner, &FirstBootBootstrapError{Op: "write " + keyPath, Cause: err}
 		}
