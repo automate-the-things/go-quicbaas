@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -163,7 +164,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 		t.Fatalf("runs = %d, want 1", len(fake.runs))
 	}
 	spec := fake.runs[0]
-	if spec.Name != "qbsvc-acme-web-b" || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
+	if spec.Name != serviceContainerName(svc) || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
 		t.Fatalf("spec name/image = %q %q %q", spec.Name, spec.Image, spec.ImageDigest)
 	}
 	if want := []string{"53:53/udp", "8080:8080"}; !reflect.DeepEqual(spec.Ports, want) {
@@ -180,11 +181,24 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	if err := l.Halt(context.Background(), svc); err != nil {
 		t.Fatalf("Halt of a gone container: %v", err)
 	}
-	if fake.stopped[0] != "qbsvc-acme-web-b" || fake.removed[len(fake.removed)-1] != "qbsvc-acme-web-b" {
+	if name := serviceContainerName(svc); fake.stopped[0] != name || fake.removed[len(fake.removed)-1] != name {
 		t.Fatalf("halt stopped %v removed %v", fake.stopped, fake.removed)
 	}
-	if got := serviceContainerName(&serviceplane.Service{Tenant: "acme", Name: "web"}); got != "qbsvc-acme-web-live" {
+	if got := serviceContainerName(&serviceplane.Service{Tenant: "acme", Name: "web"}); !strings.HasPrefix(got, "qbsvc-") || !strings.HasSuffix(got, "-live") {
 		t.Fatalf("unslotted name = %q", got)
+	}
+}
+
+// TestServiceContainerName_HyphensDoNotCollide: tenant/name pairs that join
+// to the same hyphenated text still name different containers.
+func TestServiceContainerName_HyphensDoNotCollide(t *testing.T) {
+	a := serviceContainerName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"})
+	b := serviceContainerName(&serviceplane.Service{Tenant: "a", Name: "b-c", Slot: "a"})
+	if a == b {
+		t.Fatalf("a-b/c and a/b-c share the container name %q", a)
+	}
+	if again := serviceContainerName(&serviceplane.Service{Tenant: "a-b", Name: "c", Slot: "a"}); again != a {
+		t.Fatalf("the same service named %q then %q", a, again)
 	}
 }
 
