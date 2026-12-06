@@ -18,8 +18,17 @@
 # job is. Another tree (main moved, a queue entry built on earlier entries)
 # or a failed read proves nothing: every job runs. Integration, which a PR
 # runs only under ci:full, still runs in the queue unless that PR's ci:full
-# run proved the same tree. The template's gitleaks job (part (2)) is not
-# taken here. testdata/merge-queue-proof-tests.py runs the step and the gate.
+# run proved the same tree. testdata/merge-queue-proof-tests.py runs the step
+# and the gate.
+# go-quicbaas (not a template rule): on a self-hosted runner every job that
+# builds an image (lint, lint-secure-analyzer, lint-vet, image, unit,
+# coverage, unit-pass, lint-gates, integration) first creates a
+# docker-container buildx builder under ci.slice, `Create the ci.slice image
+# builder (self-hosted)`, and removes it last under always();
+# scripts/ci-buildx-builder.sh. Under dockerd's default builder a build's RUN
+# steps sat outside ci.slice, which bounds every other CI container. A
+# GitHub-hosted runner skips both steps.
+# v1.80 gitleaks (#3021): the template's PR-diff secret scan job, CI Gate class diff.
 # v1.73, v1.76 and v1.77 (delta port, as go-luks2 #535 took them; the
 # CUSTOMIZE blocks, the docs-only.sh step and the #2427 event rule are kept):
 # v1.77 (owner order 2026-12-02 21:45Z via the Tenant Agent): the toolchain
@@ -1908,6 +1917,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2064,6 +2084,10 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
   # CUSTOMIZE (#3000): the secure-analyzer passes and their self-test, split
   # out of make lint, one matrix leg each, in parallel beside the lint job.
   # CI Gate needs this job; with lint and lint-vet it runs all of make lint.
@@ -2137,6 +2161,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2174,6 +2209,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # CUSTOMIZE (#3000): the go vet passes (vet-integration) split out of make
   # lint, one matrix leg each, in parallel beside the lint job. CI Gate needs
@@ -2248,6 +2287,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2285,6 +2335,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # v1.21: every stage runs in the project's own devcontainer image and no
   # other (ci-standard.md §2, devcontainer.md §7). One image job (Company Agent
@@ -2403,6 +2457,17 @@ jobs:
       - name: Validate the merge result, not the head alone
         run: .github/scripts/ci-merge-base.sh "${{ github.event_name }}" "${{ github.base_ref }}" "${{ github.event.pull_request.base.sha }}"
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the toolchain image from the registry cache first, so
       # make docker-build builds the integration image alone.
       - name: Pull the toolchain image from the registry cache
@@ -2461,6 +2526,10 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
           docker image rm "$IT_IMAGE" || true
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # The -race unit run with coverage, dealt over UNIT_SHARDS shards. `make
   # coverage-shard` weighs each package by its test files and deals them the
@@ -2559,6 +2628,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2606,6 +2686,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # Joins the unit shards' profiles and fails when total coverage is below
   # COVERAGE_THRESHOLD (testing-guidelines.md), with the same generated-code
@@ -2684,6 +2768,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2726,6 +2821,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # The rest of the test stage: the TEST_CHECKS validations, the Go SDK
   # (-race), the minimal, standard and lean tag passes and the tooling tests.
@@ -2818,6 +2917,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' && env.DOCS_ONLY != 'true' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
       # registry, falls through to the local build below.
       - name: Pull the toolchain image from the registry cache
@@ -2875,6 +2985,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # v1.80 (#3009): the aggregated context. It keeps the job id and the name
   # `Unit tests [checks, Go SDK, tag passes, tooling]`, so CI Gate and any
@@ -2995,6 +3109,17 @@ jobs:
           docker image prune --all --force
           df -h /
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ steps.probe.outputs.has_target == 'true' && runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       # v1.30 (fix 1): the registry cache first, then the toolchain image
       # alone (`make docker-build-toolchain`); this job never builds the
       # integration image.
@@ -3038,6 +3163,10 @@ jobs:
       - name: Tear down
         if: always()
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
+
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
 
   # Integration tests run in the integration image (ci-standard.md §2), as a
   # compose stack on the runner host started by `make integration-test`. The
@@ -3139,6 +3268,17 @@ jobs:
           umask 077
           : > "$RUNNER_TEMP/gomodauth.env"
 
+      # go-quicbaas: on a self-hosted runner the image builds of this job run
+      # in a docker-container builder created under ci.slice, as every CI
+      # container is; under dockerd's default builder they would escape it.
+      # A GitHub-hosted runner skips this and keeps the default builder.
+      # scripts/ci-buildx-builder.sh says why each driver opt is set.
+      - name: Create the ci.slice image builder (self-hosted)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          BUILDER_INDEX: ${{ strategy.job-index }}
+        run: scripts/ci-buildx-builder.sh create "$BUILDER_INDEX"
+
       - name: make integration-test (integration image)
         run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
@@ -3166,6 +3306,10 @@ jobs:
             echo "integration: stack teardown failed"
           docker image rm "$IT_IMAGE" || true
 
+      - name: Remove the ci.slice image builder (self-hosted)
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: scripts/ci-buildx-builder.sh rm
+
   # CUSTOMIZE: further stages run in the image job as steps of the same
   # shape (one `make` target in the toolchain image, `if: !cancelled()`). A
   # suite that needs its own runner or stack is a job of the integration
@@ -3189,6 +3333,76 @@ jobs:
   #              run: ref="$IT_REGISTRY/<repo>/it-image:$IT_IMAGE_TAG"
   # testdata/job-output-handoff-tests.py H1 to H5 holds the rule; run it
   # with a copy's path to check that copy.
+
+  # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
+  # the pull request, on its diff only. A leaked secret cannot be taken back
+  # once it is public, and the scan takes seconds. On a pull_request run it
+  # reads the commits the PR adds (the merge commit's second parent back to
+  # its first; the event's base and head when the checkout is not a merge),
+  # on a merge_group run the commits from the queue's base to its head,
+  # merges excluded (their content is in the commits scanned). A pinned
+  # gitleaks release is downloaded and its SHA-256 checked before it runs;
+  # a mismatch fails the job. Any finding fails it, with the secret redacted
+  # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
+  # root are read; a change to either is reviewed like code. Hosted on
+  # github.com, with a read-only token and no credentials persisted. CI Gate
+  # checks it as `diff`: required on pull_request and merge_group, skipped
+  # on every other event.
+  # go-quicbaas (#3021): runs-on is ubuntu-latest, which the template's
+  # expression gives on github.com (the runner rule, ci_runners_test.go),
+  # and the `if:` has no mq_skip term: the merge-queue proof is not ported.
+  gitleaks:
+    name: Gitleaks [pull request diff]
+    needs: [preflight]
+    runs-on: ubuntu-latest   # v1.80: hosted
+    if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's
+      # checksums file and the release asset digest, which agree.
+      GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install gitleaks (pinned, checksum checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tar.gz" "$url"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: gitleaks (the diff only)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = merge_group ]; then
+            base=$MQ_BASE head=$MQ_HEAD
+          elif git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            base=$(git rev-parse 'HEAD^1') head=$(git rev-parse 'HEAD^2')
+          else
+            base=$PR_BASE head=$PR_HEAD
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null || ! git cat-file -e "${head}^{commit}" 2>/dev/null; then
+            echo "::error::the diff's commits ($base..$head) are not in the checkout, so gitleaks cannot scan it"
+            exit 1
+          fi
+          echo "gitleaks: $(git rev-list --count --no-merges "$base..$head") commit(s) in $base..$head"
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --no-banner --redact --exit-code 1 \
+            --log-opts="--no-merges $base..$head" .
 
   # The single required check (devops.md §1). Every job above must appear in
   # BOTH the needs list and the results check — a gate that can pass vacuously
@@ -3233,7 +3447,7 @@ jobs:
     # Integration runs as package shards (test/integration/shard_packages.sh)
     # and gates: CI Gate needs every shard and checks the job as `full`; over
     # the matrix, needs.integration.result is failure if any shard fails.
-    needs: [preflight, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration]
+    needs: [preflight, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks]
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -3283,6 +3497,8 @@ jobs:
           QUEUE: ${{ github.event_name == 'merge_group' }}
           MQ_SKIP: ${{ needs.preflight.outputs.mq_skip }}
           MQ_PROOF: ${{ needs.preflight.outputs.mq_proof }}
+          # v1.80: gitleaks runs on pull_request and merge_group (a `diff` job).
+          DIFF_EVENT: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
           # v1.76: false only on a ci:full PR whose diff misses INTEGRATION_PATTERN.
           INTEGRATION_SEL: ${{ needs.preflight.outputs.integration_paths != 'false' }}
           PULL: ${{ github.event_name == 'pull_request' }}
@@ -3303,7 +3519,7 @@ jobs:
             case "${MQ_SKIP}" in *",$1,"*) return 0;; esac
             return 1
           }
-          check() { # <job> <result> <pr|code|scoped|full|nightly>
+          check() { # <job> <result> <pr|code|scoped|full|nightly|diff>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
@@ -3311,6 +3527,8 @@ jobs:
                   echo "SKIP $1 (tree proven by run ${PROOF})"
                 elif mqproven "$1"; then
                   echo "SKIP $1 (tree tested by pull_request run ${MQ_PROOF})"
+                elif [ "$3" = diff ] && [ "${DIFF_EVENT}" != true ]; then
+                  echo "SKIP $1 (pull_request and merge_group only)"
                 elif [ "$3" = code ] && [ "${DOCS_ONLY}" = true ]; then
                   echo "SKIP $1 (docs-only pull request)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
@@ -3353,4 +3571,6 @@ jobs:
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
           # v1.67: integration is the full tier (merge_group, main, ci:full).
           check integration "${{ needs.integration.result }}" full
+          # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
+          check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
