@@ -1303,15 +1303,6 @@ func (m *BackupManager) persistent() bool {
 	return !strings.EqualFold(m.config.StorageBackend, "mock")
 }
 
-// defaultCompression returns the compression the manager writes every
-// backup with.
-func (m *BackupManager) defaultCompression() CompressionType {
-	if m == nil || m.config == nil {
-		return ""
-	}
-	return m.config.DefaultCompression
-}
-
 // ValidateBackupID refuses a backup ID that is not a single path component:
 // "", ".", "..", any ID holding a slash or backslash, and any ID that
 // path.Clean would change. Keys are built with path.Join(prefix, id, ...),
