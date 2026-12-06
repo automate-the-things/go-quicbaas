@@ -259,6 +259,10 @@ func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, provid
 			if !strings.HasPrefix(key, prefix) {
 				return nil
 			}
+			// A released tombstone names no link.
+			if isReleasedLinkIndex(value) {
+				return nil
+			}
 			_, fullID := decodeTenantID(string(value))
 			entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
 			return nil

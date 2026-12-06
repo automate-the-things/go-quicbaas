@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -364,9 +365,17 @@ type linkIndexConditionalDeleter interface {
 	CompareAndDelete(ctx context.Context, key string, expected []byte) (deleted bool, err error)
 }
 
-// releasedLinkIndexPrefix marks an external index a failed create is
-// releasing; it never names a link.
+// releasedLinkIndexPrefix marks a released external index on a store without
+// a conditional delete. The marker is a tombstone that names no link: a read
+// treats it as absent, and a later link claims it with a compare-and-swap.
+// Nothing deletes it by key, so a release never races a new owner's claim.
 const releasedLinkIndexPrefix = "released:"
+
+// isReleasedLinkIndex reports whether an external index value is a released
+// tombstone rather than a link id.
+func isReleasedLinkIndex(value []byte) bool {
+	return bytes.HasPrefix(value, []byte(releasedLinkIndexPrefix))
+}
 
 // NewBackendFederationStorage constructs a persistent, per-tenant link store.
 func NewBackendFederationStorage(kv interfaces.KVStore) *BackendFederationStorage {
@@ -419,7 +428,7 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	// The store decides the external subject once: of two concurrent
 	// creates of one subject, only one reserves the index, and the other
 	// is refused before it writes anything.
-	stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(link.ID))
+	stored, err := s.reserveExternalIndex(ctx, extKey, link.ID)
 	if err != nil {
 		return err
 	}
@@ -453,9 +462,9 @@ func linkExternalExists(externalID string) error {
 
 // deleteExternalIndexIfOwned releases the external-id index at extKey only
 // while it names linkID, with the store's conditional delete or a guarded
-// swap; it never deletes the key unconditionally. A missing index, an index
-// naming another link, or a failed write leaves it as it is: a rollback never
-// removes an index another create wrote.
+// swap to a released tombstone; it never deletes the key unconditionally. A
+// missing index, an index naming another link, or a failed write leaves it
+// as it is: a rollback never removes an index another create wrote.
 func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) {
 	if s.reserver == nil {
 		return
@@ -464,14 +473,36 @@ func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Contex
 		_, _ = d.CompareAndDelete(ctx, extKey, []byte(linkID))
 		return
 	}
-	// Without a conditional delete, the index is first swapped to a marker
-	// only while it names this link: no guarded create can claim a key that
-	// holds the marker, so the delete that follows removes only the marker.
-	swapped, err := s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
-	if err != nil || !swapped {
-		return
+	// Without a conditional delete, the index is swapped to a tombstone only
+	// while it names this link, and the tombstone stays: reads treat it as
+	// absent and a later link claims it with a compare-and-swap, so there is
+	// no delete by key that could remove a new owner's index.
+	_, _ = s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
+}
+
+// reserveExternalIndex reserves the external index at extKey for linkID: a
+// guarded create of an absent key, or a compare-and-swap over a released
+// tombstone. An index naming a link is never taken over. A tombstone removed
+// between the create and the read is retried once with the guarded create.
+func (s *BackendFederationStorage) reserveExternalIndex(ctx context.Context, extKey, linkID string) (bool, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		stored, err := s.reserver.PutIfAbsent(ctx, extKey, []byte(linkID))
+		if err != nil || stored {
+			return stored, err
+		}
+		value, err := s.kv.Get(ctx, extKey)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				continue
+			}
+			return false, err
+		}
+		if !isReleasedLinkIndex(value) {
+			return false, nil
+		}
+		return s.reserver.CompareAndSwap(ctx, extKey, value, []byte(linkID))
 	}
-	_ = s.kv.Delete(ctx, extKey)
+	return false, nil
 }
 
 // GetLink decodes the tenant from the link id and reads the record.
@@ -520,6 +551,9 @@ func (s *BackendFederationStorage) resolveExternal(ctx context.Context, key, pro
 		}
 		return nil, err
 	}
+	if isReleasedLinkIndex(idData) {
+		return nil, ErrLinkNotFound
+	}
 	_, fullID := decodeTenantID(string(idData))
 	link, err := s.getRouted(ctx, fullID)
 	if err != nil {
@@ -539,8 +573,12 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 	// Only a not-found answer from the index may fall through to the legacy
 	// key: any other failure leaves the pair undecided, and treating it as
 	// free would let the write overwrite an occupied index entry.
-	if _, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
-		return true, nil
+	// A released tombstone names no link: the pair is free and the guarded
+	// reservation claims the tombstone.
+	if value, err := s.kv.Get(ctx, linkExternalIdxKey(providerID, externalID)); err == nil {
+		if !isReleasedLinkIndex(value) {
+			return true, nil
+		}
 	} else if !dberrors.IsNotFound(err) {
 		return false, err
 	}
