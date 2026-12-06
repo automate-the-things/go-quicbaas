@@ -189,17 +189,38 @@ func TestXKMSCAServicer_NoTenantBoundRefused(t *testing.T) {
 }
 
 func TestXKMSCAServicer_NoTrustDomainNeedsNoTenant(t *testing.T) {
-	a := newXKMSCAServicer(testca.New(t, "xkmsca-no-spiffe-ca"), "")
+	ca := &countingCA{TrustedCA: testca.New(t, "xkmsca-no-spiffe-ca")}
+	a := newXKMSCAServicer(ca, "")
 
-	resp, err := a.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+	// System issuance binds the system tenant explicitly.
+	resp, err := a.IssueCertificate(tenantctx.WithSystem(context.Background()), &xkmstransport.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
 		ValidityDays: 1,
 	})
 	if err != nil {
-		t.Fatalf("issue without a tenant or trust domain: %v", err)
+		t.Fatalf("system issue without a trust domain: %v", err)
 	}
 	if len(resp.CertificatePEM) == 0 {
 		t.Fatal("empty certificate")
+	}
+
+	// With no tenant bound at all, issuance is refused rather than run as
+	// the default tenant, and the CA is never called.
+	before := ca.calls.Load()
+	_, err = a.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+		CommonName:   "leaf.example.test",
+		ValidityDays: 1,
+	})
+	var tenantErr *XKMSCATenantError
+	if !stderrors.As(err, &tenantErr) {
+		t.Fatalf("expected *XKMSCATenantError for an unbound issue, got %T: %v", err, err)
+	}
+	var missing *tenantctx.MissingTenantError
+	if !stderrors.As(err, &missing) {
+		t.Fatalf("expected a tenantctx.MissingTenantError cause, got %v", err)
+	}
+	if got := ca.calls.Load(); got != before {
+		t.Fatalf("CA called %d times for a refused issue", got-before)
 	}
 
 	// A named tenant is still checked: nothing is stamped, but a foreign

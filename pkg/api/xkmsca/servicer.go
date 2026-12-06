@@ -288,13 +288,16 @@ func (a *xkmsCAServicer) signOptionsWithSPIFFE(profile string, validityDays int,
 // nothing is stamped.
 func (a *xkmsCAServicer) resolveTenant(ctx context.Context, op, requested string) (string, error) {
 	if requested == "" && a.spiffeTrustDomain == "" {
-		// Nothing to stamp and no tenant named, so no tenant is required. A
-		// tenant that is bound is still recorded as the issuing tenant, so
-		// the revoke binding lets that tenant revoke the certificate later.
-		if tenantID, err := tenantctx.FromContext(ctx, op); err == nil {
-			return tenantID, nil
+		// Nothing to stamp and no tenant named, but issuance still needs a
+		// bound tenant: an unbound call is refused rather than issued as the
+		// default tenant. System issuance binds tenantctx.WithSystem. The
+		// bound tenant is recorded as the issuing tenant, so the revoke
+		// binding lets that tenant revoke the certificate later.
+		tenantID, err := tenantctx.FromContext(ctx, op)
+		if err != nil {
+			return "", &XKMSCATenantError{Op: op, Err: err}
 		}
-		return "", nil
+		return tenantID, nil
 	}
 	tenantID, err := tenantctx.Target(ctx, op, requested)
 	if err != nil {

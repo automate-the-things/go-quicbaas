@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -52,7 +53,7 @@ func TestXKMSCAServicer_IssueCertificateHonoursAlgorithm(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newXKMSCAServicer(testca.New(t, "xkmsca-alg-"+tc.name+"-ca"), "")
-			resp, err := a.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+			resp, err := a.IssueCertificate(tenantctx.WithSystem(context.Background()), &xkmstransport.IssueCertificateRequest{
 				CommonName:   "alg-" + tc.name + ".example.test",
 				ValidityDays: 1,
 				Algorithm:    tc.algorithm,
@@ -79,7 +80,7 @@ func TestXKMSCAServicer_IssueCertificateRejectsUnknownAlgorithm(t *testing.T) {
 	ca := &countingCA{TrustedCA: testca.New(t, "xkmsca-alg-reject-ca")}
 	a := newXKMSCAServicer(ca, "")
 
-	_, err := a.IssueCertificate(context.Background(), &xkmstransport.IssueCertificateRequest{
+	_, err := a.IssueCertificate(tenantctx.WithSystem(context.Background()), &xkmstransport.IssueCertificateRequest{
 		CommonName: "alg-reject.example.test",
 		Algorithm:  "dsa",
 	})

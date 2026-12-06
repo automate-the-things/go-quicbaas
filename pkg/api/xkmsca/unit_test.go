@@ -21,6 +21,7 @@ import (
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	testca "github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
@@ -37,7 +38,7 @@ func TestNewXKMSCAServicer_NilCA(t *testing.T) {
 // zero-value servicer (nil CA) is sufficient and never panics.
 func TestXKMSCAServicer_ValidationErrors(t *testing.T) {
 	a := &xkmsCAServicer{}
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	t.Run("SignCSR nil request", func(t *testing.T) {
 		if _, err := a.SignCSR(ctx, nil); !stderrors.Is(err, ErrXKMSCANilRequest) {
@@ -100,7 +101,7 @@ func TestXKMSCAServicer_ValidationErrors(t *testing.T) {
 
 func TestXKMSCAServicer_GetCABundleRefusesUnsupportedFilters(t *testing.T) {
 	a := newXKMSCAServicer(testca.New(t, "xkmsca-bundle-filter-ca"), "")
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	for name, req := range map[string]*xkmstransport.GetCABundleRequest{
 		"store type": {StoreType: "tpm2"},
@@ -126,7 +127,7 @@ func TestXKMSCAServicer_GetCABundleRefusesUnsupportedFilters(t *testing.T) {
 func TestXKMSCAServicer_GetCACertificateHonoursIdentity(t *testing.T) {
 	const cn = "xkmsca-identity-ca"
 	a := newXKMSCAServicer(testca.New(t, cn), "")
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	t.Run("unknown identity", func(t *testing.T) {
 		resp, err := a.GetCACertificate(ctx, &xkmstransport.GetCACertificateRequest{Identity: "no-such-ca"})
