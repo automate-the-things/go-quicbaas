@@ -20,8 +20,8 @@
  *     the second does not. Refusal (no credential store): the dialog's error
  *     is non-empty, a `refused` annotation is recorded and the row tests
  *     return early. A refusal counts only when the daemon answered the
- *     POST /api/v1/agent-accounts 501 or 503 and the dialog shows its error
- *     message (fixtures/refusal.ts); a created account needs a 2xx answer.
+ *     POST /api/v1/agent-accounts 503 "account service unavailable" and the
+ *     dialog shows that message (fixtures/refusal.ts); a created account needs a 2xx answer.
  *  4. Search — the name narrows the count to "1 of N accounts"; an unknown
  *     name shows the no-match panel.
  *  5. Set default — switches the project default to the second account and
@@ -65,7 +65,7 @@
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, ACCOUNTS_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -170,9 +170,9 @@ async function createInDialog(page: Page, name: string): Promise<'created' | str
     expectDaemonSuccess(resp);
     return 'created';
   }
-  // A refusal counts only when the daemon answered the create 501 or 503 and
-  // the dialog shows its error message (fixtures/refusal.ts).
-  return expectDaemonRefusal(resp, errorLine, SUBSYSTEM_UNAVAILABLE);
+  // A refusal counts only when the daemon answered the create 503 "account
+  // service unavailable" and the dialog shows that message (fixtures/refusal.ts).
+  return expectDaemonRefusal(resp, errorLine, ACCOUNTS_UNAVAILABLE);
 }
 
 function recordRefusal(message: string): void {

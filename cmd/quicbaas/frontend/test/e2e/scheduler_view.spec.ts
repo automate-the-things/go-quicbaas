@@ -16,7 +16,8 @@
  *     status badge. A "Failed to create job:" refusal is asserted in the
  *     dialog and annotated `refused`; the row tests return. The refusal
  *     counts only when the daemon answered POST /api/v1/scheduler/jobs
- *     501 or 503 and the dialog shows its error message (fixtures/refusal.ts);
+ *     500 "scheduler service not available" and the dialog shows that
+ *     message (fixtures/refusal.ts);
  *     success needs a 2xx answer.
  *  4. Search — "Search scheduled jobs" narrows to the row; an unmatched string
  *     shows "No jobs match the search.".
@@ -56,7 +57,7 @@
 
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
-import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SCHEDULER_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -200,7 +201,7 @@ test.describe.serial('Async > Scheduler — create, pause, run and delete a sche
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create job:' });
     await expect(failure.or(page.getByText(`Job "${NAME}" created.`)).first()).toBeVisible();
     if (await failure.isVisible()) {
-      const message = await expectDaemonRefusal(resp, failure, SUBSYSTEM_UNAVAILABLE);
+      const message = await expectDaemonRefusal(resp, failure, SCHEDULER_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
