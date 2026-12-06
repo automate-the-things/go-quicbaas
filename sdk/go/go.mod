@@ -137,7 +137,7 @@ require (
 	github.com/hashicorp/vault/api v1.23.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jackc/pgx/v5 v5.13.0 // indirect
-	github.com/jeremyhahn/go-auth v0.5.2-alpha // indirect
+	github.com/jeremyhahn/go-auth v0.5.3-alpha // indirect
 	github.com/jeremyhahn/go-blockstore v0.4.0-alpha // indirect
 	github.com/jeremyhahn/go-codec v1.5.1-alpha // indirect
 	github.com/jeremyhahn/go-enclave v0.12.0-alpha // indirect
