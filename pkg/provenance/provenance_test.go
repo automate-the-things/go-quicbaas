@@ -208,6 +208,60 @@ func TestFetch_SkipsMalformedReferrer(t *testing.T) {
 	}
 }
 
+// A valid referrer on the second page of a paginated referrers index is
+// found by following the index's `Link: <...>; rel="next"` header.
+func TestFetch_FollowsReferrersPagination(t *testing.T) {
+	fake := provenancetest.NewRegistry()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/referrers/") && r.URL.Query().Get("page") == "" {
+			q := r.URL.Query()
+			q.Set("page", "2")
+			w.Header().Set("Link", `<`+r.URL.Path+"?"+q.Encode()+`>; rel="next"`)
+			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+			_, _ = w.Write([]byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`))
+			return
+		}
+		fake.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := fake.AddImage("app")
+	key, chain := testSigner(t)
+	stmt, err := NewImageStatement("app", image, testPredicate())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := Sign(stmt, key, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := reg.Push(ctx, "team/app", image, signed); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	got, err := reg.Fetch(ctx, "team/app", image)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(got) != 1 || !bytes.Equal(got[0].Envelope.Payload, signed.Envelope.Payload) {
+		t.Fatalf("fetched %d referrers, want the one on page 2", len(got))
+	}
+
+	// A next link to another host is not followed.
+	away := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", `<https://elsewhere.example/v2/x?page=2>; rel="next"`)
+		_, _ = w.Write([]byte(`{"schemaVersion":2,"manifests":[]}`))
+	}))
+	defer away.Close()
+	other, _ := NewRegistry(away.URL, away.Client())
+	if _, err := other.Fetch(ctx, "team/app", image); err == nil {
+		t.Fatal("a next link off the registry host must be refused")
+	}
+}
+
 // SignPayload refuses a leaf certificate whose key is not the signer's.
 func TestSignPayload_RefusesMismatchedLeaf(t *testing.T) {
 	key, _ := testSigner(t)

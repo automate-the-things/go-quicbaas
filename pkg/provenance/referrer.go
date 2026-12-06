@@ -19,6 +19,9 @@ import (
 // maxReferrerBytes bounds every manifest, index and blob the client reads.
 const maxReferrerBytes = 4 << 20
 
+// maxReferrerPages bounds how many pages of a referrers index Fetch follows.
+const maxReferrerPages = 16
+
 // Registry stores and finds provenance as OCI referrers through the OCI
 // distribution API, including the referrers API (distribution spec v1.1).
 type Registry struct {
@@ -108,26 +111,47 @@ func (r *Registry) Push(ctx context.Context, repository, imageDigest string, sig
 // error from the referrers index itself is returned as is.
 func (r *Registry) Fetch(ctx context.Context, repository, imageDigest string) ([]*Signed, error) {
 	q := url.Values{"artifactType": {MediaTypeEnvelope}}
-	body, err := r.get(ctx, r.path(repository, "referrers", imageDigest)+"?"+q.Encode(), ocispec.MediaTypeImageIndex, "")
-	if err != nil {
-		return nil, err
-	}
-	var index ocispec.Index
-	if err := json.Unmarshal(body, &index); err != nil {
-		return nil, fmt.Errorf("provenance: decode referrers index: %w", err)
-	}
+	target := r.base.String() + r.path(repository, "referrers", imageDigest) + "?" + q.Encode()
 	var out []*Signed
 	var errs []error
-	for _, m := range index.Manifests {
-		if m.ArtifactType != MediaTypeEnvelope {
-			continue
+	for page := 0; target != ""; page++ {
+		if page == maxReferrerPages {
+			errs = append(errs, fmt.Errorf("provenance: referrers of %s span more than %d pages", imageDigest, maxReferrerPages))
+			break
 		}
-		signed, err := r.fetchReferrer(ctx, repository, imageDigest, m.Digest)
+		body, header, err := r.getPage(ctx, target, ocispec.MediaTypeImageIndex)
+		if err != nil {
+			if page == 0 {
+				return nil, err
+			}
+			errs = append(errs, err)
+			break
+		}
+		var index ocispec.Index
+		if err := json.Unmarshal(body, &index); err != nil {
+			if page == 0 {
+				return nil, fmt.Errorf("provenance: decode referrers index: %w", err)
+			}
+			errs = append(errs, fmt.Errorf("provenance: decode referrers index page %d: %w", page+1, err))
+			break
+		}
+		for _, m := range index.Manifests {
+			if m.ArtifactType != MediaTypeEnvelope {
+				continue
+			}
+			signed, err := r.fetchReferrer(ctx, repository, imageDigest, m.Digest)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			out = append(out, signed)
+		}
+		next, err := r.nextPage(header)
 		if err != nil {
 			errs = append(errs, err)
-			continue
+			break
 		}
-		out = append(out, signed)
+		target = next
 	}
 	if len(out) == 0 && len(errs) > 0 {
 		return nil, errors.Join(errs...)
@@ -229,6 +253,67 @@ func (r *Registry) get(ctx context.Context, path, accept string, want digest.Dig
 		return nil, fmt.Errorf("provenance: %s does not match its digest", path)
 	}
 	return data, nil
+}
+
+// getPage reads one page of a paginated listing at target (an absolute URL
+// on this registry) and returns its body and response headers.
+func (r *Registry) getPage(ctx context.Context, target, accept string) ([]byte, http.Header, error) {
+	resp, err := r.doURL(ctx, http.MethodGet, target, "", nil, accept)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, &RegistryError{Op: "get " + target, Status: resp.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReferrerBytes+1))
+	if err != nil {
+		return nil, nil, fmt.Errorf("provenance: read %s: %w", target, err)
+	}
+	if len(data) > maxReferrerBytes {
+		return nil, nil, fmt.Errorf("provenance: %s exceeds %d bytes", target, maxReferrerBytes)
+	}
+	return data, resp.Header, nil
+}
+
+// nextPage returns the absolute URL of the `Link: <url>; rel="next"` header
+// of a listing response, resolved against the registry base, or "" when
+// there is no next page. A next page on another host is refused.
+func (r *Registry) nextPage(header http.Header) (string, error) {
+	for _, value := range header.Values("Link") {
+		for _, link := range strings.Split(value, ",") {
+			ref, params, ok := strings.Cut(strings.TrimSpace(link), ";")
+			ref = strings.TrimSpace(ref)
+			if !ok || !strings.HasPrefix(ref, "<") || !strings.HasSuffix(ref, ">") {
+				continue
+			}
+			next := false
+			for _, p := range strings.Split(params, ";") {
+				k, v, _ := strings.Cut(strings.TrimSpace(p), "=")
+				if !strings.EqualFold(strings.TrimSpace(k), "rel") {
+					continue
+				}
+				for _, rel := range strings.Fields(strings.Trim(strings.TrimSpace(v), `"`)) {
+					if strings.EqualFold(rel, "next") {
+						next = true
+					}
+				}
+			}
+			if !next {
+				continue
+			}
+			u, err := url.Parse(ref[1 : len(ref)-1])
+			if err != nil {
+				return "", fmt.Errorf("provenance: referrers next link: %w", err)
+			}
+			resolved := r.base.ResolveReference(u)
+			if resolved.Scheme != r.base.Scheme || resolved.Host != r.base.Host {
+				return "", fmt.Errorf("provenance: referrers next link leaves the registry host %s", r.base.Host)
+			}
+			return resolved.String(), nil
+		}
+	}
+	return "", nil
 }
 
 func (r *Registry) path(repository, kind, ref string) string {
