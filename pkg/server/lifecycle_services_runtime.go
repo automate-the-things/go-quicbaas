@@ -157,8 +157,18 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	if err := ignoreContainerNotFound(l.engine.Remove(ctx, name)); err != nil {
 		return err
 	}
-	_, err := l.engine.Run(ctx, spec)
-	return err
+	// Run can start a container and still fail: the engine verifies the
+	// pinned image after a detached start and reports the started ID with
+	// the error. That container is removed here, so a rejected image never
+	// keeps running while the plane records a failed launch.
+	id, err := l.engine.Run(ctx, spec)
+	if err == nil {
+		return nil
+	}
+	if id == "" {
+		id = name
+	}
+	return errors.Join(err, ignoreContainerNotFound(l.engine.Remove(ctx, id)))
 }
 
 // errServiceUnenforceable is returned when a service's signed manifest
