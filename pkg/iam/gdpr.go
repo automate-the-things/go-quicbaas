@@ -738,6 +738,9 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 			return nil, NewIAMError(ErrDeletionInvalid, "iam.gdpr.request_deletion", fmt.Sprintf("invalid preserve category: %s", cat), nil)
 		}
 	}
+	if err := checkErasableDeleteCategories(deleteCategories); err != nil {
+		return nil, err
+	}
 	// Refuse a selection that cannot be carried out as asked. Caught here so
 	// the caller learns at request time, not when the erasure runs.
 	if err := m.validateDeletionCategories(deleteCategories, preserveCategories); err != nil {
@@ -1225,6 +1228,29 @@ func deletionCredentialsInScope(shouldDelete func(string) bool) bool {
 	return shouldDelete("credentials") || shouldDelete("profile")
 }
 
+// unerasableDeleteCategories are valid data categories that deleteUserData
+// has no erasure for: roles, MFA enrolments and audit logs. Naming one as a
+// delete category would let the request reach Completed having erased
+// nothing it asked for, so it is refused. A preserve list may still name
+// them: preserving what is never erased is harmless.
+var unerasableDeleteCategories = map[string]bool{
+	"roles":      true,
+	"mfa":        true,
+	"audit_logs": true,
+}
+
+// checkErasableDeleteCategories refuses an explicit delete category the
+// worker cannot erase. An empty list (erase everything) is accepted.
+func checkErasableDeleteCategories(deleteCategories []string) error {
+	for _, cat := range deleteCategories {
+		if unerasableDeleteCategories[cat] {
+			return NewIAMError(ErrDeletionInvalid, "iam.gdpr.request_deletion",
+				fmt.Sprintf("deletion of category %q is not supported", cat), nil)
+		}
+	}
+	return nil
+}
+
 // deleteUserData performs the actual data deletion.
 func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionRequest, resumed bool) (*DeletionSummary, error) {
 	summary := &DeletionSummary{
@@ -1240,6 +1266,12 @@ func (m *GDPRManager) deleteUserData(ctx context.Context, request *DataDeletionR
 	// remedy is to file a new deletion request with categories that agree, not
 	// to amend this one. That is still the better end: a request the operator
 	// must re-file is recoverable, and the orphaned credential is not.
+	//
+	// A stored request naming a category this worker cannot erase fails the
+	// same way, instead of completing having erased nothing it asked for.
+	if err := checkErasableDeleteCategories(request.DeleteCategories); err != nil {
+		return nil, err
+	}
 	if err := m.validateDeletionCategories(request.DeleteCategories, request.PreserveCategories); err != nil {
 		return nil, err
 	}

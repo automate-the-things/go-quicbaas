@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -767,6 +768,65 @@ func TestGDPRManager_RequestDeletion_InvalidCategory(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, request)
 	assert.Contains(t, err.Error(), "invalid delete category")
+}
+
+// TestRequestDeletion_RefusesUnerasableCategories pins that a delete category
+// the worker has no erasure for is refused at request time instead of
+// completing having erased nothing.
+func TestRequestDeletion_RefusesUnerasableCategories(t *testing.T) {
+	for _, cat := range []string{"roles", "mfa", "audit_logs"} {
+		t.Run(cat, func(t *testing.T) {
+			manager, _ := createTestGDPRManager(t)
+			request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "",
+				[]string{"sessions", cat}, nil, 7)
+			require.Error(t, err)
+			assert.Nil(t, request)
+			assert.True(t, errors.Is(err, ErrDeletionInvalid), "err = %v, want ErrDeletionInvalid", err)
+			assert.Contains(t, err.Error(), cat)
+		})
+	}
+
+	t.Run("profile and sessions accepted", func(t *testing.T) {
+		manager, _ := createTestGDPRManager(t)
+		request, err := manager.RequestDeletion(context.Background(), "tenant1", 11, 11, "",
+			[]string{"profile", "sessions"}, nil, 7)
+		require.NoError(t, err)
+		assert.NotNil(t, request)
+	})
+}
+
+// TestProcessDeletion_StoredUnerasableCategoryFails pins that a stored
+// request naming a category the worker cannot erase fails at processing
+// instead of reaching Completed with nothing erased.
+func TestProcessDeletion_StoredUnerasableCategoryFails(t *testing.T) {
+	manager, _ := createTestGDPRManager(t)
+	ctx := context.Background()
+
+	tenantID := "tenant1"
+	userID := uint64(11)
+	createTestUser(t, manager.deps.UserStorage, tenantID, userID)
+
+	request, err := manager.RequestDeletion(ctx, tenantID, userID, userID, "",
+		[]string{"sessions"}, nil, 1)
+	require.NoError(t, err)
+	// A request stored before the request-time check existed.
+	stored, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
+	require.NoError(t, err)
+	stored.DeleteCategories = []string{"roles"}
+	require.NoError(t, manager.deps.DeletionStorage.UpdateDeletionRequest(ctx, stored))
+	endGracePeriod(t, manager, request)
+
+	_, err = manager.ProcessDeletion(ctx, request.ID)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrDeletionInvalid), "err = %v, want ErrDeletionInvalid", err)
+
+	after, err := manager.deps.DeletionStorage.GetDeletionRequest(ctx, request.ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, DeletionStatusCompleted, after.Status)
+
+	user, err := manager.deps.UserStorage.GetUser(ctx, tenantID, userID)
+	require.NoError(t, err)
+	assert.NotNil(t, user)
 }
 
 func TestGDPRManager_RequestDeletion_InvalidPreserveCategory(t *testing.T) {
