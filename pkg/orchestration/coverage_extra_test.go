@@ -318,17 +318,6 @@ func TestNewInMemoryTaskStoreWithKV_DefaultLimit(t *testing.T) {
 	if int64(len(atLimit.Content)) != InlineLimit {
 		t.Fatalf("inline content = %d bytes, want %d", len(atLimit.Content), InlineLimit)
 	}
-	atLimitKey, err := taskArtifactKey(tenantID, taskID, "at-limit")
-	if err != nil {
-		t.Fatalf("taskArtifactKey(at-limit): %v", err)
-	}
-	offloaded, err := kv.Exists(ctx, atLimitKey)
-	if err != nil {
-		t.Fatalf("kv.Exists(at-limit): %v", err)
-	}
-	if offloaded {
-		t.Fatal("artifact at the default limit must not be written to its own key")
-	}
 
 	// One byte over: offloaded to its own key, referenced from the record.
 	overLimit := byName["over-limit"]
@@ -348,6 +337,20 @@ func TestNewInMemoryTaskStoreWithKV_DefaultLimit(t *testing.T) {
 	}
 	if int64(len(payload)) != InlineLimit+1 {
 		t.Fatalf("offloaded payload = %d bytes, want %d", len(payload), InlineLimit+1)
+	}
+
+	// Only the over-limit artifact has a payload key: the at-limit one stays
+	// inside the task record.
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		t.Fatalf("taskArtifactPrefix: %v", err)
+	}
+	keys, err := kv.List(ctx, prefix)
+	if err != nil {
+		t.Fatalf("kv.List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != overLimit.Ref.Path {
+		t.Fatalf("payload keys = %v, want only the over-limit %q", keys, overLimit.Ref.Path)
 	}
 }
 
