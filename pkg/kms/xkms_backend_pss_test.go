@@ -380,6 +380,54 @@ func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
 	assert.Equal(t, 3, again.Version)
 }
 
+// TestXKMSBackend_DeleteKey_DeletesRotatedVersions: deleting a key deletes
+// its rotated versions and their records, so a key recreated under the same
+// name starts at version 1 after a cold read and never signs with the
+// deleted key's material. Both an encoded and a literal key name are covered.
+func TestXKMSBackend_DeleteKey_DeletesRotatedVersions(t *testing.T) {
+	for _, id := range []string{"tenant/acme/pss-recreated", "recreated"} {
+		t.Run(id, func(t *testing.T) {
+			ctx := context.Background()
+			store := newKeyNameGuardXKMS(t)
+			kb := newOwnerTestBackend(t, ctx, store)
+
+			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+			require.NoError(t, err)
+			_, err = kb.RotateKey(ctx, id)
+			require.NoError(t, err)
+			_, err = kb.RotateKey(ctx, id)
+			require.NoError(t, err)
+			require.NoError(t, kb.DeleteKey(ctx, id))
+
+			_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+			require.NoError(t, err)
+
+			// A new backend over the same store has no metadata cache.
+			cold := newOwnerTestBackend(t, ctx, store)
+			meta, err := cold.GetKeyMetadata(ctx, id)
+			require.NoError(t, err)
+			assert.Equal(t, 1, meta.Version, "the recreated key does not resume the deleted versions")
+
+			sum := sha256.Sum256([]byte("pss after recreate"))
+			sig, version, err := cold.SignPSS(ctx, id, sum[:], crypto.SHA256, 0)
+			require.NoError(t, err)
+			assert.Equal(t, 1, version)
+
+			der, err := cold.ExportPublicKey(ctx, id)
+			require.NoError(t, err)
+			parsed, err := x509.ParsePKIXPublicKey(der)
+			require.NoError(t, err)
+			pub, ok := parsed.(*rsa.PublicKey)
+			require.True(t, ok)
+			require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig,
+				&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
+
+			_, err = cold.ExportPublicKeyVersion(ctx, id, 2)
+			require.ErrorIs(t, err, ErrKeyNotFound)
+		})
+	}
+}
+
 // TestXKMSBackend_LiteralKeyVersionNeedsParentRecord: an independent literal
 // key named like a version ("release_v2") is not taken as the literal key
 // "release"'s rotated version on a cold lookup, while a literal key rotated
