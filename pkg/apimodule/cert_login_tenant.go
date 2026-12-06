@@ -150,7 +150,7 @@ func (m *certLoginTenantModule) bindCertTenant(next http.HandlerFunc) http.Handl
 			next(w, r)
 			return
 		}
-		tenantID, _, err := qrdbsdk.TenantFromClientCert(leaf, m.trustDomain)
+		tenantID, err := qrdbsdk.TenantFromClientCert(leaf, m.trustDomain)
 		if err != nil {
 			http.Error(w, "authentication failed", http.StatusUnauthorized)
 			return
