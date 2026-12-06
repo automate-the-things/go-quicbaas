@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -239,7 +240,15 @@ func (r *TPMAttestingRuntime) admitImage(ctx context.Context, spec *ContainerSpe
 		return policy, nil
 	}
 	if r.unsigned != nil {
-		if grant, ok := r.unsigned.AllowUnsigned(ctx, spec); ok {
+		grant, ok := r.unsigned.AllowUnsigned(ctx, spec)
+		if ok && strings.TrimSpace(grant) == "" {
+			// A grant with no name cannot be audited in the measurement
+			// log, so a policy that answers ok with no name admits nothing.
+			r.logger.Warnf("measured launch: unsigned-image policy granted %s with an empty grant name; refused",
+				spec.PinnedImageReference())
+			ok = false
+		}
+		if ok {
 			policy.AllowUnsigned = grant
 			r.logger.Warnf("measured launch: AUDIT allow-unsigned grant %q admits unsigned image %s (trust label %q)",
 				grant, spec.PinnedImageReference(), spec.TrustLabel)
