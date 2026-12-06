@@ -1111,6 +1111,15 @@ func (h *iamRESTHandler) handleGDPRRequest(ctx context.Context, method string, r
 				}
 			}
 		}
+		// The typed SDK sends RetainCategories as retain_categories; the
+		// server handler reads preserve_categories. An explicit
+		// preserve_categories wins.
+		if _, hasPreserve := body["preserve_categories"]; !hasPreserve {
+			if retain, ok := body["retain_categories"]; ok {
+				body["preserve_categories"] = retain
+			}
+		}
+		delete(body, "retain_categories")
 		return h.doRequest(ctx, http.MethodPost, basePath+"/deletion", body)
 
 	case "CancelDeletion":
