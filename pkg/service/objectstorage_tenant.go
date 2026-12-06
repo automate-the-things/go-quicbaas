@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/internal/objectscope"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -147,8 +148,19 @@ func objectStorageTenant(ctx context.Context, op, requested string) (string, err
 	if err != nil {
 		return "", err
 	}
+	registry := objectscope.IsRegistryScope(ctx)
 	if tenantctx.IsSystem(tenantID) {
+		if registry {
+			return objectscope.RegistryScope, nil
+		}
 		return "", nil
+	}
+	if tenantID == objectscope.RegistryScope && !registry {
+		return "", &errors.QBError{
+			Code: errors.ErrForbidden,
+			Op:   op,
+			Err:  &tenantctx.CrossTenantError{Operation: op, TargetTenant: tenantID},
+		}
 	}
 	return tenantID, nil
 }
