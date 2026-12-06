@@ -153,6 +153,8 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}, {Name: "dns", Port: 53, Protocol: "UDP"}}
 	svc.Manifest.Resources.MemoryBytes = 64 << 20
+	svc.Manifest.Resources.MilliCPU = 250
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
 
 	if err := l.Launch(context.Background(), svc); err != nil {
 		t.Fatalf("Launch: %v", err)
@@ -186,6 +188,71 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	}
 	if got := serviceContainerName(&serviceplane.Service{Tenant: "acme", Name: "web"}); !strings.HasPrefix(got, "qbsvc-") || !strings.HasSuffix(got, "-live") {
 		t.Fatalf("unslotted name = %q", got)
+	}
+}
+
+// A denied-egress, read-only-root manifest reaches the runtime as a spec that
+// carries both, with its CPU limit and a dropped capability set.
+func TestContainerLauncher_AppliesSignedIsolation(t *testing.T) {
+	fake := &fakeServiceContainers{missing: true}
+	l := &containerLauncher{engine: fake}
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
+	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
+	svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
+
+	if err := l.Launch(context.Background(), svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if len(fake.runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(fake.runs))
+	}
+	spec := fake.runs[0]
+	if spec.Network != string(orchestration.SandboxNetworkNone) {
+		t.Fatalf("network = %q, want none", spec.Network)
+	}
+	if !spec.ReadOnlyRootfs {
+		t.Fatal("root filesystem is writable, want read-only")
+	}
+	if spec.MilliCPU != 250 {
+		t.Fatalf("milli cpu = %d, want 250", spec.MilliCPU)
+	}
+	if !reflect.DeepEqual(spec.CapDrop, []string{"ALL"}) || spec.PidsLimit <= 0 {
+		t.Fatalf("sandbox cap drop %v pids %d", spec.CapDrop, spec.PidsLimit)
+	}
+}
+
+// A constraint the node cannot enforce refuses the launch before the engine
+// is touched, so nothing runs on engine defaults.
+func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
+	base := func() *serviceplane.Service {
+		svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
+		svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+		svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
+		svc.Manifest.Resources = serviceplane.Resources{MilliCPU: 250, MemoryBytes: 64 << 20}
+		return svc
+	}
+	cases := map[string]func(*serviceplane.Service){
+		"sandbox":  func(s *serviceplane.Service) { s.Manifest.Policy.Sandbox = "gvisor-strict" },
+		"mount":    func(s *serviceplane.Service) { s.Manifest.Policy.Mount = "overlay-quota" },
+		"network":  func(s *serviceplane.Service) { s.Manifest.Policy.Network = "egress-allowlist" },
+		"no cpu":   func(s *serviceplane.Service) { s.Manifest.Resources.MilliCPU = 0 },
+		"no other": func(s *serviceplane.Service) { s.Manifest.Policy.Network = "" },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake := &fakeServiceContainers{missing: true}
+			l := &containerLauncher{engine: fake}
+			svc := base()
+			mutate(svc)
+			err := l.Launch(context.Background(), svc)
+			if !errors.Is(err, errServiceUnenforceable) {
+				t.Fatalf("Launch = %v, want errServiceUnenforceable", err)
+			}
+			if len(fake.pulled) != 0 || len(fake.runs) != 0 || len(fake.removed) != 0 {
+				t.Fatalf("engine touched: pulled %v runs %d removed %v", fake.pulled, len(fake.runs), fake.removed)
+			}
+		})
 	}
 }
 

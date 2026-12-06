@@ -121,14 +121,7 @@ func serviceContainerName(svc *serviceplane.Service) string {
 // left over under the same name is removed first, so a relaunch replaces it.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
 	m := svc.Manifest
-	image := m.Image.Reference + "@" + m.Image.Digest
-	if err := l.engine.Pull(ctx, image); err != nil {
-		return err
-	}
 	name := serviceContainerName(svc)
-	if err := ignoreContainerNotFound(l.engine.Remove(ctx, name)); err != nil {
-		return err
-	}
 	ports := make([]string, 0, len(m.Ports))
 	for _, p := range m.Ports {
 		port := strconv.Itoa(int(p.Port))
@@ -139,7 +132,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		ports = append(ports, mapping)
 	}
 	sort.Strings(ports)
-	_, err := l.engine.Run(ctx, &orchestration.ContainerSpec{
+	spec := &orchestration.ContainerSpec{
 		Name:        name,
 		Image:       m.Image.Reference,
 		ImageDigest: m.Image.Digest,
@@ -150,8 +143,82 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 			"quicbaas.service.name":   svc.Name,
 			"quicbaas.service.slot":   svc.Slot,
 		},
-	})
+	}
+	// The signed manifest's constraints are applied before anything touches
+	// the engine: a constraint this node cannot enforce refuses the launch,
+	// so nothing runs on engine defaults and no running state is recorded.
+	if err := applyServiceIsolation(&m, spec); err != nil {
+		return err
+	}
+	image := m.Image.Reference + "@" + m.Image.Digest
+	if err := l.engine.Pull(ctx, image); err != nil {
+		return err
+	}
+	if err := ignoreContainerNotFound(l.engine.Remove(ctx, name)); err != nil {
+		return err
+	}
+	_, err := l.engine.Run(ctx, spec)
 	return err
+}
+
+// errServiceUnenforceable is returned when a service's signed manifest
+// requires a constraint the node's runtime cannot enforce.
+var errServiceUnenforceable = errors.New("services: constraint cannot be enforced on this node")
+
+// Built-in policy names the node's container runtime enforces. A manifest
+// naming any other policy is refused at launch: the signed policy documents
+// (SPEC row service-policy) have no store to resolve them from yet, and
+// running a service on engine defaults would silently drop its isolation.
+const (
+	serviceSandboxDefault  = "default"     // every capability dropped, pids bounded
+	serviceMountReadOnly   = "ro-root"     // read-only root filesystem
+	serviceMountReadWrite  = "rw-root"     // writable root filesystem
+	serviceNetworkNone     = "egress-none" // loopback only: no egress
+	serviceNetworkEgress   = "egress-allow"
+	serviceVolumeFSDefault = "ext4"
+)
+
+// applyServiceIsolation maps the manifest's sandbox, mount and network
+// policies, CPU limit and volume claims onto spec, or refuses with
+// errServiceUnenforceable. Volume claims are carried as claims: a runtime
+// without a volume attacher refuses a spec that carries them rather than
+// launch the service without its storage.
+func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
+	switch m.Policy.Sandbox {
+	case serviceSandboxDefault:
+		spec.CapDrop = []string{"ALL"}
+		spec.PidsLimit = orchestration.DefaultSandboxPidsLimit
+	default:
+		return fmt.Errorf("%w: sandbox policy %q", errServiceUnenforceable, m.Policy.Sandbox)
+	}
+	switch m.Policy.Mount {
+	case serviceMountReadOnly:
+		spec.ReadOnlyRootfs = true
+	case serviceMountReadWrite:
+	default:
+		return fmt.Errorf("%w: mount policy %q", errServiceUnenforceable, m.Policy.Mount)
+	}
+	switch m.Policy.Network {
+	case serviceNetworkNone:
+		spec.Network = string(orchestration.SandboxNetworkNone)
+	case serviceNetworkEgress:
+		spec.Network = string(orchestration.SandboxNetworkBridge)
+	default:
+		return fmt.Errorf("%w: network policy %q", errServiceUnenforceable, m.Policy.Network)
+	}
+	if m.Resources.MilliCPU <= 0 {
+		return fmt.Errorf("%w: a CPU limit is required", errServiceUnenforceable)
+	}
+	spec.MilliCPU = m.Resources.MilliCPU
+	for _, v := range m.Volumes {
+		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
+			Name:      v.Name,
+			SizeBytes: v.SizeBytes,
+			FSType:    serviceVolumeFSDefault,
+			Target:    v.MountPath,
+		})
+	}
+	return nil
 }
 
 // Halt stops and removes the instance's container. A container that is
