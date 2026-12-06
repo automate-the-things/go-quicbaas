@@ -56,6 +56,7 @@ func TestAcmeBaseURI_UsesSharedBindHost(t *testing.T) {
 		// acmeBaseURI's own canonicalisation leaves 127.0.0.1 as is.
 		{"wildcard bind keeps the configured host", "127.0.0.1", "0.0.0.0", "https://127.0.0.1:28084"},
 		{"wildcard bind with empty host keeps localhost", "", "0.0.0.0", "https://localhost:28084"},
+		{"IPv6 bind is bracketed", "", "fd00::5", "https://[fd00::5]:28084"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -276,11 +276,19 @@ func TestIssuerURLFromConfig_UsesSharedBindHost(t *testing.T) {
 		{"loopback host, shared bind host", "127.0.0.1", "node1.internal", "https://node1.internal:28084"},
 		{"explicit host kept", "auth.example.com", "node1.internal", "https://auth.example.com:28084"},
 		{"wildcard bind keeps localhost", "127.0.0.1", "0.0.0.0", "https://localhost:28084"},
+		{"IP bind never becomes the issuer", "127.0.0.1", "10.0.0.5", "https://localhost:28084"},
+		{"IPv6 host is bracketed", "fd00::5", "0.0.0.0", "https://[fd00::5]:28084"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := issuerURLFromConfig(sharedBindConfig(tc.host, tc.bind)); got != tc.want {
+			got := issuerURLFromConfig(sharedBindConfig(tc.host, tc.bind))
+			if got != tc.want {
 				t.Fatalf("issuerURLFromConfig = %q, want %q", got, tc.want)
+			}
+			if tc.bind == "10.0.0.5" {
+				if _, _, err := webauthnDefaultsFromIssuer(got); err != nil {
+					t.Fatalf("webauthnDefaultsFromIssuer(%q): %v", got, err)
+				}
 			}
 		})
 	}
