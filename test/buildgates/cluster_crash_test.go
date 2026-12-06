@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // clusterCrashTarget is the Makefile target that runs the cluster suite,
@@ -91,23 +93,36 @@ func TestClusterCrashTargetProvisionsAndPassesTheCA(t *testing.T) {
 // node serves its fixture certificate, which the fixture CA verifies, rather
 // than an auto-provisioned one.
 func TestClusterComposeNodesServeFixtureCertificates(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot, "test", "integration", "docker-compose.cluster.yml"))
-	if err != nil {
-		t.Fatalf("read cluster compose file: %v", err)
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "test", "integration", "docker-compose.cluster.yml")), &doc); err != nil {
+		t.Fatalf("decode docker-compose.cluster.yml: %v", err)
 	}
-	text := string(data)
-	for _, n := range []string{"1", "2", "3", "4"} {
-		for _, line := range []string{
-			"QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/node" + n + ".crt",
-			"QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/node" + n + ".key",
-		} {
-			if !strings.Contains(text, line) {
-				t.Errorf("cluster compose file lacks %s", line)
+	services, ok := doc["services"].(map[string]any)
+	if !ok {
+		t.Fatal("docker-compose.cluster.yml has no services map")
+	}
+	for _, name := range clusterNodeServices {
+		svc, ok := services[name].(map[string]any)
+		if !ok {
+			t.Fatalf("service %s is missing", name)
+		}
+		node := strings.TrimPrefix(name, "quicbaas-")
+		env := map[string]bool{}
+		list, _ := svc["environment"].([]any)
+		for _, e := range list {
+			if s, ok := e.(string); ok {
+				env[s] = true
 			}
 		}
-	}
-	const caLine = "QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt"
-	if got := strings.Count(text, caLine); got != 4 {
-		t.Errorf("cluster compose file sets %s %d times, want 4", caLine, got)
+		// Each node must serve its own certificate, not a neighbour's.
+		for _, want := range []string{
+			"QUICBAAS_SECURITY_TLS_CERT_FILE=/etc/quicbaas/certs/" + node + ".crt",
+			"QUICBAAS_SECURITY_TLS_KEY_FILE=/etc/quicbaas/certs/" + node + ".key",
+			"QUICBAAS_SECURITY_TLS_CA_FILE=/etc/quicbaas/certs/ca.crt",
+		} {
+			if !env[want] {
+				t.Errorf("%s environment lacks %s", name, want)
+			}
+		}
 	}
 }
