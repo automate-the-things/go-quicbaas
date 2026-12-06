@@ -18,11 +18,14 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/orchestrator"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
 
 // TestMCPSpawnSession_PreservesEnvKeys checks that a spawn sent through the
-// SDK transport carries environment variable names exactly as the caller gave
-// them: the snake_case conversion of argument keys must not reach them.
+// SDK transport carries environment variable names unchanged, exactly as the
+// caller gave them (the snake_case conversion of argument keys must not reach
+// them), and that the server's refusal of a non-null env over MCP reaches the
+// caller as an invalid-input error.
 func TestMCPSpawnSession_PreservesEnvKeys(t *testing.T) {
 	tr, cleanup := newFakeMCPServer(t, mcpToolExpectation{
 		wantTool: "quicbaas_orchestrator_spawn",
@@ -49,15 +52,23 @@ func TestMCPSpawnSession_PreservesEnvKeys(t *testing.T) {
 				}
 			}
 		},
-		result: map[string]interface{}{"session_id": "sess-1", "backend": "claude"},
+		// The server refuses every non-null env over MCP
+		// (orchestration.ErrInvalidInput); the fake answers the same way.
+		toolError:     true,
+		toolErrorCode: MCPInvalidInput,
+		rawText:       "env is not accepted over MCP",
 	})
 	defer cleanup()
 
-	if _, err := tr.Request(context.Background(), "quicbaas.Orchestrator", "SpawnSession",
+	_, err := tr.Request(context.Background(), "quicbaas.Orchestrator", "SpawnSession",
 		&orchestrator.SpawnSessionRequest{
 			Backend: "claude",
 			Env:     map[string]string{"FOO": "bar", "MixedCase_Var": "x"},
-		}); err != nil {
-		t.Fatalf("SpawnSession: %v", err)
+		})
+	if err == nil {
+		t.Fatal("SpawnSession with env succeeded, want the server's invalid-input refusal")
+	}
+	if !errors.IsInvalidInput(err) {
+		t.Fatalf("SpawnSession error = %v, want IsInvalidInput", err)
 	}
 }
