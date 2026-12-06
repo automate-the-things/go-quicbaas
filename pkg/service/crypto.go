@@ -882,7 +882,10 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 			t.metrics.errorsByType.With("validation_error").Inc()
 			return nil, err
 		}
-		// PKCS#1 v1.5 signs with the base key material, version 1.
+	}
+	// PKCS#1 v1.5, explicit or by omitting the padding, signs with the base
+	// key material, version 1, so that version's status gates it.
+	if req.Padding == "" || req.Padding == SignaturePaddingPKCS1v15 {
 		if err := refuseDisabled(1); err != nil {
 			return nil, err
 		}
