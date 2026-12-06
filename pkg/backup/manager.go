@@ -289,12 +289,13 @@ func (m *BackupManager) CreateBackup(ctx context.Context, backupType BackupType)
 
 	// Create backup metadata
 	backup := &Backup{
-		ID:          backupID,
-		Type:        backupType,
-		Timestamp:   time.Now(),
-		Shards:      make(map[uint64]*ShardSnapshot),
-		Compression: m.config.DefaultCompression,
-		Encryption:  m.config.DefaultEncryption,
+		ID:            backupID,
+		Type:          backupType,
+		Timestamp:     time.Now(),
+		Shards:        make(map[uint64]*ShardSnapshot),
+		Compression:   m.config.DefaultCompression,
+		Encryption:    m.config.DefaultEncryption,
+		FormatVersion: backupFormatVersion,
 		Metadata: &BackupMetadata{
 			Version:        version.Version,
 			StorageBackend: m.config.StorageBackend,
@@ -482,6 +483,76 @@ func (m *BackupManager) createShardSnapshot(ctx context.Context, shardID uint64)
 }
 
 // RestoreBackup restores from a backup.
+// backupFormatVersion is the snapshot encoding CreateBackup writes: the
+// stored bytes are encrypt(compress(json)). Backups without a format
+// version were written earlier; with both layers set they hold
+// compress(encrypt(json)).
+const backupFormatVersion = 1
+
+// The decoding stage openSnapshot failed in; RestoreBackup uses it as the
+// failed operation's name.
+const (
+	stageCompressor = "create compressor"
+	stageEncryptor  = "create encryptor"
+	stageDecrypt    = "decrypt backup"
+	stageDecompress = "decompress backup"
+)
+
+// openSnapshot returns a reader of the JSON a stored backup holds, undoing
+// its compression and encryption in the order its format version wrote
+// them, and a func that closes the layers. On failure it also returns the
+// stage that failed.
+func (m *BackupManager) openSnapshot(data []byte, meta *Backup) (io.Reader, func(), string, error) {
+	compressor, err := NewCompressor(meta.Compression)
+	if err != nil {
+		return nil, nil, stageCompressor, err
+	}
+	encryptor, err := NewEncryptor(meta.Encryption, m.config.EncryptionKey)
+	if err != nil {
+		return nil, nil, stageEncryptor, err
+	}
+
+	var closers []io.Closer
+	closeAll := func() {
+		for i := len(closers) - 1; i >= 0; i-- {
+			_ = closers[i].Close()
+		}
+	}
+	fail := func(stage string, err error) (io.Reader, func(), string, error) {
+		closeAll()
+		return nil, nil, stage, err
+	}
+
+	compressed := meta.Compression != "" && meta.Compression != CompressionNone
+	encrypted := meta.Encryption != "" && meta.Encryption != EncryptionNone
+	if meta.FormatVersion == 0 && compressed && encrypted {
+		// Pre-version writer: compress(encrypt(json)).
+		decompressed, err := compressor.Decompress(bytes.NewReader(data))
+		if err != nil {
+			return fail(stageDecompress, err)
+		}
+		closers = append(closers, decompressed)
+		decrypted, err := encryptor.Decrypt(decompressed)
+		if err != nil {
+			return fail(stageDecrypt, err)
+		}
+		closers = append(closers, decrypted)
+		return decrypted, closeAll, "", nil
+	}
+
+	decrypted, err := encryptor.Decrypt(bytes.NewReader(data))
+	if err != nil {
+		return fail(stageDecrypt, err)
+	}
+	closers = append(closers, decrypted)
+	decompressed, err := compressor.Decompress(decrypted)
+	if err != nil {
+		return fail(stageDecompress, err)
+	}
+	closers = append(closers, decompressed)
+	return decompressed, closeAll, "", nil
+}
+
 func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts *RestoreOptions) error {
 	m.mu.RLock()
 	if m.closed {
@@ -536,37 +607,18 @@ func (m *BackupManager) RestoreBackup(ctx context.Context, backupID string, opts
 		}
 	}
 
-	// Decrypt data
-	encryptor, err := NewEncryptor(metadata.Encryption, m.config.EncryptionKey)
+	// Undo the compression and encryption layers in the order the
+	// backup's format version wrote them.
+	plain, closeSnapshot, stage, err := m.openSnapshot(data, metadata)
 	if err != nil {
 		m.metrics.restoreErrors.Inc()
-		return api.NewOperationFailedError("create encryptor", err)
+		return api.NewOperationFailedError(stage, err)
 	}
-
-	decryptedReader, err := encryptor.Decrypt(bytes.NewReader(data))
-	if err != nil {
-		m.metrics.restoreErrors.Inc()
-		return api.NewOperationFailedError("decrypt backup", err)
-	}
-	defer decryptedReader.Close()
-
-	// Decompress data
-	compressor, err := NewCompressor(metadata.Compression)
-	if err != nil {
-		m.metrics.restoreErrors.Inc()
-		return api.NewOperationFailedError("create compressor", err)
-	}
-
-	decompressedReader, err := compressor.Decompress(decryptedReader)
-	if err != nil {
-		m.metrics.restoreErrors.Inc()
-		return api.NewOperationFailedError("decompress backup", err)
-	}
-	defer decompressedReader.Close()
+	defer closeSnapshot()
 
 	// Decode backup
 	var backup Backup
-	decoder := json.NewDecoder(decompressedReader)
+	decoder := json.NewDecoder(plain)
 	if err := decoder.Decode(&backup); err != nil {
 		m.metrics.restoreErrors.Inc()
 		return api.NewDecodeError("backup.RestoreBackup", "backup", err)
@@ -747,107 +799,53 @@ func (m *BackupManager) VerifyBackup(ctx context.Context, backupID string) (*Ver
 		return result, nil
 	}
 
-	// Step 4: Verify compression format is valid
-	compressor, err := NewCompressor(metadata.Compression)
+	// Step 4: Undo the compression and encryption layers in the order the
+	// backup's format version wrote them.
+	plain, closeSnapshot, stage, err := m.openSnapshot(data, metadata)
 	if err != nil {
 		result.Valid = false
-		result.Message = "Invalid compression format"
-		result.Errors = append(result.Errors, fmt.Sprintf("compression error: %v", err))
+		switch stage {
+		case stageCompressor:
+			result.Message = "Invalid compression format"
+			result.Errors = append(result.Errors, fmt.Sprintf("compression error: %v", err))
+		case stageEncryptor:
+			result.Message = "Invalid encryption configuration"
+			result.Errors = append(result.Errors, fmt.Sprintf("encryption error: %v", err))
+		case stageDecrypt:
+			result.Message = "Encryption verification failed"
+			result.Errors = append(result.Errors, fmt.Sprintf("decryption error: %v", err))
+		default:
+			result.Message = "Decompression failed"
+			result.Errors = append(result.Errors, fmt.Sprintf("decompression error: %v", err))
+		}
+		return result, nil
+	}
+	defer closeSnapshot()
+
+	// Step 5: Try to decode the backup structure
+	var backup Backup
+	decoder := json.NewDecoder(plain)
+	if err := decoder.Decode(&backup); err != nil {
+		result.Valid = false
+		result.Message = "Failed to decode backup structure"
+		result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
 		return result, nil
 	}
 
-	// Step 5: Verify encryption headers if encrypted
-	if metadata.Encryption != EncryptionNone {
-		encryptor, err := NewEncryptor(metadata.Encryption, m.config.EncryptionKey)
-		if err != nil {
-			result.Valid = false
-			result.Message = "Invalid encryption configuration"
-			result.Errors = append(result.Errors, fmt.Sprintf("encryption error: %v", err))
-			return result, nil
-		}
+	// A backup with no shards restores nothing; RestoreBackup refuses
+	// it, so it is not valid. The object checksum matched, so
+	// ChecksumValid stays as it is.
+	if len(backup.Shards) == 0 {
+		result.Valid = false
+		result.Errors = append(result.Errors, "backup holds no shards")
+	}
 
-		// Try to decrypt to verify encryption headers
-		decryptedReader, err := encryptor.Decrypt(bytes.NewReader(data))
-		if err != nil {
+	// Verify checksums for each shard
+	for shardID, snapshot := range backup.Shards {
+		if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
 			result.Valid = false
-			result.Message = "Encryption verification failed"
-			result.Errors = append(result.Errors, fmt.Sprintf("decryption error: %v", err))
-			return result, nil
-		}
-		defer decryptedReader.Close()
-
-		// Decompress the decrypted data
-		decompressedReader, err := compressor.Decompress(decryptedReader)
-		if err != nil {
-			result.Valid = false
-			result.Message = "Decompression failed"
-			result.Errors = append(result.Errors, fmt.Sprintf("decompression error: %v", err))
-			return result, nil
-		}
-		defer decompressedReader.Close()
-
-		// Try to decode backup structure
-		var backup Backup
-		decoder := json.NewDecoder(decompressedReader)
-		if err := decoder.Decode(&backup); err != nil {
-			result.Valid = false
-			result.Message = "Failed to decode backup structure"
-			result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
-			return result, nil
-		}
-
-		// A backup with no shards restores nothing; RestoreBackup refuses
-		// it, so it is not valid. The object checksum matched, so
-		// ChecksumValid stays as it is.
-		if len(backup.Shards) == 0 {
-			result.Valid = false
-			result.Errors = append(result.Errors, "backup holds no shards")
-		}
-
-		// Verify checksums for each shard
-		for shardID, snapshot := range backup.Shards {
-			if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
-				result.Valid = false
-				result.ChecksumValid = false
-				result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
-			}
-		}
-	} else {
-		// No encryption - decompress directly
-		decompressedReader, err := compressor.Decompress(bytes.NewReader(data))
-		if err != nil {
-			result.Valid = false
-			result.Message = "Decompression failed"
-			result.Errors = append(result.Errors, fmt.Sprintf("decompression error: %v", err))
-			return result, nil
-		}
-		defer decompressedReader.Close()
-
-		// Try to decode backup structure
-		var backup Backup
-		decoder := json.NewDecoder(decompressedReader)
-		if err := decoder.Decode(&backup); err != nil {
-			result.Valid = false
-			result.Message = "Failed to decode backup structure"
-			result.Errors = append(result.Errors, fmt.Sprintf("decode error: %v", err))
-			return result, nil
-		}
-
-		// A backup with no shards restores nothing; RestoreBackup refuses
-		// it, so it is not valid. The object checksum matched, so
-		// ChecksumValid stays as it is.
-		if len(backup.Shards) == 0 {
-			result.Valid = false
-			result.Errors = append(result.Errors, "backup holds no shards")
-		}
-
-		// Verify checksums for each shard
-		for shardID, snapshot := range backup.Shards {
-			if !VerifyChecksum(snapshot.Data, snapshot.Checksum) {
-				result.Valid = false
-				result.ChecksumValid = false
-				result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
-			}
+			result.ChecksumValid = false
+			result.Errors = append(result.Errors, fmt.Sprintf("shard %d checksum mismatch", shardID))
 		}
 	}
 

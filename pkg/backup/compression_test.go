@@ -29,9 +29,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
@@ -378,6 +380,113 @@ func TestBackupManager_EncryptedCompressedRoundTrip(t *testing.T) {
 			result, err := manager.VerifyBackup(ctx, backup.ID)
 			require.NoError(t, err)
 			assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+		})
+	}
+}
+
+// writePreVersionBackup stores a backup the way the writer before format
+// versioning did: compress(encrypt(json)), and metadata without
+// format_version. It returns the backup's ID.
+func writePreVersionBackup(t *testing.T, m *BackupManager) string {
+	t.Helper()
+	ctx := context.Background()
+	b := &Backup{
+		ID:          "backup-" + uuid.New().String(),
+		Type:        BackupTypeFull,
+		Timestamp:   time.Now(),
+		Shards:      make(map[uint64]*ShardSnapshot),
+		Compression: m.config.DefaultCompression,
+		Encryption:  m.config.DefaultEncryption,
+		Metadata:    &BackupMetadata{StorageBackend: m.config.StorageBackend, NumShards: 1},
+	}
+	info := m.raft.GetNodeHostInfo(interfaces.NodeHostInfoOption{})
+	require.NotNil(t, info)
+	require.NotEmpty(t, info.ShardInfoList)
+	for _, si := range info.ShardInfoList {
+		snap, err := m.createShardSnapshot(ctx, si.ShardID)
+		require.NoError(t, err)
+		b.Shards[si.ShardID] = snap
+	}
+
+	var buf bytes.Buffer
+	compressor, err := NewCompressor(b.Compression)
+	require.NoError(t, err)
+	compressedWriter, err := compressor.Compress(&buf)
+	require.NoError(t, err)
+	encryptor, err := NewEncryptor(b.Encryption, m.config.EncryptionKey)
+	require.NoError(t, err)
+	encryptedWriter, err := encryptor.Encrypt(compressedWriter)
+	require.NoError(t, err)
+	require.NoError(t, json.NewEncoder(encryptedWriter).Encode(b))
+	require.NoError(t, encryptedWriter.Close())
+	require.NoError(t, compressedWriter.Close())
+
+	b.Checksum = ComputeChecksum(buf.Bytes())
+	b.Size = int64(buf.Len())
+	metadataBytes, err := json.Marshal(backupMetadataOnly(b))
+	require.NoError(t, err)
+	require.NotContains(t, string(metadataBytes), "format_version")
+
+	require.NoError(t, m.backend.PutWithContext(ctx, m.dataKey(b.ID), bytes.NewReader(buf.Bytes())))
+	require.NoError(t, m.backend.PutWithContext(ctx, m.metadataKey(b.ID), bytes.NewReader(metadataBytes)))
+	return b.ID
+}
+
+// TestBackupManager_RestoresAndVerifiesPreVersionEncoding pins that a
+// backup the earlier writer made with both compression and encryption
+// (compress(encrypt(json)), no format_version) still verifies and
+// restores, and that a fresh backup carries format version 1 and
+// round-trips.
+func TestBackupManager_RestoresAndVerifiesPreVersionEncoding(t *testing.T) {
+	for _, compression := range []CompressionType{CompressionGzip, CompressionZstd} {
+		t.Run(string(compression), func(t *testing.T) {
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			require.NoError(t, memStorage.Set([]byte("old-key"), []byte("old-value")))
+
+			log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+			require.NoError(t, err)
+			encKey := make([]byte, 32)
+			for i := range encKey {
+				encKey[i] = byte(i + 7)
+			}
+			manager, err := NewBackupManager(&Config{
+				StorageBackend:     "mock",
+				DefaultCompression: compression,
+				DefaultEncryption:  EncryptionAES256GCM,
+				EncryptionKey:      encKey,
+				WorkDir:            t.TempDir(),
+				Timeout:            5 * time.Minute,
+				StorageConfig:      map[string]string{"path": t.TempDir()},
+			}, memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			defer manager.Close()
+			ctx := context.Background()
+
+			oldID := writePreVersionBackup(t, manager)
+			result, err := manager.VerifyBackup(ctx, oldID)
+			require.NoError(t, err)
+			assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+
+			require.NoError(t, memStorage.Set([]byte("old-key"), []byte("changed")))
+			require.NoError(t, manager.RestoreBackup(ctx, oldID, nil))
+			value, err := memStorage.Get([]byte("old-key"))
+			require.NoError(t, err)
+			assert.Equal(t, "old-value", string(value))
+
+			fresh, err := manager.CreateBackup(ctx, BackupTypeFull)
+			require.NoError(t, err)
+			assert.Equal(t, 1, fresh.FormatVersion)
+			listed, err := manager.getBackupMetadata(ctx, fresh.ID)
+			require.NoError(t, err)
+			assert.Equal(t, 1, listed.FormatVersion, "the stored metadata carries the format version")
+			result, err = manager.VerifyBackup(ctx, fresh.ID)
+			require.NoError(t, err)
+			assert.True(t, result.Valid, "verify errors: %v", result.Errors)
+			require.NoError(t, memStorage.Set([]byte("old-key"), []byte("changed")))
+			require.NoError(t, manager.RestoreBackup(ctx, fresh.ID, nil))
+			value, err = memStorage.Get([]byte("old-key"))
+			require.NoError(t, err)
+			assert.Equal(t, "old-value", string(value))
 		})
 	}
 }
