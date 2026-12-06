@@ -2070,6 +2070,12 @@ func (r *ToolRegistry) executeAgentHealth(ctx context.Context, args map[string]i
 	if err != nil {
 		return nil, err
 	}
+	// Health reports sessions, so it is bound to the caller's tenant like
+	// every other orchestrator tool: an unbound call is refused.
+	ctx, _, err = orchestratorTenantContext(ctx, args)
+	if err != nil {
+		return nil, err
+	}
 
 	report, err := agentSvc.HealthCheck(ctx)
 	if err != nil {
