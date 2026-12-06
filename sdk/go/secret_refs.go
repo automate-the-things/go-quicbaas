@@ -16,6 +16,7 @@ package quicbaas
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	cfgsecrets "github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
@@ -140,6 +141,11 @@ func (a *sdkSecretsAdapter) EnsureSecret(ctx context.Context, secretID string, l
 	})
 	if err != nil {
 		return nil, err
+	}
+	// A nil response or one without data (a zero-valued 2xx body) must never
+	// resolve to an empty credential.
+	if resp == nil || len(resp.Data) == 0 {
+		return nil, fmt.Errorf("ensure secret %q: the response carries no secret data", secretID)
 	}
 	a.held = append(a.held, resp.Data)
 	return resp.Data, nil
