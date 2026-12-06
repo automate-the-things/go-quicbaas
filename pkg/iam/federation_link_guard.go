@@ -217,14 +217,13 @@ func (g *linkTargetGuard) CheckLinkTarget(ctx context.Context, tenantID string, 
 // carries an administrative permission. It decides from the permissions the
 // stored roles carry, never from a role's name.
 func (g *linkTargetGuard) checkPrivilege(ctx context.Context, tenantID string, user *User) error {
-	ownerIDs, err := qrdbsdk.SystemRoleIDs(ctx, g.cfg.RoleNames, tenantID, qrdbsdk.RoleNameOwner)
-	if err != nil {
-		return &linkTargetRefusalError{Reason: linkRefusalOwner, Cause: err}
+	// qrdb gives the owner role exactly one canonical ID per tenant, keyed by
+	// role name. A missing entry refuses the link, failing closed.
+	ownerID, ok := qrdbsdk.SystemRoleIDs(tenantID)[qrdbsdk.RoleNameOwner]
+	if !ok || ownerID == "" {
+		return &linkTargetRefusalError{Reason: linkRefusalOwner}
 	}
-	owner := make(map[string]struct{}, len(ownerIDs))
-	for _, id := range ownerIDs {
-		owner[id] = struct{}{}
-	}
+	owner := map[string]struct{}{ownerID: {}}
 	admin := administrativePermissions()
 	for _, roleID := range user.Roles {
 		if _, ok := owner[roleID]; ok {
