@@ -878,11 +878,11 @@ func (m *BackupManager) ListBackups(ctx context.Context, limit int) (*BackupList
 	return m.listBackups(ctx, limit, "")
 }
 
-// GetBackup reads one backup's metadata by ID. Only a backup whose metadata
+// getBackup reads one backup's metadata by ID. Only a backup whose metadata
 // object does not exist returns BackupNotFoundError; metadata that cannot be
 // read or decoded returns that error, so a storage failure is never reported
 // as a missing backup.
-func (m *BackupManager) GetBackup(ctx context.Context, backupID string) (*Backup, error) {
+func (m *BackupManager) getBackup(ctx context.Context, backupID string) (*Backup, error) {
 	m.mu.RLock()
 	if m.closed {
 		m.mu.RUnlock()
@@ -918,10 +918,10 @@ func (m *BackupManager) DeleteBackup(ctx context.Context, backupID string) error
 	return nil
 }
 
-// HasBackupData reports whether the data of a backup is in the store,
+// hasBackupData reports whether the data of a backup is in the store,
 // whether or not its metadata is. A missing data key answers false with no
 // error; any other store error is returned.
-func (m *BackupManager) HasBackupData(ctx context.Context, backupID string) (bool, error) {
+func (m *BackupManager) hasBackupData(ctx context.Context, backupID string) (bool, error) {
 	if backupID == "" {
 		return false, api.NewRequiredFieldError("backup ID")
 	}
@@ -1285,18 +1285,18 @@ func readUint32(r io.Reader) (uint32, error) {
 
 // Storage helper methods over the backup ObjectStore
 
-// Persistent reports whether the manager's backups survive a process
+// persistent reports whether the manager's backups survive a process
 // restart. The mock backend keeps them in an in-process map, so it is not.
-func (m *BackupManager) Persistent() bool {
+func (m *BackupManager) persistent() bool {
 	if m == nil || m.config == nil {
 		return false
 	}
 	return !strings.EqualFold(m.config.StorageBackend, "mock")
 }
 
-// DefaultCompression returns the compression the manager writes every
+// defaultCompression returns the compression the manager writes every
 // backup with.
-func (m *BackupManager) DefaultCompression() CompressionType {
+func (m *BackupManager) defaultCompression() CompressionType {
 	if m == nil || m.config == nil {
 		return ""
 	}
