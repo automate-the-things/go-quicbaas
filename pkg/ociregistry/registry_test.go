@@ -1185,6 +1185,30 @@ func TestRegistryPush_PinnedDigestMustMatchManifest(t *testing.T) {
 	assert.Equal(t, stored.ContentDigest, img.Manifest.ContentDigest)
 }
 
+// TestRegistryDelete_PinnedReference pins that Delete accepts
+// name@sha256:<hex>: the digest record and every tag naming it go.
+func TestRegistryDelete_PinnedReference(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+
+	require.NoError(t, reg.Push(ctx, "apps/web:v1", digestImage("pinned delete", "cfg"), PushOptions{}))
+	stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+	require.NoError(t, err)
+	pinned := "apps/web@" + stored.ContentDigest
+	_, err = reg.Pull(ctx, pinned, PullOptions{})
+	require.NoError(t, err)
+
+	require.NoError(t, reg.Delete(ctx, pinned))
+
+	for _, ref := range []string{"apps/web:v1", pinned} {
+		_, err := reg.Pull(ctx, ref, PullOptions{})
+		var notFound ImageNotFoundError
+		assert.ErrorAs(t, err, &notFound, "Pull(%s) after Delete(%s)", ref, pinned)
+	}
+	var notFound ImageNotFoundError
+	assert.ErrorAs(t, reg.Delete(ctx, pinned), &notFound)
+}
+
 func TestRegistryClose_PushBlockedOnSemaphore(t *testing.T) {
 	cfg := validTestConfig()
 	cfg.MaxConcurrentPushes = 1
