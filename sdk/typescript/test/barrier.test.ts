@@ -408,6 +408,28 @@ describe('RestBarrierClient operator flows', () => {
     expect(url).toBe('http://localhost/api/v1/barrier/recovery/generate');
   });
 
+  it('rekey sends the SO PIN in the body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total_shares: 3, share_count: 3 }));
+
+    const client = new RestClient('https://node.example');
+    await client.barrier.rekey({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/api/v1/barrier/rekey');
+    expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+  });
+
+  it('generateRecoveryKeys sends the SO PIN in the body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ threshold: 2, total: 3, share_count: 3 }));
+
+    const client = new RestClient('https://node.example');
+    await client.barrier.generateRecoveryKeys({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://node.example/api/v1/barrier/recovery/generate');
+    expect(JSON.parse(init.body as string)).toEqual({ threshold: 2, total: 3, so_pin: 'so-pin-1234' });
+  });
+
   it('recovers the barrier with recovery keys', async () => {
     fetchMock.mockResolvedValue(noContentResponse());
 
