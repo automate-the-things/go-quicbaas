@@ -14,9 +14,9 @@
 package server
 
 import (
-	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -63,6 +63,12 @@ func issuerURLFromConfig(cfg *config.Config) string {
 	}
 
 	host := advertisedRESTHost(cfg)
+	// A bind host that is an IP literal never becomes the issuer: the
+	// issuer doubles as the WebAuthn RP ID, which must be a DNS name. Fall
+	// back to the configured server.host (then canonicalized below).
+	if host != cfg.Server.Host && net.ParseIP(host) != nil {
+		host = cfg.Server.Host
+	}
 	switch host {
 	case "", "0.0.0.0", "::", "127.0.0.1", "::1", "localhost":
 		host = "localhost"
@@ -73,7 +79,8 @@ func issuerURLFromConfig(cfg *config.Config) string {
 		port = config.DefaultRESTPort
 	}
 
-	return fmt.Sprintf("%s://%s:%d", scheme, host, port)
+	// JoinHostPort brackets an IPv6 host so the URL stays valid.
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 // WebAuthnRPIDFromIPError is returned when WebAuthn relying-party defaults
