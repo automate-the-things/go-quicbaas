@@ -203,6 +203,70 @@ func TestProcessDeletion_ClaimIsAtomicAcrossManagers(t *testing.T) {
 	})
 }
 
+// TestProcessDeletion_ClaimRefusesARevisedRequest pins that the claim lands
+// only over the request revision the worker validated: a pending request
+// corrected between the worker's read and its claim is left as corrected,
+// and nothing is erased.
+func TestProcessDeletion_ClaimRefusesARevisedRequest(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		userID uint64
+		revise func(r *DataDeletionRequest)
+		check  func(t *testing.T, r *DataDeletionRequest)
+	}{
+		{
+			name:   "deadline moved later",
+			userID: 611,
+			revise: func(r *DataDeletionRequest) {
+				later := time.Now().Add(30 * 24 * time.Hour)
+				r.GracePeriodEndsAt = &later
+			},
+			check: func(t *testing.T, r *DataDeletionRequest) {
+				require.NotNil(t, r.GracePeriodEndsAt)
+				assert.True(t, r.GracePeriodEndsAt.After(time.Now().Add(29*24*time.Hour)), "the moved deadline stays")
+			},
+		},
+		{
+			name:   "authorization removed",
+			userID: 612,
+			revise: func(r *DataDeletionRequest) { r.Authorization = nil },
+			check: func(t *testing.T, r *DataDeletionRequest) {
+				assert.Nil(t, r.Authorization, "the removed authorization stays removed")
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _, storage, _ := newSharedGDPRManagers(t)
+			req := requestExpiredDeletion(t, a, "tenant-a", tc.userID)
+
+			var hookErr error
+			storage.hook = func() {
+				stored, err := storage.DeletionStorage.GetDeletionRequest(ctx, req.ID)
+				if err != nil {
+					hookErr = err
+					return
+				}
+				tc.revise(stored)
+				hookErr = storage.DeletionStorage.UpdateDeletionRequest(ctx, stored)
+			}
+			_, procErr := a.ProcessDeletion(ctx, req.ID)
+
+			require.NoError(t, hookErr)
+			require.Error(t, procErr, "the claim must not land over a revised request")
+			stored, err := storage.DeletionStorage.GetDeletionRequest(ctx, req.ID)
+			require.NoError(t, err)
+			assert.Equal(t, DeletionStatusPending, stored.Status)
+			assert.Nil(t, stored.StartedAt)
+			tc.check(t, stored)
+			_, err = a.deps.UserStorage.GetUser(ctx, "tenant-a", tc.userID)
+			require.NoError(t, err, "a revised request must not erase the user")
+		})
+	}
+}
+
 // requestExpiredDeletion creates a user and a pending deletion request for it
 // whose grace window has already ended.
 func requestExpiredDeletion(t *testing.T, manager *GDPRManager, tenantID string, userID uint64) *DataDeletionRequest {

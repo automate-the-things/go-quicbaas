@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -910,12 +911,17 @@ func (m *GDPRManager) processDeletion(ctx context.Context, deletionID string, no
 		}
 	}
 
-	// Claim the request: the write lands only while it is still claimable,
-	// so a cancel or another server's claim that came first wins.
+	// Claim the request: the write lands only while the stored request is
+	// still claimable, still authorized and still the revision checked
+	// above, so a cancel, another server's claim or a correction of the
+	// request that came first wins.
+	validated := copyDataDeletionRequest(request)
 	claimedAt := now
 	request.Status = DeletionStatusProcessing
 	request.StartedAt = &claimedAt
-	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, claimable)
+	claimed, err := m.deps.DeletionStorage.UpdateDeletionRequestIf(ctx, request, func(c *DataDeletionRequest) bool {
+		return claimable(c) && deletionAuthorized(c) && sameDeletionRevision(c, validated)
+	})
 	if err != nil {
 		return nil, api.NewOperationFailedError("update deletion status", err)
 	}
@@ -984,6 +990,40 @@ func deletionAuthorized(request *DataDeletionRequest) bool {
 		return a.Grant == DeletionGrantSelf
 	}
 	return a.Grant == DeletionGrantTenantsDelete
+}
+
+// sameDeletionRevision reports whether the stored request still carries the
+// fields the deletion worker validated: the subject, tenant, requester,
+// status, deadline, claim time, categories and authorization record. Times
+// are compared with Equal, since a store may decode them from JSON.
+func sameDeletionRevision(current, validated *DataDeletionRequest) bool {
+	if current.UserID != validated.UserID || current.TenantID != validated.TenantID ||
+		current.RequestedBy != validated.RequestedBy || current.Status != validated.Status {
+		return false
+	}
+	if !sameTimePtr(current.GracePeriodEndsAt, validated.GracePeriodEndsAt) ||
+		!sameTimePtr(current.StartedAt, validated.StartedAt) {
+		return false
+	}
+	if !slices.Equal(current.DeleteCategories, validated.DeleteCategories) ||
+		!slices.Equal(current.PreserveCategories, validated.PreserveCategories) {
+		return false
+	}
+	a, b := current.Authorization, validated.Authorization
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.SubjectUserID == b.SubjectUserID && a.TenantID == b.TenantID &&
+		a.RequestedBy == b.RequestedBy && a.Grant == b.Grant && a.RecordedAt.Equal(b.RecordedAt)
+}
+
+// sameTimePtr reports whether both times are unset or both are set to the
+// same instant.
+func sameTimePtr(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // ExpiredDeletionReport counts the outcome of one ProcessExpiredDeletions
