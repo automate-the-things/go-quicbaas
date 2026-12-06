@@ -41,7 +41,12 @@ func TestUpdateProvider_StaleSnapshotRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			store := newStore()
-			m, err := NewFederationManager(WithProviderStorage(store), WithLinkStorage(NewMemoryFederationStorage()))
+			m, err := NewFederationManager(
+				WithProviderStorage(store),
+				WithLinkStorage(NewMemoryFederationStorage()),
+				WithStateStorage(NewMemoryStateStorage()),
+				WithFederationIdentityStore(NewIdentityStore(IdentityStoreOptions{UserStorage: newMockUserStorage()})),
+			)
 			require.NoError(t, err)
 
 			p := linksTestProvider("acme", "p1")

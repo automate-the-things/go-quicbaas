@@ -1726,7 +1726,7 @@ func TestOAuthClientCache(t *testing.T) {
 
 		// Update provider
 		provider.ClientSecret = "new-secret"
-		_ = manager.UpdateProvider(ctx, provider)
+		_ = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 
 		// Verify cache was invalidated
 		cached, _ := cachedForProvider(manager, provider.TenantID, provider.ID)
@@ -1989,7 +1989,7 @@ func TestAuditLogging(t *testing.T) {
 		auditLogger.clearEvents()
 
 		provider.Enabled = false
-		_ = manager.UpdateProvider(ctx, provider)
+		_ = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 
 		events := auditLogger.getEvents()
 		found := false
@@ -2268,7 +2268,7 @@ func TestFederationManagerWithNilAuditLogger(t *testing.T) {
 	}
 
 	provider.Enabled = false
-	err = manager.UpdateProvider(ctx, provider)
+	err = manager.UpdateProvider(ctx, withReadVersion(t, manager, provider))
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
