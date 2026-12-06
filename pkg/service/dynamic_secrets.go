@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 )
 
@@ -51,6 +52,10 @@ const (
 	// only thing this constant can unlock is a map lookup.
 	leaseMetaCredentialID = "credential_id"
 	leaseMetaGenerator    = "generator"
+	// leaseMetaTenantID is the tenant the credential was generated in. The
+	// reaper runs with no request context, so expiry teardown reads the
+	// tenant from here.
+	leaseMetaTenantID = "tenant_id"
 
 	// MinRoleTTL is the minimum allowed default TTL for a role.
 	MinRoleTTL = 1 * time.Minute
@@ -155,6 +160,12 @@ func NewDynamicSecretsHandler(ctx context.Context, config *DynamicSecretsConfig)
 	// Load existing roles from storage
 	if err := svc.loadRoles(ctx); err != nil {
 		return nil, err
+	}
+
+	// Expiry reaches the material: a lease manager that offers an expire
+	// hook tears down an expired lease's credential before tombstoning it.
+	if hs, ok := config.LeaseManager.(interface{ SetExpireHook(lease.ExpireHook) }); ok {
+		hs.SetExpireHook(svc.destroyExpiredCredential)
 	}
 
 	svc.logger.Info("Dynamic secrets service initialized")
@@ -512,6 +523,16 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 		return nil, api.NewTTLExceedsMaxError("dynamicSecretsHandler.GenerateCredential", ttl, role.MaxTTL)
 	}
+	// The lease bounds are checked BEFORE anything is minted: a TTL the lease
+	// manager would refuse must never leave material behind it.
+	if ttl < lease.MinLeaseTTL || ttl > lease.MaxLeaseTTL {
+		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
+		return nil, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "dynamicSecretsHandler.GenerateCredential",
+			Err:  fmt.Errorf("ttl %v is outside the lease bounds [%v, %v]", ttl, lease.MinLeaseTTL, lease.MaxLeaseTTL),
+		}
+	}
 
 	// Get generator. A stored role referencing an unregistered generator is a
 	// server-side configuration failure, not a client error: the request was
@@ -528,7 +549,11 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	}
 
 	// Generate credential
-	credential, err := generator.Generate(ctx, role)
+	// The generator sees the TTL this request is granted, not the role's
+	// default, so a deadline it reports matches the lease.
+	grant := *role
+	grant.DefaultTTL = ttl
+	credential, err := generator.Generate(ctx, &grant)
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
 		return nil, api.NewOperationFailedError("generate credential", err)
@@ -545,19 +570,35 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 			leaseMetaGenerator:    role.GeneratorType,
 		},
 	}
+	if tenantID, ok := tenantctx.Lookup(ctx); ok && tenantID != "" {
+		leaseOpts.Metadata[leaseMetaTenantID] = tenantID
+	}
 
 	credLease, err := s.leaseManager.CreateLease(ctx, leasePath, ttl, leaseOpts)
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
+		s.discardMinted(ctx, generator, credential, "")
 		return nil, api.NewOperationFailedError("create lease", err)
 	}
 
-	// Associate lease with credential
+	// Associate lease with credential. The lease is what expiry tears down
+	// on, so its deadline is the credential's.
 	credential.LeaseID = credLease.LeaseID
+	credential.ExpiresAt = credLease.ExpiresAt
 
 	// Store credential
-	if err := s.storeCredential(ctx, credential); err != nil {
+	// A generator that keeps its own material (credentials.MaterialKeeper)
+	// gets a record with the IDs and times only: the secret Data goes to the
+	// caller once, in this response, and is never written to the store.
+	record := credential
+	if keepsMaterial(generator) {
+		stripped := *credential
+		stripped.Data = nil
+		record = &stripped
+	}
+	if err := s.storeCredential(ctx, record); err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
+		s.discardMinted(ctx, generator, credential, credLease.LeaseID)
 		return nil, err
 	}
 
@@ -714,12 +755,22 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 	if err != nil {
 		return err
 	}
-	if credential == nil {
-		return nil
+	generator, genErr := s.generatorReg.Get(generatorType)
+	recorded := credential != nil
+	if !recorded {
+		// No record: either the credential was already destroyed, or the
+		// record was never written because GenerateCredential failed after
+		// minting. A generator that keeps its own material is asked to
+		// delete by ID — idempotently — so the lease that outlived the
+		// failed bookkeeping is the cleanup obligation, and its expiry
+		// discharges it.
+		if genErr != nil || !keepsMaterial(generator) {
+			return nil
+		}
+		credential = &credentials.Credential{CredentialID: credentialID, LeaseID: leaseID}
 	}
 
-	generator, err := s.generatorReg.Get(generatorType)
-	if err != nil {
+	if genErr != nil {
 		s.logger.WithFields(map[string]interface{}{
 			"lease_id":      leaseID,
 			"credential_id": credentialID,
@@ -730,6 +781,9 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 
 	if err := generator.Revoke(ctx, credential); err != nil {
 		return api.NewOperationFailedError("revoke generated credential", err)
+	}
+	if !recorded {
+		return nil
 	}
 
 	// The record goes with the material. A credential record whose backing
@@ -746,6 +800,76 @@ func (s *dynamicSecretsHandler) destroyLeasedCredential(ctx context.Context, lea
 		"generator":     generatorType,
 	}).Info("Generated credential destroyed")
 	return nil
+}
+
+// destroyExpiredCredential is the lease manager's expiry hook: it tears
+// down the credential an expired lease governed, in the tenant the lease
+// was issued in, before the reaper marks the lease revoked.
+func (s *dynamicSecretsHandler) destroyExpiredCredential(ctx context.Context, l *lease.Lease) error {
+	if l == nil || l.Metadata[leaseMetaCredentialID] == "" || l.Metadata[leaseMetaGenerator] == "" {
+		// Not a generated credential (an account delivery grant shares this
+		// manager): nothing to tear down.
+		return nil
+	}
+	if tenantID := l.Metadata[leaseMetaTenantID]; tenantID != "" {
+		ctx = tenantctx.WithTenant(ctx, tenantID)
+	}
+	return s.destroyLeasedCredential(ctx, l.LeaseID)
+}
+
+// discardMinted removes material GenerateCredential minted but could not
+// finish bookkeeping for. When the material is gone the lease, if one was
+// created, is revoked with it. When the material cannot be deleted the lease
+// is KEPT: it names the credential, so its expiry teardown
+// (destroyLeasedCredential) deletes the material later. With no lease there
+// is no durable obligation left to hold, and the failure is logged as an
+// error for the operator.
+func (s *dynamicSecretsHandler) discardMinted(ctx context.Context, generator credentials.CredentialGenerator, credential *credentials.Credential, leaseID string) {
+	fields := map[string]interface{}{
+		"credential_id": credential.CredentialID,
+		"lease_id":      leaseID,
+	}
+	if err := generator.Revoke(ctx, credential); err != nil {
+		fields["error"] = err.Error()
+		if leaseID != "" {
+			s.logger.WithFields(fields).Warn("Minted credential could not be deleted; its lease is kept so expiry deletes it")
+			return
+		}
+		s.logger.WithFields(fields).Error("Minted credential could not be deleted and has no lease")
+		return
+	}
+	if leaseID == "" {
+		return
+	}
+	if err := s.leaseManager.RevokeLease(ctx, leaseID); err != nil {
+		fields["error"] = err.Error()
+		s.logger.WithFields(fields).Warn("Lease of a discarded credential could not be revoked")
+	}
+}
+
+// ReapTenantLeases runs one expiry pass of lm inside each listed tenant.
+//
+// The lease manager reads through the tenant-routed store, which scans only
+// the store of the tenant bound to the context. The manager's own expiration
+// loop runs with no tenant and so only ever sees the system store: a lease
+// written inside a tenant's barrier is found only by a pass run under that
+// tenant, and the expire hook then runs under the same tenant. The empty
+// tenant is skipped (the manager's own loop covers it). Every tenant is
+// visited even when an earlier one fails; the failures are joined.
+func ReapTenantLeases(ctx context.Context, lm lease.LeaseManager, tenants []string) (int, error) {
+	revoked := 0
+	var errs []error
+	for _, tenantID := range tenants {
+		if tenantID == "" {
+			continue
+		}
+		n, _, err := lm.ReapExpired(tenantctx.WithTenant(ctx, tenantID))
+		revoked += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("tenant %s: %w", tenantID, err))
+		}
+	}
+	return revoked, stderrors.Join(errs...)
 }
 
 // loadCredential reads one generated credential record, reporting a nil
@@ -829,7 +953,15 @@ func (s *dynamicSecretsHandler) storeRole(ctx context.Context, role *credentials
 	return nil
 }
 
-// storeCredential persists a credential to storage.
+// keepsMaterial reports whether generator keeps the secret material it
+// generates in its own store (credentials.MaterialKeeper).
+func keepsMaterial(generator credentials.CredentialGenerator) bool {
+	keeper, ok := generator.(credentials.MaterialKeeper)
+	return ok && keeper.KeepsMaterial()
+}
+
+// storeCredential persists a credential to storage. GenerateCredential hands
+// it a record without Data for a generator that keeps its own material.
 func (s *dynamicSecretsHandler) storeCredential(ctx context.Context, credential *credentials.Credential) error {
 	data, err := json.Marshal(credential)
 	if err != nil {
