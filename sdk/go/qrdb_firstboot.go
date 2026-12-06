@@ -31,6 +31,33 @@ type (
 	QRDBFirstBootCertProvider = qrdbsdk.CertProvider
 	// QRDBFirstBootCertSigner is go-qrdb's firstboot.CertSigner.
 	QRDBFirstBootCertSigner = qrdbsdk.CertSigner
+	// QRDBFirstBootCertBinder is go-qrdb's firstboot.CertBinder, the
+	// Dependencies.Binder seam.
+	QRDBFirstBootCertBinder = qrdbsdk.CertBinder
+	// QRDBFirstBootRoleNameResolver is go-qrdb's role.NameResolver, the
+	// Dependencies.RoleResolver seam.
+	QRDBFirstBootRoleNameResolver = qrdbsdk.RoleNameResolver
+	// QRDBFirstBootIsolationType is go-qrdb's tenant.IsolationType, named by
+	// QRDBFirstBootTenantCreator.CreateTenant.
+	QRDBFirstBootIsolationType = qrdbsdk.TenantIsolationType
+	// QRDBFirstBootCreateTenantOption is go-qrdb's tenant.CreateTenantOption,
+	// named by QRDBFirstBootTenantCreator.CreateTenant.
+	QRDBFirstBootCreateTenantOption = qrdbsdk.CreateTenantOption
+	// QRDBFirstBootTenantInfo is go-qrdb's tenant.TenantInfo, returned by
+	// QRDBFirstBootTenantCreator.CreateTenant.
+	QRDBFirstBootTenantInfo = qrdbsdk.ServiceTenantInfo
+	// QRDBFirstBootCreateRoleRequest is go-qrdb's role.CreateRoleRequest,
+	// named by QRDBFirstBootRoleCreator.CreateRole.
+	QRDBFirstBootCreateRoleRequest = qrdbsdk.CreateRoleRequest
+	// QRDBFirstBootRole is go-qrdb's role.Role, returned by
+	// QRDBFirstBootRoleCreator.CreateRole and QRDBFirstBootRoleNameResolver.
+	QRDBFirstBootRole = qrdbsdk.Role
+	// QRDBFirstBootCreateUserRequest is go-qrdb's user.CreateUserRequest,
+	// named by QRDBFirstBootUserCreator.CreateUser.
+	QRDBFirstBootCreateUserRequest = qrdbsdk.CreateUserRequest
+	// QRDBFirstBootUser is go-qrdb's user.User, returned by
+	// QRDBFirstBootUserCreator.CreateUser.
+	QRDBFirstBootUser = qrdbsdk.User
 	// QRDBAdminCertBindingReason is go-qrdb's firstboot.AdminCertBindingReason.
 	QRDBAdminCertBindingReason = qrdbsdk.AdminCertBindingReason
 	// QRDBAdminCertBindingRequiredError is go-qrdb's
