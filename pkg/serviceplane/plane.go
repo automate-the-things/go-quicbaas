@@ -182,7 +182,7 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 		}
 		sctx, cancel := settleCtx(ctx)
 		defer cancel()
-		if rmErr := p.store.remove(sctx, string(VerbDeploy), svc); rmErr != nil {
+		if rmErr := p.store.remove(sctx, string(VerbDeploy), cur); rmErr != nil {
 			err = errors.Join(err, rmErr)
 		}
 		return nil, p.fail(string(VerbDeploy), svc, ErrGrant, err)
@@ -318,7 +318,7 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 	}
 	sctx, cancel = settleCtx(ctx)
 	defer cancel()
-	return p.store.remove(sctx, string(VerbUndeploy), &next)
+	return p.store.remove(sctx, string(VerbUndeploy), cur)
 }
 
 // Start launches a service an operator stopped.
