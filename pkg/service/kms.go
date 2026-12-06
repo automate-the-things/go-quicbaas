@@ -2503,11 +2503,21 @@ func (k *kmsServiceImpl) getVersionStatusChecked(ctx context.Context, keyID stri
 		if err != nil && !errors.IsNotFound(err) {
 			return "", WrapError(err, errors.ErrStorage, op, msg)
 		}
-		if err == nil {
+		// Some stores answer a missing key with an empty value and no error;
+		// Exists tells that absence apart from a stored empty record.
+		absent := errors.IsNotFound(err)
+		if err == nil && len(data) == 0 {
+			exists, existsErr := k.kvStore.Exists(ctx, versionStatusKey(keyID, version))
+			if existsErr != nil {
+				return "", WrapError(existsErr, errors.ErrStorage, op, msg)
+			}
 			// A record that is present but carries no status fails closed.
-			if len(data) == 0 {
+			if exists {
 				return "", WrapError(fmt.Errorf("key version status record is empty"), errors.ErrStorage, op, msg)
 			}
+			absent = true
+		}
+		if !absent {
 			var ps persistedVersionStatus
 			if err := json.Unmarshal(data, &ps); err != nil {
 				return "", WrapError(err, errors.ErrStorage, op, msg)

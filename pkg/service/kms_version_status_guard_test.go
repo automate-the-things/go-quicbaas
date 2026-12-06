@@ -27,6 +27,33 @@ func (s *versionStatusRecordStore) Get(_ context.Context, key string) ([]byte, e
 	return nil, &errors.QBError{Code: errors.ErrNotFound, Op: "kv.Get"}
 }
 
+func (s *versionStatusRecordStore) Exists(_ context.Context, key string) (bool, error) {
+	_, ok := s.data[key]
+	return ok, nil
+}
+
+// absentAsEmptyStore answers every Get with an empty value and no error, as a
+// store that reports a missing key that way does, and keeps no records.
+type absentAsEmptyStore struct {
+	covMockKVStore
+}
+
+// TestGetVersionStatusChecked_AbsentKeyReadAsEmptyIsNotFound: a store whose
+// Get returns an empty value for a missing key (and whose Exists says the key
+// is absent) has no status record, so the read is not-found, not a storage
+// failure, and a status this node holds still applies.
+func TestGetVersionStatusChecked_AbsentKeyReadAsEmptyIsNotFound(t *testing.T) {
+	svc := &kmsServiceImpl{kvStore: &absentAsEmptyStore{}}
+	status, err := svc.getVersionStatusChecked(context.Background(), "key-a", 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatus(""), status)
+
+	svc.versionStatus.Store("key-a:1", &versionStatusInfo{Status: KeyStatusDisabled})
+	status, err = svc.getVersionStatusChecked(context.Background(), "key-a", 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusDisabled, status)
+}
+
 func requireStorageErr(t *testing.T, err error) {
 	t.Helper()
 	require.Error(t, err)
@@ -100,4 +127,8 @@ type anyVersionStatusStore struct {
 
 func (s *anyVersionStatusStore) Get(_ context.Context, _ string) ([]byte, error) {
 	return s.raw, nil
+}
+
+func (s *anyVersionStatusStore) Exists(_ context.Context, _ string) (bool, error) {
+	return true, nil
 }
