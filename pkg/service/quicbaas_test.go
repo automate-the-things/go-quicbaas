@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -689,14 +690,12 @@ func TestTransactionService_Transaction_GetOperation(t *testing.T) {
 		},
 	}
 
-	// A Get is not sent in the atomic qrdb transaction; it is answered with
-	// a KV read after the commit, one response in branch order.
+	// A transaction carries no read: a Get is refused with invalid input
+	// before anything is dispatched.
 	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-	require.Len(t, resp.Responses, 1)
-	assert.Equal(t, TransactionOpTypeGet, resp.Responses[0].OpType)
-	assert.Equal(t, uint64(1), resp.Responses[0].ID)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	requireQBCode(t, err, qberrors.ErrInvalidInput)
 }
 
 func TestTransactionService_Transaction_DeleteOperation(t *testing.T) {
