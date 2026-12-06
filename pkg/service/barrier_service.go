@@ -182,8 +182,10 @@ func (s *BarrierService) refuseStrategyMismatch(ctx context.Context, requested s
 	if err != nil {
 		return err
 	}
-	configured := ""
-	if status != nil {
+	// A fresh barrier reports no strategy yet; the node's configured
+	// strategy is the one its first Initialize must match.
+	configured := s.configuredStrategy
+	if status != nil && status.Strategy != "" {
 		configured = status.Strategy
 	}
 	if status == nil || configured != requested {
@@ -210,6 +212,11 @@ type BarrierService struct {
 	// against (the one wired through qrdb's WithPINBackend). BarrierSeal
 	// checks the caller's SO PIN against it. Nil leaves seal PIN-less.
 	pinBackend qrdbsdk.PINBackend
+
+	// configuredStrategy is the node's configured barrier strategy.
+	// Initialize checks a request against it while the barrier reports no
+	// strategy yet (a fresh barrier). Empty leaves that check to the status.
+	configuredStrategy string
 }
 
 // BarrierSealRequest carries the Security Officer PIN that authorises a
@@ -467,6 +474,13 @@ func (s *BarrierService) SetMigrator(m qrdbsdk.EncryptionMigrator) {
 // WithPINBackend so seal and the qrdb ceremony check one PIN.
 func (s *BarrierService) SetPINBackend(b qrdbsdk.PINBackend) {
 	s.pinBackend = b
+}
+
+// SetConfiguredStrategy sets the node's configured barrier strategy, which
+// Initialize checks a requested strategy against while the barrier has not
+// reported one yet.
+func (s *BarrierService) SetConfiguredStrategy(strategy string) {
+	s.configuredStrategy = strategy
 }
 
 // EnableEncryption migrates the target barrier from none-strategy to a keyed
