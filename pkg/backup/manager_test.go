@@ -1306,56 +1306,6 @@ func TestNewBackupManager_WorkDirCreation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The manager removes its work directory on close, so a local backup
-// destination that is, holds or is held by the work directory would lose
-// every durable backup on a graceful stop. NewBackupManager refuses it.
-func TestNewBackupManager_RefusesWorkDirOverlappingLocalStorage(t *testing.T) {
-	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
-	require.NoError(t, err)
-
-	newConfig := func(workDir, path string) *Config {
-		return &Config{
-			StorageBackend:     "local",
-			DefaultCompression: CompressionNone,
-			DefaultEncryption:  EncryptionNone,
-			WorkDir:            workDir,
-			Timeout:            5 * time.Minute,
-			StorageConfig:      map[string]string{"path": path, "prefix": "backups"},
-		}
-	}
-
-	root := t.TempDir()
-	cases := []struct {
-		name    string
-		workDir string
-		path    string
-	}{
-		{"same directory", filepath.Join(root, "a"), filepath.Join(root, "a")},
-		{"storage path inside work dir", filepath.Join(root, "b"), filepath.Join(root, "b", "backups")},
-		{"work dir inside storage path", filepath.Join(root, "c", "work"), filepath.Join(root, "c")},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
-			manager, err := NewBackupManager(newConfig(tc.workDir, tc.path), memStorage, nil, log)
-			require.Error(t, err)
-			assert.Nil(t, manager)
-			var cfgErr *InvalidConfigError
-			require.ErrorAs(t, err, &cfgErr)
-			assert.Equal(t, "work_dir", cfgErr.Field)
-		})
-	}
-
-	t.Run("separate directories", func(t *testing.T) {
-		memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
-		manager, err := NewBackupManager(
-			newConfig(filepath.Join(root, "d", "work"), filepath.Join(root, "d", "backups")),
-			memStorage, nil, log)
-		require.NoError(t, err)
-		require.NoError(t, manager.Close())
-	})
-}
-
 func TestBackupManager_CreateBackupNoShardsFails(t *testing.T) {
 	memStorage := &mockStorage{
 		MemoryStorage: memory.New(nil),
@@ -2026,6 +1976,64 @@ func newLocalTestManager(t *testing.T, workDir, storagePath string) *BackupManag
 	}, memStorage, &mockRaftNode{shardCount: 1}, log)
 	require.NoError(t, err)
 	return mgr
+}
+
+// TestBackupManager_CloseKeepsBackupsInSharedTree pins that a work directory
+// sharing a tree with the local storage path (the layout older releases used)
+// is accepted, and that Close leaves the backups in it: a new manager on the
+// same config lists and restores them.
+func TestBackupManager_CloseKeepsBackupsInSharedTree(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		workDir string
+		path    string
+	}{
+		{"storage path is the work dir", filepath.Join(root, "a"), filepath.Join(root, "a")},
+		{"work dir inside storage path", filepath.Join(root, "b", "work"), filepath.Join(root, "b")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			memStorage := &mockStorage{MemoryStorage: memory.New(nil)}
+			require.NoError(t, memStorage.Set([]byte("key1"), []byte("value1")))
+			newConfig := func() *Config {
+				return &Config{
+					StorageBackend:     "local",
+					DefaultCompression: CompressionNone,
+					DefaultEncryption:  EncryptionNone,
+					WorkDir:            tc.workDir,
+					Timeout:            time.Minute,
+					StorageConfig:      map[string]string{"path": tc.path, "prefix": "backups"},
+				}
+			}
+
+			mgr, err := NewBackupManager(newConfig(), memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			b, err := mgr.CreateBackup(ctx, BackupTypeFull)
+			require.NoError(t, err)
+			require.NoError(t, mgr.Close())
+
+			mgr2, err := NewBackupManager(newConfig(), memStorage, &mockRaftNode{shardCount: 1}, log)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = mgr2.Close() })
+			list, err := mgr2.ListBackups(ctx, 0)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(list.Backups))
+			for _, item := range list.Backups {
+				ids = append(ids, item.ID)
+			}
+			require.Contains(t, ids, b.ID)
+
+			require.NoError(t, memStorage.Set([]byte("key1"), []byte("changed")))
+			require.NoError(t, mgr2.RestoreBackup(ctx, b.ID, nil))
+			got, err := memStorage.Get([]byte("key1"))
+			require.NoError(t, err)
+			assert.Equal(t, "value1", string(got))
+		})
+	}
 }
 
 // TestBackupManager_CloseKeepsWorkDirContents pins that Close removes only
