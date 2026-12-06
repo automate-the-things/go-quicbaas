@@ -393,8 +393,10 @@ func TestBuildContext_ResultCountCapsAtMaxResultsPerChunk(t *testing.T) {
 // A small token budget drops results: ResultCount counts the ones kept.
 func TestBuildContext_ResultCountAfterTruncation(t *testing.T) {
 	resp, err := BuildContext(context.Background(), BuildContextRequest{
-		Results:            countedResults(10),
-		MaxTokens:          60,
+		Results: countedResults(10),
+		// The plain template's frame alone renders to a few hundred
+		// tokens; the budget leaves room for some results, not all ten.
+		MaxTokens:          600,
 		Template:           "plain",
 		TruncationStrategy: "hard",
 	})

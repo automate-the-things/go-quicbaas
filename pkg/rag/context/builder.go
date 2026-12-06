@@ -77,7 +77,21 @@ func (b *builder) Build(results []Result, maxTokens int) (*BuiltContext, error) 
 	return b.BuildWithTemplate(results, b.config.DefaultTemplate, maxTokens)
 }
 
-// BuildWithTemplate creates context using a specific template.
+// ContextBudgetError reports that the rendered context cannot fit its token
+// budget even with a single result cut to an ellipsis: the formatting and
+// metadata alone exceed MaxTokens.
+type ContextBudgetError struct {
+	MaxTokens int
+	Tokens    int
+}
+
+func (e *ContextBudgetError) Error() string {
+	return fmt.Sprintf("rag context: rendered context needs %d tokens, over the budget of %d", e.Tokens, e.MaxTokens)
+}
+
+// BuildWithTemplate creates context using a specific template. With the
+// smart and hard strategies the rendered context fits maxTokens, or a
+// *ContextBudgetError is returned.
 func (b *builder) BuildWithTemplate(results []Result, template Template, maxTokens int) (*BuiltContext, error) {
 	if maxTokens <= 0 {
 		maxTokens = b.config.DefaultMaxTokens
@@ -154,6 +168,37 @@ func (b *builder) BuildWithTemplate(results []Result, template Template, maxToke
 
 	// Count actual tokens
 	actualTokens := b.tokenizer.Count(content)
+
+	// The truncating strategies estimate the formatting overhead; the
+	// rendered output is what must fit. While it does not, drop the last
+	// result, or shorten the only one, and render again.
+	if b.config.TruncationStrategy == TruncationSmart || b.config.TruncationStrategy == TruncationHard {
+		for actualTokens > maxTokens {
+			if len(results) > 1 {
+				results = results[:len(results)-1]
+			} else {
+				if len(results) == 0 || results[0].Content == "..." {
+					return nil, &ContextBudgetError{MaxTokens: maxTokens, Tokens: actualTokens}
+				}
+				last := results[0].Content
+				n := b.tokenizer.Count(last)
+				target := min(n-(actualTokens-maxTokens), n-1)
+				cut := TruncateContent(last, target, b.tokenizer)
+				if cut == "" || cut == last {
+					cut = "..."
+				}
+				results = append([]Result(nil), results[0])
+				results[0].Content = cut
+			}
+			truncated = true
+			citations = nil
+			if b.config.IncludeCitations {
+				citations = buildCitations(results)
+			}
+			content = renderer.Render(results, citations, truncated)
+			actualTokens = b.tokenizer.Count(content)
+		}
+	}
 
 	return &BuiltContext{
 		Content:   content,
