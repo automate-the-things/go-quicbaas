@@ -51,7 +51,10 @@ var federationSessionGrants = map[string]methodPermission{
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"users", "update"},
+	// Stricter than REST's route grant (users:update): REST's handler asks
+	// tenants:create for another user's link and admits the verified owner;
+	// gRPC has no verified-self exemption, so it asks tenants:create always.
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "create"},
 	// GET /api/v1/iam/sessions
 	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
 	// GET /api/v1/iam/sessions/{id}
@@ -133,6 +136,27 @@ func TestLinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 	assert.Equal(t, "tenants:create", authorizer.lastPerm)
 	assert.False(t, called, "a users:update caller must not reach LinkAccount")
+}
+
+// TestUnlinkAccountGRPC_UserEditorRefused pins that a user-profile editor
+// cannot remove a federated sign-in over gRPC: UnlinkAccount names the user
+// by a caller-supplied ID and gRPC has no verified-self exemption, so it asks
+// the tenant-admin grant.
+func TestUnlinkAccountGRPC_UserEditorRefused(t *testing.T) {
+	authorizer := &fakeValidatorAuthorizer{
+		token:       "good",
+		grantedPerm: "users:update",
+		authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
+	}
+	called := false
+	handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/UnlinkAccount"}
+
+	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
+	require.Error(t, err)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+	assert.Equal(t, "tenants:create", authorizer.lastPerm)
+	assert.False(t, called, "a users:update caller must not reach UnlinkAccount")
 }
 
 // federationSessionRequest is a request for method that asks for nothing

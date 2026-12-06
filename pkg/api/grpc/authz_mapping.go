@@ -460,7 +460,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"users", "update"},
+	// Removing a federated sign-in is a credential change. REST's route grant
+	// is users:update and its handler admits the verified account owner, then
+	// asks tenants:create for another user's link; gRPC has no verified-self
+	// exemption (as for UpdateUser's credential fields), so the method asks
+	// the tenant-admin grant outright.
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//
