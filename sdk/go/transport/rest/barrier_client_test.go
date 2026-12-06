@@ -53,12 +53,13 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShare", http.MethodPost, "/v1/barrier/shamir/unseal-share", func(b *BarrierClient) error {
-			_, err := b.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{})
+		{"BarrierQuorumBegin", http.MethodPost, "/v1/barrier/quorum/begin", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumBegin(ctx, &qrdbtransport.QuorumBeginRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShares", http.MethodPost, "/v1/barrier/shamir/unseal-shares", func(b *BarrierClient) error {
-			return b.BarrierUnsealWithShares(ctx, &qrdbtransport.BarrierUnsealSharesRequest{})
+		{"BarrierQuorumSubmit", http.MethodPost, "/v1/barrier/quorum/submit", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumSubmit(ctx, &qrdbtransport.QuorumSubmitRequest{})
+			return err
 		}},
 		{"BarrierRekey", http.MethodPost, "/v1/barrier/rekey", func(b *BarrierClient) error {
 			_, err := b.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{})
@@ -72,18 +73,11 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 			_, err := b.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{})
 			return err
 		}},
-		{"BarrierRecoverWithKeys", http.MethodPost, "/v1/barrier/recovery/recover", func(b *BarrierClient) error {
-			return b.BarrierRecoverWithKeys(ctx, &qrdbtransport.BarrierRecoverWithKeysRequest{})
-		}},
 		{"BarrierDeleteRecoveryKeys", http.MethodDelete, "/v1/barrier/recovery", func(b *BarrierClient) error {
 			return b.BarrierDeleteRecoveryKeys(ctx)
 		}},
 		{"BarrierHasRecoveryKeys", http.MethodGet, "/v1/barrier/recovery/status", func(b *BarrierClient) error {
 			_, err := b.BarrierHasRecoveryKeys(ctx)
-			return err
-		}},
-		{"BarrierGenerateRootToken", http.MethodPost, "/v1/barrier/root-token", func(b *BarrierClient) error {
-			_, err := b.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{})
 			return err
 		}},
 		{"OfficerRegister", http.MethodPost, "/v1/barrier/officers", func(b *BarrierClient) error {
@@ -92,10 +86,6 @@ func TestBarrierClient_MethodPathAndBearer(t *testing.T) {
 		}},
 		{"OfficerList", http.MethodGet, "/v1/barrier/officers", func(b *BarrierClient) error {
 			_, err := b.OfficerList(ctx)
-			return err
-		}},
-		{"OfficerClaimStatus", http.MethodGet, "/v1/barrier/officers/claim-status", func(b *BarrierClient) error {
-			_, err := b.OfficerClaimStatus(ctx)
 			return err
 		}},
 		{"ShareClaimBegin", http.MethodPost, "/v1/barrier/officers/so1/claim/begin", func(b *BarrierClient) error {
@@ -193,8 +183,8 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 			_, err := b.BarrierInitializeShamir(ctx, &qrdbtransport.BarrierInitializeShamirRequest{})
 			return err
 		}},
-		{"BarrierUnsealWithShare", func(b *BarrierClient) error {
-			_, err := b.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{})
+		{"BarrierQuorumSubmit", func(b *BarrierClient) error {
+			_, err := b.BarrierQuorumSubmit(ctx, &qrdbtransport.QuorumSubmitRequest{})
 			return err
 		}},
 		{"BarrierRekey", func(b *BarrierClient) error {
@@ -213,20 +203,12 @@ func TestBarrierClient_EmptyResponseIsAnError(t *testing.T) {
 			_, err := b.BarrierHasRecoveryKeys(ctx)
 			return err
 		}},
-		{"BarrierGenerateRootToken", func(b *BarrierClient) error {
-			_, err := b.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{})
-			return err
-		}},
 		{"OfficerRegister", func(b *BarrierClient) error {
 			_, err := b.OfficerRegister(ctx, &qrdbtransport.OfficerRegisterRequest{Username: "so1"})
 			return err
 		}},
 		{"OfficerList", func(b *BarrierClient) error {
 			_, err := b.OfficerList(ctx)
-			return err
-		}},
-		{"OfficerClaimStatus", func(b *BarrierClient) error {
-			_, err := b.OfficerClaimStatus(ctx)
 			return err
 		}},
 		{"ShareClaimBegin", func(b *BarrierClient) error {
@@ -832,9 +814,6 @@ func TestBarrierClient_OfficerListWire(t *testing.T) {
 	}{
 		{"OfficerList", "/v1/barrier/officers", func(b *BarrierClient) ([]*qrdbtransport.OfficerStatus, error) {
 			return b.OfficerList(context.Background())
-		}},
-		{"OfficerClaimStatus", "/v1/barrier/officers/claim-status", func(b *BarrierClient) ([]*qrdbtransport.OfficerStatus, error) {
-			return b.OfficerClaimStatus(context.Background())
 		}},
 	}
 	for _, tc := range cases {
