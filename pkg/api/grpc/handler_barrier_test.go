@@ -544,6 +544,76 @@ func TestBarrierServer_RekeyForwardsSOPIN(t *testing.T) {
 	}
 }
 
+// TestBarrierServer_RejectedRequestsAreWiped pins that a request the handler
+// rejects (a bad quorum, or no barrier service wired) still has its secret,
+// PIN bytes zeroed: the wipe defers run before any check can return.
+func TestBarrierServer_RejectedRequestsAreWiped(t *testing.T) {
+	type rejected struct {
+		name  string
+		code  codes.Code
+		bufs  [][]byte
+		call  func(*BarrierServer, [][]byte) error
+		wired bool
+	}
+	three := func() [][]byte {
+		return [][]byte{[]byte("secret-x"), []byte("so-pin-x"), []byte("user-pin-x")}
+	}
+	one := func() [][]byte { return [][]byte{[]byte("so-pin-y")} }
+	ctx := context.Background()
+	shamir := func(threshold, total int32) func(*BarrierServer, [][]byte) error {
+		return func(s *BarrierServer, b [][]byte) error {
+			_, err := s.BarrierShamirInitialize(ctx, &pb.BarrierShamirInitializeRequest{
+				Secret: b[0], SoPin: b[1], UserPin: b[2], Threshold: threshold, TotalShares: total,
+			})
+			return err
+		}
+	}
+	initialize := func(s *BarrierServer, b [][]byte) error {
+		_, err := s.BarrierInitialize(ctx, &pb.BarrierInitializeRequest{Secret: b[0], SoPin: b[1], UserPin: b[2]})
+		return err
+	}
+	rekey := func(threshold, total int32) func(*BarrierServer, [][]byte) error {
+		return func(s *BarrierServer, b [][]byte) error {
+			_, err := s.BarrierRekey(ctx, &pb.BarrierRekeyRequest{SoPin: b[0], Threshold: threshold, Total: total})
+			return err
+		}
+	}
+	recovery := func(threshold, total int32) func(*BarrierServer, [][]byte) error {
+		return func(s *BarrierServer, b [][]byte) error {
+			_, err := s.BarrierRecoveryGenerate(ctx, &pb.BarrierRecoveryGenerateRequest{SoPin: b[0], Threshold: threshold, Total: total})
+			return err
+		}
+	}
+	cases := []rejected{
+		{name: "shamir initialize threshold 0", code: codes.InvalidArgument, bufs: three(), call: shamir(0, 3), wired: true},
+		{name: "shamir initialize threshold above total", code: codes.InvalidArgument, bufs: three(), call: shamir(3, 2), wired: true},
+		{name: "rekey threshold 0", code: codes.InvalidArgument, bufs: one(), call: rekey(0, 3), wired: true},
+		{name: "recovery generate total 0", code: codes.InvalidArgument, bufs: one(), call: recovery(2, 0), wired: true},
+		{name: "initialize unwired", code: codes.Unavailable, bufs: three(), call: initialize},
+		{name: "shamir initialize unwired", code: codes.Unavailable, bufs: three(), call: shamir(2, 3)},
+		{name: "rekey unwired", code: codes.Unavailable, bufs: one(), call: rekey(2, 3)},
+		{name: "recovery generate unwired", code: codes.Unavailable, bufs: one(), call: recovery(2, 3)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewBarrierServer(nil, nil)
+			mock := &mockBarrierService{}
+			if tc.wired {
+				srv = newTestBarrierServer(mock)
+			}
+			assertGRPCCode(t, tc.call(srv, tc.bufs), tc.code)
+			for i, b := range tc.bufs {
+				if !allZero(b) {
+					t.Fatalf("request buffer %d was not wiped after the rejected call", i)
+				}
+			}
+			if mock.gotRekey != nil {
+				t.Fatal("a rejected rekey reached the facade")
+			}
+		})
+	}
+}
+
 // TestBarrierServer_ShareRPCsForwardAndWipe pins that the share, recovery-key
 // and seal RPCs hand their secret material to the facade and zero the
 // request bytes once the call returns.
