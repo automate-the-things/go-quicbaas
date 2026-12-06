@@ -34,7 +34,7 @@ var _ iam.GDPRAuditLogger = gdprAuditAdapter{}
 // the request; details ride in the event's details.
 func (a gdprAuditAdapter) LogGDPREvent(ctx context.Context, tenantID, userID, action string, details map[string]interface{}) error {
 	outcome := iam.AuditOutcomeSuccess
-	if strings.HasSuffix(action, ".failed") {
+	if strings.HasSuffix(action, ".failed") || strings.HasSuffix(action, ".refused") {
 		outcome = iam.AuditOutcomeFailure
 	}
 	return a.logger.Log(ctx, &iam.AuditEvent{
