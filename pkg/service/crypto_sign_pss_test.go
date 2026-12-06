@@ -646,6 +646,33 @@ func TestCryptoSign_PSS_AfterRotation(t *testing.T) {
 	require.True(t, IsInvalidInput(err), "got %v", err)
 }
 
+// TestKMSGetPublicKey_UnversionedAfterRotationIsVersion1: an unversioned
+// request returns the base key, so after a rotation it is labelled version 1,
+// not the current version.
+func TestKMSGetPublicKey_UnversionedAfterRotationIsVersion1(t *testing.T) {
+	manager, cleanup := realKMSManagerForTest(t)
+	defer cleanup()
+
+	ctx := systemTenantCtx()
+	kmsSvc := newKMSService(manager, newMockLogger())
+	const keyName = "unversioned-public-key-after-rotation"
+	generateRSASigningKeyForTest(t, kmsSvc, keyName)
+
+	_, err := kmsSvc.RotateKey(ctx, &RotateKeyRequest{KeyID: keyName})
+	require.NoError(t, err)
+
+	unversioned, err := kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName})
+	require.NoError(t, err)
+	v1, err := kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName, Version: 1})
+	require.NoError(t, err)
+	v2, err := kmsSvc.GetPublicKey(ctx, &GetPublicKeyRequest{KeyID: keyName, Version: 2})
+	require.NoError(t, err)
+
+	require.Equal(t, uint64(1), unversioned.Version)
+	require.Equal(t, v1.PublicKey, unversioned.PublicKey)
+	require.NotEqual(t, v2.PublicKey, unversioned.PublicKey)
+}
+
 // An explicit PKCS#1 v1.5 request signs with version 1, so a disabled
 // version 1 refuses it and nothing is signed.
 func TestCryptoSign_ExplicitPKCS1v15_RefusesDisabledVersion(t *testing.T) {

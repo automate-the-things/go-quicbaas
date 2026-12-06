@@ -3062,7 +3062,17 @@ func TestKMSService_GetPublicKey_ServiceKeyMetadataType(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.Equal(t, KeyAlgECDSAP256, resp.Algorithm)
-	assert.Equal(t, uint64(3), resp.Version)
+	// An unversioned request returns the base key, labelled version 1.
+	assert.Equal(t, uint64(1), resp.Version)
+
+	// The current version (3) still comes from the service metadata: a
+	// version beyond it is not found.
+	_, err = svc.GetPublicKey(systemTenantCtx(), &GetPublicKeyRequest{
+		KeyID:   "svc-meta-key",
+		Version: 4,
+	})
+	require.Error(t, err)
+	assert.True(t, IsNotFound(err), "got %v", err)
 }
 
 func TestKMSService_BackendStatus_UnavailableBackendPath(t *testing.T) {

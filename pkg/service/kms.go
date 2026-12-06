@@ -972,9 +972,10 @@ func (k *kmsServiceImpl) GetPublicKey(ctx context.Context, req *GetPublicKeyRequ
 	}
 
 	// A requested version returns that version's public key, so a signature
-	// verifies with the key of the version that made it. Version 0 is the
-	// base key, as PKCS#1 v1.5 Sign, Verify and ExportPublicKey use it.
-	respVersion := currentVersion
+	// verifies with the key of the version that made it. An unversioned
+	// request (Version 0) returns the base key, as PKCS#1 v1.5 Sign, Verify
+	// and ExportPublicKey use it, and labels it version 1.
+	respVersion := uint64(1)
 	if req.Version > 0 {
 		if req.Version > currentVersion {
 			return nil, NewError(errors.ErrNotFound, "kms.GetPublicKey", "key version not found")
