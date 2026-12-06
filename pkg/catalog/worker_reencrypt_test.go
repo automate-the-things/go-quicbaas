@@ -221,7 +221,7 @@ func (s *reencryptMockStorage) SizeWithContext(ctx context.Context, key string) 
 }
 
 // Additional stub implementations for common.Storage interface
-func (s *reencryptMockStorage) Configure(settings map[string]string) error {
+func (s *reencryptMockStorage) Configure(settings map[string]string, _ common.Credentials) error {
 	return nil
 }
 func (s *reencryptMockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {

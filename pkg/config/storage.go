@@ -16,8 +16,10 @@ package config
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 
@@ -84,7 +86,14 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (c
 	// Create storage using go-objstore factory.
 	// The factory registers backends by their canonical names (e.g., "local"),
 	// so we pass the backend type directly without remapping.
-	storage, err := factory.NewStorage(backendType, config)
+	// ExtractCredentialSettings deletes the credential entries from the map it
+	// is given, and config is live configuration, so it receives a clone.
+	clean, creds, release, err := common.ExtractCredentialSettings(maps.Clone(config))
+	if err != nil {
+		return nil, api.NewOperationFailedError("create storage backend", err)
+	}
+	storage, err := factory.NewStorage(backendType, clean, creds)
+	err = errors.Join(err, release())
 	if err != nil {
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
@@ -122,7 +131,7 @@ func NewMemoryStorage() *MemoryStorage {
 }
 
 // Configure configures the storage backend.
-func (m *MemoryStorage) Configure(_ map[string]string) error {
+func (m *MemoryStorage) Configure(_ map[string]string, _ common.Credentials) error {
 	return nil
 }
 
