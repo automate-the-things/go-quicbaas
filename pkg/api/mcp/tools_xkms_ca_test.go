@@ -186,6 +186,30 @@ func TestXKMSCAIssueCert_UnsupportedAlgorithmIsInvalidInput(t *testing.T) {
 		"an unsupported key algorithm is the caller's input, not an internal fault: %v", err)
 }
 
+// TestXKMSCAIssueCert_RefusesServiceKind pins that the MCP CA tools, built
+// with RefuseServiceKind, never mint a service-kind SPIFFE identity: a
+// "server" profile is permission denied, a "client" profile issues.
+func TestXKMSCAIssueCert_RefusesServiceKind(t *testing.T) {
+	registry := NewToolRegistry(newMinimalMockService(), newTestLogger(t))
+	registry.SetCAService(xkmsca.New(testca.New(t, "mcp-ca"), "example.test", xkmsca.RefuseServiceKind()))
+	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
+
+	_, err := registry.ExecuteTool(ctx, "xkms.ca.issueCert", map[string]interface{}{
+		"profile": "server", "common_name": "svc.example.test", "validity_days": 1,
+		"tenant_id": "tenant-a",
+	})
+	require.Error(t, err)
+	assert.Equal(t, toolErrorCodeOf(qberrors.ErrForbidden), toolErrorCode(err),
+		"a service-kind issuance over MCP is permission denied: %v", err)
+
+	out, err := registry.ExecuteTool(ctx, "xkms.ca.issueCert", map[string]interface{}{
+		"profile": "client", "common_name": "bob", "validity_days": 1,
+		"tenant_id": "tenant-a",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, out)
+}
+
 func mustMarshalResult(t *testing.T, v interface{}) interface{} {
 	t.Helper()
 	out, err := marshalResult(v)

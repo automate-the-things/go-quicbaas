@@ -21,10 +21,12 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"strconv"
 	"strings"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -60,6 +62,33 @@ type xkmsCAServicer struct {
 	// leaf so mTLS/PIV login can derive the tenant from the verified peer
 	// certificate. Empty disables SPIFFE SAN synthesis.
 	spiffeTrustDomain string
+
+	// refuseServiceKind refuses an issuance that would stamp a service-kind
+	// (svc) SPIFFE ID. Set by RefuseServiceKind for transports, such as MCP,
+	// that hold no permission to mint a workload identity.
+	refuseServiceKind bool
+}
+
+// Option configures a Servicer built by New.
+type Option func(*xkmsCAServicer)
+
+// RefuseServiceKind makes the servicer refuse, with an
+// XKMSCAServiceKindRefusedError, a tenant-bound issuance whose profile would
+// stamp a service-kind SPIFFE ID. Only user-kind ("client") leaves issue.
+func RefuseServiceKind() Option {
+	return func(a *xkmsCAServicer) { a.refuseServiceKind = true }
+}
+
+// checkServiceKind refuses a service-kind SPIFFE issuance when the
+// RefuseServiceKind option is set. It runs before the CA is called.
+func (a *xkmsCAServicer) checkServiceKind(op, profile, tenantID string) error {
+	if !a.refuseServiceKind || a.spiffeTrustDomain == "" || tenantID == "" {
+		return nil
+	}
+	if service.SPIFFEKindForProfile(profile) == qrdbsdk.SpiffeKindService {
+		return &XKMSCAServiceKindRefusedError{Op: op, Profile: profile}
+	}
+	return nil
 }
 
 // Compile-time guarantee that the adapter satisfies the exported
@@ -81,11 +110,17 @@ func newXKMSCAServicer(ca xkmssdk.TrustedCA, spiffeTrustDomain string) *xkmsCASe
 // New wraps ca in the go-xkms CAService adapter. spiffeTrustDomain is the
 // operator's SPIFFE trust domain; empty turns off SPIFFE SAN stamping.
 // It returns nil when ca is nil, so a caller can skip wiring the CA verbs.
-func New(ca xkmssdk.TrustedCA, spiffeTrustDomain string) Servicer {
+func New(ca xkmssdk.TrustedCA, spiffeTrustDomain string, opts ...Option) Servicer {
 	if ca == nil {
 		return nil
 	}
-	return newXKMSCAServicer(ca, spiffeTrustDomain)
+	a := newXKMSCAServicer(ca, spiffeTrustDomain)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(a)
+		}
+	}
+	return a
 }
 
 // Servicer is the CA surface every transport serves: go-xkms's transport
@@ -218,6 +253,9 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	if err != nil {
 		return nil, err
 	}
+	if err := a.checkServiceKind("sign csr", req.Profile, tenantID); err != nil {
+		return nil, err
+	}
 	opts := a.signOptionsWithSPIFFE(req.Profile, req.ValidityDays, tenantID)
 
 	cert, err := a.ca.SignCSR(ctx, req.CSRPEM, opts)
@@ -328,6 +366,9 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 	}
 	tenantID, err := a.resolveTenant(ctx, "issue certificate", req.TenantID)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.checkServiceKind("issue certificate", req.Profile, tenantID); err != nil {
 		return nil, err
 	}
 
@@ -655,6 +696,26 @@ func (e *XKMSCAInvalidRequestError) Error() string {
 type XKMSCANotFoundError struct {
 	// Identity is the requested CA identity (a certificate common name).
 	Identity string
+}
+
+// XKMSCAServiceKindRefusedError is returned when a servicer built with
+// RefuseServiceKind is asked for a tenant-bound issuance whose profile would
+// stamp a service-kind SPIFFE ID. The CA is not called.
+type XKMSCAServiceKindRefusedError struct {
+	// Op is the short operation label ("sign csr", "issue certificate").
+	Op string
+	// Profile is the requested certificate profile.
+	Profile string
+}
+
+// Error implements error.
+func (e *XKMSCAServiceKindRefusedError) Error() string {
+	return fmt.Sprintf("xkms ca %s: profile %q would issue a service-kind SPIFFE identity, which this transport may not mint; use the client profile", e.Op, e.Profile)
+}
+
+// ErrorCode classifies the refusal as forbidden.
+func (e *XKMSCAServiceKindRefusedError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrForbidden
 }
 
 // Error implements the error interface.
