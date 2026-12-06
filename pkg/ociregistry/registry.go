@@ -904,25 +904,44 @@ func (r *Registry) List(ctx context.Context, opts RegistryListOptions) ([]*Image
 		"limit", opts.Limit,
 	)
 
-	sopts := ListOptions{
-		Repository:  opts.Repository,
-		Prefix:      opts.TagPrefix,
-		Limit:       opts.Limit,
-		IncludeTags: true,
-	}
-	res, err := r.storage.ListManifests(ctx, sopts)
-	if err != nil {
-		return nil, err
-	}
 	// List reports tagged images: the digest record a push also writes
 	// (<repo>:sha256:<hex>) is the same image and is not listed again.
-	out := make([]*ImageManifest, 0, len(res.Manifests))
-	for i := range res.Manifests {
-		m := res.Manifests[i]
-		if strings.Contains(m.Reference, ":sha256:") {
-			continue
+	// Digest records are dropped before counting, so List keeps reading
+	// storage pages until it has opts.Limit tagged images or storage is
+	// exhausted.
+	var out []*ImageManifest
+	cursor := ""
+	for {
+		sopts := ListOptions{
+			Repository:  opts.Repository,
+			Prefix:      opts.TagPrefix,
+			Cursor:      cursor,
+			IncludeTags: true,
 		}
-		out = append(out, &m)
+		if opts.Limit > 0 {
+			sopts.Limit = opts.Limit - len(out)
+		}
+		res, err := r.storage.ListManifests(ctx, sopts)
+		if err != nil {
+			return nil, err
+		}
+		for i := range res.Manifests {
+			m := res.Manifests[i]
+			if strings.Contains(m.Reference, ":sha256:") {
+				continue
+			}
+			out = append(out, &m)
+		}
+		if (opts.Limit > 0 && len(out) >= opts.Limit) || !res.HasMore || res.NextCursor == "" || res.NextCursor == cursor {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		cursor = res.NextCursor
+	}
+	if out == nil {
+		out = []*ImageManifest{}
 	}
 	return out, nil
 }

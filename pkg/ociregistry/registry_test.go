@@ -454,6 +454,43 @@ func TestRegistryPushPullRoundTrip(t *testing.T) {
 	}
 }
 
+// List fills its page with tagged images: the digest record a push writes
+// sorts ahead of the tag ("sha256:" < "v1") and must not take the only
+// slot of a Limit 1 page (Codex round 15 P1).
+func TestRegistryList_LimitSkipsDigestRecords(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+
+	const ref = "myrepo/myimage:v1"
+	configBlob := []byte(`{"architecture":"amd64"}`)
+	content := []byte("hello world")
+	layer := Layer{Digest: sha256Digest(content), MediaType: "application/vnd.oci.image.layer.v1.tar", Size: int64(len(content)), Content: content}
+	manifest := &ImageManifest{
+		SchemaVersion: 2,
+		MediaType:     "application/vnd.oci.image.manifest.v1+json",
+		Config:        Descriptor{MediaType: "application/vnd.oci.image.config.v1+json", Digest: sha256Digest(configBlob), Size: int64(len(configBlob))},
+		Layers:        []Descriptor{{MediaType: layer.MediaType, Digest: layer.Digest, Size: layer.Size}},
+	}
+	if err := reg.Push(ctx, ref, &Image{Manifest: manifest, Config: configBlob, Layers: []Layer{layer}}, PushOptions{}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+
+	list, err := reg.List(ctx, RegistryListOptions{Repository: "myrepo/myimage", Limit: 1})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 1 || list[0].Reference != ref {
+		t.Fatalf("List(Limit 1) = %+v, want one manifest at %q", list, ref)
+	}
+	all, err := reg.List(ctx, RegistryListOptions{Limit: 1})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(all) != 1 || all[0].Reference != ref {
+		t.Fatalf("List(all, Limit 1) = %+v, want one manifest at %q", all, ref)
+	}
+}
+
 // gatedManifestClient parks the first manifest Get until release is
 // closed, so a test can hold one push inside its existence check.
 type gatedManifestClient struct {
