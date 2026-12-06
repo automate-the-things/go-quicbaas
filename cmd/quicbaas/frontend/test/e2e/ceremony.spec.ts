@@ -1,20 +1,40 @@
 /**
- * ceremony.spec.ts
+ * Security > Ceremony E2E.
  *
- * Playwright tests for the new Security > Ceremony surface.
+ * Since go-qrdb v0.58.7 the ceremony page drives the holder quorum: begin a
+ * per-holder challenge, then submit the factor response and the share. Both
+ * go through the SDK BarrierClient (POST /api/v1/barrier/quorum/begin and
+ * /api/v1/barrier/quorum/submit). The officer list, claim-cert, claim-share
+ * and enroll-external-officer surfaces are gone, and so are their routes.
  *
- *   1. #/ceremony renders the "Ceremony" heading.
- *   2. Sidebar shows "Ceremony" under SECURITY.
- *   3. Officer list, Claim Certificate, Claim Share, and Enroll Officer
- *      cards are all rendered.
- *   4. The Kind selector exposes both cert and pubkey.
- *   5. URL contract: page hits /api/v1/init/* and never /api/v1/ceremony/*.
- *   6. Enroll-external-officer form submits to /api/v1/init/enroll-external-officer.
+ * The quorum routes are fulfilled by page.route so the specs do not depend
+ * on the daemon's seal state; every removed or legacy route is guarded and
+ * fails the spec if the page ever requests it.
  */
 
-import { test, expect, type Page, type Request } from '@playwright/test';
+import { test, expect, type Page, type Request, type Route } from '@playwright/test';
 
 test.use({ ignoreHTTPSErrors: true });
+
+const removedRoutes = [
+  '**/api/v1/ceremony/**',
+  '**/api/v1/seal/**',
+  '**/api/v1/init/officers',
+  '**/api/v1/init/claim-cert',
+  '**/api/v1/init/officer-share',
+  '**/api/v1/init/enroll-external-officer',
+  '**/api/v1/barrier/shamir/unseal-share',
+];
+
+const challenge = {
+  challenge_id: 'e2e-ch-1',
+  domain: 'unseal',
+  op: 'unseal',
+  username: 'e2e-holder',
+  factor: 'webauthn',
+  nonce: 'ZTJlLW5vbmNl',
+  expires_at: '2099-01-01T00:00:00Z',
+};
 
 async function gotoCeremony(page: Page): Promise<void> {
   await page.goto('./', { waitUntil: 'networkidle' });
@@ -22,19 +42,61 @@ async function gotoCeremony(page: Page): Promise<void> {
   await page.waitForLoadState('networkidle');
 }
 
-async function installLegacyURLGuard(page: Page): Promise<void> {
-  await page.route('**/api/v1/ceremony/**', (route, request) => {
-    throw new Error(`forbidden legacy URL hit: ${request.url()}`);
+async function installRemovedRouteGuard(page: Page): Promise<string[]> {
+  const hits: string[] = [];
+  for (const pattern of removedRoutes) {
+    await page.route(pattern, async (route: Route, request: Request) => {
+      hits.push(request.url());
+      await route.abort();
+    });
+  }
+  return hits;
+}
+
+interface QuorumStub {
+  begins: unknown[];
+  submits: unknown[];
+}
+
+async function stubQuorum(
+  page: Page,
+  opts: { beginStatus?: number; submitStatus?: number; outcome?: Record<string, unknown> } = {},
+): Promise<QuorumStub> {
+  const stub: QuorumStub = { begins: [], submits: [] };
+  await page.route('**/api/v1/barrier/quorum/begin', async (route) => {
+    stub.begins.push(route.request().postDataJSON());
+    if (opts.beginStatus && opts.beginStatus !== 200) {
+      await route.fulfill({ status: opts.beginStatus, json: { error: 'factor not enrolled' } });
+      return;
+    }
+    await route.fulfill({ status: 200, json: challenge });
   });
-  await page.route('**/api/v1/seal/**', (route, request) => {
-    throw new Error(`forbidden legacy URL hit: ${request.url()}`);
+  await page.route('**/api/v1/barrier/quorum/submit', async (route) => {
+    stub.submits.push(route.request().postDataJSON());
+    if (opts.submitStatus && opts.submitStatus !== 200) {
+      await route.fulfill({ status: opts.submitStatus, json: { error: 'factor response rejected' } });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      json: opts.outcome ?? { domain: 'unseal', op: 'unseal', required: 3, submitted: 1, complete: false },
+    });
   });
+  return stub;
+}
+
+async function begin(page: Page, username: string): Promise<void> {
+  const form = page.getByTestId('ceremony-quorum-begin');
+  await expect(form).toBeVisible();
+  await form.getByLabel(/^Username$/i).fill(username);
+  await form.getByLabel(/^Factor/i).fill('webauthn');
+  await form.getByRole('button', { name: /Begin/i }).click();
 }
 
 test.describe('Security > Ceremony', () => {
 
   test('1. #/ceremony renders the "Ceremony" heading', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    await installRemovedRouteGuard(page);
     await gotoCeremony(page);
     await expect(
       page.getByRole('heading', { name: 'Ceremony', exact: true }),
@@ -42,115 +104,89 @@ test.describe('Security > Ceremony', () => {
   });
 
   test('2. sidebar exposes "Ceremony" under SECURITY', async ({ page }) => {
-    await installLegacyURLGuard(page);
+    await installRemovedRouteGuard(page);
     await page.goto('./', { waitUntil: 'networkidle' });
     await expect(
       page.locator('aside nav button', { hasText: 'Ceremony' }),
     ).toBeVisible();
   });
 
-  test('3. officer list (or service-unavailable empty state), claim challenge, claim share, and enroll forms are all visible', async ({ page }) => {
-    await installLegacyURLGuard(page);
+  test('3. the quorum begin form is shown and the removed officer surfaces are not', async ({ page }) => {
+    await installRemovedRouteGuard(page);
     await gotoCeremony(page);
-    // The Pending Officers card renders ONE of two surfaces depending on
-    // whether the daemon's ceremony facade is wired:
-    //   * `ceremony-officer-list` when /api/v1/init/officers returns 200
-    //   * `ceremony-service-unavailable` (informational empty state) when
-    //     the facade is unwired and returns the 503 typed envelope
-    // Either one is acceptable here — the regression is that neither
-    // appears (or that a destructive red banner replaces the empty state).
-    const officerList = page.getByTestId('ceremony-officer-list');
-    const serviceUnavailable = page.getByTestId('ceremony-service-unavailable');
-    await expect(officerList.or(serviceUnavailable)).toBeVisible();
-    await expect(page.getByTestId('ceremony-claim-challenge')).toBeVisible();
-    await expect(page.getByTestId('ceremony-claim-share')).toBeVisible();
-    await expect(page.getByTestId('ceremony-enroll-form')).toBeVisible();
+    await expect(page.getByTestId('ceremony-quorum-begin')).toBeVisible();
+    for (const id of ['ceremony-officer-list', 'ceremony-claim-challenge', 'ceremony-claim-share', 'ceremony-enroll-form']) {
+      await expect(page.getByTestId(id)).toHaveCount(0);
+    }
   });
 
-  test('4. Kind selector exposes cert and pubkey', async ({ page }) => {
-    await installLegacyURLGuard(page);
+  test('4. Operation selector exposes every quorum op of both key domains', async ({ page }) => {
+    await installRemovedRouteGuard(page);
     await gotoCeremony(page);
-    const kindSelect = page.getByLabel(/^Kind$/);
-    await expect(kindSelect).toBeVisible();
-    const options = await kindSelect.locator('option').allTextContents();
-    expect(options).toEqual(expect.arrayContaining(['cert', 'pubkey']));
+    const select = page.getByLabel(/^Operation$/);
+    await expect(select).toBeVisible();
+    const options = await select.locator('option').allTextContents();
+    expect(options).toEqual([
+      'Unseal (unseal key)',
+      'Seal (unseal key)',
+      'Root token (unseal key)',
+      'Rekey (unseal key)',
+      'Rekey (recovery key)',
+      'Recover (recovery key)',
+    ]);
   });
 
-  test('5. URL contract: page hits /api/v1/init/officers and never /api/v1/ceremony/*', async ({ page }) => {
-    const seenURLs: string[] = [];
-    page.on('request', (req: Request) => { seenURLs.push(req.url()); });
-    await installLegacyURLGuard(page);
-
+  test('5. begin then submit go through /api/v1/barrier/quorum/* and never a removed route', async ({ page }) => {
+    const hits = await installRemovedRouteGuard(page);
+    const stub = await stubQuorum(page);
     await gotoCeremony(page);
 
-    // The view's $effect-driven reload() runs after mount, which can race
-    // past waitForLoadState('networkidle'). Poll seenURLs until an
-    // /api/v1/init/* fetch is observed instead of relying on render timing.
-    await expect
-      .poll(() => seenURLs.some((u) => u.includes('/api/v1/init/')), {
-        timeout: 5000,
-      })
-      .toBeTruthy();
+    await begin(page, 'e2e-holder');
+    const shown = page.getByTestId('ceremony-quorum-challenge');
+    await expect(shown).toContainText('e2e-ch-1');
+    expect(stub.begins).toEqual([{ domain: 'unseal', op: 'unseal', username: 'e2e-holder', factor: 'webauthn' }]);
 
-    const hitLegacyCeremony = seenURLs.some((u) => u.includes('/api/v1/ceremony/'));
-    expect(hitLegacyCeremony).toBeFalsy();
+    const submit = page.getByTestId('ceremony-quorum-submit');
+    await submit.getByLabel(/Factor response/i).fill('cmVzcA==');
+    await submit.getByLabel(/^Share/i).fill('c2hhcmU=');
+    await submit.getByRole('button', { name: /Submit/i }).click();
+
+    await expect(page.getByTestId('ceremony-quorum-outcome')).toContainText('unseal: 1/3');
+    expect(stub.submits).toEqual([{
+      domain: 'unseal',
+      op: 'unseal',
+      username: 'e2e-holder',
+      challenge_id: 'e2e-ch-1',
+      factor: 'webauthn',
+      response: 'cmVzcA==',
+      share: 'c2hhcmU=',
+    }]);
+    expect(hits).toEqual([]);
   });
 
-  /**
-   * Regression: GET /api/v1/init/officers used to return 404, which the
-   * Pending Officers card surfaced as a red "404 Not Found" alert. The
-   * handler is now wired; either it returns `{"officers": []}` (empty
-   * roster) when the ceremony facade is up, or the canonical 503 typed
-   * envelope when the facade is unwired. Both shapes are acceptable;
-   * the regression is specifically the 404 + "Not Found" banner.
-   *
-   * In the chrome-test environment the daemon boots un-initialized so
-   * the ceremony facade is unwired and we expect the 503 envelope —
-   * that's still the typed-error path, not a 404.
-   */
-  test('7. listing officers never renders a 404 banner (404 was the regression)', async ({ page }) => {
-    await installLegacyURLGuard(page);
+  test('6. a refused begin shows the server error and no challenge', async ({ page }) => {
+    const hits = await installRemovedRouteGuard(page);
+    await stubQuorum(page, { beginStatus: 403 });
     await gotoCeremony(page);
 
-    // The Pending Officers heading lives at the top of the first card. Find
-    // that card by anchoring on the heading.
-    const heading = page.getByRole('heading', { name: 'Pending Officers' });
-    await expect(heading).toBeVisible();
-
-    const officersCard = page
-      .locator('.card', { has: heading });
-    await expect(officersCard).toBeVisible();
-
-    // The regression was specifically a "404" status surfacing in the
-    // alert envelope. The typed 503 / empty-state shapes are both
-    // acceptable; only the 404 string inside the officers card is a
-    // failure.
-    await expect(officersCard).not.toContainText(/\b404\b/);
-    // And no "Not Found" text from a chi default-404 envelope either.
-    await expect(officersCard).not.toContainText(/Not Found/i);
+    await begin(page, 'e2e-holder');
+    await expect(page.getByTestId('ceremony-quorum-begin').getByRole('alert')).toContainText('403');
+    await expect(page.getByTestId('ceremony-quorum-challenge')).toHaveCount(0);
+    expect(hits).toEqual([]);
   });
 
-  test('6. enroll-external-officer form submits to /api/v1/init/enroll-external-officer', async ({ page }) => {
-    const submittedURLs: string[] = [];
-    await page.route('**/api/v1/init/enroll-external-officer', async (route) => {
-      submittedURLs.push(route.request().url());
-      await route.continue();
-    });
-    await installLegacyURLGuard(page);
-
+  test('7. a refused submit shows the server error and keeps the challenge', async ({ page }) => {
+    const hits = await installRemovedRouteGuard(page);
+    await stubQuorum(page, { submitStatus: 401 });
     await gotoCeremony(page);
-    await page.waitForLoadState('networkidle');
 
-    const form = page.getByTestId('ceremony-enroll-form');
-    await expect(form).toBeVisible();
-    await form.getByLabel(/Username/i).fill('e2e-officer');
-    await form.getByLabel(/Auth factor/i).fill('mtls');
-    await form
-      .getByLabel(/^Material \(/i)
-      .fill('-----BEGIN CERTIFICATE-----\nE2E\n-----END CERTIFICATE-----');
-    await form.getByRole('button', { name: /Enroll Officer/i }).click();
-    await page.waitForLoadState('networkidle');
+    await begin(page, 'e2e-holder');
+    const submit = page.getByTestId('ceremony-quorum-submit');
+    await submit.getByLabel(/^Share/i).fill('c2hhcmU=');
+    await submit.getByRole('button', { name: /Submit/i }).click();
 
-    expect(submittedURLs.some((u) => u.includes('/api/v1/init/enroll-external-officer'))).toBeTruthy();
+    await expect(submit.getByRole('alert')).toContainText('401');
+    await expect(page.getByTestId('ceremony-quorum-outcome')).toHaveCount(0);
+    expect(hits).toEqual([]);
   });
 });
