@@ -257,7 +257,10 @@ type RebuildJobState struct {
 	Error            error
 	// DistanceMetric is the namespace's stored metric, read when the job starts.
 	DistanceMetric string
-	mu             sync.RWMutex
+	// log is the replay log RebuildIndex registered before it read the
+	// namespace; performIndexRebuild uses and drops it.
+	log *vectorRebuildLog
+	mu  sync.RWMutex
 }
 
 // vectorIndexKey is the key of a namespace's in-memory index. The scoped
@@ -1753,9 +1756,18 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 	// Generate job ID
 	jobID := uuid.New().String()
 
+	// Register the replay log before the namespace is read, so a
+	// DeleteNamespace from here on aborts this rebuild: the job never scans
+	// a recreated namespace and publishes with the deleted one's metric.
+	indexKey := vectorIndexKey(tenantID, scopedNamespace)
+	rlog := v.beginRebuildLog(indexKey)
+
 	// Get namespace info
 	info, err := v.storage.GetNamespaceInfo(ctx, scopedNamespace)
 	if err != nil {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rlog)
+		v.indexMu.Unlock()
 		return nil, &qbErrors.QBError{
 			Code: qbErrors.ErrNotFound,
 			Op:   "vector.RebuildIndex",
@@ -1773,6 +1785,7 @@ func (v *vectorService) RebuildIndex(ctx context.Context, req *RebuildIndexReque
 		TotalVectors:     info.VectorCount,
 		StartedAt:        time.Now(),
 		DistanceMetric:   info.DistanceMetric,
+		log:              rlog,
 	}
 
 	v.jobMu.Lock()
@@ -1967,6 +1980,21 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
+	// Record the writes acknowledged from here on, so the publication below
+	// does not drop them: the scan may not see them, and they land only in
+	// the old index. RebuildIndex registers the log before it reads the
+	// namespace; a job started without one registers it here.
+	indexKey := vectorIndexKey(job.Tenant, namespace)
+	rebuildLog := job.log
+	if rebuildLog == nil {
+		rebuildLog = v.beginRebuildLog(indexKey)
+	}
+	defer func() {
+		v.indexMu.Lock()
+		v.dropRebuildLogLocked(indexKey, rebuildLog)
+		v.indexMu.Unlock()
+	}()
+
 	defer func() {
 		job.mu.Lock()
 		job.InProgress = false
@@ -2046,17 +2074,6 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 			Err:  &api.OperationFailedError{Operation: "create new index", Cause: err},
 		}
 	}
-
-	// Record the writes acknowledged from here on, so the publication below
-	// does not drop them: the scan may not see them, and they land only in
-	// the old index.
-	indexKey := vectorIndexKey(job.Tenant, namespace)
-	rebuildLog := v.beginRebuildLog(indexKey)
-	defer func() {
-		v.indexMu.Lock()
-		v.dropRebuildLogLocked(indexKey, rebuildLog)
-		v.indexMu.Unlock()
-	}()
 
 	// Scan all vectors and rebuild index; the index needs the embeddings.
 	opts := &interfaces.VectorScanOptions{
