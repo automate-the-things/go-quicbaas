@@ -183,6 +183,7 @@ func (p *remoteBackendPool) newTokenSource() *centralOAuth2TokenSource {
 	ts.operatorCert = p.tokenOperatorCert
 	ts.operatorCAFile = p.tokenOperatorCAFile
 	ts.caBundle = p.tokenCABundle
+	ts.serverName = p.tokenServerName
 	return ts
 }
 
@@ -194,6 +195,17 @@ func (s *Server) configureTokenTrust(p *remoteBackendPool) {
 	p.tokenURLIsOwn = true
 	p.tokenOperatorCert = s.operatorListenerCert
 	p.tokenOperatorCAFile = s.operatorListenerCAFile
+	// The token URL dials ownListenHost, an IP when the node binds one, while
+	// an operator listener certificate names the configured DNS server.host:
+	// verify that name so the handshake does not fail on the IP.
+	p.tokenServerName = ""
+	if s.operatorListenerCert {
+		if name := configuredPublicName(s.config); name != "" {
+			if host, _ := ownListenHost(&s.config.Server); host != name {
+				p.tokenServerName = name
+			}
+		}
+	}
 	// The embedded CA writes the listener's chain to Security.TLSCAFile, so
 	// that file, when set, is the chain the token endpoint is served from.
 	if ca := strings.TrimSpace(s.config.Security.TLSCAFile); ca != "" {
@@ -237,6 +249,10 @@ type remoteBackendPool struct {
 	// tokenCABundle returns the PEM bundle of a CA injected with WithCA,
 	// which signs the listener; nil when the server runs its own CA.
 	tokenCABundle func() ([]byte, error)
+	// tokenServerName is the TLS server name checked against the operator
+	// listener certificate when the token URL dials an IP the certificate
+	// does not name (configureTokenTrust). Empty verifies the URL's host.
+	tokenServerName string
 
 	// hostAffinityCfg carries the operator-level enforcement default for
 	// host_affinity hints. Per-request HostAffinityStrict overrides via
@@ -1110,6 +1126,9 @@ type centralOAuth2TokenSource struct {
 	// caBundle, when set, returns the PEM bundle of a CA injected with
 	// WithCA; the operator exchange trusts it as well.
 	caBundle func() ([]byte, error)
+	// serverName, when set, is the name verified against the operator
+	// certificate in place of the token URL's host.
+	serverName string
 
 	// mu guards cached and flight and is never held across the network
 	// call: a caller that finds a fetch in flight waits on it outside the
@@ -1245,7 +1264,7 @@ func (t *centralOAuth2TokenSource) exchangeClient() (*http.Client, error) {
 	}
 	var client *http.Client
 	if mode == tokenTrustOperator {
-		client, err = operatorTrustedClientFromPEM(t.operatorCAFile, bundlePEM, filePEM)
+		client, err = operatorTrustedClientFromPEM(t.operatorCAFile, bundlePEM, filePEM, t.serverName)
 		if err != nil {
 			return nil, &ServerCauseError{Message: "operator token client", Cause: err}
 		}
@@ -1428,7 +1447,7 @@ func readOperatorTrustPEM(caFile string, caBundle func() ([]byte, error)) (bundl
 
 // operatorTrustedClientFromPEM builds a client that trusts the system roots
 // plus the injected bundle and the operator CA file's PEM, each when set.
-func operatorTrustedClientFromPEM(caFile string, bundlePEM, filePEM []byte) (*http.Client, error) {
+func operatorTrustedClientFromPEM(caFile string, bundlePEM, filePEM []byte, serverName string) (*http.Client, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
@@ -1439,13 +1458,17 @@ func operatorTrustedClientFromPEM(caFile string, bundlePEM, filePEM []byte) (*ht
 	if filePEM != nil && !pool.AppendCertsFromPEM(filePEM) {
 		return nil, &ServerMessageError{Message: fmt.Sprintf("no PEM certs in operator CA %s", caFile)}
 	}
+	tlsCfg := &tls.Config{
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS13,
+	}
+	// The operator certificate names the node's DNS name; when the token URL
+	// dials an IP, verify that name rather than the IP.
+	if serverName != "" {
+		tlsCfg.ServerName = serverName
+	}
 	return &http.Client{
-		Timeout: 15 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				RootCAs:    pool,
-				MinVersion: tls.VersionTLS13,
-			},
-		},
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: tlsCfg},
 	}, nil
 }
