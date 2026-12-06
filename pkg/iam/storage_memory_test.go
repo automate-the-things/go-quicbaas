@@ -1196,6 +1196,50 @@ func TestMemoryStorage_UpdateUser_EmailChange(t *testing.T) {
 	}
 }
 
+// TestMemoryStorage_ListUsers_FiltersBeforePagination pins that the memory
+// store honours the email and role filters the qrdb store does, before the
+// page is cut, and refuses any other filter key.
+func TestMemoryStorage_ListUsers_FiltersBeforePagination(t *testing.T) {
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	for i, roles := range [][]string{{"viewer"}, {"editor"}, {"viewer"}, {"editor", "viewer"}, {"editor"}} {
+		u := &User{ID: uint64(i + 1), TenantID: "t1", Email: fmt.Sprintf("u%d@test.com", i+1), Roles: roles}
+		if err := storage.CreateUser(ctx, u); err != nil {
+			t.Fatalf("CreateUser: %v", err)
+		}
+	}
+
+	page, err := storage.ListUsers(ctx, "t1", ListOptions{Limit: 2, Filter: map[string]interface{}{"role": "editor"}})
+	if err != nil {
+		t.Fatalf("ListUsers(role): %v", err)
+	}
+	if len(page) != 2 || page[0].ID != 2 || page[1].ID != 4 {
+		t.Fatalf("role page 1 = %v, want users 2 and 4", userIDs(page))
+	}
+	page, err = storage.ListUsers(ctx, "t1", ListOptions{Limit: 2, Offset: 2, Filter: map[string]interface{}{"role": "editor"}})
+	if err != nil {
+		t.Fatalf("ListUsers(role, offset): %v", err)
+	}
+	if len(page) != 1 || page[0].ID != 5 {
+		t.Fatalf("role page 2 = %v, want user 5", userIDs(page))
+	}
+
+	byEmail, err := storage.ListUsers(ctx, "t1", ListOptions{Filter: map[string]interface{}{"email": "u3@test.com"}})
+	if err != nil {
+		t.Fatalf("ListUsers(email): %v", err)
+	}
+	if len(byEmail) != 1 || byEmail[0].ID != 3 {
+		t.Fatalf("email filter = %v, want user 3", userIDs(byEmail))
+	}
+
+	for _, filter := range []map[string]interface{}{{"name": "x"}, {"role": 7}} {
+		_, err := storage.ListUsers(ctx, "t1", ListOptions{Filter: filter})
+		if dberrors.Code(err) != dberrors.ErrInvalidInput {
+			t.Fatalf("ListUsers(%v) = %v, want ErrInvalidInput", filter, err)
+		}
+	}
+}
+
 // TestMemoryStorage_UpdateUser_PIVThumbprintIndex exercises the bootstrap-admin
 // rebind path. UpdateUser must wire the PIV thumbprint into the lookup index so
 // GetUserByPIVThumbprint can resolve the user after the binding is added,

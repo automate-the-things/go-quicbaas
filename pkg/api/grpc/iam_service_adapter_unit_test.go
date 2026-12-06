@@ -874,6 +874,35 @@ func TestIAMServiceAdapter_FilteredUserCount_OneTraversal(t *testing.T) {
 	}
 }
 
+// TestIAMServiceAdapter_ListUsers_MemoryStoreFilters pins that a listing over
+// the plain memory store honours the email and role filters the adapter
+// trusts the store to apply.
+func TestIAMServiceAdapter_ListUsers_MemoryStoreFilters(t *testing.T) {
+	ctx := context.Background()
+	store := iam.NewMemoryStorage()
+	for _, u := range []*iam.User{
+		{ID: 1, TenantID: "tenant-1", Email: "ed1@example.com", Roles: []string{"editor"}},
+		{ID: 2, TenantID: "tenant-1", Email: "vi@example.com", Roles: []string{"viewer"}},
+		{ID: 3, TenantID: "tenant-1", Email: "ed2@example.com", Roles: []string{"editor"}},
+	} {
+		require.NoError(t, store.CreateUser(ctx, u))
+	}
+	a := &IAMServiceAdapter{identityStore: iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: store, RoleStorage: store})}
+
+	users, total, err := a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"email": "vi@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, users, 1)
+	assert.Equal(t, uint64(2), users[0].ID)
+
+	users, total, err = a.ListUsers(ctx, "tenant-1", 0, 0, map[string]string{"role": "editor"})
+	require.NoError(t, err)
+	assert.Equal(t, 2, total)
+	require.Len(t, users, 2)
+	assert.Equal(t, uint64(1), users[0].ID)
+	assert.Equal(t, uint64(3), users[1].ID)
+}
+
 // =============================================================================
 // Tenant Operations
 // =============================================================================
