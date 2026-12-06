@@ -20,7 +20,6 @@ import (
 	_ "crypto/sha256" // registers SHA-256 for crypto.Hash.New
 	_ "crypto/sha512" // registers SHA-384 and SHA-512 for crypto.Hash.New
 	"crypto/x509"
-	stderrors "errors"
 	"fmt"
 	"math"
 	"time"
@@ -70,29 +69,17 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 		return nil, convertError(err)
 	}
 
-	// A server that predates the padding field signs PKCS#1 v1.5; never
-	// return such a signature for a PSS request.
-	if req.Padding == service.SignaturePaddingPSS {
-		pub, err := c.KMSGetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: req.KeyID, Version: pbResp.KeyVersion})
-		if err != nil {
-			// The lookup error already carries its converted code; keep it.
-			code := errors.ErrInternal
-			var qbErr *errors.QBError
-			if stderrors.As(err, &qbErr) {
-				code = qbErr.Code
-			}
-			return nil, &errors.QBError{
-				Code: code,
-				Op:   "Client.KMSSign",
-				Err:  fmt.Errorf("public key lookup for RSA-PSS verification: %w", err),
-			}
-		}
-		if err := verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, req.PSSSaltLength, pbResp.Signature); err != nil {
-			return nil, &errors.QBError{
-				Code: errors.ErrInternal,
-				Op:   "Client.KMSSign",
-				Err:  fmt.Errorf("server did not return an RSA-PSS signature: %w", err),
-			}
+	// A server that predates the padding field signs PKCS#1 v1.5 and leaves
+	// the reply's padding unset; never return such a signature, or one made
+	// with another salt, for a PSS request. The reply confirms the scheme,
+	// so no public-key lookup (keys:get) follows the signature.
+	if req.Padding == service.SignaturePaddingPSS &&
+		(pbResp.Padding != pb.SignaturePadding_SIGNATURE_PADDING_PSS ||
+			pbResp.PssSaltLength != pssSaltLengthToProto(req.PSSSaltLength)) {
+		return nil, &errors.QBError{
+			Code: errors.ErrInternal,
+			Op:   "Client.KMSSign",
+			Err:  ErrPSSNotConfirmed,
 		}
 	}
 
@@ -101,6 +88,8 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 		KeyVersion:    pbResp.KeyVersion,
 		Signature:     pbResp.Signature,
 		HashAlgorithm: convertProtoToServiceHashAlgorithm(pbResp.HashAlgorithm),
+		Padding:       convertProtoSignaturePadding(pbResp.Padding),
+		PSSSaltLength: int(pbResp.PssSaltLength),
 		Timestamp:     time.Unix(pbResp.Timestamp, 0),
 	}, nil
 }

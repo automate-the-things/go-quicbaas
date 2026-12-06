@@ -942,7 +942,13 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 		KeyVersion:    keyVersion,
 		Signature:     signature,
 		HashAlgorithm: req.HashAlgorithm,
+		Padding:       req.Padding,
 		Timestamp:     time.Now(),
+	}
+	// The reply confirms the scheme and salt applied, so a client checks
+	// a PSS signature without a public-key lookup.
+	if req.Padding == SignaturePaddingPSS {
+		resp.PSSSaltLength = req.PSSSaltLength
 	}
 
 	t.metrics.signOperationsTotal.With(req.KeyID, "success").Inc()
