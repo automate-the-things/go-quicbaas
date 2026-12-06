@@ -293,6 +293,12 @@ func (s *Server) initializeCA() error {
 	if s.opts.externalCA != nil {
 		s.adoptCA(s.opts.externalCA)
 		s.logger.Info("Using external certificate authority — skipping internal CA bootstrap")
+		// The supplied CA and certificate are not this server's data-dir
+		// chain, so the token endpoint is trusted the way an operator
+		// certificate is: the system roots plus the configured CA file, if
+		// any (an empty file means the system roots alone).
+		s.operatorListenerCert = true
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 		// Only issue a TLS serving cert when this server actually serves TLS.
 		if !s.config.Security.TLSEnabled {
 			return nil
@@ -633,6 +639,13 @@ func (s *Server) initializeCA() error {
 	certSource, err := serverCertProvenance(xkmsCA, s.config.Security.TLSCertFile, s.config.Security.TLSKeyFile, certCN)
 	if err != nil {
 		return err
+	}
+	// Record the listener's certificate source for the token exchange; the
+	// CA file is read before the embedded chain default below fills it in.
+	s.operatorListenerCert = certSource == serverCertOperator
+	s.operatorListenerCAFile = ""
+	if s.operatorListenerCert {
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 	}
 	if certSource == serverCertUnconfigured {
 		s.config.Security.TLSCertFile = filepath.Join(certsDir, "server.crt")
