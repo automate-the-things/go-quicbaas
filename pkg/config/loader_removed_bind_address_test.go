@@ -34,6 +34,7 @@ func TestLoad_RefusesPerProtocolBindAddress(t *testing.T) {
 		"server.grpc.bind_address",
 		"server.mcp.bind_address",
 		"server.unix.bind_address",
+		"server.quic.bind_address",
 	} {
 		t.Run(key, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "quicbaas.yaml")

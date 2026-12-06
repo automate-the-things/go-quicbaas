@@ -1379,6 +1379,7 @@ var RemovedKeys = map[string]string{
 	"server.grpc.bind_address": serverHostBindsEveryListener,
 	"server.mcp.bind_address":  serverHostBindsEveryListener,
 	"server.unix.bind_address": serverHostBindsEveryListener,
+	"server.quic.bind_address": serverHostBindsEveryListener,
 }
 
 // serverHostBindsEveryListener is where a per-protocol bind_address went.
