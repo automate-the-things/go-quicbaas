@@ -251,12 +251,8 @@ func (a *SchedulerAdapter) ListJobs(ctx context.Context, req *ListSchedulerJobsR
 	if ownerType == "" && tenantID != "" {
 		ownerType = SchedulerOwnerTypeTenant
 	}
-	// The tenant is the owner only of a tenant listing: a system or
-	// delegated listing names no OwnerID (storage would prefer it to the
-	// owner type and read the tenant's own namespace) and stays scoped to
-	// the tenant through TargetTenantID and the filter below.
-	ownerID := ""
-	if ownerType == SchedulerOwnerTypeTenant {
+	ownerID := req.OwnerID
+	if ownerType == SchedulerOwnerTypeTenant && tenantID != "" {
 		ownerID = tenantID
 	}
 
@@ -564,11 +560,9 @@ func (a *SchedulerAdapter) GetCompletedGracePeriodVersions(ctx context.Context, 
 		Limit:   100,
 	}
 	// A tenant's grace jobs are filed in its own namespace (see RotateKey).
-	ownerID, err := schedulerTenantResolveID(ctx, "grace_period.completed", "")
-	if err != nil {
-		return nil, err
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		query.OwnerID = schedulerEngineTenant(tenantID)
 	}
-	query.OwnerID = ownerID
 
 	jobs, _, err := a.scheduler.ListJobsWithCursor(ctx, query)
 	if err != nil {
