@@ -25,9 +25,8 @@ import (
 // The verbs that carry a secret mark their request context with
 // withSecretHop, so the transport refuses any redirect hop and any non-https
 // hop before the secret is sent: BarrierInitialize, BarrierUnseal,
-// BarrierUnsealWithShare, BarrierUnsealWithShares, BarrierSeal,
-// BarrierInitializeShamir, BarrierRekey, BarrierGenerateRecoveryKeys,
-// BarrierRecoverWithKeys, BarrierGenerateRootToken, ShareClaimComplete and
+// BarrierQuorumSubmit, BarrierSeal, BarrierInitializeShamir, BarrierRekey,
+// BarrierGenerateRecoveryKeys, ShareClaimComplete and
 // RecoveryShareClaimComplete (whose responses carry a Shamir share).
 type BarrierClient struct {
 	t *Transport
@@ -199,20 +198,26 @@ func (b *BarrierClient) BarrierInitializeShamir(ctx context.Context, req *qrdbtr
 	return &resp, nil
 }
 
-// BarrierUnsealWithShare maps to POST /v1/barrier/shamir/unseal-share.
-func (b *BarrierClient) BarrierUnsealWithShare(ctx context.Context, req *qrdbtransport.BarrierUnsealShareRequest) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierUnsealWithShare")
-	var resp qrdbtransport.BarrierUnsealShareResponse
-	if err := b.doJSONResult(ctx, http.MethodPost, "/v1/barrier/shamir/unseal-share", req, &resp); err != nil {
+// BarrierQuorumBegin maps to POST /v1/barrier/quorum/begin: it asks for the
+// one-use factor challenge a holder answers in BarrierQuorumSubmit.
+func (b *BarrierClient) BarrierQuorumBegin(ctx context.Context, req *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	var resp qrdbtransport.QuorumChallenge
+	if err := b.doJSONResult(ctx, http.MethodPost, "/v1/barrier/quorum/begin", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
 }
 
-// BarrierUnsealWithShares maps to POST /v1/barrier/shamir/unseal-shares.
-func (b *BarrierClient) BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error {
-	ctx = withSecretHop(ctx, "BarrierUnsealWithShares")
-	return b.t.doJSONRequest(ctx, http.MethodPost, "/v1/barrier/shamir/unseal-shares", req, nil)
+// BarrierQuorumSubmit submits one holder's share with the factor response to
+// the challenge BarrierQuorumBegin issued. It is how a sealed node unseals
+// (op "unseal"), and how a root token is generated (op "root-token").
+func (b *BarrierClient) BarrierQuorumSubmit(ctx context.Context, req *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	ctx = withSecretHop(ctx, "BarrierQuorumSubmit")
+	var resp qrdbtransport.QuorumOutcome
+	if err := b.doJSONResult(ctx, http.MethodPost, "/v1/barrier/quorum/submit", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // BarrierRekey maps to POST /v1/barrier/rekey.
@@ -260,12 +265,6 @@ func (b *BarrierClient) BarrierGenerateRecoveryKeys(ctx context.Context, req *qr
 	return &resp, nil
 }
 
-// BarrierRecoverWithKeys maps to POST /v1/barrier/recovery/recover.
-func (b *BarrierClient) BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	ctx = withSecretHop(ctx, "BarrierRecoverWithKeys")
-	return b.t.doJSONRequest(ctx, http.MethodPost, "/v1/barrier/recovery/recover", req, nil)
-}
-
 // BarrierDeleteRecoveryKeys maps to DELETE /v1/barrier/recovery.
 func (b *BarrierClient) BarrierDeleteRecoveryKeys(ctx context.Context) error {
 	return b.t.doJSONRequest(ctx, http.MethodDelete, "/v1/barrier/recovery", nil, nil)
@@ -280,16 +279,6 @@ func (b *BarrierClient) BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransp
 	return &resp, nil
 }
 
-// BarrierGenerateRootToken maps to POST /v1/barrier/root-token.
-func (b *BarrierClient) BarrierGenerateRootToken(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	ctx = withSecretHop(ctx, "BarrierGenerateRootToken")
-	var resp qrdbtransport.BarrierRootTokenResponse
-	if err := b.doJSONResult(ctx, http.MethodPost, "/v1/barrier/root-token", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
-
 // OfficerRegister maps to POST /v1/barrier/officers.
 func (b *BarrierClient) OfficerRegister(ctx context.Context, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 	return b.registerOfficer(ctx, "/v1/barrier/officers", req)
@@ -298,11 +287,6 @@ func (b *BarrierClient) OfficerRegister(ctx context.Context, req *qrdbtransport.
 // OfficerList maps to GET /v1/barrier/officers.
 func (b *BarrierClient) OfficerList(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
 	return b.listOfficers(ctx, "/v1/barrier/officers")
-}
-
-// OfficerClaimStatus maps to GET /v1/barrier/officers/claim-status.
-func (b *BarrierClient) OfficerClaimStatus(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-	return b.listOfficers(ctx, "/v1/barrier/officers/claim-status")
 }
 
 // ShareClaimBegin maps to POST /v1/barrier/officers/{username}/claim/begin.
