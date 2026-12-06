@@ -192,6 +192,24 @@ func (p *qrdbUserServicerProxy) DisableUser(ctx context.Context, id uint64) erro
 	return svc.DisableUser(ctx, id)
 }
 
+// SuspendUser delegates to the node user service.
+func (p *qrdbUserServicerProxy) SuspendUser(ctx context.Context, id uint64) error {
+	svc, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.SuspendUser(ctx, id)
+}
+
+// UnsuspendUser delegates to the node user service.
+func (p *qrdbUserServicerProxy) UnsuspendUser(ctx context.Context, id uint64) error {
+	svc, err := p.servicer()
+	if err != nil {
+		return err
+	}
+	return svc.UnsuspendUser(ctx, id)
+}
+
 // Compile-time interface check.
 var _ qrdbsdk.UserServicer = (*qrdbUserServicerProxy)(nil)
 
