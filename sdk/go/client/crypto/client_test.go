@@ -10,7 +10,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"reflect"
 	"testing"
 
 	svc "github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -523,7 +522,7 @@ func TestClient_Sign_PSSFields(t *testing.T) {
 					if r.Padding == svc.SignaturePaddingPSS {
 						sig = pssSign(t, key, r.HashAlgorithm, r.Message)
 					}
-					return &SignResponse{Signature: sig, KeyVersion: 1}, nil
+					return &SignResponse{Signature: sig, KeyVersion: 1, Padding: r.Padding, PSSSaltLength: r.PSSSaltLength}, nil
 				},
 			}
 			if _, err := NewClient(mockT).Sign(context.Background(), tc.req); err != nil {
@@ -598,17 +597,6 @@ func pssSign(t *testing.T, key *rsa.PrivateKey, alg svc.HashAlgorithm, msg []byt
 	return sig
 }
 
-// requestedKeyVersion reads the Version field of the KMS client's
-// GetPublicKey request.
-func requestedKeyVersion(t *testing.T, req interface{}) int {
-	t.Helper()
-	v := reflect.Indirect(reflect.ValueOf(req)).FieldByName("Version")
-	if !v.IsValid() {
-		t.Fatalf("GetPublicKey request %T has no Version", req)
-	}
-	return int(v.Int())
-}
-
 func TestClient_Sign_PSSRefusesV15Signature(t *testing.T) {
 	key := pssTestKey(t)
 	mockT := &mockTransport{
@@ -639,24 +627,19 @@ func TestClient_Sign_PSSRefusesV15Signature(t *testing.T) {
 	}
 }
 
-func TestClient_Sign_PSSVerifiedAtReportedVersion(t *testing.T) {
-	v1 := pssTestKey(t)
-	v2 := pssTestKey(t)
-	var fetched []int
+func TestClient_Sign_PSSConfirmedNeedsNoPublicKeyLookup(t *testing.T) {
+	key := pssTestKey(t)
+	lookups := 0
 	mockT := &mockTransport{
 		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
-			if service == "quicbaas.KMS" && method == "GetPublicKey" {
-				version := requestedKeyVersion(t, req)
-				fetched = append(fetched, version)
-				if version == 2 {
-					return pssPublicKeyReply(t, v2, 2), nil
-				}
-				// The current-version (or version-1) key does not match
-				// the signature: verifying against it must fail.
-				return pssPublicKeyReply(t, v1, 1), nil
+			if service == "quicbaas.KMS" {
+				// A sign-only principal may not read the public key.
+				lookups++
+				return nil, errors.NewForbidden("kms.GetPublicKey", "keys:get denied")
 			}
 			r := req.(*svc.SignRequest)
-			return &SignResponse{Signature: pssSign(t, v2, r.HashAlgorithm, r.Message), KeyVersion: 2}, nil
+			return &SignResponse{Signature: pssSign(t, key, r.HashAlgorithm, r.Message), KeyVersion: 2,
+				Padding: svc.SignaturePaddingPSS, PSSSaltLength: r.PSSSaltLength}, nil
 		},
 	}
 	resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{
@@ -665,17 +648,11 @@ func TestClient_Sign_PSSVerifiedAtReportedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
-	if resp == nil || resp.KeyVersion != 2 || len(resp.Signature) == 0 {
+	if resp == nil || resp.KeyVersion != 2 || len(resp.Signature) == 0 || resp.Padding != svc.SignaturePaddingPSS {
 		t.Fatalf("unexpected response %+v", resp)
 	}
-	if len(fetched) != 1 || fetched[0] != 2 {
-		t.Fatalf("public key fetched for versions %v, want [2]", fetched)
-	}
-
-	// The same signature does not verify under the version-1 key.
-	h, digest := pssDigest(t, svc.HashAlgSHA512, []byte("payload"))
-	if err := rsa.VerifyPSS(&v1.PublicKey, h, digest, resp.Signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto}); err == nil {
-		t.Fatal("the version-2 signature verified under the version-1 key")
+	if lookups != 0 {
+		t.Fatalf("public key looked up %d times after signing, want 0", lookups)
 	}
 }
 
@@ -695,7 +672,8 @@ func TestClient_Sign_PSSRefusesWrongSaltLength(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SignPSS: %v", err)
 			}
-			return &SignResponse{Signature: sig, KeyVersion: 1}, nil
+			return &SignResponse{Signature: sig, KeyVersion: 1,
+				Padding: svc.SignaturePaddingPSS, PSSSaltLength: 32}, nil
 		},
 	}
 	resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{
@@ -767,7 +745,8 @@ func TestClient_Sign_RejectsUnknownMGF1Hash(t *testing.T) {
 			}
 			calls++
 			r := req.(*svc.SignRequest)
-			return &SignResponse{Signature: pssSign(t, key, r.HashAlgorithm, r.Message), KeyVersion: 1}, nil
+			return &SignResponse{Signature: pssSign(t, key, r.HashAlgorithm, r.Message), KeyVersion: 1,
+				Padding: svc.SignaturePaddingPSS}, nil
 		},
 	}
 	client := NewClient(mockT)

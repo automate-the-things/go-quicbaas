@@ -15,12 +15,6 @@ package grpc
 
 import (
 	"context"
-	"crypto"
-	"crypto/rsa"
-	_ "crypto/sha256" // registers SHA-256 for crypto.Hash.New
-	_ "crypto/sha512" // registers SHA-384 and SHA-512 for crypto.Hash.New
-	"crypto/x509"
-	"fmt"
 	"math"
 	"time"
 
@@ -92,41 +86,6 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 		PSSSaltLength: int(pbResp.PssSaltLength),
 		Timestamp:     time.Unix(pbResp.Timestamp, 0),
 	}, nil
-}
-
-// verifyPSSSignature checks that sig is an RSA-PSS signature (any salt
-// length) over message by the PKIX DER public key der. message is the digest
-// itself when preHashed; otherwise it is hashed with hash (empty means
-// SHA256). Only SHA256, SHA384 and SHA512 are accepted.
-func verifyPSSSignature(der, message []byte, preHashed bool, hash service.HashAlgorithm, saltLength int, sig []byte) error {
-	parsed, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return err
-	}
-	pub, ok := parsed.(*rsa.PublicKey)
-	if !ok {
-		return fmt.Errorf("public key is %T, not RSA", parsed)
-	}
-	var h crypto.Hash
-	switch hash {
-	case "", service.HashAlgSHA256:
-		h = crypto.SHA256
-	case service.HashAlgSHA384:
-		h = crypto.SHA384
-	case service.HashAlgSHA512:
-		h = crypto.SHA512
-	default:
-		return fmt.Errorf("unsupported RSA-PSS hash %q", hash)
-	}
-	digest := message
-	if !preHashed {
-		hasher := h.New()
-		hasher.Write(message)
-		digest = hasher.Sum(nil)
-	}
-	// saltLength is the wire value the request asked for; the signature must
-	// carry it.
-	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: service.PSSVerifySaltLength(saltLength), Hash: h})
 }
 
 // KMSVerify verifies a digital signature against data using a named key.
