@@ -21,6 +21,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -367,6 +368,34 @@ func TestBootstrapAuto_ReportsOnlyTheMethodItKnows(t *testing.T) {
 		spki := &BootstrapAutoResponse{Method: "spki", RequestedMethod: "spki"}
 		assert.Equal(t, "spki", spki.displayMethod())
 	})
+}
+
+// TestBootstrapAuto_JSONMethodIsAnIdentifier: the machine-readable result
+// carries method only as a bootstrap method identifier, omits it when an auto
+// run cannot report it, and adds no requested_method field; the explanation
+// stays in the table output.
+func TestBootstrapAuto_JSONMethodIsAnIdentifier(t *testing.T) {
+	decode := func(t *testing.T, resp *BootstrapAutoResponse) map[string]any {
+		t.Helper()
+		var buf bytes.Buffer
+		require.NoError(t, formatBootstrapAutoResponse(resp, "json", &buf))
+		var out map[string]any
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &out))
+		return out
+	}
+
+	auto := decode(t, &BootstrapAutoResponse{RequestedMethod: "auto", CABundlePEM: "x"})
+	assert.NotContains(t, auto, "method", "an unreported method is omitted, not prose")
+	assert.NotContains(t, auto, "requested_method")
+	assert.Equal(t, "x", auto["ca_bundle_pem"])
+
+	spki := decode(t, &BootstrapAutoResponse{Method: "spki", RequestedMethod: "spki"})
+	assert.Equal(t, "spki", spki["method"])
+	assert.NotContains(t, spki, "requested_method")
+
+	var table bytes.Buffer
+	require.NoError(t, formatBootstrapAutoResponse(&BootstrapAutoResponse{RequestedMethod: "auto"}, "table", &table))
+	assert.Contains(t, table.String(), bootstrapMethodUnreported)
 }
 
 // TestBootstrapAuto_RequiresServerURL: no --server-url is refused before
