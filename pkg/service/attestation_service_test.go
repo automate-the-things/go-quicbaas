@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -632,8 +633,31 @@ func TestAttestationService_AttestContainer_TenantGetsNoNodeLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AttestContainer: %v", err)
 		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("unbound response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("IdentityOnly", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		ctx := qrdbsdk.WithIdentity(t.Context(), &qrdbsdk.Identity{Subject: "u", TenantID: "acme"})
+		resp, err := svc.AttestContainer(ctx, req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
+		if resp.MeasurementLog != nil {
+			t.Fatalf("identity-only response carries %d node log entries, want none", len(resp.MeasurementLog))
+		}
+	})
+
+	t.Run("SystemCaller", func(t *testing.T) {
+		svc := NewAttestationService(nil, newStub())
+		resp, err := svc.AttestContainer(tenantctx.WithSystem(t.Context()), req)
+		if err != nil {
+			t.Fatalf("AttestContainer: %v", err)
+		}
 		if got := len(resp.MeasurementLog); got != 2 {
-			t.Fatalf("platform response has %d log entries, want 2", got)
+			t.Fatalf("system response has %d log entries, want 2", got)
 		}
 	})
 }
