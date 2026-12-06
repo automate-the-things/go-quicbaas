@@ -64,7 +64,7 @@ func hashChosenSecret(t *testing.T, secret string) (string, error) {
 		t.Fatalf("secure.NewSecret: %v", err)
 	}
 	defer sec.Destroy()
-	return HashClientSecret(sec)
+	return HashClientSecret(context.Background(), sec)
 }
 
 // assertRotationRequired asserts a refusal that names the remedy: the record is
@@ -429,12 +429,12 @@ func TestHashClientSecret_RefusesEmpty(t *testing.T) {
 	})
 
 	t.Run("nil is refused", func(t *testing.T) {
-		got, err := HashClientSecret(nil)
+		got, err := HashClientSecret(context.Background(), nil)
 		if !errors.Is(err, ErrSecretEmpty) {
-			t.Fatalf("HashClientSecret(nil) error = %v, want ErrSecretEmpty", err)
+			t.Fatalf("HashClientSecret(context.Background(), nil) error = %v, want ErrSecretEmpty", err)
 		}
 		if got != "" {
-			t.Fatalf("HashClientSecret(nil) returned a digest %q; an empty secret must never be storable", got)
+			t.Fatalf("HashClientSecret(context.Background(), nil) returned a digest %q; an empty secret must never be storable", got)
 		}
 	})
 }
