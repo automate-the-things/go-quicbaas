@@ -366,6 +366,13 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 		return index, nil
 	}
 
+	// Index doesn't exist, check if namespace exists in storage first, so a
+	// missing namespace reports not-found whether or not a factory is set.
+	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+
 	// If no factory is available, we cannot create indexes
 	if v.indexFactory == nil {
 		return nil, &qbErrors.QBError{
@@ -373,12 +380,6 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 			Op:   "vector.ensureIndex",
 			Err:  &api.ServiceUnavailableError{Service: "vector index factory not configured"},
 		}
-	}
-
-	// Index doesn't exist, check if namespace exists in storage
-	info, err := v.storage.GetNamespaceInfo(ctx, namespace)
-	if err != nil {
-		return nil, err
 	}
 
 	// Create vector index via factory, with the namespace's stored metric
@@ -1257,17 +1258,29 @@ func (v *vectorService) SearchSimilar(ctx context.Context, req *SearchSimilarReq
 	// Get or create HNSW index (lazily initialize if needed for replicated data)
 	index, err := v.ensureIndex(ctx, scopedNamespace)
 	if err != nil {
-		// Namespace may not have been replicated to this node yet
-		// Return empty results instead of an error to handle eventual consistency
-		v.logger.WithFields(map[string]interface{}{
-			"namespace": req.Namespace,
-			"error":     err,
-		}).Debug("namespace not available on this node yet, returning empty results")
-		return &SearchSimilarResponse{
-			Results:       []*VectorSearchResult{},
-			QueryDuration: 0,
-			Timestamp:     time.Now().UnixNano(),
-		}, nil
+		// A namespace that is not on this node (yet) has no matches: return
+		// empty results for eventual consistency. Any other load failure is
+		// an outage and is reported, so callers do not mistake it for a miss.
+		var nsErr *qrdbtransport.NamespaceNotFoundError
+		if qbErrors.IsNotFound(err) || errors.As(err, &nsErr) {
+			v.logger.WithFields(map[string]interface{}{
+				"namespace": req.Namespace,
+				"error":     err,
+			}).Debug("namespace not available on this node yet, returning empty results")
+			return &SearchSimilarResponse{
+				Results:       []*VectorSearchResult{},
+				QueryDuration: 0,
+				Timestamp:     time.Now().UnixNano(),
+			}, nil
+		}
+		if v.metrics != nil {
+			v.metrics.operationErrors.With("search_similar", "index_load_failed").Inc()
+		}
+		return nil, &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.SearchSimilar",
+			Err:  &api.OperationFailedError{Operation: "load vector index", Cause: err},
+		}
 	}
 
 	// Perform HNSW search

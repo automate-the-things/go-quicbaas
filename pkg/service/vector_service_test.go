@@ -1884,13 +1884,38 @@ func TestSearchSimilar_SearchError_NonEmptyIndex(t *testing.T) {
 }
 
 func TestSearchSimilar_NoIndex_ReturnsEmpty(t *testing.T) {
+	// Without an index factory the index cannot be loaded: that is an
+	// internal failure, not an empty namespace.
 	svc, _, _, _ := newVecSvcWithSDK(t, "other-ns", 3)
 	svc.indexFactory = nil
-	resp, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
+	svc.indexMu.Lock()
+	delete(svc.indexes, "other-ns")
+	svc.indexMu.Unlock()
+	_, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
 		Namespace: "other-ns", QueryVector: []float32{1, 2, 3}, K: 5,
 	})
-	require.NoError(t, err)
-	assert.Empty(t, resp.Results)
+	require.Error(t, err)
+	var qbErr *qbErrors.QBError
+	require.True(t, errors.As(err, &qbErr))
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+}
+
+func TestSearchSimilar_IndexLoadFailureIsAnError(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	svc.indexMu.Lock()
+	delete(svc.indexes, "test-ns")
+	svc.indexMu.Unlock()
+	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, errors.New("scan error")
+	}
+	resp, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
+		Namespace: "test-ns", QueryVector: []float32{1, 2, 3}, K: 5,
+	})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qbErr *qbErrors.QBError
+	require.True(t, errors.As(err, &qbErr))
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
 }
 
 func TestSearchSimilar_GetVectorError(t *testing.T) {
