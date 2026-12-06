@@ -464,16 +464,14 @@ func (kb *XKMSBackend) rollbackUnclaimedXKMSKey(ctx context.Context, attrs *kcty
 // there to drop; a missing record is not an error, and a literal name has
 // none.
 func (kb *XKMSBackend) releaseXKMSKey(ctx context.Context, attrs *kctypes.KeyAttributes) (bool, error) {
-	return kb.releaseXKMSKeyIdentity(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs))
+	return kb.releaseXKMSKeyIdentity(ctx, kb.xkmsKeyIdentity(attrs))
 }
 
 // releaseXKMSKeyIdentity drops the ownership record of identity, the full
-// go-xkms key ID of a key stored under name, and reports whether one was
-// there. A literal name has no record.
-func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, name, identity string) (bool, error) {
-	if _, ok := decodeXKMSKeyName(name); !ok {
-		return false, nil
-	}
+// go-xkms key ID of a key, and reports whether one was there. A literal name
+// has a record only when it was claimed as a rotated version of a parent key;
+// a standalone literal key has none, so false is reported for it.
+func (kb *XKMSBackend) releaseXKMSKeyIdentity(ctx context.Context, identity string) (bool, error) {
 	record := xkmsKeyOwnerRecord(identity)
 	ok, err := kb.keyNames.Exists(ctx, record)
 	if err != nil {

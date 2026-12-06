@@ -839,6 +839,40 @@ func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID strin
 	return nil
 }
 
+// deleteXKMSKeyVersions deletes the rotated versions of keyID (2, 3, ...)
+// that this backend owns as keyID's children, with their ownership records,
+// highest first. Every version is found before any is deleted, so a probe
+// read error deletes nothing, and any failure returns before the caller
+// deletes the base key: a retry finds the remaining versions. Without this,
+// a key recreated under the same name would resume the deleted key's
+// versions on its next cold metadata read.
+func (kb *XKMSBackend) deleteXKMSKeyVersions(ctx context.Context, keyID, algorithm string) error {
+	last := 1
+	for n := 2; ; n++ {
+		err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, n, algorithm)
+		if stderrors.Is(err, ErrKeyNotFound) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("XKMSBackend.DeleteKey: version %d: %w", n, err)
+		}
+		last = n
+	}
+	for n := last; n >= 2; n-- {
+		attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, n), algorithm)
+		del := *attrs
+		del.Backend = string(kb.backendType)
+		if err := xkms.DeleteKey(ctx, &del); err != nil &&
+			!stderrors.Is(err, xkms.ErrKeyNotFound) && !stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
+			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
+		}
+		if _, err := kb.releaseXKMSKey(ctx, attrs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DisableKey temporarily disables a key.
 func (kb *XKMSBackend) DisableKey(ctx context.Context, keyID string) error {
 	if !kb.IsAvailable(ctx) {
@@ -960,6 +994,14 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		}
 	}
 
+	// The rotated versions go first, with their records: a key recreated
+	// under this name must never resume them.
+	if meta != nil && meta.Algorithm != "" {
+		if err := kb.deleteXKMSKeyVersions(ctx, keyID, meta.Algorithm); err != nil {
+			return err
+		}
+	}
+
 	// Delete from go-xkms using attributes.
 	// go-xkms resolves the backend from attrs.Backend and falls back to its
 	// default backend, not to StoreType; delete from this backend.
@@ -1027,7 +1069,7 @@ func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID str
 		if !absent {
 			continue
 		}
-		released, err := kb.releaseXKMSKeyIdentity(ctx, name, p.kid)
+		released, err := kb.releaseXKMSKeyIdentity(ctx, p.kid)
 		if err != nil {
 			return err
 		}
