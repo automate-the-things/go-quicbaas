@@ -225,7 +225,8 @@ piv_token() {
         echo 000
         return 1
     fi
-    [ -z "${WAIT_STACK_CA:-}" ] || ca=(--cacert "$WAIT_STACK_CA")
+    local cafile="${WAIT_STACK_CA:-${QUICBAAS_INTEGRATION_CA_FILE:-}}"
+    [ -z "$cafile" ] || ca=(--cacert "$cafile")
     response=$(curl -s --max-time "$limit" ${ca[@]+"${ca[@]}"} \
         --cert "$WAIT_STACK_ADMIN_CERT" --key "$WAIT_STACK_ADMIN_KEY" \
         -X POST -w '\n%{http_code}' "${url}/api/v1/iam/login/piv" 2>/dev/null) || {
