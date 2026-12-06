@@ -386,10 +386,13 @@ func NewBackendFederationStorage(kv interfaces.KVStore) *BackendFederationStorag
 var _ FederationStorage = (*BackendFederationStorage)(nil)
 
 // CreateLink tenant-encodes the link id, routes by the link's TenantID, and
-// writes the record plus the per-tenant external and user indexes. The
-// external index is reserved with the store's guarded create before the
-// record is written, so of two concurrent links of one subject only one
-// succeeds; a store without a guarded create is refused.
+// writes the record plus the per-tenant external and user indexes, in that
+// order. The record is written first and the external index is then
+// reserved with the store's guarded create, so of two concurrent links of
+// one subject only one succeeds, and an index entry never exists before its
+// record. A refused or failed reservation removes the record; a failed user
+// index write releases the external index, then removes the record. A store
+// without a guarded create is refused.
 func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *FederatedIdentity) error {
 	if err := link.Validate(); err != nil {
 		return err
@@ -425,25 +428,30 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.link.create", Err: err}
 	}
-	// The store decides the external subject once: of two concurrent
-	// creates of one subject, only one reserves the index, and the other
-	// is refused before it writes anything.
-	stored, err := s.reserveExternalIndex(ctx, extKey, link.ID)
-	if err != nil {
+	// The record is written before the index, so an index entry always
+	// follows its record: an entry without one is an orphan cleanup may
+	// remove, never a reservation still being written.
+	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
 		return err
 	}
-	if !stored {
-		return linkExternalExists(link.ExternalID)
-	}
-	if err := s.kv.Put(ctx, linkRecKey(link.ID), data); err != nil {
-		s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
+	// The store decides the external subject once: of two concurrent
+	// creates of one subject, only one reserves the index, and the other
+	// is refused and removes the record it wrote.
+	stored, err := s.reserveExternalIndex(ctx, extKey, link.ID)
+	if err != nil || !stored {
+		if err == nil {
+			err = linkExternalExists(link.ExternalID)
+		}
+		if derr := s.deleteIfPresent(ctx, linkRecKey(link.ID)); derr != nil {
+			err = errors.Join(err, derr)
+		}
 		return err
 	}
 	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
 		// Best effort: remove what this write already stored, so the
 		// external subject is not left bound to a half-written link. The
 		// index is released only while it still names this link.
-		s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
+		_ = s.deleteExternalIndexIfOwned(ctx, extKey, link.ID)
 		_ = s.kv.Delete(ctx, linkRecKey(link.ID))
 		return err
 	}
@@ -464,20 +472,22 @@ func linkExternalExists(externalID string) error {
 // while it names linkID, with the store's conditional delete or a guarded
 // swap to a released tombstone; it never deletes the key unconditionally. A
 // missing index, an index naming another link, or a failed write leaves it
-// as it is: a rollback never removes an index another create wrote.
-func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) {
+// as it is: a rollback never removes an index another create wrote. It
+// returns only a store failure; an index it does not own is not an error.
+func (s *BackendFederationStorage) deleteExternalIndexIfOwned(ctx context.Context, extKey, linkID string) error {
 	if s.reserver == nil {
-		return
+		return nil
 	}
 	if d, ok := s.kv.(linkIndexConditionalDeleter); ok {
-		_, _ = d.CompareAndDelete(ctx, extKey, []byte(linkID))
-		return
+		_, err := d.CompareAndDelete(ctx, extKey, []byte(linkID))
+		return err
 	}
 	// Without a conditional delete, the index is swapped to a tombstone only
 	// while it names this link, and the tombstone stays: reads treat it as
 	// absent and a later link claims it with a compare-and-swap, so there is
 	// no delete by key that could remove a new owner's index.
-	_, _ = s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
+	_, err := s.reserver.CompareAndSwap(ctx, extKey, []byte(linkID), []byte(releasedLinkIndexPrefix+linkID))
+	return err
 }
 
 // reserveExternalIndex reserves the external index at extKey for linkID: a
@@ -593,11 +603,13 @@ func (s *BackendFederationStorage) externalLinkTaken(ctx context.Context, provid
 }
 
 // DeleteOrphanLinkIndexes removes the external index entries of providerID
-// in tenantID whose link record is gone. A link record is written before its
-// index, so such an entry is what a failed or interrupted removal left
-// behind: it names no link and no account, yet it keeps the subject taken.
-// An entry whose record exists is left alone, and any read failure other
-// than not-found stops the removal.
+// in tenantID whose link record is gone. CreateLink writes a link record
+// before it reserves the index, so such an entry is what a failed or
+// interrupted removal left behind: it names no link and no account, yet it
+// keeps the subject taken. An entry is removed only while it still holds the
+// value the scan read, so an index a new link claimed meanwhile is kept. An
+// entry whose record exists is left alone, and any read failure other than
+// not-found stops the removal.
 func (s *BackendFederationStorage) DeleteOrphanLinkIndexes(ctx context.Context, tenantID, providerID string) error {
 	ctx = withTenant(ctx, tenantID)
 	entries, err := s.providerLinkIndex(ctx, providerID)
@@ -610,11 +622,22 @@ func (s *BackendFederationStorage) DeleteOrphanLinkIndexes(ctx context.Context, 
 		} else if !dberrors.IsNotFound(err) {
 			return err
 		}
-		if err := s.deleteIfPresent(ctx, entry.key); err != nil {
+		if err := s.deleteOrphanIndex(ctx, entry); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// deleteOrphanIndex removes a record-less index entry only while it still
+// holds the value the scan read. On a store without a guarded create, where
+// no link can be created and so none can claim the entry, it is removed
+// by key.
+func (s *BackendFederationStorage) deleteOrphanIndex(ctx context.Context, entry providerLinkEntry) error {
+	if s.reserver == nil {
+		return s.deleteIfPresent(ctx, entry.key)
+	}
+	return s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw)
 }
 
 // deleteLegacyExternalIndex deletes the legacy external-id index entry of
