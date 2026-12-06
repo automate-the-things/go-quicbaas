@@ -93,6 +93,78 @@
     return isHardwareBacked(strategy);
   }
 
+  // ---------------------------------------------------------------------------
+  // Quorum unseal (go-qrdb v0.58.7)
+  //
+  // POST /v1/barrier/quorum/begin {domain, op, username, factor?} issues a
+  // one-use challenge; POST /v1/barrier/quorum/submit carries the challenge
+  // id, the factor response and the share.
+  // ---------------------------------------------------------------------------
+
+  interface QuorumChallenge {
+    challenge_id: string;
+    domain: string;
+    op: string;
+    username: string;
+    factor: string;
+    nonce?: string;
+    expires_at?: string;
+  }
+
+  interface QuorumOutcome {
+    required: number;
+    submitted: number;
+    complete: boolean;
+  }
+
+  async function postQuorum<T>(step: 'begin' | 'submit', body: unknown): Promise<T> {
+    const base = typeof window !== 'undefined' ? window.location.origin : '';
+    const resp = await fetch(`${base}/v1/barrier/quorum/${step}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      let msg = resp.statusText;
+      try {
+        const data = (await resp.json()) as { error?: string; message?: string };
+        msg = data.error ?? data.message ?? msg;
+      } catch { /* keep statusText */ }
+      throw new Error(`${resp.status} ${msg}`);
+    }
+    return (await resp.json()) as T;
+  }
+
+  let quorumUsername = $state('');
+  let quorumFactor = $state('');
+  let quorumResponse = $state('');
+  let quorumChallenge: QuorumChallenge | null = $state(null);
+  let quorumBeginning = $state(false);
+  let quorumError: string | null = $state(null);
+
+  async function beginQuorum(): Promise<void> {
+    quorumError = null;
+    if (!quorumUsername.trim()) {
+      quorumError = 'username is required';
+      return;
+    }
+    quorumBeginning = true;
+    try {
+      const body: Record<string, string> = {
+        domain: 'unseal',
+        op: 'unseal',
+        username: quorumUsername.trim(),
+      };
+      if (quorumFactor.trim()) body.factor = quorumFactor.trim();
+      quorumChallenge = await postQuorum<QuorumChallenge>('begin', body);
+    } catch (e) {
+      quorumChallenge = null;
+      quorumError = e instanceof Error ? e.message : 'Quorum begin failed';
+    } finally {
+      quorumBeginning = false;
+    }
+  }
+
   // resolveTransport prefers the desktop Wails transport when running inside
   // the wails runtime; otherwise it uses REST against the current origin.
   function resolveTransport(): 'wails' | 'rest' {
@@ -149,7 +221,31 @@
         return { shares: resp.shares };
       },
       async unseal(req) {
-        const resp = await sdk.unsealWithShare({ share: req.share });
+        // go-qrdb v0.58.7 removed the anonymous share route: a share is
+        // submitted to the quorum round with the challenge the holder began
+        // (beginQuorum) and the factor response that answers it.
+        const ch = quorumChallenge;
+        if (ch === null) {
+          // No quorum round begun: the software (passphrase) strategy unseals
+          // with one secret through POST /api/v1/barrier/unseal.
+          if (status !== null && status.strategy !== 'shamir') {
+            await sdk.unseal({ secret: new TextEncoder().encode(req.share) });
+            return { sealed: false, shares_provided: 0, threshold: 0 };
+          }
+          throw new Error('begin the quorum challenge for this holder first');
+        }
+        const resp = await postQuorum<QuorumOutcome>('submit', {
+          domain: ch.domain,
+          op: ch.op,
+          username: ch.username,
+          challenge_id: ch.challenge_id,
+          factor: ch.factor,
+          response: quorumResponse.trim(),
+          share: req.share,
+        });
+        // A challenge is one-use: the next holder begins a fresh one.
+        quorumChallenge = null;
+        quorumResponse = '';
         return {
           sealed: !resp.complete,
           shares_provided: resp.submitted,
@@ -379,6 +475,44 @@
             </div>
           {:else if status.sealed && client !== null}
             <div data-testid="barrier-strategy-shamir-unseal">
+              <form
+                class="space-y-2"
+                data-testid="barrier-quorum-begin"
+                onsubmit={(e) => { e.preventDefault(); void beginQuorum(); }}
+              >
+                {#if quorumError !== null}
+                  <div class="alert alert-error text-sm" role="alert">{quorumError}</div>
+                {/if}
+                <input
+                  id="barrier-quorum-username"
+                  aria-label="Holder username"
+                  class="input input-bordered input-sm font-mono"
+                  placeholder="Holder username"
+                  bind:value={quorumUsername}
+                />
+                <input
+                  id="barrier-quorum-factor"
+                  aria-label="Factor"
+                  class="input input-bordered input-sm font-mono"
+                  placeholder="Factor (optional)"
+                  bind:value={quorumFactor}
+                />
+                <button class="btn btn-sm" type="submit" disabled={quorumBeginning}>Begin</button>
+              </form>
+              {#if quorumChallenge !== null}
+                <div class="text-sm" data-testid="barrier-quorum-challenge">
+                  Challenge <code class="font-mono">{quorumChallenge.challenge_id}</code>
+                  ({quorumChallenge.factor}){#if quorumChallenge.nonce}: nonce
+                    <code class="font-mono break-all">{quorumChallenge.nonce}</code>{/if}
+                </div>
+                <textarea
+                  id="barrier-quorum-response"
+                  aria-label="Factor response"
+                  class="textarea textarea-bordered textarea-sm font-mono"
+                  placeholder="Factor response (base64)"
+                  bind:value={quorumResponse}
+                ></textarea>
+              {/if}
               <ShamirShareInput
                 client={client}
                 status={status}

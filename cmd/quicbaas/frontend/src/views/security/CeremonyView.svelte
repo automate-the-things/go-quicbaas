@@ -14,291 +14,164 @@
 -->
 
 <!--
-  CeremonyView orchestrates the multi-officer key ceremony. It surfaces:
+  CeremonyView drives a holder's share submission to a barrier quorum round
+  (go-qrdb v0.58.7, Tenant ruling A and OQ3 (b)). A round is two calls:
 
-    1. The pending-officer list with claim status, share index, and auth factor.
-    2. A claim-certificate flow (challenge-response with the officer's CSR).
-    3. A claim-share flow for officers delivering Shamir share contributions.
-    4. An enroll-external-officer form (cert/pubkey + auth factor + share index).
+    1. POST /v1/barrier/quorum/begin   {domain, op, username, factor?}
+       -> a one-use challenge (challenge_id, factor, nonce, expires_at).
+    2. POST /v1/barrier/quorum/submit  {domain, op, username, challenge_id,
+       factor, response, share} -> the round's progress (submitted/required).
 
-  All HTTP traffic flows through the typed @quicbaas/sdk CeremonyClient
-  (RestCeremonyClient) which maps every method to the canonical
-  /api/v1/init/* surface defined in go-qrdb. The legacy /api/v1/ceremony
-  paths are gone; this view never references them.
+  The factor response answers the challenge nonce; the share is the base64
+  share the holder recovered from its envelope. The server counts each
+  holder once per round.
+
+  The /api/v1/init/* officer routes (officer list, claim-cert, officer-share
+  claim, enroll-external-officer) were removed in go-qrdb v0.58.7 and have
+  no counterpart here; officers are registered and claim their envelopes
+  through the barrier officer routes.
 -->
 <script lang="ts">
   import { showToast } from '../../stores/toast.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Users } from 'lucide-svelte';
-  import { createCeremonyClient, isWailsRuntime } from '@quicbaas/sdk';
-  import type { CeremonyClient as SDKCeremonyClient } from '@quicbaas/sdk';
-  import {
-    CeremonyOfficerList,
-    CeremonyClaimChallenge,
-  } from '@quicbaas/svelte-security';
-  import type {
-    CeremonyClient,
-    CeremonyOfficer,
-    OfficerKind,
-  } from '@quicbaas/svelte-security';
 
-  // ---------------------------------------------------------------------------
-  // SDK -> structural CeremonyClient adapter
-  //
-  // The svelte-security components consume a structurally-typed CeremonyClient
-  // (listOfficers / claimCertificate / claimShare / enrollOfficer). The SDK
-  // CeremonyClient surface is shaped around the canonical /api/v1/init routes
-  // (claimCertBegin / claimCertComplete / claimShareBegin / claimShareComplete /
-  // enrollExternalOfficer).
-  // We adapt one to the other so:
-  //
-  //   * URL routing flows through the SDK (drift-proof).
-  //   * Components stay presentational (no transport knowledge).
-  //   * /api/v1/seal/* and /api/v1/ceremony/* are never hit.
-  // ---------------------------------------------------------------------------
-
-  function resolveTransport(): 'wails' | 'rest' {
-    return isWailsRuntime() ? 'wails' : 'rest';
+  // QuorumOpChoice pairs a quorum op with the key domain whose holders
+  // answer it (go-qrdb pkg/seal: OpUnseal, OpSeal, OpRootToken, OpRekey in the
+  // unseal domain; OpRecover in the recovery domain).
+  interface QuorumOpChoice {
+    label: string;
+    domain: 'unseal' | 'recovery';
+    op: 'unseal' | 'seal' | 'root-token' | 'rekey' | 'recover';
   }
 
-  // listOfficersURL builds the /api/v1/init/officers URL. The SDK does not
-  // expose listOfficers because the route is QuicBaaS-frontend-specific
-  // (other consumers have their own roster). Routing through this helper
-  // ensures the path stays under /api/v1/init/* alongside the other
-  // ceremony endpoints.
-  function listOfficersURL(): string {
+  const opChoices: QuorumOpChoice[] = [
+    { label: 'Unseal (unseal key)', domain: 'unseal', op: 'unseal' },
+    { label: 'Seal (unseal key)', domain: 'unseal', op: 'seal' },
+    { label: 'Root token (unseal key)', domain: 'unseal', op: 'root-token' },
+    { label: 'Rekey (unseal key)', domain: 'unseal', op: 'rekey' },
+    { label: 'Rekey (recovery key)', domain: 'recovery', op: 'rekey' },
+    { label: 'Recover (recovery key)', domain: 'recovery', op: 'recover' },
+  ];
+
+  interface QuorumChallenge {
+    challenge_id: string;
+    domain: string;
+    op: string;
+    username: string;
+    factor: string;
+    nonce?: string;
+    method_data?: Record<string, string>;
+    expires_at?: string;
+  }
+
+  interface QuorumOutcome {
+    domain: string;
+    op: string;
+    required: number;
+    submitted: number;
+    complete: boolean;
+    root_token?: string;
+  }
+
+  function quorumURL(step: 'begin' | 'submit'): string {
     const base = typeof window !== 'undefined' ? window.location.origin : '';
-    return `${base}/api/v1/init/officers`;
+    return `${base}/v1/barrier/quorum/${step}`;
   }
 
-  // ServiceUnavailableError is thrown when the daemon returns a 503 typed
-  // envelope ({error: "...not available"}). Callers convert this into an
-  // informational empty-state instead of a destructive error banner — the
-  // ceremony service simply isn't active yet.
-  class ServiceUnavailableError extends Error {
-    readonly status = 503;
-    constructor(message: string) {
-      super(message);
-      this.name = 'ServiceUnavailableError';
-    }
-  }
-
-  async function fetchOfficers(): Promise<CeremonyOfficer[]> {
-    const resp = await fetch(listOfficersURL(), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
+  async function postJSON<T>(url: string, body: unknown): Promise<T> {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
     });
     if (!resp.ok) {
       let msg = resp.statusText;
       try {
-        const body = (await resp.json()) as { error?: string; message?: string };
-        msg = body.error ?? body.message ?? msg;
+        const data = (await resp.json()) as { error?: string; message?: string };
+        msg = data.error ?? data.message ?? msg;
       } catch { /* keep statusText */ }
-      // 503 with a typed envelope means the ceremony subsystem isn't
-      // active yet — surface it as a typed error so the view renders an
-      // informational empty state, not a destructive banner.
-      if (resp.status === 503) {
-        throw new ServiceUnavailableError(msg);
-      }
       throw new Error(`${resp.status} ${msg}`);
     }
-    const data = (await resp.json()) as { officers?: CeremonyOfficer[] };
-    return data.officers ?? [];
-  }
-
-  // makeClient builds the structural CeremonyClient that the svelte-security
-  // components consume by adapting the typed SDK CeremonyClient.
-  async function makeClient(): Promise<CeremonyClient> {
-    const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
-    const sdk: SDKCeremonyClient = await createCeremonyClient(resolveTransport(), { baseURL });
-
-    return {
-      async listOfficers() {
-        return fetchOfficers();
-      },
-      async claimCertificate(req) {
-        // The structural claimCertificate ships the daemon-issued challenge
-        // plus a base64 signature over it. The SDK exposes this as
-        // claimCertComplete which maps to POST /api/v1/init/claim-cert/complete.
-        const resp = await sdk.claimCertComplete({
-          username: req.username,
-          nonce_hex: req.challenge,
-          signature: req.signature_b64,
-        });
-        return {
-          username: req.username,
-          // The SDK returns the issued certificate; the structural ClaimResponse
-          // only carries the username + status. "claimed" reflects the success
-          // path; failures throw.
-          status: resp.cert_pem ? 'claimed' : 'enrolled',
-        };
-      },
-      async claimShare(req) {
-        // The structural claimShare ships the daemon-issued challenge plus a
-        // base64 signature over it. The SDK exposes this as claimShareComplete
-        // which maps to POST /api/v1/init/officer-share/complete.
-        const resp = await sdk.claimShareComplete({
-          username: req.username,
-          nonce_hex: req.challenge,
-          signature: req.signature_b64,
-        });
-        return {
-          username: req.username,
-          status: resp.share_json ? 'claimed' : 'enrolled',
-        };
-      },
-      async enrollOfficer(req) {
-        const certPem = req.kind === 'cert' ? req.material : undefined;
-        const pubkeyPem = req.kind === 'pubkey' ? req.material : undefined;
-        await sdk.enrollExternalOfficer({
-          username: req.username,
-          cert_pem: certPem,
-          pubkey_pem: pubkeyPem,
-          share_index: req.share_index,
-          auth_factor: req.auth_factor,
-        });
-        return {
-          username: req.username,
-          kind: req.kind,
-          claim_status: 'enrolled',
-          share_index: req.share_index,
-          auth_factor: req.auth_factor,
-        };
-      },
-    };
+    return (await resp.json()) as T;
   }
 
   // ---------------------------------------------------------------------------
-  // Reactive state
+  // State
   // ---------------------------------------------------------------------------
 
-  let client: CeremonyClient | null = $state(null);
-  let officers: CeremonyOfficer[] = $state([]);
-  let loading = $state(false);
-  let listError: string | null = $state(null);
-  // serviceUnavailable is set when the daemon's GET /api/v1/init/officers
-  // returns a 503 typed envelope. It triggers an informational empty state
-  // instead of a destructive error banner.
-  let serviceUnavailable = $state(false);
+  let opIndex = $state(0);
+  let username = $state('');
+  let factor = $state('');
+  let challenge: QuorumChallenge | null = $state(null);
+  let response = $state('');
+  let share = $state('');
+  let beginning = $state(false);
+  let submitting = $state(false);
+  let quorumError: string | null = $state(null);
+  let outcome: QuorumOutcome | null = $state(null);
 
-  async function reload(): Promise<void> {
-    loading = true;
-    listError = null;
-    serviceUnavailable = false;
+  async function beginRound(): Promise<void> {
+    quorumError = null;
+    outcome = null;
+    if (!username.trim()) {
+      quorumError = 'username is required';
+      return;
+    }
+    const choice = opChoices[opIndex];
+    beginning = true;
     try {
-      if (client === null) {
-        client = await makeClient();
-      }
-      officers = await client.listOfficers();
+      const body: Record<string, string> = {
+        domain: choice.domain,
+        op: choice.op,
+        username: username.trim(),
+      };
+      if (factor.trim()) body.factor = factor.trim();
+      challenge = await postJSON<QuorumChallenge>(quorumURL('begin'), body);
     } catch (e) {
-      if (e instanceof ServiceUnavailableError) {
-        serviceUnavailable = true;
-        officers = [];
-      } else {
-        listError = e instanceof Error ? e.message : 'Failed to load officers';
-      }
+      challenge = null;
+      quorumError = e instanceof Error ? e.message : 'Quorum begin failed';
     } finally {
-      loading = false;
+      beginning = false;
     }
   }
 
-  $effect(() => {
-    void reload();
-  });
-
-  // ---------------------------------------------------------------------------
-  // Claim share flow
-  // ---------------------------------------------------------------------------
-
-  let shareUsername = $state('');
-  let shareChallenge = $state('');
-  let shareSignatureB64 = $state('');
-  let shareSubmitting = $state(false);
-  let shareError: string | null = $state(null);
-
-  async function submitClaimShare(): Promise<void> {
-    shareError = null;
-    if (!shareUsername.trim() || !shareChallenge.trim() || !shareSignatureB64.trim()) {
-      shareError = 'username, challenge, and signature are required';
+  async function submitShare(): Promise<void> {
+    quorumError = null;
+    if (challenge === null) {
+      quorumError = 'begin the quorum challenge first';
       return;
     }
-    if (client === null) {
-      shareError = 'ceremony client not ready';
+    if (!share.trim()) {
+      quorumError = 'share is required';
       return;
     }
-    shareSubmitting = true;
+    submitting = true;
     try {
-      const resp = await client.claimShare({
-        username: shareUsername.trim(),
-        challenge: shareChallenge.trim(),
-        signature_b64: shareSignatureB64.trim(),
+      const resp = await postJSON<QuorumOutcome>(quorumURL('submit'), {
+        domain: challenge.domain,
+        op: challenge.op,
+        username: challenge.username,
+        challenge_id: challenge.challenge_id,
+        factor: challenge.factor,
+        response: response.trim(),
+        share: share.trim(),
       });
-      showToast({ message: `Share claimed for ${resp.username}`, type: 'success' });
-      shareUsername = '';
-      shareChallenge = '';
-      shareSignatureB64 = '';
-      void reload();
-    } catch (e) {
-      shareError = e instanceof Error ? e.message : 'Claim share failed';
-    } finally {
-      shareSubmitting = false;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Enroll external officer
-  // ---------------------------------------------------------------------------
-
-  let enrollUsername = $state('');
-  let enrollKind: OfficerKind = $state('cert');
-  let enrollMaterial = $state('');
-  let enrollShareIndex = $state(1);
-  let enrollAuthFactor = $state('');
-  let enrolling = $state(false);
-  let enrollError: string | null = $state(null);
-
-  async function onEnrollFile(e: Event): Promise<void> {
-    const input = e.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (file === undefined) return;
-    const text = await file.text();
-    enrollMaterial = text;
-  }
-
-  async function submitEnroll(): Promise<void> {
-    enrollError = null;
-    if (
-      !enrollUsername.trim() ||
-      !enrollMaterial.trim() ||
-      !enrollAuthFactor.trim() ||
-      enrollShareIndex < 1
-    ) {
-      enrollError = 'all fields are required';
-      return;
-    }
-    if (client === null) {
-      enrollError = 'ceremony client not ready';
-      return;
-    }
-    enrolling = true;
-    try {
-      const officer = await client.enrollOfficer({
-        username: enrollUsername.trim(),
-        kind: enrollKind,
-        material: enrollMaterial,
-        share_index: enrollShareIndex,
-        auth_factor: enrollAuthFactor.trim(),
+      outcome = resp;
+      showToast({
+        message: resp.complete
+          ? `Quorum ${resp.op} complete`
+          : `Share accepted (${resp.submitted}/${resp.required})`,
+        type: 'success',
       });
-      showToast({ message: `Officer ${officer.username} enrolled`, type: 'success' });
-      enrollUsername = '';
-      enrollMaterial = '';
-      enrollAuthFactor = '';
-      enrollShareIndex = 1;
-      void reload();
+      // A challenge is one-use: the next holder begins a fresh one.
+      challenge = null;
+      response = '';
+      share = '';
     } catch (e) {
-      enrollError = e instanceof Error ? e.message : 'Enrollment failed';
+      quorumError = e instanceof Error ? e.message : 'Quorum submit failed';
     } finally {
-      enrolling = false;
+      submitting = false;
     }
   }
 </script>
@@ -306,218 +179,113 @@
 <div class="p-6 space-y-6">
   <PageHeader
     title="Ceremony"
-    subtitle="Multi-officer key ceremony"
+    subtitle="Quorum share submission"
     icon={Users}
   />
 
-  <!-- ===========================================================================
-       OFFICER LIST
-       =========================================================================== -->
   <div class="card bg-base-200 rounded-box">
     <div class="card-body p-6 gap-4">
-      <div class="flex items-center justify-between">
-        <h2 class="text-lg font-semibold">Pending Officers</h2>
-        <button
-          class="btn btn-ghost btn-xs"
-          onclick={() => { void reload(); }}
-          disabled={loading}
-        >
-          Refresh
-        </button>
-      </div>
-      {#if serviceUnavailable}
-        <div
-          class="alert alert-info text-sm"
-          role="status"
-          data-testid="ceremony-service-unavailable"
-        >
-          <span>
-            The ceremony service is not yet active on this server. Run
-            <code class="font-mono">quicbaasd init</code>
-            to bootstrap the ceremony, then refresh this page.
-          </span>
-        </div>
-      {:else if listError !== null}
-        <div class="alert alert-error text-sm" role="alert">{listError}</div>
-      {/if}
-      {#if !serviceUnavailable}
-        <CeremonyOfficerList
-          officers={officers}
-          loading={loading}
-        />
-      {/if}
-    </div>
-  </div>
+      <h2 class="text-lg font-semibold">Submit a Share</h2>
 
-  <!-- ===========================================================================
-       CLAIM CERTIFICATE
-       =========================================================================== -->
-  <div class="card bg-base-200 rounded-box">
-    <div class="card-body p-6 gap-4">
-      {#if client !== null}
-        <CeremonyClaimChallenge
-          client={client}
-          disabled={serviceUnavailable}
-          onclaimed={(resp) => {
-            showToast({ message: `${resp.username}: ${resp.status}`, type: 'success' });
-            void reload();
-          }}
-          onerror={(err) => {
-            showToast({ message: err.message, type: 'error' });
-          }}
-        />
-      {/if}
-    </div>
-  </div>
-
-  <!-- ===========================================================================
-       CLAIM SHARE
-       =========================================================================== -->
-  <div class="card bg-base-200 rounded-box">
-    <div class="card-body p-6 gap-4">
-      <h3 class="text-sm font-semibold">Claim Share</h3>
-
-      {#if shareError !== null}
-        <div class="alert alert-error text-sm" role="alert">{shareError}</div>
+      {#if quorumError !== null}
+        <div class="alert alert-error text-sm" role="alert">{quorumError}</div>
       {/if}
 
       <form
         class="space-y-3"
-        data-testid="ceremony-claim-share"
-        onsubmit={(e) => { e.preventDefault(); void submitClaimShare(); }}
+        data-testid="ceremony-quorum-begin"
+        onsubmit={(e) => { e.preventDefault(); void beginRound(); }}
       >
         <div class="form-control">
-          <label class="label label-text" for="ceremony-share-username">Username</label>
+          <label class="label label-text" for="ceremony-quorum-op">Operation</label>
+          <select
+            id="ceremony-quorum-op"
+            class="select select-bordered select-sm"
+            bind:value={opIndex}
+          >
+            {#each opChoices as c, i (c.label)}
+              <option value={i}>{c.label}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="form-control">
+          <label class="label label-text" for="ceremony-quorum-username">Username</label>
           <input
-            id="ceremony-share-username"
+            id="ceremony-quorum-username"
             class="input input-bordered input-sm font-mono"
             type="text"
-            bind:value={shareUsername}
+            bind:value={username}
           />
         </div>
         <div class="form-control">
-          <label class="label label-text" for="ceremony-share-challenge">Challenge</label>
-          <textarea
-            id="ceremony-share-challenge"
-            class="textarea textarea-bordered font-mono text-xs"
-            rows="2"
-            placeholder="Paste daemon-issued challenge..."
-            bind:value={shareChallenge}
-          ></textarea>
+          <label class="label label-text" for="ceremony-quorum-factor">Factor (optional)</label>
+          <input
+            id="ceremony-quorum-factor"
+            class="input input-bordered input-sm font-mono"
+            type="text"
+            placeholder="holder's designated factor"
+            bind:value={factor}
+          />
         </div>
-        <div class="form-control">
-          <label class="label label-text" for="ceremony-share-signature">Signature (base64)</label>
-          <textarea
-            id="ceremony-share-signature"
-            class="textarea textarea-bordered font-mono text-xs"
-            rows="2"
-            placeholder="Paste base64 signature..."
-            bind:value={shareSignatureB64}
-          ></textarea>
-        </div>
-        <button
-          class="btn btn-primary btn-sm"
-          type="submit"
-          disabled={shareSubmitting || serviceUnavailable}
-          title={serviceUnavailable ? 'Ceremony service is not active. Run `quicbaasd init` first.' : undefined}
-        >
-          {shareSubmitting ? 'Submitting...' : 'Submit Share'}
+        <button class="btn btn-primary btn-sm" type="submit" disabled={beginning}>
+          {beginning ? 'Requesting...' : 'Begin'}
         </button>
       </form>
-    </div>
-  </div>
 
-  <!-- ===========================================================================
-       ENROLL EXTERNAL OFFICER
-       =========================================================================== -->
-  <div class="card bg-base-200 rounded-box">
-    <div class="card-body p-6 gap-4">
-      <h3 class="text-sm font-semibold">Enroll External Officer</h3>
+      {#if challenge !== null}
+        <div class="space-y-1 text-sm" data-testid="ceremony-quorum-challenge">
+          <div>Challenge: <code class="font-mono">{challenge.challenge_id}</code></div>
+          <div>Factor: <code class="font-mono">{challenge.factor}</code></div>
+          {#if challenge.nonce}
+            <div>Nonce: <code class="font-mono break-all">{challenge.nonce}</code></div>
+          {/if}
+          {#if challenge.expires_at}
+            <div>Expires: {challenge.expires_at}</div>
+          {/if}
+        </div>
 
-      {#if enrollError !== null}
-        <div class="alert alert-error text-sm" role="alert">{enrollError}</div>
+        <form
+          class="space-y-3"
+          data-testid="ceremony-quorum-submit"
+          onsubmit={(e) => { e.preventDefault(); void submitShare(); }}
+        >
+          <div class="form-control">
+            <label class="label label-text" for="ceremony-quorum-response">Factor response (base64)</label>
+            <textarea
+              id="ceremony-quorum-response"
+              class="textarea textarea-bordered textarea-sm font-mono"
+              rows="3"
+              bind:value={response}
+            ></textarea>
+          </div>
+          <div class="form-control">
+            <label class="label label-text" for="ceremony-quorum-share">Share (base64)</label>
+            <textarea
+              id="ceremony-quorum-share"
+              class="textarea textarea-bordered textarea-sm font-mono"
+              rows="3"
+              bind:value={share}
+            ></textarea>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit" disabled={submitting}>
+            {submitting ? 'Submitting...' : 'Submit Share'}
+          </button>
+        </form>
       {/if}
 
-      <form
-        class="space-y-3"
-        data-testid="ceremony-enroll-form"
-        onsubmit={(e) => { e.preventDefault(); void submitEnroll(); }}
-      >
-        <div class="grid grid-cols-2 gap-3">
-          <div class="form-control">
-            <label class="label label-text" for="ceremony-enroll-username">Username</label>
-            <input
-              id="ceremony-enroll-username"
-              class="input input-bordered input-sm font-mono"
-              type="text"
-              bind:value={enrollUsername}
-            />
-          </div>
-          <div class="form-control">
-            <label class="label label-text" for="ceremony-enroll-kind">Kind</label>
-            <select
-              id="ceremony-enroll-kind"
-              class="select select-bordered select-sm"
-              bind:value={enrollKind}
-            >
-              <option value="cert">cert</option>
-              <option value="pubkey">pubkey</option>
-            </select>
-          </div>
-          <div class="form-control">
-            <label class="label label-text" for="ceremony-enroll-share">Share index</label>
-            <input
-              id="ceremony-enroll-share"
-              class="input input-bordered input-sm"
-              type="number"
-              min="1"
-              bind:value={enrollShareIndex}
-            />
-          </div>
-          <div class="form-control">
-            <label class="label label-text" for="ceremony-enroll-factor">Auth factor</label>
-            <input
-              id="ceremony-enroll-factor"
-              class="input input-bordered input-sm"
-              type="text"
-              placeholder="yubikey, passphrase..."
-              bind:value={enrollAuthFactor}
-            />
-          </div>
+      {#if outcome !== null}
+        <div class="alert alert-info text-sm" role="status" data-testid="ceremony-quorum-outcome">
+          <span>
+            {outcome.op}: {outcome.submitted}/{outcome.required}
+            {outcome.complete ? '(complete)' : '(waiting for more holders)'}
+          </span>
         </div>
-
-        <div class="form-control">
-          <label class="label label-text" for="ceremony-enroll-file">Upload material</label>
-          <input
-            id="ceremony-enroll-file"
-            class="file-input file-input-bordered file-input-sm"
-            type="file"
-            accept=".pem,.crt,.cer,.pub,.txt"
-            onchange={onEnrollFile}
-          />
-        </div>
-
-        <div class="form-control">
-          <label class="label label-text" for="ceremony-enroll-material">
-            Material (PEM cert or SSH/SPKI pubkey)
-          </label>
-          <textarea
-            id="ceremony-enroll-material"
-            class="textarea textarea-bordered font-mono text-xs"
-            rows="4"
-            placeholder="Paste or upload PEM/pubkey material..."
-            bind:value={enrollMaterial}
-          ></textarea>
-        </div>
-
-        <button
-          class="btn btn-primary btn-sm"
-          type="submit"
-          disabled={enrolling}
-        >
-          {enrolling ? 'Enrolling...' : 'Enroll Officer'}
-        </button>
-      </form>
+        {#if outcome.root_token}
+          <div class="text-sm" data-testid="ceremony-quorum-root-token">
+            One-time root token: <code class="font-mono break-all">{outcome.root_token}</code>
+          </div>
+        {/if}
+      {/if}
     </div>
   </div>
 </div>
