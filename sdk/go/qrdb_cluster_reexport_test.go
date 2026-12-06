@@ -242,6 +242,58 @@ func TestQRDBMembership_EmbeddedIsNotTheRawClient(t *testing.T) {
 	}
 }
 
+// An embedded membership store writes the system keyspace through the node's
+// own servicers: a call bound to another tenant is refused before any of
+// them sees it, and a system-bound call reaches them.
+func TestQRDBMembership_EmbeddedStoreRefusesTenantBoundCall(t *testing.T) {
+	lease, watch, mvcc := &stubLeaseService{}, &stubWatchService{}, &stubMVCCService{}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
+		KV: stubKVService{}, Admin: stubAdminService{},
+		Lease: lease, Watch: watch, MVCC: mvcc,
+	})
+	mc, err := c.QRDBMembership()
+	if err != nil {
+		t.Fatalf("QRDBMembership: %v", err)
+	}
+	stores := map[string]QRDBMembershipStore{
+		"NewMembershipStore":   mc.NewMembershipStore(),
+		"NewMembershipStoreAt": mc.NewMembershipStoreAt("/row1649/members/"),
+	}
+	for name, store := range stores {
+		t.Run(name, func(t *testing.T) {
+			lease.grants.Store(0)
+			watch.watches.Store(0)
+			mvcc.puts.Store(0)
+
+			ctxTenant := qrdbsdk.ContextWithTenant(context.Background(), "tenant-a")
+			if err := store.PutMember(ctxTenant, 1, []byte("n1"), time.Minute); !sdkerrors.IsForbidden(err) {
+				t.Fatalf("tenant-bound PutMember err = %v, want Forbidden", err)
+			}
+			if err := store.DeleteMember(ctxTenant, 1); !sdkerrors.IsForbidden(err) {
+				t.Fatalf("tenant-bound DeleteMember err = %v, want Forbidden", err)
+			}
+			if _, err := store.ListMembers(ctxTenant); !sdkerrors.IsForbidden(err) {
+				t.Fatalf("tenant-bound ListMembers err = %v, want Forbidden", err)
+			}
+			if _, err := store.WatchMembers(ctxTenant); !sdkerrors.IsForbidden(err) {
+				t.Fatalf("tenant-bound WatchMembers err = %v, want Forbidden", err)
+			}
+			if g, w, p := lease.grants.Load(), watch.watches.Load(), mvcc.puts.Load(); g != 0 || w != 0 || p != 0 {
+				t.Fatalf("tenant-bound calls reached the servicers: grants=%d watches=%d puts=%d", g, w, p)
+			}
+
+			ctxSys := qrdbsdk.ContextWithTenant(context.Background(), qrdbsdk.SystemTenantID)
+			if err := store.PutMember(ctxSys, 1, []byte("n1"), time.Minute); err != nil {
+				t.Fatalf("system-bound PutMember: %v", err)
+			}
+			if lease.grants.Load() == 0 || mvcc.puts.Load() == 0 {
+				t.Fatalf("system-bound PutMember did not reach the servicers: grants=%d puts=%d",
+					lease.grants.Load(), mvcc.puts.Load())
+			}
+		})
+	}
+}
+
 func TestQRDBMembership_EmbeddedWithoutLeaseWatchMVCCIsUnimplemented(t *testing.T) {
 	full := QRDBEmbeddedServicers{
 		KV: stubKVService{}, Admin: stubAdminService{},
