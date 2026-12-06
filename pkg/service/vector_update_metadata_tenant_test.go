@@ -15,6 +15,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	qbErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -45,12 +47,10 @@ func TestUpdateMetadata_TenantNamespaceScopedOnce(t *testing.T) {
 		}, nil
 	}
 
-	var upsertNamespace string
-	var upsertMetadata map[string]interface{}
-	vt.upsertVectorFn = func(_ context.Context, req *qrdbtransport.UpsertVectorRequest) (*qrdbtransport.UpsertVectorResponse, error) {
-		upsertNamespace = req.Namespace
-		upsertMetadata = req.Metadata
-		return &qrdbtransport.UpsertVectorResponse{ID: req.ID, Version: 2, Success: true}, nil
+	var update *qrdbtransport.UpdateVectorMetadataRequest
+	vt.updateMetadataFn = func(req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+		update = req
+		return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 2, Success: true}, nil
 	}
 
 	resp, err := svc.UpdateMetadata(tenantctx.WithTenant(context.Background(), tenantID), &UpdateVectorMetadataRequest{
@@ -64,7 +64,64 @@ func TestUpdateMetadata_TenantNamespaceScopedOnce(t *testing.T) {
 	assert.True(t, resp.Success)
 
 	assert.Equal(t, scoped, getNamespace)
-	assert.Equal(t, scoped, upsertNamespace)
-	assert.Equal(t, "val", upsertMetadata["new"])
-	assert.Equal(t, "val", upsertMetadata["old"])
+	require.NotNil(t, update, "qrdb's metadata update was not called")
+	assert.Equal(t, scoped, update.Namespace)
+	assert.True(t, update.MergeMetadata)
+	assert.Equal(t, "val", update.Metadata["new"])
+	assert.Equal(t, uint64(2), resp.Version)
+}
+
+// TestUpdateMetadata_NoUpsertAndNoEmbedding: a metadata update goes through
+// qrdb's atomic op with the keys to delete, never rewrites the vector, and
+// leaves the index alone.
+func TestUpdateMetadata_NoUpsertAndNoEmbedding(t *testing.T) {
+	svc, storage, vt, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.getVectorFn = func(_ context.Context, _ string, id uint64) (*interfaces.VectorValue, error) {
+		return &interfaces.VectorValue{ID: id, Embedding: []float32{1, 2, 3}}, nil
+	}
+	vt.upsertVectorFn = func(_ context.Context, _ *qrdbtransport.UpsertVectorRequest) (*qrdbtransport.UpsertVectorResponse, error) {
+		t.Error("a metadata update rewrote the vector")
+		return nil, errors.New("unexpected upsert")
+	}
+	var update *qrdbtransport.UpdateVectorMetadataRequest
+	vt.updateMetadataFn = func(req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+		update = req
+		return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 3, Timestamp: 42, Success: true}, nil
+	}
+
+	resp, err := svc.UpdateMetadata(tenantctx.WithSystem(context.Background()), &UpdateVectorMetadataRequest{
+		Namespace:     "test-ns",
+		ID:            4,
+		Metadata:      map[string]interface{}{"k": "v"},
+		MergeMetadata: true,
+		DeleteKeys:    []string{"gone"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, update)
+	assert.Equal(t, []string{"gone"}, update.DeleteKeys)
+	assert.Equal(t, uint64(4), update.ID)
+	assert.Equal(t, uint64(3), resp.Version)
+	assert.Equal(t, int64(42), resp.Timestamp)
+}
+
+// TestUpdateMetadata_UpdateErrorIsInternal: a failed qrdb update is an
+// internal error.
+func TestUpdateMetadata_UpdateErrorIsInternal(t *testing.T) {
+	svc, storage, vt, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.getVectorFn = func(_ context.Context, _ string, id uint64) (*interfaces.VectorValue, error) {
+		return &interfaces.VectorValue{ID: id, Embedding: []float32{1, 2, 3}}, nil
+	}
+	vt.updateMetadataFn = func(*qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+		return nil, errors.New("raft unavailable")
+	}
+
+	_, err := svc.UpdateMetadata(tenantctx.WithSystem(context.Background()), &UpdateVectorMetadataRequest{
+		Namespace: "test-ns",
+		ID:        4,
+		Metadata:  map[string]interface{}{"k": "v"},
+	})
+	require.Error(t, err)
+	var qbErr *qbErrors.QBError
+	require.True(t, errors.As(err, &qbErr))
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
 }
