@@ -39,9 +39,11 @@ func TestSecretsService_TheBoundWorkloadReadsItsGrantedSVID(t *testing.T) {
 	ca := xkmsca.New(t, "secrets service grant "+t.Name())
 	m := serviceplanetest.Manifest("acme", "web")
 	ctx := context.Background()
-	_, err = (&grants.Identity{CA: ca, Secrets: mgr, TrustDomain: "quicbaas.test"}).Grant(ctx, m, "")
-	require.NoError(t, err)
+	// In the plane's order (serviceplane.GrantKinds): the secrets grant
+	// reserves the namespace, then the identity grant writes the SVID in it.
 	_, err = (&grants.Secrets{Secrets: mgr, TrustDomain: "quicbaas.test"}).Grant(ctx, m, "")
+	require.NoError(t, err)
+	_, err = (&grants.Identity{CA: ca, Secrets: mgr, TrustDomain: "quicbaas.test"}).Grant(ctx, m, "")
 	require.NoError(t, err)
 
 	svc := newSecretsService(mgr, newMockLogger())
