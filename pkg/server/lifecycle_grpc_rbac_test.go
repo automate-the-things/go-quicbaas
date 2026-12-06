@@ -65,88 +65,8 @@ func TestQRDBGRPCRBACAuthorizer_DelegatesToQRDB(t *testing.T) {
 		"the denial is go-qrdb's typed denial, which the gate maps to PermissionDenied: %v", err)
 }
 
-// identityStoreService is a quicBaaSService that exposes an IAM identity store
-// and nothing else.
-type identityStoreService struct {
-	service.QuicBaaS
-	store *iam.IdentityStore
-	err   error
-}
-
-func (s *identityStoreService) GetIdentityStore(context.Context) (*iam.IdentityStore, error) {
-	return s.store, s.err
-}
-
 // noIdentityStoreService is a quicBaaSService with no identity store accessor.
 type noIdentityStoreService struct{ service.QuicBaaS }
-
-// attributeDenyFixture is an ABAC test server whose tenant "acme" holds alice
-// (department finance) and bob (department eng), each granted kv, and a deny
-// policy that selects the finance department by user attribute.
-type attributeDenyFixture struct {
-	s              *Server
-	store          *iam.IdentityStore
-	aliceID, bobID uint64
-}
-
-func newAttributeDenyFixture(t *testing.T) attributeDenyFixture {
-	t.Helper()
-	const tenant = "acme"
-	s, node := newABACTestServer(t, true)
-
-	mem := iam.NewMemoryStorage()
-	store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
-	s.quicBaaSService = &identityStoreService{store: store}
-	create := func(name, department string) uint64 {
-		u, err := store.CreateUser(context.Background(), tenant, iam.CreateUserOptions{
-			Username:   name,
-			Name:       name,
-			Email:      name + "@example.test",
-			Attributes: map[string]string{"department": department},
-			Lifecycle:  iam.LifecycleActive,
-		})
-		require.NoError(t, err)
-		require.NotZero(t, u.ID)
-		return u.ID
-	}
-	f := attributeDenyFixture{s: s, store: store, aliceID: create("alice", "finance"), bobID: create("bob", "eng")}
-
-	deny := &iam.Policy{
-		APIVersion: "abac.qrdb.io/v1",
-		Kind:       "Policy",
-		Metadata:   iam.PolicyMetadata{Name: "deny-finance", Tenant: tenant},
-		Spec: iam.PolicySpec{
-			Subjects: iam.SubjectSelector{Match: map[string]interface{}{"user_attrs.department": "finance"}},
-			Rules: []iam.Rule{{
-				Name:      "deny-finance-kv",
-				Effect:    iam.EffectDeny,
-				Actions:   []string{"*"},
-				Resources: []string{"kv", "kv/**"},
-			}},
-		},
-	}
-	var policies []*qrdbsdk.ABACPolicy
-	for _, p := range []*iam.Policy{
-		abacTestPolicy("grant-alice", tenant, "alice", "kv/**", iam.EffectAllow),
-		abacTestPolicy("grant-bob", tenant, "bob", "kv/**", iam.EffectAllow),
-		// The gate asks kv:put on the resource "kv"; a user's token scp grants
-		// nothing on its own, so bob's current grant covers it.
-		abacTestPolicy("grant-bob-kv", tenant, "bob", "kv", iam.EffectAllow),
-		deny,
-	} {
-		ap, err := policyToABAC(p)
-		require.NoError(t, err)
-		policies = append(policies, ap)
-	}
-	require.NoError(t, node.ABACPolicyReloader().Reload(policies))
-	return f
-}
-
-func isQRDBDenial(err error) bool {
-	var rbacDenied *qrdbsdk.PermissionDeniedError
-	var abacDenied *qrdbsdk.ABACPolicyDeniedError
-	return errors.As(err, &rbacDenied) || errors.As(err, &abacDenied)
-}
 
 // TestQRDBGRPCRBACAuthorizer_AttributeSelectedDenyApplies: go-qrdb's ABAC
 // decorator sees the caller's stored user attributes, so a deny selected by
