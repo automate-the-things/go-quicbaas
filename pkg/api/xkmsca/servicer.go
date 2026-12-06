@@ -67,6 +67,29 @@ type xkmsCAServicer struct {
 	// (svc) SPIFFE ID. Set by RefuseServiceKind for transports, such as MCP,
 	// that hold no permission to mint a workload identity.
 	refuseServiceKind bool
+
+	// caResolver, when set, names the CA each call uses, so a servicer
+	// built once follows a CA rotation. A nil result falls back to ca.
+	caResolver func() xkmssdk.TrustedCA
+}
+
+// WithCAResolver makes the servicer resolve its CA on every call, falling
+// back to the CA passed to New when the resolver returns nil. A long-lived
+// servicer (the memoized MCP server) then follows a CA rotation.
+func WithCAResolver(resolve func() xkmssdk.TrustedCA) Option {
+	return func(a *xkmsCAServicer) { a.caResolver = resolve }
+}
+
+// trustedCA returns the CA a call uses: the resolver's non-nil CA, else
+// the CA the servicer was built with. Each method reads it once, so one
+// call never mixes two CAs across a rotation.
+func (a *xkmsCAServicer) trustedCA() xkmssdk.TrustedCA {
+	if a.caResolver != nil {
+		if ca := a.caResolver(); ca != nil {
+			return ca
+		}
+	}
+	return a.ca
 }
 
 // Option configures a Servicer built by New.
@@ -133,6 +156,7 @@ type Servicer interface {
 // GetCABundle returns the CA bundle as PEM bytes plus individual DER
 // certificates, matching the go-xkms REST contract.
 func (a *xkmsCAServicer) GetCABundle(_ context.Context, req *xkmstransport.GetCABundleRequest) (*xkmstransport.GetCABundleResponse, error) {
+	ca := a.trustedCA()
 	// The embedded CA serves one bundle; it cannot filter it by key store
 	// or algorithm, so a filter is refused rather than silently ignored.
 	if req != nil {
@@ -145,7 +169,7 @@ func (a *xkmsCAServicer) GetCABundle(_ context.Context, req *xkmstransport.GetCA
 				Reason: "this CA does not filter its bundle by algorithm"}
 		}
 	}
-	bundlePEM, err := a.ca.CABundle()
+	bundlePEM, err := ca.CABundle()
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "get bundle", Err: err}
 	}
@@ -207,14 +231,15 @@ func (a *xkmsCAServicer) GetCACertificate(_ context.Context, req *xkmstransport.
 // name is identity. An identity no certificate carries is an
 // *XKMSCANotFoundError.
 func (a *xkmsCAServicer) caCertificateFor(identity string) (*x509.Certificate, error) {
-	cert, err := a.ca.CACertificate()
+	ca := a.trustedCA()
+	cert, err := ca.CACertificate()
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "get certificate", Err: err}
 	}
 	if identity == "" || cert.Subject.CommonName == identity {
 		return cert, nil
 	}
-	bundlePEM, err := a.ca.CABundle()
+	bundlePEM, err := ca.CABundle()
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "get certificate", Err: err}
 	}
@@ -242,6 +267,7 @@ func (a *xkmsCAServicer) caCertificateFor(identity string) (*x509.Certificate, e
 // ValidityDays flow into SignOptions so the CA can apply the matching
 // certificate profile.
 func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSRRequest) (*xkmstransport.SignCSRResponse, error) {
+	ca := a.trustedCA()
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
@@ -258,7 +284,7 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	}
 	opts := a.signOptionsWithSPIFFE(req.Profile, req.ValidityDays, tenantID)
 
-	cert, err := a.ca.SignCSR(ctx, req.CSRPEM, opts)
+	cert, err := ca.SignCSR(ctx, req.CSRPEM, opts)
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "sign csr", Err: err}
 	}
@@ -271,7 +297,7 @@ func (a *xkmsCAServicer) SignCSR(ctx context.Context, req *xkmstransport.SignCSR
 	// Include the issuing CA cert so the client can build a chain
 	// without issuing a second GetCACertificate request.
 	var chainPEM []byte
-	if caCert, caErr := a.ca.CACertificate(); caErr == nil {
+	if caCert, caErr := ca.CACertificate(); caErr == nil {
 		chainPEM = pem.EncodeToMemory(&pem.Block{
 			Type:  "CERTIFICATE",
 			Bytes: caCert.Raw,
@@ -358,6 +384,7 @@ func (a *xkmsCAServicer) resolveTenant(ctx context.Context, op, requested string
 // generate-and-distribute contract. See pkg/xkms/keygen.go for why the split
 // exists (go-quicbaas#910).
 func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstransport.IssueCertificateRequest) (*xkmstransport.IssueCertificateResponse, error) {
+	ca := a.trustedCA()
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
@@ -408,9 +435,9 @@ func (a *xkmsCAServicer) IssueCertificate(ctx context.Context, req *xkmstranspor
 	// only email SANs, etc.).
 	var issued *xkmssdk.TrustedCAIssuedCertificate
 	if strings.TrimSpace(req.Profile) != "" {
-		issued, err = a.ca.IssueCertificateWithProfile(ctx, certReq, req.Profile)
+		issued, err = ca.IssueCertificateWithProfile(ctx, certReq, req.Profile)
 	} else {
-		issued, err = a.ca.IssueCertificate(ctx, certReq)
+		issued, err = ca.IssueCertificate(ctx, certReq)
 	}
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "issue certificate", Err: err}
@@ -466,6 +493,7 @@ func keyAttributesFor(canonical, commonName string) *xkmssdk.KeyAttributes {
 // RevokeCertificate marks a serial as revoked using the RFC 5280 reason
 // code supplied by the caller.
 func (a *xkmsCAServicer) RevokeCertificate(ctx context.Context, req *xkmstransport.RevokeCertificateRequest) (*xkmstransport.RevokeCertificateResponse, error) {
+	ca := a.trustedCA()
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
@@ -478,11 +506,11 @@ func (a *xkmsCAServicer) RevokeCertificate(ctx context.Context, req *xkmstranspo
 		return nil, err
 	}
 
-	if err := service.BindToIssuingTenant(ctx, a.ca, serial); err != nil {
+	if err := service.BindToIssuingTenant(ctx, ca, serial); err != nil {
 		return nil, err
 	}
 
-	if err := a.ca.Revoke(ctx, serial, req.Reason); err != nil {
+	if err := ca.Revoke(ctx, serial, req.Reason); err != nil {
 		return nil, &XKMSCAOperationError{Op: "revoke", Err: err}
 	}
 
@@ -495,7 +523,8 @@ func (a *xkmsCAServicer) RevokeCertificate(ctx context.Context, req *xkmstranspo
 // GenerateCRL produces a signed PEM-encoded CRL covering all currently
 // revoked certificates.
 func (a *xkmsCAServicer) GenerateCRL(ctx context.Context, _ *xkmstransport.GenerateCRLRequest) (*xkmstransport.GenerateCRLResponse, error) {
-	crlDER, err := a.ca.GenerateCRL(ctx)
+	ca := a.trustedCA()
+	crlDER, err := ca.GenerateCRL(ctx)
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "generate crl", Err: err}
 	}
@@ -515,7 +544,8 @@ func (a *xkmsCAServicer) GenerateCRL(ctx context.Context, _ *xkmstransport.Gener
 // one's NextUpdate has passed; otherwise it serves the persisted artifact
 // without signing.
 func (a *xkmsCAServicer) CRL(ctx context.Context) ([]byte, error) {
-	crlDER, err := a.ca.CRL(ctx)
+	ca := a.trustedCA()
+	crlDER, err := ca.CRL(ctx)
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "get crl", Err: err}
 	}
@@ -524,6 +554,7 @@ func (a *xkmsCAServicer) CRL(ctx context.Context) ([]byte, error) {
 
 // IsRevoked reports whether the given serial number has been revoked.
 func (a *xkmsCAServicer) IsRevoked(_ context.Context, req *xkmstransport.IsRevokedRequest) (*xkmstransport.IsRevokedResponse, error) {
+	ca := a.trustedCA()
 	if req == nil {
 		return nil, ErrXKMSCANilRequest
 	}
@@ -536,7 +567,7 @@ func (a *xkmsCAServicer) IsRevoked(_ context.Context, req *xkmstransport.IsRevok
 		return nil, err
 	}
 
-	revoked, err := a.ca.IsRevoked(serial)
+	revoked, err := ca.IsRevoked(serial)
 	if err != nil {
 		return nil, &XKMSCAOperationError{Op: "is revoked", Err: err}
 	}
