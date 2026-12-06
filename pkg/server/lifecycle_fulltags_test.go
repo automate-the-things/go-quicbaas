@@ -1297,6 +1297,7 @@ func TestP15_StartBackupManager_EnabledNoRaft(t *testing.T) {
 	cfg.Server.Mode = config.ServerModeStandalone
 	cfg.Storage.Backend = config.StorageBackendMemory
 	cfg.Backup.Enabled = true
+	cfg.Backup.EncryptionKey = testBackupEncryptionKey()
 	cfg.Backup.WorkDir = t.TempDir()
 
 	srv, err := NewServer(cfg)

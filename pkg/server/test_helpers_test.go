@@ -14,7 +14,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -238,6 +240,13 @@ func withTempServer(t *testing.T) *Server {
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
 	return srv
+}
+
+// testBackupEncryptionKey returns a base64-encoded 32-byte AES-256 key for
+// tests that enable backup on the default (aes-256-gcm) posture. The key is
+// built at runtime so no key-shaped literal sits in the source.
+func testBackupEncryptionKey() string {
+	return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
 }
 
 // dummyListener implements net.Listener for testing.
