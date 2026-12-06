@@ -550,33 +550,37 @@ func TestAllowlists_StrictExclusionsAppliedOnEveryTransport(t *testing.T) {
 // admits the health opcode and the core barrier / ceremony unseal-flow
 // sub-ops derived from the table.
 func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
-	quic := QUICAllowlist()
-	expected := []QUICOp{
+	// Native quicbaas QUIC carries no quorum or cluster-unseal opcode, so its
+	// window is exactly the barrier status / initialize / unseal surface.
+	// Health, ceremony status and the removed unseal-share, root-token and
+	// recovery sub-ops are refused while sealed (go-qrdb v0.58.7).
+	want := map[QUICOp]struct{}{
+		{Opcode: opBarrier, SubOp: subBarrierStatus}:           {},
+		{Opcode: opBarrier, SubOp: subBarrierInitialize}:       {},
+		{Opcode: opBarrier, SubOp: subBarrierUnseal}:           {},
+		{Opcode: opBarrier, SubOp: subBarrierShamirInitialize}: {},
+	}
+	assert.Equal(t, want, QUICAllowlist())
+
+	for _, op := range []QUICOp{
 		{Opcode: opHealth},
-		{Opcode: opBarrier, SubOp: subBarrierStatus},
-		{Opcode: opBarrier, SubOp: subBarrierInitialize},
-		{Opcode: opBarrier, SubOp: subBarrierUnseal},
 		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShare},
 		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShares},
+		{Opcode: opBarrier, SubOp: subBarrierRecoveryRecover},
 		{Opcode: opBarrier, SubOp: subBarrierRootToken},
 		{Opcode: opCeremony, SubOp: subCeremonyStatus},
-	}
-	for _, op := range expected {
-		_, ok := quic[op]
-		assert.True(t, ok, "QUIC allowlist must admit opcode 0x%02X sub 0x%02X", op.Opcode, op.SubOp)
-	}
-
-	// The trust-minting ceremony sub-ops are withheld on native QUIC exactly
-	// as they are on REST and gRPC: they are driven in-process by
-	// `quicbaasd init`, never over the wire by an unauthenticated caller.
-	for _, op := range []QUICOp{
+		{Opcode: opCeremony, SubOp: subCeremonyClaimCertBegin},
+		{Opcode: opCeremony, SubOp: subCeremonyClaimCertComplete},
+		{Opcode: opCeremony, SubOp: subCeremonyBeginClaimShare},
+		{Opcode: opCeremony, SubOp: subCeremonyCompleteClaimShare},
+		{Opcode: opCeremony, SubOp: subCeremonyListOfficers},
+		// The trust-minting ceremony sub-ops are withheld (strict model).
 		{Opcode: opCeremony, SubOp: subCeremonyInitialize},
 		{Opcode: opCeremony, SubOp: subCeremonySignCSR},
 		{Opcode: opCeremony, SubOp: subCeremonyEnrollExternalOfficer},
 	} {
-		_, ok := quic[op]
-		assert.False(t, ok,
-			"strictly excluded ceremony sub-op 0x%02X must NOT be on the native QUIC allowlist", op.SubOp)
+		_, ok := QUICAllowlist()[op]
+		assert.Falsef(t, ok, "opcode 0x%02X sub 0x%02X must NOT be on the native QUIC allowlist", op.Opcode, op.SubOp)
 	}
 }
 
@@ -602,20 +606,22 @@ func TestGRPCAllowlist_Deduplicated(t *testing.T) {
 // as such; UN-flagging either officer verb reopens that hole and must never
 // happen.
 func TestPreOperationalOnlyFlags(t *testing.T) {
+	// go-qrdb v0.58.7's PreOperationalOnly set: the first-boot verbs.
+	// Ceremony initialize and sign-csr are PreOperationalOnly in qrdb too,
+	// but quicbaas excludes them outright (StrictCeremonyExclusions).
 	want := map[Verb]bool{
-		VerbOfficerRegister:              true,
-		VerbRecoveryOfficerRegister:      true,
-		VerbCeremonyStatus:               true,
-		VerbCeremonyClaimCertBegin:       true,
-		VerbCeremonyClaimCertComplete:    true,
-		VerbCeremonyOfficerShareBegin:    true,
-		VerbCeremonyOfficerShareComplete: true,
-		VerbCeremonyClaimShareBegin:      true,
-		VerbCeremonyClaimShareEnd:        true,
+		VerbBarrierInitialize:       true,
+		VerbShamirInitialize:        true,
+		VerbOfficerRegister:         true,
+		VerbRecoveryOfficerRegister: true,
 	}
 	for _, v := range Verbs {
 		assert.Equalf(t, want[v], Table[v].PreOperationalOnly,
 			"PreOperationalOnly(%q) drifted from the locked set", v)
+	}
+	for _, v := range Verbs {
+		assert.Equalf(t, v == VerbBarrierClusterUnseal, Table[v].AuthenticatedOnly,
+			"AuthenticatedOnly(%q) drifted: cluster-unseal is the only AuthenticatedOnly verb", v)
 	}
 }
 
