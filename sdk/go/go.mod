@@ -8,7 +8,7 @@ replace github.com/armon/go-metrics => github.com/armon/go-metrics v0.4.1
 require (
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-chi/chi/v5 v5.5.0 // held: v5.5.0 adds the QUERY method to every route (archive/issue/1597b)
-	github.com/go-jose/go-jose/v4 v4.1.9 // held: v4.1.7 released 2026-10-30, under 7 days old (#1704)
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-webauthn/webauthn v0.18.2 // held: v0.18.2 is not in the lane module cache (#1597)
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/jeremyhahn/go-qrdb v0.58.7-alpha
@@ -16,8 +16,8 @@ require (
 	github.com/jeremyhahn/go-quicbaas v0.16.1-alpha
 	github.com/jeremyhahn/go-xkms v0.66.0-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.66.0-alpha
-	github.com/mark3labs/mcp-go v1.6.0 // held: v1.3.0 released 2026-10-14, under 7 days old (#1704)
-	github.com/quic-go/quic-go v0.65.0 // held: v0.64.0 released 2026-10-16, under 7 days old (#1704)
+	github.com/mark3labs/mcp-go v1.6.0
+	github.com/quic-go/quic-go v0.65.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.59.0
 	google.golang.org/grpc v1.85.0
