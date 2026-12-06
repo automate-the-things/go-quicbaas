@@ -16,7 +16,9 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -484,6 +486,122 @@ func TestBarrierService_InitializeWithoutPINs_StaysIdempotent(t *testing.T) {
 	req := &transport.BarrierInitializeRequest{Secret: []byte("s")}
 	require.NoError(t, svc.BarrierInitialize(context.Background(), req))
 	assert.Same(t, req, mc.gotInit)
+}
+
+// racingInitClient is a race-safe barrier client for concurrent first
+// initialization. BarrierStatus waits (at most 200ms) for a second
+// concurrent BarrierStatus call before it answers, so two initializers that
+// are not serialized both observe the never-initialized barrier. Both
+// initialize verbs mark the barrier initialized and record the PIN pair
+// they were forwarded.
+type racingInitClient struct {
+	*mockBarrierClient
+
+	mu            sync.Mutex
+	statusCalls   int
+	bothArrived   chan struct{}
+	initializedAt string
+	forwarded     [][2]string
+}
+
+func newRacingInitClient() *racingInitClient {
+	return &racingInitClient{
+		mockBarrierClient: &mockBarrierClient{},
+		bothArrived:       make(chan struct{}),
+	}
+}
+
+func (c *racingInitClient) BarrierStatus(_ context.Context) (*transport.BarrierStatusResponse, error) {
+	c.mu.Lock()
+	c.statusCalls++
+	if c.statusCalls == 2 {
+		close(c.bothArrived)
+	}
+	c.mu.Unlock()
+	select {
+	case <-c.bothArrived:
+	case <-time.After(200 * time.Millisecond):
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &transport.BarrierStatusResponse{Sealed: true, InitializedAt: c.initializedAt}, nil
+}
+
+func (c *racingInitClient) record(soPIN, userPIN string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.initializedAt = "2026-12-06T00:00:00Z"
+	c.forwarded = append(c.forwarded, [2]string{soPIN, userPIN})
+}
+
+func (c *racingInitClient) BarrierInitialize(_ context.Context, req *transport.BarrierInitializeRequest) error {
+	c.record(req.SOPin, req.UserPin)
+	return nil
+}
+
+func (c *racingInitClient) BarrierInitializeShamir(_ context.Context, req *transport.BarrierInitializeShamirRequest) (*transport.BarrierInitializeShamirResponse, error) {
+	c.record(req.SOPin, req.UserPin)
+	return &transport.BarrierInitializeShamirResponse{}, nil
+}
+
+// TestBarrierService_ConcurrentFirstInitializeEnrollsOnePINPair pins that the
+// first-init check and the forward are one step on this node: of two
+// concurrent initializers with different PIN pairs, exactly one succeeds,
+// the other is refused (ErrForbidden), and only the winner's PINs reach the
+// backend.
+func TestBarrierService_ConcurrentFirstInitializeEnrollsOnePINPair(t *testing.T) {
+	type initCall func(svc *service.BarrierService, soPIN, userPIN string) error
+	initialize := func(svc *service.BarrierService, soPIN, userPIN string) error {
+		return svc.BarrierInitialize(context.Background(), &transport.BarrierInitializeRequest{Secret: []byte("s"), SOPin: soPIN, UserPin: userPIN})
+	}
+	shamir := func(svc *service.BarrierService, soPIN, userPIN string) error {
+		_, err := svc.BarrierInitializeShamir(context.Background(), &transport.BarrierInitializeShamirRequest{Secret: []byte("s"), Threshold: 2, TotalShares: 3, SOPin: soPIN, UserPin: userPIN})
+		return err
+	}
+	cases := []struct {
+		name  string
+		calls [2]initCall
+	}{
+		{name: "two initialize", calls: [2]initCall{initialize, initialize}},
+		{name: "initialize and Shamir initialize", calls: [2]initCall{initialize, shamir}},
+	}
+	pins := [2][2]string{{"so-pin-a", "user-pin-a"}, {"so-pin-b", "user-pin-b"}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newRacingInitClient()
+			svc := service.NewBarrierService(client)
+			var (
+				wg   sync.WaitGroup
+				errs [2]error
+			)
+			for i := range 2 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs[i] = tc.calls[i](svc, pins[i][0], pins[i][1])
+				}()
+			}
+			wg.Wait()
+
+			winner := -1
+			for i, err := range errs {
+				if err == nil {
+					require.Equal(t, -1, winner, "both initializers succeeded")
+					winner = i
+					continue
+				}
+				var qbErr *dberrors.QBError
+				require.ErrorAs(t, err, &qbErr)
+				assert.Equal(t, dberrors.ErrForbidden, qbErr.Code)
+			}
+			require.NotEqual(t, -1, winner, "no initializer succeeded: %v", errs)
+
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			require.Len(t, client.forwarded, 1, "only one PIN pair may reach the backend")
+			assert.Equal(t, pins[winner], client.forwarded[0])
+		})
+	}
 }
 
 func TestBarrierService_BarrierUnseal(t *testing.T) {
