@@ -31,8 +31,15 @@ import (
 // ServiceNotConfiguredError, which go-qrdb answers as Unimplemented. Each
 // call that resolves a servicer is delegated unchanged: the node's service
 // scopes every request to the caller's own tenant.
+//
+// A populated node service graph does not establish that the server is
+// unsealed (a seal-disabled node can sit beside a sealed data-plane barrier),
+// so every dispatch, embedded or network, first consults the server's
+// canonical seal state (SealedWindowProbe) and fails closed while it reports
+// sealed.
 type qrdbDEKServicerProxy struct {
 	resolve func() qrdbservice.DEKServicer
+	sealed  func() bool
 }
 
 var _ qrdbservice.DEKServicer = (*qrdbDEKServicerProxy)(nil)
@@ -43,18 +50,27 @@ func newQRDBDEKServicerProxy(s *Server) *qrdbDEKServicerProxy {
 	p := &qrdbDEKServicerProxy{}
 	if s != nil {
 		p.resolve = s.GetQRDBDEKServicer
+		p.sealed = s.SealedWindowProbe().IsSealed
 	}
 	return p
 }
 
 // QRDBDEKServicer returns a DEK servicer that resolves the embedded node's
 // tenant DEK service on every call, so it serves once the node is unsealed
-// and fails closed while the node is absent or sealed.
+// and fails closed while the node is absent or sealed. Every dispatch,
+// embedded included, checks the server's canonical seal state
+// (SealedWindowProbe) first and fails closed while the server is sealed.
 func (s *Server) QRDBDEKServicer() qrdbservice.DEKServicer {
 	return newQRDBDEKServicerProxy(s)
 }
 
 func (p *qrdbDEKServicerProxy) servicer() (qrdbservice.DEKServicer, error) {
+	if p.sealed != nil && p.sealed() {
+		return nil, &qrdbgrpc.ServiceNotConfiguredError{
+			Service: "dek",
+			Hint:    "server sealed",
+		}
+	}
 	if p.resolve != nil {
 		if svc := p.resolve(); svc != nil {
 			return svc, nil
