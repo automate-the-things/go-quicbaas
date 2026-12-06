@@ -99,8 +99,10 @@ func runWithDaemon(m *testing.M) int {
 	return code
 }
 
-// startDaemon writes the fixture certificates, initialises a data dir and
-// starts quicbaasd with every transport on. A non-nil daemon is returned
+// startDaemon writes the fixture certificates and starts quicbaasd with every
+// transport on, on a fresh data dir. No `quicbaasd init` runs: first boot
+// happens in start, which binds the fixture admin certificate through the
+// config's auth.bootstrap_admin_piv_cert_path, as the docker stack does. A non-nil daemon is returned
 // whenever the process was started, so the caller can stop it and print its
 // log even when readiness failed.
 func startDaemon(root string) (*daemon, error) {
@@ -143,16 +145,9 @@ func startDaemon(root string) (*daemon, error) {
 		done:     make(chan struct{}),
 	}
 
-	// init reads the same config: it issues the bootstrap admin through the
-	// IAM trust domain and refuses to run without one.
 	cfgPath := filepath.Join(root, "quicbaas.yaml")
 	if err := os.WriteFile(cfgPath, []byte(renderConfig(d)), 0o600); err != nil {
 		return nil, fmt.Errorf("write config: %w", err)
-	}
-	initCmd := exec.CommandContext(ctx, binary, "init", "--config", cfgPath, "--barrier-strategy", "none", "--data-dir", dataDir) // #nosec G204 -- test-built args
-	initCmd.Env = daemonEnv(d, dataDir)
-	if out, initErr := initCmd.CombinedOutput(); initErr != nil {
-		return nil, fmt.Errorf("quicbaasd init: %v\noutput:\n%s", initErr, out)
 	}
 
 	logFile, err := os.Create(d.logPath)
