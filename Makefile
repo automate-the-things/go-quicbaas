@@ -3393,7 +3393,7 @@ install-sdk-ts: ## Install TypeScript SDK dependencies from the tracked lockfile
 .PHONY: test-sdk-ts
 test-sdk-ts: install-sdk-ts ## Run TypeScript SDK unit tests
 	@echo "$(BLUE)Running TypeScript SDK tests...$(NC)"
-	@cd sdk/typescript && npx vitest run
+	@cd sdk/typescript && npx vitest run --typecheck
 	@echo "$(GREEN)TypeScript SDK tests passed$(NC)"
 
 # npm ci installs exactly sdk/javascript/package-lock.json, so a clean CI
