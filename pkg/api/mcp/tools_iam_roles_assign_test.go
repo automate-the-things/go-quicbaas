@@ -229,6 +229,51 @@ func TestMCP_IAMUserWriteArgumentGrants(t *testing.T) {
 	}
 }
 
+// TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate proves an MCP user
+// update that sets email or auth_methods (even an empty list, which clears
+// the restriction) asks tenants:create, as gRPC does: a caller holding only
+// users:update is refused before the write, and the tenant-admin grant
+// admits it.
+func TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]interface{}
+	}{
+		{"email", map[string]interface{}{"email": "victim-new@acme.test"}},
+		{"empty auth_methods", map[string]interface{}{"auth_methods": []interface{}{}}},
+		{"auth_methods", map[string]interface{}{"auth_methods": []interface{}{"password"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" refused with users:update only", func(t *testing.T) {
+			f := newRolesAssignFixture()
+			f.reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{"users:update": true}}))
+			args := map[string]interface{}{"tenant_id": "acme", "user_id": "1"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			_, err := f.reg.executeIAMUserUpdate(callerContext(), args)
+			var denied *RoleAssignmentDeniedError
+			require.ErrorAs(t, err, &denied)
+			assert.Equal(t, "tenants:create", denied.Permission)
+			assert.Zero(t, f.writes, "a refused credential update reached the service")
+			assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+		})
+		t.Run(tc.name+" admitted with tenants:create", func(t *testing.T) {
+			f := newRolesAssignFixture()
+			f.reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{
+				"users:update": true, "tenants:create": true,
+			}}))
+			args := map[string]interface{}{"tenant_id": "acme", "user_id": "1"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			_, err := f.reg.executeIAMUserUpdate(callerContext(), args)
+			require.NoError(t, err)
+			assert.Equal(t, 1, f.writes)
+		})
+	}
+}
+
 // TestMCP_RoleAssignDenialClassification proves a PDP denial is permission
 // denied, not an internal error, and a missing authorizer is not reported as
 // a permission denial.
