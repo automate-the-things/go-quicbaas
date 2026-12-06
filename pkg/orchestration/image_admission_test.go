@@ -289,6 +289,42 @@ func TestTPMAttestingRuntime_DefaultDeny(t *testing.T) {
 	})
 }
 
+// unnamedGrantPolicy is a custom UnsignedImagePolicy that grants every spec
+// under a fixed grant name.
+type unnamedGrantPolicy struct{ grant string }
+
+func (p unnamedGrantPolicy) AllowUnsigned(context.Context, *ContainerSpec) (string, bool) {
+	return p.grant, true
+}
+
+// TestUnsignedImagePolicy_UnnamedGrantIsRefused: a custom policy that answers
+// ok with an empty or blank grant name admits nothing, since such a grant
+// cannot be audited in the measurement log.
+func TestUnsignedImagePolicy_UnnamedGrantIsRefused(t *testing.T) {
+	for name, grant := range map[string]string{"Empty": "", "Blank": "   "} {
+		t.Run(name, func(t *testing.T) {
+			tpm := newFakeHostTPM()
+			before := tpm.pcr(uint32(MeasurementPCRDefault))
+			rt, base := newAttestingTestRuntime(t, tpm, map[uint32][]byte{7: make([]byte, sha256.Size)})
+			WithUnsignedImagePolicy(unnamedGrantPolicy{grant: grant})(rt)
+			spec := measuredTestSpec("legacy")
+			spec.ImageSignature = nil
+			if _, err := rt.Run(tenantctx.WithTenant(t.Context(), "tenant-a"), spec); !errors.Is(err, ErrImageUnsigned) {
+				t.Fatalf("error %v does not wrap ErrImageUnsigned", err)
+			}
+			if n := len(rt.MeasurementLog().Entries()); n != 0 {
+				t.Fatalf("log has %d entries after a refused launch, want 0", n)
+			}
+			if base.launchCount() != 0 {
+				t.Fatal("an unnamed grant must not launch the image")
+			}
+			if got := tpm.pcr(uint32(MeasurementPCRDefault)); !bytes.Equal(got, before) {
+				t.Fatal("an unnamed grant must not extend the measurement PCR")
+			}
+		})
+	}
+}
+
 func TestUnsignedImageGrants(t *testing.T) {
 	grants := UnsignedImageGrants{"tenant-a/legacy": "tenant-a/legacy-ci", "tenant-a/empty": ""}
 	ctxA := tenantctx.WithTenant(t.Context(), "tenant-a")
