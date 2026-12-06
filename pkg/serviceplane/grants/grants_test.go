@@ -14,6 +14,7 @@
 package grants
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -939,6 +940,25 @@ func (g *losingGuard) Swap(ctx context.Context, key string, held, next []byte) (
 		return false, nil
 	}
 	return g.kv.CompareAndSwap(ctx, key, held, next)
+}
+
+func (g *losingGuard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.lose {
+		return false, nil
+	}
+	cur, err := g.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 func (g *losingGuard) setLose(lose bool) {

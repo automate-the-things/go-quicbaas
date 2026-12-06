@@ -8,6 +8,7 @@
 package serviceplanetest
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
@@ -224,6 +226,27 @@ func (g *guard) Swap(ctx context.Context, key string, held, next []byte) (bool, 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.kv.CompareAndSwap(ctx, key, held, next)
+}
+
+// Delete removes key while it still holds held, under the lock every guarded
+// write takes, so it compares exactly as Swap does.
+func (g *guard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	if g.land != nil && !g.land() {
+		return false, nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur, err := g.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 // Plane builds a plane over a fresh in-memory store and the runtime. The

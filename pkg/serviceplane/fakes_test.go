@@ -1,6 +1,7 @@
 package serviceplane
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
 
@@ -33,6 +35,9 @@ type memGuard struct {
 	failSwaps bool
 	// failed counts the Swaps failSwaps refused.
 	failed int
+	// beforeDelete, when set, runs as a Delete begins, before it compares:
+	// a write it makes is a newer holder's, landing between load and delete.
+	beforeDelete func(ctx context.Context, key string)
 }
 
 // setFailSwaps turns store errors on every Swap on or off.
@@ -81,6 +86,34 @@ func (g *memGuard) Swap(ctx context.Context, key string, held, next []byte) (boo
 		g.swaps++
 	}
 	return ok, err
+}
+
+// Delete removes key while it still holds held, under the lock every guarded
+// write takes, so it compares exactly as Swap does.
+func (g *memGuard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if g.beforeDelete != nil {
+		g.beforeDelete(ctx, key)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.failSwaps {
+		g.failed++
+		return false, errors.New("store unavailable")
+	}
+	cur, err := g.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 // setLoseAfter makes Swaps lose once n more have succeeded; 0 turns it off.

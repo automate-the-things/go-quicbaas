@@ -14,6 +14,7 @@
 package rollout
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
@@ -46,6 +48,23 @@ func (g *memGuard) Swap(ctx context.Context, key string, held, next []byte) (boo
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.kv.CompareAndSwap(ctx, key, held, next)
+}
+
+// Delete removes key while it still holds held, under Swap's lock.
+func (g *memGuard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur, err := g.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 // slotRig records every slot, appraisal and name call. failAppraise fails
