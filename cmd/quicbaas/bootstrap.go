@@ -131,11 +131,14 @@ type BootstrapAutoResponse struct {
 	// Method is the bootstrap method that established trust. It is set
 	// only for a non-auto run, where it is the requested method: go-xkms's
 	// CABundle does not report which method an auto run used, so for auto
-	// it is empty rather than a guess.
+	// it is empty rather than a guess. JSON output carries it as the
+	// method identifier and omits it when it is unknown; it is never prose.
 	Method string `json:"method,omitempty"`
 
 	// RequestedMethod is the method the caller asked for (auto included).
-	RequestedMethod string `json:"requested_method"`
+	// It feeds the table and plain display only and is not part of the JSON
+	// result.
+	RequestedMethod string `json:"-"`
 
 	// CABundlePEM is the discovered CA bundle, PEM-encoded.
 	CABundlePEM string `json:"ca_bundle_pem,omitempty"`
@@ -468,12 +471,10 @@ func formatBootstrapAutoResponse(resp *BootstrapAutoResponse, format string, w i
 	case cli.OutputFormatJSON:
 		encoder := json.NewEncoder(w)
 		encoder.SetIndent("", "  ")
-		return encoder.Encode(map[string]interface{}{
-			"method":           resp.displayMethod(),
-			"requested_method": resp.RequestedMethod,
-			"ca_bundle_pem":    resp.CABundlePEM,
-			"spki_pin":         resp.SPKIPin,
-		})
+		// The JSON result is the response itself: method is an identifier,
+		// omitted when an auto run cannot report it; the explanation stays in
+		// the table and plain output.
+		return encoder.Encode(resp)
 	case cli.OutputFormatTable:
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		fmt.Fprintf(tw, "BOOTSTRAP RESULT\n")
