@@ -108,11 +108,47 @@ function makeFetchSpy(
 
 // ----------------------------------------------------------------------------
 
+// The quorum verbs are mocked on the SDK BarrierClient itself: status, init
+// and the software unseal still go through the real RestBarrierClient (and
+// so through the fetch spy), while quorumBegin and quorumSubmit are spies.
+const quorumBegin = vi.fn();
+const quorumSubmit = vi.fn();
+
+vi.mock('@quicbaas/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@quicbaas/sdk')>();
+  return {
+    ...actual,
+    createBarrierClient: async (...args: Parameters<typeof actual.createBarrierClient>) => {
+      const client = await actual.createBarrierClient(...args);
+      return Object.assign(client, { quorumBegin, quorumSubmit });
+    },
+  };
+});
+
 vi.mock('../src/stores/toast.svelte.ts', () => ({
   showToast: vi.fn(),
 }));
 
+import { APIError } from '@quicbaas/sdk';
+import { showToast } from '../src/stores/toast.svelte.ts';
 import BarrierView from '../src/views/security/BarrierView.svelte';
+
+const quorumChallenge = {
+  challenge_id: 'ch-9',
+  domain: 'unseal',
+  op: 'unseal',
+  username: 'alice',
+  factor: 'webauthn',
+  nonce: 'bm9uY2U=',
+};
+
+// Routes go-qrdb v0.58.7 removed; the view must never reach them.
+const removedRoutes = [
+  '/barrier/shamir/unseal-share',
+  '/barrier/shamir/unseal-shares',
+  '/barrier/recovery/recover',
+  '/barrier/root-token',
+];
 
 describe('BarrierView strategy-aware rendering', () => {
   let spy: FetchSpy;
@@ -232,17 +268,130 @@ describe('BarrierView strategy-aware rendering', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: /Unseal/i }));
 
-    // The structural BarrierUnsealForm submits via client.unseal which the
-    // BarrierView adapter routes to the SDK's unsealWithShare → POST
-    // /api/v1/barrier/shamir/unseal-share. We accept either: the regression
-    // we care about is that /api/v1/seal is NEVER hit.
+    // The structural BarrierUnsealForm submits via client.unseal, which the
+    // BarrierView adapter routes to the SDK's unseal -> POST
+    // /api/v1/barrier/unseal for the software strategy. The anonymous share
+    // route left with go-qrdb v0.58.7 and must not be hit.
     await waitFor(() => {
-      const ok =
-        spy.calls.some((c) => c.url.endsWith('/api/v1/barrier/unseal')) ||
-        spy.calls.some((c) => c.url.endsWith('/api/v1/barrier/shamir/unseal-share'));
-      expect(ok).toBe(true);
+      const hits = spy.calls.filter((c) => c.url.endsWith('/api/v1/barrier/unseal'));
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits[0].method).toBe('POST');
     });
+    for (const route of removedRoutes) {
+      expect(spy.calls.filter((c) => c.url.includes(route))).toEqual([]);
+    }
     expect(spy.calls.every((c) => !c.url.includes('/api/v1/seal/'))).toBe(true);
+    expect(quorumSubmit).not.toHaveBeenCalled();
+  });
+
+  describe('shamir quorum unseal', () => {
+    beforeEach(() => {
+      quorumBegin.mockResolvedValue(quorumChallenge);
+      quorumSubmit.mockResolvedValue({ domain: 'unseal', op: 'unseal', required: 2, submitted: 1, complete: false });
+      spy = makeFetchSpy({
+        '/api/v1/barrier/status': () => makeStatus({ strategy: 'shamir', sealed: true, threshold: 2 }),
+      });
+      vi.stubGlobal('fetch', spy.mock);
+    });
+
+    async function begin(username: string, factor = ''): Promise<void> {
+      const form = await screen.findByTestId('barrier-quorum-begin');
+      await fireEvent.input(screen.getByLabelText('Holder username'), { target: { value: username } });
+      if (factor) {
+        await fireEvent.input(screen.getByLabelText('Factor'), { target: { value: factor } });
+      }
+      await fireEvent.submit(form);
+    }
+
+    async function submitShare(share: string): Promise<void> {
+      await fireEvent.input(screen.getByLabelText(/Recovery Key Share/i), { target: { value: share } });
+      await fireEvent.click(screen.getByRole('button', { name: /^Submit$/ }));
+    }
+
+    it('begin calls the SDK quorumBegin in the unseal domain and shows the challenge', async () => {
+      render(BarrierView);
+      await begin(' alice ', 'webauthn');
+
+      await waitFor(() => expect(quorumBegin).toHaveBeenCalledTimes(1));
+      expect(quorumBegin).toHaveBeenCalledWith({ domain: 'unseal', op: 'unseal', username: 'alice', factor: 'webauthn' });
+      const shown = await screen.findByTestId('barrier-quorum-challenge');
+      expect(shown).toHaveTextContent('ch-9');
+      expect(shown).toHaveTextContent('bm9uY2U=');
+      expect(screen.getByLabelText('Factor response')).toBeInTheDocument();
+    });
+
+    it('begin refuses an empty username without calling the SDK', async () => {
+      render(BarrierView);
+      await begin('  ');
+
+      const form = await screen.findByTestId('barrier-quorum-begin');
+      await waitFor(() => expect(form).toHaveTextContent('username is required'));
+      expect(quorumBegin).not.toHaveBeenCalled();
+    });
+
+    it('begin shows the server refusal and no challenge', async () => {
+      quorumBegin.mockRejectedValueOnce(new APIError(403, 'holder not enrolled'));
+      render(BarrierView);
+      await begin('mallory');
+
+      const form = await screen.findByTestId('barrier-quorum-begin');
+      await waitFor(() => expect(form).toHaveTextContent('403 holder not enrolled'));
+      expect(screen.queryByTestId('barrier-quorum-challenge')).toBeNull();
+    });
+
+    it('a share without a begun challenge is refused and nothing is sent', async () => {
+      render(BarrierView);
+      await screen.findByTestId('shamir-share-input');
+      await submitShare('c2hhcmU=');
+
+      await waitFor(() => {
+        expect(showToast).toHaveBeenCalledWith({
+          message: 'begin the quorum challenge for this holder first',
+          type: 'error',
+        });
+      });
+      expect(quorumSubmit).not.toHaveBeenCalled();
+      for (const route of removedRoutes) {
+        expect(spy.calls.filter((c) => c.url.includes(route))).toEqual([]);
+      }
+    });
+
+    it('a share after begin calls the SDK quorumSubmit with the challenge and response', async () => {
+      render(BarrierView);
+      await begin('alice');
+      await screen.findByTestId('barrier-quorum-challenge');
+      await fireEvent.input(screen.getByLabelText('Factor response'), { target: { value: ' cmVzcA== ' } });
+      await submitShare('c2hhcmU=');
+
+      await waitFor(() => expect(quorumSubmit).toHaveBeenCalledTimes(1));
+      expect(quorumSubmit).toHaveBeenCalledWith({
+        domain: 'unseal',
+        op: 'unseal',
+        username: 'alice',
+        challenge_id: 'ch-9',
+        factor: 'webauthn',
+        response: 'cmVzcA==',
+        share: 'c2hhcmU=',
+      });
+      // A challenge is one-use: the next holder begins a fresh one.
+      await waitFor(() => expect(screen.queryByTestId('barrier-quorum-challenge')).toBeNull());
+      for (const route of removedRoutes) {
+        expect(spy.calls.filter((c) => c.url.includes(route))).toEqual([]);
+      }
+    });
+
+    it('a refused submit surfaces the server error', async () => {
+      quorumSubmit.mockRejectedValueOnce(new APIError(401, 'factor response rejected'));
+      render(BarrierView);
+      await begin('alice');
+      await screen.findByTestId('barrier-quorum-challenge');
+      await submitShare('c2hhcmU=');
+
+      await waitFor(() => {
+        expect(showToast).toHaveBeenCalledWith({ message: 'factor response rejected', type: 'error' });
+      });
+      expect(screen.getByTestId('shamir-share-input')).toHaveTextContent('factor response rejected');
+    });
   });
 
   it('shamir strategy (initialized + sealed) shows share input + progress meter', async () => {

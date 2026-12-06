@@ -1,436 +1,231 @@
 /**
  * CeremonyView.test.ts
  *
- * Verifies that CeremonyView renders the officer-list, claim-cert, claim-share,
- * and enroll-external-officer surfaces AND that every HTTP call lands on
- * /api/v1/init/* (never /api/v1/ceremony/*).
+ * Verifies that CeremonyView drives the go-qrdb v0.58.7 holder quorum
+ * (begin, then submit) through the SDK BarrierClient's quorumBegin and
+ * quorumSubmit, and that it never reaches a route v0.58.7 removed (the
+ * officer list, claim-cert, claim-share, enroll-external-officer and the
+ * legacy /api/v1/ceremony/* and /api/v1/seal/* surfaces).
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
-interface FetchCall {
-  url: string;
-  method: string;
-  body: unknown;
-}
+const quorumBegin = vi.fn();
+const quorumSubmit = vi.fn();
+const createBarrierClient = vi.fn();
 
-interface FetchSpy {
-  calls: FetchCall[];
-  mock: ReturnType<typeof vi.fn>;
-}
-
-function makeFetchSpy(
-  responses: Record<string, (call: FetchCall) => unknown>,
-): FetchSpy {
-  const calls: FetchCall[] = [];
-  const mock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-    const method = (init?.method ?? 'GET').toUpperCase();
-    let body: unknown = undefined;
-    if (init?.body !== undefined) {
-      try { body = JSON.parse(init.body as string); }
-      catch { body = init.body; }
-    }
-    const call: FetchCall = { url, method, body };
-    calls.push(call);
-
-    if (url.includes('/api/v1/ceremony/')) {
-      throw new Error(`forbidden legacy URL hit: ${url}`);
-    }
-    if (url.includes('/api/v1/seal/')) {
-      throw new Error(`forbidden legacy URL hit: ${url}`);
-    }
-
-    const keys = Object.keys(responses).sort((a, b) => b.length - a.length);
-    for (const key of keys) {
-      if (url.includes(key)) {
-        const data = responses[key](call);
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          text: () => Promise.resolve(JSON.stringify(data ?? {})),
-          json: () => Promise.resolve(data ?? {}),
-        });
-      }
-    }
-
-    return Promise.resolve({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      text: () => Promise.resolve('{}'),
-      json: () => Promise.resolve({}),
-    });
-  });
-
-  return { calls, mock };
-}
+vi.mock('@quicbaas/sdk', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@quicbaas/sdk')>();
+  return {
+    ...actual,
+    isWailsRuntime: () => false,
+    createBarrierClient: (...args: unknown[]) => createBarrierClient(...args),
+  };
+});
 
 vi.mock('../src/stores/toast.svelte.ts', () => ({
   showToast: vi.fn(),
 }));
 
+import { APIError } from '@quicbaas/sdk';
+import { showToast } from '../src/stores/toast.svelte.ts';
 import CeremonyView from '../src/views/security/CeremonyView.svelte';
 
-const mockOfficers = [
-  {
-    username: 'alice',
-    kind: 'cert',
-    claim_status: 'pending',
-    share_index: 1,
-    auth_factor: 'yubikey',
-  },
-  {
-    username: 'bob',
-    kind: 'pubkey',
-    claim_status: 'enrolled',
-    share_index: 2,
-    auth_factor: 'passphrase',
-  },
+const challenge = {
+  challenge_id: 'ch-1',
+  domain: 'unseal',
+  op: 'unseal',
+  username: 'alice',
+  factor: 'webauthn',
+  nonce: 'bm9uY2U=',
+  expires_at: '2026-12-06T00:05:00Z',
+};
+
+const removedRoutes = [
+  '/init/officers',
+  '/init/claim-cert',
+  '/init/officer-share',
+  '/init/enroll-external-officer',
+  '/barrier/shamir/unseal-share',
+  '/api/v1/ceremony/',
+  '/api/v1/seal/',
 ];
 
+async function beginAs(username: string, factor = ''): Promise<void> {
+  const form = await screen.findByTestId('ceremony-quorum-begin');
+  await fireEvent.input(within(form).getByLabelText(/^Username$/i), { target: { value: username } });
+  if (factor) {
+    await fireEvent.input(within(form).getByLabelText(/^Factor/i), { target: { value: factor } });
+  }
+  await fireEvent.submit(form);
+}
+
 describe('CeremonyView', () => {
-  let spy: FetchSpy;
+  let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    spy = makeFetchSpy({
-      '/api/v1/init/officers': () => ({ officers: mockOfficers }),
-      '/api/v1/init/claim-cert/complete': () => ({ cert_pem: 'PEM', ca_cert_pem: 'CA' }),
-      '/api/v1/init/officer-share/complete': () => ({ share_index: 1, share_json: '{"index":1}' }),
-      '/api/v1/init/enroll-external-officer': () => ({ sealed_share: '' }),
-    });
-    vi.stubGlobal('fetch', spy.mock);
+    quorumBegin.mockResolvedValue(challenge);
+    quorumSubmit.mockResolvedValue({ domain: 'unseal', op: 'unseal', required: 3, submitted: 1, complete: false });
+    createBarrierClient.mockResolvedValue({ quorumBegin, quorumSubmit });
+    // The quorum goes through the SDK client; any raw fetch is a regression.
+    fetchMock = vi.fn().mockRejectedValue(new Error('unexpected fetch'));
+    vi.stubGlobal('fetch', fetchMock);
   });
 
-  it('renders the "Ceremony" heading', async () => {
+  it('renders the "Ceremony" heading and the quorum begin form', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Ceremony' })).toBeInTheDocument();
-    });
+    expect(await screen.findByRole('heading', { name: 'Ceremony' })).toBeInTheDocument();
+    const form = screen.getByTestId('ceremony-quorum-begin');
+    expect(within(form).getByLabelText(/^Operation$/i)).toBeInTheDocument();
+    expect(within(form).getByLabelText(/^Username$/i)).toBeInTheDocument();
+    expect(within(form).getByLabelText(/^Factor/i)).toBeInTheDocument();
+    expect(within(form).getByRole('button', { name: /Begin/i })).toBeInTheDocument();
   });
 
-  it('hits /api/v1/init/officers (never /api/v1/ceremony/officers)', async () => {
+  it('offers every quorum op of both key domains', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(spy.calls.some((c) => c.url.endsWith('/api/v1/init/officers'))).toBe(true);
-    });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/ceremony/'))).toBe(true);
+    const select = (await screen.findByLabelText(/^Operation$/i)) as HTMLSelectElement;
+    const labels = Array.from(select.options).map((o) => o.textContent ?? '');
+    expect(labels).toEqual([
+      'Unseal (unseal key)',
+      'Seal (unseal key)',
+      'Root token (unseal key)',
+      'Rekey (unseal key)',
+      'Rekey (recovery key)',
+      'Recover (recovery key)',
+    ]);
   });
 
-  it('renders the officer list with each row showing username, status, share index, auth factor', async () => {
+  it('no longer renders the removed officer list, claim or enroll surfaces', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-officer-list')).toBeInTheDocument();
-    });
-
-    const aliceRow = await screen.findByText('alice');
-    expect(aliceRow).toBeInTheDocument();
-
-    const aliceTr = aliceRow.closest('tr')!;
-    const aliceWithin = within(aliceTr);
-    expect(aliceWithin.getByText('pending')).toBeInTheDocument();
-    expect(aliceWithin.getByText('1')).toBeInTheDocument();
-    expect(aliceWithin.getByText('yubikey')).toBeInTheDocument();
-    expect(aliceWithin.getByText('cert')).toBeInTheDocument();
-
-    const bobRow = screen.getByText('bob').closest('tr')!;
-    const bobWithin = within(bobRow);
-    expect(bobWithin.getByText('enrolled')).toBeInTheDocument();
-    expect(bobWithin.getByText('passphrase')).toBeInTheDocument();
-    expect(bobWithin.getByText('pubkey')).toBeInTheDocument();
+    await screen.findByTestId('ceremony-quorum-begin');
+    for (const id of ['ceremony-officer-list', 'ceremony-claim-challenge', 'ceremony-claim-share', 'ceremony-enroll-form']) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    expect(screen.queryByRole('button', { name: /Enroll Officer/i })).toBeNull();
   });
 
-  it('renders the Claim Certificate form with username/challenge/signature inputs', async () => {
+  it('begin calls the SDK quorumBegin with the chosen op and shows the challenge', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-claim-challenge')).toBeInTheDocument();
-    });
-    const form = screen.getByTestId('ceremony-claim-challenge');
-    expect(within(form).getByLabelText(/Username$/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/^Challenge$/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/Signature \(base64\)/i)).toBeInTheDocument();
-    expect(within(form).getByRole('button', { name: /Submit Claim/i })).toBeInTheDocument();
+    await beginAs('  alice  ', 'webauthn');
+
+    await waitFor(() => expect(quorumBegin).toHaveBeenCalledTimes(1));
+    expect(quorumBegin).toHaveBeenCalledWith({ domain: 'unseal', op: 'unseal', username: 'alice', factor: 'webauthn' });
+    const shown = await screen.findByTestId('ceremony-quorum-challenge');
+    expect(shown).toHaveTextContent('ch-1');
+    expect(shown).toHaveTextContent('webauthn');
+    expect(shown).toHaveTextContent('bm9uY2U=');
+    expect(screen.getByTestId('ceremony-quorum-submit')).toBeInTheDocument();
+    expect(createBarrierClient).toHaveBeenCalledWith('rest', expect.objectContaining({ baseURL: expect.any(String) }));
   });
 
-  it('claim-cert submission posts to /api/v1/init/claim-cert/complete', async () => {
+  it('begin sends the recovery domain for a recovery-key op and omits an empty factor', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-claim-challenge')).toBeInTheDocument();
-    });
-    const form = screen.getByTestId('ceremony-claim-challenge');
-    const usernameInput = within(form).getByLabelText(/^Username$/i);
-    const challengeInput = within(form).getByLabelText(/^Challenge$/i);
-    const signatureInput = within(form).getByLabelText(/Signature \(base64\)/i);
+    const select = (await screen.findByLabelText(/^Operation$/i)) as HTMLSelectElement;
+    await fireEvent.change(select, { target: { value: '5' } });
+    await beginAs('bob');
 
-    await fireEvent.input(usernameInput, { target: { value: 'alice' } });
-    await fireEvent.input(challengeInput, { target: { value: 'deadbeef' } });
-    await fireEvent.input(signatureInput, { target: { value: 'c2lnbg==' } });
-    await fireEvent.click(within(form).getByRole('button', { name: /Submit Claim/i }));
-
-    await waitFor(() => {
-      const hits = spy.calls.filter((c) => c.url.endsWith('/api/v1/init/claim-cert/complete'));
-      expect(hits.length).toBeGreaterThan(0);
-      expect(hits[0].method).toBe('POST');
-    });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/ceremony/'))).toBe(true);
+    await waitFor(() => expect(quorumBegin).toHaveBeenCalledTimes(1));
+    expect(quorumBegin).toHaveBeenCalledWith({ domain: 'recovery', op: 'recover', username: 'bob' });
   });
 
-  it('renders the Claim Share form', async () => {
+  it('begin refuses an empty username without calling the SDK', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-claim-share')).toBeInTheDocument();
-    });
-    expect(screen.getByRole('button', { name: /Submit Share/i })).toBeInTheDocument();
+    await beginAs('   ');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('username is required');
+    expect(quorumBegin).not.toHaveBeenCalled();
   });
 
-  it('claim-share submission posts to /api/v1/init/officer-share/complete', async () => {
+  it('begin shows the server refusal and no challenge', async () => {
+    quorumBegin.mockRejectedValueOnce(new APIError(403, 'factor not enrolled'));
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-claim-share')).toBeInTheDocument();
-    });
-    const form = screen.getByTestId('ceremony-claim-share');
-    const usernameInput = within(form).getByLabelText(/^Username$/i);
-    const challengeInput = within(form).getByLabelText(/^Challenge$/i);
-    const signatureInput = within(form).getByLabelText(/Signature \(base64\)/i);
+    await beginAs('alice');
 
-    await fireEvent.input(usernameInput, { target: { value: 'alice' } });
-    await fireEvent.input(challengeInput, { target: { value: 'deadbeef' } });
-    await fireEvent.input(signatureInput, { target: { value: 'c2lnbg==' } });
-    await fireEvent.click(within(form).getByRole('button', { name: /Submit Share/i }));
-
-    await waitFor(() => {
-      const hits = spy.calls.filter((c) => c.url.endsWith('/api/v1/init/officer-share/complete'));
-      expect(hits.length).toBeGreaterThan(0);
-      expect(hits[0].method).toBe('POST');
-    });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/ceremony/'))).toBe(true);
+    expect(await screen.findByRole('alert')).toHaveTextContent('403 factor not enrolled');
+    expect(screen.queryByTestId('ceremony-quorum-challenge')).toBeNull();
+    expect(screen.queryByTestId('ceremony-quorum-submit')).toBeNull();
   });
 
-  it('renders the Enroll External Officer form with KIND selector + file upload + share index + auth factor', async () => {
+  it('submit calls the SDK quorumSubmit with the challenge, response and share', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-enroll-form')).toBeInTheDocument();
-    });
-    const form = screen.getByTestId('ceremony-enroll-form');
-    expect(within(form).getByLabelText(/^Kind$/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/Share index/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/Auth factor/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/Upload material/i)).toBeInTheDocument();
-    expect(within(form).getByLabelText(/^Material \(/i)).toBeInTheDocument();
-    expect(within(form).getByRole('button', { name: /Enroll Officer/i })).toBeInTheDocument();
-  });
-
-  it('enroll submission posts to /api/v1/init/enroll-external-officer', async () => {
-    render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-enroll-form')).toBeInTheDocument();
-    });
-    const form = screen.getByTestId('ceremony-enroll-form') as HTMLFormElement;
-    await fireEvent.input(within(form).getByLabelText(/Username/i), {
-      target: { value: 'carol' },
-    });
-    // Share-index defaults to 1 already; setting it via fireEvent.input
-    // triggers a jsdom Decimal/step-validation bug, so we leave the default.
-    await fireEvent.input(within(form).getByLabelText(/Auth factor/i), {
-      target: { value: 'mtls' },
-    });
-    await fireEvent.input(within(form).getByLabelText(/^Material \(/i), {
-      target: { value: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----' },
-    });
-    // Submit via the form's submit event to avoid jsdom's requestSubmit path
-    // which crashes on numeric step validation when the share-index input
-    // is touched (jsdom 25 lacks a Decimal constructor in some builds).
+    await beginAs('alice');
+    const form = await screen.findByTestId('ceremony-quorum-submit');
+    await fireEvent.input(within(form).getByLabelText(/Factor response/i), { target: { value: ' cmVzcA== ' } });
+    await fireEvent.input(within(form).getByLabelText(/^Share/i), { target: { value: ' c2hhcmU= ' } });
     await fireEvent.submit(form);
 
-    await waitFor(() => {
-      const hits = spy.calls.filter((c) =>
-        c.url.endsWith('/api/v1/init/enroll-external-officer'),
-      );
-      expect(hits.length).toBeGreaterThan(0);
-      expect(hits[0].method).toBe('POST');
+    await waitFor(() => expect(quorumSubmit).toHaveBeenCalledTimes(1));
+    expect(quorumSubmit).toHaveBeenCalledWith({
+      domain: 'unseal',
+      op: 'unseal',
+      username: 'alice',
+      challenge_id: 'ch-1',
+      factor: 'webauthn',
+      response: 'cmVzcA==',
+      share: 'c2hhcmU=',
     });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/ceremony/'))).toBe(true);
+    const outcome = await screen.findByTestId('ceremony-quorum-outcome');
+    expect(outcome).toHaveTextContent('unseal: 1/3');
+    expect(outcome).toHaveTextContent('waiting for more holders');
+    expect(showToast).toHaveBeenCalledWith({ message: 'Share accepted (1/3)', type: 'success' });
+    // A challenge is one-use: the submit form goes away until the next begin.
+    expect(screen.queryByTestId('ceremony-quorum-submit')).toBeNull();
   });
 
-  it('Kind selector exposes both cert and pubkey options', async () => {
-    render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByTestId('ceremony-enroll-form')).toBeInTheDocument();
+  it('a completing root-token submit shows the one-time root token', async () => {
+    quorumBegin.mockResolvedValueOnce({ ...challenge, op: 'root-token' });
+    quorumSubmit.mockResolvedValueOnce({
+      domain: 'unseal', op: 'root-token', required: 2, submitted: 2, complete: true, root_token: 'rt-123',
     });
-    const select = screen.getByLabelText(/^Kind$/i) as HTMLSelectElement;
-    const optionValues = Array.from(select.options).map((o) => o.value);
-    expect(optionValues).toEqual(expect.arrayContaining(['cert', 'pubkey']));
+    render(CeremonyView);
+    await beginAs('alice');
+    const form = await screen.findByTestId('ceremony-quorum-submit');
+    await fireEvent.input(within(form).getByLabelText(/^Share/i), { target: { value: 'c2hhcmU=' } });
+    await fireEvent.submit(form);
+
+    expect(await screen.findByTestId('ceremony-quorum-root-token')).toHaveTextContent('rt-123');
+    expect(screen.getByTestId('ceremony-quorum-outcome')).toHaveTextContent('(complete)');
+    expect(showToast).toHaveBeenCalledWith({ message: 'Quorum root-token complete', type: 'success' });
   });
 
-  it('refresh button reissues the officers fetch', async () => {
+  it('submit refuses an empty share without calling the SDK', async () => {
     render(CeremonyView);
-    await waitFor(() => {
-      expect(screen.getByText('alice')).toBeInTheDocument();
-    });
-    const initialCalls = spy.calls.length;
+    await beginAs('alice');
+    const form = await screen.findByTestId('ceremony-quorum-submit');
+    await fireEvent.submit(form);
 
-    await fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
-    await waitFor(() => {
-      expect(spy.calls.length).toBeGreaterThan(initialCalls);
-    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('share is required');
+    expect(quorumSubmit).not.toHaveBeenCalled();
   });
 
-  it('regression: never calls /api/v1/ceremony/* on any operation', async () => {
+  it('submit shows the server refusal and keeps the challenge for a retry', async () => {
+    quorumSubmit.mockRejectedValueOnce(new APIError(401, 'factor response rejected'));
     render(CeremonyView);
-    await waitFor(() => {
-      expect(spy.calls.length).toBeGreaterThan(0);
-    });
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/ceremony/'))).toBe(true);
-    expect(spy.calls.every((c) => !c.url.includes('/api/v1/seal/'))).toBe(true);
+    await beginAs('alice');
+    const form = await screen.findByTestId('ceremony-quorum-submit');
+    await fireEvent.input(within(form).getByLabelText(/^Share/i), { target: { value: 'c2hhcmU=' } });
+    await fireEvent.submit(form);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('401 factor response rejected');
+    expect(screen.getByTestId('ceremony-quorum-submit')).toBeInTheDocument();
+    expect(screen.queryByTestId('ceremony-quorum-outcome')).toBeNull();
   });
 
-  /**
-   * Regression: when the daemon returns 503 with the typed envelope
-   * {"error": "ceremony service not available"}, the previous behaviour
-   * rendered a destructive red banner. That misleads operators — the
-   * subsystem isn't broken, it just hasn't been bootstrapped yet. The
-   * fix renders an informational empty state pointing at the next step.
-   */
-  it('renders an informational empty state (not a destructive banner) when /api/v1/init/officers returns 503', async () => {
-    const calls: FetchCall[] = [];
-    const mock503 = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      const method = (init?.method ?? 'GET').toUpperCase();
-      calls.push({ url, method, body: undefined });
-      if (url.includes('/api/v1/init/officers')) {
-        return Promise.resolve({
-          ok: false,
-          status: 503,
-          statusText: 'Service Unavailable',
-          text: () =>
-            Promise.resolve(
-              JSON.stringify({ error: 'ceremony service not available' }),
-            ),
-          json: () =>
-            Promise.resolve({ error: 'ceremony service not available' }),
-        });
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: () => Promise.resolve('{}'),
-        json: () => Promise.resolve({}),
-      });
-    });
-    vi.stubGlobal('fetch', mock503);
-
+  it('regression: never fetches a removed route on any operation', async () => {
     render(CeremonyView);
+    await beginAs('alice');
+    const form = await screen.findByTestId('ceremony-quorum-submit');
+    await fireEvent.input(within(form).getByLabelText(/^Share/i), { target: { value: 'c2hhcmU=' } });
+    await fireEvent.submit(form);
+    await waitFor(() => expect(quorumSubmit).toHaveBeenCalledTimes(1));
 
-    // The informational empty-state element must appear.
-    const emptyState = await screen.findByTestId('ceremony-service-unavailable');
-    expect(emptyState).toBeInTheDocument();
-    expect(emptyState.className).toMatch(/alert-info/);
-    // It must NOT carry the destructive class.
-    expect(emptyState.className).not.toMatch(/alert-error/);
-
-    // The empty state must actively guide the operator to the next step.
-    expect(emptyState.textContent ?? '').toMatch(/quicbaasd init/);
-
-    // A red destructive error banner anywhere in the document would be
-    // a regression. We tolerate alert-error inside other unrelated
-    // forms (claim share / enroll), but the Pending Officers card itself
-    // must be clear.
-    const officerCards = document.querySelectorAll('.alert-error');
-    for (const card of Array.from(officerCards)) {
-      expect(card.textContent ?? '').not.toMatch(/ceremony service not available/);
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    for (const route of removedRoutes) {
+      expect(urls.filter((u) => u.includes(route))).toEqual([]);
     }
-  });
-
-  /**
-   * Regression: when the daemon's GET /api/v1/init/officers handler was
-   * missing the request returned 404 and the view rendered a red error
-   * banner ("404 Not Found") inside the Pending Officers card. With the
-   * handler wired and returning `{"officers": []}` the page must NOT
-   * render any alert-error envelope inside the Pending Officers card.
-   */
-  // ---------------------------------------------------------------------------
-  // Issue #82: submit buttons must be disabled when ceremony service is inactive
-  // ---------------------------------------------------------------------------
-
-  it('"Submit Claim" button is disabled when ceremony service is inactive (#82)', async () => {
-    const mock503 = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/api/v1/init/officers')) {
-        return Promise.resolve({
-          ok: false,
-          status: 503,
-          statusText: 'Service Unavailable',
-          text: () => Promise.resolve(JSON.stringify({ error: 'ceremony service not available' })),
-          json: () => Promise.resolve({ error: 'ceremony service not available' }),
-        });
-      }
-      return Promise.resolve({
-        ok: true, status: 200, statusText: 'OK',
-        text: () => Promise.resolve('{}'),
-        json: () => Promise.resolve({}),
-      });
-    });
-    vi.stubGlobal('fetch', mock503);
-
-    render(CeremonyView);
-
-    await screen.findByTestId('ceremony-service-unavailable');
-
-    const submitClaimBtn = screen.getByRole('button', { name: /Submit Claim/i });
-    expect(submitClaimBtn).toBeDisabled();
-  });
-
-  it('"Submit Share" button is disabled when ceremony service is inactive (#82)', async () => {
-    const mock503 = vi.fn().mockImplementation((url: string) => {
-      if (url.includes('/api/v1/init/officers')) {
-        return Promise.resolve({
-          ok: false,
-          status: 503,
-          statusText: 'Service Unavailable',
-          text: () => Promise.resolve(JSON.stringify({ error: 'ceremony service not available' })),
-          json: () => Promise.resolve({ error: 'ceremony service not available' }),
-        });
-      }
-      return Promise.resolve({
-        ok: true, status: 200, statusText: 'OK',
-        text: () => Promise.resolve('{}'),
-        json: () => Promise.resolve({}),
-      });
-    });
-    vi.stubGlobal('fetch', mock503);
-
-    render(CeremonyView);
-
-    await screen.findByTestId('ceremony-service-unavailable');
-
-    const submitShareBtn = screen.getByRole('button', { name: /Submit Share/i });
-    expect(submitShareBtn).toBeDisabled();
-  });
-
-  it('does not render a 404 error banner when officers list is empty', async () => {
-    spy = makeFetchSpy({
-      // Empty roster — matches the canonical empty-state envelope.
-      '/api/v1/init/officers': () => ({ officers: [] }),
-    });
-    vi.stubGlobal('fetch', spy.mock);
-
-    render(CeremonyView);
-
-    // Wait for the officers fetch to settle.
-    await waitFor(() => {
-      expect(spy.calls.some((c) => c.url.endsWith('/api/v1/init/officers'))).toBe(true);
-    });
-
-    // The Pending Officers card must not contain any alert-error envelope.
-    const officerList = await screen.findByTestId('ceremony-officer-list');
-    const officerCard = officerList.closest('.card');
-    expect(officerCard).not.toBeNull();
-
-    const alertErrorWithin = officerCard!.querySelector('.alert-error');
-    expect(alertErrorWithin).toBeNull();
-
-    // No "404" string should appear in the officer card either.
-    expect(officerCard!.textContent ?? '').not.toMatch(/\b404\b/);
+    expect(urls).toEqual([]);
   });
 });
