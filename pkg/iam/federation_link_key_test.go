@@ -1245,13 +1245,13 @@ func TestCreateLinkRollback_NeverDeletesAClaimedIndex(t *testing.T) {
 		_ = fail.KVStore.Delete(ctx, extKey)
 		claimErr = store.CreateLink(ctx, testLink("acme", 8, "l-b", "p", "sub-1"))
 	}
-	store.deleteExternalIndexIfOwned(ctx, extKey, linkA)
+	require.NoError(t, store.deleteExternalIndexIfOwned(ctx, extKey, linkA))
 	if hooked.onDelete != nil {
 		hooked.onDelete = nil
 		claimErr = store.CreateLink(ctx, testLink("acme", 8, "l-b", "p", "sub-1"))
 	}
 	require.NoError(t, claimErr)
-	store.deleteExternalIndexIfOwned(ctx, extKey, linkA)
+	require.NoError(t, store.deleteExternalIndexIfOwned(ctx, extKey, linkA))
 
 	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
 	require.NoError(t, err, "the index B claimed is kept")
