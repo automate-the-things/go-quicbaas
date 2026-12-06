@@ -64,6 +64,17 @@ func TestGDPRAuditAdapter_FailedActionIsAFailure(t *testing.T) {
 	assert.Equal(t, iam.AuditOutcomeFailure, rec.events[0].Outcome)
 }
 
+// TestGDPRAuditAdapter_RefusedActionIsAFailure checks that a refused GDPR
+// deletion is recorded as a failure, not a success.
+func TestGDPRAuditAdapter_RefusedActionIsAFailure(t *testing.T) {
+	rec := &recordingIAMAuditLogger{}
+	require.NoError(t, gdprAuditAdapter{logger: rec}.LogGDPREvent(context.Background(), "t1", "42",
+		"data_deletion.refused", nil))
+
+	require.Len(t, rec.events, 1)
+	assert.Equal(t, iam.AuditOutcomeFailure, rec.events[0].Outcome)
+}
+
 // TestIAMInit_GDPRManagerAuditsOnTheNodeChain checks the GDPR manager the
 // server's IAM init builds: a GDPR event it emits lands on the node's audit
 // chain.
