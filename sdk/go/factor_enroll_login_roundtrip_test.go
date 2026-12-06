@@ -272,8 +272,10 @@ func (d *directoryUserServicer) DeleteUser(context.Context, uint64) error { retu
 func (d *directoryUserServicer) ListUsers(context.Context, *qrdbsdk.ListUsersRequest) (*qrdbsdk.ListUsersResponse, error) {
 	return nil, stubErr
 }
-func (d *directoryUserServicer) EnableUser(context.Context, uint64) error  { return stubErr }
-func (d *directoryUserServicer) DisableUser(context.Context, uint64) error { return stubErr }
+func (d *directoryUserServicer) EnableUser(context.Context, uint64) error    { return stubErr }
+func (d *directoryUserServicer) DisableUser(context.Context, uint64) error   { return stubErr }
+func (d *directoryUserServicer) SuspendUser(context.Context, uint64) error   { return stubErr }
+func (d *directoryUserServicer) UnsuspendUser(context.Context, uint64) error { return stubErr }
 
 // buildLoginFactorRoundtrip wires a quicbaas SDK client over a real
 // in-memory qrdb UserAuthFactor store (the login store) plus the user

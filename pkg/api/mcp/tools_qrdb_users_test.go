@@ -102,6 +102,12 @@ func (m *mcpMockUserServicer) EnableUser(context.Context, uint64) error {
 func (m *mcpMockUserServicer) DisableUser(context.Context, uint64) error {
 	return errors.New("not implemented")
 }
+func (m *mcpMockUserServicer) SuspendUser(context.Context, uint64) error {
+	return errors.New("not implemented")
+}
+func (m *mcpMockUserServicer) UnsuspendUser(context.Context, uint64) error {
+	return errors.New("not implemented")
+}
 
 var _ qrdbsdk.UserServicer = (*mcpMockUserServicer)(nil)
 
