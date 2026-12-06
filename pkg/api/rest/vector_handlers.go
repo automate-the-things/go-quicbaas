@@ -1248,11 +1248,16 @@ func (s *Server) HandleRebuildIndex(w http.ResponseWriter, r *http.Request) {
 
 // HandleGetIndexProgress returns the progress of an index rebuild.
 func (s *Server) HandleGetIndexProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the job: the operation ID, the namespace (from
+	// the path, else the query) for its latest rebuild, or both.
 	namespace := chi.URLParam(r, "namespace")
+	if namespace == "" {
+		namespace = r.URL.Query().Get("namespace")
+	}
 	operationID := r.URL.Query().Get("operation_id")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
@@ -1273,7 +1278,7 @@ func (s *Server) HandleGetIndexProgress(w http.ResponseWriter, r *http.Request) 
 		s.handleServiceError(w, r, err)
 		return
 	}
-	if progress.Namespace != namespace {
+	if namespace != "" && progress.Namespace != namespace {
 		RespondError(w, r, http.StatusNotFound, &NotFoundError{Resource: "rebuild job " + operationID})
 		return
 	}
@@ -1433,10 +1438,13 @@ func (s *Server) HandleCompactNamespace(w http.ResponseWriter, r *http.Request) 
 
 // HandleGetCompactionProgress returns the progress of a compaction.
 func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Request) {
+	// Either selector finds the operation: the operation ID, the namespace
+	// for its latest compaction, or both.
 	operationID := r.URL.Query().Get("operation_id")
+	namespace := r.URL.Query().Get("namespace")
 
-	if operationID == "" {
-		RespondBadRequest(w, r, "operation_id is required")
+	if operationID == "" && namespace == "" {
+		RespondBadRequest(w, r, "operation_id or namespace is required")
 		return
 	}
 
@@ -1451,6 +1459,7 @@ func (s *Server) HandleGetCompactionProgress(w http.ResponseWriter, r *http.Requ
 	// The service finds the operation in the caller's tenant only.
 	progress, err := vectorService.GetCompactionProgress(r.Context(), &service.GetCompactionProgressRequest{
 		OperationID: operationID,
+		Namespace:   namespace,
 	})
 	if err != nil {
 		s.handleServiceError(w, r, err)
