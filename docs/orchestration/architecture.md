@@ -1674,11 +1674,16 @@ SHA-256. `VerifyMeasurementLog` checks the chain; `ReplayMeasurementLog`
 recomputes the register, which is the value the node quotes.
 
 The first time the log uses a register it reads the register and appends an
-`anchor` entry holding that value ahead of the launch. A node agent that
-restarts finds the application PCR already extended by launches its new log
-never saw; replay starts from the anchor instead of zero, and the signed
-reference values still judge the quoted value itself. An anchor after the
-register's first launch is refused.
+`anchor` entry holding that value ahead of the launch; that value must be the
+register's reset value. The log and the launch bindings persist in go-qrdb,
+keyed by node and boot (`WithMeasurementLogStore`). A node agent that restarts
+on the same boot restores the stored log and replays it to the register, so
+launches made before the restart stay in the evidence. A first use of a
+register that is not at its reset value, with no stored log that replays to
+it, is refused with `ErrMeasurementRegisterNotReset`: the register carries
+extends no log accounts for. The operator must reset the PCR (reboot the
+node) before measured launches resume on it. An anchor after the register's
+first launch is refused.
 
 `Attest` carries the log in `ContainerAttestation.MeasurementLog` and hands
 it to the Verifier in `HostEvidence.LaunchLog` with the quoted bank. The
@@ -1689,7 +1694,7 @@ missing from the quote, or a register that does not replay to its quoted
 value fails the appraisal as forged; a divergence is reported as a
 `PCRDivergence`, so the error unwraps to `ErrPCRMismatch`. An extend the log
 did not record therefore fails even when the reference values admit the
-final register value. The log is held in memory; evidence below the
+final register value. The log is persisted per node and boot; evidence below the
 measured tier carries none and is not replayed.
 
 A measured launch is default deny. Before anything is measured,
