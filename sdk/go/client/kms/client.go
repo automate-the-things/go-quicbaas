@@ -1090,6 +1090,9 @@ func (c *client) ListKeyVersions(ctx context.Context, keyID string) (*ListKeyVer
 				Algorithm: serviceAlgToSDKAlg(v.Algorithm),
 				CreatedAt: v.CreatedAt,
 			}
+			if v.DisabledAt != nil {
+				versions[i].DisabledAt = *v.DisabledAt
+			}
 		}
 		return &ListKeyVersionsResponse{
 			KeyID:    r.KeyID,
