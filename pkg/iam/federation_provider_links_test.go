@@ -49,7 +49,7 @@ func (f failingLinkStore) HasLinksForProvider(context.Context, string, string) (
 	return true, nil
 }
 
-func (f failingLinkStore) DeleteLinksForProvider(context.Context, string, string) ([]*FederatedIdentity, error) {
+func (f failingLinkStore) DeleteLinksForProvider(context.Context, string, string, time.Time) ([]*FederatedIdentity, error) {
 	return nil, f.removeErr
 }
 
@@ -656,7 +656,7 @@ func TestBackendDeleteLinksForProvider_SkipsLinkOfAnotherTenant(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, kv.Put(ctx, linkRecKey(l1.ID), data))
 
-	removed, err := links.DeleteLinksForProvider(ctx, "acme", "p1")
+	removed, err := links.DeleteLinksForProvider(ctx, "acme", "p1", time.Time{})
 	require.NoError(t, err)
 	assert.Empty(t, removed)
 	_, err = kv.Get(ctx, linkRecKey(l1.ID))

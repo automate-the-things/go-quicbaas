@@ -166,7 +166,7 @@ func TestLinkStores_ProviderPairIsolation(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, linked)
 
-			removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+			removed, err := store.DeleteLinksForProvider(ctx, "acme", "a", time.Time{})
 			require.NoError(t, err)
 			require.Len(t, removed, 1)
 			assert.Equal(t, "a", removed[0].ProviderID)
@@ -232,7 +232,7 @@ func TestBackendLinkStore_LegacyExternalIndex(t *testing.T) {
 	require.ErrorAs(t, err, &exists)
 
 	// Removing provider "a"'s links leaves the legacy link of "a/b".
-	removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+	removed, err := store.DeleteLinksForProvider(ctx, "acme", "a", time.Time{})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	assert.Equal(t, uint64(101), removed[0].UserID)
@@ -250,7 +250,7 @@ func TestBackendLinkStore_LegacyExternalIndex(t *testing.T) {
 	assert.Equal(t, uint64(202), got.UserID)
 
 	// Removing provider "a/b"'s links removes the legacy link and its entry.
-	removed, err = store.DeleteLinksForProvider(ctx, "acme", "a/b")
+	removed, err = store.DeleteLinksForProvider(ctx, "acme", "a/b", time.Time{})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	assert.Equal(t, uint64(202), removed[0].UserID)

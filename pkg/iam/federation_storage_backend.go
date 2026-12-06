@@ -252,6 +252,44 @@ func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, p
 	return s.kv.Delete(ctx, providerRecKey(providerID))
 }
 
+// deleteProviderOf deletes the provider record only while it is still the
+// generation created, so a delete never removes a replacement registered
+// under the same ID after its caller was authorized.
+func (s *BackendProviderStorage) deleteProviderOf(ctx context.Context, tenantID, providerID string, created time.Time) error {
+	const op = "iam.federation.provider.delete"
+	ctx = withTenant(ctx, tenantID)
+	raw, err := s.kv.Get(ctx, providerRecKey(providerID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return ErrProviderNotFound
+		}
+		return err
+	}
+	var existing ExternalProvider
+	if err := json.Unmarshal(raw, &existing); err != nil {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if !existing.Created.Equal(created) {
+		return providerChangedConflict(op, providerID)
+	}
+	if deleter, ok := s.kv.(linkIndexConditionalDeleter); ok {
+		deleted, err := deleter.CompareAndDelete(ctx, providerRecKey(providerID), raw)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return providerChangedConflict(op, providerID)
+		}
+	} else if err := s.kv.Delete(ctx, providerRecKey(providerID)); err != nil {
+		return err
+	}
+	// The name index goes only while it still names this provider.
+	if idx, err := s.kv.Get(ctx, providerNameIdxKey(existing.Name)); err == nil && string(idx) == providerID {
+		_ = s.kv.Delete(ctx, providerNameIdxKey(existing.Name))
+	}
+	return nil
+}
+
 // ListProviders routes by tenantID and returns every provider in the tenant's
 // store with pagination applied in memory.
 func (s *BackendProviderStorage) ListProviders(ctx context.Context, tenantID string, opts ListOptions) ([]*ExternalProvider, error) {
