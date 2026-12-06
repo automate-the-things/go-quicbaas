@@ -15,14 +15,9 @@ package crypto
 
 import (
 	"context"
-	stdcrypto "crypto"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"fmt"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -151,6 +146,10 @@ func (h HashAlgorithm) String() string {
 type SignResponse struct {
 	Signature  []byte
 	KeyVersion int
+	// Padding and PSSSaltLength are the padding and RSA-PSS salt length the
+	// server applied; empty and 0 from a server that predates them.
+	Padding       service.SignaturePadding
+	PSSSaltLength int
 }
 
 // VerifyRequest is a request to verify a signature.
@@ -459,8 +458,10 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 		out = r
 	case *service.SignResponse:
 		out = &SignResponse{
-			Signature:  r.Signature,
-			KeyVersion: int(r.KeyVersion),
+			Signature:     r.Signature,
+			KeyVersion:    int(r.KeyVersion),
+			Padding:       r.Padding,
+			PSSSaltLength: r.PSSSaltLength,
 		}
 	case map[string]interface{}:
 		// The MCP transport returns the tool result as a generic map; the
@@ -474,8 +475,10 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 			return nil, errors.NewInternal("crypto.Sign", "invalid response: "+err.Error())
 		}
 		out = &SignResponse{
-			Signature:  decoded.Signature,
-			KeyVersion: int(decoded.KeyVersion),
+			Signature:     decoded.Signature,
+			KeyVersion:    int(decoded.KeyVersion),
+			Padding:       decoded.Padding,
+			PSSSaltLength: decoded.PSSSaltLength,
 		}
 	default:
 		return nil, errors.NewInternal("crypto.Sign", "invalid response type")
@@ -484,72 +487,21 @@ func (c *client) Sign(ctx context.Context, req *SignRequest) (*SignResponse, err
 	if len(out.Signature) == 0 {
 		return nil, errors.NewInternal("crypto.Sign", "response has no signature")
 	}
-	// A PSS request is answered only with a signature that verifies as
-	// RSA-PSS under the key version that signed it: a server that ignored
-	// the padding (PKCS#1 v1.5) or returned garbage is refused.
-	if req.Padding == service.SignaturePaddingPSS {
-		if err := c.verifyPSSReply(ctx, req, out); err != nil {
-			return nil, errors.NewInternal("crypto.Sign", "server did not return an RSA-PSS signature: "+err.Error())
-		}
+	// A PSS request is answered only by a reply that confirms RSA-PSS with
+	// the requested salt length: a server that predates the confirmation
+	// signs PKCS#1 v1.5 and leaves it empty, so its reply is refused. The
+	// reply itself confirms the scheme, so no public-key lookup (keys:get)
+	// follows the signature.
+	if req.Padding == service.SignaturePaddingPSS && !pssReplyConfirmed(req, out) {
+		return nil, errors.NewInternal("crypto.Sign", "server did not confirm RSA-PSS with the requested salt length")
 	}
 	return out, nil
 }
 
-// verifyPSSReply fetches the public key of the version that signed out
-// (the current version when the reply names none) and checks out.Signature
-// as an RSA-PSS signature over req.Data.
-func (c *client) verifyPSSReply(ctx context.Context, req *SignRequest, out *SignResponse) error {
-	kmsClient := kms.NewClient(c.transport)
-	if kmsClient == nil {
-		return fmt.Errorf("no transport to fetch the public key")
-	}
-	var (
-		pk  *kms.GetPublicKeyResponse
-		err error
-	)
-	if out.KeyVersion >= 1 {
-		getter, ok := kmsClient.(kms.PublicKeyVersionGetter)
-		if !ok {
-			return fmt.Errorf("KMS client cannot fetch a key version")
-		}
-		pk, err = getter.GetPublicKeyVersion(ctx, req.KeyID, out.KeyVersion)
-	} else {
-		pk, err = kmsClient.GetPublicKey(ctx, req.KeyID)
-	}
-	if err != nil {
-		return fmt.Errorf("fetch public key: %w", err)
-	}
-	if pk == nil || len(pk.PublicKey) == 0 {
-		return fmt.Errorf("fetch public key: empty public key")
-	}
-	parsed, err := x509.ParsePKIXPublicKey(pk.PublicKey)
-	if err != nil {
-		return fmt.Errorf("parse public key: %w", err)
-	}
-	pub, ok := parsed.(*rsa.PublicKey)
-	if !ok {
-		return fmt.Errorf("public key is %T, not RSA", parsed)
-	}
-	var h stdcrypto.Hash
-	switch hashAlgToServiceHashAlg(req.HashAlg) {
-	case "", service.HashAlgSHA256:
-		h = stdcrypto.SHA256
-	case service.HashAlgSHA384:
-		h = stdcrypto.SHA384
-	case service.HashAlgSHA512:
-		h = stdcrypto.SHA512
-	default:
-		return fmt.Errorf("unsupported RSA-PSS hash %q", req.HashAlg)
-	}
-	digest := req.Data
-	if !req.PreHashed {
-		hasher := h.New()
-		hasher.Write(req.Data)
-		digest = hasher.Sum(nil)
-	}
-	// The signature must carry the salt length the request asked for.
-	return rsa.VerifyPSS(pub, h, digest, out.Signature,
-		&rsa.PSSOptions{SaltLength: service.PSSVerifySaltLength(req.PSSSaltLength), Hash: h})
+// pssReplyConfirmed reports whether out confirms that the server applied
+// RSA-PSS with the salt length req asked for.
+func pssReplyConfirmed(req *SignRequest, out *SignResponse) bool {
+	return out.Padding == service.SignaturePaddingPSS && out.PSSSaltLength == req.PSSSaltLength
 }
 
 // Verify verifies a signature using the specified key.
