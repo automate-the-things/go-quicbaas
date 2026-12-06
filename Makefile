@@ -149,12 +149,19 @@ WITH_L2_REDIS    ?= 0
 # KMS Backends (default: disabled, software backend always available)
 # See docs/security/kms.md for details on each backend.
 # ------------------------------------------------------------------------------
-# AWS KMS (and S3 for object storage)
-WITH_AWS         ?= 0
-# GCP Cloud KMS (and GCS for object storage)
-WITH_GCP         ?= 0
-# Azure Key Vault (and Azure Blob for object storage)
-WITH_AZURE       ?= 0
+# Cloud provider umbrellas: unset by default; 1 = every service on, 0 = every
+# service off, overriding the toggles. Left unset, the service toggles below
+# (WITH_AWS_KMS, WITH_GCP_STORAGE, ...) decide.
+# AWS: KMS, S3 and Glacier
+WITH_AWS         ?=
+# GCP: Cloud KMS and Cloud Storage
+WITH_GCP         ?=
+# Azure: Key Vault, Blob Storage and Archive
+WITH_AZURE       ?=
+# Per-service KMS toggles
+WITH_AWS_KMS     ?= 0
+WITH_GCP_KMS     ?= 0
+WITH_AZURE_KV    ?= 0
 # HashiCorp Vault
 WITH_VAULT       ?= 0
 # PKCS#11 (HSM/smart cards) - requires CGO
@@ -166,14 +173,47 @@ WITH_QUANTUM     ?= 0
 # Object Storage Backends (default: disabled for local builds, enabled for integration tests)
 # Used by backup/restore system. See docs/backup.md for details.
 # ------------------------------------------------------------------------------
+# The older names WITH_AWSS3, WITH_GCS and WITH_AZUREBLOB are accepted aliases.
 # AWS S3
-WITH_AWSS3       ?= 0
+WITH_AWS_S3        ?= $(if $(WITH_AWSS3),$(WITH_AWSS3),0)
+# AWS Glacier
+WITH_GLACIER       ?= 0
 # GCP Cloud Storage
-WITH_GCS         ?= 0
+WITH_GCP_STORAGE   ?= $(if $(WITH_GCS),$(WITH_GCS),0)
 # Azure Blob Storage
-WITH_AZUREBLOB   ?= 0
+WITH_AZURE_BLOB    ?= $(if $(WITH_AZUREBLOB),$(WITH_AZUREBLOB),0)
+# Azure Archive Storage
+WITH_AZURE_ARCHIVE ?= 0
 # MinIO (S3-compatible, commonly used for local testing)
-WITH_MINIO       ?= 0
+WITH_MINIO         ?= 0
+
+# Cloud umbrellas (ruling 683 (1) form): 1 turns on, 0 forces off, every
+# service of the provider, over the individual toggles.
+ifeq ($(WITH_AWS),1)
+  override WITH_AWS_KMS := 1
+  override WITH_AWS_S3 := 1
+  override WITH_GLACIER := 1
+else ifeq ($(WITH_AWS),0)
+  override WITH_AWS_KMS := 0
+  override WITH_AWS_S3 := 0
+  override WITH_GLACIER := 0
+endif
+ifeq ($(WITH_GCP),1)
+  override WITH_GCP_KMS := 1
+  override WITH_GCP_STORAGE := 1
+else ifeq ($(WITH_GCP),0)
+  override WITH_GCP_KMS := 0
+  override WITH_GCP_STORAGE := 0
+endif
+ifeq ($(WITH_AZURE),1)
+  override WITH_AZURE_KV := 1
+  override WITH_AZURE_BLOB := 1
+  override WITH_AZURE_ARCHIVE := 1
+else ifeq ($(WITH_AZURE),0)
+  override WITH_AZURE_KV := 0
+  override WITH_AZURE_BLOB := 0
+  override WITH_AZURE_ARCHIVE := 0
+endif
 
 # ==============================================================================
 # Dependency Validation
@@ -242,13 +282,13 @@ ifeq ($(WITH_L2_REDIS),1)
 endif
 
 # KMS/XKMS backend tags (passed to go-xkms)
-ifeq ($(WITH_AWS),1)
+ifeq ($(WITH_AWS_KMS),1)
   BUILD_TAGS += awskms
 endif
-ifeq ($(WITH_GCP),1)
+ifeq ($(WITH_GCP_KMS),1)
   BUILD_TAGS += gcpkms
 endif
-ifeq ($(WITH_AZURE),1)
+ifeq ($(WITH_AZURE_KV),1)
   BUILD_TAGS += azurekv
 endif
 ifeq ($(WITH_VAULT),1)
@@ -261,15 +301,21 @@ ifeq ($(WITH_QUANTUM),1)
   BUILD_TAGS += quantum
 endif
 
-# Object storage backend tags (for backup/restore)
-ifeq ($(WITH_AWSS3),1)
+# Object storage backend tags. glacier and azurearchive build archive-only backends: object-storage archive targets, not backup stores.
+ifeq ($(WITH_AWS_S3),1)
   BUILD_TAGS += awss3
 endif
-ifeq ($(WITH_GCS),1)
+ifeq ($(WITH_GLACIER),1)
+  BUILD_TAGS += glacier
+endif
+ifeq ($(WITH_GCP_STORAGE),1)
   BUILD_TAGS += gcpstorage
 endif
-ifeq ($(WITH_AZUREBLOB),1)
+ifeq ($(WITH_AZURE_BLOB),1)
   BUILD_TAGS += azureblob
+endif
+ifeq ($(WITH_AZURE_ARCHIVE),1)
+  BUILD_TAGS += azurearchive
 endif
 ifeq ($(WITH_MINIO),1)
   BUILD_TAGS += minio
@@ -1341,6 +1387,8 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #                               need live cloud credentials / endpoints;
 #                               the awskms seal tests in pkg/server that run
 #                               on httptest have their own pass, test-awskms
+#   glacier azurearchive        cloud SDK archive backends; run by hand with
+#                               -tags glacier / -tags azurearchive
 #   gpu                         needs an NVIDIA GPU
 # openvino_live drives a REAL OpenVINO Model Server on a REAL NPU
 # (pkg/orchestration/openvino_backend_live_test.go). It is exempt for the
@@ -1352,7 +1400,7 @@ LINT_BUILD_TAGS := $(filter-out !integration,$(TEST_TAGS))
 #     go test -tags openvino_live -run TestOpenVINOBackend_Live ./pkg/orchestration/
 TAG_GATE_EXEMPT := linux darwin windows unix ignore integration coverage production \
 	pkcs11 swtpm \
-	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio \
+	awskms gcpkms azurekv vault awss3 gcpstorage azureblob minio glacier azurearchive \
 	gpu \
 	openvino_live
 
@@ -1578,6 +1626,31 @@ check-nolint: ## Fail if a //nolint directive is not on scripts/nolint-allowlist
 	fi; \
 	[ -z "$$new$$stale" ]
 	@echo "$(GREEN)Every //nolint is on the allowlist$(NC)"
+
+.PHONY: check-cloud-free
+# Four go list -deps passes: every cloud umbrella at 0 (no cloud SDK may be
+# listed), then each umbrella alone at 1 (only its own provider may be listed,
+# and at least one of its packages must be). Run by lint-core (main's Lint job, .github/workflows/ci.yml `make lint-core` step) and lint-pre. MinIO is pinned
+# off in every pass: it is not a cloud umbrella, and its AWS SDK dependency
+# would otherwise fail the non-AWS passes. The AWS and Azure passes must also
+# list the Glacier and Azure Archive packages, so an umbrella that sets KMS
+# alone does not pass. The AWS and Azure passes then run the archive backend
+# tests with that umbrella's tags, so a switch whose archiver does not register
+# fails the gate.
+# CLOUD_FREE_MAKE keeps $(MAKE) out of the recipe text, so `make -n` prints the
+# recipe instead of running it (a direct $(MAKE) line runs even under -n, and
+# its go test timings would differ between dry runs).
+CLOUD_FREE_MAKE = $(MAKE)
+check-cloud-free: ## Fail if a build with no cloud tag lists an AWS, GCP or Azure package, or an umbrella pulls another provider
+	@echo "$(BLUE)Checking that cloud SDKs are linked only behind their tags...$(NC)"
+	@none="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	aws="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=1 WITH_GCP=0 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	gcp="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=1 WITH_AZURE=0 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	azure="$$($(CLOUD_FREE_MAKE) -s --no-print-directory print-BUILD_TAGS WITH_AWS=0 WITH_GCP=0 WITH_AZURE=1 WITH_MINIO=0 GO_BUILD_TAGS=)" && \
+	$(GOCMD) run ./scripts/cloudfreedeps -pass "none::$$none" -pass "aws:aws:$$aws" -pass "gcp:gcp:$$gcp" -pass "azure:azure:$$azure" \
+		-require "aws:github.com/jeremyhahn/go-objstore/pkg/glacier" -require "azure:github.com/jeremyhahn/go-objstore/pkg/azurearchive" && \
+	$(GOCMD) test -count=1 -tags "$$aws" -run '^TestArchiveBackend_' ./pkg/config/ && \
+	$(GOCMD) test -count=1 -tags "$$azure" -run '^TestArchiveBackend_' ./pkg/config/
 
 .PHONY: check-build-tags
 # The -pass / -localpass split is not cosmetic: -pass means CI RUNS IT, and a
@@ -3641,7 +3714,7 @@ lint: lint-pre ## Run linters (naming gate + golangci-lint)
 # 2026-10-16 (load average 70-217): vet-integration 153 s, verify-naming and
 # check-nolint about 1 s each, secure-analyzer-self-test 89 s. secure-analyzer
 # took 616 s, so it is split per tag set; see the times above its targets.
-lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint)
+lint-pre: fmt-check vet-integration verify-naming check-nolint secure-analyzer secure-analyzer-self-test actionlint check-cloud-free ## Run the lint prerequisites (fmt-check, vet-integration, naming, nolint, secure-analyzer, actionlint, cloud-free deps)
 
 .PHONY: actionlint
 # actionlint with shellcheck over the workflows (ci-template v1.21 make lint;
@@ -3661,7 +3734,7 @@ lint-go: ## Run golangci-lint alone (the second half of `make lint`)
 # #3000: CI's Lint job runs this; the vet and secure-analyzer passes of
 # lint-pre run in their own jobs, so `lint-core` plus those jobs run exactly
 # the checks of `make lint`.
-lint-core: fmt-check verify-naming check-nolint actionlint ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
+lint-core: fmt-check verify-naming check-nolint actionlint check-cloud-free ## Run the text checks, actionlint and golangci-lint (the Lint job's part of make lint)
 	$(GOLANGCI_LINT_RECIPE)
 
 # The cgroup v2 file the lint recipe reads its memory cap from; tests point
