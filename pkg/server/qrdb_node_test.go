@@ -263,6 +263,15 @@ func TestEventIngestHost_AdvertisesTheGRPCBindHost(t *testing.T) {
 		cfg.Server.MCP.Enabled = false
 		assert.Equal(t, "0.0.0.0", eventIngestHost(cfg))
 	})
+	t.Run("configured DNS host wins over the bind IP", func(t *testing.T) {
+		cfg := clusterTestConfig()
+		cfg.Server.Host = "node.example.test"
+		cfg.Server.GRPC.Enabled = true
+		cfg.Server.GRPC.BindAddress = "10.9.9.9"
+		cfg.Server.REST.Enabled = false
+		cfg.Server.MCP.Enabled = false
+		assert.Equal(t, "node.example.test", eventIngestHost(cfg))
+	})
 }
 
 func TestEventIngestURL_FormatsTheAuthority(t *testing.T) {

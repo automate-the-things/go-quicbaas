@@ -28,12 +28,28 @@ import (
 // server.host when it is unset. A wildcard host is returned as is: the
 // handler rewrites it per request.
 func eventIngestHost(cfg *config.Config) string {
+	// A configured DNS server.host is what peers resolve and what the
+	// node's certificates name, so it wins over the bind address.
+	if name := configuredPublicName(cfg); name != "" {
+		return name
+	}
 	if cfg.NetworkServing() {
 		if host, _, ok := cfg.Server.NodeListenHost(); ok {
 			return host
 		}
 	}
 	return cfg.Server.ResolveBindHost(strings.TrimSpace(cfg.Server.GRPC.BindAddress))
+}
+
+// configuredPublicName returns the operator-configured server.host when it
+// is a routable DNS name: neither an unroutable placeholder (empty, a
+// wildcard, loopback, localhost) nor an IP literal. Otherwise it returns "".
+func configuredPublicName(cfg *config.Config) string {
+	host := strings.TrimSpace(cfg.Server.Host)
+	if unroutableAdvertisedHost(host) || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
 }
 
 // formatEventIngestURL builds the "https://host:port" URL the REST

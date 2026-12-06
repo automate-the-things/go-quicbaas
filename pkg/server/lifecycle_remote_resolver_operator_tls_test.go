@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,6 +71,62 @@ func TestCentralOAuth2TokenSource_OperatorCertTrusted(t *testing.T) {
 	tok, err := ts.Token(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, "abc.def", tok.AccessToken)
+}
+
+// TestCentralOAuth2TokenSource_OperatorCertServerName pins that a token URL
+// dialling an IP verifies the operator certificate's DNS name when one is
+// set: without serverName the IP is checked against a DNS-only certificate
+// and the handshake fails.
+func TestCentralOAuth2TokenSource_OperatorCertServerName(t *testing.T) {
+	tokenURL, certFile := operatorTokenServer(t)
+	ipURL := strings.Replace(tokenURL, "https://localhost:", "https://127.0.0.1:", 1)
+	require.NotEqual(t, tokenURL, ipURL)
+	cred := &OrchestratorDaemonClient{ClientID: "client-id-1", ClientSecret: "client-secret-1"}
+
+	source := func(serverName string) *centralOAuth2TokenSource {
+		ts := newCentralOAuth2TokenSource(cred, ipURL, certFile)
+		ts.loopback = false
+		ts.ownCA = true
+		ts.operatorCert = true
+		ts.operatorCAFile = certFile
+		ts.serverName = serverName
+		return ts
+	}
+
+	_, err := source("").Token(context.Background())
+	require.Error(t, err, "an IP token URL must not verify against a DNS-only certificate")
+
+	tok, err := source("localhost").Token(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "abc.def", tok.AccessToken)
+}
+
+// TestServer_TokenTrustNamesTheConfiguredHost pins that configureTokenTrust
+// verifies the configured DNS server.host when the operator listener
+// certificate is served and the token URL dials the bind IP.
+func TestServer_TokenTrustNamesTheConfiguredHost(t *testing.T) {
+	srv, cfg := bootedProvenanceServer(t)
+	cfg.Server.REST.Enabled = true
+	cfg.Server.GRPC.Enabled = true
+	cfg.Server.REST.BindAddress = "10.0.0.5"
+	cfg.Server.GRPC.BindAddress = "10.0.0.5"
+	srv.operatorListenerCert = true
+
+	newPool := func() *remoteBackendPool {
+		return newRemoteBackendPool(nil, &OrchestratorDaemonClient{ClientID: "c", ClientSecret: "s"},
+			"https://10.0.0.5:7103/oauth2/token", "/nonexistent/ca.crt", config.SchedulerHostAffinityConfig{}, nil)
+	}
+
+	cfg.Server.Host = "node.example.test"
+	p := newPool()
+	srv.configureTokenTrust(p)
+	assert.Equal(t, "node.example.test", p.tokenServerName)
+	assert.Equal(t, "node.example.test", p.newTokenSource().serverName)
+
+	cfg.Server.Host = ""
+	p = newPool()
+	srv.configureTokenTrust(p)
+	assert.Empty(t, p.tokenServerName, "no explicit host names nothing")
 }
 
 // With no operator CA file the exchange uses the system roots, which do not
