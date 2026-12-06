@@ -2641,6 +2641,55 @@ export interface BarrierUnsealShareResponse {
   complete: boolean;
 }
 
+// BarrierQuorumBeginRequest opens one holder's turn in a barrier quorum round
+// (go-qrdb v0.58.7, POST /v1/barrier/quorum/begin). domain is the key domain
+// whose holders answer the op: "unseal" (unseal, seal, root-token, rekey) or
+// "recovery" (rekey, recover).
+export interface BarrierQuorumBeginRequest {
+  domain: string;
+  op: string;
+  username: string;
+  /** Second factor to challenge; the server picks the holder's default when omitted. */
+  factor?: string;
+}
+
+// BarrierQuorumChallenge is the one-use challenge a quorum begin returns.
+export interface BarrierQuorumChallenge {
+  challenge_id: string;
+  domain: string;
+  op: string;
+  username: string;
+  factor: string;
+  nonce?: string;
+  method_data?: Record<string, string>;
+  expires_at?: string;
+}
+
+// BarrierQuorumSubmitRequest answers a challenge and submits the holder's
+// share (POST /v1/barrier/quorum/submit).
+export interface BarrierQuorumSubmitRequest {
+  domain: string;
+  op: string;
+  username: string;
+  challenge_id: string;
+  factor: string;
+  /** Factor response (base64). */
+  response: string;
+  /** The holder's share (base64). */
+  share: string;
+}
+
+// BarrierQuorumOutcome reports the round's progress after a submit.
+export interface BarrierQuorumOutcome {
+  domain: string;
+  op: string;
+  required: number;
+  submitted: number;
+  complete: boolean;
+  /** One-time root token, set only when a root-token round completes. */
+  root_token?: string;
+}
+
 // BarrierUnsealSharesRequest submits multiple shares in a single call.
 // Mirrors transport.BarrierUnsealSharesRequest.
 export interface BarrierUnsealSharesRequest {

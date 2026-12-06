@@ -52,6 +52,10 @@ import type {
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumSubmitRequest,
+  BarrierQuorumOutcome,
   CeremonyClaimCertBeginRequest,
   CeremonyClaimCertBeginResponse,
   CeremonyClaimCertCompleteRequest,
@@ -907,6 +911,14 @@ export class McpBarrierClient implements BarrierClient {
 
   async unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void> {
     await this.session.callTool<Record<string, unknown>>('qrdb_barrier_shamir_unseal_shares', { shares: req.shares });
+  }
+
+  async quorumBegin(req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> {
+    return this.session.callTool<BarrierQuorumChallenge>('qrdb_barrier_quorum_begin', { ...req });
+  }
+
+  async quorumSubmit(req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> {
+    return this.session.callTool<BarrierQuorumOutcome>('qrdb_barrier_quorum_submit', { ...req });
   }
 
   // Like initializeShamir, the rekey tool reports the new quorum but no shares.
