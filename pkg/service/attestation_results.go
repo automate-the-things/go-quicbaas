@@ -22,11 +22,23 @@ type AttestationResultRecord struct {
 	Subject string `json:"subject"`
 	// Result is the appraisal as AppraiseQuote returned it.
 	Result AttestationResult `json:"result"`
+	// QuoteClock is the TPM clock of the appraised quote. The TPM clock
+	// only moves forward, so a record is never replaced by the appraisal
+	// of an older quote.
+	QuoteClock uint64 `json:"quote_clock,omitempty"`
 }
 
 // ErrAttestationResultsConfig is returned by NewAttestationResults without
 // a store.
 var ErrAttestationResultsConfig = stderrors.New("attestation results: an attestation store is required")
+
+// ErrAttestationResultContended reports that the latest result of an
+// attestation key changed under every conditional write attempt.
+var ErrAttestationResultContended = stderrors.New("attestation results: the latest result kept changing; not recorded")
+
+// maxAttestationResultAttempts bounds the conditional-write retries of
+// recordAttestationResult on an AtomicAttestationStore.
+const maxAttestationResultAttempts = 4
 
 // AttestationResults reads the attestation results the Verifier records in
 // go-qrdb: every AppraiseQuote, and every container attestation, writes the
@@ -99,15 +111,48 @@ func (r *AttestationResults) List(ctx context.Context) ([]AttestationResultRecor
 
 // recordAttestationResult writes result as the latest of the attestation
 // key in akCertificatePEM.
-func recordAttestationResult(ctx context.Context, store AttestationStore, akCertificatePEM []byte, result *AttestationResult) error {
+func recordAttestationResult(ctx context.Context, store AttestationStore, akCertificatePEM []byte, result *AttestationResult, quoteClock uint64) error {
 	prefix, err := attestationPrefix(ctx, attestationResultSegment)
 	if err != nil {
 		return err
 	}
 	subject := AttestationSubject(akCertificatePEM)
-	data, err := json.Marshal(AttestationResultRecord{Subject: subject, Result: *result})
+	key := prefix + subject
+	data, err := json.Marshal(AttestationResultRecord{Subject: subject, Result: *result, QuoteClock: quoteClock})
 	if err != nil {
 		return err
 	}
-	return store.Put(ctx, prefix+subject, data)
+	atomic, isAtomic := store.(AtomicAttestationStore)
+	for attempt := 0; attempt < maxAttestationResultAttempts; attempt++ {
+		existing, found, err := store.Get(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found {
+			var record AttestationResultRecord
+			// A record that does not decode carries no clock to order by,
+			// so it is replaced.
+			if json.Unmarshal(existing, &record) == nil && record.QuoteClock > quoteClock {
+				// The stored verdict comes from a newer quote: a replayed
+				// older quote is appraised but does not replace it.
+				return nil
+			}
+		}
+		if !isAtomic {
+			return store.Put(ctx, key, data)
+		}
+		var stored bool
+		if found {
+			stored, err = atomic.CompareAndSwap(ctx, key, existing, data)
+		} else {
+			stored, err = atomic.PutIfAbsent(ctx, key, data)
+		}
+		if err != nil {
+			return err
+		}
+		if stored {
+			return nil
+		}
+	}
+	return ErrAttestationResultContended
 }

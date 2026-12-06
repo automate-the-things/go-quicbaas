@@ -943,7 +943,7 @@ func (s *attestationService) appraiseQuote(ctx context.Context, req *AppraiseQuo
 	// so a caller holding only a host's public AK certificate cannot
 	// replace that host's report.
 	if quote != nil {
-		if err := recordAttestationResult(ctx, store, req.AKCertificatePEM, result); err != nil {
+		if err := recordAttestationResult(ctx, store, req.AKCertificatePEM, result, quote.Clock.Clock); err != nil {
 			return nil, nil, nil, verifierError(op, errors.ErrUnavailable, err)
 		}
 	}
