@@ -751,6 +751,28 @@ func TestSchedulerServer_UpdateJob(t *testing.T) {
 	}
 }
 
+// An UpdateJob request that omits execute_at passes a zero ExecuteAt to the
+// job service, so a name-only edit neither moves the run time to 1970 nor
+// counts as a run-time change.
+func TestSchedulerServer_UpdateJob_OmittedExecuteAtStaysZero(t *testing.T) {
+	now := time.Now()
+	var got *service.UpdateSchedulerJobRequest
+	mockSvc := &mockSchedulerService{updateJobFunc: func(_ context.Context, req *service.UpdateSchedulerJobRequest) (*service.UpdateSchedulerJobResponse, error) {
+		got = req
+		return &service.UpdateSchedulerJobResponse{
+			Job:       &service.SchedulerJob{ID: req.JobID, Name: req.Name, UpdatedAt: now},
+			Timestamp: now,
+		}, nil
+	}}
+	server := newTestSchedulerServer(mockSvc)
+
+	_, err := server.UpdateJob(context.Background(), &pb.UpdateJobRequest{JobId: 1, Name: "renamed"})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "renamed", got.Name)
+	assert.True(t, got.ExecuteAt.IsZero(), "ExecuteAt = %v, want zero", got.ExecuteAt)
+}
+
 // =============================================================================
 // DeleteJob Tests
 // =============================================================================
