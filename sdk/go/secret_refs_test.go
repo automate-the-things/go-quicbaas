@@ -36,6 +36,8 @@ type secretRefStubClient struct {
 	stored    map[string][]byte
 	ensureReq *secrets.EnsureSecretRequest
 	ensured   []byte
+	// ensureNilResp makes Ensure answer a nil response with no error.
+	ensureNilResp bool
 }
 
 func (s *secretRefStubClient) GetWithBytes(_ context.Context, path, field string, fn func([]byte) error, _ ...secrets.GetOption) error {
@@ -51,6 +53,9 @@ func (s *secretRefStubClient) GetWithBytes(_ context.Context, path, field string
 
 func (s *secretRefStubClient) Ensure(_ context.Context, req *secrets.EnsureSecretRequest) (*secrets.EnsureSecretResponse, error) {
 	s.ensureReq = req
+	if s.ensureNilResp {
+		return nil, nil
+	}
 	return &secrets.EnsureSecretResponse{Path: req.Path, Data: s.ensured}, nil
 }
 
@@ -123,6 +128,32 @@ func TestSecretResolverRegistry_KMSEnsure(t *testing.T) {
 	}
 	if got := v.String(); got != "ZW5zdXJlZA==" {
 		t.Fatalf("value = %q, want %q", got, "ZW5zdXJlZA==")
+	}
+}
+
+// TestSecretResolverRegistry_KMSEnsure_NoDataRefused proves an ensure that
+// answers a nil response, or a response without data, fails the resolve and
+// never yields an empty credential.
+func TestSecretResolverRegistry_KMSEnsure_NoDataRefused(t *testing.T) {
+	cases := map[string]*secretRefStubClient{
+		"nil response": {ensureNilResp: true},
+		"empty data":   {ensured: []byte{}},
+		"nil data":     {},
+	}
+	for name, stub := range cases {
+		t.Run(name, func(t *testing.T) {
+			reg := NewSecretResolverRegistry(stub)
+			v, err := reg.Resolve(context.Background(), "kms://app/token?ensure=true&len=32&enc=base64")
+			if err == nil {
+				t.Fatalf("Resolve succeeded with value %v, want an error", v)
+			}
+			if v != nil {
+				t.Fatalf("Resolve returned value %v alongside error %v, want none", v, err)
+			}
+			if stub.ensureReq == nil {
+				t.Fatal("Ensure was not called")
+			}
+		})
 	}
 }
 
@@ -244,5 +275,35 @@ func TestSecretResolverRegistry_REST_ResolvesOverHTTPS(t *testing.T) {
 	}
 	if v == nil || string(v.Bytes()) != "s3cret" {
 		t.Fatalf("Resolve over https returned %v, want s3cret", v)
+	}
+}
+
+// TestSecretResolverRegistry_REST_EnsureEmptyBodyRefused proves a zero-valued
+// 2xx ensure body ({}) over HTTPS fails the resolve instead of resolving to an
+// empty credential.
+func TestSecretResolverRegistry_REST_EnsureEmptyBodyRefused(t *testing.T) {
+	var ensureCalls int
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		ensureCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(srv.URL, WithREST(), WithAuthToken("t"), WithTLSConfig(stubTLSConfig(t, srv)))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Close()
+	reg := NewSecretResolverRegistry(c.Security().Secrets())
+	v, err := reg.Resolve(context.Background(), "kms://app/token?ensure=true&len=32&enc=base64")
+	if err == nil {
+		t.Fatalf("Resolve of an empty ensure body succeeded with %v, want an error", v)
+	}
+	if v != nil {
+		t.Fatalf("Resolve returned value %v alongside error %v, want none", v, err)
+	}
+	if ensureCalls == 0 {
+		t.Fatal("the ensure endpoint was not called")
 	}
 }
