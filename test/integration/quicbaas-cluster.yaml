@@ -1,7 +1,7 @@
 # QuicBaaS Cluster Integration Test Configuration
 # Minimal config for 3-node Raft cluster tests.
 # Auth and mTLS are disabled so tests can hit the KV API directly
-# without bearer tokens or certificate material.
+# without bearer tokens; the suite still logs in as the fixture admin bound under auth.
 
 logging:
   level: info
@@ -36,10 +36,13 @@ server:
 security:
   tls_enabled: false
 
-# Auth disabled: tests hit KV API without bearer tokens.
+# Auth disabled: tests hit KV API without bearer tokens, but may log in as the fixture admin.
 auth:
   enabled: false
   bootstrap_admin: false
+  # Each node binds the fixture admin certificate (cluster-certs, mounted at
+  # /etc/quicbaas/certs) to the system admin, so the suite can log in as it.
+  bootstrap_admin_piv_cert_path: /etc/quicbaas/certs/admin.crt
 
 # Raft: mTLS enabled (quicraft requires it for multi-node QUIC transport).
 # Per-node node_id, raft_address, join_addresses, and TLS cert paths are
@@ -81,6 +84,21 @@ secrets:
 # IAM disabled: no PIV cert or CA file needed.
 iam:
   enabled: false
+  # The proof acquires a bearer via POST /api/v1/iam/login/piv presenting the
+  # fixture admin client certificate bound under auth above.
+  piv_login:
+    enabled: true
+    ca_file: /etc/quicbaas/certs/ca.crt
+    # The integration fixtures authenticate with ordinary PKI client
+    # certificates: there is no smartcard, so no slot attestation exists to
+    # verify. This is the explicit acknowledgement of that — PIV login proceeds
+    # and the issued token records attest_level=software WITHOUT the
+    # hardware-attested ACR, so nothing is represented as more than it is.
+    #
+    # It must never appear in a deployment configuration. Set
+    # attestation_ca_file to the vendor PIV attestation root instead; see
+    # docs/iam/engineering.md "PIV smartcard attestation".
+    allow_unattested: true
 
 # TimeSeries disabled (not needed for cluster KV tests).
 timeseries:

@@ -422,13 +422,35 @@ func (h *NotificationHub) Run(ctx context.Context) {
 			h.handleDeleteChannel(req)
 
 		case req := <-h.getChannel:
+			h.drainBroadcasts()
 			h.handleGetChannel(req)
 
 		case req := <-h.listChannels:
+			h.drainBroadcasts()
 			h.handleListChannels(req)
 
 		case msg := <-h.broadcast:
 			h.handleBroadcast(msg)
+		}
+	}
+}
+
+// drainBroadcasts applies every broadcast already queued on h.broadcast.
+//
+// Broadcast only enqueues and returns; the channel's MessagesPublished counter
+// moves later, in handleBroadcast. When a stats read (getChannel or
+// listChannels) and an already-accepted broadcast are both ready, Go's select
+// picks between them at random, so without this the read could answer before
+// a publish its caller saw accepted was counted. Called by the Run loop only,
+// at the top of the stats-read arms, so a read sees every publish accepted
+// before it was made.
+func (h *NotificationHub) drainBroadcasts() {
+	for {
+		select {
+		case msg := <-h.broadcast:
+			h.handleBroadcast(msg)
+		default:
+			return
 		}
 	}
 }
