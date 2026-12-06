@@ -616,6 +616,13 @@ func (h *IAMHandler) AssignRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The route permission reads the token's claims; recheck the caller's
+	// stored grants so a role revoked after the token was minted no longer
+	// assigns roles.
+	if !h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleAssignmentAction) {
+		return
+	}
+
 	// Assign role
 	if err := store.AssignRole(ctx, tenantID, userID, req.RoleID); err != nil {
 		h.server.handleServiceError(w, r, err)
@@ -668,6 +675,11 @@ func (h *IAMHandler) RevokeRole(w http.ResponseWriter, r *http.Request) {
 	if store == nil {
 		RespondIAMError(w, r, http.StatusInternalServerError,
 			NewIAMAPIError(ErrInternalError, "identity store not initialized"))
+		return
+	}
+
+	// Recheck the caller's stored grants, as AssignRole does.
+	if !h.authorizeUserWrite(w, r, tenantID, roleAssignmentResource, roleUnassignmentAction) {
 		return
 	}
 
