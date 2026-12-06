@@ -47,6 +47,61 @@ func TestAttestationResults_RecordsEveryAppraisal(t *testing.T) {
 }
 
 // failingPutStore fails every write.
+// TestAttestationResults_ReplayedOlderQuoteDoesNotReplaceLatest: the TPM
+// clock only moves forward, so a passing quote replayed after a newer
+// failing one is appraised but leaves the failure as the latest verdict.
+func TestAttestationResults_ReplayedOlderQuoteDoesNotReplaceLatest(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	results, err := NewAttestationResults(w.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appraiseAt := func(pcrs map[uint32][]byte, nonce []byte, clock uint64) *AttestationResult {
+		t.Helper()
+		quote, err := attestationtest.SignQuoteAt(w.ak, pcrs, nonce, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := w.svc.AppraiseQuote(w.ctx, &AppraiseQuoteRequest{
+			AKCertificatePEM: w.ak.CertificatePEM(),
+			Quote:            quote.Attest,
+			Signature:        quote.Signature,
+			Nonce:            nonce,
+			PCRs:             pcrs,
+			ReferenceValues:  "golden",
+		})
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	tampered := attestationtest.PCRValues(0, 4, 7)
+	tampered[4] = attestationtest.PCRValues(9)[9]
+	if r := appraiseAt(tampered, []byte("newer"), 200); r.Verified {
+		t.Fatalf("tampered quote verified: %+v", r)
+	}
+	if r := appraiseAt(w.pcrs, []byte("older"), 100); !r.Verified {
+		t.Fatalf("replayed genuine quote did not verify: %+v", r)
+	}
+	rec, found, err := results.Latest(w.ctx, w.ak.CertificatePEM())
+	if err != nil || !found {
+		t.Fatalf("Latest: found=%v err=%v", found, err)
+	}
+	if rec.Result.Verified || !rec.Result.CryptographicFailure || rec.QuoteClock != 200 {
+		t.Fatalf("a replayed older quote replaced the latest verdict: clock=%d %+v", rec.QuoteClock, rec.Result)
+	}
+
+	// A newer quote still replaces it.
+	if r := appraiseAt(w.pcrs, []byte("newest"), 300); !r.Verified {
+		t.Fatalf("newer genuine quote did not verify: %+v", r)
+	}
+	if rec, _, _ = results.Latest(w.ctx, w.ak.CertificatePEM()); !rec.Result.Verified || rec.QuoteClock != 300 {
+		t.Fatalf("a newer quote did not replace the latest verdict: clock=%d %+v", rec.QuoteClock, rec.Result)
+	}
+}
+
 type failingPutStore struct{ AttestationStore }
 
 func (failingPutStore) Put(context.Context, string, []byte) error { return errUnavailableStore }
