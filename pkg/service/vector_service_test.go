@@ -1932,6 +1932,67 @@ func TestRebuildIndex_Synchronous(t *testing.T) {
 	assert.True(t, resp.Success)
 }
 
+// TestRebuildIndex_DeleteNamespaceBeforeScanAbortsJob covers the window
+// between the accepted async response and the scan: the replay log already
+// exists, so a DeleteNamespace there aborts the job, and the rebuilt index of
+// the deleted namespace is never published.
+func TestRebuildIndex_DeleteNamespaceBeforeScanAbortsJob(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, nil
+	}
+	rebuilt := newVecMockVectorIndex()
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	svc.indexFactory = &vecMockVectorIndexFactory{createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return rebuilt, nil
+	}}
+	ctx := tenantctx.WithSystem(context.Background())
+	key := vectorIndexKey("", "test-ns")
+
+	resp, err := svc.RebuildIndex(ctx, &RebuildIndexRequest{Namespace: "test-ns", Async: true})
+	require.NoError(t, err)
+	require.Equal(t, "in_progress", resp.Status)
+
+	svc.indexMu.RLock()
+	logs := len(svc.rebuildLogs[key])
+	svc.indexMu.RUnlock()
+	require.Equal(t, 1, logs, "the replay log exists when RebuildIndex returns")
+
+	_, err = svc.DeleteNamespace(ctx, &DeleteNamespaceRequest{Namespace: "test-ns"})
+	require.NoError(t, err)
+	<-entered
+	close(release)
+
+	svc.jobMu.RLock()
+	job := svc.rebuildJobs[resp.JobID]
+	svc.jobMu.RUnlock()
+	require.NotNil(t, job)
+	require.Eventually(t, func() bool {
+		job.mu.RLock()
+		defer job.mu.RUnlock()
+		return !job.InProgress
+	}, 5*time.Second, 5*time.Millisecond)
+
+	job.mu.RLock()
+	jobErr := job.Error
+	job.mu.RUnlock()
+	assert.ErrorIs(t, jobErr, errVectorNamespaceDeletedDuringRebuild)
+	svc.indexMu.RLock()
+	published, ok := svc.indexes[key]
+	remaining := len(svc.rebuildLogs[key])
+	svc.indexMu.RUnlock()
+	if ok {
+		assert.NotSame(t, rebuilt, published, "the deleted namespace's rebuild is not published")
+	}
+	assert.Zero(t, remaining, "the job drops its replay log")
+}
+
 func TestRebuildIndex_Asynchronous(t *testing.T) {
 	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
 	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
