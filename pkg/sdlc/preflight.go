@@ -14,7 +14,9 @@
 package sdlc
 
 import (
+	"errors"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -223,10 +225,44 @@ func (p *preflight) verifyBranch(root string) error {
 func WorkspaceUnfitParkReason(set prompts.Renderer, fault error) (string, error) {
 	detail := "the workspace was refused before anything was prompted"
 	if fault != nil {
-		detail = fault.Error()
+		detail = publicWorkspaceFault(fault)
 	}
 	return ComposeBlockedReason(UnblockCondition{Kind: UnblockOperatorRepair},
 		set.MustRender("workspace_unfit", prompts.Vars{"fault": detail}))
+}
+
+// checkoutSubcommands are the git subcommands a checkout runs, which a park
+// may name.
+var checkoutSubcommands = map[string]bool{
+	"clone": true, "fetch": true, "checkout": true, "rev-parse": true, "init": true,
+	"remote": true, "config": true, "reset": true, "submodule": true, "worktree": true,
+	"ls-remote": true, "switch": true,
+}
+
+// publicWorkspaceFault is what a park may say about a workspace fault. A git
+// command's output can carry anything its remote printed, so it is never
+// published: it stays on the job's audit trail (public_reason.go, ruling 189).
+// A *CheckoutCommandError is named by its git subcommand and exit status; any
+// other fault answers its own Error().
+func publicWorkspaceFault(fault error) string {
+	var cmdErr *CheckoutCommandError
+	if !errors.As(fault, &cmdErr) {
+		return fault.Error()
+	}
+	// Command starts with configuration flags (-c, -C and their values,
+	// which may hold spaces), so the subcommand is the first known one.
+	// It and its arguments name the repository an operator must fix;
+	// the flags before it are dropped.
+	command := "git"
+	fields := strings.Fields(cmdErr.Command)
+	for i, field := range fields {
+		if checkoutSubcommands[field] {
+			command = "git " + strings.Join(fields[i:], " ")
+			break
+		}
+	}
+	return "the checkout's " + command + " exited " + strconv.Itoa(cmdErr.ExitCode) +
+		"; what git printed is on the job's audit trail"
 }
 
 // displayOrigin renders a repository's origin for a person, including the case

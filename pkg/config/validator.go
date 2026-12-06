@@ -888,9 +888,10 @@ func Validate(cfg *Config) error {
 // validateSDLCPublicURL refuses a node that could onboard a project into the
 // void.
 //
-// Onboarding provisions a forge webhook pointing at this node's public
-// origin. An absent or malformed one is refused AT LOAD rather than at the
-// first onboarding, because the alternative is twenty-eight repositories
+// The value is OPTIONAL: an empty one means this node takes no webhook
+// deliveries, and only poll-only bindings onboard on it (go-quicbaas#2225).
+// A non-empty but malformed one is refused AT LOAD rather than at the first
+// onboarding, because the alternative is twenty-eight repositories
 // configured to deliver somewhere that does not answer, each reported
 // provisioned.
 func (v *Validator) validateSDLCPublicURL(public string) {
@@ -905,12 +906,13 @@ func (v *Validator) validateSDLCPublicURL(public string) {
 // drift test pin it against the module's own refusal
 // (sdlc.NormalizeWebhookPublicURL). pkg/config cannot import pkg/sdlc, so the
 // rule is stated twice and the drift test is what keeps the two the same.
+//
+// An empty (all-space) value is valid: it means the node takes no webhook
+// deliveries, so only poll-only bindings onboard (go-quicbaas#2225).
 func ValidateSDLCWebhookPublicURL(public string) error {
 	trimmed := strings.TrimSpace(public)
 	if trimmed == "" {
-		return &SDLCWebhookPublicURLError{
-			Reason: "required when the module is enabled; onboarding provisions forge webhooks pointing at this node, and it cannot guess the node's public origin",
-		}
+		return nil
 	}
 	parsed, err := url.Parse(trimmed)
 	switch {
@@ -964,11 +966,6 @@ func (v *Validator) validateSDLC(cfg *SDLCConfig) {
 		v.addError("sdlc.webhook.max_body", "must be positive; verification buffers the whole body, so an unbounded one is an unauthenticated memory sink")
 	}
 	v.validateSDLCPublicURL(cfg.Webhook.PublicURL)
-	for i, command := range cfg.VerificationCommands {
-		if strings.TrimSpace(command) == "" {
-			v.addError("sdlc.verification_commands["+strconv.Itoa(i)+"]", "must not be empty; an empty criterion runs the empty command")
-		}
-	}
 	for i, host := range cfg.RepoHosts {
 		if strings.TrimSpace(host) == "" {
 			v.addError("sdlc.repo_hosts["+strconv.Itoa(i)+"]", "must not be empty; an empty entry matches no host and hides a typo")
@@ -1084,6 +1081,70 @@ func (v *Validator) validateSDLCForge(cfg *SDLCForge) {
 	for _, field := range fields {
 		if field.negative {
 			v.addError(field.key, "must not be negative; zero takes the default")
+		}
+	}
+	for forgeType, command := range cfg.TokenCommands {
+		v.validateSDLCForgeTokenCommand("sdlc.forge.token_commands."+forgeType, forgeType, command)
+	}
+}
+
+// sdlcTokenCommandForgeTypes are the forge types a token command may serve.
+var sdlcTokenCommandForgeTypes = map[string]bool{"github": true, "gitea": true}
+
+func (v *Validator) validateSDLCForgeTokenCommand(key, forgeType string, cmd SDLCForgeTokenCommand) {
+	if !sdlcTokenCommandForgeTypes[forgeType] {
+		v.addError(key, "is not a forge type with a token command; use github or gitea")
+		return
+	}
+	switch {
+	case len(cmd.Argv) == 0 || cmd.Argv[0] == "":
+		v.addError(key+".argv", "must name a command")
+	case !filepath.IsAbs(cmd.Argv[0]):
+		v.addError(key+".argv", "must start with an absolute path; no shell runs it")
+	}
+	if cmd.RefreshBefore < 0 {
+		v.addError(key+".refresh_before", "must not be negative; zero takes 5m")
+	}
+	if cmd.Timeout < 0 {
+		v.addError(key+".timeout", "must not be negative; zero takes 30s")
+	}
+	v.validateSDLCForgeTokenGrants(key+".grants", cmd.Grants)
+	if len(cmd.AllowedBaseURLs) == 0 {
+		v.addError(key+".allowed_base_urls", "must name the forge API origins the command may be run for")
+	}
+	for _, raw := range cmd.AllowedBaseURLs {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" ||
+			u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			v.addError(key+".allowed_base_urls", "must hold absolute http(s) URLs with no credentials, query or fragment")
+			return
+		}
+	}
+}
+
+// validateSDLCForgeTokenGrants requires at least one grant, each naming a
+// tenant and at least one "owner/repo" or "owner/*" repository. The rule
+// matches sdlc.ValidForgeTokenGrantRepo, which the service applies.
+func (v *Validator) validateSDLCForgeTokenGrants(key string, grants []SDLCForgeTokenGrant) {
+	if len(grants) == 0 {
+		v.addError(key, "must name the tenants and repositories the node's forge token may serve")
+		return
+	}
+	for i, grant := range grants {
+		gkey := fmt.Sprintf("%s[%d]", key, i)
+		if strings.TrimSpace(grant.Tenant) == "" {
+			v.addError(gkey+".tenant", "must name a tenant")
+		}
+		if len(grant.Repositories) == 0 {
+			v.addError(gkey+".repositories", "must name at least one owner/repo or owner/*")
+		}
+		for _, repo := range grant.Repositories {
+			owner, name, ok := strings.Cut(repo, "/")
+			if !ok || owner == "" || owner == "*" || name == "" || strings.Contains(name, "/") ||
+				strings.TrimSpace(repo) != repo {
+				v.addError(gkey+".repositories", "must hold owner/repo or owner/* names")
+				break
+			}
 		}
 	}
 }

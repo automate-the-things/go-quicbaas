@@ -1394,3 +1394,41 @@ func TestLockSessionTurn_ManySessionsLeaveNoEntries(t *testing.T) {
 		t.Fatalf("entries after 100 sessions = %d, want 0", got)
 	}
 }
+
+func TestLockSessionTurn_AQueuedTurnWaitsOnTheSameLock(t *testing.T) {
+	s := &agentServiceImpl{}
+	unlockHolder, err := s.lockSessionTurn(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("lock holder: %v", err)
+	}
+	acquired := make(chan func(), 1)
+	go func() {
+		unlock, err := s.lockSessionTurn(context.Background(), "s1")
+		if err != nil {
+			t.Errorf("lock waiter: %v", err)
+			close(acquired)
+			return
+		}
+		acquired <- unlock
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("the queued turn acquired the lock while another turn held it")
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlockHolder()
+	var unlockWaiter func()
+	select {
+	case unlockWaiter = <-acquired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the queued turn did not acquire the lock after the holder released it")
+	}
+	if unlockWaiter == nil {
+		t.FailNow()
+	}
+	unlockWaiter()
+	unlockWaiter() // a second call must not release twice
+	if n := s.turnLocks.size(); n != 0 {
+		t.Fatalf("turn locks kept after every turn ended: got %d, want 0", n)
+	}
+}

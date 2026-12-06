@@ -100,6 +100,14 @@ func (k *taskFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte)
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
 }
 
+// CompareAndSwap is the record write, so putErr fails it as it fails Put.
+func (k *taskFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.putErr != nil {
+		return false, k.putErr
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *taskFaultKV) Put(ctx context.Context, key string, value []byte) error {
 	if k.putErr != nil {
 		return k.putErr
@@ -1013,6 +1021,56 @@ func TestTaskStore_ArtifactOffload(t *testing.T) {
 	}
 	if len(keys) != 0 {
 		t.Fatalf("expected offloaded payloads to be reclaimed, got %v", keys)
+	}
+}
+
+// TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload: a submission
+// that loses the task record's compare-and-swap writes its payload under its
+// own nonce key and removes it again, so the payload the committed record
+// points at is never replaced and no orphan payload is left behind.
+func TestTaskStore_ArtifactResubmissionKeepsTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	const tenantID, taskID = "ten", "task-lost-swap"
+	kv := NewMemoryTaskKV()
+	winner := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, winner, tenantID, taskID)
+
+	payloadA := strings.Repeat("a", 64)
+	if err := winner.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadA)},
+	}); err != nil {
+		t.Fatalf("SubmitTaskArtifacts(A): %v", err)
+	}
+
+	loser := NewTaskStore(&lostSwapKV{createOnlyKV{KVStore: kv}}, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	payloadB := strings.Repeat("b", 64)
+	err := loser.SubmitTaskArtifacts(ctx, tenantID, taskID, []Artifact{
+		{Kind: ArtifactKindInline, Name: "big", Content: []byte(payloadB)},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("a submission that loses the swap must be a conflict: got %v", err)
+	}
+
+	committed, err := winner.GetTaskArtifact(ctx, tenantID, taskID, "big")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(committed.Content) != payloadA {
+		t.Fatalf("committed payload = %q, want %q", committed.Content, payloadA)
+	}
+
+	prefix, err := taskArtifactPrefix(tenantID, taskID)
+	if err != nil {
+		t.Fatalf("taskArtifactPrefix: %v", err)
+	}
+	keys, err := kv.List(ctx, prefix)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committed.Ref.Path {
+		t.Fatalf("payload keys = %v, want only the committed %q", keys, committed.Ref.Path)
 	}
 }
 
@@ -2992,6 +3050,10 @@ type sourceTakeoverFaultKV struct {
 
 func (k *sourceTakeoverFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
+}
+
+func (k *sourceTakeoverFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
 }
 
 func (k *sourceTakeoverFaultKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
