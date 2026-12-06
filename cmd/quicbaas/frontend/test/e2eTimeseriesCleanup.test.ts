@@ -7,7 +7,7 @@
  * or 404) must fail the cleanup instead of leaving the series behind.
  */
 import { describe, it, expect } from 'vitest';
-import { deleteSeries } from './e2e/fixtures/timeseries_cleanup.ts';
+import { cleanupSeriesIfWritten, deleteSeries } from './e2e/fixtures/timeseries_cleanup.ts';
 
 const URL = 'https://node.test/api/v1/timeseries/series';
 
@@ -46,5 +46,25 @@ describe('deleteSeries', () => {
   it('resolves when the series is already gone (404)', async () => {
     const { fn } = stubFetch(404);
     await expect(deleteSeries(URL, 'm1', fn)).resolves.toBeUndefined();
+  });
+});
+
+describe('cleanupSeriesIfWritten', () => {
+  it('sends nothing when no write may have created the series', async () => {
+    const { calls, fn } = stubFetch(501);
+    await expect(cleanupSeriesIfWritten(false, URL, 'm1', fn)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('rejects when a write may have happened and the delete answers 501', async () => {
+    const { fn } = stubFetch(501);
+    await expect(cleanupSeriesIfWritten(true, URL, 'm1', fn)).rejects.toThrow(/m1.*501/);
+  });
+
+  it('deletes once when a write may have happened', async () => {
+    const { calls, fn } = stubFetch(200);
+    await expect(cleanupSeriesIfWritten(true, URL, 'm1', fn)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.method).toBe('DELETE');
   });
 });

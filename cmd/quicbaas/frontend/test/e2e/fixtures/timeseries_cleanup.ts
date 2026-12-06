@@ -21,3 +21,19 @@ export async function deleteSeries(
     throw new Error(`delete series ${metric} answered ${del.status}`);
   }
 }
+
+/**
+ * cleanupSeriesIfWritten deletes the series only when a write may have
+ * created it. When nothing was written (every test took the gated branch,
+ * so the daemon may lack time-series and answer the DELETE 501) it returns
+ * without a request; otherwise it awaits the strict deleteSeries.
+ */
+export async function cleanupSeriesIfWritten(
+  mayHaveWritten: boolean,
+  url: string,
+  metric: string,
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>,
+): Promise<void> {
+  if (!mayHaveWritten) return;
+  await deleteSeries(url, metric, fetchFn);
+}

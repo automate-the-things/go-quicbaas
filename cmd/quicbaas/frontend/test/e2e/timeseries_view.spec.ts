@@ -47,7 +47,7 @@
  */
 import { test, expect, type Page, type Response } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
-import { deleteSeries } from './fixtures/timeseries_cleanup.ts';
+import { cleanupSeriesIfWritten } from './fixtures/timeseries_cleanup.ts';
 import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, SUBSYSTEM_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
@@ -79,6 +79,11 @@ let gated: boolean | null = null;
 let refused = false;
 // Epoch milliseconds of the write in test 4; test 5 queries a window around it.
 let writtenAt = 0;
+// Set just before test 4 clicks Write: only that click can create the series.
+// While it stays false (every test gated, or test 4 never reached the click)
+// the teardown skips the DELETE, which a daemon without time-series would
+// answer 501.
+let mayHaveWritten = false;
 const UNWRITTEN_METRIC = `e2e-ts-unwritten-${TS}`;
 
 // localMinute formats a time as the `YYYY-MM-DDTHH:mm` value a
@@ -142,7 +147,7 @@ async function openWriteDialog(page: Page) {
 }
 
 async function cleanupSeries(): Promise<void> {
-  await deleteSeries(SERIES_URL, METRIC, authFetch);
+  await cleanupSeriesIfWritten(mayHaveWritten, SERIES_URL, METRIC, authFetch);
 }
 
 // ---------------------------------------------------------------------------
@@ -210,6 +215,7 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await dialog.getByPlaceholder('e.g. {"host":"web-01"}').fill(TAGS);
     const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/write'));
     writtenAt = Date.now();
+    mayHaveWritten = true;
     await dialog.getByRole('button', { name: 'Write', exact: true }).click();
     const resp = await answer;
 
