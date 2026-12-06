@@ -177,15 +177,17 @@ func (v *qrdbMembershipView) NewNodeAdvertiser(self QRDBRaftMember, cfg QRDBAdve
 // the bearer client over gRPC and Unix with a token, and an InvalidInput
 // refusal over a transport that cannot carry the token.
 func (c *client) qrdbClusterSubClient(op string) (*QRDBClient, error) {
+	// Refuse an uncarried credential before connecting, so an unreachable
+	// endpoint cannot mask the refusal with a connect error.
+	if c.qrdbNeedsBearer() && !qrdbSubClientSpeaksGRPC(c.opts.transportType) {
+		return nil, errQRDBBearerUncarried(op)
+	}
 	qrdbClient, err := c.qrdbClient()
 	if err != nil {
 		return nil, err
 	}
 	if !c.qrdbNeedsBearer() {
 		return qrdbClient, nil
-	}
-	if !qrdbSubClientSpeaksGRPC(c.opts.transportType) {
-		return nil, errQRDBBearerUncarried(op)
 	}
 	if c.opts.authToken == "" {
 		// MCP credentials apply to the MCP transport only; gRPC and Unix
@@ -220,15 +222,16 @@ func errQRDBBearerUncarried(op string) error {
 // active qrdb transport does not implement the rebalance service, and on the
 // in-process WithEmbeddedQRDB path when QRDBEmbeddedServicers.Rebalance is nil.
 func (c *client) QRDBRebalance() (QRDBRebalanceClient, error) {
+	// Refused before connecting, as in qrdbClusterSubClient.
+	if c.qrdbNeedsBearer() && !qrdbSubClientSpeaksGRPC(c.opts.transportType) {
+		return nil, errQRDBBearerUncarried("QRDBRebalance")
+	}
 	qrdbClient, err := c.qrdbClient()
 	if err != nil {
 		return nil, err
 	}
 	if c.opts != nil && c.opts.embeddedQRDB != nil && c.opts.embeddedQRDB.Rebalance == nil {
 		return nil, sdkerrors.NewQRDBRebalanceUnsupported("QRDBRebalance")
-	}
-	if c.qrdbNeedsBearer() && !qrdbSubClientSpeaksGRPC(c.opts.transportType) {
-		return nil, errQRDBBearerUncarried("QRDBRebalance")
 	}
 	rc := qrdbClient.Rebalance()
 	if rc == nil {
