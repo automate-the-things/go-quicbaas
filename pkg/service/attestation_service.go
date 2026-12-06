@@ -608,11 +608,12 @@ func (s *attestationService) AttestContainer(ctx context.Context, req *AttestCon
 	// The measurement log is node-wide: it records every launch on the
 	// node, for every tenant (image, digest, policy and trust label), and
 	// its hash chain forbids filtering or redacting entries. Handing it to
-	// a tenant caller would disclose other tenants' workloads, so a tenant
-	// gets the response without it; platform and system callers keep it.
+	// any caller but the platform would disclose other tenants' workloads,
+	// so only a caller bound to the system tenant keeps it: a tenant, an
+	// identity-only or an unbound caller gets the response without it.
 	// Server-side appraisal reads the host evidence, not this response, so
 	// no check is lost. The attestor's value is copied, never mutated.
-	if tenantID, ok := tenantctx.Lookup(ctx); ok && !tenantctx.IsSystem(tenantID) {
+	if tenantID, err := tenantctx.FromContext(ctx, "AttestationService.AttestContainer"); err != nil || !tenantctx.IsSystem(tenantID) {
 		out := *resp
 		out.MeasurementLog = nil
 		resp = &out
