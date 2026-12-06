@@ -105,18 +105,18 @@ func TestVerifyPSSSignatureDER(t *testing.T) {
 
 	t.Run("PSSMessage", func(t *testing.T) {
 		sig := pssSign(t, digest[:])
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, sig))
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, "", sig))
+		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, sig))
+		require.NoError(t, verifyPSSSignatureDER(der, msg, false, "", 0, sig))
 	})
 
 	t.Run("PSSPreHashed", func(t *testing.T) {
 		sig := pssSign(t, digest[:])
-		require.NoError(t, verifyPSSSignatureDER(der, digest[:], true, service.HashAlgSHA256, sig))
+		require.NoError(t, verifyPSSSignatureDER(der, digest[:], true, service.HashAlgSHA256, 0, sig))
 	})
 
 	t.Run("RefusesPKCS1v15", func(t *testing.T) {
 		sig := pkcs1Sign(t, digest[:])
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, sig))
+		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, sig))
 	})
 
 	t.Run("RefusesECDSAKey", func(t *testing.T) {
@@ -124,11 +124,25 @@ func TestVerifyPSSSignatureDER(t *testing.T) {
 		require.NoError(t, err)
 		ecDER, err := x509.MarshalPKIXPublicKey(&ek.PublicKey)
 		require.NoError(t, err)
-		assert.Error(t, verifyPSSSignatureDER(ecDER, msg, false, service.HashAlgSHA256, pssSign(t, digest[:])))
+		assert.Error(t, verifyPSSSignatureDER(ecDER, msg, false, service.HashAlgSHA256, 0, pssSign(t, digest[:])))
+	})
+
+	t.Run("EnforcesRequestedSaltLength", func(t *testing.T) {
+		k, _ := pssKey(t)
+		salt32, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: 32})
+		require.NoError(t, err)
+		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 20, salt32), "wire salt 20")
+		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 32, salt32))
+		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, service.PSSSaltLengthAuto, salt32))
+
+		salt20, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: 20})
+		require.NoError(t, err)
+		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, salt20), "wire 0 is a salt equal to the hash")
+		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, pssSign(t, digest[:])))
 	})
 
 	t.Run("RefusesSHA3", func(t *testing.T) {
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgorithm("SHA3-256"), pssSign(t, digest[:])))
+		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgorithm("SHA3-256"), 0, pssSign(t, digest[:])))
 	})
 }
 

@@ -87,7 +87,7 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 				Err:  fmt.Errorf("public key lookup for RSA-PSS verification: %w", err),
 			}
 		}
-		if err := verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, pbResp.Signature); err != nil {
+		if err := verifyPSSSignature(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, req.PSSSaltLength, pbResp.Signature); err != nil {
 			return nil, &errors.QBError{
 				Code: errors.ErrInternal,
 				Op:   "Client.KMSSign",
@@ -109,7 +109,7 @@ func (c *Client) KMSSign(ctx context.Context, req *service.SignRequest) (*servic
 // length) over message by the PKIX DER public key der. message is the digest
 // itself when preHashed; otherwise it is hashed with hash (empty means
 // SHA256). Only SHA256, SHA384 and SHA512 are accepted.
-func verifyPSSSignature(der, message []byte, preHashed bool, hash service.HashAlgorithm, sig []byte) error {
+func verifyPSSSignature(der, message []byte, preHashed bool, hash service.HashAlgorithm, saltLength int, sig []byte) error {
 	parsed, err := x509.ParsePKIXPublicKey(der)
 	if err != nil {
 		return err
@@ -135,7 +135,9 @@ func verifyPSSSignature(der, message []byte, preHashed bool, hash service.HashAl
 		hasher.Write(message)
 		digest = hasher.Sum(nil)
 	}
-	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
+	// saltLength is the wire value the request asked for; the signature must
+	// carry it.
+	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: service.PSSVerifySaltLength(saltLength), Hash: h})
 }
 
 // KMSVerify verifies a digital signature against data using a named key.

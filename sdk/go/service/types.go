@@ -684,6 +684,11 @@ const (
 // the RSA-PSS salt length.
 const PSSSaltLengthAuto = pkgservice.PSSSaltLengthAuto
 
+// PSSVerifySaltLength maps a wire PSSSaltLength to the rsa.PSSOptions salt
+// length that verifies a signature made with it (see
+// pkgservice.PSSVerifySaltLength).
+func PSSVerifySaltLength(wire int) int { return pkgservice.PSSVerifySaltLength(wire) }
+
 // HashAlgorithm constants.
 const (
 	HashAlgSHA256     = pkgservice.HashAlgSHA256

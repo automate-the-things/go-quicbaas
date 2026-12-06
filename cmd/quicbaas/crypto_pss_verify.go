@@ -33,7 +33,7 @@ import (
 // by the PKIX DER public key der. The hash is SHA256 when empty; SHA384 and
 // SHA512 are accepted and any other hash is an error. message is hashed
 // first unless preHashed. The salt length is auto-detected.
-func verifyPSSSignatureDER(der, message []byte, preHashed bool, hash service.HashAlgorithm, sig []byte) error {
+func verifyPSSSignatureDER(der, message []byte, preHashed bool, hash service.HashAlgorithm, saltLength int, sig []byte) error {
 	parsed, err := x509.ParsePKIXPublicKey(der)
 	if err != nil {
 		return err
@@ -59,7 +59,9 @@ func verifyPSSSignatureDER(der, message []byte, preHashed bool, hash service.Has
 		hasher.Write(message)
 		digest = hasher.Sum(nil)
 	}
-	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
+	// saltLength is the wire value the request asked for; the signature must
+	// carry it.
+	return rsa.VerifyPSS(pub, h, digest, sig, &rsa.PSSOptions{SaltLength: service.PSSVerifySaltLength(saltLength), Hash: h})
 }
 
 // checkPSSReply refuses a sign reply to an RSA-PSS request unless it is an
@@ -87,7 +89,7 @@ func checkPSSReply(ctx context.Context, tr quicbaas.Transport, op string, req *s
 	if err != nil {
 		return fmt.Errorf("%s: public key lookup for RSA-PSS verification: %w", op, err)
 	}
-	if err := verifyPSSSignatureDER(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, resp.Signature); err != nil {
+	if err := verifyPSSSignatureDER(pub.PublicKey, req.Message, req.PreHashed, req.HashAlgorithm, req.PSSSaltLength, resp.Signature); err != nil {
 		return sdkerrors.NewInternal(op, "server did not return an RSA-PSS signature: "+err.Error())
 	}
 	return nil

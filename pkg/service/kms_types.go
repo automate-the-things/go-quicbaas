@@ -16,6 +16,7 @@
 package service
 
 import (
+	"crypto/rsa"
 	"time"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -1530,6 +1531,23 @@ const (
 
 // PSSSaltLengthAuto as SignRequest.PSSSaltLength lets the signer choose the RSA-PSS salt length (crypto/rsa PSSSaltLengthAuto; capped at the hash length in FIPS mode).
 const PSSSaltLengthAuto = -1
+
+// PSSVerifySaltLength maps a wire SignRequest.PSSSaltLength to the
+// rsa.PSSOptions.SaltLength that verifies a signature made with it. The
+// crypto/rsa constants are the reverse of the wire values (rsa.PSSSaltLengthAuto
+// is 0 and rsa.PSSSaltLengthEqualsHash is -1), so the value is mapped, never
+// passed through: 0 is a salt equal to the hash length, PSSSaltLengthAuto (-1)
+// accepts any salt length, and n > 0 is exactly n bytes.
+func PSSVerifySaltLength(wire int) int {
+	switch {
+	case wire == 0:
+		return rsa.PSSSaltLengthEqualsHash
+	case wire == PSSSaltLengthAuto:
+		return rsa.PSSSaltLengthAuto
+	default:
+		return wire
+	}
+}
 
 // SignResponse returns the signature.
 type SignResponse struct {

@@ -679,6 +679,33 @@ func TestClient_Sign_PSSVerifiedAtReportedVersion(t *testing.T) {
 	}
 }
 
+// TestClient_Sign_PSSRefusesWrongSaltLength: a PSS reply whose salt length
+// differs from the requested one is refused, even though it verifies with an
+// auto salt length.
+func TestClient_Sign_PSSRefusesWrongSaltLength(t *testing.T) {
+	key := pssTestKey(t)
+	mockT := &mockTransport{
+		requestFn: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+			if service == "quicbaas.KMS" && method == "GetPublicKey" {
+				return pssPublicKeyReply(t, key, 1), nil
+			}
+			r := req.(*svc.SignRequest)
+			h, digest := pssDigest(t, r.HashAlgorithm, r.Message)
+			sig, err := rsa.SignPSS(rand.Reader, key, h, digest, &rsa.PSSOptions{SaltLength: 32})
+			if err != nil {
+				t.Fatalf("SignPSS: %v", err)
+			}
+			return &SignResponse{Signature: sig, KeyVersion: 1}, nil
+		},
+	}
+	resp, err := NewClient(mockT).Sign(context.Background(), &SignRequest{
+		KeyID: "k", Data: []byte("payload"), HashAlg: HashSHA256, Padding: svc.SignaturePaddingPSS, PSSSaltLength: 20,
+	})
+	if err == nil {
+		t.Fatalf("Sign accepted a 32-byte salt for a 20-byte request: %+v", resp)
+	}
+}
+
 // TestClient_Sign_MapResponse proves Sign decodes the generic map the MCP
 // transport returns, with the signature base64-encoded.
 func TestClient_Sign_MapResponse(t *testing.T) {

@@ -547,7 +547,9 @@ func (c *client) verifyPSSReply(ctx context.Context, req *SignRequest, out *Sign
 		hasher.Write(req.Data)
 		digest = hasher.Sum(nil)
 	}
-	return rsa.VerifyPSS(pub, h, digest, out.Signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: h})
+	// The signature must carry the salt length the request asked for.
+	return rsa.VerifyPSS(pub, h, digest, out.Signature,
+		&rsa.PSSOptions{SaltLength: service.PSSVerifySaltLength(req.PSSSaltLength), Hash: h})
 }
 
 // Verify verifies a signature using the specified key.

@@ -37,34 +37,51 @@ func TestVerifyPSSSignature(t *testing.T) {
 
 	t.Run("SHA256 message", func(t *testing.T) {
 		sum := sha256.Sum256(message)
-		pss, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], nil)
+		pss, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 		require.NoError(t, err)
-		require.NoError(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, pss))
-		require.NoError(t, verifyPSSSignature(der, message, false, "", pss), "empty hash means SHA256")
+		require.NoError(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 0, pss))
+		require.NoError(t, verifyPSSSignature(der, message, false, "", 0, pss), "empty hash means SHA256")
 
 		v15, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		require.NoError(t, err)
-		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, v15))
+		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 0, v15))
 	})
 
 	t.Run("pre-hashed SHA512", func(t *testing.T) {
 		sum := sha512.Sum512(message)
 		pss, err := rsa.SignPSS(rand.Reader, key, crypto.SHA512, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 		require.NoError(t, err)
-		require.NoError(t, verifyPSSSignature(der, sum[:], true, service.HashAlgSHA512, pss))
+		require.NoError(t, verifyPSSSignature(der, sum[:], true, service.HashAlgSHA512, 0, pss))
 
 		v15, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA512, sum[:])
 		require.NoError(t, err)
-		require.Error(t, verifyPSSSignature(der, sum[:], true, service.HashAlgSHA512, v15))
+		require.Error(t, verifyPSSSignature(der, sum[:], true, service.HashAlgSHA512, 0, v15))
+	})
+
+	t.Run("enforces the requested salt length", func(t *testing.T) {
+		sum := sha256.Sum256(message)
+		salt32, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: 32})
+		require.NoError(t, err)
+		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 20, salt32), "wire salt 20")
+		require.NoError(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 32, salt32))
+		require.NoError(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, service.PSSSaltLengthAuto, salt32))
+
+		salt20, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: 20})
+		require.NoError(t, err)
+		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 0, salt20), "wire 0 is a salt equal to the hash")
+
+		equalsHash, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+		require.NoError(t, err)
+		require.NoError(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 0, equalsHash))
 	})
 
 	t.Run("refuses other inputs", func(t *testing.T) {
 		sum := sha256.Sum256(message)
-		pss, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], nil)
+		pss, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 		require.NoError(t, err)
-		require.Error(t, verifyPSSSignature(der, message, false, "SHA3-256", pss), "unsupported hash")
-		require.Error(t, verifyPSSSignature([]byte("not a key"), message, false, service.HashAlgSHA256, pss))
-		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, nil))
+		require.Error(t, verifyPSSSignature(der, message, false, "SHA3-256", 0, pss), "unsupported hash")
+		require.Error(t, verifyPSSSignature([]byte("not a key"), message, false, service.HashAlgSHA256, 0, pss))
+		require.Error(t, verifyPSSSignature(der, message, false, service.HashAlgSHA256, 0, nil))
 	})
 }
 
@@ -137,7 +154,7 @@ type pssDeniedKeyServer struct {
 
 func (s *pssDeniedKeyServer) Sign(_ context.Context, req *pb.SignRequest) (*pb.SignResponse, error) {
 	sum := sha256.Sum256(req.Message)
-	sig, err := rsa.SignPSS(rand.Reader, s.key, crypto.SHA256, sum[:], nil)
+	sig, err := rsa.SignPSS(rand.Reader, s.key, crypto.SHA256, sum[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
 	if err != nil {
 		return nil, err
 	}
