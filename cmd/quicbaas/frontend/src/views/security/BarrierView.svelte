@@ -36,6 +36,11 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { ShieldOff } from 'lucide-svelte';
+  import type { Component } from 'svelte';
+
+  // PageHeader takes a Svelte 5 Component; lucide-svelte's icon classes do not
+  // match that signature in the type checker, though they render the same.
+  const HEADER_ICON = ShieldOff as unknown as Component<{ class?: string }>;
   import { APIError, createBarrierClient, isWailsRuntime } from '@quicbaas/sdk';
   import type {
     BarrierClient as SDKBarrierClient,
@@ -315,7 +320,7 @@
   <PageHeader
     title="Barrier"
     subtitle="Encryption-at-rest barrier and key management"
-    icon={ShieldOff}
+    icon={HEADER_ICON}
   />
 
   {#if subsystemDisabled}

@@ -35,6 +35,11 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Users } from 'lucide-svelte';
+  import type { Component } from 'svelte';
+
+  // PageHeader takes a Svelte 5 Component; lucide-svelte's icon classes do not
+  // match that signature in the type checker, though they render the same.
+  const HEADER_ICON = Users as unknown as Component<{ class?: string }>;
   import { APIError, createBarrierClient, isWailsRuntime } from '@quicbaas/sdk';
   import type {
     BarrierClient,
@@ -166,7 +171,7 @@
   <PageHeader
     title="Ceremony"
     subtitle="Quorum share submission"
-    icon={Users}
+    icon={HEADER_ICON}
   />
 
   <div class="card bg-base-200 rounded-box">
