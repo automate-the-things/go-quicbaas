@@ -150,6 +150,10 @@ import type {
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumSubmitRequest,
+  BarrierQuorumOutcome,
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierGenerateRecoveryKeysRequest,
@@ -1053,6 +1057,14 @@ export interface BarrierClient {
   // unsealWithShares submits multiple Shamir shares in a single call.
   // Maps to POST /api/v1/barrier/shamir/unseal-shares.
   unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void>;
+
+  // quorumBegin opens one holder's turn in a barrier quorum round and returns
+  // its one-use challenge. Maps to POST /v1/barrier/quorum/begin.
+  quorumBegin(req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge>;
+
+  // quorumSubmit answers the challenge and submits the holder's share.
+  // Maps to POST /v1/barrier/quorum/submit.
+  quorumSubmit(req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome>;
 
 
   // rekey generates new Shamir shares for the existing root key.

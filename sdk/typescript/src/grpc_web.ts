@@ -61,6 +61,10 @@ import type {
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumSubmitRequest,
+  BarrierQuorumOutcome,
   CeremonyClaimCertBeginRequest,
   CeremonyClaimCertBeginResponse,
   CeremonyClaimCertCompleteRequest,
@@ -330,6 +334,9 @@ export class GrpcWebBarrierClient implements BarrierClient {
   async initializeShamir(_req: BarrierShamirInitRequest): Promise<BarrierShamirInitResponse> { return notImpl('barrier.initializeShamir'); }
   async unsealWithShare(_req: BarrierUnsealShareRequest): Promise<BarrierUnsealShareResponse> { return notImpl('barrier.unsealWithShare'); }
   async unsealWithShares(_req: BarrierUnsealSharesRequest): Promise<void> { return notImpl('barrier.unsealWithShares'); }
+
+  async quorumBegin(_req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> { return notImpl('barrier.quorumBegin'); }
+  async quorumSubmit(_req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> { return notImpl('barrier.quorumSubmit'); }
   async rekey(_req: BarrierRekeyRequest): Promise<BarrierRekeyResponse> { return notImpl('barrier.rekey'); }
   async generateRecoveryKeys(_req: BarrierGenerateRecoveryKeysRequest): Promise<BarrierRecoveryKeysResponse> { return notImpl('barrier.generateRecoveryKeys'); }
   async recoverWithKeys(_req: BarrierRecoverWithKeysRequest): Promise<void> { return notImpl('barrier.recoverWithKeys'); }

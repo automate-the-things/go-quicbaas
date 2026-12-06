@@ -334,6 +334,10 @@ import type {
   BarrierUnsealShareRequest,
   BarrierUnsealShareResponse,
   BarrierUnsealSharesRequest,
+  BarrierQuorumBeginRequest,
+  BarrierQuorumChallenge,
+  BarrierQuorumSubmitRequest,
+  BarrierQuorumOutcome,
   BarrierRekeyRequest,
   BarrierRekeyResponse,
   BarrierGenerateRecoveryKeysRequest,
@@ -4638,6 +4642,20 @@ export class RestBarrierClient implements BarrierClient {
 
   async unsealWithShares(req: BarrierUnsealSharesRequest): Promise<void> {
     await this.http.fetchVoid('/api/v1/barrier/shamir/unseal-shares', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async quorumBegin(req: BarrierQuorumBeginRequest): Promise<BarrierQuorumChallenge> {
+    return this.http.fetchJSON<BarrierQuorumChallenge>('/v1/barrier/quorum/begin', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  async quorumSubmit(req: BarrierQuorumSubmitRequest): Promise<BarrierQuorumOutcome> {
+    return this.http.fetchJSON<BarrierQuorumOutcome>('/v1/barrier/quorum/submit', {
       method: 'POST',
       body: JSON.stringify(req),
     });

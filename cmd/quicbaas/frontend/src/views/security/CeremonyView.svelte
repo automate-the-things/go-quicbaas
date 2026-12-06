@@ -35,6 +35,12 @@
   import { showToast } from '../../stores/toast.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Users } from 'lucide-svelte';
+  import { APIError, createBarrierClient, isWailsRuntime } from '@quicbaas/sdk';
+  import type {
+    BarrierClient,
+    BarrierQuorumChallenge as QuorumChallenge,
+    BarrierQuorumOutcome as QuorumOutcome,
+  } from '@quicbaas/sdk';
 
   // QuorumOpChoice pairs a quorum op with the key domain whose holders
   // answer it (go-qrdb pkg/seal: OpUnseal, OpSeal, OpRootToken, OpRekey in the
@@ -54,46 +60,21 @@
     { label: 'Recover (recovery key)', domain: 'recovery', op: 'recover' },
   ];
 
-  interface QuorumChallenge {
-    challenge_id: string;
-    domain: string;
-    op: string;
-    username: string;
-    factor: string;
-    nonce?: string;
-    method_data?: Record<string, string>;
-    expires_at?: string;
-  }
-
-  interface QuorumOutcome {
-    domain: string;
-    op: string;
-    required: number;
-    submitted: number;
-    complete: boolean;
-    root_token?: string;
-  }
-
-  function quorumURL(step: 'begin' | 'submit'): string {
-    const base = typeof window !== 'undefined' ? window.location.origin : '';
-    return `${base}/v1/barrier/quorum/${step}`;
-  }
-
-  async function postJSON<T>(url: string, body: unknown): Promise<T> {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) {
-      let msg = resp.statusText;
-      try {
-        const data = (await resp.json()) as { error?: string; message?: string };
-        msg = data.error ?? data.message ?? msg;
-      } catch { /* keep statusText */ }
-      throw new Error(`${resp.status} ${msg}`);
+  // The quorum round goes through the typed @quicbaas/sdk BarrierClient, on
+  // the same transport as the other security views (Wails inside the desktop
+  // runtime, REST against the current origin otherwise).
+  let clientPromise: Promise<BarrierClient> | null = null;
+  function barrierClient(): Promise<BarrierClient> {
+    if (clientPromise === null) {
+      const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
+      clientPromise = createBarrierClient(isWailsRuntime() ? 'wails' : 'rest', { baseURL });
     }
-    return (await resp.json()) as T;
+    return clientPromise;
+  }
+
+  function errorMessage(e: unknown, fallback: string): string {
+    if (e instanceof APIError) return `${e.status} ${e.message}`;
+    return e instanceof Error ? e.message : fallback;
   }
 
   // ---------------------------------------------------------------------------
@@ -119,18 +100,22 @@
       return;
     }
     const choice = opChoices[opIndex];
+    if (choice === undefined) {
+      quorumError = 'choose an operation';
+      return;
+    }
     beginning = true;
     try {
-      const body: Record<string, string> = {
+      const client = await barrierClient();
+      challenge = await client.quorumBegin({
         domain: choice.domain,
         op: choice.op,
         username: username.trim(),
-      };
-      if (factor.trim()) body.factor = factor.trim();
-      challenge = await postJSON<QuorumChallenge>(quorumURL('begin'), body);
+        ...(factor.trim() ? { factor: factor.trim() } : {}),
+      });
     } catch (e) {
       challenge = null;
-      quorumError = e instanceof Error ? e.message : 'Quorum begin failed';
+      quorumError = errorMessage(e, 'Quorum begin failed');
     } finally {
       beginning = false;
     }
@@ -148,7 +133,8 @@
     }
     submitting = true;
     try {
-      const resp = await postJSON<QuorumOutcome>(quorumURL('submit'), {
+      const client = await barrierClient();
+      const resp = await client.quorumSubmit({
         domain: challenge.domain,
         op: challenge.op,
         username: challenge.username,
@@ -169,7 +155,7 @@
       response = '';
       share = '';
     } catch (e) {
-      quorumError = e instanceof Error ? e.message : 'Quorum submit failed';
+      quorumError = errorMessage(e, 'Quorum submit failed');
     } finally {
       submitting = false;
     }

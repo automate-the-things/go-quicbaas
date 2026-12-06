@@ -39,6 +39,7 @@
   import { APIError, createBarrierClient, isWailsRuntime } from '@quicbaas/sdk';
   import type {
     BarrierClient as SDKBarrierClient,
+    BarrierQuorumChallenge as QuorumChallenge,
     BarrierStatusResponse,
   } from '@quicbaas/sdk';
   import {
@@ -101,38 +102,20 @@
   // id, the factor response and the share.
   // ---------------------------------------------------------------------------
 
-  interface QuorumChallenge {
-    challenge_id: string;
-    domain: string;
-    op: string;
-    username: string;
-    factor: string;
-    nonce?: string;
-    expires_at?: string;
-  }
-
-  interface QuorumOutcome {
-    required: number;
-    submitted: number;
-    complete: boolean;
-  }
-
-  async function postQuorum<T>(step: 'begin' | 'submit', body: unknown): Promise<T> {
-    const base = typeof window !== 'undefined' ? window.location.origin : '';
-    const resp = await fetch(`${base}/v1/barrier/quorum/${step}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!resp.ok) {
-      let msg = resp.statusText;
-      try {
-        const data = (await resp.json()) as { error?: string; message?: string };
-        msg = data.error ?? data.message ?? msg;
-      } catch { /* keep statusText */ }
-      throw new Error(`${resp.status} ${msg}`);
+  // The quorum calls go through the same SDK BarrierClient (and so the same
+  // Wails or REST transport) as status, init and the software unseal.
+  let quorumClient: Promise<SDKBarrierClient> | null = null;
+  function barrierClient(): Promise<SDKBarrierClient> {
+    if (quorumClient === null) {
+      const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
+      quorumClient = createBarrierClient(resolveTransport(), { baseURL });
     }
-    return (await resp.json()) as T;
+    return quorumClient;
+  }
+
+  function quorumErrorMessage(e: unknown, fallback: string): string {
+    if (e instanceof APIError) return `${e.status} ${e.message}`;
+    return e instanceof Error ? e.message : fallback;
   }
 
   let quorumUsername = $state('');
@@ -150,16 +133,16 @@
     }
     quorumBeginning = true;
     try {
-      const body: Record<string, string> = {
+      const client = await barrierClient();
+      quorumChallenge = await client.quorumBegin({
         domain: 'unseal',
         op: 'unseal',
         username: quorumUsername.trim(),
-      };
-      if (quorumFactor.trim()) body.factor = quorumFactor.trim();
-      quorumChallenge = await postQuorum<QuorumChallenge>('begin', body);
+        ...(quorumFactor.trim() ? { factor: quorumFactor.trim() } : {}),
+      });
     } catch (e) {
       quorumChallenge = null;
-      quorumError = e instanceof Error ? e.message : 'Quorum begin failed';
+      quorumError = quorumErrorMessage(e, 'Quorum begin failed');
     } finally {
       quorumBeginning = false;
     }
@@ -214,7 +197,7 @@
           // strategy-aware UI the daemon's barrier strategy already carries
           // the protector, so we send an empty string and rely on the daemon
           // to derive the master key from the active strategy.
-          secret: '',
+          secret: new Uint8Array(),
           threshold: req.threshold,
           total_shares: req.total_shares,
         });
@@ -234,7 +217,7 @@
           }
           throw new Error('begin the quorum challenge for this holder first');
         }
-        const resp = await postQuorum<QuorumOutcome>('submit', {
+        const resp = await sdk.quorumSubmit({
           domain: ch.domain,
           op: ch.op,
           username: ch.username,
