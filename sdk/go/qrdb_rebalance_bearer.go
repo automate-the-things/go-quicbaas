@@ -41,3 +41,32 @@ func (b *qrdbBearerRebalanceClient) ExecuteRebalance(ctx context.Context, plan *
 func (b *qrdbBearerRebalanceClient) GetImbalanceReport(ctx context.Context) (*QRDBImbalanceReport, error) {
 	return b.inner.GetImbalanceReport(metadata.AppendToOutgoingContext(ctx, "authorization", b.bearer))
 }
+
+// qrdbRebalanceView exposes only the rebalance methods of a QRDB sub-client.
+// The embedded transport that serves rebalance also implements the KV and
+// MVCC data clients; handing it out directly would let a caller type-assert
+// the rebalance accessor into the data plane. The view forwards each call
+// unchanged and adds no metadata.
+type qrdbRebalanceView struct{ inner QRDBRebalanceClient }
+
+var _ QRDBRebalanceClient = (*qrdbRebalanceView)(nil)
+
+// GetShardStats forwards to the wrapped rebalance client.
+func (v *qrdbRebalanceView) GetShardStats(ctx context.Context, shardID uint64) (*QRDBShardStatsResponse, error) {
+	return v.inner.GetShardStats(ctx, shardID)
+}
+
+// CreateRebalancePlan forwards to the wrapped rebalance client.
+func (v *qrdbRebalanceView) CreateRebalancePlan(ctx context.Context, req *QRDBRebalancePlanRequest) (*QRDBRebalancePlan, error) {
+	return v.inner.CreateRebalancePlan(ctx, req)
+}
+
+// ExecuteRebalance forwards to the wrapped rebalance client.
+func (v *qrdbRebalanceView) ExecuteRebalance(ctx context.Context, plan *QRDBRebalancePlan) (*QRDBRebalanceResult, error) {
+	return v.inner.ExecuteRebalance(ctx, plan)
+}
+
+// GetImbalanceReport forwards to the wrapped rebalance client.
+func (v *qrdbRebalanceView) GetImbalanceReport(ctx context.Context) (*QRDBImbalanceReport, error) {
+	return v.inner.GetImbalanceReport(ctx)
+}
