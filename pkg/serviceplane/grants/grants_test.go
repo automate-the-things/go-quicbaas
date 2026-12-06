@@ -686,6 +686,37 @@ func TestSecrets_BindsTheNamespaceToTheIdentity(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// The namespace the secrets grant reserved, and the SVID the identity grant
+// then wrote in it, stay the reserving service's: its redeploy keeps them,
+// and another owner's grant over the same namespace is refused as in use.
+func TestSecrets_ReservedNamespaceRefusesAnotherOwner(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+	acme := tenantctx.WithTenant(ctx, "acme")
+
+	ref, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, m, "")
+	require.NoError(t, err)
+	_, err = e.grant(serviceplane.GrantIdentity).Grant(ctx, m, "")
+	require.NoError(t, err)
+
+	again, err := e.grant(serviceplane.GrantSecrets).Grant(ctx, m, ref)
+	require.NoError(t, err, "the reserving service keeps its namespace")
+	assert.Equal(t, ref, again)
+
+	other := &Secrets{Secrets: e.secrets, TrustDomain: "other.test"}
+	_, err = other.Grant(ctx, m, "")
+	require.ErrorIs(t, err, ErrSecretsInUse)
+	_, err = other.Grant(ctx, m, ref)
+	require.ErrorIs(t, err, ErrSecretsInUse)
+
+	data, _, err := e.secrets.Get(acme, bindingPath(m))
+	require.NoError(t, err)
+	assert.Equal(t, SPIFFEID("quicbaas.test", m), string(data["spiffe_id"]), "the binding is not handed over")
+	_, _, err = e.secrets.Get(acme, svidPath(m))
+	require.NoError(t, err, "the SVID stays in the reserved namespace")
+}
+
 func TestAll_RequiresEveryDependency(t *testing.T) {
 	e := newEnv(t)
 	full := Config{CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
