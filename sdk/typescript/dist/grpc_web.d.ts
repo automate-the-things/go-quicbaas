@@ -64,7 +64,6 @@ export declare class GrpcWebClient implements Client {
     readonly ceremony: CeremonyClient;
     readonly cluster: any;
     readonly backups: any;
-    readonly seal: any;
     readonly sshKeys: any;
     readonly ssh: any;
     constructor(baseUrl: string, _config?: ClientConfig);

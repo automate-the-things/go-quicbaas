@@ -247,7 +247,6 @@ export class QuicClient {
     cluster = null;
     backups = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    seal = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     sshKeys = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
