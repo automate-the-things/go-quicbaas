@@ -86,6 +86,12 @@ type Backup struct {
 
 	// BaseBackupID is the ID of the previous backup for incremental backups.
 	BaseBackupID string `json:"base_backup_id,omitempty"`
+
+	// FormatVersion is the snapshot encoding the stored bytes use. 0 means
+	// the backup was written before versioning: with both compression and
+	// encryption set it holds compress(encrypt(json)). 1 holds
+	// encrypt(compress(json)).
+	FormatVersion int `json:"format_version,omitempty"`
 }
 
 // ShardSnapshot represents a Raft snapshot for a single shard.
