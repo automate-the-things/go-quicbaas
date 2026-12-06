@@ -380,6 +380,72 @@ func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
 	assert.Equal(t, 3, again.Version)
 }
 
+// TestXKMSBackend_LiteralKeyVersionNeedsParentRecord: an independent literal
+// key named like a version ("release_v2") is not taken as the literal key
+// "release"'s rotated version on a cold lookup, while a literal key rotated
+// through this backend still recovers its version.
+func TestXKMSBackend_LiteralKeyVersionNeedsParentRecord(t *testing.T) {
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+
+	_, decoded := decodeXKMSKeyName(kb.xkmsKeyAttributes("release", AlgRSA2048).CN)
+	require.False(t, decoded, "the test needs a literal key name")
+
+	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes("release", AlgRSA2048))
+	require.NoError(t, err)
+	_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes(kb.buildVersionedKeyID("release", 2), AlgRSA2048))
+	require.NoError(t, err)
+
+	kb.mu.Lock()
+	delete(kb.metadata, "release")
+	kb.mu.Unlock()
+
+	meta, err := kb.GetKeyMetadata(ctx, "release")
+	require.NoError(t, err)
+	assert.Equal(t, 1, meta.Version, "an independent literal key is not a version")
+
+	sum := sha256.Sum256([]byte("literal key"))
+	sig, version, err := kb.SignPSS(ctx, "release", sum[:], crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, version)
+	der, err := kb.ExportPublicKey(ctx, "release")
+	require.NoError(t, err)
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	pub, ok := parsed.(*rsa.PublicKey)
+	require.True(t, ok)
+	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig,
+		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
+
+	_, err = kb.ExportPublicKeyVersion(ctx, "release", 2)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+
+	// A literal key rotated through this backend keeps its version.
+	_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes("sysrot", AlgRSA2048))
+	require.NoError(t, err)
+	_, err = kb.RotateKey(ctx, "sysrot")
+	require.NoError(t, err)
+	kb.mu.Lock()
+	delete(kb.metadata, "sysrot")
+	kb.mu.Unlock()
+
+	meta, err = kb.GetKeyMetadata(ctx, "sysrot")
+	require.NoError(t, err)
+	assert.Equal(t, 2, meta.Version, "the cold read recovers the rotated version")
+	sig, version, err = kb.SignPSS(ctx, "sysrot", sum[:], crypto.SHA256, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 2, version)
+	der, err = kb.ExportPublicKeyVersion(ctx, "sysrot", 2)
+	require.NoError(t, err)
+	parsed, err = x509.ParsePKIXPublicKey(der)
+	require.NoError(t, err)
+	pub, ok = parsed.(*rsa.PublicKey)
+	require.True(t, ok)
+	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig,
+		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
+}
+
 // RotateKey runs concurrently with PSS signing and version export; run with
 // -race, the metadata reads and the rotation's update do not race.
 func TestXKMSBackend_RotateKey_ConcurrentWithSignPSS(t *testing.T) {

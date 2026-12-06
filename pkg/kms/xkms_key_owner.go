@@ -249,9 +249,12 @@ func (kb *XKMSBackend) ownsXKMSKey(ctx context.Context, name, identity string, s
 // ownsXKMSKeyAs is ownsXKMSKey for a key owned as parent's rotated version;
 // an empty parent means a standalone key. A record whose parent differs does
 // not vouch for the key, so a version never resolves as a key of its own and
-// a standalone key never serves as another key's version.
+// a standalone key never serves as another key's version. A literal
+// (undecodable) name is owned without a record only as a standalone key; as
+// a version it needs a record naming parent, like an encoded name, so an
+// independent literal key is never taken as another key's version.
 func (kb *XKMSBackend) ownsXKMSKeyAs(ctx context.Context, name, identity string, symmetric bool, parent string) (bool, error) {
-	if _, ok := decodeXKMSKeyName(name); !ok {
+	if _, ok := decodeXKMSKeyName(name); !ok && parent == "" {
 		return true, nil
 	}
 	record := xkmsKeyOwnerRecord(identity)
@@ -345,11 +348,13 @@ func (kb *XKMSBackend) ownedXKMSSigner(ctx context.Context, keyID, algorithm str
 }
 
 // ownedXKMSSignerAs is ownedXKMSSigner for key material claimed with a parent
-// key ID, such as a rotated version of that key.
+// key ID, such as a rotated version of that key. A literal (undecodable)
+// name skips the record only when parent is empty; a literal version must
+// carry a record naming parent whose fingerprint matches the material.
 func (kb *XKMSBackend) ownedXKMSSignerAs(ctx context.Context, keyID, algorithm, parent string) (crypto.Signer, error) {
 	attrs := kb.xkmsKeyAttributes(keyID, algorithm)
 	identity := kb.xkmsKeyIdentity(attrs)
-	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
 		signer, err := xkms.SignerByID(ctx, identity)
 		if err != nil {
 			return nil, api.NewSignerRetrievalError("XKMSBackend.SignPSS", err)
@@ -403,9 +408,10 @@ func (kb *XKMSBackend) claimXKMSKey(ctx context.Context, attrs *kctypes.KeyAttri
 // claimXKMSKeyAs is claimXKMSKey for a key written as parent's rotated
 // version; an empty parent claims a standalone key. The record names the
 // parent, so the version is owned only as that key's version (see
-// ownsXKMSKeyAs).
+// ownsXKMSKeyAs). A literal (undecodable) name writes no record only as a
+// standalone key; claimed as a version it gets a record naming parent.
 func (kb *XKMSBackend) claimXKMSKeyAs(ctx context.Context, attrs *kctypes.KeyAttributes, parent string) error {
-	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok && parent == "" {
 		return nil
 	}
 	identity := kb.xkmsKeyIdentity(attrs)
