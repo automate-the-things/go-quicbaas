@@ -185,7 +185,9 @@ func initInteropXKMS(t *testing.T) {
 		CertStorage: xkmssdk.NewStorageMemory(),
 	})
 	require.NoError(t, err)
-	keyVersions, err := xkmssdk.NewKeyVersionStore(xkmssdk.NewStorageMemory())
+	versionDAOs, err := xkmssdk.NewBackendDAOFactory(xkmssdk.NewStorageMemory())
+	require.NoError(t, err)
+	keyVersions, err := xkmssdk.NewKeyVersionStore(versionDAOs)
 	require.NoError(t, err)
 
 	const backendName = "software"
