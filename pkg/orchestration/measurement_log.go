@@ -264,24 +264,6 @@ func (l *MeasurementLog) Entries() []MeasurementLogEntry {
 	return out
 }
 
-// ChainMeasurementLog returns a copy of entries numbered from 0 and chained
-// as a node's log chains them. It is for building a log outside a running
-// node, such as a fixture or an import; it does not judge the entries.
-func ChainMeasurementLog(entries []MeasurementLogEntry) []MeasurementLogEntry {
-	out := make([]MeasurementLogEntry, len(entries))
-	prev := make([]byte, sha256.Size)
-	for i, e := range entries {
-		e.Sequence = uint64(i)
-		e.Measurement = append([]byte(nil), e.Measurement...)
-		e.Base = append([]byte(nil), e.Base...)
-		chain := chainDigest(prev, &e)
-		e.Chain = hex.EncodeToString(chain)
-		out[i] = e
-		prev = chain
-	}
-	return out
-}
-
 // VerifyMeasurementLog checks that entries are numbered in order and that
 // each entry's Chain covers its content and its predecessor.
 func VerifyMeasurementLog(entries []MeasurementLogEntry) error {

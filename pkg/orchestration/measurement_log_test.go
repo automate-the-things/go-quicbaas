@@ -4,12 +4,30 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/attestationtest"
 )
+
+// chainMeasurementLog returns a copy of entries numbered from 0 and chained
+// as a node's log chains them, for fixtures; it does not judge the entries.
+func chainMeasurementLog(entries []MeasurementLogEntry) []MeasurementLogEntry {
+	out := make([]MeasurementLogEntry, len(entries))
+	prev := make([]byte, sha256.Size)
+	for i, e := range entries {
+		e.Sequence = uint64(i)
+		e.Measurement = append([]byte(nil), e.Measurement...)
+		e.Base = append([]byte(nil), e.Base...)
+		chain := chainDigest(prev, &e)
+		e.Chain = hex.EncodeToString(chain)
+		out[i] = e
+		prev = chain
+	}
+	return out
+}
 
 func measuredTestSpec(label string) *ContainerSpec {
 	return &ContainerSpec{
@@ -393,7 +411,7 @@ func TestReplayMeasurementLog_RefusesAlteredLaunchFields(t *testing.T) {
 	spec := measuredTestSpec("granted")
 	entry := launchEntry(t, spec, measuredTestPolicy(spec, "dev-grant"))
 
-	if _, err := ReplayMeasurementLog(ChainMeasurementLog([]MeasurementLogEntry{entry}), MeasurementPCRDefault, DefaultMeasurementBank); err != nil {
+	if _, err := ReplayMeasurementLog(chainMeasurementLog([]MeasurementLogEntry{entry}), MeasurementPCRDefault, DefaultMeasurementBank); err != nil {
 		t.Fatalf("an unaltered launch entry must replay: %v", err)
 	}
 
@@ -414,7 +432,7 @@ func TestReplayMeasurementLog_RefusesAlteredLaunchFields(t *testing.T) {
 			forged.Measurement = bytes.Clone(entry.Measurement)
 			mutate(&forged)
 			var logErr *MeasurementLogError
-			_, err := ReplayMeasurementLog(ChainMeasurementLog([]MeasurementLogEntry{forged}), MeasurementPCRDefault, DefaultMeasurementBank)
+			_, err := ReplayMeasurementLog(chainMeasurementLog([]MeasurementLogEntry{forged}), MeasurementPCRDefault, DefaultMeasurementBank)
 			if !errors.As(err, &logErr) {
 				t.Fatalf("expected *MeasurementLogError, got %v", err)
 			}
@@ -431,7 +449,7 @@ func TestReplayMeasurementLog_RefusesAlteredLaunchFields(t *testing.T) {
 			PCR:         MeasurementPCRDefault, Bank: DefaultMeasurementBank,
 		}
 		var logErr *MeasurementLogError
-		_, err := ReplayMeasurementLog(ChainMeasurementLog([]MeasurementLogEntry{anchor, entry}), MeasurementPCRDefault, DefaultMeasurementBank)
+		_, err := ReplayMeasurementLog(chainMeasurementLog([]MeasurementLogEntry{anchor, entry}), MeasurementPCRDefault, DefaultMeasurementBank)
 		if !errors.As(err, &logErr) {
 			t.Fatalf("expected *MeasurementLogError, got %v", err)
 		}
@@ -449,7 +467,7 @@ func TestReplayMeasurementLog_RefusesANonZeroAnchor(t *testing.T) {
 	entryB := launchEntry(t, b, measuredTestPolicy(b, ""))
 	zero := make([]byte, sha256.Size)
 
-	full := ChainMeasurementLog([]MeasurementLogEntry{
+	full := chainMeasurementLog([]MeasurementLogEntry{
 		{Kind: MeasurementLogAnchor, Base: zero, PCR: MeasurementPCRDefault, Bank: DefaultMeasurementBank},
 		entryA, entryB,
 	})
@@ -457,7 +475,7 @@ func TestReplayMeasurementLog_RefusesANonZeroAnchor(t *testing.T) {
 		t.Fatalf("a zero-anchored log must replay: %v", err)
 	}
 
-	truncated := ChainMeasurementLog([]MeasurementLogEntry{
+	truncated := chainMeasurementLog([]MeasurementLogEntry{
 		{Kind: MeasurementLogAnchor, Base: expectedExtend(zero, entryA.Measurement), PCR: MeasurementPCRDefault, Bank: DefaultMeasurementBank},
 		entryB,
 	})
