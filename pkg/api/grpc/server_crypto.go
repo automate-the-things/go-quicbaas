@@ -345,6 +345,8 @@ func (s *CryptoServer) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignR
 		Signature:     resp.Signature,
 		HashAlgorithm: convertServiceHashAlgorithm(resp.HashAlgorithm),
 		Timestamp:     resp.Timestamp.Unix(),
+		Padding:       convertServiceSignaturePaddingToProto(resp.Padding),
+		PssSaltLength: pssSaltLengthToProto(resp.PSSSaltLength),
 	}, nil
 }
 

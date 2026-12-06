@@ -1563,6 +1563,14 @@ type SignResponse struct {
 	// HashAlgorithm is the hash algorithm used
 	HashAlgorithm HashAlgorithm `json:"hash_algorithm"`
 
+	// Padding is the RSA padding the server applied. It is empty from a
+	// server that predates it, which is how a legacy reply is detected.
+	Padding SignaturePadding `json:"padding,omitempty"`
+
+	// PSSSaltLength is the PSS salt rule the server applied (0 for a
+	// salt equal to the hash length); 0 on a non-PSS reply.
+	PSSSaltLength int `json:"pss_salt_length"`
+
 	// Timestamp is when signing occurred
 	Timestamp time.Time `json:"timestamp"`
 }

@@ -1319,6 +1319,10 @@ message SignResponse {
   bytes signature = 3;
   HashAlgorithm hash_algorithm = 4;
   int64 timestamp = 5;
+  // The padding and salt the server applied; UNSPECIFIED from a server that
+  // predates them.
+  SignaturePadding padding = 6;
+  int32 pss_salt_length = 7;
 }
 
 message VerifyRequest {
