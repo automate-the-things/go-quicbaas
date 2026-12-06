@@ -162,3 +162,12 @@ func (s *Server) SetTenantGovernance(g mcpTenantGovernancer) {
 		s.tools.SetTenantGovernance(g)
 	}
 }
+
+// SetCallerGrantAuthorizer wires the authorizer that decides a further grant
+// an IAM tool asks of the MCP caller (roles:assign for a linked-provider
+// delete). Passing nil refuses every such grant.
+func (s *Server) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
+	if s.tools != nil {
+		s.tools.SetCallerGrantAuthorizer(a)
+	}
+}

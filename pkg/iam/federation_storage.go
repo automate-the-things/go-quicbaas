@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -65,6 +66,20 @@ type ProviderStorage interface {
 
 	// ListProviders retrieves providers for a tenant with pagination.
 	ListProviders(ctx context.Context, tenantID string, opts ListOptions) ([]*ExternalProvider, error)
+}
+
+// ProviderConditionalUpdater is a provider storage that can write an update
+// only over the record a caller read: UpdateProviderIf refuses with an
+// ErrConflict QBError when the stored provider is no longer base (another
+// update, or a delete and re-register under the ID, came between).
+type ProviderConditionalUpdater interface {
+	UpdateProviderIf(ctx context.Context, base, provider *ExternalProvider) error
+}
+
+// providerUpdateConflict is the refusal of an update whose base is stale.
+func providerUpdateConflict() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.update",
+		Err: &IAMMessageError{Message: "the provider changed since it was read; read it again and retry"}}
 }
 
 // FederationStorage manages federated identity links.
@@ -132,6 +147,9 @@ func NewMemoryProviderStorage() *MemoryProviderStorage {
 // CreateProvider stores a new external provider.
 func (m *MemoryProviderStorage) CreateProvider(ctx context.Context, provider *ExternalProvider) error {
 	if err := provider.Validate(); err != nil {
+		return err
+	}
+	if err := validateNewProviderID(provider.ID); err != nil {
 		return err
 	}
 
@@ -241,6 +259,66 @@ func (m *MemoryProviderStorage) UpdateProvider(ctx context.Context, provider *Ex
 	return nil
 }
 
+// UpdateProviderIf writes provider only while the stored record is still
+// the one base was read from (same Created and Updated); otherwise it is an
+// ErrConflict.
+func (m *MemoryProviderStorage) UpdateProviderIf(ctx context.Context, base, provider *ExternalProvider) error {
+	if err := provider.Validate(); err != nil {
+		return err
+	}
+	if base == nil || base.ID != provider.ID || base.TenantID != provider.TenantID {
+		return providerUpdateConflict()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := makeKey(provider.TenantID, provider.ID)
+	oldProvider, exists := m.providers[key]
+	if !exists {
+		return ErrProviderNotFound
+	}
+	if !oldProvider.Created.Equal(base.Created) || !oldProvider.Updated.Equal(base.Updated) {
+		return providerUpdateConflict()
+	}
+	if oldProvider.Name != provider.Name {
+		newNameKey := makeKey(provider.TenantID, provider.Name)
+		if _, exists := m.providersByName[newNameKey]; exists {
+			return &dberrors.QBError{
+				Code: dberrors.ErrAlreadyExists,
+				Op:   "iam.federation.provider.update",
+				Err:  &ProviderNameExistsError{Name: provider.Name},
+			}
+		}
+		delete(m.providersByName, makeKey(provider.TenantID, oldProvider.Name))
+	}
+
+	p := *provider
+	p.Updated = time.Now()
+	m.providers[key] = &p
+	m.providersByName[makeKey(provider.TenantID, provider.Name)] = &p
+	return nil
+}
+
+// SetProviderDeletePending sets or clears the stored provider's deletion
+// marker. It writes back only the record, without validating it.
+func (m *MemoryProviderStorage) SetProviderDeletePending(_ context.Context, tenantID, providerID string, pending bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	key := makeKey(tenantID, providerID)
+	stored, exists := m.providers[key]
+	if !exists {
+		return ErrProviderNotFound
+	}
+	p := *stored
+	p.DeletePending = pending
+	p.Updated = time.Now()
+	m.providers[key] = &p
+	m.providersByName[makeKey(tenantID, p.Name)] = &p
+	return nil
+}
+
 // DeleteProvider removes a provider.
 func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	m.mu.Lock()
@@ -283,8 +361,14 @@ func (m *MemoryProviderStorage) ListProviders(ctx context.Context, tenantID stri
 type MemoryFederationStorage struct {
 	mu              sync.RWMutex
 	links           map[string]*FederatedIdentity   // key: linkID
-	linksByExternal map[string]*FederatedIdentity   // key: providerID:externalID
+	linksByExternal map[string]*FederatedIdentity   // key: linkExternalKey(providerID, externalID)
 	linksByUser     map[uint64][]*FederatedIdentity // key: userID
+}
+
+// linkExternalKey is the linksByExternal key of (providerID, externalID). The
+// provider ID is length-prefixed, so no two distinct pairs share a key.
+func linkExternalKey(providerID, externalID string) string {
+	return strconv.Itoa(len(providerID)) + ":" + providerID + ":" + externalID
 }
 
 // NewMemoryFederationStorage creates a new in-memory federation storage.
@@ -309,7 +393,7 @@ func (m *MemoryFederationStorage) CreateLink(ctx context.Context, link *Federate
 		return ErrLinkAlreadyExists
 	}
 
-	externalKey := makeKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 	if _, exists := m.linksByExternal[externalKey]; exists {
 		return &dberrors.QBError{
 			Code: dberrors.ErrAlreadyExists,
@@ -352,9 +436,9 @@ func (m *MemoryFederationStorage) GetLinkByExternal(ctx context.Context, provide
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	externalKey := makeKey(providerID, externalID)
+	externalKey := linkExternalKey(providerID, externalID)
 	link, exists := m.linksByExternal[externalKey]
-	if !exists {
+	if !exists || link.ProviderID != providerID || link.ExternalID != externalID {
 		return nil, ErrLinkNotFound
 	}
 
@@ -399,8 +483,8 @@ func (m *MemoryFederationStorage) UpdateLink(ctx context.Context, link *Federate
 
 	// Handle external ID change
 	if oldLink.ExternalID != link.ExternalID || oldLink.ProviderID != link.ProviderID {
-		oldExternalKey := makeKey(oldLink.ProviderID, oldLink.ExternalID)
-		newExternalKey := makeKey(link.ProviderID, link.ExternalID)
+		oldExternalKey := linkExternalKey(oldLink.ProviderID, oldLink.ExternalID)
+		newExternalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 
 		if _, exists := m.linksByExternal[newExternalKey]; exists && oldExternalKey != newExternalKey {
 			return &dberrors.QBError{
@@ -435,7 +519,7 @@ func (m *MemoryFederationStorage) UpdateLink(ctx context.Context, link *Federate
 	}
 
 	// Update in external map
-	externalKey := makeKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 	m.linksByExternal[externalKey] = &l
 
 	return nil
@@ -451,7 +535,7 @@ func (m *MemoryFederationStorage) DeleteLink(ctx context.Context, linkID string)
 		return ErrLinkNotFound
 	}
 
-	externalKey := makeKey(link.ProviderID, link.ExternalID)
+	externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 	delete(m.links, linkID)
 	delete(m.linksByExternal, externalKey)
 	m.removeFromUserLinks(link.UserID, linkID)
@@ -466,7 +550,7 @@ func (m *MemoryFederationStorage) DeleteUserLinks(ctx context.Context, userID ui
 
 	links := m.linksByUser[userID]
 	for _, link := range links {
-		externalKey := makeKey(link.ProviderID, link.ExternalID)
+		externalKey := linkExternalKey(link.ProviderID, link.ExternalID)
 		delete(m.links, link.ID)
 		delete(m.linksByExternal, externalKey)
 	}

@@ -14790,7 +14790,7 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\x19PROVIDER_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12PROVIDER_TYPE_OIDC\x10\x01\x12\x16\n" +
 	"\x12PROVIDER_TYPE_SAML\x10\x02\x12\x18\n" +
-	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\x891\n" +
+	"\x14PROVIDER_TYPE_OAUTH2\x10\x032\x8b1\n" +
 	"\n" +
 	"IAMService\x12a\n" +
 	"\fCreateTenant\x12$.quicbaas.iam.v1.CreateTenantRequest\x1a\x17.quicbaas.iam.v1.Tenant\"\x12\xc2\xf3\x18\x0etenants:create\x12Y\n" +
@@ -14804,9 +14804,9 @@ const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\aGetUser\x12\x1f.quicbaas.iam.v1.GetUserRequest\x1a\x15.quicbaas.iam.v1.User\"\x0e\xc2\xf3\x18\n" +
 	"users:read\x12G\n" +
 	"\n" +
-	"UpdateUser\x12\".quicbaas.iam.v1.UpdateUserRequest\x1a\x15.quicbaas.iam.v1.User\x12g\n" +
+	"UpdateUser\x12\".quicbaas.iam.v1.UpdateUserRequest\x1a\x15.quicbaas.iam.v1.User\x12i\n" +
 	"\n" +
-	"DeleteUser\x12\".quicbaas.iam.v1.DeleteUserRequest\x1a#.quicbaas.iam.v1.DeleteUserResponse\"\x10\xc2\xf3\x18\fusers:delete\x12b\n" +
+	"DeleteUser\x12\".quicbaas.iam.v1.DeleteUserRequest\x1a#.quicbaas.iam.v1.DeleteUserResponse\"\x12\xc2\xf3\x18\x0etenants:delete\x12b\n" +
 	"\tListUsers\x12!.quicbaas.iam.v1.ListUsersRequest\x1a\".quicbaas.iam.v1.ListUsersResponse\"\x0e\xc2\xf3\x18\n" +
 	"users:list\x12e\n" +
 	"\x11GetUserByUsername\x12).quicbaas.iam.v1.GetUserByUsernameRequest\x1a\x15.quicbaas.iam.v1.User\"\x0e\xc2\xf3\x18\n" +

@@ -230,36 +230,29 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		}
 		return nil, nil
 	},
-	// Turning federated account linking on is administrative: a create or
-	// update that sets allow_linking also needs federation_linking:manage.
-	// The update applies allow_linking only when it is true, so false asks
-	// for nothing more.
+	// A provider that provisions users on first login, links a federated
+	// login to an existing account, or grants default roles to the users it
+	// provisions hands out role membership, so setting any of those also
+	// takes roles:assign. Turning federated account linking on is also
+	// administrative: a create or update that sets allow_linking needs
+	// federation_linking:manage as well. The update applies allow_linking
+	// only when it is true, so false asks for nothing more. The REST
+	// provider routes never set them.
 	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.CreateProviderRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
 		}
-		if r.GetAllowLinking() {
-			return []methodPermission{federationLinkingPermission}, nil
-		}
-		return nil, nil
+		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
 	},
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.UpdateProviderRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
 		}
-		if r.GetAllowLinking() {
-			return []methodPermission{federationLinkingPermission}, nil
-		}
-		return nil, nil
+		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
 	},
 }
-
-// federationLinkingPermission is federation_linking:manage
-// (permission.FederationLinkingManage), the permission a request needs to
-// turn federated account linking on.
-var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
 
 // RequestFieldPermissions returns the further "resource:action" permissions
 // req's own fields demand for fullMethod (grpcRequestPermissions), on top of
@@ -281,6 +274,27 @@ func RequestFieldPermissions(fullMethod string, req interface{}) (perms []string
 	}
 	return perms, true, nil
 }
+
+// providerSettingsPermissions is the further grant a federation provider
+// create or update takes for its provisioning, account-linking and
+// default-role settings: federation_linking:manage first when allow_linking
+// is set, then roles:assign when auto-provision, allow_linking or default
+// roles is set, none otherwise.
+func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
+	var perms []methodPermission
+	if allowLinking {
+		perms = append(perms, federationLinkingPermission)
+	}
+	if autoProvision || allowLinking || len(defaultRoles) > 0 {
+		perms = append(perms, methodPermission{"roles", "assign"})
+	}
+	return perms
+}
+
+// federationLinkingPermission is federation_linking:manage
+// (permission.FederationLinkingManage), the permission a request needs to
+// turn federated account linking on.
+var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
 
 // grpcMethodPermissions maps each protected gRPC FullMethod to the qrdb-canonical
 // permission it requires. Every value is a registered qrdb permission (the join
@@ -386,8 +400,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/GetUserByUsername": {"users", "read"},
 	// Mirror QRDBService ListUsers (users:list).
 	"/quicbaas.iam.v1.IAMService/ListUsers": {"users", "list"},
-	// Mirror QRDBService DeleteUser (users:delete).
-	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"users", "delete"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete).
+	"/quicbaas.iam.v1.IAMService/DeleteUser":                {"tenants", "delete"},
 	"/quicbaas.iam.v1.IAMService/ListWebAuthnCredentials":   {"users", "read"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredential":  {"users", "delete"},
 	"/quicbaas.iam.v1.IAMService/DeleteWebAuthnCredentials": {"users", "delete"},
@@ -484,16 +498,26 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// BeginFederatedLogin and HandleFederatedCallback are public
 	// (publicGRPCMethods) and carry no grant.
 	//
-	// POST /api/v1/tenants/{tenant_id}/providers/
+	// POST /api/v1/tenants/{tenant_id}/providers/ — a request setting
+	// provisioning, account linking or default roles also takes
+	// roles:assign (grpcRequestPermissions).
 	"/quicbaas.iam.v1.FederationService/CreateProvider": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/GetProvider": {"tenants", "read"},
 	// GET /api/v1/tenants/{tenant_id}/providers/
 	"/quicbaas.iam.v1.FederationService/ListProviders": {"tenants", "read"},
 	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} — REST gates the
-	// update with tenants:create, and gRPC mirrors it.
+	// update with tenants:create, and gRPC mirrors it. A request setting
+	// provisioning, account linking or default roles also takes roles:assign
+	// (grpcRequestPermissions). An update that rebinds a stored provider
+	// which grants roles or has linked accounts also takes roles:assign,
+	// decided by the handler from stored state
+	// (FederationServer.requireProviderRebindGrant).
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
+	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} — deleting a
+	// provider that has linked accounts removes those links and also takes
+	// roles:assign, decided from stored state by the federation manager
+	// with the grant checker the interceptor binds.
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
@@ -1297,10 +1321,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/GetUserByCertThumbprint": {"users", "get_by_cert_thumbprint"},
 	"/qrdb.v1.QRDBService/AddCertBinding":          {"users", "add_cert_binding"},
 	"/qrdb.v1.QRDBService/UpdateUser":              {"users", "update"},
-	"/qrdb.v1.QRDBService/DeleteUser":              {"users", "delete"},
-	"/qrdb.v1.QRDBService/ListUsers":               {"users", "list"},
-	"/qrdb.v1.QRDBService/EnableUser":              {"users", "enable"},
-	"/qrdb.v1.QRDBService/DisableUser":             {"users", "disable"},
+	// Mirrors REST DELETE .../users/{user_id} (tenants:delete).
+	"/qrdb.v1.QRDBService/DeleteUser":  {"tenants", "delete"},
+	"/qrdb.v1.QRDBService/ListUsers":   {"users", "list"},
+	"/qrdb.v1.QRDBService/EnableUser":  {"users", "enable"},
+	"/qrdb.v1.QRDBService/DisableUser": {"users", "disable"},
 
 	// ---- qrdb.v1.QRDBService: backup ----
 	// The same permissions the quicbaas.v1 backup RPCs (above) and go-qrdb's

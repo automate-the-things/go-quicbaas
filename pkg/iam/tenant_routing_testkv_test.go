@@ -14,6 +14,7 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"strings"
 
@@ -157,6 +158,43 @@ func (r *routingTestKV) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	return st.Delete(ctx, key)
+}
+
+// CompareAndSwap writes next only when key still holds expected.
+func (m *memStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	current, ok := m.data[key]
+	if !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
+func (r *routingTestKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndSwap(ctx, key, expected, next)
+}
+
+var _ deletionSwapper = (*routingTestKV)(nil)
+
+// PutIfAbsent stores value only when key is absent.
+func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
+func (r *routingTestKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.PutIfAbsent(ctx, key, value)
 }
 
 func (r *routingTestKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {

@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ListAdminAssignments honors the query-param filters and returns 200.
@@ -42,7 +43,7 @@ func TestListAdminAssignments_WithFilters(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet,
 		"/api/v1/admin/assignments?limit=10&offset=0&user_id=50001&tenant_id=t1&admin_role=tenant_admin&active_only=true", nil)
 	w := httptest.NewRecorder()
-	handler.ListAdminAssignments(w, req)
+	handler.ListAdminAssignments(w, req.WithContext(tenantctx.WithSystem(req.Context())))
 	assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 }
 
