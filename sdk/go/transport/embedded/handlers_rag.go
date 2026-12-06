@@ -44,7 +44,7 @@ func handleRAGQuery(ctx context.Context, svc service.QuicBaaS, req interface{}) 
 		TopK:             r.TopK,
 		MaxTokens:        r.MaxTokens,
 		MinScore:         r.MinScore,
-		MinScoreSet:      r.MinScoreSet,
+		MinScoreSet:      r.MinScoreSet || r.MinScore != 0, // the gRPC and REST rule
 		Template:         r.Template,
 		IncludeCitations: r.IncludeCitations,
 		Model:            r.Model,
