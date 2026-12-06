@@ -29,6 +29,15 @@ var (
 	_ *qrdbsdk.CeremonyStatusInfo            = (*QRDBCeremonyStatusInfo)(nil)
 	_ qrdbsdk.AdminCertBindingReason         = QRDBAdminCertBindingReason("")
 	_ *qrdbsdk.AdminCertBindingRequiredError = (*QRDBAdminCertBindingRequiredError)(nil)
+	_ qrdbsdk.CertBinder                     = QRDBFirstBootCertBinder(nil)
+	_ qrdbsdk.RoleNameResolver               = QRDBFirstBootRoleNameResolver(nil)
+	_ qrdbsdk.TenantIsolationType            = QRDBFirstBootIsolationType("")
+	_ qrdbsdk.CreateTenantOption             = QRDBFirstBootCreateTenantOption(nil)
+	_ *qrdbsdk.ServiceTenantInfo             = (*QRDBFirstBootTenantInfo)(nil)
+	_ *qrdbsdk.CreateRoleRequest             = (*QRDBFirstBootCreateRoleRequest)(nil)
+	_ *qrdbsdk.Role                          = (*QRDBFirstBootRole)(nil)
+	_ *qrdbsdk.CreateUserRequest             = (*QRDBFirstBootCreateUserRequest)(nil)
+	_ *qrdbsdk.User                          = (*QRDBFirstBootUser)(nil)
 )
 
 // TestQRDBFirstBootInitialize_ReExportCallsGoQRDB: the SDK's first-boot entry
