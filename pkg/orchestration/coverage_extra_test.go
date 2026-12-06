@@ -339,10 +339,10 @@ func TestNewInMemoryTaskStoreWithKV_DefaultLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("taskArtifactKey(over-limit): %v", err)
 	}
-	if overLimit.Ref.Path != overLimitKey {
-		t.Fatalf("ref path = %q, want %q", overLimit.Ref.Path, overLimitKey)
+	if !strings.HasPrefix(overLimit.Ref.Path, overLimitKey+".") {
+		t.Fatalf("ref path = %q, want the per-submission key under %q", overLimit.Ref.Path, overLimitKey+".")
 	}
-	payload, err := kv.Get(ctx, overLimitKey)
+	payload, err := kv.Get(ctx, overLimit.Ref.Path)
 	if err != nil {
 		t.Fatalf("kv.Get(over-limit): %v", err)
 	}

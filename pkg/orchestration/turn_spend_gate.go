@@ -200,9 +200,12 @@ func (s *agentServiceImpl) lockSessionTurn(ctx context.Context, sessionID string
 	lock := s.turnLocks.acquire(sessionID)
 	select {
 	case lock.slot <- struct{}{}:
+		var once sync.Once
 		return func() {
-			<-lock.slot
-			s.turnLocks.release(sessionID, lock)
+			once.Do(func() {
+				<-lock.slot
+				s.turnLocks.release(sessionID, lock)
+			})
 		}, nil
 	case <-ctx.Done():
 		s.turnLocks.release(sessionID, lock)
@@ -244,7 +247,7 @@ func (l *sessionTurnLocks) release(sessionID string, lock *sessionTurnLock) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	lock.refs--
-	if lock.refs == 0 {
+	if lock.refs == 0 && l.locks[sessionID] == lock {
 		delete(l.locks, sessionID)
 	}
 }
