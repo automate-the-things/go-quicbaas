@@ -68,10 +68,15 @@ func (e *TenantUnresolvedError) Unwrap() error {
 func TenantFromPeerCert(ctx context.Context, cert *x509.Certificate, trustDomain string, hrd HomeRealmResolver, hints RealmHints) (string, error) {
 	// 1. SPIFFE SAN (pinned trust domain).
 	if cert != nil {
-		id, err := qrdbsdk.TenantFromCert(cert, trustDomain)
+		// qrdb names a tenant only when the SPIFFE ID's trust domain and the
+		// first Subject OU are both present and agree; any other shape is an
+		// error, never a tenant.
+		tenantID, err := qrdbsdk.TenantFromCert(cert, trustDomain)
 		switch {
+		case err == nil && tenantID != "":
+			return tenantID, nil
 		case err == nil:
-			return id.TenantID, nil
+			return "", &TenantUnresolvedError{Cause: qrdbsdk.ErrSpiffeNoTenantID}
 		case errors.Is(err, qrdbsdk.ErrSpiffeNoTenantID):
 			// No SPIFFE SAN on this cert: fall through to HRD (covers external
 			// PIV/CAC and browser/WebAuthn flows).

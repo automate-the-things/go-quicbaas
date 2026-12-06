@@ -507,21 +507,22 @@ func (r *adminRoleResolver) IsAdministrativeAccount(ctx context.Context, tenantI
 		return false, &WebAuthnUserResolverError{Reason: "canonical user resolver returned nil user"}
 	}
 
-	adminRoleIDs, err := qrdbsdk.SystemRoleIDs(lookupCtx, r.roles, tenantID, qrdbsdk.RoleNameAdmin)
-	if err != nil {
+	// qrdb gives each system role exactly one canonical ID per tenant, keyed
+	// by role name. A role name missing from the map is a resolver fault and
+	// is treated as administrative, which is fail-safe.
+	systemRoleIDs := qrdbsdk.SystemRoleIDs(tenantID)
+	adminRoleID, ok := systemRoleIDs[qrdbsdk.RoleNameAdmin]
+	if !ok || adminRoleID == "" {
 		return true, nil
 	}
-	soRoleIDs, err := qrdbsdk.SystemRoleIDs(lookupCtx, r.roles, tenantID, qrdbsdk.RoleNameSO)
-	if err != nil {
+	soRoleID, ok := systemRoleIDs[qrdbsdk.RoleNameSO]
+	if !ok || soRoleID == "" {
 		return true, nil
 	}
 
-	administrativeRoleIDs := make(map[string]struct{}, len(adminRoleIDs)+len(soRoleIDs))
-	for _, roleID := range adminRoleIDs {
-		administrativeRoleIDs[roleID] = struct{}{}
-	}
-	for _, roleID := range soRoleIDs {
-		administrativeRoleIDs[roleID] = struct{}{}
+	administrativeRoleIDs := map[string]struct{}{
+		adminRoleID: {},
+		soRoleID:    {},
 	}
 	for _, roleID := range user.Roles {
 		if _, ok := administrativeRoleIDs[roleID]; ok {
