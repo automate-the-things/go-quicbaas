@@ -527,9 +527,37 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		return err
 	}
 
-	if err := m.providerStorage.DeleteProvider(ctx, tenantID, providerID); err != nil {
+	// providerLinkMu holds only this node's writers: another node can have
+	// deleted the provider and registered a replacement under its ID since
+	// the read above. The delete removes only the generation its grant was
+	// decided for (its Created), and never a replacement.
+	changed := &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.delete", Err: &ProviderChangedError{ProviderID: providerID}}
+	current, err := m.providerStorage.GetProvider(ctx, tenantID, providerID)
+	if err != nil && !dberrors.IsNotFound(err) {
 		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
-			"failed to delete provider", err)
+			"failed to get provider", err)
+	}
+	if err != nil || current == nil || !current.Created.Equal(provider.Created) {
+		m.logProviderEvent(ctx, provider, "delete", false,
+			map[string]interface{}{"error": changed.Error()})
+		return changed
+	}
+
+	var derr error
+	if gd, ok := m.providerStorage.(providerGenerationDeleter); ok {
+		derr = gd.deleteProviderOf(ctx, tenantID, providerID, provider.Created)
+	} else {
+		derr = m.providerStorage.DeleteProvider(ctx, tenantID, providerID)
+	}
+	if derr != nil {
+		var pc *ProviderChangedError
+		if errors.As(derr, &pc) {
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": derr.Error()})
+			return derr
+		}
+		return NewIAMError(ErrProviderInvalid, "iam.federation.delete",
+			"failed to delete provider", derr)
 	}
 
 	// Invalidate cache

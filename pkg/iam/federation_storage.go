@@ -284,6 +284,22 @@ func providerChangedConflict(op, providerID string) error {
 
 // DeleteProvider removes a provider.
 func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
+	return m.deleteProvider(tenantID, providerID, nil)
+}
+
+// deleteProviderOf deletes the provider only while it is still the
+// generation created.
+func (m *MemoryProviderStorage) deleteProviderOf(ctx context.Context, tenantID, providerID string, created time.Time) error {
+	return m.deleteProvider(tenantID, providerID, &created)
+}
+
+// providerGenerationDeleter deletes a provider only while it is still the
+// generation its caller read.
+type providerGenerationDeleter interface {
+	deleteProviderOf(ctx context.Context, tenantID, providerID string, created time.Time) error
+}
+
+func (m *MemoryProviderStorage) deleteProvider(tenantID, providerID string, created *time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -291,6 +307,9 @@ func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, pr
 	provider, exists := m.providers[key]
 	if !exists {
 		return ErrProviderNotFound
+	}
+	if created != nil && !provider.Created.Equal(*created) {
+		return providerChangedConflict("iam.federation.provider.delete", providerID)
 	}
 
 	nameKey := makeKey(tenantID, provider.Name)
