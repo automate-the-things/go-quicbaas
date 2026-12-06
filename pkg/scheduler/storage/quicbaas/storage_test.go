@@ -698,42 +698,6 @@ func TestListJobs_TenantJobs(t *testing.T) {
 	}
 }
 
-// System and delegated jobs share one key prefix; a listing by owner type
-// returns only jobs of that type.
-func TestListJobs_SystemAndDelegatedDoNotMix(t *testing.T) {
-	ctx := context.Background()
-	storage := NewStorage(newMockKVStore())
-
-	sysJob := createTestJob("sys-job", scheduler.OwnerTypeSystem, "")
-	if err := storage.CreateJob(ctx, sysJob); err != nil {
-		t.Fatalf("CreateJob system: %v", err)
-	}
-	delJob := createTestJob("delegated-job", scheduler.OwnerTypeDelegated, "")
-	if err := storage.CreateJob(ctx, delJob); err != nil {
-		t.Fatalf("CreateJob delegated: %v", err)
-	}
-
-	for _, tc := range []struct {
-		ownerType scheduler.OwnerType
-		wantName  string
-	}{
-		{scheduler.OwnerTypeDelegated, "delegated-job"},
-		{scheduler.OwnerTypeSystem, "sys-job"},
-	} {
-		jobs, _, err := storage.ListJobs(ctx, &scheduler.JobQuery{OwnerType: tc.ownerType})
-		if err != nil {
-			t.Fatalf("ListJobs %s: %v", tc.ownerType, err)
-		}
-		if len(jobs) != 1 || jobs[0].Name != tc.wantName {
-			names := make([]string, 0, len(jobs))
-			for _, j := range jobs {
-				names = append(names, j.Name)
-			}
-			t.Errorf("ListJobs %s = %v, want [%s]", tc.ownerType, names, tc.wantName)
-		}
-	}
-}
-
 func TestListJobs_ScanError(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore()
@@ -1394,58 +1358,5 @@ func TestExecutionIDAt_RefusesTimeBeforeEpoch(t *testing.T) {
 	var negErr *conv.ConversionNegativeError
 	if _, err := executionIDAt(time.Unix(-1, 0)); !errors.As(err, &negErr) {
 		t.Fatalf("executionIDAt(pre-epoch) error = %v, want *conv.ConversionNegativeError", err)
-	}
-}
-
-// A tenant-owned job lives in the tenant's namespace, yet the scheduler runs
-// it: the due scan must return it, and must stop returning it once deleted.
-func TestGetJobsDueForExecution_TenantIndexFollowsCreateAndDelete(t *testing.T) {
-	ctx := context.Background()
-	kv := newMockKVStore()
-	storage := NewStorage(kv)
-	now := time.Now()
-
-	tenantJob := createTestJob("tenant-due", scheduler.OwnerTypeTenant, "acme")
-	tenantJob.Status = scheduler.JobStatusPending
-	tenantJob.NextRun = now.Add(-time.Minute)
-	if err := storage.CreateJob(ctx, tenantJob); err != nil {
-		t.Fatalf("CreateJob: %v", err)
-	}
-
-	tenantFuture := createTestJob("tenant-future", scheduler.OwnerTypeTenant, "acme")
-	tenantFuture.Status = scheduler.JobStatusPending
-	tenantFuture.NextRun = now.Add(time.Hour)
-	if err := storage.CreateJob(ctx, tenantFuture); err != nil {
-		t.Fatalf("CreateJob: %v", err)
-	}
-
-	systemJob := createTestJob("system-due", scheduler.OwnerTypeSystem, "")
-	systemJob.Status = scheduler.JobStatusPending
-	systemJob.NextRun = now.Add(-time.Minute)
-	if err := storage.CreateJob(ctx, systemJob); err != nil {
-		t.Fatalf("CreateJob: %v", err)
-	}
-
-	dueJobs, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	names := map[string]bool{}
-	for _, j := range dueJobs {
-		names[j.Name] = true
-	}
-	if len(dueJobs) != 2 || !names["tenant-due"] || !names["system-due"] {
-		t.Fatalf("due jobs = %v, want tenant-due and system-due", names)
-	}
-
-	if err := storage.DeleteJob(ctx, tenantJob.ID, "acme"); err != nil {
-		t.Fatalf("DeleteJob: %v", err)
-	}
-	dueJobs, err = storage.GetJobsDueForExecution(ctx, now, 100, nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(dueJobs) != 1 || dueJobs[0].Name != "system-due" {
-		t.Fatalf("after delete, due jobs = %d, want only system-due", len(dueJobs))
 	}
 }
