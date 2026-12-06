@@ -1779,51 +1779,23 @@ func (v *vectorService) performIndexRebuild(ctx context.Context, jobID, namespac
 		}
 	}
 
-	// Scan all vectors and rebuild index
-	opts := &interfaces.VectorScanOptions{
-		Limit: 1000,
-	}
-
-	offset := 0
-	for {
-		opts.Offset = offset
-		vecs, err := v.storage.ScanNamespace(ctx, namespace, opts)
-		if err != nil {
-			job.mu.Lock()
-			job.Error = err
-			job.mu.Unlock()
-			return &qbErrors.QBError{
-				Code: qbErrors.ErrInternal,
-				Op:   "vector.performIndexRebuild",
-				Err:  &api.OperationFailedError{Operation: "scan vectors", Cause: err},
-			}
-		}
-
-		if len(vecs) == 0 {
-			break
-		}
-
-		for _, vec := range vecs {
-			if err := newIndex.Insert(vec.ID, vec.Embedding); err != nil {
-				v.logger.WithFields(map[string]interface{}{
-					"namespace": namespace,
-					"id":        vec.ID,
-					"error":     err,
-				}).Warn("failed to insert vector into new index")
-			}
-
-			job.mu.Lock()
-			job.VectorsProcessed++
-			job.mu.Unlock()
-		}
-
-		offset += len(vecs)
-
-		// Break if we got less than requested
-		if len(vecs) < opts.Limit {
-			break
+	// Load every stored vector with its embedding into the new index. Any
+	// scan or insert failure keeps the old index: a partial index must not
+	// replace a complete one.
+	loaded, err := v.loadIndexVectors(ctx, namespace, newIndex)
+	if err != nil {
+		job.mu.Lock()
+		job.Error = err
+		job.mu.Unlock()
+		return &qbErrors.QBError{
+			Code: qbErrors.ErrInternal,
+			Op:   "vector.performIndexRebuild",
+			Err:  &api.OperationFailedError{Operation: "load vectors", Cause: err},
 		}
 	}
+	job.mu.Lock()
+	job.VectorsProcessed = uint64(loaded)
+	job.mu.Unlock()
 
 	// Replace old index with new one
 	v.indexMu.Lock()
