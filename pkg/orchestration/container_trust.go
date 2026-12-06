@@ -405,6 +405,13 @@ func ContainerConfigDigest(spec *ContainerSpec) (string, error) {
 			w.field("device", d.RunArg())
 		}
 	}
+	// Written only when set, so every spec without them keeps its digest.
+	if spec.MilliCPU != 0 {
+		w.number("milli_cpu", spec.MilliCPU)
+	}
+	if spec.ReadOnlyRootfs {
+		w.flag("read_only_rootfs", spec.ReadOnlyRootfs)
+	}
 	w.slice("entrypoint", spec.Entrypoint)
 	w.slice("command", spec.Command)
 	w.slice("args", spec.Args)
