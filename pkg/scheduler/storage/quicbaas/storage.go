@@ -396,18 +396,7 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 			return nil
 		}
 
-		// Apply filters. System and delegated jobs share SystemJobsPrefix,
-		// so a listing of one owner type skips the other (a job with no
-		// owner type is filed as system).
-		if query.OwnerID == "" && (query.OwnerType == scheduler.OwnerTypeSystem || query.OwnerType == scheduler.OwnerTypeDelegated) {
-			jobType := job.OwnerType
-			if jobType == "" {
-				jobType = scheduler.OwnerTypeSystem
-			}
-			if jobType != query.OwnerType {
-				return nil
-			}
-		}
+		// Apply filters
 		if query.Status != "" && job.Status != query.Status {
 			return nil
 		}
