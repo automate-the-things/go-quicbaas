@@ -671,12 +671,14 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 
 	// Generate authorization URL. Include the OIDC nonce so the IdP echoes it in
 	// the ID token.
-	authURL := oauthConfig.AuthCodeURL(stateNonce, oauth2.AccessTypeOffline,
+	// The state store may tenant-encode the nonce, so the redirect carries
+	// the token it saved.
+	authURL := oauthConfig.AuthCodeURL(state.Nonce, oauth2.AccessTypeOffline,
 		oauth2.SetAuthURLParam("nonce", oidcNonce))
 
 	return &LoginRedirect{
 		AuthURL:    authURL,
-		State:      stateNonce,
+		State:      state.Nonce,
 		ExpiresAt:  state.ExpiresAt,
 		ProviderID: provider.ID,
 	}, nil
