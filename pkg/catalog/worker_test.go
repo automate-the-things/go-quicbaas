@@ -354,7 +354,7 @@ func (s *mockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
 }
 
 // Configure sets up the backend with the necessary credentials and settings.
-func (s *mockStorage) Configure(settings map[string]string) error {
+func (s *mockStorage) Configure(settings map[string]string, _ common.Credentials) error {
 	return nil
 }
 
@@ -3624,7 +3624,9 @@ func (s *mismatchStorage) Size(key string) (int64, error)                       
 func (s *mismatchStorage) SizeWithContext(ctx context.Context, key string) (int64, error) {
 	return 0, nil
 }
-func (s *mismatchStorage) Configure(settings map[string]string) error { return nil }
+func (s *mismatchStorage) Configure(settings map[string]string, _ common.Credentials) error {
+	return nil
+}
 func (s *mismatchStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	return s.PutWithContext(ctx, key, data)
 }
