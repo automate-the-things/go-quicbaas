@@ -30,7 +30,7 @@ import (
 // quicbaas's two documented divergences: the ceremony officer list (a
 // quicbaas extra) and the strictly excluded external officer enrollment.
 func TestTable_EveryVerbPresent(t *testing.T) {
-	require.Len(t, Verbs, 29, "verb set must be qrdb's 27-verb table plus quicbaas's two documented divergences")
+	require.Len(t, Verbs, 16, "verb set must be go-qrdb v0.58.7's table exactly, with no quicbaas-owned verbs")
 	seen := make(map[Verb]struct{}, len(Verbs))
 	for _, v := range Verbs {
 		_, dup := seen[v]
@@ -190,14 +190,14 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 		assert.True(t, ok, "qrdb canonical full method %q missing from quicbaas derivation", m)
 	}
 
-	// 2. The quicbaas mirror surfaces are qualified onto their own services,
-	// including the two documented quicbaas-only extras. The ceremony verbs
-	// that mint or sign credential material are absent by design.
+	// 2. The quicbaas mirror surfaces are qualified onto their own services.
+	// quicbaas owns no extra sealed-window method: its Health and
+	// CeremonyListOfficers mirrors are gone with go-qrdb v0.58.7. The
+	// ceremony verbs that mint or sign credential material are absent by
+	// design.
 	for _, m := range []string{
 		"/quicbaas.barrier.v1.Barrier/BarrierUnseal",
 		"/quicbaas.barrier.v1.Barrier/BarrierStatus",
-		"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers",
-		"/quicbaas.v1.QuicBaaS/Health",
 	} {
 		_, ok := set[m]
 		assert.True(t, ok, "quicbaas mirror full method %q missing from derivation", m)
@@ -210,6 +210,9 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer",
+		// Removed at go-qrdb v0.58.7: no quicbaas-owned exception remains.
+		"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers",
+		"/quicbaas.v1.QuicBaaS/Health",
 	} {
 		_, ok := set[m]
 		assert.False(t, ok, "strictly excluded ceremony mirror %q must NOT be reachable through the sealed window", m)
@@ -411,16 +414,7 @@ func TestAllowlists_DeliberateExclusions(t *testing.T) {
 // covers a strictly excluded ceremony path.
 func TestRESTAllowlist_ExactSet(t *testing.T) {
 	want := []string{
-		// Health / status probes.
-		"/health",
-		"/v1/health",
-		"/api/v1/health",
-		"/api/v1/health/live",
-		"/api/v1/health/ready",
-		"/status",
-
-		// Barrier lifecycle: status, first initialization, and every route
-		// back to an unsealed data plane.
+		// Barrier lifecycle: status, first initialization and unseal.
 		"/v1/barrier/status",
 		"/api/v1/barrier/status",
 		"/v1/barrier/initialize",
@@ -429,40 +423,25 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/api/v1/barrier/unseal",
 		"/v1/barrier/shamir/initialize",
 		"/api/v1/barrier/shamir/initialize",
-		"/v1/barrier/shamir/unseal-share",
-		"/api/v1/barrier/shamir/unseal-share",
-		"/v1/barrier/shamir/unseal-shares",
-		"/api/v1/barrier/shamir/unseal-shares",
-		"/v1/barrier/recovery/recover",
-		"/api/v1/barrier/recovery/recover",
-		"/v1/barrier/root-token",
-		"/api/v1/barrier/root-token",
 
-		// Officer / custodian registries.
+		// Officer and recovery-officer registries: qrdb's exact
+		// method-qualified {username} patterns, never a path prefix.
 		"POST /v1/barrier/officers",
-		"/v1/ceremony/officers",
-		"/api/v1/init/officers",
-		"/v1/barrier/officers/claim-status",
-		"/v1/barrier/officers/",
+		"POST /v1/barrier/officers/{username}/claim/begin",
+		"POST /v1/barrier/officers/{username}/claim/complete",
 		"POST /v1/barrier/recovery/officers",
-		"/v1/barrier/recovery/officers/",
+		"POST /v1/barrier/recovery/officers/{username}/claim/begin",
+		"POST /v1/barrier/recovery/officers/{username}/claim/complete",
 
-		// Ceremony: the read-only status probe and the self-authorizing claim
-		// handshakes. initialize, sign-csr and enroll-external-officer are
+		// The holder quorum: the unseal flow of a sealed node.
+		"/v1/barrier/quorum/begin",
+		"/v1/barrier/quorum/submit",
+
+		// Cluster unseal: AuthenticatedOnly, so it is in ScopeAll (the
+		// deny gate's list) and in no authentication-exemption scope.
+		// ceremony initialize, sign-csr and enroll-external-officer are
 		// absent by StrictCeremonyExclusions.
-		"/v1/ceremony/status",
-		"/api/v1/init/status",
-		"/v1/ceremony/claim-cert/begin",
-		"/api/v1/init/claim-cert/begin",
-		"/v1/ceremony/claim-cert/complete",
-		"/api/v1/init/claim-cert/complete",
-		"/v1/ceremony/officer-share/begin",
-		"/api/v1/init/officer-share/begin",
-		"/v1/ceremony/officer-share/complete",
-		"/api/v1/init/officer-share/complete",
-		"/v1/ceremony/claim-share/begin",
-		"/v1/ceremony/claim-share/complete",
-		"/v1/barrier/unseal-share",
+		"/v1/barrier/cluster-unseal",
 
 		// RESTExtra: first-touch trust bootstrap and the cluster peer
 		// key-transport receiver.
