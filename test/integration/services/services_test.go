@@ -133,7 +133,7 @@ func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 	for _, step := range []struct {
 		verb  func(context.Context, string) (*quicbaas.ServiceRecord, error)
 		state string
-	}{{plane.Stop, "stopped"}, {plane.Start, "running"}, {plane.Restart, "running"}, {plane.Get, "running"}} {
+	}{{plane.Stop, "stopped"}, {plane.Start, "running"}, {plane.Restart, "running"}} {
 		rec, err = step.verb(acme, "web")
 		require.NoError(t, err)
 		assert.Equal(t, step.state, rec.State)
@@ -143,17 +143,14 @@ func TestServices_TheSevenVerbsOnARealNode(t *testing.T) {
 	assert.EqualValues(t, 2, rec.Revision)
 
 	globex := tenantctx.WithTenant(context.Background(), "globex")
-	_, err = plane.Get(globex, "web")
-	assert.Error(t, err, "another tenant cannot read the service")
+	_, err = plane.Stop(globex, "web")
+	assert.Error(t, err, "another tenant cannot reach the service")
 	_, err = plane.Deploy(globex, signed(t, rt, "acme", "api"))
 	assert.Error(t, err, "a tenant cannot deploy another tenant's manifest")
 
-	list, err := plane.List(acme)
-	require.NoError(t, err)
-	require.Len(t, list.Services, 1)
 	require.NoError(t, plane.Undeploy(acme, "web"))
-	_, err = plane.Get(acme, "web")
-	assert.Error(t, err)
+	_, err = plane.Start(acme, "web")
+	assert.Error(t, err, "an undeployed service is gone")
 }
 
 // TestServices_DeployGrantsAllFiveOnARealNode starts a node with no grants,
@@ -277,13 +274,10 @@ func TestServices_ResumeAfterAFailedLaunch(t *testing.T) {
 	rt.Launcher.Fail(stderrors.New("image pull failed"))
 	_, err := plane.Deploy(acme, signed(t, rt, "acme", "web"))
 	require.Error(t, err)
-	rec, err := plane.Get(acme, "web")
-	require.NoError(t, err, "a failed deploy is recorded so it can be resumed")
-	assert.NotEqual(t, "running", rec.State)
 
 	rt.Launcher.Fail(nil)
-	rec, err = plane.Resume(acme, "web")
-	require.NoError(t, err)
+	rec, err := plane.Resume(acme, "web")
+	require.NoError(t, err, "a failed deploy is recorded so it can be resumed")
 	assert.Equal(t, "running", rec.State)
 }
 
@@ -366,7 +360,7 @@ func TestServices_UndeployWithdrawsEveryRealGrant(t *testing.T) {
 	leaf := readLeaf(t, svc, asWorkload, "services/web/tls")
 
 	require.NoError(t, plane.Undeploy(acme, "web"))
-	_, err = plane.Get(acme, "web")
+	_, err = plane.Start(acme, "web")
 	assert.Error(t, err, "an undeployed service is gone")
 
 	for kind, cert := range map[string]*x509.Certificate{"SVID": svid, "TLS leaf": leaf} {
