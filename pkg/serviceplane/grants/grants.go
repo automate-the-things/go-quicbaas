@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -433,10 +434,17 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 	if slot != "" && !slotLabel.MatchString(slot) {
 		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "slot is not a DNS label"}
 	}
-	addr := serviceplane.SlotHost(m, slot) + "." + g.Domain
-	if len(m.Ports) > 0 {
-		addr += ":" + strconv.Itoa(int(m.Ports[0].Port))
+	// The name points at the endpoint the launch published the instance
+	// at, so it is registered only once an instance runs, and A/B slots
+	// and other tenants exposing the same port never share an address.
+	addr := serviceplane.EndpointOf(ctx)
+	if addr == "" {
+		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "no instance endpoint: the name is registered after launch"}
 	}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		return "", &ConfigError{Kind: serviceplane.GrantName, Reason: "instance endpoint is not host:port"}
+	}
+	host := serviceplane.SlotHost(m, slot) + "." + g.Domain
 	tctx := tenantCtx(ctx, m)
 	stale := int64(0)
 	if prior != "" {
@@ -455,7 +463,7 @@ func (g *Name) Grant(ctx context.Context, m *serviceplane.Manifest, prior string
 		// discoverable.
 		stale = lease
 	}
-	meta := map[string]string{"spiffe_id": id}
+	meta := map[string]string{"spiffe_id": id, "host": host}
 	if slot != "" {
 		meta["slot"] = slot
 	}

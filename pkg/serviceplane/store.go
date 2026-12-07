@@ -80,6 +80,16 @@ type Service struct {
 	// Slot is the A/B slot the service's running instance occupies; empty
 	// for the instance Deploy launched.
 	Slot string `json:"slot,omitempty"`
+	// Endpoint is the routable host:port the running instance's first
+	// port is published at. The launcher picks a host port per instance
+	// (never the container port itself, so A/B slots and tenants that
+	// expose the same port coexist) and records it at each launch; the
+	// name grant registers it only once the instance runs, and for a slot
+	// only at the switch.
+	Endpoint string `json:"endpoint,omitempty"`
+	// SlotEndpoints is the endpoint each filled slot's instance is
+	// published at, until a switch makes it the Endpoint.
+	SlotEndpoints map[string]string `json:"slot_endpoints,omitempty"`
 	// Slots is the release each filled slot runs, the active one included.
 	Slots map[string]Release `json:"slots,omitempty"`
 	// Epoch is the newest rollout claim a slot change was made under; a

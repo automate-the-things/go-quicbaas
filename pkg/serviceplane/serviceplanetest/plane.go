@@ -38,6 +38,14 @@ type Launcher struct {
 	serving map[string]string
 }
 
+// Endpoint is the endpoint the Launcher publishes an instance at.
+func Endpoint(tenant, name, slot string) string {
+	if slot == "" {
+		slot = "deployed"
+	}
+	return slot + "." + name + "." + tenant + ".node.test:8443"
+}
+
 // Fail makes every launch fail with err until Fail(nil).
 func (l *Launcher) Fail(err error) {
 	l.mu.Lock()
@@ -61,6 +69,9 @@ func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 		l.serving = make(map[string]string)
 	}
 	l.serving[serviceplane.SlotHost(&svc.Manifest, svc.Slot)] = version
+	// Each instance is published at an endpoint of its own, as the node
+	// launcher publishes it on a host port of its own.
+	svc.Endpoint = Endpoint(svc.Tenant, svc.Name, svc.Slot)
 	return nil
 }
 

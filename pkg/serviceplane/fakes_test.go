@@ -159,6 +159,7 @@ func (l *launcher) Launch(ctx context.Context, svc *Service) error {
 		}
 		l.live[svc.Name+"@"+svc.Slot] = true
 		l.mu.Unlock()
+		svc.Endpoint = svc.Name + "@" + svc.Slot + ":8443"
 	}
 	return err
 }

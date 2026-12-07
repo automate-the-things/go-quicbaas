@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -143,6 +144,59 @@ type containerLauncher struct {
 	// are written under, one private directory per instance, mounted
 	// read-only into the instance at serviceIdentityMount.
 	credentialRoot string
+	// freePort answers a free host port for the protocol ("tcp" or
+	// "udp"), or reports that want, when non-zero, is free by answering
+	// it. Nil uses the host's own allocator (freeHostPort).
+	freePort func(proto string, want int) (int, error)
+}
+
+// hostPort picks the host port an instance's port is published at: want,
+// the port the instance held before, when it is still free, so a relaunch
+// keeps its registered endpoint; otherwise a fresh one.
+func (l *containerLauncher) hostPort(proto string, want int) (int, error) {
+	free := l.freePort
+	if free == nil {
+		free = freeHostPort
+	}
+	if want > 0 {
+		if port, err := free(proto, want); err == nil {
+			return port, nil
+		}
+	}
+	return free(proto, 0)
+}
+
+// stickyPort returns the host port of endpoint when it is this node's, or 0.
+func (l *containerLauncher) stickyPort(endpoint string) int {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || host != l.node {
+		return 0
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n <= 0 || n > 65535 {
+		return 0
+	}
+	return n
+}
+
+// freeHostPort binds want (0 for any) on every interface for proto and
+// releases it, answering the port bound.
+func freeHostPort(proto string, want int) (int, error) {
+	addr := ":" + strconv.Itoa(want)
+	if proto == "udp" {
+		c, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return 0, err
+		}
+		defer c.Close()
+		return c.LocalAddr().(*net.UDPAddr).Port, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
 // serviceIdentityMount is where a service instance finds its initial
@@ -259,14 +313,34 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	}
 	m := svc.Manifest
 	name := serviceContainerName(svc)
+	// Each instance publishes its ports on host ports of its own, never
+	// port:port: the A/B slots of a service, and services of other tenants
+	// exposing the same port, run side by side on one node. The first
+	// port's host port is the instance's endpoint, which the plane
+	// registers the name at once the instance runs.
 	ports := make([]string, 0, len(m.Ports))
-	for _, p := range m.Ports {
-		port := strconv.Itoa(int(p.Port))
-		mapping := port + ":" + port
-		if proto := strings.ToLower(p.Protocol); proto != "" && proto != "tcp" {
+	endpoint := ""
+	for i, p := range m.Ports {
+		proto := strings.ToLower(p.Protocol)
+		if proto == "" {
+			proto = "tcp"
+		}
+		sticky := 0
+		if i == 0 {
+			sticky = l.stickyPort(svc.Endpoint)
+		}
+		hostPort, err := l.hostPort(proto, sticky)
+		if err != nil {
+			return fmt.Errorf("publish port %d/%s of %s/%s: %w", p.Port, proto, svc.Tenant, svc.Name, err)
+		}
+		mapping := strconv.Itoa(hostPort) + ":" + strconv.Itoa(int(p.Port))
+		if proto != "tcp" {
 			mapping += "/" + proto
 		}
 		ports = append(ports, mapping)
+		if i == 0 {
+			endpoint = net.JoinHostPort(l.node, strconv.Itoa(hostPort))
+		}
 	}
 	sort.Strings(ports)
 	spec := &orchestration.ContainerSpec{
@@ -304,6 +378,7 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// keeps running while the plane records a failed launch.
 	id, err := engine.Run(ctx, spec)
 	if err == nil {
+		svc.Endpoint = endpoint
 		return nil
 	}
 	if id == "" {

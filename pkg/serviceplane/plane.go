@@ -497,7 +497,7 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 				m = &rel.Manifest
 			}
 		}
-		ref, err := g.Grant(WithSlot(ctx, svc.Slot), m, prior)
+		ref, err := g.Grant(WithEndpoint(WithSlot(ctx, svc.Slot), svc.Endpoint), m, prior)
 		if err != nil {
 			errs = append(errs, p.fail("renew", svc, ErrGrant, err))
 			continue
@@ -655,6 +655,43 @@ func (p *Plane) heldGrant(ctx context.Context, op string, cur **stored, k GrantK
 	return ref, err
 }
 
+// register registers next's name at the endpoint its launch recorded, for
+// the slot it runs in, and keeps the reference in next.Grants. It runs only
+// after the instance launched: a name never points at an instance that is
+// not running, and each instance is reached at its own endpoint.
+func (p *Plane) register(ctx context.Context, verb Verb, cur **stored, next *Service) error {
+	if p.grants[GrantName] == nil {
+		return nil
+	}
+	rctx := WithEndpoint(WithSlot(ctx, next.Slot), next.Endpoint)
+	ref, err := p.heldGrant(rctx, string(verb), cur, GrantName, &next.Manifest, next.Grants[GrantName])
+	if err != nil {
+		return fmt.Errorf("grant %s: %w", GrantName, err)
+	}
+	refs := make(map[GrantKind]string, len(next.Grants)+1)
+	for k, r := range next.Grants {
+		refs[k] = r
+	}
+	refs[GrantName] = ref
+	next.Grants = refs
+	return nil
+}
+
+type endpointKey struct{}
+
+// WithEndpoint returns ctx carrying the routable host:port of the instance
+// a name grant registers.
+func WithEndpoint(ctx context.Context, endpoint string) context.Context {
+	return context.WithValue(ctx, endpointKey{}, endpoint)
+}
+
+// EndpointOf returns the endpoint WithEndpoint set on ctx, or "" when no
+// instance is launched for the grant.
+func EndpointOf(ctx context.Context) string {
+	ep, _ := ctx.Value(endpointKey{}).(string)
+	return ep
+}
+
 // launchable reports why svc's record may not be launched as it stands: a
 // verb left its grants part way (Cleanup), or a grant kind is missing. Such
 // a record is only redeployed, which grants it anew, or undeployed.
@@ -663,7 +700,10 @@ func launchable(svc *Service) error {
 		return fmt.Errorf("the grants of %s/%s are part way through a change (%s): redeploy or undeploy it", svc.Tenant, svc.Name, svc.Reason)
 	}
 	for _, k := range GrantKinds {
-		if svc.Grants[k] == "" {
+		// The name is registered at each launch, at the endpoint the
+		// launch records: a record that holds none is launched and
+		// registered then.
+		if k != GrantName && svc.Grants[k] == "" {
 			return fmt.Errorf("%s/%s holds no %s grant: redeploy or undeploy it", svc.Tenant, svc.Name, k)
 		}
 	}
@@ -687,6 +727,22 @@ func (p *Plane) launch(ctx context.Context, verb Verb, cur *stored, next *Servic
 			return nil, err
 		}
 		return nil, p.settleNext(ctx, verb, cur, next, ErrLaunch, err)
+	}
+	if err := p.register(ctx, verb, &cur, next); err != nil {
+		if lostClaim(err) {
+			return nil, err
+		}
+		// An instance nobody can discover is not left running.
+		hctx, cancel := settleCtx(ctx)
+		defer cancel()
+		launched := *next
+		if herr := p.held(hctx, string(verb), &cur, func(c context.Context) error { return p.launcher.Halt(c, &launched) }); herr != nil {
+			if lostClaim(herr) {
+				return nil, herr
+			}
+			err = errors.Join(err, fmt.Errorf("halt the unregistered instance: %w", herr))
+		}
+		return nil, p.settleNext(ctx, verb, cur, next, ErrGrant, err)
 	}
 	next.State, next.Verb, next.Reason, next.UpdatedAt = StateRunning, "", "", p.now()
 	sctx, cancel := settleCtx(ctx)
@@ -740,7 +796,7 @@ func (p *Plane) grant(ctx context.Context, verb Verb, slot string, cur *stored, 
 		rctx, cancel := settleCtx(ctx)
 		defer cancel()
 		// What is restored is the base's, for the slot it runs in.
-		rctx = WithSlot(rctx, base.Slot)
+		rctx = WithEndpoint(WithSlot(rctx, base.Slot), base.Endpoint)
 		left := map[GrantKind]string{}
 		moved := map[GrantKind]bool{}
 		incomplete := false
@@ -800,6 +856,14 @@ func (p *Plane) grant(ctx context.Context, verb Verb, slot string, cur *stored, 
 	}
 	gctx := WithSlot(ctx, slot)
 	for _, k := range GrantKinds {
+		if k == GrantName && EndpointOf(gctx) == "" {
+			// No instance runs for m yet: the name is registered at the
+			// endpoint its launch records (launch), never ahead of it.
+			if held, ok := prior[k]; ok {
+				out[k] = held
+			}
+			continue
+		}
 		ref, err := p.heldGrant(gctx, string(verb), &cur, k, m, prior[k])
 		if lostClaim(err) {
 			// Another node holds the service now: no rollback, and
