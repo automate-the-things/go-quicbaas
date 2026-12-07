@@ -747,11 +747,13 @@ func TestDeleteProvider_LinkWrittenAfterCheckIsNotRemovedWithoutGrant(t *testing
 		"no link is stored when the ungranted delete checks")
 
 	close(blocking.release)
-	require.NoError(t, <-writeDone)
+	// The writer's own recheck after its write (#2882) finds the provider
+	// gone, refuses the login and withdraws its link itself.
+	requireLinkRefusedProviderChanged(t, <-writeDone)
 
 	assert.Zero(t, counting.removals.Load(), "an ungranted delete removes no links")
 	_, err = shared.GetLink(ctx, "link-race")
-	assert.NoError(t, err, "the writer's link is not removed by a caller without roles:assign")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the refused writer leaves no link behind")
 }
 
 // crossTenantProviderStorage answers a fixed provider record for every

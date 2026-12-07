@@ -227,7 +227,7 @@ func (s *BackendProviderStorage) SetProviderDeletePendingIf(ctx context.Context,
 			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
 		}
 		if !created.IsZero() && !stored.Created.Equal(created) {
-			return providerReplacedError()
+			return providerReplacedError(providerID)
 		}
 		stored.DeletePending = pending
 		stored.Updated = time.Now()
@@ -344,7 +344,7 @@ func (s *BackendProviderStorage) DeleteProviderIf(ctx context.Context, tenantID,
 			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete", Err: err}
 		}
 		if !created.IsZero() && !stored.Created.Equal(created) {
-			return providerReplacedError()
+			return providerReplacedError(providerID)
 		}
 		deleted, err := deleter.CompareAndDelete(ctx, key, raw)
 		if err != nil {

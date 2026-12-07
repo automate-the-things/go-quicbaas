@@ -530,9 +530,18 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 			"failed to mark provider for deletion", err)
 	}
 
-	// A refused delete opens the provider to links again.
+	// A refused delete opens the provider to links again. A provider
+	// replaced under its ID since this delete read it is not touched: the
+	// conflict is returned as it is, and the replacement keeps its record,
+	// its marker and its links.
 	refuse := func(err error) error {
-		if clearErr := m.setDeletePending(ctx, provider, false); clearErr != nil {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			m.logProviderEvent(ctx, provider, "delete", false,
+				map[string]interface{}{"error": err.Error()})
+			return err
+		}
+		if clearErr := m.setDeletePending(ctx, provider, false); clearErr != nil && !errors.As(clearErr, &changed) {
 			err = errors.Join(err, NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 				"failed to clear the deletion marker", clearErr))
 		}
@@ -583,6 +592,10 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 	// delete delayed past a delete and re-register under the same ID
 	// refuses and leaves the new provider in place.
 	if err := m.deleteProviderRecord(ctx, provider); err != nil {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			return refuse(err)
+		}
 		return refuse(NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to delete provider", err))
 	}
