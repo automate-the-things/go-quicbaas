@@ -106,7 +106,10 @@ func TestDeleteManifest_ConcurrentPutManifestNeverDangles(t *testing.T) {
 		tag := fmt.Sprintf("t%d", round)
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = withLinkedBlobs(reg).PutManifest(ctx, "repo", tag, testOCIManifestType, body) }()
+		go func() {
+			defer wg.Done()
+			_, _ = withLinkedBlobs(reg).PutManifest(ctx, "repo", tag, testOCIManifestType, body)
+		}()
 		go func() { defer wg.Done(); _ = reg.DeleteManifest(ctx, "repo", digest) }()
 		wg.Wait()
 
