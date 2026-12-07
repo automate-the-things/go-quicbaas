@@ -57,5 +57,6 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `nodes` | `#/nodes` | render, list (rows, shard leaders and Total matched to the daemon's GET /api/v1/cluster/nodes), nav | list with several members (the shared e2e daemon is a single node; covered by NodesView.test.ts) | `nodes_view.spec.ts` |
 | `backup` | `#/backup` | render, list, create (full backup), detail (verify), edit (restore after the confirm dialog), delete, gated, nav (sidebar entry not marked soon) | error (a failed create or restore) | `backup_view.spec.ts` |
 | `invite-activate` | `#/invite/:tenant/:token` | render, detail (invite metadata), create (passkey registration), error (invalid token) | none | `bootstrap_activate.spec.ts` |
+| `connection` | `#/connection` | none | render (read-only transport and daemon address) | none |
 | `not-found` | any unmapped path | an unmapped hash does not render the activation view | render (the not-found view itself) | `bootstrap_activate.spec.ts` |
 <!-- coverage-matrix:end -->
