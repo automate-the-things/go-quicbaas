@@ -249,6 +249,14 @@ func (s *BackendProviderStorage) UpdateProviderIf(ctx context.Context, base, pro
 // marker. It writes back only the record, without validating it and
 // without touching the name index.
 func (s *BackendProviderStorage) SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error {
+	return s.SetProviderDeletePendingIf(ctx, tenantID, providerID, time.Time{}, pending)
+}
+
+// SetProviderDeletePendingIf sets or clears the deletion marker only while
+// the stored provider is the incarnation created at created (any provider
+// under the ID when created is zero); a provider re-registered under the ID
+// since is left alone and the call returns a conflict.
+func (s *BackendProviderStorage) SetProviderDeletePendingIf(ctx context.Context, tenantID, providerID string, created time.Time, pending bool) error {
 	ctx = withTenant(ctx, tenantID)
 	// The marker is written with the store's compare-and-swap against the
 	// record it read, so it never writes back a provider changed or deleted
@@ -271,6 +279,9 @@ func (s *BackendProviderStorage) SetProviderDeletePending(ctx context.Context, t
 		var stored ExternalProvider
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
+		}
+		if !created.IsZero() && !stored.Created.Equal(created) {
+			return providerReplacedError()
 		}
 		stored.DeletePending = pending
 		stored.Updated = time.Now()
@@ -303,6 +314,51 @@ func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, p
 	}
 	_ = s.kv.Delete(ctx, providerNameIdxKey(provider.Name))
 	return s.kv.Delete(ctx, providerRecKey(providerID))
+}
+
+// DeleteProviderIf deletes the provider only while the stored provider is
+// the incarnation created at created: the record is removed with the
+// store's compare-and-delete against the value read, so a provider
+// re-registered under the ID since is left alone and the call returns a
+// conflict. The name index goes only while it still names this provider. A
+// store without a compare-and-delete refuses the delete.
+func (s *BackendProviderStorage) DeleteProviderIf(ctx context.Context, tenantID, providerID string, created time.Time) error {
+	ctx = withTenant(ctx, tenantID)
+	deleter, ok := s.kv.(linkIndexConditionalDeleter)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete",
+			Err: &IAMMessageError{Message: "a conditional provider delete needs a store that can decide a conditional delete"}}
+	}
+	key := providerRecKey(providerID)
+	for attempt := 0; attempt < providerMarkerAttempts; attempt++ {
+		raw, err := s.kv.Get(ctx, key)
+		if err != nil {
+			if dberrors.IsNotFound(err) {
+				return ErrProviderNotFound
+			}
+			return err
+		}
+		var stored ExternalProvider
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete", Err: err}
+		}
+		if !created.IsZero() && !stored.Created.Equal(created) {
+			return providerReplacedError()
+		}
+		deleted, err := deleter.CompareAndDelete(ctx, key, raw)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			continue
+		}
+		// The name index is released only while it names this provider: a
+		// provider registered since under the name keeps its index.
+		_, _ = deleter.CompareAndDelete(ctx, providerNameIdxKey(stored.Name), []byte(providerID))
+		return nil
+	}
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.delete",
+		Err: &IAMMessageError{Message: "the provider kept changing while it was deleted"}}
 }
 
 // ListProviders routes by tenantID and returns every provider in the tenant's
