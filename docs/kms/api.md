@@ -116,6 +116,10 @@ today belong to the implementation being removed; they are defined by
 software backend only: a PSS request for a key on any other backend (PKCS#11,
 TPM 2.0, cloud KMS and the rest) is refused as invalid input, and a missing
 key is not found on every backend. PSS verify is not supported yet.
+The sign reply carries `padding` and `pss_salt_length`, the padding and salt
+the server applied (empty and 0 from a server that predates them); the CLI and
+the Go and TypeScript clients return a PSS signature only when the reply
+confirms `PSS` and the requested salt, and make no public-key lookup to check it.
 
 Path parameters URL-encode hierarchical key names
 (`tenant-123%2Fprod%2Fdb-key`).
