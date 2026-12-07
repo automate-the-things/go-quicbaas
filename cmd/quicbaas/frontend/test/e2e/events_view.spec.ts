@@ -4,18 +4,21 @@
  * The view shows the client's in-memory job event stream. The app seeds that
  * stream from the `events` audit lines of the job records it loads on start-up
  * (orchestrator store setJobs → seedEventsFromJobs), so this spec gives it a
- * real job to load:
+ * real job to load. Projects and jobs are tenant-only, and the server refuses
+ * them to the system tenant (403), so the page and every REST call run as the
+ * e2e-factory principal (FACTORY_STORAGE_STATE, factoryAuthFetch) and
+ * <tenant> below is that principal's tenant (factoryTenantID()):
  *
- *  POST   /api/v1/projects {tenant_id: system, name}            → 201 {project: {id}}
+ *  POST   /api/v1/projects {tenant_id: <tenant>, name}          → 201 {project: {id}}
  *  POST   /api/v1/orchestrator/jobs {tenant_id, description,
  *         project_id, max_iterations}                           → 201 {job_id}
- *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=system        → the job, polled
+ *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=<tenant>      → the job, polled
  *         until its `events` hold two event types
- *  DELETE /api/v1/orchestrator/jobs/{id}?tenant_id=system        (cancel)
- *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=system        → polled until
+ *  DELETE /api/v1/orchestrator/jobs/{id}?tenant_id=<tenant>      (cancel)
+ *  GET    /api/v1/orchestrator/jobs/{id}?tenant_id=<tenant>      → polled until
  *         the cancelled job reaches a terminal state (completed or failed),
  *         then its audit lines are recorded
- *  DELETE /api/v1/projects/{id}?tenant_id=system                 (afterAll)
+ *  DELETE /api/v1/projects/{id}?tenant_id=<tenant>               (afterAll)
  *
  * Flows:
  *   1. The view renders its title, the "Event type" select at "all", the
@@ -41,9 +44,10 @@
  *   - Aliases: #/live-events (router.svelte.ts 221).
  */
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Seeded data
@@ -73,11 +77,11 @@ let seededEvents: Array<{ type: string; details: string }> = [];
 let seededTypes: string[] = [];
 
 function jobURL(id: string): string {
-  return `${serverBase()}/api/v1/orchestrator/jobs/${encodeURIComponent(id)}?tenant_id=${SYSTEM_TENANT_ID}`;
+  return `${serverBase()}/api/v1/orchestrator/jobs/${encodeURIComponent(id)}?tenant_id=${factoryTenantID()}`;
 }
 
 async function readJob(id: string): Promise<JobRecord> {
-  const resp = await authFetch(jobURL(id));
+  const resp = await factoryAuthFetch(jobURL(id));
   const text = await resp.text();
   expect(resp.status, `GET /api/v1/orchestrator/jobs/${id}: ${text}`).toBe(200);
   const body = JSON.parse(text) as JobRecord | { job?: JobRecord };
@@ -146,21 +150,21 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
   test.beforeAll(async () => {
     test.setTimeout(90_000);
 
-    const proj = await authFetch(`${serverBase()}/api/v1/projects`, {
+    const proj = await factoryAuthFetch(`${serverBase()}/api/v1/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenant_id: SYSTEM_TENANT_ID, name: PROJECT_NAME }),
+      body: JSON.stringify({ tenant_id: factoryTenantID(), name: PROJECT_NAME }),
     });
     const projText = await proj.text();
     expect(proj.status, `POST /api/v1/projects: ${projText}`).toBe(201);
     projectID = (JSON.parse(projText) as { project?: { id?: string } }).project?.id ?? '';
     expect(projectID).toBeTruthy();
 
-    const start = await authFetch(`${serverBase()}/api/v1/orchestrator/jobs`, {
+    const start = await factoryAuthFetch(`${serverBase()}/api/v1/orchestrator/jobs`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        tenant_id: SYSTEM_TENANT_ID,
+        tenant_id: factoryTenantID(),
         description: JOB_DESCRIPTION,
         project_id: projectID,
         max_iterations: 1,
@@ -182,7 +186,7 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
 
     // Cancel it so it stops where it is, wait for a terminal state, then
     // record what it left behind.
-    const cancel = await authFetch(jobURL(jobID), { method: 'DELETE' });
+    const cancel = await factoryAuthFetch(jobURL(jobID), { method: 'DELETE' });
     if (!cancel.ok && cancel.status !== 404 && cancel.status !== 409) {
       test.info().annotations.push({
         type: 'cleanup',
@@ -211,7 +215,7 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
         const job = await readJob(jobID);
         const done = ['completed', 'failed', 'cancelled', 'canceled', 'escalated'];
         if (!done.includes(String(job.state ?? '').toLowerCase())) {
-          const del = await authFetch(jobURL(jobID), { method: 'DELETE' });
+          const del = await factoryAuthFetch(jobURL(jobID), { method: 'DELETE' });
           if (!del.ok && del.status !== 404 && del.status !== 409) {
             test.info().annotations.push({
               type: 'cleanup',
@@ -225,8 +229,8 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
     }
     if (projectID) {
       try {
-        const del = await authFetch(
-          `${serverBase()}/api/v1/projects/${encodeURIComponent(projectID)}?tenant_id=${SYSTEM_TENANT_ID}`,
+        const del = await factoryAuthFetch(
+          `${serverBase()}/api/v1/projects/${encodeURIComponent(projectID)}?tenant_id=${factoryTenantID()}`,
           { method: 'DELETE' },
         );
         if (!del.ok && del.status !== 404) {
