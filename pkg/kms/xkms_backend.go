@@ -258,21 +258,11 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 		return nil, err
 	}
 
-	// go-xkms validates key names more strictly than quicbaas key IDs (a
-	// tenant-scoped ID carries "/"), so the backend sees the encoded name
-	// while the caller's attrs and the metadata keep the quicbaas ID.
+	// The caller's attrs and the metadata keep the quicbaas key ID; go-xkms
+	// sees the encoded name (xattrs below), and main's ownership claim
+	// (claimXKMSKey) records who owns it.
 	keyID := attrs.CN
-	name, err := xkmsKeyNameChecked(keyID)
-	if err != nil {
-		return nil, err
-	}
-	if err := kb.refuseCollidingName(ctx, keyID, name); err != nil {
-		return nil, err
-	}
 	backendAttrs := *attrs
-	backendAttrs.CN = name
-
-	// Ensure StoreType matches backend
 	if backendAttrs.StoreType == "" {
 		backendAttrs.StoreType = kctypes.StoreType(string(kb.backendType))
 	}
@@ -305,12 +295,6 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 	}
 	if err := kb.claimXKMSKey(ctx, &xattrs); err != nil {
 		return nil, kb.rollbackUnclaimedXKMSKey(ctx, &xattrs, err)
-	}
-
-	// A key whose owner is not recorded would not resolve: remove it.
-	if err := kb.recordOwner(ctx, keyID, name); err != nil {
-		_ = deleteXKMSKey(ctx, attrs)
-		return nil, err
 	}
 
 	// Build metadata
@@ -383,21 +367,11 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 		kind = "asymmetric"
 	}
 
-	if err := kb.refuseCollidingName(ctx, keyID, attrs.CN); err != nil {
-		return nil, err
-	}
-
 	if err := xkms.ImportKeyMaterial(ctx, string(kb.backendType), attrs, material); err != nil {
 		return nil, api.NewKeyImportError("XKMSBackend.ImportKey", kind, err)
 	}
 	if err := kb.claimXKMSKey(ctx, attrs); err != nil {
 		return nil, kb.rollbackUnclaimedXKMSKey(ctx, attrs, err)
-	}
-
-	// A key whose owner is not recorded would not resolve: remove it.
-	if err := kb.recordOwner(ctx, keyID, attrs.CN); err != nil {
-		_ = deleteXKMSKey(ctx, attrs)
-		return nil, err
 	}
 
 	// Build metadata
@@ -1003,42 +977,8 @@ func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string)
 // refuseCollidingName refuses, with a registry set, to create or import
 // keyID when its encoded name is already stored without an owner record for
 // keyID: the stored key belongs to someone else.
-func (kb *XKMSBackend) refuseCollidingName(ctx context.Context, keyID, name string) error {
-	reg := kb.keyRegistry()
-	if reg == nil || name == keyID {
-		return nil
-	}
-	stored, err := kb.listStoredKeyIDs(ctx, keyID)
-	if err != nil {
-		return err
-	}
-	if _, ok := stored[keyID]; !ok {
-		return nil
-	}
-	owner, ok, err := readRegistryRecord(ctx, reg, kb.ownerRecordKey(name))
-	if err != nil {
-		return err
-	}
-	if !ok || owner != keyID {
-		return fmt.Errorf("%w: key ID %q: its stored name %q is held by another key",
-			kctypes.ErrBackendFileAlreadyExists, keyID, name)
-	}
-	return nil
-}
-
 // recordOwner writes, with a registry set, the owner record of keyID's
 // encoded name. A "/"-free ID is stored under its own name and has none.
-func (kb *XKMSBackend) recordOwner(ctx context.Context, keyID, name string) error {
-	reg := kb.keyRegistry()
-	if reg == nil || name == keyID {
-		return nil
-	}
-	if err := reg.Put(ctx, kb.ownerRecordKey(name), []byte(keyID)); err != nil {
-		return fmt.Errorf("xkms key registry: record owner of %q: %w", keyID, err)
-	}
-	return nil
-}
-
 // storedVersion is keyID's highest version held in go-xkms. With a registry
 // it is the version recorded at rotation (1 when none is recorded), so a
 // stored name that only looks like a version is never adopted. Without one,
@@ -1589,9 +1529,9 @@ func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) 
 // formatKeyID returns the key ID as stored.
 // Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
 func (kb *XKMSBackend) formatKeyID(keyID string) string {
-	// The go-xkms key name for keyID: it matches the attrs.CN used during
-	// key generation. Do NOT add any other prefix, or key lookup fails.
-	return xkmsKeyName(keyID)
+	// Use keyID directly - it matches the attrs.CN used during key generation.
+	// Do NOT add any prefixes as that would cause key lookup to fail.
+	return keyID
 }
 
 // xkmsKeyNameChecked is xkmsKeyName for a key ID about to be stored or
@@ -1778,7 +1718,11 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
 		if version > current {
-			return nil, api.NewCiphertextDeserializationError("XKMSBackend.Decrypt", ErrInvalidCiphertextKeyVersion)
+			// keyID has no such version: the key that version names does
+			// not exist for keyID (ErrKeyNotFound, as main's ownership
+			// check reports a forged version).
+			return nil, api.NewCiphertextDeserializationError("XKMSBackend.Decrypt",
+				fmt.Errorf("%w: version %d of %q: %w", ErrInvalidCiphertextKeyVersion, version, keyID, ErrKeyNotFound))
 		}
 	}
 

@@ -8,8 +8,6 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 )
 
 // TestXKMSBackend_TenantScopedKeyID_RealXKMS creates a tenant-scoped key (its
@@ -18,20 +16,13 @@ import (
 // quicbaas ID, also from a second backend whose metadata cache is empty, so
 // the ID is decoded from the name go-xkms stored.
 func TestXKMSBackend_TenantScopedKeyID_RealXKMS(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-
-	newBackend := func() *XKMSBackend {
-		b, err := NewXKMSBackend(&XKMSBackendConfig{
-			BackendType: config.BackendTypeSoftware,
-			Logger:      &mockLogger{},
-		})
-		require.NoError(t, err)
-		return b
-	}
+	ctx := context.Background()
+	// A restarted node resolves the tenant key through its recorded owner:
+	// both backends share main's key-name store.
+	store := newKeyNameGuardXKMS(t)
+	newBackend := func() *XKMSBackend { return newOwnerTestBackend(t, ctx, store) }
 	backend := newBackend()
 
-	ctx := context.Background()
 	const keyID = "tenant/alice/k1"
 	attrs := &xkmssdk.KeyAttributes{
 		CN:                 keyID,
