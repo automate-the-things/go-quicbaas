@@ -17,7 +17,7 @@ import (
 )
 
 // ServicesServer serves quicbaas.services.v1.ServicesService: the service
-// plane's seven lifecycle verbs and its two reads, over ServicesService.
+// plane's seven lifecycle verbs over ServicesService.
 type ServicesServer struct {
 	svc service.ServicesService
 }
@@ -114,11 +114,6 @@ func (s *ServicesServer) Restart(ctx context.Context, req *pb.ServiceNameRequest
 	return s.byName(ctx, req, func(svc service.ServicesService) servicesNameVerb { return svc.Restart })
 }
 
-// Get reads one of the caller tenant's services.
-func (s *ServicesServer) Get(ctx context.Context, req *pb.ServiceNameRequest) (*pb.ServiceRecord, error) {
-	return s.byName(ctx, req, func(svc service.ServicesService) servicesNameVerb { return svc.Get })
-}
-
 type servicesNameVerb func(context.Context, *service.ServiceNameRequest) (*service.ServiceRecord, error)
 
 func (s *ServicesServer) byName(ctx context.Context, req *pb.ServiceNameRequest, pick func(service.ServicesService) servicesNameVerb) (*pb.ServiceRecord, error) {
@@ -134,27 +129,6 @@ func (s *ServicesServer) byName(ctx context.Context, req *pb.ServiceNameRequest,
 		return nil, toProtoError(err)
 	}
 	return serviceRecordToProto(rec)
-}
-
-// List lists the caller tenant's services.
-func (s *ServicesServer) List(ctx context.Context, _ *pb.ListServicesRequest) (*pb.ListServicesResponse, error) {
-	svc, err := s.service()
-	if err != nil {
-		return nil, err
-	}
-	list, err := svc.List(ctx)
-	if err != nil {
-		return nil, toProtoError(err)
-	}
-	out := &pb.ListServicesResponse{Services: make([]*pb.ServiceRecord, 0, len(list.Services))}
-	for _, rec := range list.Services {
-		p, err := serviceRecordToProto(rec)
-		if err != nil {
-			return nil, err
-		}
-		out.Services = append(out.Services, p)
-	}
-	return out, nil
 }
 
 func serviceRecordToProto(rec *service.ServiceRecord) (*pb.ServiceRecord, error) {

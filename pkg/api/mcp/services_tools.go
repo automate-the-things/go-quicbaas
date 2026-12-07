@@ -44,7 +44,7 @@ var servicesNameSchema = InputSchema{
 	Required: []string{"name"},
 }
 
-// The service plane's tools (#1687): the seven lifecycle verbs, get and list.
+// The service plane's tools (#1687): the seven lifecycle verbs.
 var (
 	ServicesDeployTool   = Tool{Name: "quicbaas_services_deploy", Description: "Deploy a service from a signed manifest: verify it, grant its identity, certificate, name, RBAC and secrets, and launch it", InputSchema: servicesManifestSchema}
 	ServicesRedeployTool = Tool{Name: "quicbaas_services_redeploy", Description: "Redeploy a service by rolling a signed release out through the rollout controller: appraisal, A/B slot staging and the rollout leader claim", InputSchema: servicesReleaseSchema}
@@ -53,8 +53,6 @@ var (
 	ServicesStopTool     = Tool{Name: "quicbaas_services_stop", Description: "Stop a running service", InputSchema: servicesNameSchema}
 	ServicesResumeTool   = Tool{Name: "quicbaas_services_resume", Description: "Resume a service whose last verb failed", InputSchema: servicesNameSchema}
 	ServicesRestartTool  = Tool{Name: "quicbaas_services_restart", Description: "Restart a running or halted service", InputSchema: servicesNameSchema}
-	ServicesGetTool      = Tool{Name: "quicbaas_services_get", Description: "Read one of your tenant's services", InputSchema: servicesNameSchema}
-	ServicesListTool     = Tool{Name: "quicbaas_services_list", Description: "List your tenant's services", InputSchema: InputSchema{Type: "object", Properties: map[string]Property{}}}
 )
 
 // getAllServicesTools returns the service plane's tools (9 tools).
@@ -62,6 +60,5 @@ func getAllServicesTools() []Tool {
 	return []Tool{
 		ServicesDeployTool, ServicesRedeployTool, ServicesUndeployTool,
 		ServicesStartTool, ServicesStopTool, ServicesResumeTool, ServicesRestartTool,
-		ServicesGetTool, ServicesListTool,
 	}
 }

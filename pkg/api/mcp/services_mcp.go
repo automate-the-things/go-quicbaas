@@ -36,8 +36,6 @@ var servicesExecutors = map[string]servicesToolExecutor{
 	"quicbaas_services_stop":     servicesNameTool("services stop", service.ServicesService.Stop),
 	"quicbaas_services_resume":   servicesNameTool("services resume", service.ServicesService.Resume),
 	"quicbaas_services_restart":  servicesNameTool("services restart", service.ServicesService.Restart),
-	"quicbaas_services_get":      servicesNameTool("services get", service.ServicesService.Get),
-	"quicbaas_services_list":     handleServicesList,
 }
 
 // registerServicesTools registers the service plane's tools.
@@ -137,12 +135,4 @@ func handleServicesUndeploy(ctx context.Context, svc service.ServicesService, ar
 		return nil, api.NewOperationFailedError("services undeploy", err)
 	}
 	return map[string]interface{}{"name": name, "undeployed": true}, nil
-}
-
-func handleServicesList(ctx context.Context, svc service.ServicesService, _ map[string]interface{}) (interface{}, error) {
-	resp, err := svc.List(ctx)
-	if err != nil {
-		return nil, api.NewOperationFailedError("services list", err)
-	}
-	return resp, nil
 }

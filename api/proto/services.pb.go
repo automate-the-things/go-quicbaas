@@ -333,42 +333,6 @@ func (*UndeployServiceResponse) Descriptor() ([]byte, []int) {
 	return file_api_proto_services_proto_rawDescGZIP(), []int{5}
 }
 
-type ListServicesRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListServicesRequest) Reset() {
-	*x = ListServicesRequest{}
-	mi := &file_api_proto_services_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListServicesRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListServicesRequest) ProtoMessage() {}
-
-func (x *ListServicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_services_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListServicesRequest.ProtoReflect.Descriptor instead.
-func (*ListServicesRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_services_proto_rawDescGZIP(), []int{6}
-}
-
 // ServiceRecord is a service's lifecycle state and the manifest it runs.
 type ServiceRecord struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
@@ -396,7 +360,7 @@ type ServiceRecord struct {
 
 func (x *ServiceRecord) Reset() {
 	*x = ServiceRecord{}
-	mi := &file_api_proto_services_proto_msgTypes[7]
+	mi := &file_api_proto_services_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -408,7 +372,7 @@ func (x *ServiceRecord) String() string {
 func (*ServiceRecord) ProtoMessage() {}
 
 func (x *ServiceRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_services_proto_msgTypes[7]
+	mi := &file_api_proto_services_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -421,7 +385,7 @@ func (x *ServiceRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ServiceRecord.ProtoReflect.Descriptor instead.
 func (*ServiceRecord) Descriptor() ([]byte, []int) {
-	return file_api_proto_services_proto_rawDescGZIP(), []int{7}
+	return file_api_proto_services_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ServiceRecord) GetTenant() string {
@@ -501,50 +465,6 @@ func (x *ServiceRecord) GetManifestJson() []byte {
 	return nil
 }
 
-type ListServicesResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Services      []*ServiceRecord       `protobuf:"bytes,1,rep,name=services,proto3" json:"services,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ListServicesResponse) Reset() {
-	*x = ListServicesResponse{}
-	mi := &file_api_proto_services_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListServicesResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListServicesResponse) ProtoMessage() {}
-
-func (x *ListServicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_services_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListServicesResponse.ProtoReflect.Descriptor instead.
-func (*ListServicesResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_services_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *ListServicesResponse) GetServices() []*ServiceRecord {
-	if x != nil {
-		return x.Services
-	}
-	return nil
-}
-
 var File_api_proto_services_proto protoreflect.FileDescriptor
 
 const file_api_proto_services_proto_rawDesc = "" +
@@ -564,8 +484,7 @@ const file_api_proto_services_proto_rawDesc = "" +
 	"\arelease\x18\x01 \x01(\v2*.quicbaas.services.v1.SignedServiceReleaseR\arelease\"(\n" +
 	"\x12ServiceNameRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\"\x19\n" +
-	"\x17UndeployServiceResponse\"\x15\n" +
-	"\x13ListServicesRequest\"\xa6\x03\n" +
+	"\x17UndeployServiceResponse\"\xa6\x03\n" +
 	"\rServiceRecord\x12\x16\n" +
 	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
@@ -581,9 +500,7 @@ const file_api_proto_services_proto_rawDesc = "" +
 	"\rmanifest_json\x18\v \x01(\fR\fmanifestJson\x1a9\n" +
 	"\vGrantsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"W\n" +
-	"\x14ListServicesResponse\x12?\n" +
-	"\bservices\x18\x01 \x03(\v2#.quicbaas.services.v1.ServiceRecordR\bservices2\x84\b\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x012\xa9\x06\n" +
 	"\x0fServicesService\x12n\n" +
 	"\x06Deploy\x12*.quicbaas.services.v1.DeployServiceRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x13\xc2\xf3\x18\x0fservices:deploy\x12r\n" +
 	"\bRedeploy\x12,.quicbaas.services.v1.RedeployServiceRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x13\xc2\xf3\x18\x0fservices:deploy\x12x\n" +
@@ -591,9 +508,7 @@ const file_api_proto_services_proto_rawDesc = "" +
 	"\x05Start\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12k\n" +
 	"\x04Stop\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12m\n" +
 	"\x06Resume\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12n\n" +
-	"\aRestart\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:control\x12g\n" +
-	"\x03Get\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x11\xc2\xf3\x18\rservices:read\x12p\n" +
-	"\x04List\x12).quicbaas.services.v1.ListServicesRequest\x1a*.quicbaas.services.v1.ListServicesResponse\"\x11\xc2\xf3\x18\rservices:readB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
+	"\aRestart\x12(.quicbaas.services.v1.ServiceNameRequest\x1a#.quicbaas.services.v1.ServiceRecord\"\x14\xc2\xf3\x18\x10services:controlB3Z1github.com/jeremyhahn/go-quicbaas/api/proto;protob\x06proto3"
 
 var (
 	file_api_proto_services_proto_rawDescOnce sync.Once
@@ -607,7 +522,7 @@ func file_api_proto_services_proto_rawDescGZIP() []byte {
 	return file_api_proto_services_proto_rawDescData
 }
 
-var file_api_proto_services_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_api_proto_services_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_api_proto_services_proto_goTypes = []any{
 	(*SignedServiceManifest)(nil),   // 0: quicbaas.services.v1.SignedServiceManifest
 	(*DeployServiceRequest)(nil),    // 1: quicbaas.services.v1.DeployServiceRequest
@@ -615,39 +530,32 @@ var file_api_proto_services_proto_goTypes = []any{
 	(*RedeployServiceRequest)(nil),  // 3: quicbaas.services.v1.RedeployServiceRequest
 	(*ServiceNameRequest)(nil),      // 4: quicbaas.services.v1.ServiceNameRequest
 	(*UndeployServiceResponse)(nil), // 5: quicbaas.services.v1.UndeployServiceResponse
-	(*ListServicesRequest)(nil),     // 6: quicbaas.services.v1.ListServicesRequest
-	(*ServiceRecord)(nil),           // 7: quicbaas.services.v1.ServiceRecord
-	(*ListServicesResponse)(nil),    // 8: quicbaas.services.v1.ListServicesResponse
-	nil,                             // 9: quicbaas.services.v1.ServiceRecord.GrantsEntry
+	(*ServiceRecord)(nil),           // 6: quicbaas.services.v1.ServiceRecord
+	nil,                             // 7: quicbaas.services.v1.ServiceRecord.GrantsEntry
 }
 var file_api_proto_services_proto_depIdxs = []int32{
 	0,  // 0: quicbaas.services.v1.DeployServiceRequest.manifest:type_name -> quicbaas.services.v1.SignedServiceManifest
 	2,  // 1: quicbaas.services.v1.RedeployServiceRequest.release:type_name -> quicbaas.services.v1.SignedServiceRelease
-	9,  // 2: quicbaas.services.v1.ServiceRecord.grants:type_name -> quicbaas.services.v1.ServiceRecord.GrantsEntry
-	7,  // 3: quicbaas.services.v1.ListServicesResponse.services:type_name -> quicbaas.services.v1.ServiceRecord
-	1,  // 4: quicbaas.services.v1.ServicesService.Deploy:input_type -> quicbaas.services.v1.DeployServiceRequest
-	3,  // 5: quicbaas.services.v1.ServicesService.Redeploy:input_type -> quicbaas.services.v1.RedeployServiceRequest
-	4,  // 6: quicbaas.services.v1.ServicesService.Undeploy:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 7: quicbaas.services.v1.ServicesService.Start:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 8: quicbaas.services.v1.ServicesService.Stop:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 9: quicbaas.services.v1.ServicesService.Resume:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 10: quicbaas.services.v1.ServicesService.Restart:input_type -> quicbaas.services.v1.ServiceNameRequest
-	4,  // 11: quicbaas.services.v1.ServicesService.Get:input_type -> quicbaas.services.v1.ServiceNameRequest
-	6,  // 12: quicbaas.services.v1.ServicesService.List:input_type -> quicbaas.services.v1.ListServicesRequest
-	7,  // 13: quicbaas.services.v1.ServicesService.Deploy:output_type -> quicbaas.services.v1.ServiceRecord
-	7,  // 14: quicbaas.services.v1.ServicesService.Redeploy:output_type -> quicbaas.services.v1.ServiceRecord
-	5,  // 15: quicbaas.services.v1.ServicesService.Undeploy:output_type -> quicbaas.services.v1.UndeployServiceResponse
-	7,  // 16: quicbaas.services.v1.ServicesService.Start:output_type -> quicbaas.services.v1.ServiceRecord
-	7,  // 17: quicbaas.services.v1.ServicesService.Stop:output_type -> quicbaas.services.v1.ServiceRecord
-	7,  // 18: quicbaas.services.v1.ServicesService.Resume:output_type -> quicbaas.services.v1.ServiceRecord
-	7,  // 19: quicbaas.services.v1.ServicesService.Restart:output_type -> quicbaas.services.v1.ServiceRecord
-	7,  // 20: quicbaas.services.v1.ServicesService.Get:output_type -> quicbaas.services.v1.ServiceRecord
-	8,  // 21: quicbaas.services.v1.ServicesService.List:output_type -> quicbaas.services.v1.ListServicesResponse
-	13, // [13:22] is the sub-list for method output_type
-	4,  // [4:13] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	7,  // 2: quicbaas.services.v1.ServiceRecord.grants:type_name -> quicbaas.services.v1.ServiceRecord.GrantsEntry
+	1,  // 3: quicbaas.services.v1.ServicesService.Deploy:input_type -> quicbaas.services.v1.DeployServiceRequest
+	3,  // 4: quicbaas.services.v1.ServicesService.Redeploy:input_type -> quicbaas.services.v1.RedeployServiceRequest
+	4,  // 5: quicbaas.services.v1.ServicesService.Undeploy:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 6: quicbaas.services.v1.ServicesService.Start:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 7: quicbaas.services.v1.ServicesService.Stop:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 8: quicbaas.services.v1.ServicesService.Resume:input_type -> quicbaas.services.v1.ServiceNameRequest
+	4,  // 9: quicbaas.services.v1.ServicesService.Restart:input_type -> quicbaas.services.v1.ServiceNameRequest
+	6,  // 10: quicbaas.services.v1.ServicesService.Deploy:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 11: quicbaas.services.v1.ServicesService.Redeploy:output_type -> quicbaas.services.v1.ServiceRecord
+	5,  // 12: quicbaas.services.v1.ServicesService.Undeploy:output_type -> quicbaas.services.v1.UndeployServiceResponse
+	6,  // 13: quicbaas.services.v1.ServicesService.Start:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 14: quicbaas.services.v1.ServicesService.Stop:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 15: quicbaas.services.v1.ServicesService.Resume:output_type -> quicbaas.services.v1.ServiceRecord
+	6,  // 16: quicbaas.services.v1.ServicesService.Restart:output_type -> quicbaas.services.v1.ServiceRecord
+	10, // [10:17] is the sub-list for method output_type
+	3,  // [3:10] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_services_proto_init() }
@@ -661,7 +569,7 @@ func file_api_proto_services_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_services_proto_rawDesc), len(file_api_proto_services_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

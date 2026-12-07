@@ -27,8 +27,6 @@ type ServicesService interface {
 	Stop(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
 	Resume(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
 	Restart(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
-	Get(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error)
-	List(ctx context.Context) (*ListServicesResponse, error)
 }
 
 // DeployServiceRequest carries a signed manifest to Deploy or Redeploy.
@@ -61,11 +59,6 @@ type ServiceRecord struct {
 	UpdatedAt time.Time              `json:"updated_at"`
 	KeyID     string                 `json:"key_id"`
 	Manifest  *serviceplane.Manifest `json:"manifest"`
-}
-
-// ListServicesResponse lists the caller tenant's services by name.
-type ListServicesResponse struct {
-	Services []*ServiceRecord `json:"services"`
 }
 
 // ServicePlaneRuntime is what an application supplies for the service plane
@@ -201,10 +194,6 @@ func (s *servicesService) Restart(ctx context.Context, req *ServiceNameRequest) 
 	return s.byName(ctx, req, "restart", func(p *serviceplane.Plane) nameVerb { return p.Restart })
 }
 
-func (s *servicesService) Get(ctx context.Context, req *ServiceNameRequest) (*ServiceRecord, error) {
-	return s.byName(ctx, req, "get", func(p *serviceplane.Plane) nameVerb { return p.Get })
-}
-
 type nameVerb func(ctx context.Context, tenant, name string) (*serviceplane.Service, error)
 
 func (s *servicesService) byName(ctx context.Context, req *ServiceNameRequest, op string, pick func(*serviceplane.Plane) nameVerb) (*ServiceRecord, error) {
@@ -220,22 +209,6 @@ func (s *servicesService) byName(ctx context.Context, req *ServiceNameRequest, o
 		return nil, servicesError("ServicesService."+op, err)
 	}
 	return serviceRecord(svc), nil
-}
-
-func (s *servicesService) List(ctx context.Context) (*ListServicesResponse, error) {
-	p, tenant, err := s.plane(ctx)
-	if err != nil {
-		return nil, err
-	}
-	svcs, err := p.List(ctx, tenant)
-	if err != nil {
-		return nil, servicesError("ServicesService.list", err)
-	}
-	out := &ListServicesResponse{Services: make([]*ServiceRecord, 0, len(svcs))}
-	for _, svc := range svcs {
-		out.Services = append(out.Services, serviceRecord(svc))
-	}
-	return out, nil
 }
 
 func serviceRecord(svc *serviceplane.Service) *ServiceRecord {

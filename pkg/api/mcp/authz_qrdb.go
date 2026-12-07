@@ -81,8 +81,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_services_stop":     {"services", "control"},
 	"quicbaas_services_resume":   {"services", "control"},
 	"quicbaas_services_restart":  {"services", "control"},
-	"quicbaas_services_get":      {"services", "read"},
-	"quicbaas_services_list":     {"services", "read"},
 
 	// KV. The quicbaas_ names here are the ones the registry actually
 	// registers; the quicbaas_get / quicbaas_put / quicbaas_set /
