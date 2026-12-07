@@ -2,8 +2,10 @@ package serviceplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -205,5 +207,117 @@ func TestRenewNames_StaleClaimIsTakenOver(t *testing.T) {
 	f.advance(DefaultStaleClaim + time.Second)
 	if out, err := f.plane.RenewNames(c); err != nil || len(out) != 1 {
 		t.Fatalf("renew past a stale claim = %+v, %v", out, err)
+	}
+}
+
+// slowGrant wraps a grant whose renewal takes a whole stale-claim window:
+// once on is set, each Grant advances the fixture's clock by advance.
+type slowGrant struct {
+	inner   Grant
+	on      atomic.Bool
+	advance func()
+}
+
+func (g *slowGrant) Kind() GrantKind { return g.inner.Kind() }
+
+func (g *slowGrant) Grant(ctx context.Context, m *Manifest, prior string) (string, error) {
+	if g.on.Load() {
+		g.advance()
+	}
+	return g.inner.Grant(ctx, m, prior)
+}
+
+func (g *slowGrant) Revoke(ctx context.Context, m *Manifest, ref string) error {
+	return g.inner.Revoke(ctx, m, ref)
+}
+
+// TestRenewNames_ARenewalRefreshesItsClaimBeforeEachGrant (F14) runs a
+// renewal whose RBAC grant takes longer than the stale-claim window, then
+// holds it in the name grant: a second renewer still finds a live claim,
+// because the first refreshed it before the name grant's work, and never
+// touches the registry.
+func TestRenewNames_ARenewalRefreshesItsClaimBeforeEachGrant(t *testing.T) {
+	c := context.Background()
+	g := &leaseGrant{revoked: map[string]bool{}}
+	var slow *slowGrant
+	var f *fixture
+	f = newFixture(t, withLeaseGrant(g), func(cfg *Config) {
+		for i, gr := range cfg.Grants {
+			if gr.Kind() == GrantRBAC {
+				slow = &slowGrant{inner: gr, advance: func() { f.advance(DefaultStaleClaim + time.Second) }}
+				cfg.Grants[i] = slow
+			}
+		}
+	})
+	if slow == nil {
+		t.Fatal("the fixture has no RBAC grant")
+	}
+	f.deploy(t, "web")
+	slow.on.Store(true)
+
+	release := make(chan struct{})
+	g.mu.Lock()
+	g.gate, g.entered = release, make(chan struct{})
+	entered := g.entered
+	g.mu.Unlock()
+	first := make(chan error, 1)
+	go func() {
+		_, err := f.plane.RenewNames(c)
+		first <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first renewer never reached the name grant")
+	}
+	calls := g.calls()
+	slow.on.Store(false)
+
+	out, err := f.plane.RenewNames(c)
+	if err != nil || len(out) != 0 {
+		t.Fatalf("second renewer = %+v, %v; want nothing renewed under the refreshed claim", out, err)
+	}
+	if got := g.calls(); got != calls {
+		t.Fatalf("the second renewer took over a claim the first refreshed (%d name grant calls, want %d)", got, calls)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatalf("first renewer: %v", err)
+	}
+	got, err := f.plane.Get(c, "acme", "web")
+	if err != nil || got.RenewClaim != nil {
+		t.Fatalf("after the renewal = %+v, %v; want the claim released", got, err)
+	}
+}
+
+// TestRenewNames_SkipsAnInstanceWhoseOwnerIsDead (F19): RenewNames renews
+// only a record whose owning agent answers that its instance runs. An
+// owner the launcher cannot reach, or an exited instance, is not renewed,
+// so its name lapses at the lease TTL; an inspect failure is reported.
+func TestRenewNames_SkipsAnInstanceWhoseOwnerIsDead(t *testing.T) {
+	c := context.Background()
+	g := &leaseGrant{revoked: map[string]bool{}}
+	cl := &checkingLauncher{launcher: &launcher{}, exited: map[string]bool{}, errs: map[string]error{}}
+	f := newFixture(t, withLeaseGrant(g), func(cfg *Config) { cfg.Launcher = cl })
+	for _, name := range []string{"web", "api", "db", "gone"} {
+		f.deploy(t, name)
+	}
+	cl.mu.Lock()
+	cl.errs["api"] = fmt.Errorf("owned by node-b, which is down: %w", ErrNodeUnreachable)
+	cl.errs["db"] = errors.New("inspect failed")
+	cl.exited["gone"] = true
+	cl.mu.Unlock()
+	calls := g.calls()
+
+	out, err := f.plane.RenewNames(c)
+	var check *OwnerCheckError
+	if !errors.As(err, &check) || check.Name != "db" {
+		t.Fatalf("RenewNames err = %v, want an OwnerCheckError for db", err)
+	}
+	if len(out) != 1 || out[0].Name != "web" {
+		t.Fatalf("renewed %+v, want web only", out)
+	}
+	if got := g.calls(); got != calls+1 {
+		t.Fatalf("name grant calls = %d, want %d: only web's name is renewed", got, calls+1)
 	}
 }
