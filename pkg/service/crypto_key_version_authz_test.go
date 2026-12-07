@@ -51,8 +51,9 @@ func TestCrypto_RotatedTenantKeyVersionKeepsTheKeyPolicy(t *testing.T) {
 		Authenticated: true,
 	}), "acme")
 
-	_, err := manager.GenerateKey(context.Background(), &xkmssdk.KeyAttributes{
-		CN:                 "tenant/acme/k",
+	acmeKMS := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := manager.GenerateKey(acmeKMS, &xkmssdk.KeyAttributes{
+		CN:                 "k",
 		StoreType:          "software",
 		KeyType:            xkmssdk.KeyTypeEncryption,
 		SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
@@ -70,7 +71,7 @@ func TestCrypto_RotatedTenantKeyVersionKeepsTheKeyPolicy(t *testing.T) {
 	_, err = cs.Encrypt(bob, &EncryptRequest{KeyID: "k", Plaintext: []byte("x")})
 	requireQBErrorCode(t, err, pkgerrors.ErrForbidden)
 
-	_, err = manager.RotateKey(context.Background(), "tenant/acme/k")
+	_, err = manager.RotateKey(acmeKMS, "k")
 	require.NoError(t, err)
 	ct, err := cs.Encrypt(admin, &EncryptRequest{KeyID: "k", Plaintext: []byte("secret")})
 	require.NoError(t, err)

@@ -54,7 +54,7 @@ func (m *MockKMSManager) GenerateKey(ctx context.Context, attrs *xkmssdk.KeyAttr
 	return args.Get(0), args.Error(1)
 }
 
-func (m *MockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string) (interface{}, error) {
+func (m *MockKMSManager) ImportKey(ctx context.Context, keyID string, material []byte, algorithm string, _ bool) (interface{}, error) {
 	args := m.Called(ctx, keyID, material, algorithm)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
@@ -403,6 +403,42 @@ func TestHandleGenerateKey(t *testing.T) {
 			expectedStatus: http.StatusCreated,
 		},
 		{
+			name: "generate symmetric key reaches the service with the secret key type",
+			body: map[string]interface{}{
+				"name": "secret-key",
+				"key_attributes": map[string]interface{}{
+					"algorithm": "AES-256-GCM",
+					"key_usage": []string{"encrypt", "decrypt"},
+				},
+			},
+			setupMock: func(m *testutil.MockQuicBaaS) {
+				now := time.Now()
+				m.On("GenerateKey", mock.Anything, mock.MatchedBy(func(req *service.GenerateKeyRequest) bool {
+					return req.KeyAttributes != nil && req.KeyAttributes.KeyType == xkmssdk.KeyTypeSecret
+				})).Return(&service.GenerateKeyResponse{
+					Key: &service.KeyHandle{
+						KeyID:     "secret-key",
+						Version:   1,
+						Algorithm: service.KeyAlgorithm("aes256-gcm"),
+						Status:    service.KeyStatusEnabled,
+						CreatedAt: now,
+					},
+					Metadata: &service.KeyMetadata{
+						KeyID:     "secret-key",
+						Name:      "secret-key",
+						Algorithm: service.KeyAlgorithm("aes256-gcm"),
+						Status:    service.KeyStatusEnabled,
+						Usage:     []service.KeyUsage{"encrypt", "decrypt"},
+						Version:   1,
+						CreatedAt: now,
+						UpdatedAt: now,
+					},
+					Timestamp: now,
+				}, nil).Once()
+			},
+			expectedStatus: http.StatusCreated,
+		},
+		{
 			name: "generate key via KMS service layer - service error",
 			body: map[string]interface{}{
 				"key_attributes": map[string]interface{}{
@@ -496,27 +532,19 @@ func TestHandleImportKey(t *testing.T) {
 		body           interface{}
 		setupMock      func(*testutil.MockQuicBaaS)
 		expectedStatus int
+		// kmsManagerOnly leaves only the untenanted KMS manager in place:
+		// the import must be refused without reaching it.
+		kmsManagerOnly bool
 	}{
 		{
-			name: "import key successfully",
+			name: "KMS manager without the KMS service is not used",
 			body: map[string]interface{}{
 				"key_material":    []byte("encrypted-key-material"),
 				"wrapping_key_id": "wrapping-key-123",
 			},
-			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(&kms.KeyMetadata{
-					KeyID:     "imported-key-id",
-					Algorithm: "AES-256-GCM",
-					Version:   1,
-					State:     kms.KeyStateEnabled,
-					Created:   time.Now(),
-					Updated:   time.Now(),
-				}, nil).Once()
-				m.DisableKMS = true
-				m.On("KMSManager").Return(mockKMSMgr)
-			},
-			expectedStatus: http.StatusCreated,
+			setupMock:      func(m *testutil.MockQuicBaaS) {},
+			expectedStatus: http.StatusInternalServerError,
+			kmsManagerOnly: true,
 		},
 		{
 			name: "missing key material",
@@ -547,14 +575,11 @@ func TestHandleImportKey(t *testing.T) {
 				"wrapping_key_id": "wrapping-key-123",
 			},
 			setupMock: func(m *testutil.MockQuicBaaS) {
-				mockKMSMgr := &MockKMSManager{}
-				mockKMSMgr.On("ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, &errors.QBError{
+				m.On("ImportKey", mock.Anything, mock.Anything).Return(nil, &errors.QBError{
 					Code: errors.ErrInternal,
 					Op:   "ImportKey",
 					Err:  assert.AnError,
 				}).Once()
-				m.DisableKMS = true
-				m.On("KMSManager").Return(mockKMSMgr)
 			},
 			expectedStatus: http.StatusInternalServerError,
 		},
@@ -565,6 +590,12 @@ func TestHandleImportKey(t *testing.T) {
 			server, mockService, cleanup := setupMockServer(t)
 			defer cleanup()
 			tt.setupMock(mockService)
+			var mockKMSMgr *MockKMSManager
+			if tt.kmsManagerOnly {
+				mockKMSMgr = &MockKMSManager{}
+				mockService.DisableKMS = true
+				mockService.On("KMSManager").Return(mockKMSMgr)
+			}
 
 			var bodyBytes []byte
 			if str, ok := tt.body.(string); ok {
@@ -579,6 +610,10 @@ func TestHandleImportKey(t *testing.T) {
 			server.HandleImportKey(w, req)
 
 			assert.Equal(t, tt.expectedStatus, w.Code)
+			if tt.kmsManagerOnly {
+				assert.Contains(t, w.Body.String(), ErrKMSServiceUnavailable.Error())
+				mockKMSMgr.AssertNotCalled(t, "ImportKey", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			}
 		})
 	}
 }
@@ -1457,7 +1492,7 @@ func TestKeyAttributesRequestToXKMS(t *testing.T) {
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, "test-key", attrs.CN)
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 				assert.True(t, attrs.Exportable)
 			},
 		},
@@ -1501,7 +1536,7 @@ func TestKeyAttributesRequestToXKMS(t *testing.T) {
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, "metadata-key", attrs.CN)
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1541,7 +1576,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "AES-128-GCM",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES128GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1549,7 +1584,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "AES128",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES128GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1557,7 +1592,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "AES-192-GCM",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES192GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1565,7 +1600,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "AES192",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES192GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1573,7 +1608,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "AES256",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1581,7 +1616,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "CHACHA20-POLY1305",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricChaCha20Poly1305, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1589,7 +1624,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "XCHACHA20-POLY1305",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricXChaCha20Poly1305, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1706,7 +1741,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "UNKNOWN-ALGORITHM",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1714,7 +1749,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 		{
@@ -1722,7 +1757,7 @@ func TestKeyAttributesRequestToXKMS_AllAlgorithms(t *testing.T) {
 			algorithm: "aes-256-gcm",
 			validate: func(t *testing.T, attrs *xkmssdk.KeyAttributes) {
 				assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-				assert.Equal(t, xkmssdk.KeyTypeEncryption, attrs.KeyType)
+				assert.Equal(t, xkmssdk.KeyTypeSecret, attrs.KeyType)
 			},
 		},
 	}

@@ -19,12 +19,15 @@ import (
 	"testing"
 	"time"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	qbcrypto "github.com/jeremyhahn/go-quicbaas/pkg/crypto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -696,4 +699,101 @@ func TestCheckKeyAuthz_StoreWithoutPolicy_Allows(t *testing.T) {
 	ctx := subjectCtx(authenticatedSubject("user-1", "alice"))
 
 	require.NoError(t, svc.checkKeyAuthz(ctx, "key1", "encrypt"))
+}
+
+// acmeKeyVersionFixture builds a KMS service and crypto service with authz
+// on over a real KMS manager, and creates the named encryption key for
+// tenant acme.
+func acmeKeyVersionFixture(t *testing.T, keyName string) (*kmsServiceImpl, *cryptoService, interfaces.KMSManager, context.Context) {
+	t.Helper()
+	manager, cleanup := realKMSManagerForTest(t)
+	t.Cleanup(cleanup)
+
+	svc := newKMSService(manager, newMockLogger())
+	WithKMSAuthzEnabled(true)(svc)
+	svc.kvStore = newMockKVStore()
+
+	cs := newCryptoService(qbcrypto.NewMemoryCryptoManager(manager), manager, newMockLogger(), nil)
+	cs.kmsSvc = svc
+	cs.authzEnabled = true
+
+	acmeKMS := tenantctx.WithTenant(context.Background(), "acme")
+	_, err := manager.GenerateKey(acmeKMS, &xkmssdk.KeyAttributes{
+		CN:                 keyName,
+		StoreType:          "software",
+		KeyType:            xkmssdk.KeyTypeEncryption,
+		SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
+	})
+	require.NoError(t, err)
+	return svc, cs, manager, acmeKMS
+}
+
+func acmeUser(username string) context.Context {
+	return tenantctx.WithTenant(auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+		ID:            "user-" + username,
+		Username:      username,
+		TenantID:      "acme",
+		Authenticated: true,
+	}), "acme")
+}
+
+func TestCheckKeyAuthz_RotatedVersion_AllowedOnBaseKeyMayUseIt(t *testing.T) {
+	svc, cs, manager, acmeKMS := acmeKeyVersionFixture(t, "k")
+	admin := tenantctx.WithTenant(tenantCtx("acme"), "acme")
+	alice := acmeUser("alice")
+	bob := acmeUser("bob")
+
+	_, err := svc.SetKeyPolicy(admin, &SetKeyPolicyRequest{
+		KeyID:  "k",
+		Policy: &KeyPolicy{KeyID: "k", AllowedPrincipals: []string{"alice"}},
+	})
+	require.NoError(t, err)
+	_, err = manager.RotateKey(acmeKMS, "k")
+	require.NoError(t, err)
+
+	_, err = cs.Encrypt(alice, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
+	require.NoError(t, err, "a principal allowed on k may use its rotated version")
+	require.NoError(t, svc.checkKeyAuthz(alice, tenantScopedKeyID("acme", "k_v2"), "decrypt"))
+
+	_, err = cs.Encrypt(bob, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
+	requireQBErrorCode(t, err, errors.ErrForbidden)
+}
+
+func TestCheckKeyAuthz_VersionFormNameWithoutBaseKey_KeepsOwnPolicy(t *testing.T) {
+	svc, cs, _, _ := acmeKeyVersionFixture(t, "x_v2")
+	admin := tenantctx.WithTenant(tenantCtx("acme"), "acme")
+	alice := acmeUser("alice")
+	bob := acmeUser("bob")
+
+	_, err := svc.SetKeyPolicy(admin, &SetKeyPolicyRequest{
+		KeyID:  "x_v2",
+		Policy: &KeyPolicy{KeyID: "x_v2", DeniedPrincipals: []string{"bob"}},
+	})
+	require.NoError(t, err)
+
+	_, err = cs.Encrypt(alice, &EncryptRequest{KeyID: "x_v2", Plaintext: []byte("x")})
+	require.NoError(t, err, "with no base key x, x_v2 is a key of its own")
+	_, err = cs.Encrypt(bob, &EncryptRequest{KeyID: "x_v2", Plaintext: []byte("x")})
+	requireQBErrorCode(t, err, errors.ErrForbidden)
+}
+
+func TestRotatedKeyVersionBase(t *testing.T) {
+	for _, tc := range []struct {
+		in, base string
+		ok       bool
+	}{
+		{"k_v2", "k", true},
+		{"tenant/acme/k_v12", "tenant/acme/k", true},
+		{"k_v1", "", false},
+		{"k_v0", "", false},
+		{"k_v", "", false},
+		{"k_vx", "", false},
+		{"_v2", "", false},
+		{"tenant/acme/_v2", "", false},
+		{"k", "", false},
+	} {
+		base, ok := rotatedKeyVersionBase(tc.in)
+		assert.Equal(t, tc.ok, ok, tc.in)
+		assert.Equal(t, tc.base, base, tc.in)
+	}
 }
