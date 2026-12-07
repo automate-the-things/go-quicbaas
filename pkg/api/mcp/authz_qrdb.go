@@ -729,10 +729,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// the provider inventory.
 	"quicbaas_embedding_generate":       {"embedding", "embed"},
 	"quicbaas_embedding_batch":          {"embedding", "embed"},
-	"quicbaas_embedding_cache_clear":    {"embedding", "embed"},
+	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
 	"quicbaas_embedding_list_providers": {"embedding", "list_models"},
 	"quicbaas_embedding_get_provider":   {"embedding", "list_models"},
-	"quicbaas_embedding_set_default":    {"embedding", "list_models"},
+	"quicbaas_embedding_set_default":    {"admin", "capabilities"},
 	"quicbaas_embedding_cache_stats":    {"embedding", "list_models"},
 
 	// RAG -> rag, matching the REST rules for /api/v1/rag

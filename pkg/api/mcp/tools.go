@@ -103,6 +103,9 @@ type ToolRegistry struct {
 	// which keeps registries made as struct literals working too.
 	xkmsHandlersOnce sync.Once
 	xkmsHandlers     map[string]XKMSToolHandler
+	// grantAuthorizer decides further caller permissions a tool needs, such
+	// as roles:assign for a linked provider delete; nil decides none.
+	grantAuthorizer qrdbsdk.Authorizer
 }
 
 // ToolDefinition describes an MCP tool.
