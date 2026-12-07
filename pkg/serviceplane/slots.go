@@ -129,7 +129,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		return err
 	}
 	if slot == cur.svc.Slot {
-		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
+		return p.switchBack(ctx, cur, prior, slot)
 	}
 	rel, ok := cur.svc.Slots[slot]
 	if !ok {
@@ -194,6 +194,48 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 		next.Grants, next.Cleanup = grants, false
 		next.State = StateRunning
 		next.Revision++
+	})
+}
+
+// switchBack answers a switch to the slot the record already names. A
+// failed switch may have moved the registered name to its target before a
+// later grant failed, while the record still names this slot: the switch
+// back is a rollback, and the rollout drains the target once it succeeds.
+// So the route is confirmed, or restored, by granting the name at this
+// slot's endpoint against the reference the record holds; when that fails
+// the switch back fails and the target is left running.
+func (p *Plane) switchBack(ctx context.Context, cur *stored, prior State, slot string) error {
+	g := p.grants[GrantName]
+	if g == nil || prior != StateRunning {
+		// No name to route, or no running instance it could route to.
+		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
+	}
+	m := &cur.svc.Manifest
+	if rel, ok := cur.svc.Slots[slot]; ok && slot != "" {
+		m = &rel.Manifest
+	}
+	held, endpoint := cur.svc.Grants[GrantName], cur.svc.Endpoint
+	var ref string
+	err := p.held(ctx, "switch", &cur, func(c context.Context) error {
+		var gerr error
+		ref, gerr = g.Grant(WithEndpoint(WithSlot(c, slot), endpoint), m, held)
+		return gerr
+	})
+	if lostClaim(err) {
+		return err
+	}
+	if err != nil {
+		return p.slotSettle(ctx, "switch", cur, prior, ErrGrant, fmt.Errorf("restore the route to slot %q: %w", slot, err), nil)
+	}
+	if ref == held {
+		return p.slotSettle(ctx, "switch", cur, prior, nil, nil, nil)
+	}
+	return p.slotSettle(ctx, "switch", cur, prior, nil, nil, func(next *Service) {
+		next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
+		for k, r := range cur.svc.Grants {
+			next.Grants[k] = r
+		}
+		next.Grants[GrantName] = ref
 	})
 }
 
