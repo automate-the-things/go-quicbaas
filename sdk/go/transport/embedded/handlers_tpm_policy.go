@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -65,8 +67,30 @@ func tpmPolicyHandler(method string) handlerFunc {
 		if svc == nil {
 			return nil, errors.NewUnavailable(tpmPolicyOp(method), "the go-xkms service is not initialized")
 		}
-		return routeTPMPolicy(ctx, svc, method, req)
+		callerCtx, err := tpmPolicyCaller(ctx, method)
+		if err != nil {
+			return nil, err
+		}
+		return routeTPMPolicy(callerCtx, svc, method, req)
 	}
+}
+
+// tpmPolicyCaller returns the context the TPM-policy verbs pass to go-xkms.
+// go-xkms reads the caller only from the go-qrdb identity
+// (qrdbsdk.IdentityFromContext), never from the tenantctx tenant the
+// embedded transport binds, and treats a context with no identity as
+// platform scope (or dereferences it). So an existing go-qrdb identity is
+// kept; otherwise the in-process caller is bound as an identity of the
+// tenantctx tenant, so go-xkms scopes it to that tenant; and a context with
+// neither is refused as unauthenticated, never sent to go-xkms.
+func tpmPolicyCaller(ctx context.Context, method string) (context.Context, error) {
+	if qrdbsdk.IdentityFromContext(ctx) != nil {
+		return ctx, nil
+	}
+	if tenantID, ok := tenantctx.Lookup(ctx); ok && tenantID != "" {
+		return qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: inProcessPrincipalID, TenantID: tenantID}), nil
+	}
+	return nil, errors.NewUnauthorized(tpmPolicyOp(method), "the caller has no authenticated identity")
 }
 
 func routeTPMPolicy(ctx context.Context, svc xkmstransport.TPMPolicyService, method string, req interface{}) (interface{}, error) {
