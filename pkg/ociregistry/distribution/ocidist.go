@@ -896,15 +896,28 @@ func (h *OCIDistHandlers) releaseSession(uuid string, sess *uploadSession) []byt
 // it is done with the buffer. ok is false when the session was already
 // released.
 func (h *OCIDistHandlers) takeSession(uuid string, sess *uploadSession) ([]byte, bool) {
-	if _, loaded := h.uploads.LoadAndDelete(uuid); !loaded {
+	return h.takeSessionIf(uuid, sess, nil)
+}
+
+// takeSessionIf is takeSession that releases the session only when cond,
+// evaluated under sess.mu, holds (a nil cond always holds). Deciding and
+// marking the session released under one lock is what keeps an append from
+// landing between the decision and the release: an append either completes
+// first (and cond sees its effect) or finds the session released. The
+// released flag, set under the lock, is the single gate, so a session is
+// counted out exactly once whichever path releases it.
+func (h *OCIDistHandlers) takeSessionIf(uuid string, sess *uploadSession, cond func(*uploadSession) bool) ([]byte, bool) {
+	sess.mu.Lock()
+	if sess.released || (cond != nil && !cond(sess)) {
+		sess.mu.Unlock()
 		return nil, false
 	}
-	h.sessions.Add(-1)
-	sess.mu.Lock()
 	sess.released = true
 	buf := sess.buffer
 	sess.buffer = nil
 	sess.mu.Unlock()
+	h.uploads.CompareAndDelete(uuid, sess)
+	h.sessions.Add(-1)
 	return buf, true
 }
 
@@ -993,11 +1006,11 @@ func (h *OCIDistHandlers) evictIdle() int {
 		if !ok {
 			return true
 		}
-		sess.mu.Lock()
-		idle := sess.lastActive.Before(cutoff)
-		sess.mu.Unlock()
-		if idle {
-			h.releaseSession(id, sess)
+		buf, ok := h.takeSessionIf(id, sess, func(s *uploadSession) bool {
+			return s.lastActive.Before(cutoff)
+		})
+		if ok {
+			h.inFlight.Add(-int64(len(buf)))
 			evicted++
 		}
 		return true
