@@ -3,6 +3,7 @@ package embedded
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -130,6 +131,66 @@ func TestEmbedded_SingleTenantCarrierUnchanged(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEmpty(t, witness.seen, "the service was never called")
 			assert.Equal(t, "acme", witness.seen[0])
+		})
+	}
+}
+
+// TestEmbedded_TenantCarrierMismatchRefused_EveryOrchestratorMethod: every
+// embedded quicbaas.Orchestrator method, unary and streaming, refuses a call
+// whose tenant carriers disagree, before its handler runs (go-quicbaas#3107).
+// The request is nil: a refused call never reads it.
+func TestEmbedded_TenantCarrierMismatchRefused_EveryOrchestratorMethod(t *testing.T) {
+	const svc = "quicbaas.Orchestrator"
+	const prefix = svc + "/"
+	mismatches := []struct {
+		name string
+		ctx  func() context.Context
+	}{
+		{"tenant key+subject", func() context.Context {
+			return auth.SubjectIntoContext(tenantctx.WithTenant(context.Background(), "acme"), interfaces.Subject{
+				ID: "alice", Username: "alice", TenantID: "other", Authenticated: true,
+			})
+		}},
+		{"ContextWithTenant+qrdb identity", func() context.Context {
+			return qrdbsdk.WithIdentity(transport.ContextWithTenant(context.Background(), "acme"),
+				&qrdbsdk.Identity{Subject: "alice", TenantID: "other"})
+		}},
+	}
+
+	for _, m := range mismatches {
+		t.Run(m.name, func(t *testing.T) {
+			unary := 0
+			for key := range unaryHandlers {
+				if !strings.HasPrefix(key, prefix) {
+					continue
+				}
+				unary++
+				method := strings.TrimPrefix(key, prefix)
+				t.Run("Request/"+method, func(t *testing.T) {
+					tr, witness := newCarrierTestTransport(t)
+					_, err := tr.Request(m.ctx(), svc, method, nil)
+					requireCarrierMismatch(t, err)
+					assert.Empty(t, witness.seen, "a refused call reached the service")
+				})
+			}
+			require.GreaterOrEqual(t, unary, 50, "too few unary orchestrator methods matched")
+
+			streams := 0
+			for key := range streamHandlers {
+				if !strings.HasPrefix(key, prefix) {
+					continue
+				}
+				streams++
+				method := strings.TrimPrefix(key, prefix)
+				t.Run("RequestStream/"+method, func(t *testing.T) {
+					tr, witness := newCarrierTestTransport(t)
+					s, err := tr.RequestStream(m.ctx(), svc, method, nil)
+					requireCarrierMismatch(t, err)
+					assert.Nil(t, s, "a refused stream was opened")
+					assert.Empty(t, witness.seen, "a refused stream reached the service")
+				})
+			}
+			require.GreaterOrEqual(t, streams, 2, "too few streaming orchestrator methods matched")
 		})
 	}
 }
