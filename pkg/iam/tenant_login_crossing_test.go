@@ -21,8 +21,9 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -138,7 +139,7 @@ func registerPasskeyInTenant(t *testing.T, tenantID string, userID uint64, credI
 	t.Helper()
 
 	factors := &fakeUserAuthFactorClient{}
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, creds := waStores.Users, waStores.Credentials
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), tenantID, permissiveTestGate(), nil)
 	if err != nil {

@@ -18,8 +18,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -77,7 +78,7 @@ func seedUserInState(t *testing.T, users xkmswebauthn.UserStore, id uint64, stat
 func newDeletingFixture(t *testing.T, users xkmswebauthn.UserStore) (*webAuthnFactorWriteThrough, *hookedCredentialStore, *reapableFactorClient) {
 	t.Helper()
 	factors := &reapableFactorClient{}
-	creds := &hookedCredentialStore{CredentialStore: webauthntest.NewStores(t).Credentials}
+	creds := &hookedCredentialStore{CredentialStore: webauthnstores.NewStores(t).Credentials}
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
@@ -98,7 +99,7 @@ func assertNothingPersisted(t *testing.T, creds xkmswebauthn.CredentialStore, fa
 }
 
 func TestWriteThroughSave_RefusesAccountAlreadyDeleting(t *testing.T) {
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	seedUserInState(t, users, 42, LifecycleDeleting)
 	wt, creds, factors := newDeletingFixture(t, users)
 
@@ -119,7 +120,7 @@ func TestWriteThroughSave_RefusesAccountAlreadyDeleting(t *testing.T) {
 }
 
 func TestWriteThroughSave_RollsBackWhenDeletionStartsMidRegistration(t *testing.T) {
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	seedUserInState(t, users, 42, LifecycleActive)
 	wt, creds, factors := newDeletingFixture(t, users)
 	creds.afterSave = func() { seedUserInState(t, users, 42, LifecycleDeleting) }
@@ -138,7 +139,7 @@ func TestWriteThroughSave_RollsBackWhenDeletionStartsMidRegistration(t *testing.
 }
 
 func TestWriteThroughSave_RollsBackWhenAccountRemovedMidRegistration(t *testing.T) {
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	seedUserInState(t, users, 42, LifecycleActive)
 	wt, creds, factors := newDeletingFixture(t, users)
 	creds.afterSave = func() {
@@ -160,7 +161,7 @@ func TestWriteThroughSave_RollsBackWhenAccountRemovedMidRegistration(t *testing.
 func TestWriteThroughSave_PendingAccountStillRegisters(t *testing.T) {
 	// Invite activation enrolls the first passkey of a PENDING account; only
 	// deletion is refused here.
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	seedUserInState(t, users, 42, LifecyclePending)
 	wt, creds, factors := newDeletingFixture(t, users)
 
@@ -178,7 +179,7 @@ func TestWriteThroughSave_PendingAccountStillRegisters(t *testing.T) {
 
 func TestWriteThroughSave_UnreadableAccountFailsClosed(t *testing.T) {
 	readErr := errors.New("user store unavailable")
-	users := &unreadableUserStore{UserStore: webauthntest.NewStores(t).Users, err: readErr}
+	users := &unreadableUserStore{UserStore: webauthnstores.NewStores(t).Users, err: readErr}
 	wt, creds, factors := newDeletingFixture(t, users)
 
 	credID := []byte{17, 18, 19, 20}
@@ -196,7 +197,7 @@ func TestWriteThroughSave_UnreadableAccountFailsClosed(t *testing.T) {
 
 func TestWriteThroughSave_UnreadableAccountAfterWriteRollsBackNewCredential(t *testing.T) {
 	readErr := errors.New("user store unavailable")
-	inner := webauthntest.NewStores(t).Users
+	inner := webauthnstores.NewStores(t).Users
 	seedUserInState(t, inner, 42, LifecycleActive)
 	users := &unreadableUserStore{UserStore: inner}
 	wt, creds, factors := newDeletingFixture(t, users)

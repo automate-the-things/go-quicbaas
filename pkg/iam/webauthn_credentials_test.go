@@ -20,9 +20,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
-	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -45,7 +45,7 @@ func newCredentialAdminManager(t *testing.T) (*XKMSWebAuthnManager, *webAuthnFac
 	t.Helper()
 
 	factors := &reapableFactorClient{}
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, creds := waStores.Users, waStores.Credentials
 	wt, err := newWebAuthnFactorWriteThrough(
 		creds, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)

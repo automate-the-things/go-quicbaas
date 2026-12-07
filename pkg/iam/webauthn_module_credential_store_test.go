@@ -24,9 +24,10 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 const testModuleTenant = "system"
@@ -37,7 +38,7 @@ const testModuleTenant = "system"
 func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUserAuthFactorClient, xkmswebauthn.UserStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
 	factors := &fakeUserAuthFactorClient{}
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, inner := waStores.Users, waStores.Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
@@ -55,7 +56,7 @@ func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUser
 // and IAM initialisation.
 func newUnboundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
-	inner := webauthntest.NewStores(t).Credentials
+	inner := webauthnstores.NewStores(t).Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
 		tenantID:                testModuleTenant,
@@ -220,6 +221,12 @@ func (c *serializingFactorClient) RemoveAuthFactor(ctx context.Context, req *qrd
 	return c.inner.RemoveAuthFactor(ctx, req)
 }
 
+func (c *serializingFactorClient) DeleteAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorDeleteRequest) (*qrdbtransport.AuthFactorDeleteResponse, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inner.DeleteAuthFactor(ctx, req)
+}
+
 func (c *serializingFactorClient) RotateAuthFactor(ctx context.Context, req *qrdbtransport.AuthFactorRotateRequest) (*qrdbtransport.AuthFactorRotateResponse, error) {
 	return c.inner.RotateAuthFactor(ctx, req)
 }
@@ -328,7 +335,7 @@ func TestNewWebAuthnModuleCredentialStoreDecorator_Decorates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebAuthnModuleCredentialStoreDecorator: %v", err)
 	}
-	inner := webauthntest.NewStores(t).Credentials
+	inner := webauthnstores.NewStores(t).Credentials
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")
@@ -465,7 +472,7 @@ func TestDecorateCredentialStore_RejectsAnEmptyTenant(t *testing.T) {
 		t.Fatalf("NewWebAuthnServiceFactory: %v", err)
 	}
 
-	store, err := factory.DecorateCredentialStore(webauthntest.NewStores(t).Credentials, "")
+	store, err := factory.DecorateCredentialStore(webauthnstores.NewStores(t).Credentials, "")
 	var cfgErr *WebAuthnFactorStoreConfigError
 	if !errors.As(err, &cfgErr) {
 		t.Fatalf("error = %v, want *WebAuthnFactorStoreConfigError", err)
