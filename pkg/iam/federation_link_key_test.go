@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,8 +48,7 @@ func persistTestProvider(t *testing.T, storage ProviderStorage, provider *Extern
 }
 
 // newKeyTestManager builds a federation manager over the given provider and
-// link stores and returns its identity store. It builds the manager with the
-// production link guard over a plain account, as the server wires one.
+// link stores and returns its identity store.
 func newKeyTestManager(t *testing.T, providers ProviderStorage, links FederationStorage) (*DefaultFederationManager, *IdentityStore, *federationTestAuditLogger) {
 	t.Helper()
 	identityStore := NewIdentityStore(IdentityStoreOptions{
@@ -105,7 +105,7 @@ func TestLinkExternalKeys_DistinctPairsDistinctKeys(t *testing.T) {
 	for _, p := range pairs {
 		assert.NotEqual(t, linkExternalIdxKey(p.a[0], p.a[1]), linkExternalIdxKey(p.b[0], p.b[1]),
 			"backend keys of %v and %v", p.a, p.b)
-		assert.NotEqual(t, linkExternalKey(p.a[0], p.a[1]), linkExternalKey(p.b[0], p.b[1]),
+		assert.NotEqual(t, linkExternalKey("t", p.a[0], p.a[1]), linkExternalKey("t", p.b[0], p.b[1]),
 			"memory keys of %v and %v", p.a, p.b)
 	}
 
@@ -166,7 +166,7 @@ func TestLinkStores_ProviderPairIsolation(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, linked)
 
-			removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+			removed, err := store.DeleteLinksForProvider(ctx, "acme", "a", time.Time{})
 			require.NoError(t, err)
 			require.Len(t, removed, 1)
 			assert.Equal(t, "a", removed[0].ProviderID)
@@ -232,7 +232,7 @@ func TestBackendLinkStore_LegacyExternalIndex(t *testing.T) {
 	require.ErrorAs(t, err, &exists)
 
 	// Removing provider "a"'s links leaves the legacy link of "a/b".
-	removed, err := store.DeleteLinksForProvider(ctx, "acme", "a")
+	removed, err := store.DeleteLinksForProvider(ctx, "acme", "a", time.Time{})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	assert.Equal(t, uint64(101), removed[0].UserID)
@@ -250,7 +250,7 @@ func TestBackendLinkStore_LegacyExternalIndex(t *testing.T) {
 	assert.Equal(t, uint64(202), got.UserID)
 
 	// Removing provider "a/b"'s links removes the legacy link and its entry.
-	removed, err = store.DeleteLinksForProvider(ctx, "acme", "a/b")
+	removed, err = store.DeleteLinksForProvider(ctx, "acme", "a/b", time.Time{})
 	require.NoError(t, err)
 	require.Len(t, removed, 1)
 	assert.Equal(t, uint64(202), removed[0].UserID)
@@ -278,6 +278,67 @@ func TestBackendLinkStore_DeleteLinkRemovesOwnLegacyEntry(t *testing.T) {
 	require.NoError(t, store.DeleteLink(ctx, link.ID))
 	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("a/b", "c"))
 	assert.True(t, dberrors.IsNotFound(err), "the link's legacy entry is gone: %v", err)
+}
+
+// A node still on the old code reads only the legacy external index, so a
+// link a new node writes must also appear under it, or the old node would
+// bind the subject a second time.
+func TestBackendFederationStorage_CreateLinkWritesLegacyIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 203, "l-new", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, link))
+	value, err := kv.Get(ctx, legacyLinkExternalIdxKey("p", "subject"))
+	require.NoError(t, err, "the legacy entry is written")
+	assert.Equal(t, link.ID, string(value), "the legacy entry names the link")
+
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("p", "subject"))
+	assert.True(t, dberrors.IsNotFound(err), "DeleteLink removes the legacy entry: %v", err)
+}
+
+// A moved link is written under the destination's legacy entry, and the
+// source's legacy entry is removed.
+func TestBackendFederationStorage_UpdateLinkMovesLegacyIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 204, "l-move", "p", "before")
+	require.NoError(t, store.CreateLink(ctx, link))
+	moved := *link
+	moved.ExternalID = "after"
+	require.NoError(t, store.UpdateLink(ctx, &moved))
+
+	value, err := kv.Get(ctx, legacyLinkExternalIdxKey("p", "after"))
+	require.NoError(t, err, "the destination's legacy entry is written")
+	assert.Equal(t, link.ID, string(value))
+	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("p", "before"))
+	assert.True(t, dberrors.IsNotFound(err), "the source's legacy entry is removed: %v", err)
+}
+
+// A failed legacy write undoes the whole link, so no partial link holds the
+// subject.
+func TestCreateLink_FailedLegacyIndexUndoesLink(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	fail.failOn("Put", keyPrefixLinkExtLegacy)
+
+	link := testLink("acme", 1, "l-legacy-fail", "p", "subject")
+	require.ErrorIs(t, store.CreateLink(ctx, link), errLinkCoverKV)
+
+	_, err := store.GetLinkByExternal(ctx, "p", "subject")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the subject is not held")
+	_, err = fail.Get(ctx, linkRecKey(link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the record is removed: %v", err)
+	_, err = fail.Get(ctx, linkUserIdxKey(link.UserID, link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the user index is removed: %v", err)
+
+	fail.failOn("", "")
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 1, "l-legacy-fail", "p", "subject")))
 }
 
 // TestFederationManager_LinkOfAnotherPairIsNoLink pins that a link store
@@ -343,9 +404,10 @@ func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
 		require.NoError(t, providers.CreateProvider(ctx, provider))
 
 		caller, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-			ID:       "caller",
-			Email:    "caller@example.com",
-			Username: "caller",
+			Lifecycle: LifecycleActive,
+			ID:        "caller",
+			Email:     "caller@example.com",
+			Username:  "caller",
 		})
 		require.NoError(t, err)
 
@@ -575,7 +637,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 		witnessed bool
 		run       func(t *testing.T, changeAt int, change changeFunc) linkFlowRun
 	}{
-		{"JIT", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"JIT", 3, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			wrapper.witness = func() bool {
 				_, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
@@ -598,11 +660,12 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			_, err := manager.processAuthentication(ctx, loaded, claims, state)
 			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "jit-user"})
 		}},
-		{"email", 2, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"email", 3, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				Email:    "linkable@example.com",
-				Username: "linkable",
+				Lifecycle: LifecycleActive,
+				Email:     "linkable@example.com",
+				Username:  "linkable",
 			})
 			require.NoError(t, err)
 
@@ -623,7 +686,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			_, err = manager.processAuthentication(ctx, loaded, claims, state)
 			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "link-user", userID: user.ID})
 		}},
-		{"LinkAccount", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"LinkAccount", 3, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			var served atomic.Bool
 			wrapper.witness = served.Load
@@ -641,9 +704,10 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			loaded := persistTestProvider(t, inner, provider)
 
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				ID:       "user-link",
-				Email:    "u@example.com",
-				Username: "ulink",
+				Lifecycle: LifecycleActive,
+				ID:        "user-link",
+				Email:     "u@example.com",
+				Username:  "ulink",
 			})
 			require.NoError(t, err)
 			arm(wrapper, inner, loaded, changeAt, change)
@@ -739,7 +803,7 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 		provider.AllowLinking = !autoProvision
 		s := newSetup(t, provider)
 		if linkUser {
-			_, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: email, Username: "linkable"})
+			_, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, Email: email, Username: "linkable"})
 			require.NoError(t, err)
 		}
 		claims := map[string]interface{}{"sub": sub, "email": email, "email_verified": true}
@@ -766,7 +830,8 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 			provider.UserInfoURL = srv.URL
 			s := newSetup(t, provider)
 			user, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				ID: "user-link", Email: "u@example.com", Username: "ulink",
+				Lifecycle: LifecycleActive,
+				ID:        "user-link", Email: "u@example.com", Username: "ulink",
 			})
 			require.NoError(t, err)
 			s.externalID = "ext-abc"
@@ -789,7 +854,7 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 			select {
 			case <-s.links.paused:
 			case err := <-writeDone:
-				t.Fatalf("the flow ended before its link write: %v", err)
+				t.Fatalf("link write returned before it reached the paused link store: %v", err)
 			}
 
 			replaceDone := make(chan error, 1)
@@ -894,8 +959,9 @@ func TestProcessAuthentication_RefusesChangedProvider(t *testing.T) {
 		t.Run(change.name+"/email", func(t *testing.T) {
 			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				Email:    "linkable@example.com",
-				Username: "linkable",
+				Lifecycle: LifecycleActive,
+				Email:     "linkable@example.com",
+				Username:  "linkable",
 			})
 			require.NoError(t, err)
 
@@ -956,9 +1022,10 @@ func TestLinkAccount_RefusesProviderRecreatedDuringClaims(t *testing.T) {
 	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-link",
-		Email:    "u@example.com",
-		Username: "ulink",
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
 	})
 	require.NoError(t, err)
 
@@ -992,8 +1059,14 @@ func TestUpdateProvider_KeepsCreated(t *testing.T) {
 	provider.AllowLinking = false
 	loaded := persistTestProvider(t, providerStorage, provider)
 
+	// A snapshot that names another incarnation is refused and changes
+	// nothing; the snapshot of the read version is written.
+	other := *loaded
+	other.Created = loaded.Created.Add(time.Hour)
+	other.Scopes = []string{"openid", "email"}
+	requireErrorCode(t, manager.UpdateProvider(ctx, &other), dberrors.ErrConflict)
+
 	update := *loaded
-	update.Created = loaded.Created.Add(time.Hour)
 	update.Scopes = []string{"openid", "email"}
 	require.NoError(t, manager.UpdateProvider(ctx, &update))
 
@@ -1160,7 +1233,8 @@ func (k *linkCoverFailKV) Put(ctx context.Context, key string, value []byte) err
 	return k.KVStore.Put(ctx, key, value)
 }
 
-// PutIfAbsent is the store's guarded create; a "Put" failure covers it too.
+// PutIfAbsent forwards the guarded create to the wrapped store, failing as a
+// Put does.
 func (k *linkCoverFailKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
 	if k.fails("Put", key) {
 		return false, errLinkCoverKV
@@ -1168,7 +1242,12 @@ func (k *linkCoverFailKV) PutIfAbsent(ctx context.Context, key string, value []b
 	return k.KVStore.(linkIndexReserver).PutIfAbsent(ctx, key, value)
 }
 
+// CompareAndSwap forwards the conditional write to the wrapped store, failing
+// as a Put does.
 func (k *linkCoverFailKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.fails("Put", key) {
+		return false, errLinkCoverKV
+	}
 	return k.KVStore.(linkIndexReserver).CompareAndSwap(ctx, key, expected, next)
 }
 
@@ -1210,6 +1289,144 @@ func (k *reclaimOnGetKV) Get(ctx context.Context, key string) ([]byte, error) {
 	return k.linkCoverFailKV.Get(ctx, key)
 }
 
+// TestCreateLink_ConcurrentSameSubjectOneWins pins that concurrent first
+// creates of one external subject are decided by the guarded reservation of
+// its external index: exactly one wins, and the index names the winner.
+func TestCreateLink_ConcurrentSameSubjectOneWins(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	const n = 16
+	errs := make([]error, n)
+	links := make([]*FederatedIdentity, n)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for i := 0; i < n; i++ {
+		links[i] = testLink("acme", uint64(i+1), "l-race-"+strconv.Itoa(i), "p", "subject")
+		done.Add(1)
+		go func(i int) {
+			defer done.Done()
+			start.Wait()
+			errs[i] = store.CreateLink(ctx, links[i])
+		}(i)
+	}
+	start.Done()
+	done.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			require.Equal(t, -1, winner, "only one create of the subject wins")
+			winner = i
+			continue
+		}
+		requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	}
+	require.NotEqual(t, -1, winner, "one create of the subject wins")
+
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, links[winner].ID, got.ID)
+	assert.Equal(t, links[winner].UserID, got.UserID)
+}
+
+// TestCreateLink_RefusedSecondCreateKeepsTheWinnersIndex pins that a refused
+// create of an already linked subject leaves the winner's link resolvable.
+func TestCreateLink_RefusedSecondCreateKeepsTheWinnersIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	winner := testLink("acme", 1, "l-win", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, winner))
+	err := store.CreateLink(ctx, testLink("acme", 2, "l-lose", "p", "subject"))
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, winner.ID, got.ID)
+	byUser, err := store.GetLinksByUser(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, byUser, 1)
+	assert.Equal(t, winner.ID, byUser[0].ID)
+}
+
+// TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex pins that a create
+// whose user-index write fails releases the external index it reserved and
+// its record, and that the release never removes an index another link owns.
+func TestCreateLink_FailedUserIndexReleasesOnlyItsOwnIndex(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	fail.failOn("Put", keyPrefixLinkUserIdx)
+
+	link := testLink("acme", 1, "l-own", "p", "subject")
+	err := store.CreateLink(ctx, link)
+	require.ErrorIs(t, err, errLinkCoverKV)
+
+	extKey := linkExternalIdxKey("p", "subject")
+	released, err := fail.Get(ctx, extKey)
+	require.NoError(t, err)
+	assert.True(t, isReleasedLinkIndex(released), "the reserved index is left a released tombstone: %q", released)
+	_, err = store.GetLinkByExternal(ctx, "p", "subject")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "a released index names no link")
+	_, err = fail.Get(ctx, linkRecKey(link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the record is removed: %v", err)
+
+	fail.failOn("", "")
+	retry := testLink("acme", 1, "l-own", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, retry))
+
+	deleted, err := store.deleteExternalIndexIfOwned(withTenant(ctx, "acme"), extKey, "other-id")
+	require.NoError(t, err)
+	assert.False(t, deleted, "an index another link owns is not released")
+	got, err := store.GetLinkByExternal(ctx, "p", "subject")
+	require.NoError(t, err)
+	assert.Equal(t, retry.ID, got.ID)
+}
+
+// A released marker an interrupted release left behind is a tombstone a later
+// link claims, and a repeated release of the old link never removes it.
+func TestCreateLink_ClaimsReleasedIndexTombstone(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "sub-1")
+	require.NoError(t, fail.Put(withTenant(ctx, "acme"), extKey,
+		[]byte(releasedLinkIndexPrefix+ensureTenantEncoded("acme", "l-gone"))))
+
+	link := testLink("acme", 1, "l-new", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, link))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+
+	// A release of a link, then a second delete of it, leaves a newer
+	// link's claim in place.
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	newer := testLink("acme", 2, "l-newer", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, newer))
+	_ = store.DeleteLink(ctx, link.ID)
+	got, err = store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, newer.ID, got.ID)
+}
+
+// hideOnceKV reports the key hidden as not found on its first Get: a
+// concurrent create that reserves the key after the taken-check passed.
+type hideOnceKV struct {
+	*linkCoverFailKV
+	hidden string
+	done   bool
+}
+
+func (k *hideOnceKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == k.hidden && !k.done {
+		k.done = true
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "test.get"}
+	}
+	return k.linkCoverFailKV.Get(ctx, key)
+}
+
 // TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile pins that orphan
 // cleanup removes a record-less entry only while it still holds the value the
 // scan read: a link that claimed the key between the scan and the removal
@@ -1235,22 +1452,6 @@ func TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile(t *testing.T) {
 	got, err := racing.GetLinkByExternal(ctx, "p", "s")
 	require.NoError(t, err, "the reclaimed index must survive the cleanup")
 	assert.Equal(t, newID, got.ID)
-}
-
-// TestCreateLink_ClaimsReleasedIndexTombstone pins that a released external
-// index is a tombstone a later link of the pair claims.
-func TestCreateLink_ClaimsReleasedIndexTombstone(t *testing.T) {
-	fail, store, ctx := newLinkCoverBackend(t)
-	extKey := linkExternalIdxKey("p", "sub-1")
-	require.NoError(t, fail.Put(ctx, extKey, []byte(releasedLinkIndexPrefix+ensureTenantEncoded("acme", "l-gone"))))
-
-	_, err := store.GetLinkByExternal(ctx, "p", "sub-1")
-	assert.ErrorIs(t, err, ErrLinkNotFound, "a tombstone names no link")
-
-	require.NoError(t, store.CreateLink(ctx, testLink("acme", 7, "l-new", "p", "sub-1")))
-	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
-	require.NoError(t, err)
-	assert.Equal(t, ensureTenantEncoded("acme", "l-new"), got.ID)
 }
 
 // deleteHookKV runs onDelete once, before the first Delete of key.
@@ -1299,6 +1500,63 @@ func TestCreateLinkRollback_NeverDeletesAClaimedIndex(t *testing.T) {
 	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
 	require.NoError(t, err, "the index B claimed is kept")
 	assert.Equal(t, ensureTenantEncoded("acme", "l-b"), got.ID)
+}
+
+// A link move reserves its destination before it releases its source: a
+// destination reserved by another link after the taken-check refuses the
+// move and leaves both links resolvable; a write that fails after the
+// reservation releases it and keeps the old index.
+func TestUpdateLink_ReservesNewIndexBeforeRelease(t *testing.T) {
+	fail, _, ctx := newLinkCoverBackend(t)
+	kv := &hideOnceKV{linkCoverFailKV: fail, hidden: linkExternalIdxKey("p", "b")}
+	store := NewBackendFederationStorage(kv)
+
+	a := testLink("acme", 1, "l-a", "p", "a")
+	require.NoError(t, store.CreateLink(ctx, a))
+	b := testLink("acme", 2, "l-b", "p", "b")
+	require.NoError(t, store.CreateLink(ctx, b))
+	kv.done = false
+
+	moved := testLink("acme", 1, "l-a", "p", "b")
+	err := store.UpdateLink(ctx, moved)
+	requireErrorCode(t, err, dberrors.ErrAlreadyExists)
+	got, err := store.GetLinkByExternal(ctx, "p", "b")
+	require.NoError(t, err)
+	assert.Equal(t, b.ID, got.ID)
+	got, err = store.GetLinkByExternal(ctx, "p", "a")
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.ID)
+
+	fail.failOn("Put", keyPrefixLinkUserIdx)
+	require.ErrorIs(t, store.UpdateLink(ctx, testLink("acme", 3, "l-a", "p", "c")), errLinkCoverKV)
+	fail.failOn("", "")
+	_, err = store.GetLinkByExternal(ctx, "p", "c")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "a failed move releases its reservation")
+	got, err = store.GetLinkByExternal(ctx, "p", "a")
+	require.NoError(t, err)
+	assert.Equal(t, a.ID, got.ID)
+}
+
+// unguardedKV hides the routing store's guarded-create verbs.
+type unguardedKV struct {
+	interfaces.KVStore
+}
+
+// TestNewBackendFederationStorage_WithoutGuardedCreateRefuses pins that a
+// store without a guarded create refuses every link write rather than write
+// the external index unguarded.
+func TestNewBackendFederationStorage_WithoutGuardedCreateRefuses(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(unguardedKV{KVStore: kv})
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	err := store.CreateLink(ctx, testLink("acme", 1, "l-1", "p", "subject"))
+	requireErrorCode(t, err, dberrors.ErrInternal)
+	var unguarded *LinkStoreUnguardedError
+	assert.ErrorAs(t, err, &unguarded)
+	assert.Equal(t, 0, kv.stores["acme"].keyCount(), "a refused create writes nothing")
+	assert.Equal(t, 0, kv.shared.keyCount(), "a refused create writes nothing")
 }
 
 func unencodableLink(link *FederatedIdentity) *FederatedIdentity {
@@ -1543,9 +1801,9 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	provider.ApplyDefaults()
 	persistTestProvider(t, providers, provider)
 
-	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-a", Email: "a@example.com", Username: "user-a"})
+	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-a", Email: "a@example.com", Username: "user-a"})
 	require.NoError(t, err)
-	bob, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-b", Email: "b@example.com", Username: "user-b"})
+	bob, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-b", Email: "b@example.com", Username: "user-b"})
 	require.NoError(t, err)
 
 	providers.getErr = errLinkCoverKV
@@ -1578,4 +1836,164 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	assert.Equal(t, alice.ID, got.UserID)
 	_, err = links.GetLinkByExternal(ctx, provider.ID, "ext-2")
 	assert.ErrorIs(t, err, ErrLinkNotFound)
+}
+
+// A failed external-index delete keeps the link record, so the link stays
+// findable and a retry of the delete finishes the cleanup.
+func TestLinkKeyCover_BackendDeleteLink_IndexDeleteErrorKeepsRecord(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	link := testLink("acme", 1, "l-x", "p", "x")
+	require.NoError(t, store.CreateLink(ctx, link))
+
+	fail.failOn("Put", linkExternalIdxKey("p", "x"))
+	require.ErrorIs(t, store.DeleteLink(ctx, link.ID), errLinkCoverKV)
+	fail.failOn("", "")
+
+	got, err := store.GetLinkByExternal(ctx, "p", "x")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	_, err = store.GetLinkByExternal(ctx, "p", "x")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 2, "l-y", "p", "x")))
+}
+
+// TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink: once
+// a later link of the same subject owns the external index, deleting the
+// earlier link must not release that index entry.
+func TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	a := testLink("acme", 1, "l-a", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, a))
+
+	// Link B takes over the subject's index entries.
+	require.NoError(t, fail.Delete(ctx, linkExternalIdxKey("p", "sub-1")))
+	require.NoError(t, fail.Delete(ctx, legacyLinkExternalIdxKey("p", "sub-1")))
+	b := testLink("acme", 2, "l-b", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, b))
+
+	require.NoError(t, store.DeleteLink(ctx, a.ID))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err, "the index entry of the later link must survive")
+	assert.Equal(t, b.ID, got.ID)
+
+	require.NoError(t, store.DeleteLink(ctx, b.ID))
+	_, err = store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+}
+
+// TestCreateLink_OrphanIndexFromInterruptedWriteIsReclaimed: an external
+// index entry naming a link record that does not exist (what a write
+// stopped between reserving the index and storing the record left) must
+// not hold the subject for good.
+func TestCreateLink_OrphanIndexFromInterruptedWriteIsReclaimed(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	orphanID := ensureTenantEncoded("acme", "l-lost")
+	require.NoError(t, fail.Put(ctx, linkExternalIdxKey("p", "sub-1"), []byte(orphanID)))
+
+	_, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.ErrorIs(t, err, ErrLinkNotFound)
+
+	link := testLink("acme", 1, "l-new", "p", "sub-1")
+	require.NoError(t, store.CreateLink(ctx, link))
+	got, err := store.GetLinkByExternal(ctx, "p", "sub-1")
+	require.NoError(t, err)
+	assert.Equal(t, link.ID, got.ID)
+}
+
+// TestEmailLink_RefusedLinkKeepsRoles pins that an email link whose link
+// write is refused leaves the user's roles as they were.
+func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
+	ctx := context.Background()
+	inner := NewMemoryProviderStorage()
+	wrapper := &changingProviderStorage{ProviderStorage: inner}
+	links := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, wrapper, links)
+
+	roleA, err := identityStore.CreateRole(ctx, "tenant1", CreateRoleOptions{ID: "role-a", Name: "role-a"})
+	require.NoError(t, err)
+	roleB, err := identityStore.CreateRole(ctx, "tenant1", CreateRoleOptions{ID: "role-b", Name: "role-b"})
+	require.NoError(t, err)
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, Email: "linkable@example.com", Username: "linkable"})
+	require.NoError(t, err)
+	require.NoError(t, identityStore.AssignRole(ctx, "tenant1", user.ID, roleA.ID))
+	manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-link"
+	provider.AutoProvision = false
+	provider.AllowLinking = true
+	provider.ClaimMappings.Groups = "groups"
+	provider.ClaimMappings.GroupRoleMappings = []GroupRoleMapping{{Group: "eng", RoleID: roleB.ID}}
+	loaded := persistTestProvider(t, inner, provider)
+	wrapper.changeAt = 2
+	wrapper.change = func(context.Context) error { return recreateProvider(ctx, inner, loaded) }
+
+	claims := map[string]interface{}{
+		"sub":            "link-user",
+		"email":          "linkable@example.com",
+		"email_verified": true,
+		"groups":         []interface{}{"eng"},
+	}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	_, err = manager.processAuthentication(ctx, loaded, claims, state)
+	requireProviderChanged(t, err)
+
+	roles, err := identityStore.GetUserRoles(ctx, "tenant1", user.ID)
+	require.NoError(t, err)
+	ids := make([]string, 0, len(roles))
+	for _, r := range roles {
+		ids = append(ids, r.ID)
+	}
+	assert.Equal(t, []string{roleA.ID}, ids, "a refused link must not change the user's roles")
+}
+
+// lookupFailingLinkStore answers a store error for the first external
+// lookup (the login's link resolution) and answers later ones from the
+// store, so a login that ignored the error would go on to link.
+type lookupFailingLinkStore struct {
+	*MemoryFederationStorage
+	mu     sync.Mutex
+	failed bool
+}
+
+func (s *lookupFailingLinkStore) GetLinkByExternal(ctx context.Context, providerID, externalID string) (*FederatedIdentity, error) {
+	s.mu.Lock()
+	first := !s.failed
+	s.failed = true
+	s.mu.Unlock()
+	if first {
+		return nil, errors.New("store unavailable")
+	}
+	return s.MemoryFederationStorage.GetLinkByExternal(ctx, providerID, externalID)
+}
+
+// TestProcessAuthentication_LinkLookupErrorStopsLogin pins that a failed
+// link lookup is not read as "no link": the login stops before linking or
+// provisioning.
+func TestProcessAuthentication_LinkLookupErrorStopsLogin(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	inner := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, &lookupFailingLinkStore{MemoryFederationStorage: inner})
+
+	provider := createTestProvider("tenant1", "okta")
+	provider.ApplyDefaults()
+	provider.ID = "provider-jit"
+	provider.AutoProvision = true
+	provider.AllowLinking = true
+	loaded := persistTestProvider(t, providers, provider)
+
+	claims := map[string]interface{}{"sub": "jit-user", "email": "jit@example.com", "email_verified": true}
+	state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+	_, err := manager.processAuthentication(ctx, loaded, claims, state)
+	require.Error(t, err)
+
+	_, err = identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+	assert.Error(t, err, "no user is provisioned")
+	linked, err := inner.HasLinksForProvider(ctx, "tenant1", loaded.ID)
+	require.NoError(t, err)
+	assert.False(t, linked, "no link is created")
 }

@@ -16,7 +16,9 @@ package iam
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +125,8 @@ type DefaultFederationManager struct {
 	auditLogger     AuditLogger
 	httpClient      *http.Client
 
-	// OAuth client cache (keyed by providerID)
+	// OAuth client cache (keyed by providerCacheKey: tenant, provider ID,
+	// incarnation and configuration)
 	clientCache   map[string]*oauthClientCacheEntry
 	clientCacheMu sync.RWMutex
 	cacheTTL      time.Duration
@@ -131,7 +134,7 @@ type DefaultFederationManager struct {
 	// State nonce expiry
 	stateExpiry time.Duration
 
-	// ID-token validator cache (keyed by providerID). Each entry validates the
+	// ID-token validator cache (keyed by providerCacheKey). Each entry validates the
 	// UPSTREAM IdP's ID token (JWKS/iss/aud), distinct from the quicbaas
 	// platformtoken validator.
 	idTokenValidators   map[string]*idTokenValidatorEntry
@@ -450,14 +453,30 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 		}
 	}
 
-	// Created identifies this incarnation of the provider ID; a login in
-	// flight compares it before linking, so an update never changes it.
-	provider.Created = existing.Created
+	// The snapshot carries the version its caller read and authorized
+	// against (Created, the incarnation of the ID a login in flight compares,
+	// and Updated, its last write). An update over any other version is
+	// refused, so it never lands on a version, say one with a rotated issuer,
+	// whose grant its caller was not checked for.
+	read := providerVersion{Created: existing.Created, Updated: existing.Updated}
+	if !read.matches(provider) {
+		return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.update", Err: &ProviderChangedError{ProviderID: provider.ID}}
+	}
 	// Only DeleteProvider sets or clears the deletion marker.
 	provider.DeletePending = existing.DeletePending
 	provider.Updated = time.Now()
 
-	if err := m.providerStorage.UpdateProvider(ctx, provider); err != nil {
+	var werr error
+	if vu, ok := m.providerStorage.(providerVersionedUpdater); ok {
+		werr = vu.updateProviderAt(ctx, provider, read)
+	} else {
+		werr = m.providerStorage.UpdateProvider(ctx, provider)
+	}
+	if err := werr; err != nil {
+		var changed *ProviderChangedError
+		if errors.As(err, &changed) {
+			return err
+		}
 		return NewIAMError(ErrProviderInvalid, "iam.federation.update",
 			"failed to update provider", err)
 	}
@@ -472,8 +491,9 @@ func (m *DefaultFederationManager) UpdateProvider(ctx context.Context, provider 
 }
 
 // DeleteProvider deletes a provider together with its account links. A
-// provider with linked accounts, or whose link store cannot say it has none,
-// also takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
+// provider with linked accounts, whose link store cannot say it has none, or
+// that can gain links concurrently (AllowLinking or AutoProvision set) also
+// takes roles:assign, decided by the CallerGrantDecider bound in ctx; a
 // context with none bound is refused (see WithCallerGrantDecider).
 func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
 	if tenantID == "" || providerID == "" {
@@ -706,12 +726,13 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 	// Store state
 	now := m.now()
 	state := &FederationCallbackState{
-		Nonce:       stateNonce,
-		OIDCNonce:   oidcNonce,
-		ProviderID:  provider.ID,
-		TenantID:    tenantID,
-		RedirectURI: redirectURI,
-		ExpiresAt:   now.Add(m.stateExpiry),
+		Nonce:           stateNonce,
+		OIDCNonce:       oidcNonce,
+		ProviderID:      provider.ID,
+		ProviderCreated: provider.Created,
+		TenantID:        tenantID,
+		RedirectURI:     redirectURI,
+		ExpiresAt:       now.Add(m.stateExpiry),
 	}
 
 	if err := m.stateStorage.SaveState(ctx, state); err != nil {
@@ -721,12 +742,14 @@ func (m *DefaultFederationManager) beginLoginForProvider(ctx context.Context, pr
 
 	// Generate authorization URL. Include the OIDC nonce so the IdP echoes it in
 	// the ID token.
-	authURL := oauthConfig.AuthCodeURL(stateNonce, oauth2.AccessTypeOffline,
+	// The state store may tenant-encode the nonce, so the redirect carries
+	// the token it saved.
+	authURL := oauthConfig.AuthCodeURL(state.Nonce, oauth2.AccessTypeOffline,
 		oauth2.SetAuthURLParam("nonce", oidcNonce))
 
 	return &LoginRedirect{
 		AuthURL:    authURL,
-		State:      stateNonce,
+		State:      state.Nonce,
 		ExpiresAt:  state.ExpiresAt,
 		ProviderID: provider.ID,
 	}, nil
@@ -771,6 +794,11 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 		return nil, ErrProviderDisabled
 	}
 
+	// Refuse a provider replaced under the same ID since BeginLogin; a zero value is a state from before this field and is accepted for its few minutes of life.
+	if !state.ProviderCreated.IsZero() && !provider.Created.Equal(state.ProviderCreated) {
+		return nil, &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.callback", Err: &ProviderChangedError{ProviderID: provider.ID}}
+	}
+
 	// Get OAuth2 config
 	oauthConfig, err := m.getOAuthConfig(ctx, provider)
 	if err != nil {
@@ -810,12 +838,14 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	return result, nil
 }
 
-// LinkAccount links an existing user account to an external provider.
+// LinkAccount links an existing user account to an external provider. Its
+// lookups and writes run in tenantID, whatever tenant the context binds.
 func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint64, tenantID, providerID, externalToken string) error {
 	if userID == 0 || tenantID == "" || providerID == "" || externalToken == "" {
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
 			"user ID, tenant ID, provider ID, and external token are required", nil)
 	}
+	ctx = withTenant(ctx, tenantID)
 
 	// Verify user exists
 	user, err := m.identityStore.GetUser(ctx, tenantID, userID)
@@ -910,8 +940,9 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 				"external identity already linked to another user", nil))
 	}
 
-	// Check if user already has a link to this provider
-	existingLinks, err := m.linkStorage.GetLinksByUser(ctx, userID)
+	// Check if user already has a link to this provider. User IDs are only
+	// unique within a tenant, so only the links of this tenant count.
+	existingLinks, err := m.linkStorage.GetLinksByUser(withTenant(ctx, tenantID), userID)
 	if err != nil {
 		return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalLookup,
 			NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.link",
@@ -919,7 +950,8 @@ func (m *DefaultFederationManager) LinkAccount(ctx context.Context, userID uint6
 	}
 	for _, link := range existingLinks {
 		// A link of a deleted incarnation of the provider no longer counts.
-		if link.ProviderID == providerID && (link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
+		if link.TenantID == tenantID && link.ProviderID == providerID &&
+			(link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created)) {
 			return m.auditLinkRefusal(ctx, tenantID, user, provider, externalID, linkRefusalAlreadyLinked,
 				ErrFederatedIdentityAlreadyLinked)
 		}
@@ -970,19 +1002,21 @@ func (m *DefaultFederationManager) UnlinkAccount(ctx context.Context, userID uin
 			"user not found", err)
 	}
 
-	// Find the identity link
+	// Find the identity link. The lookup is scoped to the caller's tenant:
+	// user IDs are only unique within a tenant.
+	ctx = withTenant(ctx, tenantID)
 	links, err := m.linkStorage.GetLinksByUser(ctx, userID)
 	if err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.unlink",
 			"failed to get identity links", err)
 	}
 
-	// Every link of the user to the provider goes, across provider
-	// incarnations: a stale incarnation's link left behind would keep
-	// resolving its external subject to the user.
+	// Collect every link of the user to this provider: a link left by a
+	// deleted incarnation of the provider can sit next to the current one,
+	// and unlinking must not leave either behind.
 	var targetLinks []*FederatedIdentity
 	for _, link := range links {
-		if link.ProviderID == providerID {
+		if link.TenantID == tenantID && link.ProviderID == providerID {
 			targetLinks = append(targetLinks, link)
 		}
 	}
@@ -1039,7 +1073,7 @@ func (m *DefaultFederationManager) GetUserLinks(ctx context.Context, userID uint
 func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider *ExternalProvider) (*oauth2.Config, error) {
 	// Check cache
 	m.clientCacheMu.RLock()
-	entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
+	entry, ok := m.clientCache[providerCacheKey(provider)]
 	m.clientCacheMu.RUnlock()
 
 	if ok && time.Now().Before(entry.expiresAt) {
@@ -1076,7 +1110,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 			// Cache with discovery info. Return the local config: another
 			// goroutine may invalidate the entry once the lock is released.
 			m.clientCacheMu.Lock()
-			m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
+			m.clientCache[providerCacheKey(provider)] = &oauthClientCacheEntry{
 				config:    cfg,
 				discovery: discovery,
 				expiresAt: time.Now().Add(m.cacheTTL),
@@ -1103,7 +1137,7 @@ func (m *DefaultFederationManager) getOAuthConfig(ctx context.Context, provider 
 
 	// Cache
 	m.clientCacheMu.Lock()
-	m.clientCache[providerCacheKey(provider.TenantID, provider.ID)] = &oauthClientCacheEntry{
+	m.clientCache[providerCacheKey(provider)] = &oauthClientCacheEntry{
 		config:    config,
 		expiresAt: time.Now().Add(m.cacheTTL),
 	}
@@ -1197,7 +1231,7 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 	if userInfoURL == "" {
 		// Try to get from cached discovery
 		m.clientCacheMu.RLock()
-		entry, ok := m.clientCache[providerCacheKey(provider.TenantID, provider.ID)]
+		entry, ok := m.clientCache[providerCacheKey(provider)]
 		m.clientCacheMu.RUnlock()
 		if ok && entry.discovery != nil {
 			userInfoURL = entry.discovery.UserinfoEndpoint
@@ -1246,7 +1280,7 @@ func (m *DefaultFederationManager) extractClaims(ctx context.Context, provider *
 // (and resolving the JWKS URL from the provider config or OIDC discovery) on
 // first use. Each provider has its own issuer/JWKS/clientID.
 func (m *DefaultFederationManager) idTokenValidator(ctx context.Context, provider *ExternalProvider) (*IDTokenValidator, error) {
-	key := providerCacheKey(provider.TenantID, provider.ID)
+	key := providerCacheKey(provider)
 	trust := idTokenTrustKey(provider)
 
 	m.idTokenValidatorsMu.RLock()
@@ -1312,6 +1346,9 @@ func idTokenTrustKey(provider *ExternalProvider) string {
 // processAuthentication handles user provisioning, account linking, and
 // per-login role synchronization from the IdP claims.
 func (m *DefaultFederationManager) processAuthentication(ctx context.Context, provider *ExternalProvider, claims map[string]interface{}, state *FederationCallbackState) (*FederationResult, error) {
+	// Every lookup and write below runs in the tenant the login state was
+	// issued for, whatever tenant the request context binds.
+	ctx = withTenant(ctx, state.TenantID)
 	// Extract claims using mappings
 	externalID := m.extractClaim(claims, provider.ClaimMappings.Subject, DefaultSubjectClaim)
 	email := m.extractClaim(claims, provider.ClaimMappings.Email, DefaultEmailClaim)
@@ -1398,6 +1435,11 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 
 	// Try to find existing identity link
 	identity, err := m.linkByExternal(ctx, provider, externalID)
+	// coded-sentinel-ok: the CLASS is the intent; only "no link" goes on to linking or provisioning.
+	if err != nil && !errors.Is(err, ErrLinkNotFound) && !dberrors.IsNotFound(err) {
+		return nil, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process",
+			"failed to read the identity link", err)
+	}
 	if err == nil && identity != nil {
 		// User is already linked
 		user, err := m.identityStore.GetUser(ctx, state.TenantID, identity.UserID)
@@ -1541,13 +1583,43 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		Updated:       now,
 	}
 
-	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
+	err = m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity)
+	if err == nil {
+		// The link is written: the provisioned user leaves pending and may
+		// sign in. A failed transition is rolled back as a refused link is.
+		active := LifecycleActive
+		activated, actErr := m.identityStore.UpdateUser(ctx, state.TenantID, user.ID, UpdateUserOptions{Lifecycle: &active})
+		if actErr == nil {
+			user = activated
+		} else {
+			err = NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to activate the provisioned user", actErr)
+		}
+	}
+	if err != nil {
 		// The user was provisioned for this link only; a refused link removes
-		// it, so a retry through the current provider can provision it again.
-		// A link the failed write left behind goes first; while it cannot be
-		// removed the user stays, so no link points at a removed user.
-		if rbErr := m.linkStorage.DeleteLink(ctx, identity.ID); rbErr != nil && !dberrors.IsNotFound(rbErr) {
-			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to remove the link written for a refused login", rbErr))
+		// it while no other link names it, so a retry through the current
+		// provider can provision it again. A user a concurrent login has
+		// linked meanwhile is kept.
+		// A link write that failed part-way may have left the link behind,
+		// so it goes first.
+		if identity.ID != "" {
+			rbErr := m.linkStorage.DeleteLink(ctx, identity.ID)
+			// coded-sentinel-ok: the CLASS is the intent; the link may never have been written.
+			if rbErr != nil && !errors.Is(rbErr, ErrLinkNotFound) && !dberrors.IsNotFound(rbErr) {
+				// While the link cannot be removed the user stays, so no
+				// link points at a removed user.
+				return nil, errors.Join(err, NewIAMError(ErrFederatedIdentityNotFound, "iam.federation.process", "failed to remove the link of a refused link write", rbErr))
+			}
+		}
+		others, lerr := m.linkStorage.GetLinksByUser(ctx, user.ID)
+		if lerr != nil {
+			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process",
+				"kept the provisioned user: its links could not be read", lerr))
+		}
+		for _, other := range others {
+			if other != nil && other.TenantID == state.TenantID && other.ID != identity.ID {
+				return nil, err
+			}
 		}
 		if rbErr := m.identityStore.DeleteUser(ctx, state.TenantID, user.ID); rbErr != nil {
 			return nil, errors.Join(err, NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to remove the user provisioned for a refused link", rbErr))
@@ -1564,13 +1636,14 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 // never resolve a login or a link request through another provider. A link
 // stamped with another incarnation of the provider (another Created time) is
 // treated the same, so a link written for a deleted provider never resolves
-// under one registered again with its ID; an unstamped link is accepted.
+// under one registered again with its ID; an unstamped link is accepted. A
+// link of another tenant than the provider's is no link either.
 func (m *DefaultFederationManager) linkByExternal(ctx context.Context, provider *ExternalProvider, externalID string) (*FederatedIdentity, error) {
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
 	if err != nil {
 		return nil, err
 	}
-	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID {
+	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID || link.TenantID != provider.TenantID {
 		return nil, ErrLinkNotFound
 	}
 	if !link.ProviderCreated.IsZero() && !link.ProviderCreated.Equal(provider.Created) {
@@ -1641,6 +1714,17 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
 	}
+	// providerLinkMu holds only this node's writers: another node can have
+	// replaced the provider since the confirm above. The login completes
+	// only while the provider is still the generation the link is stamped
+	// with; otherwise the link just written is removed again.
+	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
+		// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
+		if derr := m.linkStorage.DeleteLink(ctx, identity.ID); derr != nil && !errors.Is(derr, ErrLinkNotFound) {
+			return errors.Join(err, derr)
+		}
+		return err
+	}
 	return nil
 }
 
@@ -1650,22 +1734,35 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 // current link is written instead of holding the subject. A legacy link
 // without a stamp is kept, and CreateLink decides. A failed read or removal
 // refuses the write. The read and the removal run in the login's tenant, and
-// only a link of that tenant is removed: a link of another tenant is never
-// touched here.
+// only a link of that tenant, the provider's, is removed: a link of another
+// tenant is never touched here.
 func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Context, tenantID string, provider *ExternalProvider, externalID, op string) error {
 	ctx = tenantctx.WithTenant(ctx, tenantID)
 	link, err := m.linkStorage.GetLinkByExternal(ctx, provider.ID, externalID)
-	if dberrors.IsNotFound(err) {
+	// coded-sentinel-ok: the CLASS is the intent; nothing to remove.
+	if errors.Is(err, ErrLinkNotFound) || dberrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to read the existing identity link", err)
 	}
-	if link == nil || link.TenantID != tenantID || link.ProviderID != provider.ID || link.ExternalID != externalID ||
+	if link == nil || link.TenantID != tenantID || link.TenantID != provider.TenantID ||
+		link.ProviderID != provider.ID || link.ExternalID != externalID ||
 		link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
 	}
-	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !dberrors.IsNotFound(err) {
+	// Only a link of an OLDER generation is stale. A newer one was written
+	// by a replacement provider (on another node, after this request read
+	// its provider): this request is the stale one and is refused.
+	if !link.ProviderCreated.Before(provider.Created) {
+		return &dberrors.QBError{
+			Code: dberrors.ErrConflict,
+			Op:   op,
+			Err:  &ProviderChangedError{ProviderID: provider.ID},
+		}
+	}
+	// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
+	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) && !dberrors.IsNotFound(err) {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to remove a link of a deleted provider", err)
 	}
 	return nil
@@ -1742,17 +1839,18 @@ func (m *DefaultFederationManager) provisionUser(ctx context.Context, provider *
 
 	// Prepare create options.
 	//
-	// State is stated rather than defaulted: this user has just been
-	// authenticated by their identity provider, so they are active. The
-	// default is LifecyclePending, which describes an account awaiting an
-	// invite — which a JIT-provisioned federated user never has.
+	// The user is created pending and made active only once its own link
+	// is written (processAuthentication). Until then no other login may
+	// link it by email (the link target guard refuses an account that is
+	// not active), so a refused link write can remove the user without
+	// removing it from under a link another login wrote.
 	enabled := true
 	opts := CreateUserOptions{
 		Email:     email,
 		Username:  username,
 		Name:      name,
 		Enabled:   &enabled,
-		Lifecycle: LifecycleActive,
+		Lifecycle: LifecyclePending,
 	}
 
 	// Create user
@@ -1861,22 +1959,46 @@ func (m *DefaultFederationManager) extractClaim(claims map[string]interface{}, m
 // invalidateClientCache removes a provider from the OAuth client cache and the
 // ID-token validator cache so config changes (issuer/JWKS/clientID) take effect.
 func (m *DefaultFederationManager) invalidateClientCache(tenantID, providerID string) {
-	key := providerCacheKey(tenantID, providerID)
-
+	prefix := providerCachePrefix(tenantID, providerID)
 	m.clientCacheMu.Lock()
-	delete(m.clientCache, key)
+	for k := range m.clientCache {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.clientCache, k)
+		}
+	}
 	m.clientCacheMu.Unlock()
 
 	m.idTokenValidatorsMu.Lock()
-	delete(m.idTokenValidators, key)
+	for k := range m.idTokenValidators {
+		if strings.HasPrefix(k, prefix) {
+			delete(m.idTokenValidators, k)
+		}
+	}
 	m.idTokenValidatorsMu.Unlock()
 }
 
-// providerCacheKey returns the key of a provider's cached OAuth config and ID
-// token validator. Provider IDs repeat across tenants, so the key carries the
-// tenant too; the NUL separator cannot occur in either identifier.
-func providerCacheKey(tenantID, providerID string) string {
-	return tenantID + "\x00" + providerID
+// providerCachePrefix is the prefix every cache key of providerID in
+// tenantID starts with, and that no key of another tenant or provider
+// starts with.
+func providerCachePrefix(tenantID, providerID string) string {
+	return strconv.Itoa(len(tenantID)) + ":" + tenantID + "/" +
+		strconv.Itoa(len(providerID)) + ":" + providerID + "/"
+}
+
+// providerCacheKey binds a cache entry to the provider's tenant, ID,
+// incarnation (its creation time) and the configuration the entry is built
+// from, so another tenant's provider of the same ID, a replaced provider or
+// a changed configuration never reuses it.
+func providerCacheKey(p *ExternalProvider) string {
+	h := sha256.New()
+	for _, f := range append([]string{
+		p.IssuerURL, p.ClientID, p.ClientSecret, p.AuthURL, p.TokenURL, p.UserInfoURL, p.JWKSURL,
+		strconv.Itoa(len(p.Scopes)),
+	}, p.Scopes...) {
+		h.Write([]byte(strconv.Itoa(len(f)) + ":" + f))
+	}
+	return providerCachePrefix(p.TenantID, p.ID) +
+		strconv.FormatInt(p.Created.UnixNano(), 10) + ":" + hex.EncodeToString(h.Sum(nil))
 }
 
 // generateSecureNonce generates a cryptographically secure nonce.

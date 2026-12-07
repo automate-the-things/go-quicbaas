@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -82,9 +84,12 @@ func TestFederationManager_LinkForDeletedProviderIncarnationNeverResolves(t *tes
 		require.NoError(t, mgrB.DeleteProvider(ctx, "acme", "p"))
 		require.NoError(t, mgrB.RegisterProvider(ctx, linksTestProvider("acme", "p")))
 	}
-	require.NoError(t, mgrA.createLinkForCurrentProvider(ctx, "acme", p1, "test", &FederatedIdentity{
+	err := mgrA.createLinkForCurrentProvider(ctx, "acme", p1, "test", &FederatedIdentity{
 		ID: "l-1", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowA, Updated: nowA,
-	}))
+	})
+	requireErrorCode(t, err, dberrors.ErrConflict)
+	var changed *ProviderChangedError
+	require.ErrorAs(t, err, &changed, "a login over a provider replaced during its link write is refused")
 
 	p2, err := providers.GetProvider(ctx, "acme", "p")
 	require.NoError(t, err)
@@ -218,7 +223,7 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 	provider.UserInfoURL = srv.URL
 	provider.ApplyDefaults()
 	loaded := persistTestProvider(t, providers, provider)
-	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-link", Email: "u@example.com", Username: "ulink"})
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-link", Email: "u@example.com", Username: "ulink"})
 	require.NoError(t, err)
 
 	now := time.Now()
@@ -232,14 +237,163 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, link.UserID)
 
-	// Unlinking removes every link of the user to the provider, the stale
-	// incarnation's and the new one, so the subject no longer resolves.
+	// Unlinking removes the current link and the stale-incarnation link alike.
 	require.NoError(t, manager.UnlinkAccount(ctx, user.ID, "tenant1", loaded.ID))
-	userLinks, err := links.GetLinksByUser(ctx, user.ID)
+	_, err = manager.linkByExternal(ctx, loaded, "ext-abc")
+	require.Error(t, err)
+	remaining, err := links.GetLinksByUser(ctx, user.ID)
 	require.NoError(t, err)
-	for _, l := range userLinks {
+	for _, l := range remaining {
 		assert.NotEqual(t, loaded.ID, l.ProviderID, "link %s to the provider survived the unlink", l.ID)
 	}
-	_, err = manager.linkByExternal(ctx, loaded, "ext-abc")
-	require.ErrorIs(t, err, ErrLinkNotFound)
+}
+
+// A stale-link cleanup that fails on the external-index delete leaves the
+// stale link in place, so a retry of the new link finishes the cleanup.
+func TestBackendLinkStore_StaleLinkCleanupRetriesAfterIndexDeleteError(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	fail := &linkCoverFailKV{KVStore: kv}
+	links := NewBackendFederationStorage(fail)
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
+	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowB := nowA.Add(time.Minute)
+	providers := NewMemoryProviderStorage()
+	mgr := newIncarnationTestManager(t, providers, links, nowB)
+
+	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+	cur, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+		ID: "l-old", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+		ProviderCreated: cur.Created.Add(-time.Hour), Created: nowA, Updated: nowA,
+	}))
+	newLink := func() *FederatedIdentity {
+		return &FederatedIdentity{
+			ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+		}
+	}
+
+	// The release swaps the index to a tombstone; failing that swap fails
+	// the cleanup.
+	fail.failOn("Put", linkExternalIdxKey("p", "ext-1"))
+	require.Error(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", newLink()))
+	fail.failOn("", "")
+
+	require.NoError(t, mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", newLink()))
+	link, err := mgr.linkByExternal(ctx, cur, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(10), link.UserID)
+}
+
+// tenantProbeLinkStore answers every external lookup with one fixed link and
+// counts DeleteLink calls.
+type tenantProbeLinkStore struct {
+	*MemoryFederationStorage
+	answer  *FederatedIdentity
+	deletes int
+}
+
+func (s *tenantProbeLinkStore) GetLinkByExternal(_ context.Context, _, _ string) (*FederatedIdentity, error) {
+	l := *s.answer
+	return &l, nil
+}
+
+func (s *tenantProbeLinkStore) DeleteLink(ctx context.Context, linkID string) error {
+	s.deletes++
+	return s.MemoryFederationStorage.DeleteLink(ctx, linkID)
+}
+
+// Two tenants registering the same provider ID and linking the same external
+// subject each keep their own link: the stale-link cleanup of one never
+// removes the other's, and each lookup answers its own tenant's link.
+func TestFederationManager_StaleCleanupNeverCrossesTenants(t *testing.T) {
+	ctx := withEveryGrant(context.Background())
+	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	nowB := nowA.Add(time.Minute)
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	mgrA := newIncarnationTestManager(t, providers, links, nowA)
+	mgrB := newIncarnationTestManager(t, providers, links, nowB)
+
+	ctxA := tenantctx.WithTenant(ctx, "acme")
+	ctxG := tenantctx.WithTenant(ctx, "globex")
+	require.NoError(t, mgrA.RegisterProvider(ctxA, linksTestProvider("acme", "p")))
+	require.NoError(t, mgrB.RegisterProvider(ctxG, linksTestProvider("globex", "p")))
+	pa, err := providers.GetProvider(ctxA, "acme", "p")
+	require.NoError(t, err)
+	pg, err := providers.GetProvider(ctxG, "globex", "p")
+	require.NoError(t, err)
+	require.False(t, pa.Created.Equal(pg.Created))
+
+	require.NoError(t, mgrA.createLinkForCurrentProvider(ctxA, "acme", pa, "test", &FederatedIdentity{
+		ID: "l-a", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowA, Updated: nowA,
+	}))
+	require.NoError(t, mgrB.createLinkForCurrentProvider(ctxG, "globex", pg, "test", &FederatedIdentity{
+		ID: "l-g", UserID: 8, TenantID: "globex", ProviderID: "p", ExternalID: "ext-1", Created: nowB, Updated: nowB,
+	}))
+
+	_, err = links.GetLink(ctx, "l-a")
+	require.NoError(t, err, "the other tenant's link must survive")
+	la, err := mgrA.linkByExternal(ctxA, pa, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, "l-a", la.ID)
+	lg, err := mgrB.linkByExternal(ctxG, pg, "ext-1")
+	require.NoError(t, err)
+	assert.Equal(t, "l-g", lg.ID)
+
+	t.Run("manager ignores a link of another tenant", func(t *testing.T) {
+		store := &tenantProbeLinkStore{
+			MemoryFederationStorage: NewMemoryFederationStorage(),
+			answer: &FederatedIdentity{
+				ID: "l-a", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1",
+				ProviderCreated: pa.Created,
+			},
+		}
+		mgr := newIncarnationTestManager(t, providers, store, nowB)
+		require.NoError(t, mgr.removeStaleIncarnationLink(ctxG, "globex", pg, "ext-1", "test"))
+		assert.Zero(t, store.deletes, "no link of another tenant is removed")
+		_, err := mgr.linkByExternal(ctxG, pg, "ext-1")
+		require.ErrorIs(t, err, ErrLinkNotFound)
+	})
+}
+
+// TestProcessAuthentication_ReturningUserResolvesWithoutBoundTenant pins that
+// the callback resolves a returning user's link in the state's tenant even
+// when the request context binds none and another tenant holds the same
+// provider ID and external ID.
+func TestProcessAuthentication_ReturningUserResolvesWithoutBoundTenant(t *testing.T) {
+	ctx := context.Background()
+	providers := NewMemoryProviderStorage()
+	links := NewMemoryFederationStorage()
+	manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+	loaded := map[string]*ExternalProvider{}
+	users := map[string]*User{}
+	for _, tenant := range []string{"acme", "globex"} {
+		p := createTestProvider(tenant, "idp")
+		p.ID = "p"
+		p.AllowedEmailDomains = []string{tenant + ".example.com"}
+		p.ApplyDefaults()
+		loaded[tenant] = persistTestProvider(t, providers, p)
+		u, err := identityStore.CreateUser(ctx, tenant, CreateUserOptions{
+			ID: "user-" + tenant, Email: "u@" + tenant + ".example.com", Username: "u-" + tenant,
+		})
+		require.NoError(t, err)
+		users[tenant] = u
+		now := time.Now()
+		require.NoError(t, links.CreateLink(ctx, &FederatedIdentity{
+			ID: "l-" + tenant, UserID: u.ID, TenantID: tenant, ProviderID: "p", ExternalID: "ext-1",
+			ProviderCreated: loaded[tenant].Created, Created: now, Updated: now,
+		}))
+	}
+
+	claims := map[string]interface{}{"sub": "ext-1", "email": "u@acme.example.com", "email_verified": true}
+	res, err := manager.processAuthentication(ctx, loaded["acme"], claims,
+		&FederationCallbackState{TenantID: "acme", ProviderID: "p", Nonce: "n"})
+	require.NoError(t, err)
+	require.NotNil(t, res.FederatedIdentity)
+	assert.Equal(t, "l-acme", res.FederatedIdentity.ID)
+	assert.Equal(t, users["acme"].ID, res.User.ID)
 }

@@ -67,11 +67,21 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
 	}
+<<<<<<< HEAD
 	// The settings that bind accounts take their further grants here as
 	// well as in the method table, so a server that serves this handler
 	// without the table's interceptor still decides them.
 	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
 		return nil, err
+=======
+	// The provisioning settings take roles:assign here as well as in the
+	// interceptor, so a transport that reaches this handler without the
+	// interceptor fails closed.
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	}
 
 	provider := convertProtoToExternalProvider(req)
@@ -150,6 +160,16 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 	if existing.AllowLinking && !req.AllowLinking && iam.IdentitySourceChanged(existing, provider) {
 		return nil, status.Error(codes.PermissionDenied,
 			"changing the identity source of a link-enabled provider requires allow_linking and the federation linking permission")
+	}
+
+	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := s.requireProviderRebindGrant(ctx, existing, provider); err != nil {
+		return nil, err
 	}
 
 	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
@@ -531,6 +551,7 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 	return &provider
 }
 
+<<<<<<< HEAD
 // mergeProtoClaimMappings overlays the claim-mapping fields an update sets
 // onto the stored mappings. A field the request leaves empty keeps its stored
 // value, so the group-to-role and group-to-scope mappings, which the proto
@@ -562,6 +583,27 @@ func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings
 	if attrs := req.GetAttributes(); len(attrs) > 0 {
 		merged.Attributes = maps.Clone(attrs)
 	}
+=======
+// mergeProtoClaimMappings builds the claim mappings of an update that sends
+// them: Subject, Email, Name, Groups, Roles and Attributes come from the
+// request as sent, so an empty field or a missing attribute map clears the
+// stored value. The group-to-role and group-to-scope mappings, which the
+// proto does not carry, are kept from the stored mappings, cloned so the
+// stored mappings are not modified.
+func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings) *iam.ClaimMappings {
+	merged := iam.ClaimMappings{
+		Subject:    req.GetSubject(),
+		Email:      req.GetEmail(),
+		Name:       req.GetName(),
+		Groups:     req.GetGroups(),
+		Roles:      req.GetRoles(),
+		Attributes: maps.Clone(req.GetAttributes()),
+	}
+	if stored != nil {
+		merged.GroupRoleMappings = slices.Clone(stored.GroupRoleMappings)
+		merged.GroupScopeMappings = slices.Clone(stored.GroupScopeMappings)
+	}
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	return &merged
 }
 

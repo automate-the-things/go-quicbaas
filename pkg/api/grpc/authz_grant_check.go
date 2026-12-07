@@ -56,6 +56,7 @@ func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthor
 		}
 		return nil
 	})
+<<<<<<< HEAD
 	ctx = iam.WithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
 	return context.WithValue(ctx, grantCheckerKey{}, check)
 }
@@ -64,6 +65,15 @@ func contextWithGrantChecker(ctx context.Context, authorizer GRPCValidatorAuthor
 // a request served outside the legacy authorization interceptor: the
 // handlers' requireCallerGrant and the IAM manager's RequireCallerGrant both
 // consult it. A nil decide binds nothing, so both refuse.
+=======
+	return ContextWithCallerGrantDecider(ctx, iam.CallerGrantDecider(check))
+}
+
+// ContextWithCallerGrantDecider binds decide to ctx as the decider of the
+// further permissions a request's own fields demand: both for this package's
+// handlers (requireCallerGrant) and for iam (iam.RequireCallerGrant). A nil
+// decide binds nothing, so every grant-gated request is refused.
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 func ContextWithCallerGrantDecider(ctx context.Context, decide iam.CallerGrantDecider) context.Context {
 	if decide == nil {
 		return ctx
@@ -82,6 +92,7 @@ func requireCallerGrant(ctx context.Context, resource, action string) error {
 	}
 	return check(ctx, resource, action)
 }
+<<<<<<< HEAD
 
 // requireCallerGrants decides each of perms in order with requireCallerGrant
 // and returns the first refusal.
@@ -93,3 +104,5 @@ func requireCallerGrants(ctx context.Context, perms []methodPermission) error {
 	}
 	return nil
 }
+=======
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5

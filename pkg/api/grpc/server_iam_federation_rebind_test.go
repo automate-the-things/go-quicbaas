@@ -186,12 +186,25 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		GroupScopeMappings: []iam.GroupScopeMapping{{Group: "ops", Scope: "svc.read"}},
 	}
 
+<<<<<<< HEAD
 	merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Email: "upn"}, stored)
 
 	assert.Equal(t, "upn", merged.Email)
 	assert.Equal(t, "sub", merged.Subject)
 	assert.Equal(t, "name", merged.Name)
 	assert.Equal(t, "groups", merged.Groups)
+=======
+	merged := mergeProtoClaimMappings(&iampb.ClaimMappings{
+		Subject:    "oid",
+		Email:      "upn",
+		Attributes: map[string]string{"dept": "department"},
+	}, stored)
+
+	assert.Equal(t, "upn", merged.Email)
+	assert.Equal(t, "oid", merged.Subject)
+	assert.Empty(t, merged.Name, "a field the update leaves empty clears the stored value")
+	assert.Empty(t, merged.Groups)
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	assert.Equal(t, map[string]string{"dept": "department"}, merged.Attributes)
 	assert.Equal(t, stored.GroupRoleMappings, merged.GroupRoleMappings)
 	assert.Equal(t, stored.GroupScopeMappings, merged.GroupScopeMappings)
@@ -207,6 +220,18 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		assert.Equal(t, stored.GroupRoleMappings, merged.GroupRoleMappings)
 	})
 
+<<<<<<< HEAD
+=======
+	t.Run("an empty email clears the stored value", func(t *testing.T) {
+		merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Subject: "sub"}, stored)
+		assert.Equal(t, "sub", merged.Subject)
+		assert.Empty(t, merged.Email)
+		assert.Nil(t, merged.Attributes, "no attributes sent clears the stored map")
+		assert.Equal(t, "email", stored.Email, "the stored mappings are not modified")
+		assert.Equal(t, stored.GroupScopeMappings, merged.GroupScopeMappings)
+	})
+
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	t.Run("no stored mappings", func(t *testing.T) {
 		merged := mergeProtoClaimMappings(&iampb.ClaimMappings{Subject: "oid"}, nil)
 		assert.Equal(t, "oid", merged.Subject)
@@ -223,7 +248,70 @@ func TestMergeProtoClaimMappingsKeepsStoredMappings(t *testing.T) {
 		require.NotNil(t, saved)
 		require.NotNil(t, saved.ClaimMappings)
 		assert.Equal(t, "display_name", saved.ClaimMappings.Name)
+<<<<<<< HEAD
 		assert.Equal(t, "email", saved.ClaimMappings.Email)
 		assert.Equal(t, []iam.GroupRoleMapping{{Group: "admins", RoleID: "role-admin"}}, saved.ClaimMappings.GroupRoleMappings)
 	})
 }
+=======
+		assert.Empty(t, saved.ClaimMappings.Email, "the claim mappings sent replace the stored ones")
+		assert.Equal(t, []iam.GroupRoleMapping{{Group: "admins", RoleID: "role-admin"}}, saved.ClaimMappings.GroupRoleMappings)
+	})
+}
+
+// TestFederationGRPCCreateProviderSettingsFailClosed pins that the handler
+// itself takes roles:assign for the provisioning settings, so a path that
+// reaches it without the authorization interceptor cannot create or update
+// a provider that grants roles.
+func TestFederationGRPCCreateProviderSettingsFailClosed(t *testing.T) {
+	settings := map[string]func(*iampb.CreateProviderRequest){
+		"auto_provision": func(r *iampb.CreateProviderRequest) { r.AutoProvision = true },
+		"allow_linking":  func(r *iampb.CreateProviderRequest) { r.AllowLinking = true },
+		"default_roles":  func(r *iampb.CreateProviderRequest) { r.DefaultRoles = []string{"role-user"} },
+	}
+	for name, set := range settings {
+		t.Run(name, func(t *testing.T) {
+			srv, mgr := newTestFederationServer(t)
+			req := &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c"}
+			set(req)
+			_, err := srv.CreateProvider(callerContext("t1"), req)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			mgr.AssertNotCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+		})
+	}
+
+	t.Run("no settings", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		_, err := srv.CreateProvider(callerContext("t1"), &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c"})
+		require.NoError(t, err)
+	})
+
+	t.Run("auto_provision through the interceptor with roles:assign", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		authz := &grantSetAuthorizer{token: "tok", granted: map[string]bool{"tenants:create": true, "roles:assign": true}}
+		handler := func(ctx context.Context, r interface{}) (interface{}, error) {
+			return srv.CreateProvider(ctx, r.(*iampb.CreateProviderRequest))
+		}
+		ctx := tenantctx.WithTenant(ctxWithBearer("tok"), "t1")
+		req := &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c", AutoProvision: true}
+		_, err := UnaryAuthorizationInterceptor(authz)(ctx, req,
+			&grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/CreateProvider"}, handler)
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+	})
+
+	t.Run("update auto_provision", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(rebindStoredProvider(), nil)
+		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
+			TenantId: "t1", ProviderId: "p1", Enabled: true, AutoProvision: true,
+		})
+		require.Error(t, err)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+}
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5

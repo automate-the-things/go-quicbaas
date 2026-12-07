@@ -64,7 +64,10 @@ func rebindUpdateRequest(t *testing.T, body UpdateProviderOptions) *http.Request
 // TestUpdateProvider_RebindRequiresRolesAssign pins that a REST update
 // changing what a role-granting or linked provider binds to takes
 // roles:assign, and that a display-name change does not.
+<<<<<<< HEAD
 // A link-enabled provider's identity source cannot change over REST at all.
+=======
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 	issuer := "https://other.example.com"
 	newName := "renamed"
@@ -87,6 +90,11 @@ func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 		wantStatus int
 	}{
 		{"flagged re-point without roles:assign", flagged(), false, false, repoint, http.StatusForbidden},
+<<<<<<< HEAD
+=======
+		// A flagged provider links accounts, and REST never changes the
+		// identity source of a link-enabled provider, roles:assign or not.
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		{"flagged re-point with roles:assign", flagged(), false, true, repoint, http.StatusForbidden},
 		{"linked re-point without roles:assign", rebindRESTProvider(), true, false, repoint, http.StatusForbidden},
 		{"linked re-point with roles:assign", rebindRESTProvider(), true, true, repoint, http.StatusOK},
@@ -111,9 +119,12 @@ func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 				assert.Same(t, tc.stored, saved, "a refused update must not be saved")
 				assert.Equal(t, "https://idp.example.com", saved.IssuerURL)
 				assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant123"})
+<<<<<<< HEAD
 				if tc.grant {
 					assert.Contains(t, rec.Body.String(), "requires the federation linking permission", "REST refuses a link-enabled provider's identity-source change even with roles:assign")
 				}
+=======
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 				return
 			}
 			if tc.body.Name != nil {
