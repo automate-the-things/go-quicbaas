@@ -496,6 +496,10 @@ func NewServer(svc service.QuicBaaS, config *Config, log *logger.Logger) (*Serve
 	// Setup router and routes
 	s.setupRouter()
 
+	// One registration sweeper per server, built here and not in setupRouter,
+	// so a router rebuild starts no second sweeper; Shutdown stops it.
+	s.startRegistrationSweeper()
+
 	s.logger.Info("REST API server created")
 	return s, nil
 }
