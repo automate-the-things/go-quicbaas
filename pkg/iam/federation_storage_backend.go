@@ -186,65 +186,6 @@ func (s *BackendProviderStorage) UpdateProvider(ctx context.Context, provider *E
 	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
 }
 
-// UpdateProviderIf writes provider only over the stored record base was read
-// from: the record is swapped with the store's compare-and-swap against the
-// bytes read, and a record whose Created or Updated differs from base's, or a
-// lost swap, is an ErrConflict. A store without a compare-and-swap refuses.
-func (s *BackendProviderStorage) UpdateProviderIf(ctx context.Context, base, provider *ExternalProvider) error {
-	if err := provider.Validate(); err != nil {
-		return err
-	}
-	if base == nil || base.ID != provider.ID || base.TenantID != provider.TenantID {
-		return providerUpdateConflict()
-	}
-	swapper, ok := s.kv.(deletionSwapper)
-	if !ok {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update",
-			Err: &IAMMessageError{Message: "a conditional provider update needs a store that can decide a conditional write"}}
-	}
-	ctx = withTenant(ctx, provider.TenantID)
-	key := providerRecKey(provider.ID)
-	raw, err := s.kv.Get(ctx, key)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			return ErrProviderNotFound
-		}
-		return err
-	}
-	var stored ExternalProvider
-	if err := json.Unmarshal(raw, &stored); err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
-	}
-	if !stored.Created.Equal(base.Created) || !stored.Updated.Equal(base.Updated) {
-		return providerUpdateConflict()
-	}
-	if stored.Name != provider.Name {
-		if _, err := s.kv.Get(ctx, providerNameIdxKey(provider.Name)); err == nil {
-			return &dberrors.QBError{
-				Code: dberrors.ErrAlreadyExists,
-				Op:   "iam.federation.provider.update",
-				Err:  &ProviderNameExistsError{Name: provider.Name},
-			}
-		}
-	}
-	provider.Updated = time.Now()
-	data, err := json.Marshal(provider)
-	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.update", Err: err}
-	}
-	swapped, err := swapper.CompareAndSwap(ctx, key, raw, data)
-	if err != nil {
-		return err
-	}
-	if !swapped {
-		return providerUpdateConflict()
-	}
-	if stored.Name != provider.Name {
-		_ = s.kv.Delete(ctx, providerNameIdxKey(stored.Name))
-	}
-	return s.kv.Put(ctx, providerNameIdxKey(provider.Name), []byte(provider.ID))
-}
-
 // SetProviderDeletePending sets or clears the stored provider's deletion
 // marker. It writes back only the record, without validating it and
 // without touching the name index.
