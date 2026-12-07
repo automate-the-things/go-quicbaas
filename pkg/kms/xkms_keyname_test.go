@@ -153,9 +153,10 @@ func TestVersionNameBase(t *testing.T) {
 // a system ID equal to the encoding of a tenant-scoped ID is refused, and
 // that tenant keys still round-trip through ListKeys.
 func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
 	ctx := context.Background()
+	// Fresh nodes resolve tenant keys through main's key-name store.
+	store := newKeyNameGuardXKMS(t)
+	newBackend := func() *XKMSBackend { return newOwnerTestBackend(t, ctx, store) }
 
 	listed := func(b *XKMSBackend) []string {
 		keys, _, err := b.ListKeys(ctx, "", 0)
@@ -167,7 +168,7 @@ func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
 		return ids
 	}
 
-	backend := newKeyNameTestBackend(t)
+	backend := newBackend()
 	const tenantKey = "t1/legacy-k"
 	createKeyNameTestKey(t, backend, tenantKey)
 
@@ -177,14 +178,14 @@ func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
 			ciphertext, err := backend.Encrypt(ctx, keyID, []byte("p"), nil)
 			require.NoError(t, err)
 
-			fresh := newKeyNameTestBackend(t)
+			fresh := newBackend()
 			assert.Contains(t, listed(fresh), keyID)
 			plaintext, err := fresh.Decrypt(ctx, keyID, ciphertext, nil)
 			require.NoError(t, err)
 			assert.Equal(t, []byte("p"), plaintext)
 
 			require.NoError(t, backend.DeleteKey(ctx, keyID))
-			assert.NotContains(t, listed(newKeyNameTestBackend(t)), keyID)
+			assert.NotContains(t, listed(newBackend()), keyID)
 		})
 	}
 
@@ -195,9 +196,9 @@ func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
 		KeyType:            xkmssdk.KeyTypeEncryption,
 		SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
 	})
-	require.ErrorIs(t, err, ErrInvalidKeyID)
+	require.ErrorIs(t, err, ErrReservedKeyName)
 
-	keys, _, err := newKeyNameTestBackend(t).ListKeys(ctx, "t1/", 0)
+	keys, _, err := newBackend().ListKeys(ctx, "t1/", 0)
 	require.NoError(t, err)
 	require.Len(t, keys, 1)
 	assert.Equal(t, tenantKey, keys[0].KeyID)
@@ -463,11 +464,12 @@ func TestXKMSBackend_HidingNameCheckFailsClosedOnListingError(t *testing.T) {
 func TestXKMSBackend_RestartedNodeEncryptsUnderCurrentVersion(t *testing.T) {
 	for _, keyID := range []string{"rv-sys-k", "tenant/rv-alice/k"} {
 		t.Run(keyID, func(t *testing.T) {
-			cleanup := initXKMSForTest(t)
-			defer cleanup()
 			ctx := context.Background()
+			// A tenant key resolves after a restart through its recorded
+			// owner: both nodes share main's key-name store.
+			store := newKeyNameGuardXKMS(t)
 
-			original := newKeyNameTestBackend(t)
+			original := newOwnerTestBackend(t, ctx, store)
 			createKeyNameTestKey(t, original, keyID)
 			_, err := original.RotateKey(ctx, keyID)
 			require.NoError(t, err)
@@ -475,7 +477,7 @@ func TestXKMSBackend_RestartedNodeEncryptsUnderCurrentVersion(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, 3, int(meta.Version))
 
-			restarted := newKeyNameTestBackend(t)
+			restarted := newOwnerTestBackend(t, ctx, store)
 			meta, err = restarted.GetKeyMetadata(ctx, keyID)
 			require.NoError(t, err)
 			assert.Equal(t, 3, int(meta.Version))
