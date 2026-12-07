@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -55,6 +56,13 @@ func serveFactoryRepo(t *testing.T, bare string) string {
 	// authenticated; the test server does not authenticate.
 	out, err := exec.Command(gitBin, "-C", bare, "config", "http.receivepack", "true").CombinedOutput()
 	require.NoError(t, err, "enabling receive-pack: %s", out)
+	// git http-backend is a separate program; fail here, not after the
+	// workers time out on a clone that exits 128.
+	execPath, err := exec.Command(gitBin, "--exec-path").Output()
+	require.NoError(t, err, "git --exec-path")
+	backend := filepath.Join(strings.TrimSpace(string(execPath)), "git-http-backend")
+	_, err = os.Stat(backend)
+	require.NoError(t, err, "git-http-backend is missing at %s: on Alpine install the git-daemon package", backend)
 
 	ts := httptest.NewTLSServer(&cgi.Handler{
 		Path:       gitBin,
