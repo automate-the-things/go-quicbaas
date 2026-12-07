@@ -607,7 +607,7 @@ func TestExecuteIAMFederationUnlinkAccount(t *testing.T) {
 	newArgs := func() map[string]interface{} {
 		return map[string]interface{}{"user_id": "30001", "tenant_id": "t1", "provider_id": "google"}
 	}
-	tenantAdmin := map[string]bool{"users:update": true, "tenants:create": true}
+	tenantAdmin := map[string]bool{"users:update": true, "tenants:delete": true}
 	tests := []struct {
 		name       string
 		grants     map[string]bool
@@ -619,7 +619,7 @@ func TestExecuteIAMFederationUnlinkAccount(t *testing.T) {
 		{name: "success", grants: tenantAdmin, wantCalls: 1},
 		{name: "unlink error", grants: tenantAdmin, unlinkErr: errors.New("unlink failed"), wantErr: true, wantCalls: 1},
 		// A user-profile editor must not remove another user's federated
-		// sign-in: the tool asks tenants:create before the manager runs.
+		// sign-in: the tool asks tenants:delete before the manager runs.
 		{name: "users:update only is refused", grants: map[string]bool{"users:update": true}, wantDenied: true, wantErr: true},
 	}
 	for _, tc := range tests {
@@ -638,7 +638,7 @@ func TestExecuteIAMFederationUnlinkAccount(t *testing.T) {
 			if tc.wantDenied {
 				var denied *RoleAssignmentDeniedError
 				require.ErrorAs(t, err, &denied)
-				assert.Equal(t, "tenants:create", denied.Permission)
+				assert.Equal(t, "tenants:delete", denied.Permission)
 				return
 			}
 			if tc.wantErr {

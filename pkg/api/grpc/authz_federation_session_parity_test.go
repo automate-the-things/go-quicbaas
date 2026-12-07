@@ -52,9 +52,10 @@ var federationSessionGrants = map[string]methodPermission{
 	"/quicbaas.iam.v1.FederationService/GetUserLinks": {"users", "read"},
 	// DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 	// Stricter than REST's route grant (users:update): REST's handler asks
-	// tenants:create for another user's link and admits the verified owner;
-	// gRPC has no verified-self exemption, so it asks tenants:create always.
-	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "create"},
+	// main's tenant-admin delete grant (tenants:delete) for another user's
+	// link and admits the verified owner; gRPC has no verified-self
+	// exemption, so it asks tenants:delete always.
+	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
 	// GET /api/v1/iam/sessions
 	"/quicbaas.iam.v1.SessionService/ListSessions": {"users", "read"},
 	// GET /api/v1/iam/sessions/{id}
@@ -155,7 +156,7 @@ func TestUnlinkAccountGRPC_UserEditorRefused(t *testing.T) {
 	_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
-	assert.Equal(t, "tenants:create", authorizer.lastPerm)
+	assert.Equal(t, "tenants:delete", authorizer.lastPerm)
 	assert.False(t, called, "a users:update caller must not reach UnlinkAccount")
 }
 
