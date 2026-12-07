@@ -22,6 +22,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/httpbody"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/secret"
 )
 
 // Compression level constants for audit log compression.
@@ -57,6 +59,7 @@ const (
 	ErrCodeAuditConfigNil        = "AUDIT_CONFIG_NIL"
 	ErrCodeAuditSignKeyRequired  = "AUDIT_SIGN_KEY_REQUIRED"
 	ErrCodeAuditSignKeyTooShort  = "AUDIT_SIGN_KEY_TOO_SHORT"
+	ErrCodeAuditSignKeyInline    = "AUDIT_SIGN_KEY_INLINE"
 	ErrCodeAuditFileOpen         = "AUDIT_FILE_OPEN"
 	ErrCodeAuditFileRotate       = "AUDIT_FILE_ROTATE"
 	ErrCodeAuditEventSign        = "AUDIT_EVENT_SIGN"
@@ -1307,12 +1310,16 @@ func (s *SIEMExporter) Close() error {
 
 // AuditLogger provides comprehensive audit trail functionality for security events.
 type AuditLogger struct {
-	writer   io.Writer
-	config   *AuditConfig
-	logger   *logger.Logger
-	file     *os.File
-	signKey  []byte
-	mu       sync.Mutex
+	writer io.Writer
+	config *AuditConfig
+	logger *logger.Logger
+	file   *os.File
+	mu     sync.Mutex
+
+	// signKey is the logger's own sealed copy of the HMAC key. The
+	// plaintext exists only inside a WithBytes callback, in mlocked memory;
+	// Close destroys the enclave. It is guarded by mu.
+	signKey  *secret.SecretValue
 	shutdown chan struct{}
 
 	// rotateWG tracks the background work rotation starts -- compressing the
@@ -1364,16 +1371,21 @@ func newSignKeyTooShortError(keyLen int) *AuditError {
 
 // AuditConfig configures audit logging behavior.
 type AuditConfig struct {
-	Enabled          bool          `json:"enabled"`
-	File             string        `json:"file"`
-	MaxSize          int64         `json:"max_size"` // MB
-	MaxBackups       int           `json:"max_backups"`
-	Compress         bool          `json:"compress"`
-	CompressionLevel int           `json:"compression_level"` // gzip compression level (0-9, -1 for default, -2 for Huffman only)
-	SignLogs         bool          `json:"sign_logs"`         // Tamper-proof logging
-	SignKey          string        `json:"sign_key"`          // HMAC key for signatures; at least MinAuditSignKeyLen bytes
-	BufferSize       int           `json:"buffer_size"`       // Buffer size for batching
-	FlushInterval    time.Duration `json:"flush_interval"`    // Auto-flush interval
+	Enabled          bool   `json:"enabled"`
+	File             string `json:"file"`
+	MaxSize          int64  `json:"max_size"` // MB
+	MaxBackups       int    `json:"max_backups"`
+	Compress         bool   `json:"compress"`
+	CompressionLevel int    `json:"compression_level"` // gzip compression level (0-9, -1 for default, -2 for Huffman only)
+	SignLogs         bool   `json:"sign_logs"`         // Tamper-proof logging
+	// SignKey is the HMAC key for signatures, at least MinAuditSignKeyLen
+	// bytes. It is a credential reference (credential://, kms://, ...) that
+	// the config processor resolves and seals into the value's enclave: the
+	// key never rests in a Go string (#23, security-review.md §6).
+	// NewAuditLogger seals its own copy, so the caller may Clear this one.
+	SignKey       *secret.SecretValue `json:"sign_key,omitempty"`
+	BufferSize    int                 `json:"buffer_size"`    // Buffer size for batching
+	FlushInterval time.Duration       `json:"flush_interval"` // Auto-flush interval
 
 	// Legacy output targets (backward compatibility)
 	Syslog       bool   `json:"syslog"`
@@ -1451,6 +1463,70 @@ const (
 	ResultDenied  = "denied"
 )
 
+// sealSignKey validates the configured HMAC key and seals the logger's own
+// copy of it. The plaintext is read only through WithBytes, so it is checked
+// and copied in mlocked memory and never becomes a Go string or heap slice.
+//
+// A nil value, a reference the config processor never resolved, and an empty
+// key all fail as AUDIT_SIGN_KEY_REQUIRED: signing with no key would be a
+// silent failure. A key shorter than MinAuditSignKeyLen fails as
+// AUDIT_SIGN_KEY_TOO_SHORT.
+// A value that carries the key inline (a literal or a reference with no
+// scheme) fails as AUDIT_SIGN_KEY_INLINE: its Raw is the key, which the
+// sealed copy would keep in plain memory.
+func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
+	required := &AuditError{
+		Code:    ErrCodeAuditSignKeyRequired,
+		Message: "sign_key is required when sign_logs is enabled",
+	}
+	if src == nil {
+		return nil, required
+	}
+
+	var sealed *secret.SecretValue
+	err := src.WithBytes(func(key []byte) error {
+		if len(key) == 0 {
+			return required
+		}
+		if signKeyInline(src) {
+			return &AuditError{
+				Code:    ErrCodeAuditSignKeyInline,
+				Message: "sign_key must reference a secret held elsewhere (credential://, kms://), not carry the key inline",
+			}
+		}
+		if len(key) < MinAuditSignKeyLen {
+			return newSignKeyTooShortError(len(key))
+		}
+		v, err := secret.NewSecretValue(src.Raw, key, src.Strategy)
+		if err != nil {
+			return &AuditError{
+				Code:    ErrCodeAuditSignKeyRequired,
+				Message: "failed to seal sign_key",
+				Cause:   err,
+			}
+		}
+		sealed = v
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sealed, nil
+}
+
+// signKeyInline reports whether v's reference is the key itself rather than
+// a pointer to it: a literal value (StrategyLiteral or a "literal://"
+// reference) or a reference with no scheme. Its Raw is then the plaintext,
+// and the logger would keep it in an ordinary string that Clear leaves and
+// JSON emits. An unresolved reference (no strategy, no key) is not inline:
+// it fails as AUDIT_SIGN_KEY_REQUIRED.
+func signKeyInline(v *secret.SecretValue) bool {
+	if v.Strategy == secret.StrategyLiteral || strings.HasPrefix(v.Raw, "literal://") {
+		return true
+	}
+	return strings.Index(v.Raw, "://") <= 0
+}
+
 // NewAuditLogger creates a new audit logger.
 func NewAuditLogger(cfg *AuditConfig, log *logger.Logger) (*AuditLogger, error) {
 	if cfg == nil {
@@ -1492,16 +1568,11 @@ func NewAuditLogger(cfg *AuditConfig, log *logger.Logger) (*AuditLogger, error) 
 
 	// Setup signing key for tamper-proof logging
 	if cfg.SignLogs {
-		if cfg.SignKey == "" {
-			return nil, &AuditError{
-				Code:    ErrCodeAuditSignKeyRequired,
-				Message: "sign_key is required when sign_logs is enabled",
-			}
+		key, err := sealSignKey(cfg.SignKey)
+		if err != nil {
+			return nil, err
 		}
-		if len(cfg.SignKey) < MinAuditSignKeyLen {
-			return nil, newSignKeyTooShortError(len(cfg.SignKey))
-		}
-		al.signKey = []byte(cfg.SignKey)
+		al.signKey = key
 	}
 
 	// Create audit log file
@@ -1951,27 +2022,77 @@ func (al *AuditLogger) LogTenantDEKOperation(ctx context.Context, action, tenant
 	})
 }
 
-// signEvent creates an HMAC signature for the audit event.
-func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
-	// NewAuditLogger rejects short keys, so this only guards a logger built
-	// by other means. crypto/hmac panics on such keys in FIPS 140-only mode;
-	// a typed error keeps that a caller-visible failure instead.
-	if len(al.signKey) < MinAuditSignKeyLen {
-		return "", newSignKeyTooShortError(len(al.signKey))
+// auditSignVersion prefixes the signed payload, so a later change of the
+// encoding cannot be confused with this one.
+const auditSignVersion = "quicbaas-audit-sig-v2"
+
+// auditSignPayload is the canonical byte encoding the HMAC covers: the
+// version tag, then every persisted AuditEvent field except Signature, each
+// written as an 8-byte big-endian length followed by its bytes, so no field
+// value can shift a boundary into its neighbour. Details is written as its
+// entry count followed by its key/value pairs in sorted key order.
+func auditSignPayload(event *AuditEvent) []byte {
+	var buf bytes.Buffer
+	var lenBuf [8]byte
+	writeField := func(s string) {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+		buf.Write(lenBuf[:])
+		buf.WriteString(s)
 	}
+	writeField(auditSignVersion)
+	writeField(event.Timestamp.UTC().Format(time.RFC3339Nano))
+	writeField(event.EventID)
+	writeField(event.UserID)
+	writeField(event.Username)
+	writeField(event.Action)
+	writeField(event.Resource)
+	writeField(event.Result)
+	writeField(event.IPAddress)
+	writeField(event.NodeID)
+	writeField(strconv.FormatUint(event.ShardID, 10))
+	writeField(event.ErrorMsg)
+	keys := make([]string, 0, len(event.Details))
+	for k := range event.Details {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	writeField(strconv.Itoa(len(keys)))
+	for _, k := range keys {
+		writeField(k)
+		writeField(event.Details[k])
+	}
+	return buf.Bytes()
+}
 
-	// Create canonical representation for signing
-	data := fmt.Sprintf("%s|%s|%s|%s|%s|%s",
-		event.Timestamp.Format(time.RFC3339Nano),
-		event.Username,
-		event.Action,
-		event.Resource,
-		event.Result,
-		event.IPAddress)
+// signEvent creates an HMAC signature over every persisted field of the
+// audit event (see auditSignPayload).
+func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
+	data := auditSignPayload(event)
 
-	h := hmac.New(sha256.New, al.signKey)
-	h.Write([]byte(data))
-	return hex.EncodeToString(h.Sum(nil)), nil
+	// The key is opened only for this HMAC, in mlocked memory, and the
+	// buffer is destroyed when WithBytes returns. A logger without a key
+	// (built by other means, or after Close) reads an empty key here.
+	if al.signKey == nil {
+		return "", newSignKeyTooShortError(0)
+	}
+	var sig string
+	err := al.signKey.WithBytes(func(key []byte) error {
+		// NewAuditLogger rejects short keys, so this only guards a logger
+		// built by other means or a key destroyed by Close. crypto/hmac
+		// panics on short keys in FIPS 140-only mode; a typed error keeps
+		// that a caller-visible failure instead.
+		if len(key) < MinAuditSignKeyLen {
+			return newSignKeyTooShortError(len(key))
+		}
+		h := hmac.New(sha256.New, key)
+		h.Write(data)
+		sig = hex.EncodeToString(h.Sum(nil))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return sig, nil
 }
 
 // VerifySignature verifies the HMAC signature of an audit event. When
@@ -1988,7 +2109,10 @@ func (al *AuditLogger) VerifySignature(event *AuditEvent) bool {
 		return false
 	}
 
+	// mu orders this read of the key against Close destroying it.
+	al.mu.Lock()
 	expectedSig, err := al.signEvent(event)
+	al.mu.Unlock()
 	if err != nil {
 		return false
 	}
@@ -2402,6 +2526,10 @@ func (al *AuditLogger) Close() error {
 
 	al.mu.Lock()
 	defer al.mu.Unlock()
+
+	// Destroy the logger's sealed copy of the HMAC key. Signing after this
+	// fails closed. Clear is idempotent and safe on nil.
+	al.signKey.Clear()
 
 	// Close SIEM exporter
 	if al.siemExporter != nil {

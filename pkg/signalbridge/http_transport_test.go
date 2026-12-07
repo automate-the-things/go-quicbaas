@@ -15,6 +15,7 @@ package signalbridge
 
 import (
 	"context"
+	"crypto/fips140"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -387,6 +388,17 @@ func TestHTTPTransport_AckInbound_Error(t *testing.T) {
 // envelopes parsed from JSON frames. Exercises OpenInbound, drainInbound,
 // and envelopeFromWSFrame end-to-end against a real WS handshake.
 func TestHTTPTransport_OpenInbound(t *testing.T) {
+	if fips140.Enforced() {
+		// The RFC 6455 handshake needs SHA-1, so no websocket server can
+		// start; OpenInbound refuses before it dials.
+		tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: "http://127.0.0.1:1", Logger: noopLogger{}})
+		if err != nil {
+			t.Fatalf("transport: %v", err)
+		}
+		_, _, err = tr.OpenInbound(context.Background(), SignalAccount{ACI: "aci", Password: "pw"})
+		requireFIPSOnlyRefusal(t, err)
+		return
+	}
 	frame := wsRequestFrame(t, "PUT", "/api/v1/message", []byte("payload"))
 	srv := newWSServer(t, frame)
 	tr, err := NewHTTPTransport(HTTPTransportConfig{BaseURL: srv.URL, Logger: noopLogger{}})
@@ -426,7 +438,11 @@ func TestHTTPTransport_OpenInbound_DialError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("transport: %v", err)
 	}
-	if _, _, err := tr.OpenInbound(context.Background(), SignalAccount{ACI: "a"}); !IsKind(err, ErrKindTransport) {
+	_, _, err = tr.OpenInbound(context.Background(), SignalAccount{ACI: "a"})
+	if fipsOnlyRefused(t, err) {
+		return
+	}
+	if !IsKind(err, ErrKindTransport) {
 		t.Fatalf("want transport, got %v", err)
 	}
 }

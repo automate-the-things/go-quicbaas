@@ -1508,9 +1508,9 @@ func TestIAMCoverage91_ServiceErrorPaths(t *testing.T) {
 	}{
 		// Tenant operations
 		{"tenant_create_error", "quicbaas_iam_tenant_create", map[string]interface{}{"name": "t"}},
-		{"tenant_get_error", "quicbaas_iam_tenant_get", map[string]interface{}{"id": "t1"}},
-		{"tenant_update_error", "quicbaas_iam_tenant_update", map[string]interface{}{"id": "t1"}},
-		{"tenant_delete_error", "quicbaas_iam_tenant_delete", map[string]interface{}{"id": "t1"}},
+		{"tenant_get_error", "quicbaas_iam_tenant_get", map[string]interface{}{"id": "t"}},
+		{"tenant_update_error", "quicbaas_iam_tenant_update", map[string]interface{}{"id": "t"}},
+		{"tenant_delete_error", "quicbaas_iam_tenant_delete", map[string]interface{}{"id": "t"}},
 		{"tenant_list_error", "quicbaas_iam_tenant_list", map[string]interface{}{}},
 
 		// User operations

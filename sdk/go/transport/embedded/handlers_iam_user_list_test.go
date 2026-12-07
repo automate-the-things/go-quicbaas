@@ -16,6 +16,7 @@ package embedded
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,6 +87,22 @@ func TestEmbeddedIAMUser_ListDefaultPageSize(t *testing.T) {
 	assert.Empty(t, second.Pagination.NextPageToken)
 }
 
+func TestEmbeddedIAMUser_ListClampsHugePageSize(t *testing.T) {
+	client, store := newUserClient(t)
+	seedUsers(t, store, "t-1", 3)
+	ctx := context.Background()
+
+	var resp *iamsdk.ListUsersResponse
+	require.NotPanics(t, func() {
+		var err error
+		resp, err = client.List(ctx, "t-1", &iamsdk.ListUsersRequest{PageSize: math.MaxInt, PageToken: "1"})
+		require.NoError(t, err)
+	})
+	assert.Len(t, resp.Users, 2, "the users after offset 1 are returned")
+	assert.Equal(t, 1000, resp.Pagination.PageSize, "the page size is clamped to the maximum")
+	assert.Empty(t, resp.Pagination.NextPageToken)
+}
+
 func TestEmbeddedIAMUser_ListRefusesBadPageToken(t *testing.T) {
 	client, store := newUserClient(t)
 	seedUsers(t, store, "t-1", 3)
@@ -96,4 +113,26 @@ func TestEmbeddedIAMUser_ListRefusesBadPageToken(t *testing.T) {
 		require.Error(t, err, "page token %q must be refused", tok)
 		assert.Contains(t, err.Error(), "INVALID_INPUT", "page token %q", tok)
 	}
+}
+
+func TestEmbeddedIAMUser_GetByEmailBeyondFirstListPage(t *testing.T) {
+	client, store := newUserClient(t)
+	seedUsers(t, store, "t-1", 120)
+	ctx := context.Background()
+	_, err := store.CreateUser(ctx, "t-2", iam.CreateUserOptions{
+		Email:     "other@acme.test",
+		Username:  "other",
+		Name:      "Other",
+		Lifecycle: iam.LifecycleActive,
+	})
+	require.NoError(t, err)
+
+	got, err := client.GetByEmail(ctx, "t-1", "u119@acme.test")
+	require.NoError(t, err)
+	assert.Equal(t, "u119@acme.test", got.Email)
+
+	_, err = client.GetByEmail(ctx, "t-1", "other@acme.test")
+	assert.Error(t, err, "another tenant's user must not resolve")
+	_, err = client.GetByEmail(ctx, "t-1", "nobody@acme.test")
+	assert.Error(t, err, "an unknown email must not resolve")
 }
