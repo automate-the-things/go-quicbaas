@@ -40,7 +40,7 @@ func newConditionalUpdateManager(t *testing.T, providers ProviderStorage) *Defau
 }
 
 func conditionalUpdateContext() (ctx, granted context.Context) {
-	ctx = tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx = tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	granted = WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
 	return ctx, granted
 }
