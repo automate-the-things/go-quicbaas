@@ -433,20 +433,47 @@ func (s *QuicBaaSStorage) StoreManifest(ctx context.Context, ref string, manifes
 		return ErrStorageError{Operation: "marshal_manifest", Cause: err}
 	}
 
-	// Store manifest by reference
 	key := s.manifestKey(ref)
+	tagged := !isDigestReference(ref)
+
+	// A tag's manifest record is what readers resolve, so remember the
+	// record it held before: if the tag mapping cannot be written, the
+	// previous record is put back and the tag stays on the old image.
+	var previous []byte
+	var hadPrevious bool
+	if tagged {
+		prev, found, err := s.getObject(ctx, entityTypeManifest, key)
+		if err != nil {
+			return ErrStorageError{Operation: "get_manifest", Key: ref, Cause: err}
+		}
+		previous, hadPrevious = prev, found
+	}
+
+	// Store manifest by reference
 	if err := s.client.Put(ctx, entityTypeManifest, key, data, 0); err != nil {
 		return ErrStorageError{Operation: "store_manifest", Key: ref, Cause: err}
 	}
 
 	// If reference is a tag (not a digest), store tag mapping
-	if !isDigestReference(ref) {
+	if tagged {
 		if err := s.storeTag(ctx, ref, manifest.Config.Digest); err != nil {
+			if restoreErr := s.restoreManifestRecord(ctx, key, previous, hadPrevious); restoreErr != nil {
+				return errors.Join(err, ErrStorageError{Operation: "restore_manifest", Key: ref, Cause: restoreErr})
+			}
 			return err
 		}
 	}
 
 	return nil
+}
+
+// restoreManifestRecord puts back the manifest record a failed tag push
+// replaced, or removes the new record when the tag had none before.
+func (s *QuicBaaSStorage) restoreManifestRecord(ctx context.Context, key string, previous []byte, hadPrevious bool) error {
+	if hadPrevious {
+		return s.client.Put(ctx, entityTypeManifest, key, previous, 0)
+	}
+	return s.client.Delete(ctx, entityTypeManifest, key)
 }
 
 // GetManifest retrieves an image manifest.

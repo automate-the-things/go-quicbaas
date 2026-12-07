@@ -730,6 +730,42 @@ func TestStoreManifest_StoreTagError(t *testing.T) {
 	}
 }
 
+func TestStoreManifest_FailedTagWriteKeepsPreviousImage(t *testing.T) {
+	client := &entityTypeMockStorageClient{
+		mockStorageClient:  newMockStorageClient(),
+		errorOnEntityTypes: map[string]error{},
+	}
+	storage, err := NewQuicBaaSStorage(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	ref := "myrepo:latest"
+
+	if err := storage.StoreManifest(ctx, ref, &ImageManifest{SchemaVersion: 2, Config: Descriptor{Digest: "sha256:old"}}); err != nil {
+		t.Fatalf("first push: %v", err)
+	}
+
+	client.errorOnEntityTypes[entityTypeTag] = errors.New("tag storage error")
+	if err := storage.StoreManifest(ctx, ref, &ImageManifest{SchemaVersion: 2, Config: Descriptor{Digest: "sha256:new"}}); err == nil {
+		t.Fatal("push with a failing tag write succeeded")
+	}
+	got, err := storage.GetManifest(ctx, ref)
+	if err != nil {
+		t.Fatalf("tag no longer resolves: %v", err)
+	}
+	if got.Config.Digest != "sha256:old" {
+		t.Fatalf("tag resolves to %q after a failed push, want the previous image", got.Config.Digest)
+	}
+
+	if err := storage.StoreManifest(ctx, "myrepo:fresh", &ImageManifest{SchemaVersion: 2, Config: Descriptor{Digest: "sha256:new"}}); err == nil {
+		t.Fatal("push of a new tag with a failing tag write succeeded")
+	}
+	if _, err := storage.GetManifest(ctx, "myrepo:fresh"); !errors.As(err, &ManifestNotFoundError{}) {
+		t.Fatalf("new tag published by a failed push: err=%v", err)
+	}
+}
+
 // entityTypeMockStorageClient allows errors based on entity type.
 type entityTypeMockStorageClient struct {
 	*mockStorageClient
