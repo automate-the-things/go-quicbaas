@@ -13,7 +13,41 @@
 
 package quicbaas
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/services"
+)
+
+// TestClient_Compute_Services calls the service plane as the package
+// example does, sdk.Compute().Services(), through the client New returns.
+func TestClient_Compute_Services(t *testing.T) {
+	var gotService, gotMethod string
+	mt := &mockTransport{requestFn: func(_ context.Context, service, method string, req interface{}) (interface{}, error) {
+		gotService, gotMethod = service, method
+		nr, ok := req.(*services.NameRequest)
+		if !ok {
+			t.Fatalf("request = %T, want *services.NameRequest", req)
+		}
+		return &services.Record{Name: nr.Name}, nil
+	}}
+	var sdk Client = &client{transport: mt, opts: defaultOptions()}
+	compute, ok := sdk.(ComputeProvider)
+	if !ok {
+		t.Fatal("the client does not implement ComputeProvider")
+	}
+	rec, err := compute.Compute().Services().Start(context.Background(), "web")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if rec.Name != "web" || gotService != services.ServiceName || gotMethod != "Start" {
+		t.Fatalf("record %q via %s.%s, want web via %s.Start", rec.Name, gotService, gotMethod, services.ServiceName)
+	}
+	if compute.Compute().Services() != sdk.Services() {
+		t.Error("Compute().Services() should be the client's services client")
+	}
+}
 
 func TestClient_Services_NonNil_AndCached(t *testing.T) {
 	c := &client{transport: &mockTransport{}, opts: defaultOptions()}

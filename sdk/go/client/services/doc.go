@@ -16,5 +16,6 @@
 // redeploy, undeploy, start, stop, resume, restart) and reads it back, on
 // every transport, scoped to the caller's authenticated tenant.
 //
-//	rec, err := sdk.Compute().Services().Deploy(ctx, signed)
+//	compute := sdk.(quicbaas.ComputeProvider).Compute()
+//	rec, err := compute.Services().Deploy(ctx, signed)
 package services
