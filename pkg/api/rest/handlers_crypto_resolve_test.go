@@ -83,7 +83,7 @@ func TestCryptoHandlersResolveOrRefuse(t *testing.T) {
 		{"no sub-service/encrypt", nil, "encrypt", http.StatusOK},
 		{"no sub-service/decrypt", nil, "decrypt", http.StatusOK},
 		{"no sub-service/rewrap", nil, "rewrap", http.StatusNotImplemented},
-		{"no sub-service/sign", nil, "sign", http.StatusNotImplemented},
+		{"no sub-service/sign", nil, "sign", http.StatusServiceUnavailable}, // main #2684: Sign goes through Crypto(); none wired is 503
 		{"no sub-service/verify", nil, "verify", http.StatusNotImplemented},
 		{"no sub-service/hash", nil, "hash", http.StatusNotImplemented},
 		{"no sub-service/random", nil, "random", http.StatusNotImplemented},
