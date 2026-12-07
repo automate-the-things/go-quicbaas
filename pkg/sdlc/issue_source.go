@@ -223,6 +223,17 @@ func (s *IssueSource) Poll(ctx context.Context, project *orchestration.Project) 
 	if err != nil {
 		return nil, unavailable(err)
 	}
+	// A RED BASE LISTS ITS MAIN-FIX ISSUES DIRECTLY. The triggered listing
+	// above is bounded by the page limit, and a main-fix issue numbered past
+	// it would never be adopted: the base would stay red and intake would
+	// stall behind it. The second listing asks for the trigger label AND the
+	// main-fix label, so it holds only issues admitOnBase lets through.
+	if base.Red() {
+		issues, err = s.withMainFix(ctx, forge, repo, binding.Forge.TriggerLabel, issues)
+		if err != nil {
+			return nil, unavailable(err)
+		}
+	}
 	skipped := map[int]ClosingClaim{}
 	// The contracts' wording is the project's, resolved once per sweep for
 	// the same reason again. A set that cannot be resolved adopts nothing:
@@ -291,6 +302,31 @@ func (s *IssueSource) Poll(ctx context.Context, project *orchestration.Project) 
 		return nil, err
 	}
 	return append(specs, parked...), nil
+}
+
+// withMainFix returns issues with every open issue carrying both the trigger
+// label and DefaultMainFixLabel appended, each issue once.
+func (s *IssueSource) withMainFix(ctx context.Context, forge ForgeBackend, repo RepoRef, trigger string, issues []ForgeIssue) ([]ForgeIssue, error) {
+	fixes, err := forge.ListIssues(ctx, repo, IssueFilter{
+		State:  "open",
+		Labels: []string{trigger, DefaultMainFixLabel},
+		Limit:  s.pageLimit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[int]bool, len(issues))
+	for i := range issues {
+		listed[issues[i].Number] = true
+	}
+	for i := range fixes {
+		if listed[fixes[i].Number] {
+			continue
+		}
+		listed[fixes[i].Number] = true
+		issues = append(issues, fixes[i])
+	}
+	return issues, nil
 }
 
 // issueSpecMetadata is the metadata a task adopted from issue carries: its
