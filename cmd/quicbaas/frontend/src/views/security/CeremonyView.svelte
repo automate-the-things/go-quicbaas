@@ -28,6 +28,7 @@
 -->
 <script lang="ts">
   import { showToast } from '../../stores/toast.svelte.ts';
+  import { getValidAccessToken } from '../../stores/auth.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Users } from 'lucide-svelte';
   import { createCeremonyClient, isWailsRuntime } from '@quicbaas/sdk';
@@ -84,10 +85,13 @@
   }
 
   async function fetchOfficers(): Promise<CeremonyOfficer[]> {
-    const resp = await fetch(listOfficersURL(), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    // The officer list is an authenticated route like every other view's: send
+    // the session bearer so the daemon answers with its real status (404 on a
+    // node that does not serve the ceremony plane) instead of a bare 401.
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    const token = await getValidAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await fetch(listOfficersURL(), { method: 'GET', headers });
     if (!resp.ok) {
       let msg = resp.statusText;
       try {
@@ -113,7 +117,8 @@
   // components consume by adapting the typed SDK CeremonyClient.
   async function makeClient(): Promise<CeremonyClient> {
     const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
-    const sdk: SDKCeremonyClient = await createCeremonyClient(resolveTransport(), { baseURL });
+    const token = async (): Promise<string> => getValidAccessToken();
+    const sdk: SDKCeremonyClient = await createCeremonyClient(resolveTransport(), { baseURL, token });
 
     return {
       async listOfficers() {
