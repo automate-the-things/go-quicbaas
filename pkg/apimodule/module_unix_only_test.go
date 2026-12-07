@@ -100,10 +100,10 @@ type captureRegistrar map[string]*grpc.ServiceDesc
 
 func (c captureRegistrar) RegisterService(desc *grpc.ServiceDesc, _ any) { c[desc.ServiceName] = desc }
 
-// TestModule_TrustedCAServiceServedToUnixPeersOnly: the node owns the Unix
+// TestModule_TrustedCAServiceServedToUnixAndTCPPeers: the node owns the Unix
 // socket when network serving is on, and serves only what the module
-// registers, so TrustedCAService is registered there, for Unix peers only.
-func TestModule_TrustedCAServiceServedToUnixPeersOnly(t *testing.T) {
+// registers, so TrustedCAService is registered there, for Unix and TCP peers (gRPC only, never QUIC).
+func TestModule_TrustedCAServiceServedToUnixAndTCPPeers(t *testing.T) {
 	m, err := NewModule(func() service.QuicBaaS { return nil }, testLogger(t))
 	require.NoError(t, err)
 	reg := captureRegistrar{}
@@ -125,5 +125,10 @@ func TestModule_TrustedCAServiceServedToUnixPeersOnly(t *testing.T) {
 
 	tcpCtx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4433}})
 	_, err = handler(nil, tcpCtx, func(any) error { return nil }, nil)
-	assert.Equal(t, codes.Unimplemented, status.Code(err), "a TCP peer is refused: %v", err)
+	assert.NotEqual(t, codes.Unimplemented, status.Code(err), "a TCP peer reaches the service: %v", err)
+
+	// QUIC still never projects it.
+	quic := captureRegistrar{}
+	m.RegisterQUIC(quic)
+	assert.Nil(t, quic[pb.TrustedCAService_ServiceDesc.ServiceName], "TrustedCAService is gRPC-only")
 }
