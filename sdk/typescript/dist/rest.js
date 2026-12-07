@@ -4011,50 +4011,6 @@ export class RestPIVClient {
         return wire.csr ? { ...wire, csr: base64ToPEMText(wire.csr) } : wire;
     }
 }
-// ---------------------------------------------------------------------------
-// RestBackupsClient
-// ---------------------------------------------------------------------------
-export class RestBackupsClient {
-    http;
-    constructor(baseUrl, config = {}) {
-        this.http = newFetchHelper(baseUrl, config);
-    }
-    // Maps to POST /api/v1/backups
-    async create() {
-        return this.http.fetchJSON('/api/v1/backups', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
-        });
-    }
-    // Maps to GET /api/v1/backups[?limit=][&offset=]
-    async list(opts = {}) {
-        const params = {};
-        if (opts.limit !== undefined)
-            params.limit = String(opts.limit);
-        if (opts.offset !== undefined)
-            params.offset = String(opts.offset);
-        const query = new URLSearchParams(params).toString();
-        const wire = await this.http.fetchJSON(`/api/v1/backups${query ? `?${query}` : ''}`, { method: 'GET' });
-        return { ...wire, backups: wire?.backups ?? [], total_count: wire?.total_count ?? 0 };
-    }
-    // Maps to POST /api/v1/backups/{id}/restore
-    async restore(backupID, req = {}) {
-        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(backupID)}/restore`, { method: 'POST', body: JSON.stringify(req) });
-    }
-    // Maps to DELETE /api/v1/backups/{id}
-    async delete(backupID) {
-        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(backupID)}`, { method: 'DELETE' });
-    }
-    // Maps to POST /api/v1/backups/{id}/verify
-    async verify(backupID) {
-        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(backupID)}/verify`, { method: 'POST' });
-    }
-    // Maps to GET /api/v1/backups/{id}/status
-    async status(backupID) {
-        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(backupID)}/status`, { method: 'GET' });
-    }
-}
 /**
  * RestClusterNodesClient manages cluster node membership over REST.
  * Distinct from RestClusterClient (client.cluster).
@@ -4868,6 +4824,44 @@ export class RestClusterClient {
         return { ...resp, nodes: resp.nodes ?? [] };
     }
 }
+// RestBackupClient implements BackupClient against /api/v1/backups.
+export class RestBackupClient {
+    http;
+    constructor(baseUrl, config = {}) {
+        this.http = newFetchHelper(baseUrl, config);
+    }
+    async list(opts = {}) {
+        const params = new URLSearchParams();
+        if (opts.limit !== undefined)
+            params.set('limit', String(opts.limit));
+        const qs = params.toString();
+        const resp = await this.http.fetchJSON(`/api/v1/backups${qs ? `?${qs}` : ''}`, { method: 'GET' });
+        return { ...resp, backups: resp?.backups ?? [], total_count: resp?.total_count ?? 0 };
+    }
+    async create() {
+        return this.http.fetchJSON('/api/v1/backups', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+    }
+    async delete(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    async restore(id, req) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/restore`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(req ?? {}),
+        });
+    }
+    async status(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/status`, { method: 'GET' });
+    }
+    async verify(id) {
+        return this.http.fetchJSON(`/api/v1/backups/${encodeURIComponent(id)}/verify`, { method: 'POST' });
+    }
+}
 // ---------------------------------------------------------------------------
 // RestBootstrapClient — /api/v1/bootstrap surface.
 // ---------------------------------------------------------------------------
@@ -5316,7 +5310,6 @@ export class RestClient {
     xkmsKeys;
     piv;
     xkms;
-    backups;
     clusterNodes;
     entities;
     kmsAdmin;
@@ -5332,6 +5325,7 @@ export class RestClient {
     ceremony;
     bootstrap;
     cluster;
+    backups;
     /** @deprecated Use barrier. The legacy seal accessor is kept for one release. */
     seal;
     /**
@@ -5372,7 +5366,6 @@ export class RestClient {
         this.xkmsKeys = new RestXKMSKeysClient(baseUrl, config);
         this.piv = new RestPIVClient(baseUrl, config);
         this.xkms = new RestXKMSClient(baseUrl, config);
-        this.backups = new RestBackupsClient(baseUrl, config);
         this.clusterNodes = new RestClusterNodesClient(baseUrl, config);
         this.entities = new RestEntitiesClient(baseUrl, config);
         this.kmsAdmin = new RestKMSAdminClient(baseUrl, config);
@@ -5388,6 +5381,7 @@ export class RestClient {
         this.ceremony = new RestCeremonyClient(baseUrl, config);
         this.bootstrap = new RestBootstrapClient(baseUrl, config);
         this.cluster = new RestClusterClient(baseUrl, config);
+        this.backups = new RestBackupClient(baseUrl, config);
         // RestSealClient is a deprecated alias retained for one release. Construction
         // is lazy via a getter so apps that never touch `client.seal` (which is the
         // expected case after the unification) don't pay for the deprecation

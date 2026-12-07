@@ -5,7 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
-import type { BackupInfo } from '../src/backups.js';
+import type { BackupInfo } from '../src/types.js';
 
 const sample: BackupInfo[] = [
   { backup_id: 'b1', name: 'full', timestamp: 1700000000, size: 2048, status: 'completed', shards: [1, 2] },
