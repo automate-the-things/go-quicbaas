@@ -80,7 +80,7 @@ const JOBS = [
   {
     id: 'job-001',
     name: 'nightly-cleanup',
-    type: 'cron',
+    type: 'recurring',
     schedule: '0 0 * * *',
     handler: 'cleanup.run',
     status: 'active',
@@ -92,7 +92,7 @@ const JOBS = [
   {
     id: 'job-002',
     name: 'send-report',
-    type: 'one_time',
+    type: 'one-shot',
     schedule: undefined,
     handler: 'reports.send',
     status: 'paused',
@@ -237,7 +237,7 @@ describe('SchedulerView', () => {
       expect(mockCreateJob).toHaveBeenCalledWith(
         expect.objectContaining({
           name: 'my-cron-job',
-          type: 'cron',
+          type: 'recurring',
           schedule: '*/5 * * * *',
           handler: 'my.handler',
         }),

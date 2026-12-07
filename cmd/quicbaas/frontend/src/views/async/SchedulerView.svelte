@@ -78,7 +78,7 @@
   let createSchedule = $state('');
   let createHandler = $state('');
   let createPayload = $state('');
-  let createType = $state('cron');
+  let createType = $state('recurring');
   let createError = $state('');
   let creating = $state(false);
 
@@ -88,7 +88,7 @@
     createSchedule = '';
     createHandler = '';
     createPayload = '';
-    createType = 'cron';
+    createType = 'recurring';
     createError = '';
   }
 
@@ -105,7 +105,7 @@
       createError = 'Handler is required.';
       return;
     }
-    if (createType === 'cron' && !createSchedule.trim()) {
+    if (createType === 'recurring' && !createSchedule.trim()) {
       createError = 'Cron schedule is required for cron jobs.';
       return;
     }
@@ -802,13 +802,13 @@
         <label class="form-control w-full">
           <div class="label"><span class="label-text">Job Type</span></div>
           <select class="select select-bordered w-full" bind:value={createType}>
-            <option value="cron">Cron (recurring)</option>
-            <option value="one_time">One-time</option>
+            <option value="recurring">Cron (recurring)</option>
+            <option value="one-shot">One-time</option>
             <option value="delayed">Delayed</option>
           </select>
         </label>
 
-        {#if createType === 'cron'}
+        {#if createType === 'recurring'}
           <label class="form-control w-full">
             <div class="label">
               <span class="label-text">Cron Expression</span>
