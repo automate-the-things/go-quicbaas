@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -169,8 +170,24 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	if spec.Name != serviceContainerName(svc) || spec.Image != "registry.example/web" || spec.ImageDigest != "sha256:abcd" {
 		t.Fatalf("spec name/image = %q %q %q", spec.Name, spec.Image, spec.ImageDigest)
 	}
-	if want := []string{"53:53/udp", "8080:8080"}; !reflect.DeepEqual(spec.Ports, want) {
-		t.Fatalf("ports %v, want %v", spec.Ports, want)
+	// Each container port is published at a host port of the instance's own
+	// (F9), never port:port.
+	if len(spec.Ports) != 2 {
+		t.Fatalf("ports %v, want one mapping each for 8080 and 53/udp", spec.Ports)
+	}
+	published := map[string]string{}
+	for _, p := range spec.Ports {
+		host, container, ok := strings.Cut(p, ":")
+		if !ok {
+			t.Fatalf("port mapping %q has no host part", p)
+		}
+		if n, err := strconv.Atoi(host); err != nil || n <= 0 || n > 65535 {
+			t.Fatalf("port mapping %q has no valid host port", p)
+		}
+		published[container] = host
+	}
+	if published["8080"] == "" || published["53/udp"] == "" || published["8080"] == published["53/udp"] {
+		t.Fatalf("ports %v, want distinct host ports for 8080 and 53/udp", spec.Ports)
 	}
 	if spec.MemoryBytes != 64<<20 {
 		t.Fatalf("memory %d", spec.MemoryBytes)

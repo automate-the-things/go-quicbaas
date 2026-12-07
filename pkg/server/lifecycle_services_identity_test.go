@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -269,5 +270,101 @@ func TestContainerLauncher_InitialIdentityMissingRefusesLaunch(t *testing.T) {
 				t.Fatalf("an instance ran without its identity: %d runs", len(fake.runs))
 			}
 		})
+	}
+}
+
+// TestContainerLauncher_RefreshRenewedCredentials checks that the renewed
+// SVID and TLS leaf replace the files in the running instance's read-only
+// credential mount, and that an instance placed on another node is refused
+// without touching the local directory.
+func TestContainerLauncher_RefreshRenewedCredentials(t *testing.T) {
+	ctx := context.Background()
+	const trustDomain = "quicbaas.test"
+	ca := xkmsca.New(t, "refresh "+t.Name())
+	store := &memSecretStore{}
+	svc := identityTestService(serviceplane.Manifest{})
+	m := &svc.Manifest
+	grant := func() {
+		t.Helper()
+		if _, err := (&grants.Identity{CA: ca, Secrets: store, TrustDomain: trustDomain}).Grant(ctx, m, ""); err != nil {
+			t.Fatalf("identity grant: %v", err)
+		}
+		if _, err := (&grants.Certificate{CA: ca, Secrets: store, Domain: "svc." + trustDomain}).Grant(ctx, m, ""); err != nil {
+			t.Fatalf("certificate grant: %v", err)
+		}
+	}
+	grant()
+
+	fake := &fakeServiceContainers{}
+	l := &containerLauncher{node: testServiceNode, engine: fake, credentials: func() grants.SecretStore { return store }, credentialRoot: t.TempDir()}
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	dir := l.credentialDir(svc)
+	read := func() map[string][]byte {
+		t.Helper()
+		out := map[string][]byte{}
+		for _, f := range []string{"svid.pem", "tls.pem"} {
+			data, err := os.ReadFile(filepath.Join(dir, f))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[f] = data
+		}
+		return out
+	}
+	before := read()
+
+	grant()
+	svid, leaf, err := grants.WorkloadCredentials(ctx, store, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(svid, before["svid.pem"]) || bytes.Equal(leaf, before["tls.pem"]) {
+		t.Fatal("the second grant did not renew the credentials")
+	}
+
+	other := *svc
+	other.Node = "another-node"
+	var unreachable *ServiceNodeUnreachableError
+	if err := l.Refresh(ctx, &other); !errors.As(err, &unreachable) {
+		t.Fatalf("Refresh of another node's instance = %v, want ServiceNodeUnreachableError", err)
+	}
+	if got := read(); !bytes.Equal(got["svid.pem"], before["svid.pem"]) || !bytes.Equal(got["tls.pem"], before["tls.pem"]) {
+		t.Fatal("a refused Refresh changed the credential files")
+	}
+
+	if err := l.Refresh(ctx, svc); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	got := read()
+	if !bytes.Equal(got["svid.pem"], svid) || !bytes.Equal(got["tls.pem"], leaf) {
+		t.Fatal("the renewed credentials did not land in the credential directory")
+	}
+	for _, f := range []string{"svid.pem", "tls.pem"} {
+		info, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o400 {
+			t.Fatalf("%s mode %o, want 0400", f, perm)
+		}
+	}
+	if _, err := tls.LoadX509KeyPair(filepath.Join(dir, "svid.pem"), filepath.Join(dir, "svid.pem")); err != nil {
+		t.Fatalf("the renewed SVID does not load: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("credential directory holds %d entries, want only svid.pem and tls.pem", len(entries))
+	}
+
+	if err := l.Halt(ctx, svc); err != nil {
+		t.Fatalf("Halt: %v", err)
+	}
+	if err := l.Refresh(ctx, svc); err == nil {
+		t.Fatal("Refresh of a halted instance succeeded")
 	}
 }
