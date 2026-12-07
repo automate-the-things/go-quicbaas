@@ -86,6 +86,12 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
+	// roleAssignAuthz decides roles:assign for the quicbaas_iam_user_create
+	// and quicbaas_iam_user_update tools when they carry roles. Wired
+	// post-construction via SetRoleAssignmentAuthorizer; nil during early boot
+	// and unit tests, in which case a role-bearing call is refused.
+	roleAssignAuthz func() qrdbsdk.Authorizer
+
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer

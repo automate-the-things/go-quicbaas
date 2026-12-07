@@ -72,7 +72,7 @@ func runProviderUpdate(t *testing.T, stored *iam.ExternalProvider, linked bool, 
 		return srv.UpdateProvider(ctx, r.(*iampb.UpdateProviderRequest))
 	}
 	ctx := tenantctx.WithTenant(ctxWithBearer("tok"), stored.TenantID)
-	_, err := UnaryAuthorizationInterceptor(authz)(ctx, req, &grpc.UnaryServerInfo{FullMethod: updateProviderMethod}, handler)
+	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctx, req, &grpc.UnaryServerInfo{FullMethod: updateProviderMethod}, handler)
 	return saved, err
 }
 
@@ -279,7 +279,7 @@ func TestFederationGRPCCreateProviderSettingsFailClosed(t *testing.T) {
 		}
 		ctx := tenantctx.WithTenant(ctxWithBearer("tok"), "t1")
 		req := &iampb.CreateProviderRequest{TenantId: "t1", Name: "idp", ClientId: "c", AutoProvision: true}
-		_, err := UnaryAuthorizationInterceptor(authz)(ctx, req,
+		_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctx, req,
 			&grpc.UnaryServerInfo{FullMethod: "/quicbaas.iam.v1.FederationService/CreateProvider"}, handler)
 		require.NoError(t, err)
 		mgr.AssertCalled(t, "RegisterProvider", mock.Anything, mock.Anything)

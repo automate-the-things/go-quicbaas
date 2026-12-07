@@ -738,6 +738,12 @@ func (r *ToolRegistry) executeIAMFederationUnlinkAccount(ctx context.Context, ar
 	if err != nil {
 		return nil, err
 	}
+	// Removing a federated sign-in is a credential change on a
+	// caller-supplied user ID: it asks the tenant-admin grant, as gRPC does
+	// (MCP has no verified-self exemption).
+	if err := r.authorizeUserWrite(ctx, getString(args, "tenant_id"), "tenants", "create"); err != nil {
+		return nil, err
+	}
 	if err := fedMgr.UnlinkAccount(ctx,
 		userID,
 		getString(args, "tenant_id"),

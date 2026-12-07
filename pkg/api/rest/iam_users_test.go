@@ -504,7 +504,7 @@ func TestIAMAssignRole(t *testing.T) {
 // AssignRole returns 204 when the corrected wire body {"role_id":"<uuid>"}
 // is sent and a real identity store has the tenant, user, and role seeded.
 func TestIAMAssignRole_CorrectBodySucceeds(t *testing.T) {
-	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -516,6 +516,7 @@ func TestIAMAssignRole_CorrectBodySucceeds(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/t1/users/1/roles", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withChiParams(req, map[string]string{"tenant_id": "t1", "user_id": "1"})
+	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.AssignRole(w, req)
