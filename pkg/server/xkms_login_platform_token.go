@@ -5,6 +5,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -68,6 +69,9 @@ type xkmsLoginPlatformTokenModule struct {
 	server        *Server
 	certRoutes    map[string]struct{}
 	passkeyRoutes map[string]struct{}
+	// revokeToken, when set, replaces the provider's RevokeSessionToken;
+	// tests use it to fail one revocation.
+	revokeToken func(ctx context.Context, provider *iam.OIDCProvider, token string) error
 }
 
 // XKMSLoginPlatformTokenNilServerError is returned when the exchange is built
@@ -211,6 +215,14 @@ func (m *xkmsLoginPlatformTokenModule) lifecycleProvider() *iam.OIDCProvider {
 	return m.server.iamComponents.GetOIDCProvider()
 }
 
+// revokeSessionToken revokes token at provider.
+func (m *xkmsLoginPlatformTokenModule) revokeSessionToken(ctx context.Context, provider *iam.OIDCProvider, token string) error {
+	if m.revokeToken != nil {
+		return m.revokeToken(ctx, provider, token)
+	}
+	return provider.RevokeSessionToken(ctx, token)
+}
+
 // readLifecycleBody reads the request body up to xkmsLifecycleBodyLimit and
 // restores it, so next sees the body unchanged.
 func readLifecycleBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
@@ -331,11 +343,12 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 			ctx = tenantctx.WithTenant(ctx, identity.TenantID)
 		}
 		bearer := strings.Fields(r.Header.Get("Authorization"))[1]
-		failed := provider.RevokeSessionToken(ctx, bearer) != nil
+		failed := m.revokeSessionToken(ctx, provider, bearer) != nil
 		if refresh := lifecycleRefreshToken(raw); refresh != "" {
 			// A refresh credential the provider never issued is not its to
-			// revoke; RevokeSessionToken reports that as not found.
-			if err := provider.RevokeSessionToken(ctx, refresh); err != nil && !dberrors.IsNotFound(err) {
+			// revoke; RevokeSessionToken reports that as not found, and a
+			// lookup that failed as that failure.
+			if err := m.revokeSessionToken(ctx, provider, refresh); err != nil && !dberrors.IsNotFound(err) {
 				failed = true
 			}
 		}

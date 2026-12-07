@@ -14,9 +14,13 @@
 package iam
 
 import (
+	"context"
+	stderrors "errors"
 	"slices"
 	"testing"
 	"time"
+
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 )
 
 // TestIssueSessionToken_RoundTrip proves a ceremony-minted session token
@@ -112,5 +116,47 @@ func TestRevokeSessionToken(t *testing.T) {
 	// Invalid after revocation.
 	if _, err := provider.ValidateAccessToken(t.Context(), token); err == nil {
 		t.Fatal("expected validation to fail after revoke")
+	}
+}
+
+// failingLookupTokenStorage fails every by-value lookup the way an
+// unreachable store does.
+type failingLookupTokenStorage struct {
+	*mockTokenStorage
+	err error
+}
+
+func (f *failingLookupTokenStorage) GetTokenByValue(context.Context, string) (*Token, error) {
+	return nil, f.err
+}
+
+// TestRevokeToken_LookupFailureIsNotNotFound proves a refresh-token lookup
+// that fails is reported as that failure, not as a token never issued:
+// callers that ignore NotFound would otherwise answer logout with the
+// refresh token still live.
+func TestRevokeToken_LookupFailureIsNotNotFound(t *testing.T) {
+	provider, _, _, tokenStorage, _ := createTestOIDCProvider(t)
+	outage := stderrors.New("store unavailable")
+	provider.tokenService.storage = &failingLookupTokenStorage{mockTokenStorage: tokenStorage, err: outage}
+
+	err := provider.RevokeSessionToken(t.Context(), "opaque-refresh-token")
+	if err == nil {
+		t.Fatal("RevokeSessionToken succeeded although the lookup failed")
+	}
+	if dberrors.IsNotFound(err) {
+		t.Fatalf("a lookup failure was reported as not found: %v", err)
+	}
+	if !stderrors.Is(err, outage) {
+		t.Fatalf("error %v does not wrap the lookup failure", err)
+	}
+}
+
+// TestRevokeToken_UnknownRefreshIsNotFound keeps a token the store does not
+// know reported as not found.
+func TestRevokeToken_UnknownRefreshIsNotFound(t *testing.T) {
+	provider, _, _, _, _ := createTestOIDCProvider(t)
+	err := provider.RevokeSessionToken(t.Context(), "never-issued")
+	if !dberrors.IsNotFound(err) {
+		t.Fatalf("RevokeSessionToken(unknown) = %v, want not found", err)
 	}
 }
