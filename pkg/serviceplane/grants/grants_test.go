@@ -236,12 +236,19 @@ func TestName_RegistersInTheTenantsRegistry(t *testing.T) {
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
-	ref, err := g.Grant(ctx, m, "")
+	_, err := g.Grant(ctx, m, "")
+	var cfg *ConfigError
+	require.ErrorAs(t, err, &cfg, "no name is registered before an instance runs")
+	_, err = g.Grant(serviceplane.WithEndpoint(ctx, "web"), m, "")
+	require.ErrorAs(t, err, &cfg, "an endpoint is host:port")
+
+	ref, err := g.Grant(serviceplane.WithEndpoint(ctx, "node-a.example:31001"), m, "")
 	require.NoError(t, err)
 	got, _, err := e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.True(t, strings.HasPrefix(got[0].Address, "web.acme.svc.example"), got[0].Address)
+	assert.Equal(t, "node-a.example:31001", got[0].Address, "the name points at the instance's endpoint")
+	assert.Equal(t, "web.acme.svc.example", got[0].Metadata["host"])
 	assert.Equal(t, "spiffe://quicbaas.test/tenant/acme/svc/web", got[0].Metadata["spiffe_id"])
 
 	other, _, err := e.reg.Resolve(tenantctx.WithTenant(ctx, "globex"), "web")
@@ -263,22 +270,24 @@ func TestName_RedeployMovesThePort(t *testing.T) {
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	m.Ports = []serviceplane.Port{{Name: "https", Port: 8443, Protocol: "tcp"}}
-	ref, err := g.Grant(ctx, m, "")
+	first := serviceplane.WithEndpoint(ctx, "node-a.example:31001")
+	ref, err := g.Grant(first, m, "")
 	require.NoError(t, err)
-	same, err := g.Grant(ctx, m, ref)
+	same, err := g.Grant(first, m, ref)
 	require.NoError(t, err)
-	assert.Equal(t, ref, same, "a redeploy at the same address renews the lease")
+	assert.Equal(t, ref, same, "a redeploy at the same endpoint renews the lease")
 
-	m.Ports[0].Port = 9443
+	// The relaunched instance is published at another host port.
+	ctx = serviceplane.WithEndpoint(ctx, "node-a.example:31002")
 	moved, err := g.Grant(ctx, m, ref)
 	require.NoError(t, err)
 	assert.NotEqual(t, ref, moved)
 	got, _, err := e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, "web.acme.svc.example:9443", got[0].Address)
+	assert.Equal(t, "node-a.example:31002", got[0].Address)
 
-	// The same address in another slot registers a new lease for it.
+	// The same endpoint in another slot registers a new lease for it.
 	slotted, err := g.Grant(serviceplane.WithSlot(ctx, "b"), m, moved)
 	require.NoError(t, err)
 	movedLease, _, _, err := parseNameRef(moved)
@@ -286,13 +295,14 @@ func TestName_RedeployMovesThePort(t *testing.T) {
 	slottedLease, addr, slot, err := parseNameRef(slotted)
 	require.NoError(t, err)
 	assert.NotEqual(t, movedLease, slottedLease, "a slot change registers a new lease")
-	assert.Equal(t, "b.web.acme.svc.example:9443", addr)
+	assert.Equal(t, "node-a.example:31002", addr)
 	assert.Equal(t, "b", slot)
 	got, _, err = e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, "b", got[0].Metadata["slot"])
-	assert.Equal(t, "b.web.acme.svc.example:9443", got[0].Address)
+	assert.Equal(t, "b.web.acme.svc.example", got[0].Metadata["host"])
+	assert.Equal(t, "node-a.example:31002", got[0].Address)
 	_, err = e.reg.Renew(acme, movedLease)
 	assert.Error(t, err, "the prior lease is deregistered")
 	moved = slotted
@@ -377,30 +387,32 @@ func TestPlane_RequestRoutesToTheActiveSlot(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, names, 1)
 		addr := names[0].Address
-		hostport, _, _ := strings.Cut(addr, ":")
-		host, ok := strings.CutSuffix(hostport, ".svc.example")
-		require.True(t, ok, "address %q is not under the domain", addr)
-		version, ok := rt.Launcher.Serving(host)
+		host, ok := strings.CutSuffix(names[0].Metadata["host"], ".svc.example")
+		require.True(t, ok, "host %q is not under the domain", names[0].Metadata["host"])
+		version, ok := rt.Launcher.ServingAt(addr)
+		require.True(t, ok, "no instance is published at %q", addr)
+		hostVersion, ok := rt.Launcher.Serving(host)
 		require.True(t, ok, "no instance serves %q", host)
+		require.Equal(t, hostVersion, version, "the endpoint and the host name the same instance")
 		return addr, version
 	}
 
 	addr, _ := route(t)
-	assert.True(t, strings.HasPrefix(addr, "web.acme.svc.example"), "the deployed instance keeps the service host: %s", addr)
+	assert.Equal(t, serviceplanetest.Endpoint("acme", "web", ""), addr, "the deployed instance's endpoint")
 
 	relB := &serviceplane.Release{Kind: serviceplane.ReleaseService, Version: "2.0.0", Manifest: svc.Manifest}
 	require.NoError(t, plane.FillSlot(ctx, 1, "b", relB))
 	require.NoError(t, plane.SwitchSlot(ctx, 1, "acme", "web", "b"))
 	addr, version := route(t)
 	assert.Equal(t, "2.0.0", version)
-	assert.True(t, strings.HasPrefix(addr, "b.web.acme."), addr)
+	assert.Equal(t, serviceplanetest.Endpoint("acme", "web", "b"), addr, "the name moved to slot b's endpoint")
 
 	relA := &serviceplane.Release{Kind: serviceplane.ReleaseService, Version: "3.0.0", Manifest: svc.Manifest}
 	require.NoError(t, plane.FillSlot(ctx, 2, "a", relA))
 	require.NoError(t, plane.SwitchSlot(ctx, 2, "acme", "web", "a"))
 	addr, version = route(t)
 	assert.Equal(t, "3.0.0", version)
-	assert.True(t, strings.HasPrefix(addr, "a.web.acme."), addr)
+	assert.Equal(t, serviceplanetest.Endpoint("acme", "web", "a"), addr, "the name moved to slot a's endpoint")
 
 	// The lease runs out; the renewal registers the name again for slot a.
 	got, err := plane.Get(ctx, "acme", "web")
@@ -540,6 +552,7 @@ func TestName_AnExpiredLeaseIsRegisteredAgain(t *testing.T) {
 	g := e.grant(serviceplane.GrantName)
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
+	ctx = serviceplane.WithEndpoint(ctx, "node-a.example:31001")
 
 	ref, err := g.Grant(ctx, m, "")
 	require.NoError(t, err)
@@ -564,7 +577,7 @@ func TestName_RevokeAcceptsABareLeaseRef(t *testing.T) {
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
-	ref, err := g.Grant(ctx, m, "")
+	ref, err := g.Grant(serviceplane.WithEndpoint(ctx, "node-a.example:31001"), m, "")
 	require.NoError(t, err)
 	bare, _, ok := strings.Cut(ref, "@")
 	require.True(t, ok, "the reference carries the address: %s", ref)
@@ -1248,16 +1261,16 @@ func TestName_AFailedReplacementKeepsThePriorName(t *testing.T) {
 	acme := tenantctx.WithTenant(ctx, "acme")
 
 	m.Ports = []serviceplane.Port{{Name: "https", Port: 8443, Protocol: "tcp"}}
-	ref, err := g.Grant(ctx, m, "")
+	ref, err := g.Grant(serviceplane.WithEndpoint(ctx, "node-a.example:31001"), m, "")
 	require.NoError(t, err)
 	flaky.failRegister(errors.New("registry unavailable"))
-	m.Ports[0].Port = 9443
+	ctx = serviceplane.WithEndpoint(ctx, "node-a.example:31002")
 	_, err = g.Grant(ctx, m, ref)
 	require.Error(t, err)
 	got, _, err := e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1, "the prior registration is still in force")
-	assert.Equal(t, "web.acme.svc.example:8443", got[0].Address)
+	assert.Equal(t, "node-a.example:31001", got[0].Address)
 
 	flaky.failRegister(nil)
 	moved, err := g.Grant(ctx, m, ref)
@@ -1265,7 +1278,7 @@ func TestName_AFailedReplacementKeepsThePriorName(t *testing.T) {
 	got, _, err = e.reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Len(t, got, 1)
-	assert.Equal(t, "web.acme.svc.example:9443", got[0].Address)
+	assert.Equal(t, "node-a.example:31002", got[0].Address)
 	require.NoError(t, g.Revoke(ctx, m, moved))
 }
 
