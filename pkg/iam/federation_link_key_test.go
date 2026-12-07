@@ -404,9 +404,10 @@ func TestFederationManager_LinkOfAnotherPairIsNoLink(t *testing.T) {
 		require.NoError(t, providers.CreateProvider(ctx, provider))
 
 		caller, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-			ID:       "caller",
-			Email:    "caller@example.com",
-			Username: "caller",
+			Lifecycle: LifecycleActive,
+			ID:        "caller",
+			Email:     "caller@example.com",
+			Username:  "caller",
 		})
 		require.NoError(t, err)
 
@@ -662,8 +663,9 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 		{"email", 3, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				Email:    "linkable@example.com",
-				Username: "linkable",
+				Lifecycle: LifecycleActive,
+				Email:     "linkable@example.com",
+				Username:  "linkable",
 			})
 			require.NoError(t, err)
 
@@ -702,9 +704,10 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			loaded := persistTestProvider(t, inner, provider)
 
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				ID:       "user-link",
-				Email:    "u@example.com",
-				Username: "ulink",
+				Lifecycle: LifecycleActive,
+				ID:        "user-link",
+				Email:     "u@example.com",
+				Username:  "ulink",
 			})
 			require.NoError(t, err)
 			arm(wrapper, inner, loaded, changeAt, change)
@@ -800,7 +803,7 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 		provider.AllowLinking = !autoProvision
 		s := newSetup(t, provider)
 		if linkUser {
-			_, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: email, Username: "linkable"})
+			_, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, Email: email, Username: "linkable"})
 			require.NoError(t, err)
 		}
 		claims := map[string]interface{}{"sub": sub, "email": email, "email_verified": true}
@@ -827,7 +830,8 @@ func TestProviderReplacedDuringLinkWrite_LinkDoesNotBind(t *testing.T) {
 			provider.UserInfoURL = srv.URL
 			s := newSetup(t, provider)
 			user, err := s.manager.identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				ID: "user-link", Email: "u@example.com", Username: "ulink",
+				Lifecycle: LifecycleActive,
+				ID:        "user-link", Email: "u@example.com", Username: "ulink",
 			})
 			require.NoError(t, err)
 			s.externalID = "ext-abc"
@@ -955,8 +959,9 @@ func TestProcessAuthentication_RefusesChangedProvider(t *testing.T) {
 		t.Run(change.name+"/email", func(t *testing.T) {
 			manager, providerStorage, linkStorage, _, identityStore, _ := setupTestFederationManager(t)
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-				Email:    "linkable@example.com",
-				Username: "linkable",
+				Lifecycle: LifecycleActive,
+				Email:     "linkable@example.com",
+				Username:  "linkable",
 			})
 			require.NoError(t, err)
 
@@ -1017,9 +1022,10 @@ func TestLinkAccount_RefusesProviderRecreatedDuringClaims(t *testing.T) {
 	require.NoError(t, providerStorage.CreateProvider(ctx, provider))
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-link",
-		Email:    "u@example.com",
-		Username: "ulink",
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
 	})
 	require.NoError(t, err)
 
@@ -1704,9 +1710,9 @@ func TestLinkKeyCover_LinkAccount_Refusals(t *testing.T) {
 	provider.ApplyDefaults()
 	persistTestProvider(t, providers, provider)
 
-	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-a", Email: "a@example.com", Username: "user-a"})
+	alice, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-a", Email: "a@example.com", Username: "user-a"})
 	require.NoError(t, err)
-	bob, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-b", Email: "b@example.com", Username: "user-b"})
+	bob, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-b", Email: "b@example.com", Username: "user-b"})
 	require.NoError(t, err)
 
 	providers.getErr = errLinkCoverKV
@@ -1818,7 +1824,7 @@ func TestEmailLink_RefusedLinkKeepsRoles(t *testing.T) {
 	require.NoError(t, err)
 	roleB, err := identityStore.CreateRole(ctx, "tenant1", CreateRoleOptions{ID: "role-b", Name: "role-b"})
 	require.NoError(t, err)
-	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Email: "linkable@example.com", Username: "linkable"})
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, Email: "linkable@example.com", Username: "linkable"})
 	require.NoError(t, err)
 	require.NoError(t, identityStore.AssignRole(ctx, "tenant1", user.ID, roleA.ID))
 	manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}

@@ -50,9 +50,10 @@ func TestLinkAccount_SuccessAndAlreadyLinked(t *testing.T) {
 	}
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-link",
-		Email:    "u@example.com",
-		Username: "ulink",
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -99,9 +100,10 @@ func TestLinkAccount_LinkOfAnotherTenantDoesNotBlock(t *testing.T) {
 	}
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-link",
-		Email:    "u@example.com",
-		Username: "ulink",
+		Lifecycle: LifecycleActive,
+		ID:        "user-link",
+		Email:     "u@example.com",
+		Username:  "ulink",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)

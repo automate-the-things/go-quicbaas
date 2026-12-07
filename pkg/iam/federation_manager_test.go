@@ -2903,9 +2903,10 @@ func TestProcessAuthentication_LinkByEmail(t *testing.T) {
 	ctx := context.Background()
 
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		Email:    "linkable@example.com",
-		Username: "linkable-user",
-		Name:     "Linkable User",
+		Lifecycle: LifecycleActive,
+		Email:     "linkable@example.com",
+		Username:  "linkable-user",
+		Name:      "Linkable User",
 	})
 	require.NoError(t, err)
 
