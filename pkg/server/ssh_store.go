@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -92,7 +91,11 @@ func (s *Server) buildSSHClient() (xkmsssh.Client, error) {
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "backend provider", Err: err}
 	}
-	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Backend: sealed, BackendProvider: provider})
+	stores, err := sshStoresOver(sealed)
+	if err != nil {
+		return nil, err
+	}
+	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores, BackendProvider: provider})
 	if err != nil {
 		return nil, &SSHStoreBuildError{Op: "embedded client", Err: err}
 	}
@@ -121,4 +124,29 @@ func (s *Server) sshSealedBackend() (xkmssdk.StorageBackend, error) {
 		return nil, &SSHStoreBuildError{Op: "sealed storage", Err: err}
 	}
 	return backend, nil
+}
+
+// sshStoresOver builds the go-xkms SSH DAO stores over the sealed backend.
+// The SSH stores use no secondary index, so the backend DAO factory's KV
+// adapter serves them. The caller keeps ownership of sealed.
+func sshStoresOver(sealed xkmssdk.StorageBackend) (*xkmsssh.Stores, error) {
+	daos, err := xkmssdk.NewBackendDAOFactory(sealed)
+	if err != nil {
+		return nil, &SSHStoreBuildError{Op: "ssh stores", Err: err}
+	}
+	stores, err := xkmsssh.NewStores(daos)
+	if err != nil {
+		return nil, &SSHStoreBuildError{Op: "ssh stores", Err: err}
+	}
+	return stores, nil
+}
+
+// resolveSSHKeyProvider returns the crypto KeyProvider of a registered xkms
+// backend, so backend-backed SSH keys are minted and signed on that backend.
+func resolveSSHKeyProvider(_ context.Context, backendID string) (xkmssdk.KeyProvider, error) {
+	backend, err := dbxkms.GetBackend(backendID)
+	if err != nil {
+		return nil, err
+	}
+	return backend.KeyProvider(), nil
 }
