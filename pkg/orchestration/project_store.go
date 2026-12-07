@@ -69,6 +69,34 @@ type ProjectVersionedDeleter interface {
 	DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error
 }
 
+// ProjectDeletingMarker is implemented by a store that can move a project
+// into the deleting state before its workspace is torn down. MarkDeleting
+// refuses with *ProjectStoreError when the record no longer carries the
+// version the caller read (readAt), so a delete never tears down a project
+// changed since it read it; a record already deleting is accepted, so a
+// retried delete proceeds. It returns the version the record now carries,
+// on which the record delete is then guarded.
+type ProjectDeletingMarker interface {
+	MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error)
+}
+
+// ProjectDeletingError refuses an update of a project a delete has marked
+// deleting: its workspace is being torn down, so the change could never
+// apply to a live project. The caller finds the project gone once the
+// delete finishes, or retries a delete that stopped.
+type ProjectDeletingError struct {
+	TenantID  string
+	ProjectID string
+}
+
+// Error implements the error interface.
+func (e *ProjectDeletingError) Error() string {
+	return ErrProjectStore.Error() + ": project " + e.ProjectID + " is being deleted; it cannot be updated"
+}
+
+// Unwrap returns the store sentinel for errors.Is support.
+func (e *ProjectDeletingError) Unwrap() error { return ErrProjectStore }
+
 var _ ProjectVersionedDeleter = (*projectStore)(nil)
 
 // =============================================================================
@@ -688,6 +716,11 @@ func (s *projectStore) update(ctx context.Context, project *Project) error {
 	if err != nil {
 		return err
 	}
+	// A delete has begun tearing the workspace down: no change may land on
+	// the record, or it would outlive its workspace (go-quicbaas#1679).
+	if current.Provisioning.State == ProvisioningStateDeleting {
+		return &ProjectDeletingError{TenantID: project.TenantID, ProjectID: project.ID}
+	}
 
 	// An empty name means "leave the name alone". Adopting the stored name
 	// keeps the record and its index entry in agreement.
@@ -808,6 +841,62 @@ func (s *projectStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectI
 	err := s.remove(ctx, tenantID, projectID, &readAt)
 	s.audit(ctx, AuditActionDelete, tenantID, projectID, err)
 	return err
+}
+
+// MarkDeleting implements ProjectDeletingMarker. The record moves to the
+// deleting state only while it carries the version the caller read; the
+// swap is guarded on the bytes read, under the record lock, so no update
+// can slip between the check and the write. A record already deleting is
+// re-stamped from any version: it is a delete's own earlier mark, and a
+// retried delete must be able to finish it.
+func (s *projectStore) MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error) {
+	ctx = projectTenantContext(ctx, tenantID)
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	if err := s.ready(); err != nil {
+		return time.Time{}, err
+	}
+	if s.swapper == nil {
+		return time.Time{}, &ProjectStoreError{Message: "marking a project deleting needs a store that can guard a write"}
+	}
+	recordKey, err := projectRecordKey(tenantID, projectID)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	unlockRecord := s.recordMu.lock(recordKey)
+	defer unlockRecord()
+
+	current, raw, err := s.loadRaw(ctx, recordKey, tenantID, projectID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if current.Provisioning.State != ProvisioningStateDeleting && !current.UpdatedAt.Equal(readAt) {
+		return time.Time{}, &ProjectStoreError{Message: "project changed after the delete read it; retry the delete"}
+	}
+
+	next := *current
+	now := time.Now().UTC()
+	if !now.After(current.UpdatedAt) {
+		now = current.UpdatedAt.Add(time.Nanosecond)
+	}
+	next.UpdatedAt = now
+	next.Provisioning.State = ProvisioningStateDeleting
+	next.Provisioning.Error = ""
+	next.Provisioning.UpdatedAt = now
+	encoded, perr := marshalProject(&next)
+	if perr != nil {
+		return time.Time{}, perr
+	}
+	swapped, err := s.swapper.CompareAndSwap(ctx, recordKey, raw, encoded)
+	if err != nil {
+		return time.Time{}, &ProjectStoreError{Message: "failed to mark project deleting: " + err.Error()}
+	}
+	if !swapped {
+		return time.Time{}, &ProjectStoreError{Message: "project changed while it was being marked deleting; retry the delete"}
+	}
+	return now, nil
 }
 
 func (s *projectStore) remove(ctx context.Context, tenantID, projectID string, readAt *time.Time) error {
