@@ -1819,6 +1819,33 @@ func TestReplicateObject_Success(t *testing.T) {
 	assert.Equal(t, "completed", resp.Status)
 }
 
+// TestGetObject_FailoverReadsTheReplicaObjectRef: with the primary
+// backend unavailable, GetObject reads the active replica, and the
+// replica holds its copy under its own ObjectRef, not the primary's.
+func TestGetObject_FailoverReadsTheReplicaObjectRef(t *testing.T) {
+	catalogMgr := newObjstoreMockCatalogManager()
+	backendMgr := newObjstoreMockBackendManager()
+	replicaStorage := newObjstoreMockStorage()
+	// The primary store "local" is not registered: its backend is down.
+	backendMgr.AddBackend("s3", replicaStorage, &catalog.BackendConfig{Type: "s3", Enabled: true})
+
+	svc, err := NewObjectStorageService(catalogMgr, backendMgr, newObjstoreMockConfigResolver(), nil, newObjstoreMockLogger())
+	require.NoError(t, err)
+	ctx := tenantctx.WithSystem(context.Background())
+
+	data := []byte("replicated bytes")
+	require.NoError(t, replicaStorage.PutWithContext(ctx, "replica-ref", bytes.NewReader(data)))
+
+	entry := catalog.NewCatalogEntry("test:failover", int64(len(data)), nil)
+	entry.PrimaryStore = catalog.StoreLocation{Store: "local", ObjectRef: "primary-ref", Status: catalog.LocationStatusActive}
+	entry.Replicas = []catalog.StoreLocation{{Store: "s3", ObjectRef: "replica-ref", Status: catalog.LocationStatusActive}}
+	require.NoError(t, catalogMgr.Put(ctx, entry))
+
+	resp, err := svc.GetObject(ctx, &GetObjectRequest{Key: "test:failover"})
+	require.NoError(t, err)
+	assert.Equal(t, data, resp.Value)
+}
+
 func TestReplicateObject_NotFound(t *testing.T) {
 	svc, _, _, _ := createObjstoreTestService(t)
 	ctx := tenantctx.WithSystem(context.Background())
