@@ -2,11 +2,8 @@ package server
 
 import (
 	"context"
-	"crypto"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -26,9 +23,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// errServicesConfig reports a services block the node cannot build a
-// service plane from. Start fails on it: a node told to run services that
-// cannot verify their manifests runs none.
+// errServicesConfig reports a composed service plane the node cannot
+// complete (no container engine or no node name). Start fails on it.
 var errServicesConfig = errors.New("services config")
 
 // serviceContainers is the part of a container engine the service-plane
@@ -59,18 +55,20 @@ var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error
 	return orchestration.NewExecContainerRuntime(log)
 }
 
-// configuredServicePlaneRuntime builds the service-plane runtime from the
-// node's services config. It returns nil when services are not enabled. No
-// Appraiser is configured, so the rollout controller is not built and a
-// release redeploy stays refused until one exists.
-func (s *Server) configuredServicePlaneRuntime() (*service.ServicePlaneRuntime, error) {
-	if s.config == nil || !s.config.Services.Enabled {
+// composedServicePlaneRuntime returns the service plane the node was
+// composed with (WithServicePlane), or nil when it was composed without one:
+// there is no operator switch for it. The composer's Verifier is the only
+// manifest trust; the node adds none. A runtime without a Launcher gets the
+// node's own container launcher. No Appraiser is added, so without the
+// composer's the rollout controller is not built and a release redeploy
+// stays refused.
+func (s *Server) composedServicePlaneRuntime() (*service.ServicePlaneRuntime, error) {
+	if s.opts.servicePlane == nil {
 		return nil, nil
 	}
-	cfg := s.config.Services
-	keyring, err := loadManifestKeyring(cfg.ManifestKeys)
-	if err != nil {
-		return nil, err
+	rt := *s.opts.servicePlane
+	if rt.Launcher != nil {
+		return &rt, nil
 	}
 	engine, err := newServiceContainers(logger.NewAdapter(s.logger))
 	if err != nil {
@@ -83,53 +81,22 @@ func (s *Server) configuredServicePlaneRuntime() (*service.ServicePlaneRuntime, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: no node name for the service owner: %w", errServicesConfig, err)
 	}
-	return &service.ServicePlaneRuntime{
-		Launcher: &containerLauncher{
-			node:   node,
-			engine: engine,
-			credentials: func() grants.SecretStore {
-				if s.secretsManager == nil {
-					return nil
-				}
-				return s.secretsManager
-			},
-			credentialRoot: filepath.Join(s.config.Storage.DataDir, "services", "identity"),
+	dataDir := ""
+	if s.config != nil {
+		dataDir = s.config.Storage.DataDir
+	}
+	rt.Launcher = &containerLauncher{
+		node:   node,
+		engine: engine,
+		credentials: func() grants.SecretStore {
+			if s.secretsManager == nil {
+				return nil
+			}
+			return s.secretsManager
 		},
-		Verifier: keyring,
-		Domain:   cfg.Domain,
-	}, nil
-}
-
-// loadManifestKeyring reads each PEM public key file into a Keyring. A key
-// that does not load is an error, and so is an empty set.
-func loadManifestKeyring(files map[string]string) (serviceplane.Keyring, error) {
-	if len(files) == 0 {
-		return nil, fmt.Errorf("%w: services.manifest_keys names no key", errServicesConfig)
+		credentialRoot: filepath.Join(dataDir, "services", "identity"),
 	}
-	keyring := make(serviceplane.Keyring, len(files))
-	for id, path := range files {
-		if id == "" {
-			return nil, fmt.Errorf("%w: services.manifest_keys has an empty key id", errServicesConfig)
-		}
-		pub, err := readPublicKeyPEM(path)
-		if err != nil {
-			return nil, fmt.Errorf("%w: manifest key %q: %w", errServicesConfig, id, err)
-		}
-		keyring[id] = pub
-	}
-	return keyring, nil
-}
-
-func readPublicKeyPEM(path string) (crypto.PublicKey, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, errors.New("no PEM block")
-	}
-	return x509.ParsePKIXPublicKey(block.Bytes)
+	return &rt, nil
 }
 
 // containerLauncher is a serviceplane.Launcher over a container engine: one

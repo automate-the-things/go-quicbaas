@@ -2,20 +2,16 @@ package server
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -80,83 +76,69 @@ func useFakeServiceContainers(t *testing.T) *fakeServiceContainers {
 	return fake
 }
 
-func writeManifestKey(t *testing.T) string {
+func manifestPublicKey(t *testing.T) crypto.PublicKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "manifest.pub")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return key.Public()
 }
 
-func TestConfiguredServicePlaneRuntime_DisabledIsNil(t *testing.T) {
+func TestComposedServicePlaneRuntime_NotComposedIsNil(t *testing.T) {
 	srv := grantsTestServer(t)
-	rt, err := srv.configuredServicePlaneRuntime()
+	rt, err := srv.composedServicePlaneRuntime()
 	if err != nil || rt != nil {
-		t.Fatalf("disabled services: got %v, %v; want nil, nil", rt, err)
+		t.Fatalf("no composed service plane: got %v, %v; want nil, nil", rt, err)
 	}
 }
 
-func TestConfiguredServicePlaneRuntime_BadKeyFails(t *testing.T) {
-	useFakeServiceContainers(t)
-	bad := filepath.Join(t.TempDir(), "bad.pem")
-	if err := os.WriteFile(bad, []byte("not a key"), 0o600); err != nil {
-		t.Fatal(err)
+func TestComposedServicePlaneRuntime_KeepsTheComposerLauncher(t *testing.T) {
+	srv := grantsTestServer(t)
+	launcher := &containerLauncher{node: "composer"}
+	keyring := serviceplane.Keyring{"k1": manifestPublicKey(t)}
+	srv.opts.servicePlane = &service.ServicePlaneRuntime{Launcher: launcher, Verifier: keyring}
+	rt, err := srv.composedServicePlaneRuntime()
+	if err != nil || rt == nil {
+		t.Fatalf("got %v, %v; want the composed runtime", rt, err)
 	}
-	for name, keys := range map[string]map[string]string{
-		"not PEM":    {"k1": bad},
-		"no file":    {"k1": filepath.Join(t.TempDir(), "absent.pem")},
-		"no keys":    {},
-		"empty id":   {"": writeManifestKey(t)},
-		"one of two": {"k1": writeManifestKey(t), "k2": bad},
-	} {
-		t.Run(name, func(t *testing.T) {
-			srv := grantsTestServer(t)
-			srv.config.Services.Enabled = true
-			srv.config.Services.ManifestKeys = keys
-			rt, err := srv.configuredServicePlaneRuntime()
-			if !errors.Is(err, errServicesConfig) || rt != nil {
-				t.Fatalf("got %v, %v; want a services config error", rt, err)
-			}
-		})
+	if rt.Launcher != launcher {
+		t.Fatalf("launcher = %#v, want the composer's", rt.Launcher)
+	}
+	if got, ok := rt.Verifier.(serviceplane.Keyring); !ok || got["k1"] == nil {
+		t.Fatalf("verifier = %#v, want the composer's keyring", rt.Verifier)
 	}
 }
 
-func TestConfiguredServicePlaneRuntime_EnabledAnswersServices(t *testing.T) {
+func TestComposedServicePlaneRuntime_FillsTheNodeLauncherAndAnswersServices(t *testing.T) {
 	useFakeServiceContainers(t)
 	srv := grantsTestServer(t)
-	srv.config.Services = config.ServicesConfig{
-		Enabled:      true,
-		ManifestKeys: map[string]string{"k1": writeManifestKey(t)},
-		Domain:       "svc.example.test",
-	}
-	rt, err := srv.configuredServicePlaneRuntime()
+	keyring := serviceplane.Keyring{"k1": manifestPublicKey(t)}
+	srv.opts.servicePlane = &service.ServicePlaneRuntime{Verifier: keyring}
+	rt, err := srv.composedServicePlaneRuntime()
 	if err != nil || rt == nil {
 		t.Fatalf("got %v, %v; want a runtime", rt, err)
 	}
-	keyring, ok := rt.Verifier.(serviceplane.Keyring)
-	if !ok || len(keyring) != 1 || keyring["k1"] == nil {
-		t.Fatalf("verifier = %#v, want a keyring holding k1", rt.Verifier)
+	if _, ok := rt.Launcher.(*containerLauncher); !ok {
+		t.Fatalf("launcher = %#v, want the node's container launcher", rt.Launcher)
 	}
-	if rt.Launcher == nil || rt.Appraiser != nil || rt.Domain != "svc.example.test" {
-		t.Fatalf("runtime = %+v, want a launcher, no appraiser and the domain", rt)
+	if got, ok := rt.Verifier.(serviceplane.Keyring); !ok || len(got) != 1 || got["k1"] == nil {
+		t.Fatalf("verifier = %#v, want the composer's keyring holding k1", rt.Verifier)
+	}
+	if rt.Appraiser != nil || rt.Domain != "" {
+		t.Fatalf("runtime = %+v, want no appraiser and the SPIFFE trust domain default", rt)
+	}
+	if srv.opts.servicePlane.Launcher != nil {
+		t.Fatal("filling the launcher changed the composer's runtime")
 	}
 	resolve := srv.servicePlaneResolver(*rt)
 	if _, err := resolve(context.Background()); !errors.Is(err, errServicePlaneStore) {
 		t.Fatalf("resolve: %v, want the plane build to reach the store", err)
 	}
 	svc := service.NewServicesService(resolve)
-	_, err = svc.List(tenantctx.WithTenant(context.Background(), "acme"))
+	_, err = svc.Start(tenantctx.WithTenant(context.Background(), "acme"), &service.ServiceNameRequest{Name: "web"})
 	if err == nil || errors.Is(err, service.ErrServicePlaneNotConfigured) {
-		t.Fatalf("List: %v, want an answer other than not configured", err)
+		t.Fatalf("Start: %v, want an answer other than not configured", err)
 	}
 }
 
