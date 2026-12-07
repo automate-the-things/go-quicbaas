@@ -2063,12 +2063,24 @@ func (s *Server) GetCertificateAuthority() xkmssdk.TrustedCA {
 // takes effect. Returns UpdateCANotReadyError until startService has wired the
 // CA adapter into the certificate service, which it never does for a server
 // with TLS disabled and no external CA. Passing nil is a no-op.
+//
+// On a node whose service plane grants are built, a CA whose key the grants
+// cannot verify (ML-DSA) is refused here with *ServiceGrantCAKeyError and the
+// current CA kept, so no grant fails later for it. A node whose grants were
+// never built adopts any CA.
 func (s *Server) UpdateCA(ca xkmssdk.TrustedCA) error {
 	if ca == nil {
 		return nil
 	}
 	if s.caAdapter == nil || !s.caWired.Load() {
 		return UpdateCANotReadyError{}
+	}
+	// The set is read through its sync.Once: a bare read of the field would
+	// race with the plane building its grants. An empty set is inert.
+	if s.serviceGrantIssuerSet().attached() {
+		if err := serviceGrantKeySupported(ca.Public()); err != nil {
+			return err
+		}
 	}
 	s.adoptCA(ca)
 	return nil

@@ -271,6 +271,14 @@ func (s *Server) serviceGrantIssuerSet() *serviceGrantIssuers {
 	return s.serviceGrantIssuers
 }
 
+// attached reports whether the plane's grants were built on this node:
+// attachServiceGrantIssuerStore ran and gave the record its store.
+func (set *serviceGrantIssuers) attached() bool {
+	set.mu.Lock()
+	defer set.mu.Unlock()
+	return set.guard != nil
+}
+
 // ServiceGrantIssuerRecordError reports an issuer record the node cannot
 // read or write in the platform shard.
 type ServiceGrantIssuerRecordError struct {
