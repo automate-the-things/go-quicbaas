@@ -1082,20 +1082,53 @@ class RestTimeSeriesClient {
             }),
         });
     }
-    // query maps to POST /api/v1/timeseries/query
+    // query maps to POST /api/v1/timeseries/query. The body carries only the
+    // defined fields of TSQueryRequest (start_time/end_time are RFC 3339).
     async query(req) {
-        const raw = await this.fetchJSON('/api/v1/timeseries/query', { method: 'POST', body: JSON.stringify(req) });
-        return { points: raw.points ?? [], count: raw.count ?? 0 };
+        const body = {};
+        for (const [k, v] of Object.entries(req)) {
+            if (v !== undefined)
+                body[k] = v;
+        }
+        const raw = await this.fetchJSON('/api/v1/timeseries/query', { method: 'POST', body: JSON.stringify(body) });
+        const points = raw?.points ?? [];
+        const out = { points, count: points.length };
+        if (raw?.aggregated_value !== undefined && raw.aggregated_value !== null) {
+            out.aggregated_value = raw.aggregated_value;
+        }
+        if (raw?.grouped_results)
+            out.grouped_results = raw.grouped_results;
+        return out;
     }
     // listMetrics maps to GET /api/v1/timeseries/metrics
     async listMetrics() {
         const raw = await this.fetchJSON('/api/v1/timeseries/metrics');
         return raw.metrics ?? [];
     }
-    // deleteSeries maps to DELETE /api/v1/timeseries/series
-    async deleteSeries(metric) {
-        await this.fetchJSON(`/api/v1/timeseries/series?metric=${encodeURIComponent(metric)}`, {
+    // deleteSeries maps to DELETE /api/v1/timeseries/series with a JSON body
+    // {metric, tags?, start_time?, end_time?}.
+    async deleteSeries(metric, opts) {
+        const body = { metric };
+        for (const [k, v] of Object.entries(opts ?? {})) {
+            if (v !== undefined)
+                body[k] = v;
+        }
+        await this.fetchJSON('/api/v1/timeseries/series', {
             method: 'DELETE',
+            body: JSON.stringify(body),
+        });
+    }
+    // getRetention maps to GET /api/v1/timeseries/retention/{metric}
+    async getRetention(metric) {
+        const raw = await this.fetchJSON(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`);
+        return raw?.policy ?? null;
+    }
+    // setRetention maps to PUT /api/v1/timeseries/retention/{metric}; the
+    // handler requires the policy wrapped as {"policy": {...}}.
+    async setRetention(metric, policy) {
+        await this.fetchJSON(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ policy }),
         });
     }
 }
@@ -1645,6 +1678,21 @@ class RestEmbeddingsClient {
     async setProviderStatus(name, enabled) {
         return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}/status`, { method: 'PUT', body: JSON.stringify({ enabled }) });
     }
+    // getCacheStats maps to GET /api/v1/embedding/cache/stats
+    async getCacheStats() {
+        return this.fetchJSON('/api/v1/embedding/cache/stats');
+    }
+    // clearCache maps to DELETE /api/v1/embedding/cache
+    async clearCache(req) {
+        return this.fetchJSON('/api/v1/embedding/cache', {
+            method: 'DELETE',
+            body: JSON.stringify(req ?? {}),
+        });
+    }
+    // getProvider maps to GET /api/v1/embedding/providers/{provider}
+    async getProvider(name) {
+        return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}`);
+    }
 }
 // RestMessagingClient implements MessagingClient over the QuicBaaS REST API.
 // Endpoints live under /api/v1/messaging.
@@ -1726,6 +1774,31 @@ class RestMessagingClient {
     async publish(req) {
         const { channel, ...body } = req;
         return this.fetchJSON(`/api/v1/messaging/publish/${encodeURIComponent(channel)}`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    // subscribe maps to POST /api/v1/messaging/subscribe
+    async subscribe(req) {
+        return this.fetchJSON('/api/v1/messaging/subscribe', {
+            method: 'POST',
+            body: JSON.stringify(req),
+        });
+    }
+    // unsubscribe maps to DELETE /api/v1/messaging/subscribe/:id
+    async unsubscribe(id) {
+        return this.fetchJSON(`/api/v1/messaging/subscribe/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    // getStats maps to GET /api/v1/messaging/stats
+    async getStats() {
+        return this.fetchJSON('/api/v1/messaging/stats');
+    }
+    // getChannelStats maps to GET /api/v1/messaging/stats/:channel
+    async getChannelStats(channel) {
+        return this.fetchJSON(`/api/v1/messaging/stats/${encodeURIComponent(channel)}`);
+    }
+    // getDedupStats maps to GET /api/v1/messaging/dedup/stats/:channel
+    // top_duplicates defaults to [] when the server omits it.
+    async getDedupStats(channel) {
+        const raw = await this.fetchJSON(`/api/v1/messaging/dedup/stats/${encodeURIComponent(channel)}`);
+        return { ...raw, top_duplicates: raw.top_duplicates ?? [] };
     }
 }
 // RestSchedulerClient implements SchedulerClient over the QuicBaaS REST API.
@@ -2806,6 +2879,14 @@ function unixToISO(t) {
         return '';
     return new Date(t * 1000).toISOString();
 }
+// The REST sign handler sends an RFC 3339 string; older replies send Unix seconds.
+function signTimestampToISO(t) {
+    if (typeof t === 'string') {
+        const d = new Date(t);
+        return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+    }
+    return unixToISO(t);
+}
 // ---------------------------------------------------------------------------
 // RestCAClient — /api/v1/certificate/* and /api/v1/xkms/ca/* surface.
 // ---------------------------------------------------------------------------
@@ -3037,15 +3118,32 @@ export class RestCryptoClient {
                 message: req.message,
                 hash_algorithm: req.hash_algorithm,
                 pre_hashed: req.pre_hashed,
+                padding: req.padding,
+                pss_salt_length: req.pss_salt_length,
+                mgf1_hash: req.mgf1_hash,
             }),
         });
-        return {
+        // A PSS signature is returned only when the reply confirms the server
+        // applied PSS with the requested salt rule; a server that predates the
+        // confirmation (or ignored the padding) signs PKCS#1 v1.5.
+        if (req.padding === 'PSS' &&
+            (wire.padding !== 'PSS' || wire.pss_salt_length !== (req.pss_salt_length ?? 0))) {
+            throw new Error('server did not confirm RSA-PSS');
+        }
+        const resp = {
             key_id: wire.key_id,
             key_version: wire.key_version,
             signature: wire.signature,
             hash_algorithm: wire.hash_algorithm,
-            timestamp: unixToISO(wire.timestamp),
+            timestamp: signTimestampToISO(wire.timestamp),
         };
+        if (wire.padding === 'PSS' || wire.padding === 'PKCS1V15') {
+            resp.padding = wire.padding;
+        }
+        if (wire.pss_salt_length !== undefined) {
+            resp.pss_salt_length = wire.pss_salt_length;
+        }
+        return resp;
     }
     async verify(req) {
         const wire = await this.http.fetchJSON(`/api/v1/crypto/verify/${encodeURIComponent(req.key_name)}`, {
