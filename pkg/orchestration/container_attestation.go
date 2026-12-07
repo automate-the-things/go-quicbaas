@@ -830,14 +830,31 @@ func (r *TPMAttestingRuntime) appraiseHostFor(ctx context.Context, spec *Contain
 		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
 	}
 
-	quote, err := r.tpm.Quote(pcrIndices, nonce)
+	// The quote, the PCR read and the node measurement log are captured
+	// together under the log's lock, which a launch holds across its
+	// register read, extend and append: a concurrent launch lands wholly
+	// before or wholly after the capture, so an honest host's evidence
+	// always replays. Only a measured launch's evidence carries the log.
+	var (
+		quote     xkmssdk.Quote
+		banks     []xkmssdk.PCRBank
+		launchLog []MeasurementLogEntry
+	)
+	err = r.log.snapshot(func(entries []MeasurementLogEntry) error {
+		var err error
+		if quote, err = r.tpm.Quote(pcrIndices, nonce); err != nil {
+			return &ContainerQuoteError{Image: spec.Image, Cause: err}
+		}
+		if banks, err = r.tpm.ReadPCRs(pcrIndices); err != nil {
+			return &ContainerQuoteError{Image: spec.Image, Cause: err}
+		}
+		if measured {
+			launchLog = entries
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
-	}
-
-	banks, err := r.tpm.ReadPCRs(pcrIndices)
-	if err != nil {
-		return nil, &ContainerQuoteError{Image: spec.Image, Cause: err}
+		return nil, err
 	}
 
 	// The PCR values come from an unsigned read; the quote signs only a
@@ -845,15 +862,6 @@ func (r *TPMAttestingRuntime) appraiseHostFor(ctx context.Context, spec *Contain
 	bound, err := bindQuotedPCRs(spec.Image, quote.Quoted, nonce, banks)
 	if err != nil {
 		return nil, err
-	}
-
-	// A measured launch's evidence carries the node measurement log, read
-	// after the quote: the log only grows, so every extend the quote covers
-	// is in it, and a launch between the quote and this read appears as an
-	// extra entry the Verifier's replay refuses rather than hides.
-	var launchLog []MeasurementLogEntry
-	if measured {
-		launchLog = r.log.Entries()
 	}
 
 	if err := r.appraise(ctx, spec, nonce, quote, bound, launchLog); err != nil {

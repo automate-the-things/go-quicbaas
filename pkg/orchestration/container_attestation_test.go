@@ -27,6 +27,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -684,6 +685,57 @@ func TestRunInteractive_ExitedContainerLosesItsBinding(t *testing.T) {
 	second.Cleanup()
 	if _, bound := rt.launchedConfig("session-1"); bound {
 		t.Fatal("the second container's teardown kept its binding")
+	}
+}
+
+// launchDuringQuoteTPM starts a concurrent measured launch from inside the
+// first Quote and gives it time to land before the PCR read and log read.
+type launchDuringQuoteTPM struct {
+	HostTPM
+	once   sync.Once
+	launch func()
+}
+
+func (p *launchDuringQuoteTPM) Quote(pcrs []uint, nonce []byte) (xkmssdk.Quote, error) {
+	quote, err := p.HostTPM.Quote(pcrs, nonce)
+	p.once.Do(func() {
+		go p.launch()
+		time.Sleep(100 * time.Millisecond)
+	})
+	return quote, err
+}
+
+// TestAttest_ConcurrentLaunchDoesNotForgeAnHonestHost checks that the
+// quote, the PCR read and the measurement log are one capture: a launch that
+// races an attestation lands wholly before or after it, so the honest host
+// is not reported forged.
+func TestAttest_ConcurrentLaunchDoesNotForgeAnHonestHost(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	once := expectedExtend(zero, signed)
+	rt, _ := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: once},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(once, signed)},
+	})
+	if _, err := rt.Run(t.Context(), spec); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	done := make(chan error, 1)
+	rt.tpm = &launchDuringQuoteTPM{HostTPM: rt.tpm, launch: func() {
+		_, err := rt.Run(t.Context(), spec)
+		done <- err
+	}}
+	if _, err := rt.Attest(t.Context(), spec, "container-1"); err != nil {
+		t.Fatalf("attest racing a launch: %v", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("concurrent Run: %v", err)
 	}
 }
 
