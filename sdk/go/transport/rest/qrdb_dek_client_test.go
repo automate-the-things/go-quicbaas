@@ -46,11 +46,11 @@ func qrdbDEKVerbs() []qrdbDEKVerb {
 			_, err := c.TenantDEKStatus(ctx, &qrdbtransport.TenantDEKRequest{TenantID: "t1"})
 			return err
 		}},
-		{"TenantDEKRotate", false, func(ctx context.Context, c *QRDBDEKClient) error {
+		{"TenantDEKRotate", true, func(ctx context.Context, c *QRDBDEKClient) error {
 			_, err := c.TenantDEKRotate(ctx, &qrdbtransport.TenantDEKRequest{})
 			return err
 		}},
-		{"TenantDEKRetire", false, func(ctx context.Context, c *QRDBDEKClient) error {
+		{"TenantDEKRetire", true, func(ctx context.Context, c *QRDBDEKClient) error {
 			_, err := c.TenantDEKRetire(ctx, &qrdbtransport.TenantDEKRetireRequest{Version: 1})
 			return err
 		}},
@@ -244,6 +244,46 @@ func TestQRDBDEKClient_RefusesRedirects(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestQRDBDEKClient_MutatingVerbsRefuseSameOrigin303 pins that rotate and
+// retire follow no redirect, not even to the same https origin: a 303 would
+// turn the POST into a GET of /v1/dek/status, and the caller would read a
+// status as a rotate or retire that never ran.
+func TestQRDBDEKClient_MutatingVerbsRefuseSameOrigin303(t *testing.T) {
+	var statusHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/dek/rotate", "/v1/dek/retire":
+			http.Redirect(w, r, "/v1/dek/status", http.StatusSeeOther)
+		case "/v1/dek/status":
+			statusHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(&qrdbtransport.TenantDEKStatusResponse{TenantID: "t1", CurrentVersion: 2})
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for trName, tr := range tenantRedirectTransports(t, srv) {
+		c := tr.QRDBDEK()
+		t.Run(trName+"/TenantDEKRotate", func(t *testing.T) {
+			st, err := c.TenantDEKRotate(context.Background(), &qrdbtransport.TenantDEKRequest{})
+			if err == nil {
+				t.Fatalf("rotate followed a 303 and returned status %+v, want an error", st)
+			}
+		})
+		t.Run(trName+"/TenantDEKRetire", func(t *testing.T) {
+			st, err := c.TenantDEKRetire(context.Background(), &qrdbtransport.TenantDEKRetireRequest{Version: 1})
+			if err == nil {
+				t.Fatalf("retire followed a 303 and returned status %+v, want an error", st)
+			}
+		})
+	}
+	if n := statusHits.Load(); n != 0 {
+		t.Fatalf("status handler received %d requests, want 0", n)
 	}
 }
 
