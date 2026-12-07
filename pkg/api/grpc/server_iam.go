@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // IAMServer implements the IAM gRPC service.
@@ -230,6 +231,9 @@ func (s *IAMServer) GetTenant(ctx context.Context, req *iampb.GetTenantRequest) 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
 	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
+	}
 
 	tenant, err := s.iamService.GetTenant(ctx, req.Id)
 	if err != nil {
@@ -245,6 +249,9 @@ func (s *IAMServer) UpdateTenant(ctx context.Context, req *iampb.UpdateTenantReq
 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
+	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	// UpdateTenant replaces the name and settings whole: start from the
@@ -304,6 +311,9 @@ func (s *IAMServer) DeleteTenant(ctx context.Context, req *iampb.DeleteTenantReq
 
 	if req.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "tenant id is required")
+	}
+	if _, _, err := tenantctx.AdminTarget(ctx, "grpc.iam.tenant", req.Id); err != nil {
+		return nil, convertIAMError(err)
 	}
 
 	err := s.iamService.DeleteTenant(ctx, req.Id)
