@@ -181,8 +181,6 @@ func (p *OIDCProvider) IssueRefreshForSessionBearer(ctx context.Context, bearer 
 	})
 }
 
-// RefreshSession redeems a refresh credential: it validates and rotates the
-// presented token and mints a renewed access token for the same session.
 // refreshTokenConsumer is the token storage capability a refresh redemption
 // needs: revoke the presented refresh credential only while it is still
 // live, reporting whether this call revoked it, so of concurrent redemptions
@@ -206,6 +204,8 @@ func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, er
 	return consumer.ConsumeRefreshToken(ctx, jti)
 }
 
+// RefreshSession redeems a refresh credential: it validates and rotates the
+// presented token and mints a renewed access token for the same session.
 func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshRequest) (*SessionTokens, error) {
 	if req.RefreshToken == "" {
 		return nil, &SessionRefreshTokenRequiredError{}

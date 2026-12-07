@@ -108,6 +108,18 @@ func (m *mockTokenStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// ConsumeRefreshToken revokes jti only if it is known and still live and
+// reports whether this call revoked it. Like the mock's other methods it
+// takes no lock: concurrent redemption tests run on MemoryStorage.
+func (m *mockTokenStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	token, ok := m.tokens[jti]
+	if !ok || token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	return true, nil
+}
+
 func (m *mockTokenStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	if token, ok := m.tokens[jti]; ok {
 		return token.Revoked, nil
