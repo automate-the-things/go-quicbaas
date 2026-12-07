@@ -1270,6 +1270,20 @@ func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID strin
 	return nil
 }
 
+// legacyVersionOwned reports whether the stored keyID_v<version> of a key that
+// predates the version registry is keyID's own rotated version: its stored
+// name is encoded (a tenant key) and its owner record names keyID as the
+// parent it was rotated for. A "/"-free name carries no owner record, so an
+// independent key stored under it cannot be told apart from a version and is
+// never reported as owned. It only reads: the registry is not written.
+func (kb *XKMSBackend) legacyVersionOwned(ctx context.Context, keyID string, version int, algorithm string) (bool, error) {
+	attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, version), algorithm)
+	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+		return false, nil
+	}
+	return kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), keyID)
+}
+
 // DisableKey temporarily disables a key.
 func (kb *XKMSBackend) DisableKey(ctx context.Context, keyID string) error {
 	if !kb.IsAvailable(ctx) {
@@ -1797,6 +1811,9 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 	algorithm := meta.Algorithm
 	kb.mu.RUnlock()
 
+	// ownerChecked is set when the legacy read below has already proved that
+	// the stored version is keyID's own.
+	ownerChecked := false
 	if version > cachedVersion {
 		// Above the cached version: accept it only inside keyID's stored
 		// versions (this node's cache may be stale), never an independent
@@ -1805,10 +1822,21 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		if err != nil {
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
-		if version > current {
-			// A key that predates the registry and whose keyID_v2 exists
-			// may have been rotated before the upgrade: the operator must
-			// name it before its stored versions are adopted.
+		if version > current && current == 1 && !kb.isLegacyRotated(keyID) {
+			// A key that predates the registry migrated at version 1, but
+			// it may have been rotated before the upgrade. A stored
+			// keyID_v<version> whose owner record names keyID is that
+			// rotation's version: it decrypts, without the registry being
+			// written or the version adopted, so rotation still refuses.
+			owned, err := kb.legacyVersionOwned(ctx, keyID, version, algorithm)
+			if err != nil {
+				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+			}
+			ownerChecked = owned
+		}
+		if version > current && !ownerChecked {
+			// Without that proof, the operator must name the key before
+			// its stored versions are adopted.
 			if current == 1 && !kb.isLegacyRotated(keyID) {
 				stored, err := kb.listStoredKeyIDs(ctx, kb.buildVersionedKeyID(keyID, 2))
 				if err != nil {
@@ -1834,8 +1862,10 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
-			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+		if !ownerChecked {
+			if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+			}
 		}
 	}
 
