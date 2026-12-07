@@ -41,6 +41,7 @@ import (
 
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
@@ -49,6 +50,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	_ "github.com/jeremyhahn/go-quicbaas/pkg/barrier" // side-effect import: registers barrier package init
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/catalog"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
@@ -84,7 +86,8 @@ var (
 	grpcForceStop    = func(s *ggrpc.Server) { s.Stop() }
 	// Seams for backup, secrets, catalog, and worker constructors.
 	newSecretsMgr          = secrets.NewManager
-	newCatalogStore        = catalog.NewPebbleStorage
+	newCatalogKV           = defaultCatalogKV
+	newCatalogStore        = catalog.NewKVStorage
 	newCatalogMgr          = catalog.NewCatalogManager
 	newBackendMgr          = catalog.NewBackendManager
 	newReplicationWorkerFn = catalog.NewReplicationWorker
@@ -295,6 +298,12 @@ func (s *Server) initializeCA() error {
 	if s.opts.externalCA != nil {
 		s.adoptCA(s.opts.externalCA)
 		s.logger.Info("Using external certificate authority — skipping internal CA bootstrap")
+		// The supplied CA and certificate are not this server's data-dir
+		// chain, so the token endpoint is trusted the way an operator
+		// certificate is: the system roots plus the configured CA file, if
+		// any (an empty file means the system roots alone).
+		s.operatorListenerCert = true
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 		// Only issue a TLS serving cert when this server actually serves TLS.
 		if !s.config.Security.TLSEnabled {
 			return nil
@@ -635,6 +644,13 @@ func (s *Server) initializeCA() error {
 	certSource, err := serverCertProvenance(xkmsCA, s.config.Security.TLSCertFile, s.config.Security.TLSKeyFile, certCN)
 	if err != nil {
 		return err
+	}
+	// Record the listener's certificate source for the token exchange; the
+	// CA file is read before the embedded chain default below fills it in.
+	s.operatorListenerCert = certSource == serverCertOperator
+	s.operatorListenerCAFile = ""
+	if s.operatorListenerCert {
+		s.operatorListenerCAFile = s.config.Security.TLSCAFile
 	}
 	if certSource == serverCertUnconfigured {
 		s.config.Security.TLSCertFile = filepath.Join(certsDir, "server.crt")
@@ -1444,13 +1460,17 @@ func (s *Server) startCatalogManager() error {
 	// Create logger adapter
 	logAdapter := logger.NewAdapter(s.logger)
 
-	// Create catalog storage with a dedicated path for object metadata
-	catalogPath := filepath.Join(s.config.Storage.DataDir, "catalog")
-	catalogStorage, err := newCatalogStore(&catalog.PebbleStorageConfig{
-		Path:       catalogPath,
-		SyncWrites: true,
-	})
+	// The catalog of object metadata is stored in go-qrdb, on the node's own
+	// client under the system catalog namespace. Shutdown stops the catalog
+	// manager before it closes the qrdb node, so the catalog never writes to a
+	// closed node.
+	catalogKV, err := newCatalogKV(s)
 	if err != nil {
+		return api.NewOperationFailedError("create catalog storage", err)
+	}
+	catalogStorage, err := newCatalogStore(catalogKV)
+	if err != nil {
+		_ = catalogKV.Close()
 		return api.NewOperationFailedError("create catalog storage", err)
 	}
 
@@ -1595,6 +1615,72 @@ func (s *Server) startCatalogManager() error {
 
 	return nil
 }
+
+// defaultCatalogKV returns the KV the object catalog is stored in: go-qrdb,
+// through the qrdb node's own client, under the system catalog namespace.
+// The node exists before startCatalogManager runs in both standalone and
+// clustered modes; a server without a live node has no catalog and fails
+// closed with ErrCatalogNeedsQRDB.
+//
+// Catalog batches commit through catalogTransactor, so every catalog write
+// commits atomically in the node's mode, or the catalog does not start.
+func defaultCatalogKV(s *Server) (catalog.KV, error) {
+	node := s.getQRDBNode()
+	if node == nil {
+		return nil, ErrCatalogNeedsQRDB
+	}
+	client := node.Client()
+	if client == nil {
+		return nil, ErrCatalogNeedsQRDB
+	}
+	txn, err := s.catalogTransactor(context.Background(), client.Transaction(), client.Batch())
+	if err != nil {
+		return nil, err
+	}
+	return catalog.NewQRDBKV(client.KV(), txn, catalog.DefaultQRDBNamespace)
+}
+
+// catalogTransactor picks the substrate the object catalog commits its
+// batches through, proven before the catalog starts.
+//
+// The qrdb transaction plane commits a batch atomically, so it is used
+// whenever it answers, in every mode. A standalone qrdb client may hand back
+// a transaction handle with no servicer behind it (the case
+// verifyTransactionPlane exists for); a single-node mode then commits through
+// the node's qrdb batch plane, which applies a batch all together or not at
+// all, proven with a probe batch before the catalog starts. When neither
+// plane answers the catalog fails closed, rather than committing op by op
+// and leaving an entry without its index keys after a failed write. A
+// cluster-like mode has no fallback: a catalog written outside raft would
+// diverge between nodes, so a silent plane there is fatal.
+func (s *Server) catalogTransactor(ctx context.Context, tx cas.Transactor, batch transport.BatchClient) (cas.Transactor, error) {
+	planeErr := ErrCatalogNeedsQRDB
+	if tx != nil {
+		planeErr = verifyTransactionPlane(ctx, tx)
+		if planeErr == nil {
+			return tx, nil
+		}
+	}
+	if config.IsClusterLikeMode(s.getEffectiveMode()) {
+		return nil, fmt.Errorf("object catalog: qrdb transaction plane unavailable: %w", planeErr)
+	}
+	if batch == nil {
+		return nil, planeErr
+	}
+	probeKey := []byte(catalogBatchProbeKey)
+	probe := []transport.Op{
+		{Type: transport.OpPut, Key: probeKey, Value: []byte("probe")},
+		{Type: transport.OpDelete, Key: probeKey},
+	}
+	if _, err := batch.ExecuteBatch(ctx, probe); err != nil {
+		return nil, fmt.Errorf("object catalog: no atomic write plane: %w", errors.Join(planeErr, err))
+	}
+	return &catalogBatchTransactor{batch: batch}, nil
+}
+
+// catalogBatchProbeKey is the key the boot probe of the batch plane writes
+// and deletes in one batch.
+const catalogBatchProbeKey = "__sys:catalog-probe/boot"
 
 // stopCatalogManager shuts down the catalog manager.
 func (s *Server) stopCatalogManager() error {
