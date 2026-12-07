@@ -132,8 +132,8 @@ func NewProjectAuthz(store ProjectStore) *ProjectAuthz {
 // Rules:
 //   - ProjectRoleDenied → always rejected with ProjectAccessDeniedError.
 //   - Project has a non-empty FleetNodeRoles map and agentID is absent → denied.
-//   - Project has an empty FleetNodeRoles map → denied: a matrix with no
-//     grants admits no agent. A project check fails closed.
+//   - Project has an empty FleetNodeRoles map (legacy unscoped) → allowed:
+//     every agent is admitted as lead.
 //   - Actual role weight < required role weight → denied.
 //   - Project cannot be read → ProjectUnresolvedError. A check that cannot
 //     read the rule refuses; it never passes.
@@ -175,8 +175,8 @@ func (a *ProjectAuthz) AuthorizeFleetNode(ctx context.Context, projectID, agentI
 func (a *ProjectAuthz) resolveRole(project *Project, agentID string) ProjectRole {
 	roles := project.Permissions.FleetNodeRoles
 	if len(roles) == 0 {
-		// A project with no grants admits no agent: the check fails closed.
-		return ProjectRoleDenied
+		// Legacy unscoped project: all agents allowed as lead.
+		return ProjectRoleLead
 	}
 	role, ok := roles[agentID]
 	if !ok {
@@ -210,8 +210,8 @@ func (a *ProjectAuthz) findProject(ctx context.Context, projectID string) (*Proj
 // lookup which is more efficient when the tenantID is known. A project the
 // store cannot produce refuses with ProjectUnresolvedError. An empty agentID
 // on a named project is denied: a project-scoped check with no agent never
-// passes. A project with an empty FleetNodeRoles map grants no agent any
-// role, so every named agent is denied. An empty projectID is unscoped and
+// passes. A project with an empty FleetNodeRoles map is legacy unscoped and
+// admits every agent as lead. An empty projectID is unscoped and
 // allowed.
 func (a *ProjectAuthz) AuthorizeFleetNodeForTenant(ctx context.Context, tenantID, projectID, agentID string, requiredRole ProjectRole) error {
 	if projectID == "" {
