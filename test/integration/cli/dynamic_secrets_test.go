@@ -27,9 +27,10 @@ import (
 )
 
 // The dynamic-secrets suite drives the credential generator end to end on
-// every transport as the suite's system admin, whose tenant is the system
-// tenant: its credentials are minted into the system credential service, so
-// the existing `credential retrieve` verb reads them back from go-qrdb.
+// every transport as a tenant admin: go-qrdb registers the dynamic_secrets:*
+// permission family tenant-only, so the system admin is refused. Credentials
+// are minted into that tenant's barrier, and the existing `credential
+// retrieve` verb reads them back from the same tenant's barrier.
 //
 // Generated values are secrets: no assertion message or log line in this
 // file names one, and every command whose stdout carries one sets
@@ -77,7 +78,7 @@ func cleanupDynamicSecrets(runner *TestRunner, role string, leaseIDs ...string) 
 }
 
 func TestDynamicSecretsCredentialGenerate(t *testing.T) {
-	RunForAllTransports(t, "DynamicSecretsCredentialGenerate", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "DynamicSecretsCredentialGenerate", "dsc", func(t *testing.T, runner *TestRunner) {
 		role := UniqueKey("dsc-role")
 		runner.RunAndAssert(DynamicSecretsRoleCreateCredentialCommand(role))
 
@@ -103,7 +104,7 @@ func TestDynamicSecretsCredentialGenerate(t *testing.T) {
 }
 
 func TestDynamicSecretsCredentialHexConfig(t *testing.T) {
-	RunForAllTransports(t, "DynamicSecretsCredentialHexConfig", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "DynamicSecretsCredentialHexConfig", "dsc", func(t *testing.T, runner *TestRunner) {
 		role := UniqueKey("dsc-hex")
 		runner.RunAndAssert(DynamicSecretsRoleCreateCredentialCommand(role, "length=48", "encoding=hex"))
 
@@ -117,7 +118,7 @@ func TestDynamicSecretsCredentialHexConfig(t *testing.T) {
 }
 
 func TestDynamicSecretsCredentialLivesInStoreUntilRevoked(t *testing.T) {
-	RunForAllTransports(t, "DynamicSecretsCredentialLivesInStoreUntilRevoked", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "DynamicSecretsCredentialLivesInStoreUntilRevoked", "dsc", func(t *testing.T, runner *TestRunner) {
 		role := UniqueKey("dsc-store")
 		runner.RunAndAssert(DynamicSecretsRoleCreateCredentialCommand(role))
 		defer func() { _, _, _ = runner.Run(DynamicSecretsRoleDeleteCommand(role)) }()
@@ -152,11 +153,14 @@ func TestDynamicSecretsCredentialLivesInStoreUntilRevoked(t *testing.T) {
 }
 
 func TestDynamicSecretsCredentialRoleRejectsBadConfig(t *testing.T) {
-	RunForAllTransports(t, "DynamicSecretsCredentialRoleRejectsBadConfig", func(t *testing.T, runner *TestRunner) {
+	RunForAllTransportsAsTenantAdmin(t, "DynamicSecretsCredentialRoleRejectsBadConfig", "dsc", func(t *testing.T, runner *TestRunner) {
 		for _, kv := range []string{"length=8", "colour=blue"} {
 			role := UniqueKey("dsc-bad")
 			cmd := DynamicSecretsRoleCreateCredentialCommand(role, kv)
 			cmd.ExpectSuccess = false
+			// The refusal must be the generator's config refusal, not an
+			// authorization refusal that fires before the config is read.
+			cmd.ExpectError = []string{"credstore: "}
 			runner.RunAndAssert(cmd)
 			// A role that was wrongly accepted must not outlive the test.
 			_, _, _ = runner.Run(DynamicSecretsRoleDeleteCommand(role))
