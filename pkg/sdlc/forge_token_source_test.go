@@ -501,7 +501,7 @@ func TestCommandTokenSource_AllowedOriginsCompareNormalized(t *testing.T) {
 	}
 }
 
-func TestForgeTokenGrants_Allows(t *testing.T) {
+func TestForgeTokenGrants_AllowsRepositories(t *testing.T) {
 	grants := ForgeTokenGrants{
 		{TenantID: "acme", BaseURL: testForgeBaseURL, Repositories: []string{"acme/web", "Tools/*"}},
 		{TenantID: "beta", BaseURL: testForgeBaseURL, Repositories: []string{"beta/api", "*/*", "bad", "a/b/c"}},
@@ -525,11 +525,11 @@ func TestForgeTokenGrants_Allows(t *testing.T) {
 		{"gamma", "acme", "web", false},
 	}
 	for _, tc := range cases {
-		if got := grants.Allows(tc.tenant, tc.owner, tc.repo); got != tc.want {
-			t.Errorf("Allows(%q, %q, %q) = %v, want %v", tc.tenant, tc.owner, tc.repo, got, tc.want)
+		if got := grants.AllowsAt(tc.tenant, testForgeBaseURL, tc.owner, tc.repo); got != tc.want {
+			t.Errorf("AllowsAt(%q, %q, %q, %q) = %v, want %v", tc.tenant, testForgeBaseURL, tc.owner, tc.repo, got, tc.want)
 		}
 	}
-	if (ForgeTokenGrants)(nil).Allows("acme", "acme", "web") {
+	if (ForgeTokenGrants)(nil).AllowsAt("acme", testForgeBaseURL, "acme", "web") {
 		t.Error("nil grants allowed a binding")
 	}
 }

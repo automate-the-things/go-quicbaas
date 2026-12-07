@@ -389,6 +389,7 @@ sdlc:
     #     allowed_base_urls: ["https://api.github.com"]   # required
     #     grants:                   # required: at least one
     #       - tenant: acme
+    #         base_url: https://api.github.com   # required; one of allowed_base_urls
     #         repositories: ["acme/web", "acme-tools/*"]  # owner/repo or owner/*
     #
     # A token command is node configuration only: no tenant, project or binding
@@ -397,8 +398,11 @@ sdlc:
     # of allowed_base_urls; any other is refused before the command runs, so a
     # binding cannot send the node's credential to a host it chose. The token
     # is the node's own forge account and sdlc:bind is a tenant permission, so
-    # the command also runs only for a binding whose tenant and owner/repo a
-    # grant names (matched case-insensitively; "*/*" is not a grant). Any
+    # the command also runs only for a binding whose tenant, base URL and
+    # owner/repo a grant names (owner/repo matched case-insensitively, base
+    # URLs compared normalized; "*/*" is not a grant). A grant's base_url is
+    # required and must be one of allowed_base_urls, so acme/web granted on
+    # api.github.com does not grant acme/web on a GHES instance. Any
     # other binding is refused with an invalid-input error, and onboarding
     # reports it as a finding. The grant is checked again on every forge
     # request, and a worker re-resolves the token before it pushes, so a token
