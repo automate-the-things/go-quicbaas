@@ -79,7 +79,20 @@ type XKMSBackend struct {
 	// registry (unit tests), encoded names resolve by decoding alone and
 	// versions are inferred from the contiguous stored run keyID_v2..vN.
 	registry interfaces.KVStore
+
+	// legacyRotated names the keys (guarded by mu) the operator declared
+	// rotated before the registry existed: their stored run keyID_v2..vN is
+	// adopted as their versions. Every other key migrates at version 1, so
+	// an independent key named like a version is never taken over.
+	legacyRotated map[string]struct{}
 }
+
+// ErrLegacyVersionMigrationRequired reports a ciphertext under a rotated
+// version of a key that predates the version registry when the operator has
+// not named the key as rotated before the upgrade: keyID_v2 exists but may be
+// an independent key, so the version is not adopted until the operator names
+// keyID in SetLegacyRotatedKeys.
+var ErrLegacyVersionMigrationRequired = stderrors.New("key predates the version registry: name it as a legacy rotated key to adopt its stored versions")
 
 // SetKeyRegistry sets the durable key registry that records key owners and
 // rotated versions.
@@ -87,6 +100,33 @@ func (kb *XKMSBackend) SetKeyRegistry(kv interfaces.KVStore) {
 	kb.mu.Lock()
 	kb.registry = kv
 	kb.mu.Unlock()
+}
+
+// SetLegacyRotatedKeys records the operator's migration decision: each named
+// key was rotated before the version registry existed, so its contiguous
+// stored run keyID_v2..vN is its versions, and the registry adopts them when
+// it first records the key's version (or upgrades a version-1 record that
+// migration wrote before the key was named). A key not named keeps version 1
+// and any keyID_v2 stays an independent key. The list replaces any earlier one.
+func (kb *XKMSBackend) SetLegacyRotatedKeys(keyIDs []string) {
+	named := make(map[string]struct{}, len(keyIDs))
+	for _, id := range keyIDs {
+		if id != "" {
+			named[id] = struct{}{}
+		}
+	}
+	kb.mu.Lock()
+	kb.legacyRotated = named
+	kb.mu.Unlock()
+}
+
+// isLegacyRotated reports whether the operator named keyID as rotated before
+// the version registry existed.
+func (kb *XKMSBackend) isLegacyRotated(keyID string) bool {
+	kb.mu.RLock()
+	defer kb.mu.RUnlock()
+	_, ok := kb.legacyRotated[keyID]
+	return ok
 }
 
 // XKMSBackendConfig configures the XKMSBackend.
@@ -1012,6 +1052,9 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 		if !ok {
 			return kb.migrateVersionRecord(ctx, reg, keyID)
 		}
+		if n == 1 && kb.isLegacyRotated(keyID) {
+			return kb.adoptLegacyVersions(ctx, reg, keyID)
+		}
 		return n, nil
 	}
 	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
@@ -1019,6 +1062,26 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 		return 0, err
 	}
 	return kb.highestContiguousVersion(stored, keyID), nil
+}
+
+// adoptLegacyVersions upgrades the version-1 record of a key the operator
+// named as rotated before the registry existed (migration recorded 1 before
+// the key was named) to its contiguous stored run keyID_v2..vN. A version-1
+// key whose keyID_v2 exists cannot have rotated since (RotateKey refuses the
+// taken name), so the record still describes the pre-upgrade key.
+func (kb *XKMSBackend) adoptLegacyVersions(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return 0, err
+	}
+	version := kb.highestContiguousVersion(stored, keyID)
+	if version == 1 {
+		return 1, nil
+	}
+	if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(version))); err != nil {
+		return 0, fmt.Errorf("xkms key registry: record adopted version %d of %q: %w", version, keyID, err)
+	}
+	return version, nil
 }
 
 // migrateVersionRecord gives a stored key that has no version record one.
@@ -1039,7 +1102,12 @@ func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.
 	if _, ok := stored[keyID]; !ok {
 		return 1, nil
 	}
+	// Only a key the operator named as rotated before the upgrade adopts its
+	// stored run keyID_v2..vN; for any other key keyID_v2 may be independent.
 	version := 1
+	if kb.isLegacyRotated(keyID) {
+		version = kb.highestContiguousVersion(stored, keyID)
+	}
 	recordKey := kb.versionRecordKey(keyID)
 	value := []byte(strconv.Itoa(version))
 	guarded, hasGuarded := reg.(interface {
@@ -1738,6 +1806,18 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
 		if version > current {
+			// A key that predates the registry and whose keyID_v2 exists
+			// may have been rotated before the upgrade: the operator must
+			// name it before its stored versions are adopted.
+			if current == 1 && !kb.isLegacyRotated(keyID) {
+				stored, err := kb.listStoredKeyIDs(ctx, kb.buildVersionedKeyID(keyID, 2))
+				if err != nil {
+					return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+				}
+				if _, ok := stored[kb.buildVersionedKeyID(keyID, 2)]; ok {
+					return nil, fmt.Errorf("XKMSBackend.Decrypt: version %d of %q: %w", version, keyID, ErrLegacyVersionMigrationRequired)
+				}
+			}
 			// keyID has no such version: the key that version names does
 			// not exist for keyID (ErrKeyNotFound, as main's ownership
 			// check reports a forged version).
