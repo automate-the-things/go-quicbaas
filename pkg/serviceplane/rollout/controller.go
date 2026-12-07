@@ -28,8 +28,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
 
-// keyPrefix is where slot records live in the platform shard.
-const keyPrefix = "serviceplane/rollouts/"
+// keyPrefix is where slot records live in the platform shard: go-qrdb's
+// reserved "__sys:" namespace, as the placement store uses, which is
+// excluded from user-facing scans and from MVCC restore, so a tenant never
+// lists a rollout record and a restore of user data never rewrites one.
+const keyPrefix = "__sys:serviceplane/rollouts/"
 
 func slotsKey(tenant, service string) string { return keyPrefix + tenant + "/" + service }
 
