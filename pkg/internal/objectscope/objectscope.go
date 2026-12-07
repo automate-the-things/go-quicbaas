@@ -45,24 +45,17 @@ func IsStrictCatalogReads(ctx context.Context) bool {
 	return v
 }
 
-// registryKeyPrefixes are the object-key prefixes of the registry's entity
-// types (pkg/ociregistry pins them to its constants).
-var registryKeyPrefixes = []string{
-	"registry_blob:",
-	"registry_blob_repo:",
-	"registry_blob_size:",
-	"registry_manifest:",
-	"registry_tag:",
-	"registry_session:",
-}
+// RegistryKeyspace prefixes every object key the OCI registry stores: the
+// catalog namespace named after the registry's owner. The catalog has
+// always refused a namespace that starts with an underscore, and admits
+// only this one, so no tenant object can predate it; tenant objects stored
+// under the registry's earlier key names ("registry_blob:...",
+// "registry_tag:...") stay ordinary keys, readable and deletable by their
+// owners.
+const RegistryKeyspace = RegistryScope + ":"
 
-// IsRegistryKey reports whether key is one of the registry's object keys,
-// which only the registry scope may address.
+// IsRegistryKey reports whether key lies in the registry's keyspace, which
+// only the registry scope may address.
 func IsRegistryKey(key string) bool {
-	for _, p := range registryKeyPrefixes {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
+	return strings.HasPrefix(key, RegistryKeyspace)
 }
