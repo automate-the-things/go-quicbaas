@@ -147,6 +147,42 @@ type SecretStore interface {
 // binding it would hand them to the new workload.
 var ErrSecretsInUse = errors.New("the secret namespace is in use")
 
+// ReservedSecretError refuses a deploy whose secret namespace,
+// services/<name>/, already holds a secret the plane did not write for this
+// service: one at a name the plane reserves for the service's credentials
+// (svid, tls, binding), or any other. The plane never overwrites or binds
+// it. Cleanup: the tenant deletes the secret at Path through the secrets
+// API (its own namespace, so its own secrets:delete), or deploys under
+// another name, and deploys again. It matches ErrSecretsInUse.
+type ReservedSecretError struct {
+	// Namespace is the service's secret namespace, services/<name>/.
+	Namespace string
+	// Path is the conflicting secret, relative to the tenant.
+	Path string
+	// Reserved is set when Path is a name the plane writes: svid, tls or
+	// binding.
+	Reserved bool
+	// BoundTo is the identity a binding already at Path names.
+	BoundTo string
+}
+
+// Error names the conflict and the cleanup.
+func (e *ReservedSecretError) Error() string {
+	what := "a secret the service does not own"
+	if e.Reserved {
+		what = "a secret at a name reserved for the service's credentials"
+	}
+	if e.BoundTo != "" {
+		what = "a binding to " + e.BoundTo
+	}
+	return "grants: secret namespace " + e.Namespace + " already holds " + e.Path + ", " + what +
+		"; the plane will not overwrite it: unless it belongs to a running service, delete " + e.Path +
+		" with the secrets API and deploy again, or deploy under another name"
+}
+
+// Unwrap answers ErrSecretsInUse.
+func (e *ReservedSecretError) Unwrap() error { return ErrSecretsInUse }
+
 // NameRegistry is the slice of pkg/registry the name grant uses.
 // *registry.Registry satisfies it.
 type NameRegistry interface {
@@ -856,7 +892,7 @@ func (g *Secrets) Grant(ctx context.Context, m *serviceplane.Manifest, prior str
 	if err == nil {
 		bound := string(data["spiffe_id"])
 		if bound != id {
-			return "", fmt.Errorf("secrets %s: bound to %s: %w", SecretPrefix(m), bound, ErrSecretsInUse)
+			return "", &ReservedSecretError{Namespace: SecretPrefix(m), Path: SecretPrefix(m) + "binding", Reserved: true, BoundTo: bound}
 		}
 		if prior == SecretPrefix(m) {
 			return prior, nil
@@ -893,13 +929,18 @@ func (g *Secrets) vacant(ctx context.Context, m *serviceplane.Manifest) error {
 		return fmt.Errorf("secrets %s: %w", SecretPrefix(m), err)
 	}
 	own := map[string]bool{bindingPath(m): true}
+	reserved := map[string]bool{}
+	for _, n := range []string{"svid", "tls", "binding"} {
+		reserved[SecretPrefix(m)+n] = true
+	}
 	for _, p := range paths {
 		full := p
 		if !strings.HasPrefix(full, prefix) {
 			full = prefix + strings.TrimPrefix(p, "/")
 		}
 		if !own[full] {
-			return fmt.Errorf("secrets %s: holds %s: %w", SecretPrefix(m), p, ErrSecretsInUse)
+			rel := strings.TrimPrefix(full, secretPath(m, ""))
+			return &ReservedSecretError{Namespace: SecretPrefix(m), Path: rel, Reserved: reserved[rel]}
 		}
 	}
 	return nil
