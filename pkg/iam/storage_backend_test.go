@@ -3890,8 +3890,10 @@ func TestBackendStorage_ListTokensByUser_MixedUsers(t *testing.T) {
 // TestLogoutAllRevokesPreUpgradeAccessTokens pins that logout-all reaches an
 // access token stored before Token.UserID existed: it carries no UserID and
 // no frozen Session, only the sid of its login, and is attributed through
-// that login's session record. Another account's token, a token whose sid has
-// no record and a token whose session lives in another tenant stay live.
+// that login's session record. A token with no sid, or whose sid has no
+// record, is unattributable and is revoked too (fail closed, inside the one
+// tenant). Another account's token and a token whose session lives in
+// another tenant stay live.
 func TestLogoutAllRevokesPreUpgradeAccessTokens(t *testing.T) {
 	const (
 		tenantID = "acme"
@@ -3903,10 +3905,11 @@ func TestLogoutAllRevokesPreUpgradeAccessTokens(t *testing.T) {
 	storage := NewBackendStorage(kv)
 	sessions := NewBackendSessionStorage(kv, nil)
 
+	elsewhere := &Session{ID: "sid-elsewhere", UserID: owner, TenantID: "globex"}
 	for _, s := range []*Session{
 		{ID: "sid-owner", UserID: owner, TenantID: tenantID},
 		{ID: "sid-other", UserID: other, TenantID: tenantID},
-		{ID: "sid-elsewhere", UserID: owner, TenantID: "globex"},
+		elsewhere,
 	} {
 		s.Created = time.Now()
 		s.Expires = time.Now().Add(time.Hour)
@@ -3934,29 +3937,80 @@ func TestLogoutAllRevokesPreUpgradeAccessTokens(t *testing.T) {
 	store("pre-owner-2", "sid-owner")
 	store("pre-other", "sid-other")
 	store("pre-unrecorded", "sid-none")
-	store("pre-elsewhere", "sid-elsewhere")
+	store("pre-nosid", "")
+	// The globex login's sid as its tokens carry it: tenant-encoded by
+	// CreateSession, so it resolves to that tenant's record.
+	store("pre-elsewhere", elsewhere.ID)
 
 	tokens, err := storage.ListTokensByOwner(withTokenTenant(ctx, tenantID), tenantID, owner)
 	if err != nil {
 		t.Fatalf("ListTokensByOwner: %v", err)
 	}
+	requirePreUpgradeListing(t, tokens)
+}
+
+// requirePreUpgradeListing checks logout-all's listing of the pre-upgrade
+// table: the account's own session tokens and the unattributable ones (no
+// sid, or a sid with no record) are listed; another account's session and a
+// session of another tenant are not.
+func requirePreUpgradeListing(t *testing.T, tokens []*Token) {
+	t.Helper()
 	got := make(map[string]bool)
 	for _, tok := range tokens {
 		got[tok.JTI] = true
 	}
-	for _, jti := range []string{"pre-owner-1", "pre-owner-2"} {
+	for _, jti := range []string{"pre-owner-1", "pre-owner-2", "pre-unrecorded", "pre-nosid"} {
 		if !got[jti] {
-			t.Errorf("logout-all misses the pre-upgrade access token %s of the account's session", jti)
+			t.Errorf("logout-all misses the pre-upgrade access token %s", jti)
 		}
 	}
-	for _, jti := range []string{"pre-other", "pre-unrecorded", "pre-elsewhere"} {
+	for _, jti := range []string{"pre-other", "pre-elsewhere"} {
 		if got[jti] {
-			t.Errorf("logout-all reaches %s, which the account's session records do not own", jti)
+			t.Errorf("logout-all reaches %s, whose recorded session another account owns", jti)
 		}
 	}
-	if len(got) != 2 {
-		t.Errorf("logout-all lists %d tokens, want 2: %v", len(got), got)
+	if len(got) != 4 {
+		t.Errorf("logout-all lists %d tokens, want 4: %v", len(got), got)
 	}
+}
+
+// The same table over MemoryStorage and its sessions map.
+func TestLogoutAllRevokesPreUpgradeAccessTokens_Memory(t *testing.T) {
+	const (
+		tenantID = "acme"
+		owner    = uint64(4101)
+		other    = uint64(4102)
+	)
+	ctx := context.Background()
+	storage := NewMemoryStorage()
+	for _, s := range []*Session{
+		{ID: "sid-owner", UserID: owner, TenantID: tenantID},
+		{ID: "sid-other", UserID: other, TenantID: tenantID},
+		{ID: "sid-elsewhere", UserID: owner, TenantID: "globex"},
+	} {
+		storage.sessions[s.ID] = s
+	}
+	for jti, sid := range map[string]string{
+		"pre-owner-1":    "sid-owner",
+		"pre-owner-2":    "sid-owner",
+		"pre-other":      "sid-other",
+		"pre-unrecorded": "sid-none",
+		"pre-nosid":      "",
+		"pre-elsewhere":  "sid-elsewhere",
+	} {
+		err := storage.StoreToken(ctx, &Token{
+			JTI: jti, Subject: "ceremony-subject", TenantID: tenantID, SessionID: sid,
+			TokenType: TokenTypeAccess, Issued: time.Now(), Expires: time.Now().Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatalf("StoreToken %s: %v", jti, err)
+		}
+	}
+	tokens, err := storage.ListTokensByOwner(ctx, tenantID, owner)
+	if err != nil {
+		t.Fatalf("ListTokensByOwner: %v", err)
+	}
+	requirePreUpgradeListing(t, tokens)
 }
 
 // Test DeleteTenant cascade with sessions

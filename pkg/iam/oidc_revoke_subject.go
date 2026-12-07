@@ -59,8 +59,11 @@ func (e *CredentialRevocationError) Unwrap() error {
 // Credentials are matched by their recorded owner and not by subject, because
 // each login method puts a different subject on them (the decimal uid for a
 // hardware login, the ceremony subject for a session login), and a subject
-// string can name another account. Each token is revoked under its own
-// tenant. It returns how many tokens it revoked, and every failure joined: a
+// string can name another account. A pre-upgrade token of tenantID that
+// records no owner and whose login session is unknown (no sid, or a sid with
+// no session record) cannot be attributed, so it is revoked as well: logout
+// fails closed, over-revoking inside the one tenant and never across
+// tenants. Each token is revoked under its own tenant. It returns how many tokens it revoked, and every failure joined: a
 // logout that could not revoke a credential must not report success.
 func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	if tenantID == "" {

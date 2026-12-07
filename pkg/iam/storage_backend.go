@@ -1535,21 +1535,30 @@ func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
 }
 
 // preUpgradeSessionToken reports whether token is a credential of tenantID
-// stored before Token.UserID existed that records its owner nowhere but in
-// the login session it was minted for (an access token: no UserID, no frozen
-// Session, only the sid).
+// stored before Token.UserID existed that records its owner nowhere but,
+// at most, in the login session it was minted for (an access token: no
+// UserID, no frozen Session, a sid or none). Its owner is read from that
+// session record by sessionOwnedBy; with no sid it is unattributable.
 func preUpgradeSessionToken(token *Token, tenantID string) bool {
 	return token != nil && token.TenantID == tenantID && token.UserID == 0 &&
-		token.Session == nil && token.SessionID != ""
+		token.Session == nil
 }
 
 // sessionOwnedBy reports whether the login session sessionID belongs to
-// account uid in tenantID, reading the session record. A sid with no record
-// (a login that kept none, or one already gone) attributes nothing; any other
-// read error is returned, so logout-all fails rather than reporting success
-// with the account's credentials still live. Answers are memoised in cache,
-// keyed by sid, since one login usually minted several tokens.
+// account uid in tenantID, reading the session record. A token with no sid,
+// or whose sid has no record (a login that kept none, or one already gone),
+// cannot be attributed to any account, so it is listed for every account of
+// the tenant and logout-all revokes it: fail closed, over-revoking inside the
+// one tenant and never across tenants. A sid whose record exists keeps the
+// owner check, so another account's session (or a session of another tenant)
+// stays live. Any other read error is returned, so logout-all fails rather
+// than reporting success with the account's credentials still live. Answers
+// are memoised in cache, keyed by sid, since one login usually minted
+// several tokens.
 func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bool, sessionID, tenantID string, uid uint64) (bool, error) {
+	if sessionID == "" {
+		return true, nil
+	}
 	if owned, ok := cache[sessionID]; ok {
 		return owned, nil
 	}
@@ -1557,8 +1566,8 @@ func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bo
 	session, err := sessions.GetSession(withTenant(ctx, tenantID), sessionID)
 	if err != nil {
 		if dberrors.IsNotFound(err) {
-			cache[sessionID] = false
-			return false, nil
+			cache[sessionID] = true
+			return true, nil
 		}
 		return false, err
 	}

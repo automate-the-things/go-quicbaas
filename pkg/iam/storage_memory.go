@@ -1210,12 +1210,32 @@ func (m *MemoryStorage) ListTokensByOwner(ctx context.Context, tenantID string, 
 
 	var result []*Token
 	for _, token := range m.tokens {
-		if tokenOwnedBy(token, tenantID, uid) {
+		owned := tokenOwnedBy(token, tenantID, uid)
+		if !owned && preUpgradeSessionToken(token, tenantID) {
+			owned = m.sessionOwnedByLocked(token.SessionID, tenantID, uid)
+		}
+		if owned {
 			t := *token
 			result = append(result, &t)
 		}
 	}
 	return result, nil
+}
+
+// sessionOwnedByLocked is BackendStorage.sessionOwnedBy over the sessions
+// map: a token with no sid, or a sid with no session record, is
+// unattributable and listed for every account of the tenant (logout-all
+// over-revokes inside the one tenant, never across tenants); a recorded
+// session keeps the owner check. The caller holds m.mu.
+func (m *MemoryStorage) sessionOwnedByLocked(sessionID, tenantID string, uid uint64) bool {
+	if sessionID == "" {
+		return true
+	}
+	session, ok := m.sessions[sessionID]
+	if !ok || session == nil {
+		return true
+	}
+	return session.TenantID == tenantID && session.UserID == uid
 }
 
 func (m *MemoryStorage) RevokeUserTokens(ctx context.Context, userID string) error {
