@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 
@@ -289,17 +290,18 @@ func (r *ToolRegistry) registerTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"entityType": map[string]interface{}{"type": "string", "description": "Entity type"},
-				"id":         map[string]interface{}{"type": []string{"integer", "string"}, "description": "Entity ID; a decimal string carries an ID above 2^53 exactly"},
-				"data":       map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) data; the value alias is decoded the same way"},
-				"shardID":    map[string]interface{}{"type": "integer", "description": "Target shard ID"},
+				"entityType":      map[string]interface{}{"type": "string", "description": "Entity type"},
+				"id":              map[string]interface{}{"type": []string{"integer", "string"}, "description": "Entity ID; a decimal string carries an ID above 2^53 exactly"},
+				"data":            map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) data; the value alias is decoded the same way"},
+				"shardID":         map[string]interface{}{"type": "integer", "description": "Target shard ID"},
+				"expectedVersion": map[string]interface{}{"type": []string{"integer", "string"}, "minimum": 0, "description": "Optional. Write only if the key's current version equals this value (0 = the key must not exist); otherwise the call fails with a version conflict and nothing changes."},
 			},
 			"required": []string{"entityType", "id", "data"},
 		},
 	})
 
 	r.addKVEntityTool("get", ToolDefinition{
-		Description: "Retrieve a value by key from QuicBaaS",
+		Description: "Retrieve a value by key from QuicBaaS; the result's version is the key's current version, which put and delete accept as expectedVersion",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -317,9 +319,10 @@ func (r *ToolRegistry) registerTools() {
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"entityType": map[string]interface{}{"type": "string", "description": "Entity type"},
-				"id":         map[string]interface{}{"type": []string{"integer", "string"}, "description": "Entity ID; a decimal string carries an ID above 2^53 exactly"},
-				"shardID":    map[string]interface{}{"type": "integer", "description": "Target shard ID"},
+				"entityType":      map[string]interface{}{"type": "string", "description": "Entity type"},
+				"id":              map[string]interface{}{"type": []string{"integer", "string"}, "description": "Entity ID; a decimal string carries an ID above 2^53 exactly"},
+				"shardID":         map[string]interface{}{"type": "integer", "description": "Target shard ID"},
+				"expectedVersion": map[string]interface{}{"type": []string{"integer", "string"}, "minimum": 0, "description": "Optional. Delete only if the key's current version equals this value (0 = the key must not exist); otherwise the call fails with a version conflict and nothing changes."},
 			},
 			"required": []string{"entityType", "id"},
 		},
@@ -1586,6 +1589,97 @@ func getStrictBool(args map[string]interface{}, key string) (bool, error) {
 	return v, nil
 }
 
+// strictIntArgError reports a tool argument that must be an integer but is not:
+// a fractional, non-finite or out-of-range number, a non-numeric string, or
+// a value of another type. It maps to an invalid-input error.
+type strictIntArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictIntArgError) Error() string {
+	return "mcp: " + e.Arg + " must be an integer"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictIntArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictInt reads an integer argument without truncating or zeroing an
+// invalid value. An absent key returns 0. A JSON number must be finite,
+// whole and within int range; a string must parse as a base-10 integer.
+// Any other value returns a strictIntArgError.
+func getStrictInt(args map[string]interface{}, key string) (int, error) {
+	raw, present := args[key]
+	if !present {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) ||
+			v < float64(math.MinInt) || v >= float64(math.MaxInt) {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case uint64:
+		n, err := conv.SafeUint64ToInt(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	case string:
+		if v == "" {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	default:
+		return 0, &strictIntArgError{Arg: key}
+	}
+}
+
+// strictStringArgError reports a tool argument that must be a string but is a value
+// of another type. It maps to an invalid-input error.
+type strictStringArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictStringArgError) Error() string {
+	return "mcp: " + e.Arg + " must be a string"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictStringArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictString reads a string argument without zeroing a value of another
+// type. An absent key or a JSON null returns "". Any other non-string value
+// returns a strictStringArgError.
+func getStrictString(args map[string]interface{}, key string) (string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", &strictStringArgError{Arg: key}
+	}
+	return v, nil
+}
+
 // Helper function to extract int argument.
 func getInt(args map[string]interface{}, key string) int {
 	switch v := args[key].(type) {
@@ -1721,11 +1815,18 @@ func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface
 		return nil, err
 	}
 
+	// A malformed expectedVersion is refused, never read as unconditional.
+	expectedVersion, err := expectedVersionArg(args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.PutRequest{
-		EntityType: entityType,
-		ID:         id,
-		Data:       data,
-		ShardID:    getUint64(args, "shardID"),
+		EntityType:      entityType,
+		ID:              id,
+		Data:            data,
+		ShardID:         getUint64(args, "shardID"),
+		ExpectedVersion: expectedVersion,
 	}
 	resp, err := r.service.Put(ctx, req)
 	if err != nil {
@@ -1773,6 +1874,9 @@ func (r *ToolRegistry) executeGet(ctx context.Context, args map[string]interface
 		ID:         id,
 		ShardID:    getUint64(args, "shardID"),
 		TimeoutMs:  timeoutMs,
+		// The result's version is the key's stored version, read with the
+		// value, so a caller can pass it back as expectedVersion.
+		ReadVersion: true,
 	}
 	resp, err := r.service.Get(ctx, req)
 	if err != nil {
@@ -1793,10 +1897,17 @@ func (r *ToolRegistry) executeDelete(ctx context.Context, args map[string]interf
 		return nil, err
 	}
 
+	// A malformed expectedVersion is refused, never read as unconditional.
+	expectedVersion, err := expectedVersionArg(args)
+	if err != nil {
+		return nil, err
+	}
+
 	req := &service.DeleteRequest{
-		EntityType: entityType,
-		ID:         id,
-		ShardID:    getUint64(args, "shardID"),
+		EntityType:      entityType,
+		ID:              id,
+		ShardID:         getUint64(args, "shardID"),
+		ExpectedVersion: expectedVersion,
 	}
 	resp, err := r.service.Delete(ctx, req)
 	if err != nil {
