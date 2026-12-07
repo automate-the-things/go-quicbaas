@@ -53,7 +53,8 @@ cli_files() {
 	cli-1)
 		echo account_test.go attestation_verifier_test.go \
 			barrier_start_config_test.go ca_test.go call_deadline_test.go \
-			ceremony_test.go cli_e2e_test.go credential_probe_test.go \
+			ceremony_test.go cli_e2e_test.go command_output_test.go \
+			credential_probe_test.go \
 			crypto_test.go fleet_test.go iam_audit_test.go \
 			iam_federation_test.go iam_tenant_test.go \
 			runner_admin_cert_test.go scheduler_test.go \
