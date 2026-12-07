@@ -302,3 +302,48 @@ func TestDeleteProvider_RecordDeleteFails_ClearsDeletePending(t *testing.T) {
 	require.NoError(t, err, "a refused delete keeps the provider")
 	require.False(t, stored.DeletePending, "a refused delete clears its marker")
 }
+
+// TestDeleteProvider_DelayedPastReRegister_KeepsNewProvider delays a delete
+// after its link check while another server deletes the provider and
+// registers a new one under the same ID: the delayed delete refuses and the
+// new provider stays, unmarked, on both provider stores.
+func TestDeleteProvider_DelayedPastReRegister_KeepsNewProvider(t *testing.T) {
+	stores := map[string]func() ProviderStorage{
+		"memory": func() ProviderStorage { return NewMemoryProviderStorage() },
+		"backend": func() ProviderStorage {
+			kv := newRoutingTestKV()
+			kv.barrierTenant("acme")
+			return NewBackendProviderStorage(kv)
+		},
+	}
+	for name, newStore := range stores {
+		t.Run(name, func(t *testing.T) {
+			providers := newStore()
+			links := &hasLinksHookStore{hookedLinkStore: &hookedLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}}
+			nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			mgrA := newIncarnationTestManager(t, providers, links, nowA)
+			mgrB := newIncarnationTestManager(t, providers, links, nowA.Add(time.Hour))
+			ctx := tenantctx.WithTenant(context.Background(), "acme")
+			ctx = WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+
+			require.NoError(t, mgrA.RegisterProvider(ctx, linksTestProvider("acme", "p")))
+			old, err := mgrA.GetProvider(ctx, "acme", "p")
+			require.NoError(t, err)
+
+			var hookErr error
+			links.afterHas = func() {
+				if hookErr = mgrB.DeleteProvider(ctx, "acme", "p"); hookErr != nil {
+					return
+				}
+				hookErr = mgrB.RegisterProvider(ctx, linksTestProvider("acme", "p"))
+			}
+
+			require.Error(t, mgrA.DeleteProvider(ctx, "acme", "p"), "the delayed delete refuses")
+			require.NoError(t, hookErr, "the other server deleted and re-registered the provider")
+			stored, err := mgrA.GetProvider(ctx, "acme", "p")
+			require.NoError(t, err, "the re-registered provider stays")
+			require.False(t, stored.Created.Equal(old.Created), "the stored provider is the new incarnation")
+			require.False(t, stored.DeletePending, "the delayed delete leaves no marker on the new provider")
+		})
+	}
+}

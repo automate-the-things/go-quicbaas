@@ -633,7 +633,10 @@ func (m *DefaultFederationManager) DeleteProvider(ctx context.Context, tenantID,
 		}
 	}
 
-	if err := m.providerStorage.DeleteProvider(ctx, tenantID, providerID); err != nil {
+	// The record goes only while it is the provider this delete read: a
+	// delete delayed past a delete and re-register under the same ID
+	// refuses and leaves the new provider in place.
+	if err := m.deleteProviderRecord(ctx, provider); err != nil {
 		return refuse(NewIAMError(ErrProviderInvalid, "iam.federation.delete",
 			"failed to delete provider", err))
 	}

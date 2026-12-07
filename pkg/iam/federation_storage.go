@@ -82,6 +82,22 @@ func providerUpdateConflict() error {
 		Err: &IAMMessageError{Message: "the provider changed since it was read; read it again and retry"}}
 }
 
+// providerIncarnationStore is implemented by a provider store that can set
+// the deletion marker and delete a provider conditionally on the stored
+// provider still being the incarnation (its Created time) the caller read,
+// so a delayed delete never acts on a provider re-registered under the ID.
+type providerIncarnationStore interface {
+	SetProviderDeletePendingIf(ctx context.Context, tenantID, providerID string, created time.Time, pending bool) error
+	DeleteProviderIf(ctx context.Context, tenantID, providerID string, created time.Time) error
+}
+
+// providerReplacedError reports that the stored provider is no longer the
+// incarnation the caller read: it was deleted and registered again.
+func providerReplacedError() error {
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.delete",
+		Err: &IAMMessageError{Message: "the provider was replaced by a provider registered again under its ID"}}
+}
+
 // FederationStorage manages federated identity links.
 // This interface provides fine-grained identity link operations.
 type FederationStorage interface {
@@ -302,7 +318,15 @@ func (m *MemoryProviderStorage) UpdateProviderIf(ctx context.Context, base, prov
 
 // SetProviderDeletePending sets or clears the stored provider's deletion
 // marker. It writes back only the record, without validating it.
-func (m *MemoryProviderStorage) SetProviderDeletePending(_ context.Context, tenantID, providerID string, pending bool) error {
+func (m *MemoryProviderStorage) SetProviderDeletePending(ctx context.Context, tenantID, providerID string, pending bool) error {
+	return m.SetProviderDeletePendingIf(ctx, tenantID, providerID, time.Time{}, pending)
+}
+
+// SetProviderDeletePendingIf sets or clears the deletion marker only while
+// the stored provider is the incarnation created at created (any provider
+// under the ID when created is zero); a provider re-registered under the ID
+// since is left alone and the call returns a conflict.
+func (m *MemoryProviderStorage) SetProviderDeletePendingIf(_ context.Context, tenantID, providerID string, created time.Time, pending bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -310,6 +334,9 @@ func (m *MemoryProviderStorage) SetProviderDeletePending(_ context.Context, tena
 	stored, exists := m.providers[key]
 	if !exists {
 		return ErrProviderNotFound
+	}
+	if !created.IsZero() && !stored.Created.Equal(created) {
+		return providerReplacedError()
 	}
 	p := *stored
 	p.DeletePending = pending
@@ -321,6 +348,14 @@ func (m *MemoryProviderStorage) SetProviderDeletePending(_ context.Context, tena
 
 // DeleteProvider removes a provider.
 func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, providerID string) error {
+	return m.DeleteProviderIf(ctx, tenantID, providerID, time.Time{})
+}
+
+// DeleteProviderIf deletes the provider only while the stored provider is
+// the incarnation created at created (any provider under the ID when created
+// is zero); a provider re-registered under the ID since is left alone and
+// the call returns a conflict.
+func (m *MemoryProviderStorage) DeleteProviderIf(_ context.Context, tenantID, providerID string, created time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -329,10 +364,15 @@ func (m *MemoryProviderStorage) DeleteProvider(ctx context.Context, tenantID, pr
 	if !exists {
 		return ErrProviderNotFound
 	}
+	if !created.IsZero() && !provider.Created.Equal(created) {
+		return providerReplacedError()
+	}
 
 	nameKey := makeKey(tenantID, provider.Name)
 	delete(m.providers, key)
-	delete(m.providersByName, nameKey)
+	if byName, ok := m.providersByName[nameKey]; ok && byName.ID == providerID {
+		delete(m.providersByName, nameKey)
+	}
 
 	return nil
 }

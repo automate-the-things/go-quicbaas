@@ -41,12 +41,32 @@ type ProviderDeleteMarker interface {
 // setDeletePending sets or clears provider's deletion marker in the store,
 // through ProviderDeleteMarker when the store implements it.
 func (m *DefaultFederationManager) setDeletePending(ctx context.Context, provider *ExternalProvider, pending bool) error {
+	if store, ok := m.providerStorage.(providerIncarnationStore); ok {
+		return store.SetProviderDeletePendingIf(ctx, provider.TenantID, provider.ID, provider.Created, pending)
+	}
 	if marker, ok := m.providerStorage.(ProviderDeleteMarker); ok {
 		return marker.SetProviderDeletePending(ctx, provider.TenantID, provider.ID, pending)
 	}
 	updated := *provider
 	updated.DeletePending = pending
 	return m.providerStorage.UpdateProvider(ctx, &updated)
+}
+
+// deleteProviderRecord removes the provider record only while the stored
+// provider is the incarnation the delete read. A store without a
+// conditional delete is checked first and deleted after.
+func (m *DefaultFederationManager) deleteProviderRecord(ctx context.Context, provider *ExternalProvider) error {
+	if store, ok := m.providerStorage.(providerIncarnationStore); ok {
+		return store.DeleteProviderIf(ctx, provider.TenantID, provider.ID, provider.Created)
+	}
+	stored, err := m.providerStorage.GetProvider(ctx, provider.TenantID, provider.ID)
+	if err != nil {
+		return err
+	}
+	if stored == nil || !stored.Created.Equal(provider.Created) {
+		return providerReplacedError()
+	}
+	return m.providerStorage.DeleteProvider(ctx, provider.TenantID, provider.ID)
 }
 
 // ProviderLinksRemainError reports that a provider ID cannot be registered
