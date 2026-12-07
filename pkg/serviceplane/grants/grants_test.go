@@ -635,7 +635,7 @@ func TestPlane_RedeployKeepsItsSecretsBinding(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
-	plane := rt.Plane(t)
+	plane := rt.RollingPlane(t)
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
 	m := serviceplanetest.Manifest("acme", "web")
@@ -644,7 +644,7 @@ func TestPlane_RedeployKeepsItsSecretsBinding(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, e.secrets.Store(acme, secretPath(m, "services/web/db"), map[string][]byte{"data": []byte("pw")}, nil))
 
-	svc, err := plane.Replace(ctx, "acme", rt.Sign(t, "acme", "web"))
+	svc, err := plane.Redeploy(ctx, "acme", rt.SignRelease(t, "acme", "web"))
 	require.NoError(t, err)
 	assert.Equal(t, SecretPrefix(m), svc.Grants[serviceplane.GrantSecrets])
 	data, _, err := e.secrets.Get(acme, bindingPath(m))
@@ -895,7 +895,7 @@ func TestPlane_DeployGrantsAndUndeployRevokesThemAll(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
-	plane := rt.Plane(t)
+	plane := rt.RollingPlane(t)
 	ctx := context.Background()
 	acme := tenantctx.WithTenant(ctx, "acme")
 
@@ -909,9 +909,19 @@ func TestPlane_DeployGrantsAndUndeployRevokesThemAll(t *testing.T) {
 	require.Len(t, names, 1)
 	require.Len(t, e.roles.bound, 1)
 
-	again, err := plane.Replace(ctx, "acme", rt.Sign(t, "acme", "web"))
+	again, err := plane.Redeploy(ctx, "acme", rt.SignRelease(t, "acme", "web"))
 	require.NoError(t, err)
-	assert.Equal(t, svc.Grants, again.Grants, "a redeploy keeps every grant")
+	for kind, held := range svc.Grants {
+		if kind == serviceplane.GrantName {
+			continue
+		}
+		assert.Equal(t, held, again.Grants[kind], "a redeploy keeps the %s grant", kind)
+	}
+	assert.Contains(t, again.Grants[serviceplane.GrantName], "@"+again.Slot+".web.acme.",
+		"the name follows the switched slot")
+	names, _, err = e.reg.Resolve(acme, "web")
+	require.NoError(t, err)
+	require.Len(t, names, 1, "the switch leaves one registered name")
 	assert.False(t, e.revoked(t, svid))
 
 	require.NoError(t, plane.Undeploy(ctx, "acme", "web"))
@@ -1218,7 +1228,7 @@ func TestPlane_RedeployAfterAPartialUndeployGrantsAnew(t *testing.T) {
 	e.grant(serviceplane.GrantName).(*Name).Registry = flaky
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
-	plane := rt.Plane(t)
+	plane := rt.RollingPlane(t)
 	ctx := context.Background()
 
 	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
@@ -1232,7 +1242,7 @@ func TestPlane_RedeployAfterAPartialUndeployGrantsAnew(t *testing.T) {
 	require.ErrorIs(t, err, serviceplane.ErrGrant, "a partly revoked service is not launched")
 	flaky.fail(nil)
 
-	svc, err := plane.Replace(ctx, "acme", rt.Sign(t, "acme", "web"))
+	svc, err := plane.Redeploy(ctx, "acme", rt.SignRelease(t, "acme", "web"))
 	require.NoError(t, err)
 	assert.Equal(t, serviceplane.StateRunning, svc.State)
 	assert.False(t, svc.Cleanup)
@@ -1550,7 +1560,7 @@ func TestPlane_ARolledBackRenewalRebindsTheRole(t *testing.T) {
 	require.True(t, ok)
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
-	plane := rt.Plane(t)
+	plane := rt.RollingPlane(t)
 	ctx := context.Background()
 	sign := func(m *serviceplane.Manifest) *serviceplane.SignedManifest {
 		sm, err := serviceplane.Sign(m, serviceplanetest.KeyID, rt.Key)
@@ -1570,7 +1580,7 @@ func TestPlane_ARolledBackRenewalRebindsTheRole(t *testing.T) {
 	flaky.failNext(errors.New("role store unavailable"))
 	moved := serviceplanetest.Manifest("acme", "web")
 	moved.Ports = []serviceplane.Port{{Name: "https", Port: 9443, Protocol: "tcp"}}
-	_, err = plane.Replace(ctx, "acme", sign(moved))
+	_, err = plane.Redeploy(ctx, "acme", rt.ReleaseOf(t, moved))
 	require.Error(t, err)
 
 	renewed := e.kept(t, "acme", "tenant/acme/services/web/svid")
