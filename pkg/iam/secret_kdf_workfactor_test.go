@@ -17,7 +17,7 @@ const testWorkFactor = 1000
 // productionWorkFactor and productionEqualizer are the package defaults,
 // captured by package initialisation before TestMain lowers them.
 var (
-	productionWorkFactor = secretWorkFactor
+	productionWorkFactor = kdfWorkFactor
 	productionEqualizer  = timingEqualizerDigest
 )
 
@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 // what a real verification costs. The equalizer's secret is random and
 // discarded, as the production one's was.
 func useTestWorkFactor() {
-	secretWorkFactor = testWorkFactor
+	kdfWorkFactor = testWorkFactor
 
 	discarded := make([]byte, 32)
 	if _, err := rand.Read(discarded); err != nil {
@@ -53,7 +53,7 @@ func TestSecretWorkFactor_ProductionDefaultIsTheOWASPFactor(t *testing.T) {
 		t.Fatalf("pbkdf2Iterations = %d, want 600000 (OWASP's PBKDF2-HMAC-SHA256 guidance)", pbkdf2Iterations)
 	}
 	if productionWorkFactor != pbkdf2Iterations {
-		t.Fatalf("default secretWorkFactor = %d, want pbkdf2Iterations (%d)", productionWorkFactor, pbkdf2Iterations)
+		t.Fatalf("default kdfWorkFactor = %d, want pbkdf2Iterations (%d)", productionWorkFactor, pbkdf2Iterations)
 	}
 	if productionEqualizer != productionTimingEqualizerDigest {
 		t.Fatal("default timingEqualizerDigest must be productionTimingEqualizerDigest")
@@ -70,8 +70,8 @@ func TestSecretWorkFactor_ProductionDefaultIsTheOWASPFactor(t *testing.T) {
 func TestSecretWorkFactor_TestBinaryRunsAtTheTestFactor(t *testing.T) {
 	t.Parallel()
 
-	if secretWorkFactor != testWorkFactor {
-		t.Fatalf("secretWorkFactor = %d in the test binary, want %d", secretWorkFactor, testWorkFactor)
+	if kdfWorkFactor != testWorkFactor {
+		t.Fatalf("kdfWorkFactor = %d in the test binary, want %d", kdfWorkFactor, testWorkFactor)
 	}
 
 	stored, err := hashSecret("issued-in-the-test-binary")
