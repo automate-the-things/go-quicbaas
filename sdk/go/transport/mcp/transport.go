@@ -164,6 +164,11 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// into the SO PIN header.
 	host := qrdbtransport.ConfiguredHost(t.endpoint)
 	c.Transport = qrdbtransport.SOPINRoundTripper(&pinHopRoundTripper{base: base, host: host}, "mcp", host)
+	// A request carrying a credential header (the bearer from
+	// WithAuthToken or login, or one set through SetHeader) never follows
+	// a redirect to http or to another host:port. c is the built client or
+	// the shallow copy, so the caller's client is never mutated.
+	c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 	t.client = c
 
 	// Mark as healthy initially

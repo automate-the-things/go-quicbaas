@@ -363,17 +363,20 @@ func (a *IAMServiceAdapter) UpdateUser(ctx context.Context, user *iam.User) (*ia
 	if user.Lifecycle != "" {
 		opts.Lifecycle = &user.Lifecycle
 	}
-	// The replacement set goes to UpdateUser in one write: it resolves every
-	// role id before writing anything, so a missing role leaves the old set.
+	// Roles are replaced in the same single write as every other field, the
+	// path REST uses. IdentityStore.UpdateUser resolves every requested role
+	// before it writes anything, so a nonexistent role fails with the stored
+	// roles untouched. A read followed by separate revokes and assigns let two
+	// concurrent replacements interleave and leave a union neither asked for.
+	// An empty list sends no Roles option: the roles are left as they are.
 	if len(user.Roles) > 0 {
-		opts.Roles = &user.Roles
+		roles := append([]string(nil), user.Roles...)
+		opts.Roles = &roles
 	}
 
-	updated, err := a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
-	if err != nil {
-		return nil, err
-	}
-	return updated, nil
+	// The returned user is the record that was written, so it carries the
+	// persisted roles.
+	return a.identityStore.UpdateUser(ctx, user.TenantID, user.ID, opts)
 }
 
 // ApproveUser moves a pending user to active through the identity store,
