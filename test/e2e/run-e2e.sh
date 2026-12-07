@@ -66,6 +66,10 @@ iam:
     # Test-only acknowledgement: the fixture admin certificate has no smartcard
     # attestation. Never set this in a deployment configuration.
     allow_unattested: true
+  # Test-only: lets a non-admin invitee enroll the specs' CDP virtual
+  # authenticator. Administrators are still held to hardware attestation.
+  webauthn:
+    assurance: any
 YAML
 echo "[run-e2e] starting quicbaasd (backend=$BACKEND ollama=$OLLAMA_URL project=$PROJECT sandbox=${QUICBAAS_E2E_SANDBOX:-0})"
 quicbaasd start \
