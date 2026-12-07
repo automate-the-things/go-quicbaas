@@ -280,6 +280,67 @@ func TestBackendLinkStore_DeleteLinkRemovesOwnLegacyEntry(t *testing.T) {
 	assert.True(t, dberrors.IsNotFound(err), "the link's legacy entry is gone: %v", err)
 }
 
+// A node still on the old code reads only the legacy external index, so a
+// link a new node writes must also appear under it, or the old node would
+// bind the subject a second time.
+func TestBackendFederationStorage_CreateLinkWritesLegacyIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 203, "l-new", "p", "subject")
+	require.NoError(t, store.CreateLink(ctx, link))
+	value, err := kv.Get(ctx, legacyLinkExternalIdxKey("p", "subject"))
+	require.NoError(t, err, "the legacy entry is written")
+	assert.Equal(t, link.ID, string(value), "the legacy entry names the link")
+
+	require.NoError(t, store.DeleteLink(ctx, link.ID))
+	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("p", "subject"))
+	assert.True(t, dberrors.IsNotFound(err), "DeleteLink removes the legacy entry: %v", err)
+}
+
+// A moved link is written under the destination's legacy entry, and the
+// source's legacy entry is removed.
+func TestBackendFederationStorage_UpdateLinkMovesLegacyIndex(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	link := testLink("acme", 204, "l-move", "p", "before")
+	require.NoError(t, store.CreateLink(ctx, link))
+	moved := *link
+	moved.ExternalID = "after"
+	require.NoError(t, store.UpdateLink(ctx, &moved))
+
+	value, err := kv.Get(ctx, legacyLinkExternalIdxKey("p", "after"))
+	require.NoError(t, err, "the destination's legacy entry is written")
+	assert.Equal(t, link.ID, string(value))
+	_, err = kv.Get(ctx, legacyLinkExternalIdxKey("p", "before"))
+	assert.True(t, dberrors.IsNotFound(err), "the source's legacy entry is removed: %v", err)
+}
+
+// A failed legacy write undoes the whole link, so no partial link holds the
+// subject.
+func TestCreateLink_FailedLegacyIndexUndoesLink(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	fail.failOn("Put", keyPrefixLinkExtLegacy)
+
+	link := testLink("acme", 1, "l-legacy-fail", "p", "subject")
+	require.ErrorIs(t, store.CreateLink(ctx, link), errLinkCoverKV)
+
+	_, err := store.GetLinkByExternal(ctx, "p", "subject")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the subject is not held")
+	_, err = fail.Get(ctx, linkRecKey(link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the record is removed: %v", err)
+	_, err = fail.Get(ctx, linkUserIdxKey(link.UserID, link.ID))
+	assert.True(t, dberrors.IsNotFound(err), "the user index is removed: %v", err)
+
+	fail.failOn("", "")
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 1, "l-legacy-fail", "p", "subject")))
+}
+
 // TestFederationManager_LinkOfAnotherPairIsNoLink pins that a link store
 // answer naming another provider or external ID is treated as no link by the
 // lookup, the login path and LinkAccount.
@@ -1709,8 +1770,9 @@ func TestLinkKeyCover_BackendDeleteLink_KeepsIndexTakenOverByAnotherLink(t *test
 	a := testLink("acme", 1, "l-a", "p", "sub-1")
 	require.NoError(t, store.CreateLink(ctx, a))
 
-	// Link B takes over the subject's index entry.
+	// Link B takes over the subject's index entries.
 	require.NoError(t, fail.Delete(ctx, linkExternalIdxKey("p", "sub-1")))
+	require.NoError(t, fail.Delete(ctx, legacyLinkExternalIdxKey("p", "sub-1")))
 	b := testLink("acme", 2, "l-b", "p", "sub-1")
 	require.NoError(t, store.CreateLink(ctx, b))
 
