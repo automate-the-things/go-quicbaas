@@ -1273,11 +1273,68 @@ func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID strin
 // independent key stored under it cannot be told apart from a version and is
 // never reported as owned. It only reads: the registry is not written.
 func (kb *XKMSBackend) legacyVersionOwned(ctx context.Context, keyID string, version int, algorithm string) (bool, error) {
-	attrs := kb.xkmsKeyAttributes(kb.buildVersionedKeyID(keyID, version), algorithm)
-	if _, ok := decodeXKMSKeyName(attrs.CN); !ok {
+	versioned := kb.buildVersionedKeyID(keyID, version)
+	attrs := kb.xkmsKeyAttributes(versioned, algorithm)
+	if _, ok := decodeXKMSKeyName(attrs.CN); ok {
+		// A tenant-encoded version name: its owner record must name keyID.
+		return kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), keyID)
+	}
+	// A literal version name carries no owner record. It is keyID's own only
+	// when keyID is literal too (the same tenant: a tenant-encoded key never
+	// owns a literal name), the key migrated under a registry, and every
+	// version name keyID_v2..keyID_v<version> is stored (the run a rotation
+	// leaves) and none is recorded in the registry as a key of its own (an
+	// independent key named keyID_v<N>).
+	reg := kb.keyRegistry()
+	if reg == nil {
 		return false, nil
 	}
-	return kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), keyID)
+	if _, encoded := decodeXKMSKeyName(kb.xkmsKeyAttributes(keyID, algorithm).CN); encoded {
+		return false, nil
+	}
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return false, err
+	}
+	for v := 2; v <= version; v++ {
+		name := kb.buildVersionedKeyID(keyID, v)
+		if _, ok := stored[name]; !ok {
+			return false, nil
+		}
+		_, independent, err := kb.readVersionRecord(ctx, reg, name)
+		if err != nil {
+			return false, err
+		}
+		if independent {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// legacyCurrentVersion is the highest version N of a key that predates the
+// registry such that keyID_v2..keyID_vN are all stored and each is keyID's
+// own (legacyVersionOwned); 1 when there is none. It only reads: the
+// registry is neither written nor adopted, so rotation still refuses.
+func (kb *XKMSBackend) legacyCurrentVersion(ctx context.Context, keyID, algorithm string) (int, error) {
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return 0, err
+	}
+	version := 1
+	for {
+		if _, ok := stored[kb.buildVersionedKeyID(keyID, version+1)]; !ok {
+			return version, nil
+		}
+		owned, err := kb.legacyVersionOwned(ctx, keyID, version+1, algorithm)
+		if err != nil {
+			return 0, err
+		}
+		if !owned {
+			return version, nil
+		}
+		version++
+	}
 }
 
 // DisableKey temporarily disables a key.
@@ -1728,6 +1785,22 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	algorithm := meta.Algorithm
 	kb.mu.RUnlock()
 
+	// A key that predates the registry migrated at version 1, but it may
+	// have been rotated before the upgrade: encrypt under its highest stored
+	// own version, so no new ciphertext is written under a retired version.
+	// The registry is not written and the version not adopted here.
+	ownerChecked := false
+	if version == 1 && kb.keyRegistry() != nil && !kb.isLegacyRotated(keyID) {
+		current, err := kb.legacyCurrentVersion(ctx, keyID, algorithm)
+		if err != nil {
+			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
+		}
+		if current > 1 {
+			version = current
+			ownerChecked = true
+		}
+	}
+
 	// Determine which key to use based on version
 	// Version 1 uses the base key (backward compatible)
 	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
@@ -1736,8 +1809,10 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
-			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
+		if !ownerChecked {
+			if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
+			}
 		}
 	}
 

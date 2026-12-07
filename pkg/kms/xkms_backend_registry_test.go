@@ -121,9 +121,12 @@ func TestXKMSBackend_PreRegistryVersionNamesAreNotAdopted(t *testing.T) {
 	meta, err := upgraded.GetKeyMetadata(ctx, "ledger")
 	require.NoError(t, err)
 	assert.Equal(t, 1, meta.Version)
-	_, err = upgraded.Decrypt(ctx, "ledger", v2Ciphertext, nil)
-	assert.ErrorIs(t, err, ErrLegacyVersionMigrationRequired,
-		"a version-2 ciphertext under an un-named ledger names the required migration, not another key's material")
+	plaintext, err := upgraded.Decrypt(ctx, "ledger", v2Ciphertext, nil)
+	require.NoError(t, err, "a literal-named ledger rotated before the registry keeps decrypting its stored version 2")
+	assert.Equal(t, []byte("sealed under v2"), plaintext)
+	record, err = registry.Get(ctx, upgraded.versionRecordKey("ledger"))
+	require.NoError(t, err)
+	assert.Equal(t, "1", string(record), "the read path does not adopt the stored version")
 
 	_, err = upgraded.GetKeyMetadata(ctx, "ledger_v2")
 	require.NoError(t, err, "the pre-registry ledger_v2 is an ordinary key")
@@ -169,8 +172,12 @@ func TestXKMSBackend_PreRegistryNamedKeyAdoptsVersions(t *testing.T) {
 	current, err := unnamed.CurrentVersion(ctx, "ledger")
 	require.NoError(t, err)
 	require.Equal(t, 1, current)
-	_, err = unnamed.Decrypt(ctx, "ledger", sealed["ledger"], nil)
-	require.ErrorIs(t, err, ErrLegacyVersionMigrationRequired)
+	plaintext, err := unnamed.Decrypt(ctx, "ledger", sealed["ledger"], nil)
+	require.NoError(t, err, "the un-named literal ledger decrypts its stored version 2")
+	require.Equal(t, []byte("sealed under v2"), plaintext)
+	record, err := registry.Get(ctx, unnamed.versionRecordKey("ledger"))
+	require.NoError(t, err)
+	require.Equal(t, "1", string(record), "the read path does not adopt the stored version")
 
 	// The operator names both keys; journal has no record yet.
 	upgraded := newRegistryTestBackend(t, registry)
