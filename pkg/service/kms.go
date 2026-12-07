@@ -288,25 +288,6 @@ func (k *kmsServiceImpl) SetKVStore(kv interfaces.KVStore) {
 	}
 }
 
-// SetLegacyRotatedKeys passes the operator's migration decision to every
-// backend that keeps a version registry: each named key was rotated before
-// the registry existed, so its stored versions keyID_v2..vN are adopted and
-// its pre-upgrade ciphertexts still decrypt. A key not named keeps version 1
-// and an existing keyID_v2 stays an independent key.
-func (k *kmsServiceImpl) SetLegacyRotatedKeys(keyIDs []string) {
-	registry := k.keyBackendRegistry()
-	if registry == nil {
-		return
-	}
-	for _, info := range registry.ListWithBackends() {
-		if r, ok := info.Backend.(interface {
-			SetLegacyRotatedKeys([]string)
-		}); ok {
-			r.SetLegacyRotatedKeys(keyIDs)
-		}
-	}
-}
-
 // initMetrics initializes Prometheus metrics for KMS operations.
 // keyBackendRegistry returns the registry whose backends serve this
 // service's keys: the one set explicitly, else the KMS manager's own. The
