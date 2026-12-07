@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
 )
 
 // errServicesConfig reports a services block the node cannot build a
@@ -76,7 +79,17 @@ func (s *Server) configuredServicePlaneRuntime() (*service.ServicePlaneRuntime, 
 		return nil, fmt.Errorf("%w: no node name for the service owner: %w", errServicesConfig, err)
 	}
 	return &service.ServicePlaneRuntime{
-		Launcher: &containerLauncher{node: node, engine: engine},
+		Launcher: &containerLauncher{
+			node:   node,
+			engine: engine,
+			credentials: func() grants.SecretStore {
+				if s.secretsManager == nil {
+					return nil
+				}
+				return s.secretsManager
+			},
+			credentialRoot: filepath.Join(s.config.Storage.DataDir, "services", "identity"),
+		},
 		Verifier: keyring,
 		Domain:   cfg.Domain,
 	}, nil
@@ -121,6 +134,76 @@ type containerLauncher struct {
 	// co-located agent, named as it registers (this host's name).
 	node   string
 	engine serviceContainers
+	// credentials answers the store the identity and certificate grants
+	// keep the workload's SVID and TLS leaf in. It is resolved per launch,
+	// since the secrets manager attaches after the plane is configured;
+	// nil, or a nil store, refuses the launch.
+	credentials func() grants.SecretStore
+	// credentialRoot is the host directory each instance's credentials
+	// are written under, one private directory per instance, mounted
+	// read-only into the instance at serviceIdentityMount.
+	credentialRoot string
+}
+
+// serviceIdentityMount is where a service instance finds its initial
+// identity: svid.pem (its X.509-SVID then the key) and tls.pem (its TLS
+// leaf then the key), mounted read-only.
+const serviceIdentityMount = "/run/quicbaas/identity"
+
+// Environment variables naming the delivered credential files.
+const (
+	serviceEnvSVID = "QUICBAAS_SVID_FILE"
+	serviceEnvTLS  = "QUICBAAS_TLS_FILE"
+)
+
+// deliverIdentity writes the SVID and TLS leaf bundles the grants stored
+// for svc into the instance's private credential directory and mounts it
+// read-only into spec. The workload authenticates with what it finds
+// there; nothing is injected on its behalf.
+func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *serviceplane.Service, spec *orchestration.ContainerSpec) error {
+	var store grants.SecretStore
+	if l.credentials != nil {
+		store = l.credentials()
+	}
+	if store == nil || reflect.ValueOf(store).IsNil() {
+		return fmt.Errorf("%w: no secrets store holds the service identity", errServiceUnenforceable)
+	}
+	if l.credentialRoot == "" {
+		return fmt.Errorf("%w: no directory to deliver the service identity in", errServiceUnenforceable)
+	}
+	svid, tls, err := grants.WorkloadCredentials(ctx, store, &svc.Manifest)
+	if err != nil {
+		return fmt.Errorf("deliver the initial identity: %w", err)
+	}
+	dir := l.credentialDir(svc)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for file, data := range map[string][]byte{"svid.pem": svid, "tls.pem": tls} {
+		if err := os.WriteFile(filepath.Join(dir, file), data, 0o400); err != nil {
+			return errors.Join(err, os.RemoveAll(dir))
+		}
+	}
+	spec.Mounts = append(spec.Mounts, orchestration.ContainerMount{
+		Source:   dir,
+		Target:   serviceIdentityMount,
+		ReadOnly: true,
+		Type:     orchestration.MountTypeBind,
+	})
+	if spec.Env == nil {
+		spec.Env = map[string]string{}
+	}
+	spec.Env[serviceEnvSVID] = serviceIdentityMount + "/svid.pem"
+	spec.Env[serviceEnvTLS] = serviceIdentityMount + "/tls.pem"
+	return nil
+}
+
+// credentialDir is the host directory svc's instance credentials live in.
+func (l *containerLauncher) credentialDir(svc *serviceplane.Service) string {
+	return filepath.Join(l.credentialRoot, serviceContainerName(svc))
 }
 
 // ServiceNodeUnreachableError is a launch or halt for a service owned by a
@@ -202,6 +285,10 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// the engine: a constraint this node cannot enforce refuses the launch,
 	// so nothing runs on engine defaults and no running state is recorded.
 	if err := applyServiceIsolation(&m, spec); err != nil {
+		return err
+	}
+	// The instance starts with its identity or not at all.
+	if err := l.deliverIdentity(ctx, svc, spec); err != nil {
 		return err
 	}
 	image := m.Image.Reference + "@" + m.Image.Digest
@@ -296,7 +383,14 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 	if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
 		return err
 	}
-	return ignoreContainerNotFound(engine.Remove(ctx, name))
+	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
+		return err
+	}
+	// The halted instance's delivered credentials go with it.
+	if l.credentialRoot == "" {
+		return nil
+	}
+	return os.RemoveAll(l.credentialDir(svc))
 }
 
 func ignoreContainerNotFound(err error) error {
