@@ -48,9 +48,10 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helpers
@@ -79,7 +80,7 @@ let refused = false;
 
 async function probeChannels(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(CHANNELS_URL);
+  const resp = await factoryAuthFetch(CHANNELS_URL);
   if (resp.status === 503) {
     gated = true;
   } else if (resp.ok) {
@@ -116,7 +117,7 @@ async function openPublishDialog(page: Page) {
 
 async function deleteChannel(): Promise<void> {
   try {
-    const resp = await authFetch(`${CHANNELS_URL}/${encodeURIComponent(NAME)}`, { method: 'DELETE' });
+    const resp = await factoryAuthFetch(`${CHANNELS_URL}/${encodeURIComponent(NAME)}`, { method: 'DELETE' });
     if (!resp.ok && resp.status !== 404) {
       console.warn(`afterAll: delete channel ${NAME} answered ${resp.status}`);
     }

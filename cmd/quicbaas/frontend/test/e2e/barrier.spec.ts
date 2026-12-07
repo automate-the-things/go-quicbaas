@@ -19,10 +19,11 @@
  */
 
 import { test, expect, type Page, type Request } from '@playwright/test';
-import { serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { INSTALL_TO_RGB, computedRgb } from './fixtures/css_color.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 async function gotoBarrier(page: Page, hash: string): Promise<void> {
   await page.goto('./', { waitUntil: 'networkidle' });
@@ -148,7 +149,7 @@ test.describe('Security > Barrier', () => {
   test("6. the barrier view shows the daemon's real (unsealed) state, with no unseal form", async ({ page }) => {
     const legacy = watchLegacyURLs(page);
 
-    const res = await authFetch(`${serverBase()}/api/v1/barrier/status`);
+    const res = await factoryAuthFetch(`${serverBase()}/api/v1/barrier/status`);
     const text = await res.text();
 
     await gotoBarrier(page, '#/barrier');

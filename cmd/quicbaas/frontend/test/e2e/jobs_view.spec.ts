@@ -28,7 +28,7 @@
  *     submit "Start Job" (255-264)
  *
  * REST endpoints (sdk/typescript/src/rest.ts):
- *   - GET /api/v1/orchestrator/jobs?tenant_id=system (773) — the probe.
+ *   - GET /api/v1/orchestrator/jobs?tenant_id=<factory tenant> (773) — the probe.
  *   - POST /api/v1/orchestrator/jobs (791-793) — must never be called; every
  *     test counts such requests and asserts zero.
  *
@@ -40,9 +40,10 @@
  */
 
 import { test, expect, type Locator, type Page, type Request } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -72,7 +73,10 @@ function countJobPosts(page: Page): { count: number } {
 }
 
 const TS = Date.now();
-const JOBS_URL = `${serverBase()}/api/v1/orchestrator/jobs?tenant_id=${SYSTEM_TENANT_ID}`;
+// A function, not a constant: the factory token file exists only after
+// global-setup, and `playwright test --list` loads the spec without it.
+const jobsURL = (): string =>
+  `${serverBase()}/api/v1/orchestrator/jobs?tenant_id=${factoryTenantID()}`;
 const EMPTY_TITLE = 'No jobs yet — Start Job is how you begin.';
 
 // null = not probed yet; true = the jobs list answered 503.
@@ -82,7 +86,7 @@ let listEmpty = false;
 
 async function probeJobs(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(JOBS_URL);
+  const resp = await factoryAuthFetch(jobsURL());
   if (resp.status === 503) {
     gated = true;
   } else if (resp.ok) {
