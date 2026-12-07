@@ -16,6 +16,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -273,7 +274,8 @@ func systemAdminSessionEnv() ([]string, error) {
 // writeSessionToken writes bearer at path in the session-envelope format the
 // CLI's token manager reads.
 func writeSessionToken(path, bearer string, expiresAt time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	payload := struct {
@@ -290,7 +292,39 @@ func writeSessionToken(path, bearer string, expiresAt time.Time) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	// CLI processes started earlier may be reading this file right now
+	// (concurrent tests share $HOME). Leave an identical file untouched, and
+	// otherwise replace it by rename so a reader sees the old or the new
+	// token, never a truncated or partial one (as cli.SaveToken does).
+	if existing, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(existing, data) {
+		return nil
+	}
+	tmp, err := os.CreateTemp(dir, ".token-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // IsSkipped returns true if the command should be skipped for this transport.
