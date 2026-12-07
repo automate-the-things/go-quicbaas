@@ -423,6 +423,29 @@ func (e *qrdbRAGDocBusyError) Error() string {
 // took over: it must stop writing.
 var errQRDBRAGLeaseLost = errors.New("rag document lease lost")
 
+// qrdbRAGLeaseLostError refuses a write, or cancels a mutation, of a holder
+// whose document lease is no longer its own: the lease record names another
+// holder token, is gone or unreadable, is about to expire, or could not be
+// read or renewed (Err). It matches errQRDBRAGLeaseLost under errors.Is.
+type qrdbRAGLeaseLostError struct {
+	Namespace string
+	DocID     string
+	Reason    string
+	Err       error
+}
+
+func (e *qrdbRAGLeaseLostError) Error() string {
+	msg := errQRDBRAGLeaseLost.Error() + " for document " + strconv.Quote(e.DocID) + " in namespace " + strconv.Quote(e.Namespace) + ": " + e.Reason
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *qrdbRAGLeaseLostError) Unwrap() error { return e.Err }
+
+func (e *qrdbRAGLeaseLostError) Is(target error) bool { return target == errQRDBRAGLeaseLost }
+
 // qrdbRAGLeaseRecord is the stored lease: who holds it and until when.
 type qrdbRAGLeaseRecord struct {
 	Holder  string `json:"holder"`
@@ -486,6 +509,9 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 		return json.Marshal(qrdbRAGLeaseRecord{Holder: holder, Expires: now().Add(ttl).UnixNano()})
 	}
 	key := qrdbRAGLeaseKey(namespace, docID)
+	lostErr := func(reason string, err error) error {
+		return &qrdbRAGLeaseLostError{Namespace: namespace, DocID: docID, Reason: reason, Err: err}
+	}
 	deadline := now().Add(wait)
 	backoff := 5 * time.Millisecond
 
@@ -570,19 +596,19 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 		cur, err := kv.Get(wctx, key)
 		var nf *qrdbservice.KeyNotFoundError
 		if err != nil && !errors.As(err, &nf) {
-			return fmt.Errorf("%w: fence read failed: %w", errQRDBRAGLeaseLost, err)
+			return lostErr("fence read failed", err)
 		}
 		var lost error
 		var r qrdbRAGLeaseRecord
 		switch {
 		case err != nil || cur == nil:
-			lost = fmt.Errorf("%w: lease record is gone", errQRDBRAGLeaseLost)
+			lost = lostErr("lease record is gone", nil)
 		case json.Unmarshal(cur, &r) != nil:
-			lost = fmt.Errorf("%w: lease record is unreadable", errQRDBRAGLeaseLost)
+			lost = lostErr("lease record is unreadable", nil)
 		case r.Holder != holder:
-			lost = fmt.Errorf("%w: lease is held by another node", errQRDBRAGLeaseLost)
+			lost = lostErr("lease is held by another node", nil)
 		case r.Expires-int64(margin) <= now().UnixNano():
-			lost = fmt.Errorf("%w: lease is about to expire", errQRDBRAGLeaseLost)
+			lost = lostErr("lease is about to expire", nil)
 		default:
 			return nil
 		}
@@ -591,7 +617,7 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 	}
 	opCtx = context.WithValue(opCtx, qrdbRAGFenceKey{}, check)
 	expiry := time.AfterFunc(confirmed(held), func() {
-		cancel(fmt.Errorf("%w: lease expiry reached without a confirmed renewal", errQRDBRAGLeaseLost))
+		cancel(lostErr("lease expiry reached without a confirmed renewal", nil))
 	})
 	// Only the renewer writes held until release has waited for it to stop.
 	go func() {
@@ -609,18 +635,18 @@ func (l *qrdbRAGDocLeases) acquire(ctx context.Context, namespace, docID string)
 			}
 			next, err := encode()
 			if err != nil {
-				cancel(fmt.Errorf("%w: renewal failed: %w", errQRDBRAGLeaseLost, err))
+				cancel(lostErr("renewal failed", err))
 				return
 			}
 			rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), ttl/3)
 			swapped, err := kv.CompareAndSwap(rctx, key, held, next)
 			rcancel()
 			if err != nil {
-				cancel(fmt.Errorf("%w: renewal failed: %w", errQRDBRAGLeaseLost, err))
+				cancel(lostErr("renewal failed", err))
 				return
 			}
 			if !swapped {
-				cancel(errQRDBRAGLeaseLost)
+				cancel(lostErr("renewal found the lease taken over", nil))
 				return
 			}
 			held = next
