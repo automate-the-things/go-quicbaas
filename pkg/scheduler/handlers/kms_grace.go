@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -116,8 +117,16 @@ func (h *KMSGracePeriodHandler) Handle(ctx context.Context, job *scheduler.Job) 
 	// The payload names the key; the job's tenant owns it. The update runs
 	// as that tenant, so a tenant's grace job reaches only that tenant's own
 	// key of that name, whatever was written into the payload. A platform
-	// job runs as the system tenant.
+	// job runs as the system tenant. A tenant job whose payload carries a
+	// full tenant-scoped key ID must name its own tenant's key: one naming
+	// another tenant's key is refused before the updater runs.
 	if tenant := graceJobTenant(job); tenant != "" {
+		if strings.HasPrefix(payload.KeyID, "tenant/") && !strings.HasPrefix(payload.KeyID, TenantKeyPrefix(tenant)) {
+			return nil, &scheduler.InvalidJobError{
+				Field:   "payload.key_id",
+				Message: "key_id is not a key of the job's tenant",
+			}
+		}
 		ctx = tenantctx.WithTenant(ctx, tenant)
 	} else {
 		ctx = tenantctx.WithSystem(ctx)
@@ -149,6 +158,13 @@ func graceJobTenant(job *scheduler.Job) string {
 		return job.TargetTenantID
 	}
 	return ""
+}
+
+// TenantKeyPrefix returns the prefix of every KMS key ID scoped to tenantID
+// ("tenant/<id>/"). It matches the KMS service's tenant key scope; the
+// service pins the two together in a test.
+func TenantKeyPrefix(tenantID string) string {
+	return "tenant/" + tenantID + "/"
 }
 
 // Handler returns the JobHandler function for registration.

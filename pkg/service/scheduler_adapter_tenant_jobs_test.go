@@ -111,6 +111,12 @@ func TestSchedulerAdapter_TenantCannotEditGraceJobPayload(t *testing.T) {
 // A tenant's KMS grace job is neither triggerable nor reschedulable through
 // scheduler permissions: TriggerJob is refused, and so is an UpdateJob that
 // only moves ExecuteAt into the past. A normal job still triggers and updates.
+// The grace handler's key-scope guard and the KMS service's tenant key
+// scope must agree on the prefix of a tenant's key IDs.
+func TestGraceHandlerTenantKeyPrefix_MatchesServiceScope(t *testing.T) {
+	require.Equal(t, tenantScopedKeyID("tenant-a", ""), schedulerhandlers.TenantKeyPrefix("tenant-a"))
+}
+
 func TestSchedulerAdapter_TenantCannotTriggerOrRescheduleGraceJob(t *testing.T) {
 	a := realStorageSchedulerAdapter(t)
 	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
