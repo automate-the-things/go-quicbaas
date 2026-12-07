@@ -181,6 +181,128 @@ func TestProjectStore_UpdateRetriesALostSwapAndLands(t *testing.T) {
 	}
 }
 
+// renameBeforeReserveKV runs a second node's whole rename of the project to
+// the same new name just before this node reserves that name, so this node
+// finds the name already held by the project's ID — the other writer's
+// committed index entry — and its own swap then loses to the other's.
+type renameBeforeReserveKV struct {
+	qrdbsdk.AtomicKVStore
+
+	t         *testing.T
+	nameKey   string
+	newName   string
+	recordKey string
+	other     *projectStore
+	projectID string
+
+	mu        sync.Mutex
+	renamed   bool
+	lostSwaps int
+}
+
+func (k *renameBeforeReserveKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	k.mu.Lock()
+	first := key == k.nameKey && !k.renamed
+	k.renamed = k.renamed || first
+	k.mu.Unlock()
+	if first {
+		read, err := k.other.Get(ctx, settleTenant, k.projectID)
+		if err != nil {
+			k.t.Errorf("second node Get: %v", err)
+		} else {
+			read.Name = k.newName
+			if err := k.other.Update(ctx, read); err != nil {
+				k.t.Errorf("second node rename: %v", err)
+			}
+		}
+	}
+	return k.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (k *renameBeforeReserveKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	if err == nil && !swapped && key == k.recordKey {
+		k.mu.Lock()
+		k.lostSwaps++
+		k.mu.Unlock()
+	}
+	return swapped, err
+}
+
+// Two nodes rename one project to the same new name. The node whose swap
+// loses found the name already held by the project's ID — a reservation it
+// did not make — and must leave it: it is the winner's committed index entry.
+// Releasing it would leave a record named newName with no name hold, free for
+// another project to claim.
+func TestProjectStore_ConcurrentRenameToOneNameKeepsTheWinnersReservation(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	other, project := newSettleProjectStore(t, inner)
+	recordKey, err := projectRecordKey(settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("projectRecordKey: %v", err)
+	}
+	const newName = "renamed-by-both-nodes"
+	nameKey, err := projectNameIndexKey(settleTenant, newName)
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+	racing := &renameBeforeReserveKV{
+		AtomicKVStore: inner,
+		t:             t,
+		nameKey:       nameKey,
+		newName:       newName,
+		recordKey:     recordKey,
+		other:         other,
+		projectID:     project.ID,
+	}
+	store, ok := NewProjectStore(racing).(*projectStore)
+	if !ok {
+		t.Fatal("NewProjectStore returned an unexpected type")
+	}
+
+	read, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	renamed := *read
+	renamed.Name = newName
+	if err := store.Update(ctx, &renamed); err != nil {
+		t.Fatalf("rename racing the same rename on another node: %v", err)
+	}
+	if !racing.renamed {
+		t.Fatal("the second node never renamed the project")
+	}
+	if racing.lostSwaps != 1 {
+		t.Fatalf("lost record swaps = %d, want exactly one rename's swap to lose", racing.lostSwaps)
+	}
+
+	current, err := other.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if current.Name != newName {
+		t.Fatalf("name = %q, want %q", current.Name, newName)
+	}
+	held, err := inner.Get(ctx, nameKey)
+	if err != nil || string(held) != project.ID {
+		t.Fatalf("name index for %q = %q (err %v), want it held by %q", newName, held, err, project.ID)
+	}
+	byName, err := other.GetByName(ctx, settleTenant, newName)
+	if err != nil {
+		t.Fatalf("GetByName(%q): %v", newName, err)
+	}
+	if byName.ID != project.ID {
+		t.Fatalf("GetByName(%q) = %q, want %q", newName, byName.ID, project.ID)
+	}
+	intruder := newTestProject("proj-intruder", settleTenant, newName)
+	err = other.Create(ctx, intruder)
+	var exists *ProjectAlreadyExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("Create of a second project named %q = %v, want ProjectAlreadyExistsError", newName, err)
+	}
+}
+
 // changeBeforeSwapKV lets another node update the record once, just before
 // the first swap of the node under test, so that swap is lost and retried.
 type changeBeforeSwapKV struct {
