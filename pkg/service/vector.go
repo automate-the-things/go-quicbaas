@@ -415,38 +415,84 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 	return newIndex, nil
 }
 
-// loadIndexVectors pages through every vector stored in namespace, inserts
-// each distinct vector into index and returns how many it loaded. Paging
-// stops at a short page, or at a page that holds no vector not already
-// loaded, so a store that repeats vectors across pages cannot loop forever.
-// A scan or insert failure stops the load and is returned (wrapped with the
-// namespace or the vector ID); the caller must then not publish the index,
-// which holds only part of the namespace.
+// loadIndexVectors reads every vector stored in namespace, inserts each
+// distinct vector into index once and returns how many it loaded. It returns
+// only once the vectors loaded cover the namespace's stored count; a scan or
+// insert failure, a cancelled ctx, or a load still short of the count after
+// indexPassMaxRounds walks (IndexPassIncompleteError) is returned, and the
+// caller must then not publish the index, which holds only part of the
+// namespace.
 func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) (int, error) {
-	opts := &interfaces.VectorScanOptions{Limit: 1000, IncludeVectors: true}
+	opts := &interfaces.VectorScanOptions{Limit: indexPassPageSize, IncludeVectors: true}
 	loaded := make(map[uint64]struct{})
-	for offset := 0; ; {
-		opts.Offset = offset
-		page, err := v.storage.ScanNamespace(ctx, namespace, opts)
+	// The storage lists a namespace in no stable order (go-qrdb's list
+	// cursor is an offset into an unordered scan), so one walk of offset
+	// pages can skip a vector and repeat another. Each vector is inserted
+	// once, and walks repeat until the vectors loaded cover the count the
+	// storage reports after the walk; a load that cannot get there in
+	// indexPassMaxRounds walks fails, and its caller keeps the old index.
+	for round := 1; ; round++ {
+		info, err := v.storage.GetNamespaceInfo(ctx, namespace)
 		if err != nil {
-			return len(loaded), fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
+			return len(loaded), err
 		}
-		added := 0
-		for _, vec := range page {
-			if _, seen := loaded[vec.ID]; seen {
-				continue
-			}
-			if err := index.Insert(vec.ID, vec.Embedding); err != nil {
-				return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
-			}
-			loaded[vec.ID] = struct{}{}
-			added++
+		var stored uint64
+		if info != nil {
+			stored = info.VectorCount
 		}
-		offset += len(page)
-		if len(page) < opts.Limit || added == 0 {
+		if round > 1 && uint64(len(loaded)) >= stored {
 			return len(loaded), nil
 		}
+		if round > indexPassMaxRounds {
+			return len(loaded), &IndexPassIncompleteError{Namespace: namespace, Loaded: len(loaded), Stored: stored, Walks: indexPassMaxRounds}
+		}
+		for offset := 0; ; {
+			if err := ctx.Err(); err != nil {
+				return len(loaded), err
+			}
+			opts.Offset = offset
+			page, err := v.storage.ScanNamespace(ctx, namespace, opts)
+			if err != nil {
+				return len(loaded), fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
+			}
+			for _, vec := range page {
+				if _, seen := loaded[vec.ID]; seen {
+					continue
+				}
+				if err := index.Insert(vec.ID, vec.Embedding); err != nil {
+					return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
+				}
+				loaded[vec.ID] = struct{}{}
+			}
+			offset += len(page)
+			// A short page ends the walk; so does an offset past the count
+			// the walk began with, which bounds a storage that ignores the
+			// offset. Vectors inserted since are read by the next walk.
+			if len(page) < opts.Limit || uint64(offset) > stored {
+				break
+			}
+		}
 	}
+}
+
+// indexPassPageSize is the page loadIndexVectors reads, go-qrdb's largest.
+const indexPassPageSize = 1000
+
+// indexPassMaxRounds bounds the walks loadIndexVectors makes over a
+// namespace before it gives up and keeps the old index.
+const indexPassMaxRounds = 64
+
+// IndexPassIncompleteError reports an index load that could not read every
+// stored vector of a namespace; the index it built is not published.
+type IndexPassIncompleteError struct {
+	Namespace string
+	Loaded    int
+	Stored    uint64
+	Walks     int
+}
+
+func (e *IndexPassIncompleteError) Error() string {
+	return fmt.Sprintf("index load of namespace %q read %d of %d stored vectors in %d walks", e.Namespace, e.Loaded, e.Stored, e.Walks)
 }
 
 // =============================================================================
