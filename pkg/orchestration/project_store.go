@@ -384,7 +384,7 @@ func (s *projectStore) create(ctx context.Context, project *Project) error {
 	}
 
 	// STEP 2 — the name is the uniqueness decision, and the store makes it.
-	reserved, err := s.reserveName(ctx, nameKey, project)
+	reserved, _, err := s.reserveName(ctx, nameKey, project)
 	if err != nil {
 		return s.discardRecord(ctx, recordKey, err)
 	}
@@ -488,45 +488,56 @@ func (s *projectStore) guarded() error {
 // project's name to another, which is the direction this whole family is chosen
 // for. A guarded swap would dissolve it by letting the reservation carry
 // pending/committed state (go-qrdb#56).
-func (s *projectStore) reserveName(ctx context.Context, nameKey string, project *Project) (bool, error) {
+//
+// It returns two answers. reserved reports that nameKey now names this
+// project. fresh reports that THIS call wrote the entry (a successful
+// PutIfAbsent, first try or after healing); it is false when the key already
+// named this project, a reservation another writer made for it — typically a
+// concurrent rename of the same project on another node whose swap has
+// already landed. Only a fresh reservation is this call's to give back: a
+// caller that releases a reservation it did not create can delete another
+// writer's committed index entry and leave the record with no name hold.
+func (s *projectStore) reserveName(ctx context.Context, nameKey string, project *Project) (reserved, fresh bool, err error) {
 	claimed, err := s.creator.PutIfAbsent(ctx, nameKey, []byte(project.ID))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
 	}
 	if claimed {
-		return true, nil
+		return true, true, nil
 	}
 
 	holder, err := s.nameOwner(ctx, nameKey)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if holder == "" || holder == project.ID {
-		return holder == project.ID, nil
+		// Already held for this project by another writer: reserved, but
+		// not fresh, so this call must never release it.
+		return holder == project.ID, false, nil
 	}
 
 	abandoned, err := s.reservationAbandoned(ctx, project.TenantID, holder)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !abandoned {
-		return false, nil
+		return false, false, nil
 	}
 
 	// Both halves guarded: the delete removes only the exact reservation this
 	// caller observed, and the re-claim cannot overwrite whatever replaced it.
 	removed, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(holder))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to clear an abandoned project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to clear an abandoned project name: " + err.Error()}
 	}
 	if !removed {
-		return false, nil
+		return false, false, nil
 	}
 	claimed, err = s.creator.PutIfAbsent(ctx, nameKey, []byte(project.ID))
 	if err != nil {
-		return false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
 	}
-	return claimed, nil
+	return claimed, claimed, nil
 }
 
 // reservationAbandoned reports whether a reservation names a project with no
@@ -811,7 +822,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	unlockName := s.nameMu.lock(nameScope)
 	defer unlockName()
 
-	reserved, reserveErr := s.reserveName(ctx, newNameKey, project)
+	reserved, fresh, reserveErr := s.reserveName(ctx, newNameKey, project)
 	if reserveErr != nil {
 		return false, reserveErr
 	}
@@ -820,12 +831,23 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	}
 	swapped, err := s.swapRecord(ctx, recordKey, expected, project)
 	if err != nil {
+		if !fresh {
+			return false, err
+		}
 		return false, s.releaseNameReservation(ctx, newNameKey, project.ID, err)
 	}
 	if !swapped {
 		// Another writer changed the record after update read it. Release the
-		// new name so the record still answers only to its stored name; the
-		// next round reloads and reserves again if the rename still applies.
+		// new name only if THIS call reserved it, so the record still answers
+		// only to its stored name; the next round reloads and reserves again
+		// if the rename still applies. A reservation that already named this
+		// project belongs to another writer — typically a concurrent rename to
+		// the same name whose swap is the one that landed — and is that
+		// record's committed index entry: deleting it would leave a record
+		// named newName with no name hold, free for another project to claim.
+		if !fresh {
+			return false, nil
+		}
 		if _, err := s.deleter.CompareAndDelete(ctx, newNameKey, []byte(project.ID)); err != nil {
 			return false, &ProjectStoreError{Message: "failed to release project name after a lost update: " + err.Error()}
 		}
