@@ -297,12 +297,10 @@ func (k *kmsServiceImpl) checkBaseKeyPolicy(ctx context.Context, subject interfa
 // key does not exist, at any depth of the error chain.
 func isKeyNotFoundError(err error) bool {
 	for e := err; e != nil; e = stderrors.Unwrap(e) {
-		if qe, ok := e.(*errors.QBError); ok {
-			if qe.Code == errors.ErrNotFound {
-				return true
-			}
-			continue
-		}
+		// IsNotFound finds the first *errors.QBError at or below e with
+		// errors.As: when e is itself a QBError that is e, so a QBError
+		// that is not ErrNotFound does not end the walk and a deeper one
+		// still counts.
 		if errors.IsNotFound(e) {
 			return true
 		}
