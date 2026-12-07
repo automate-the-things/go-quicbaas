@@ -35,6 +35,7 @@ import {
   type Page,
 } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
@@ -360,6 +361,62 @@ function withoutRefreshCredential(state: StorageState): StorageState {
   };
 }
 
+/**
+ * Leave the factory tenant's barrier on the scratch daemon initialized and
+ * unsealed (the barrier is tenant-scoped; the system tenant is refused it), as an operator
+ * does after first boot: POST /api/v1/barrier/initialize with a fresh secret,
+ * then POST /api/v1/barrier/unseal with it if the barrier is still sealed. The
+ * secret is kept beside the auth state so a re-run against the same daemon can
+ * unseal it again. Only the scratch daemon is touched; a live node is the
+ * operator's.
+ */
+async function ensureBarrierUnsealed(tenantAccessToken: string): Promise<void> {
+  const base = `${serverBase()}/api/v1/barrier`;
+  const headers = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Authorization: `Bearer ${tenantAccessToken}`,
+  };
+  const status = async (): Promise<{ sealed?: boolean; initialized_at?: string }> => {
+    const resp = await fetch(`${base}/status`, { headers });
+    const text = await resp.text().catch(() => '');
+    if (!resp.ok) throw new Error(`barrier status: HTTP ${resp.status}: ${text}`);
+    return JSON.parse(text) as { sealed?: boolean; initialized_at?: string };
+  };
+  const post = async (path: string, secret: string): Promise<void> => {
+    const resp = await fetch(`${base}/${path}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ secret }),
+    });
+    if (!resp.ok) {
+      const text = await resp.text().catch(() => '');
+      throw new Error(`barrier ${path}: HTTP ${resp.status}: ${text}`);
+    }
+  };
+
+  let st = await status();
+  if (!st.sealed) return;
+
+  mkdirSync(AUTH_DIR, { recursive: true });
+  const secretPath = resolve(AUTH_DIR, 'barrier-secret.b64');
+  let secret: string;
+  if (!st.initialized_at) {
+    secret = randomBytes(32).toString('base64');
+    writeFileSync(secretPath, secret, { mode: 0o600 });
+    await post('initialize', secret);
+    st = await status();
+    if (!st.sealed) return;
+  } else if (existsSync(secretPath)) {
+    secret = readFileSync(secretPath, 'utf8').trim();
+  } else {
+    throw new Error('barrier is initialized and sealed, and this run holds no secret to unseal it');
+  }
+  await post('unseal', secret);
+  st = await status();
+  if (st.sealed) throw new Error('barrier still reports sealed after unseal');
+}
+
 export default async function globalSetup(_config: FullConfig): Promise<void> {
   const baseURL = uiBaseURL();
   const live = readLiveTenantConfig();
@@ -428,6 +485,8 @@ export default async function globalSetup(_config: FullConfig): Promise<void> {
     // principal, so the factory session is a copy of the one just saved.
     if (live === null) {
       const factory = await provisionFactoryPrincipal(tokens.access_token);
+      // The barrier is tenant-scoped: the system tenant is refused it.
+      await ensureBarrierUnsealed(factory.access_token);
       await saveFactoryPrincipal(browser, { ignoreHTTPSErrors: true }, baseURL, factory);
       // eslint-disable-next-line no-console
       console.log(`[global-setup] factory session ready for tenant ${factory.tenant}`);
