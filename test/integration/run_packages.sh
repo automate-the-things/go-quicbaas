@@ -30,6 +30,20 @@ flag_takes_value() {
 	return 1
 }
 
+# flags_have_run reports whether the go test flags $1 hold a -run.
+flags_have_run() {
+	# shellcheck disable=SC2086 # the flags are split into tokens on spaces.
+	for token in $1; do
+		case $token in
+		-run | -run=* | --run | --run=* | -test.run | -test.run=*) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+# here is this script's directory: shard_packages.sh sits next to it.
+here=$(dirname "$0")
+
 if [ "${1:-}" = --filter ]; then
 	[ $# -eq 4 ] || usage
 	log=$2
@@ -91,6 +105,15 @@ IAM_PACKAGE_KILL_TIMEOUT=${IAM_PACKAGE_KILL_TIMEOUT:-31m}
 # The kill limit stays one minute above it.
 CLI_PACKAGE_TIMEOUT=${CLI_PACKAGE_TIMEOUT:-60m}
 CLI_PACKAGE_KILL_TIMEOUT=${CLI_PACKAGE_KILL_TIMEOUT:-61m}
+# CLI_TEST_LIMIT_SECONDS bounds each top-level test of the cli package, apart
+# from the package limit above: without it a test that blocks costs the whole
+# hour and is named only in Go's timeout panic. The slowest cli top-level test
+# in recent runs took 186 s (TestAgentErrors, on a runner where each tenant
+# setup took 12 s), so 480 s (8m) is about 2.5 times that. The watchdog polls
+# the log every TEST_WATCH_POLL_SECONDS, so a hung test is stopped within
+# 480 s + 15 s. Other packages have no per-test limit (0 means off).
+CLI_TEST_LIMIT_SECONDS=${CLI_TEST_LIMIT_SECONDS:-480}
+TEST_WATCH_POLL_SECONDS=${TEST_WATCH_POLL_SECONDS:-15}
 # CLUSTER_PACKAGE_TIMEOUT is the cluster package's own limit. Its length is
 # legitimate, not a hang: on main e2a3ed26 the 34 top-level tests before
 # TestDataPersistence passed in 588 s (TestClusterConsistency 202 s,
@@ -133,6 +156,56 @@ else
 	echo "prebuild of $# test binaries failed (exit $build_rc) after ${build_seconds}s" | tee -a "$log"
 	overall=1
 fi
+# QUICBAAS_PREBUILD_ONLY=1: the Makefile's background pre-build fills the
+# shared build cache while the cluster starts and runs no package (#3002).
+if [ "${QUICBAAS_PREBUILD_ONLY:-}" = 1 ]; then exit "$build_rc"; fi
+
+# watch_tests PID PKG OFFSET LIMIT stops package PKG's run, PID, when one of
+# its top-level tests has run LIMIT seconds or more. It reads the package's
+# go test -v output from byte OFFSET of the log: the current test is the last
+# column-0 "=== RUN   TestName" line (a subtest name has a "/"), and nothing
+# runs once that test has its column-0 "--- PASS|FAIL|SKIP: TestName (" line.
+# The time counts from the poll that first saw the test. On the limit it
+# names the test and sends SIGQUIT to PID, the timeout process: GNU timeout
+# forwards it to the command and its process group, so the test binary prints
+# every goroutine's stack (the hung test's among them) and exits, and go test
+# reports the package FAIL. If PID is still alive 30 s later it gets SIGTERM.
+# Every sleep writes to /dev/null, so a killed watcher's sleep never holds
+# the tee pipe open.
+watch_tests() {
+	w_pid=$1
+	w_pkg=$2
+	w_offset=$3
+	w_limit=$4
+	w_name=
+	w_since=0
+	while kill -0 "$w_pid" 2>/dev/null; do
+		sleep "$TEST_WATCH_POLL_SECONDS" >/dev/null 2>&1
+		w_cur=$(tail -c +$((w_offset + 1)) "$log" 2>/dev/null |
+			sed -n 's/^=== RUN   \(Test[A-Za-z0-9_]*\)$/\1/p' | tail -n 1)
+		if [ -n "$w_cur" ] && tail -c +$((w_offset + 1)) "$log" 2>/dev/null |
+			grep -Eq "^--- (PASS|FAIL|SKIP): $w_cur \("; then
+			w_cur=
+		fi
+		if [ "$w_cur" != "$w_name" ]; then
+			w_name=$w_cur
+			w_since=$(date +%s)
+			continue
+		fi
+		[ -n "$w_name" ] || continue
+		w_ran=$(($(date +%s) - w_since))
+		if [ "$w_ran" -ge "$w_limit" ]; then
+			echo "run_packages: test $w_name in $w_pkg has run ${w_ran}s, past the per-test limit of ${w_limit}s; sending SIGQUIT for a goroutine dump"
+			kill -QUIT "$w_pid" 2>/dev/null
+			sleep 30 >/dev/null 2>&1
+			if kill -0 "$w_pid" 2>/dev/null; then
+				kill -TERM "$w_pid" 2>/dev/null
+			fi
+			return 0
+		fi
+	done
+	return 0
+}
 
 remaining=$#
 for pkg in "$@"; do
@@ -140,6 +213,9 @@ for pkg in "$@"; do
 	start=$(date +%s)
 	pkg_timeout=$PACKAGE_TIMEOUT
 	pkg_kill_timeout=$PACKAGE_KILL_TIMEOUT
+	pkg_test_limit=0
+	pkg_flags=$flags
+	pkg_error=
 	case "$pkg" in
 	*/integration/iam | */integration/iam/ | */integration/iam/...)
 		pkg_timeout=$IAM_PACKAGE_TIMEOUT
@@ -148,18 +224,58 @@ for pkg in "$@"; do
 	*/integration/cli | */integration/cli/ | */integration/cli/...)
 		pkg_timeout=$CLI_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLI_PACKAGE_KILL_TIMEOUT
+		pkg_test_limit=$CLI_TEST_LIMIT_SECONDS
+		# A cli-N shard runs only the Test funcs of its own files, unless
+		# FLAGS already holds a -run (filter mode, Phase 2b).
+		case "${QUICBAAS_TEST_SHARD:-}" in
+		cli-*)
+			if ! flags_have_run "$flags"; then
+				if shard_run=$(sh "$here/shard_packages.sh" --run "$QUICBAAS_TEST_SHARD") &&
+					[ -n "$shard_run" ]; then
+					pkg_flags="$flags -run $shard_run"
+				else
+					pkg_error="shard_packages.sh --run $QUICBAAS_TEST_SHARD printed no -run pattern"
+				fi
+			fi
+			;;
+		esac
 		;;
 	*/integration/cluster | */integration/cluster/ | */integration/cluster/...)
 		pkg_timeout=$CLUSTER_PACKAGE_TIMEOUT
 		pkg_kill_timeout=$CLUSTER_PACKAGE_KILL_TIMEOUT
 		;;
 	esac
-	# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
-	{
-		timeout --kill-after=30s "$pkg_kill_timeout" \
-			go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $flags "$pkg"
-		echo $? >"$status_file"
-	} 2>&1 | tee -a "$log"
+	offset=0
+	if [ "$pkg_test_limit" -gt 0 ] && [ -f "$log" ]; then
+		offset=$(wc -c <"$log" | tr -d ' ')
+	fi
+	if [ -n "$pkg_error" ]; then
+		# Never run the whole cli package in place of a shard's tests.
+		echo "run_packages: $pkg_error; $pkg not run" | tee -a "$log"
+		echo 1 >"$status_file"
+	else
+		# shellcheck disable=SC2086 # FLAGS is split into separate go test flags.
+		{
+			if [ "$pkg_test_limit" -gt 0 ]; then
+				# The watched package runs in the background so watch_tests can
+				# signal its timeout process. (The shell test's stub timeout
+				# execs, so there the pid is the stubbed command itself.)
+				timeout --kill-after=30s "$pkg_kill_timeout" \
+					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg" &
+				pid=$!
+				watch_tests "$pid" "$pkg" "$offset" "$pkg_test_limit" &
+				watcher=$!
+				wait "$pid"
+				echo $? >"$status_file"
+				kill "$watcher" 2>/dev/null || true
+				wait "$watcher" 2>/dev/null || true
+			else
+				timeout --kill-after=30s "$pkg_kill_timeout" \
+					go test -v -p 1 -tags "$tags" -timeout "$pkg_timeout" $pkg_flags "$pkg"
+				echo $? >"$status_file"
+			fi
+		} 2>&1 | tee -a "$log"
+	fi
 	read -r rc <"$status_file"
 	seconds=$(($(date +%s) - start))
 
