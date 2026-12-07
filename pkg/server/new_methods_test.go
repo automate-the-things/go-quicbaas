@@ -672,28 +672,16 @@ func (m *mockSealManager) Initialize(_ context.Context, _, _ int) (interface{}, 
 	return nil, nil
 }
 
-func (m *mockSealManager) Unseal(_ context.Context, _ []byte) (interface{}, error) {
-	return nil, nil
-}
-
 func (m *mockSealManager) Seal(_ context.Context) error {
 	return nil
 }
 
-func (m *mockSealManager) Rekey(_ context.Context, _, _ int) (interface{}, error) {
-	return nil, nil
-}
-
-func (m *mockSealManager) GenerateRecoveryKeys(_ context.Context, _, _ int) ([][]byte, error) {
+func (m *mockSealManager) GenerateRecoveryKeys(_ context.Context, _ int) ([][]byte, error) {
 	return nil, nil
 }
 
 func (m *mockSealManager) DeleteRecoveryKeys(_ context.Context) error {
 	return nil
-}
-
-func (m *mockSealManager) GenerateRootToken(_ context.Context, _ string, _ [][]byte) (string, error) {
-	return "", nil
 }
 
 func (m *mockSealManager) RotateRootKey(_ context.Context) error {

@@ -53,22 +53,13 @@ func (n *noopSealManager) IsInitialized() bool { return false }
 func (n *noopSealManager) Initialize(_ context.Context, _ int, _ int) (interface{}, error) {
 	return nil, nil
 }
-func (n *noopSealManager) Unseal(_ context.Context, _ []byte) (interface{}, error) {
-	return map[string]any{"sealed": true, "progress": 0, "threshold": 0}, nil
-}
 func (n *noopSealManager) Seal(_ context.Context) error { return nil }
-func (n *noopSealManager) Rekey(_ context.Context, _ int, _ int) (interface{}, error) {
-	return nil, nil
-}
-func (n *noopSealManager) GenerateRecoveryKeys(_ context.Context, _, _ int) ([][]byte, error) {
+func (n *noopSealManager) GenerateRecoveryKeys(_ context.Context, _ int) ([][]byte, error) {
 	return nil, nil
 }
 func (n *noopSealManager) DeleteRecoveryKeys(_ context.Context) error { return nil }
-func (n *noopSealManager) GenerateRootToken(_ context.Context, _ string, _ [][]byte) (string, error) {
-	return "", nil
-}
-func (n *noopSealManager) RotateRootKey(_ context.Context) error { return nil }
-func (n *noopSealManager) Close() error                          { return nil }
+func (n *noopSealManager) RotateRootKey(_ context.Context) error      { return nil }
+func (n *noopSealManager) Close() error                               { return nil }
 
 var _ interfaces.BarrierManager = (*noopSealManager)(nil)
 

@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -200,7 +201,7 @@ func (m *Manager) Initialize(ctx context.Context, shares, threshold int) (interf
 		TotalShares: shares,
 	})
 
-	if _, err := m.barrier.InitializeShamir(ctx, qrdbsdk.Credentials{}); err != nil {
+	if _, err := m.barrier.InitializeShamir(ctx, seal.FactorPolicyDesignated); err != nil {
 		return nil, err
 	}
 
@@ -221,67 +222,23 @@ func (m *Manager) Initialize(ctx context.Context, shares, threshold int) (interf
 	}, nil
 }
 
-// Unseal submits a single Shamir share toward the quorum threshold and
-// returns a *service.UnsealResponse with progress information.
-func (m *Manager) Unseal(ctx context.Context, share []byte) (interface{}, error) {
-	progress, err := m.barrier.UnsealWithShare(ctx, string(share))
-	if err != nil {
-		return nil, err
-	}
-
-	return &service.UnsealResponse{
-		Sealed:         m.barrier.IsSealed(),
-		SharesProvided: progress.Submitted,
-		Threshold:      progress.Required,
-		Timestamp:      time.Now(),
-	}, nil
-}
-
 // Seal re-seals the barrier, clearing cryptographic material from memory.
 func (m *Manager) Seal(_ context.Context) error {
 	m.logger.Info("Sealing barrier")
 	return m.barrier.Seal()
 }
 
-// Rekey generates new Shamir shares with potentially different parameters
-// and returns a *service.RekeyResponse. New share material is never
-// returned (qrdb share-free contract): shares are sealed to enrolled
-// Security Officers and claimed via the share-claim flow. If shares or
-// threshold are zero, the values from the manager's Config are used.
-func (m *Manager) Rekey(ctx context.Context, shares, threshold int) (interface{}, error) {
-	if threshold <= 0 {
-		threshold = m.config.Threshold
-	}
-	if shares <= 0 {
-		shares = m.config.TotalShares
-	}
-
-	if _, err := m.barrier.Rekey(ctx, threshold, shares); err != nil {
+// GenerateRecoveryKeys generates the recovery key via the underlying barrier,
+// split threshold-of-N to the holders enrolled in the recovery domain (N is
+// the number of enrolled recovery holders). Recovery share material is never
+// returned (qrdb share-free contract): shares are sealed to the enrolled
+// recovery holders, so the returned slice is always empty.
+func (m *Manager) GenerateRecoveryKeys(ctx context.Context, threshold int) ([][]byte, error) {
+	if _, err := m.barrier.GenerateRecoveryKeys(ctx, threshold, seal.FactorPolicyDesignated); err != nil {
 		return nil, err
 	}
 
-	m.config.Threshold = threshold
-	m.config.TotalShares = shares
-	newVersion := m.version.Add(1)
-
-	m.logger.Infof("Rekeyed barrier with threshold=%d, total=%d", threshold, shares)
-
-	return &service.RekeyResponse{
-		Version:   newVersion,
-		Timestamp: time.Now(),
-	}, nil
-}
-
-// GenerateRecoveryKeys generates Shamir recovery shares via the underlying
-// barrier. Recovery share material is never returned (qrdb share-free
-// contract): shares are sealed to enrolled recovery officers and claimed
-// via the recovery share-claim flow, so the returned slice is always empty.
-func (m *Manager) GenerateRecoveryKeys(ctx context.Context, threshold, totalKeys int) ([][]byte, error) {
-	if _, err := m.barrier.GenerateRecoveryKeys(ctx, threshold, totalKeys); err != nil {
-		return nil, err
-	}
-
-	m.logger.Infof("Generated %d recovery keys with threshold %d", totalKeys, threshold)
+	m.logger.Infof("Generated recovery keys with threshold %d", threshold)
 	return [][]byte{}, nil
 }
 
@@ -299,26 +256,6 @@ func (m *Manager) DeleteRecoveryKeys(ctx context.Context) error {
 		return err
 	}
 	return nil
-}
-
-// GenerateRootToken generates a root token by proving knowledge of the
-// master key through shares. The strategy parameter selects between
-// "recovery_keys" and "shamir_shares".
-func (m *Manager) GenerateRootToken(ctx context.Context, strategy string, shares [][]byte) (string, error) {
-	if strategy != StrategyRecoveryKeys && strategy != StrategyShamirShares {
-		return "", &InvalidStrategyError{Strategy: strategy}
-	}
-
-	shareStrings := make([]string, len(shares))
-	for i, s := range shares {
-		shareStrings[i] = string(s)
-	}
-
-	tok, err := m.barrier.GenerateRootToken(ctx, shareStrings)
-	if err != nil {
-		return "", err
-	}
-	return tok.Token, nil
 }
 
 // RotateRootKey rotates the root encryption key. The current qrdb barrier

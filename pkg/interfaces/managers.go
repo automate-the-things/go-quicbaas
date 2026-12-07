@@ -327,31 +327,18 @@ type BarrierManager interface {
 	// must drive an explicit unseal flow.
 	Initialize(ctx context.Context, shares, threshold int) (interface{}, error)
 
-	// Unseal submits a key share toward the quorum threshold and returns
-	// progress information.
-	Unseal(ctx context.Context, share []byte) (interface{}, error)
-
 	// Seal re-seals the barrier, clearing the master key from memory.
 	Seal(ctx context.Context) error
 
-	// Rekey generates new key shares with potentially different parameters.
-	// Requires the barrier to be unsealed.
-	Rekey(ctx context.Context, shares, threshold int) (interface{}, error)
-
-	// GenerateRecoveryKeys generates new recovery keys using Shamir secret
-	// sharing. Recovery keys provide an emergency unseal path if the
-	// primary key shares are lost. threshold is the minimum keys needed
-	// and totalKeys is the total number of recovery keys to generate.
-	GenerateRecoveryKeys(ctx context.Context, threshold, totalKeys int) ([][]byte, error)
+	// GenerateRecoveryKeys generates the recovery key, split
+	// threshold-of-N to the holders enrolled in the recovery domain. Recovery
+	// keys provide an emergency unseal path if the primary key shares are
+	// lost.
+	GenerateRecoveryKeys(ctx context.Context, threshold int) ([][]byte, error)
 
 	// DeleteRecoveryKeys removes all stored recovery key metadata. This is
 	// a destructive operation that cannot be undone.
 	DeleteRecoveryKeys(ctx context.Context) error
-
-	// GenerateRootToken derives a new root token by proving knowledge of
-	// the master key through key shares. strategy selects between
-	// "recovery_keys" and "shamir_shares".
-	GenerateRootToken(ctx context.Context, strategy string, shares [][]byte) (string, error)
 
 	// RotateRootKey rotates the root encryption key used to protect master
 	// key shares. Returns an error if the underlying barrier does not
