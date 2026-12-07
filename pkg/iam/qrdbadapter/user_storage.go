@@ -135,8 +135,13 @@ func (s *QRDBUserStorage) CreateUser(ctx context.Context, u *iam.User) error {
 	// retry would then collide with its own email and username. The create has
 	// to be all or nothing from outside.
 	if err := s.finishCreate(ctx, svc, u, core, created.ID); err != nil {
-		s.compensateCreate(ctx, svc, tenantOf(u), created.ID)
+		delErr := s.compensateCreate(ctx, svc, tenantOf(u), created.ID)
 		u.ID = 0
+		if delErr != nil {
+			// The record may survive and a replay would collide with it:
+			// the error names it and is terminal.
+			return &iam.UserRollbackError{TenantID: tenantOf(u), UserID: created.ID, Cause: err, Rollback: delErr}
+		}
 		return err
 	}
 	return nil
@@ -165,16 +170,17 @@ func (s *QRDBUserStorage) finishCreate(
 
 // compensateCreate undoes a create that could not be finished.
 //
-// Its own errors are deliberately dropped: the caller is already being told the
-// create failed, and a cleanup failure must not replace the reason it failed.
+// It returns the deletion's error. The caller keeps the reason the create
+// failed as the cause and carries a cleanup failure beside it in an
+// *iam.UserRollbackError, since the record may then survive.
 func (s *QRDBUserStorage) compensateCreate(
 	ctx context.Context,
 	svc qrdbsdk.UserServicer,
 	tenantID string,
 	id uint64,
-) {
+) error {
 	tctx := qrdbsdk.ContextWithTenant(ctx, tenantID)
-	_ = svc.DeleteUser(tctx, id)
+	return svc.DeleteUser(tctx, id)
 }
 
 // tenantOf returns the tenant a user record belongs to.
@@ -417,6 +423,17 @@ func mapQRDBUserError(op string, err error) error {
 	}
 	if isQRDBUserNotFound(err) {
 		return iam.ErrUserNotFound
+	}
+	// A deleted tenant's id is retired: qrdb's store resolver refuses to route
+	// it, so every user lookup that lands there (a read through the URL's
+	// tenant, or a global id whose owning tenant was deleted) fails with
+	// TenantDeletedError. That is an answer, not a server fault: the tenant and
+	// everything in it are gone. Without this branch it was wrapped as an
+	// internal error, and reading a user of a deleted tenant answered 500
+	// instead of 404. Not-found grants nothing, so the mapping is fail-safe.
+	var tenantDeleted *qrdbsdk.TenantDeletedError
+	if errors.As(err, &tenantDeleted) {
+		return iam.ErrTenantNotFound
 	}
 	// The email index is tenant-unique in the STORE, so a duplicate can arrive
 	// here even though IdentityStore checked first: two concurrent creates both

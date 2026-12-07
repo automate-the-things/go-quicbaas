@@ -10,6 +10,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 ## Complete
 - **cache** — L1 in-memory cache with optional L2 Redis — release 1.0.0 — done
 - **credentials** — versioned named-credential rotation — release 0.8.0-alpha — done
+- **embeddings** — re-export of go-qrdb's embedding service (`EmbeddingClient`) through `sdk/go` — [#2506](../../pulls/2506) — done
 - **messaging** — channel pub/sub, delta publishing and deduplication — release 1.0.0 — done
 - **observability** — health, readiness, metrics, logging and tracing — release 0.8.0-alpha — done
 - **ollama** — the Ollama client and embedding provider — releases 0.13.0-alpha and 1.0.0 — done
@@ -36,6 +37,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **secrets** — rotation policies are performed, not only stored — DC: [#723](../../issues/723) — blocked: see issue
 - **security-hardening** — the scoped FIPS gate runs on push; webhook fixtures use FIPS-strength HMAC keys — DC: [#769](../../issues/769), [#524](../../issues/524) — blocked: see issue
 - **release-readiness** — no private host, path or lab value in the published tree; docs meet the handbook rules; CI mounts no host Docker socket — DC: [#1130](../../issues/1130), [#1258](../../issues/1258), [#1168](../../issues/1168) — open
+- **maintenance** — the standing maintenance row: dependency updates and CI configuration, never gating a release date (owner ruling 1234) — [#2713](../../issues/2713) — standing
 - **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools (owner ruling 1234) — [#2715](../../issues/2715)
 
 ## Next
@@ -45,11 +47,11 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **bootstrap** — first-boot re-entry delivers the admin credential — DC: [#64](../../issues/64) — open
 - **cluster** — no hardcoded bind, advertise or upstream addresses — DC: [#185](../../issues/185) — open
 - **codec** — the unused own codec package is removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
+- **daemon-rest-plane-authentication-and-authorisation** — go-trusted-platform's daemon REST plane authenticates and authorises with go-quicbaas IAM, JWT, WebAuthn, PIV, mTLS and RBAC/ABAC through `sdk/go`, with no auth model of its own; non-system tenant login through the SDK — [docs/SPEC.md](docs/SPEC.md) — open
 - **data-encryption-keys** — re-export go-qrdb's DEK service; the own DEK store is removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
 - **data-services** — the own data clients and the second store beside the qrdb node are removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
 - **deployment** — every node runs one go-quicbaas tag; formation, smoke and failover pass with a re-runnable suite — [milestone 32](../../milestone/32) — done
 - **desktop-gui** — the Prompts page in the web UI — DC: [#806](../../issues/806) — blocked: see issue
-- **embeddings** — re-export go-qrdb's embedding service; the own embedding service is removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
 - **go-sdk** — admin FIDO2 / PIV factor enrollment published in the SDK — DC: [#378](../../issues/378) — open
 - **kms** — re-export go-xkms KMS; the own key store and backend router are removed — [#1321](../../pulls/1321) — blocked: held for the owner's word
 - **multi-tenancy** — `tenant barrier unseal-share` takes its share off argv — DC: [#488](../../issues/488) — blocked: see issue
@@ -72,11 +74,17 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **service-policy** — policy as signed data with one Go engine — DC: [#1347](../../issues/1347) — blocked: see issue
 - **transparency-log** — go-quicbaas's records appended to go-xkms's transparency log through `sdk/go` — DC: [#1341](../../issues/1341) — blocked: waits on go-xkms's transparency log
 - **release-signing-key** — the tenant release signing key as the default signer of images and CoRIM, with a key named per repository, re-exported through `sdk/go` — DC: [#1834](../../issues/1834) — blocked: waits on go-xkms#1697
+- **devices** — the go-xkms device permission family and the tenant-scoped paired-device registry re-exported through the mounted xkms module; no device permission or registry of go-quicbaas's own — [docs/SPEC.md](docs/SPEC.md) — blocked: code lands after the release candidate
 
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open
 - **websocket** — the WebSocket server mounted on a listener — [docs/websocket/api.md](docs/websocket/api.md) — open
-- **tenant-agent** — a QuicBaaS tenant agent replaces the Company Agent — [milestone 33](../../milestone/33) — open
+- **tenant-agent** — a Tenant Agent: a tenant-level agent that works as the coordinator for its tenant; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 33](../../milestone/33) — open
+- **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — open
+- **agents** — users create their own agents, any name, each with its account and model — [#2471](../../issues/2471) — open
+- **project-agents** — a new software-factory project chooses its agents and accounts, reusing an existing agent or creating a project-specific one — [#2472](../../issues/2472) — open
+- **agent-sessions** — session-only options at session start: reasoning effort, context window size and similar — [#2473](../../issues/2473) — open
+- **ai-native-sdlc** — the AI-native SDLC built in: managed settings, OpenTelemetry session export, weekly security scans and a first responder, notifying over Signal (preferred) and Slack — [#2463](../../issues/2463) — open
 
 ## Dependencies
 - Up, pinned to release tags (`make check-library-pins`): go-xkms v0.49.0-alpha (the release without a firmware dependency is needed, [#1185](../../issues/1185)), go-qrdb v0.30.1-alpha, go-quicraft v0.15.0-alpha (indirect), go-signal v0.2.0-alpha (a `pkg/*` import), go-libsignal v0.2.0-alpha, go-objstore v0.3.0-alpha (a direct require: go-objstore owns all object storage and go-quicbaas re-exports it; buckets and multipart wait on go-objstore #89 and #90), go-enclave v0.6.1-alpha, go-auth v0.4.0-alpha, go-codec v1.4.0; the latest go-qrdb and go-xkms, embedded and remote: [#2370](../../issues/2370). Down: go-trusted-platform and go-recountly

@@ -360,6 +360,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	if s.promptSeeder != nil {
 		tenantManager.SetPromptSeeder(s.promptSeeder)
 	}
+	// Tell the server's created-hooks after every new tenant (its defaults).
+	tenantManager.AddCreatedObserver(&s.tenantCreatedHooks)
 
 	// Create policy cache and engine
 	policyCache := iam.NewPolicyCache(&iam.CacheConfig{
@@ -411,10 +413,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// idempotently constructed here in case IAM init runs before the qrdb
 	// node wiring populates it (unifiedModuleServerOptions,
 	// qrdb_node.go) — both paths share the exact same sink instance.
-	if s.qrdbAuditSink == nil {
-		s.qrdbAuditSink = s.newQRDBAuditSink()
-	}
-	auditLogger := NewNodeAuditLogger(s.qrdbAuditSink)
+	auditLogger := NewNodeAuditLogger(s.ensureQRDBAuditSink())
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
@@ -499,8 +498,9 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	}
 
 	// Create MFA manager with in-memory storage
+	mfaStorage := iam.NewBackendMFAStorage(iamKV, tenantManager)
 	mfaManager, err := iam.NewMFAManager(
-		iam.WithMFAStorage(iam.NewBackendMFAStorage(iamKV, tenantManager)),
+		iam.WithMFAStorage(mfaStorage),
 		// Route to the qrdb-backed user store (not backendStorage): users live in
 		// qrdb, so MFA enrollment must consult the same store login resolves
 		// against. Wiring backendStorage here would consult an empty store.
@@ -680,10 +680,34 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// erased them: a stored credential is personal data, and it would go on
 		// to block the next account issued that address (go-quicbaas#273).
 		WebAuthnCredentials: webauthnReaper,
-	})
+	}, iam.WithDefaultDeletionGracePeriodDays(s.config.IAM.GDPR.DeletionGracePeriodDays))
 	if err != nil {
 		return nil, &IAMComponentInitError{Component: "GDPR manager", Cause: err}
 	}
+
+	// The federated link guard refuses a link to the tenant owner, to an
+	// account whose roles carry an administrative permission, and to an
+	// account with a second factor. A nil lister means this node cannot read
+	// WebAuthn credentials, and the guard then refuses every link. Promote
+	// only a non-nil manager to the interface, as for the reaper above.
+	// qrdb's user-factor store comes up independently of IAM, so the guard
+	// resolves it on every check and refuses the link while it is absent.
+	var linkLister iam.WebAuthnCredentialLister
+	if webauthnMgr != nil {
+		linkLister = webauthnMgr
+	}
+	linkGuard := iam.NewLinkTargetGuard(iam.LinkTargetGuardConfig{
+		Users:     userStorage,
+		RoleNames: qrdbadapter.WrapRole(identityStore),
+		Roles:     identityStore,
+		MFA:       mfaStorage,
+		WebAuthn:  linkLister,
+		Factors: func() qrdbsdk.ActiveFactorChecker {
+			c, _ := s.GetQRDBUserAuthFactorServicer().(qrdbsdk.ActiveFactorChecker)
+			return c
+		},
+		Admins: linkGuardAdmins(adminManager),
+	})
 
 	// Create federation manager
 	var fedMgr iam.FederationManager
@@ -699,6 +723,7 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		// bootstrap admin exists. The AdminManager (built above) satisfies the
 		// AdminPresenceChecker via HasAdmin.
 		iam.WithFederationBootstrapGate(adminManager),
+		iam.WithFederationLinkTargetGuard(linkGuard),
 	)
 	if err != nil {
 		s.logger.WithError(err).Warn("Failed to create federation manager, federation features will be unavailable")
@@ -1170,6 +1195,16 @@ func hasSystemAdministrator(ctx context.Context, c *iamComponents, assignments [
 		return false, &FirstBootBootstrapError{Op: "verify bootstrap administrator", Cause: lookupErr}
 	}
 	return false, nil
+}
+
+// linkGuardAdmins hands the link guard the admin-assignment lister. A nil
+// manager stays a nil interface, so the guard fails closed instead of
+// calling a nil pointer.
+func linkGuardAdmins(m *iam.AdminManager) iam.LinkTargetAdminLister {
+	if m == nil {
+		return nil
+	}
+	return m
 }
 
 // reportUnusableAdministrators names every system super-admin grant and why it
@@ -1820,7 +1855,8 @@ type inviteActivationGetter interface {
 
 // registerIAMService registers IAM-related gRPC services with the gRPC server.
 // It retrieves IAM components from the QuicBaaS service via the iamComponentsGetter
-// interface and creates gRPC server adapters for IAM, MFA, PEP, Session, and Audit.
+// interface. It builds the MFA server locally and registers the host-built
+// IAM, Federation, PEP, Session and Audit servers the node also mounts.
 func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 	if s.quicBaaSService == nil {
 		return
@@ -1840,7 +1876,7 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 	s.logger.Info("Registered IAM gRPC service")
 
 	ctx := context.Background()
-	policyEngine, err := getter.GetPolicyEngine(ctx)
+	_, err := getter.GetPolicyEngine(ctx)
 	if err != nil {
 		s.logger.WithError(err).Warn("Failed to get policy engine, skipping the remaining IAM gRPC registrations")
 		return
@@ -1870,11 +1906,12 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 		}
 	}
 
-	// Register PEP (Policy Enforcement Point) service
-	pepAdapter := grpcapi.NewPEPServiceAdapter(policyEngine)
-	pepServer := grpcapi.NewPEPServer(pepAdapter, s.logger)
-	iampb.RegisterPEPServiceServer(grpcServer, pepServer)
-	s.logger.Info("Registered PEP gRPC service")
+	// Register PEP service: the same instance the node mounts (see
+	// buildPEPServer).
+	if host.PEP != nil {
+		iampb.RegisterPEPServiceServer(grpcServer, host.PEP)
+		s.logger.Info("Registered PEP gRPC service")
+	}
 
 	// Register Session service (in-memory storage fallback: see
 	// buildSessionServer)
@@ -1883,22 +1920,12 @@ func (s *Server) registerIAMService(grpcServer *ggrpc.Server) {
 		s.logger.Info("Registered Session gRPC service")
 	}
 
-	// Register Audit service. The audit logger is ALWAYS the node-backed
-	// NodeAuditLogger (node_audit_logger.go) once IAM composes — there is
-	// no in-memory fallback (P5.2: a fallback that loses records on
-	// restart is the defect the unified audit plane exists to eliminate).
-	// A nil return here means IAM itself failed to compose, in which case
-	// skipping Audit gRPC registration is correct: nothing else registered
-	// either.
-	auditLogger, _ := getter.GetAuditLogger(ctx)
-	if auditLogger == nil {
-		s.logger.Error("Audit logger unavailable, skipping Audit gRPC registration")
-		return
+	// Register Audit service: the same instance the node mounts (see
+	// buildAuditServer).
+	if host.Audit != nil {
+		iampb.RegisterAuditServiceServer(grpcServer, host.Audit)
+		s.logger.Info("Registered Audit gRPC service")
 	}
-	auditAdapter := grpcapi.NewAuditServiceAdapter(auditLogger)
-	auditServer := grpcapi.NewAuditServer(auditAdapter, s.logger)
-	iampb.RegisterAuditServiceServer(grpcServer, auditServer)
-	s.logger.Info("Registered Audit gRPC service")
 }
 
 // buildIAMServer builds the IAMService server over the IAM components the
@@ -1972,6 +1999,13 @@ func (s *Server) buildIAMServer(getter iamComponentsGetter) iampb.IAMServiceServ
 	}
 	iamServer := grpcapi.NewIAMServer(iamAdapter, s.logger)
 	iamServer.SetInviteOrigin(s.inviteOrigin())
+	// The deletion RPCs record the caller's own account as the actor, so they
+	// resolve it the way the REST routes do; without a resolver they refuse.
+	if callers, ok := s.quicBaaSServiceRef().(service.CallerAccountResolver); ok {
+		iamServer.SetCallerAccounts(callers)
+	} else {
+		s.logger.Warn("QuicBaaS service does not resolve caller accounts; gRPC deletion RPCs will refuse every caller")
+	}
 	return iamServer
 }
 

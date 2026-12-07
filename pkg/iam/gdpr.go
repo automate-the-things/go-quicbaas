@@ -27,8 +27,14 @@ import (
 )
 
 const (
-	// DefaultGracePeriodDays is the default grace period for deletion requests.
+	// DefaultGracePeriodDays is the built-in grace period for deletion
+	// requests, used when the server configures no other default.
 	DefaultGracePeriodDays = 30
+
+	// MaxGracePeriodDays is the longest grace period a deletion request may
+	// ask for. RequestDeletion refuses a longer one with a
+	// GracePeriodOutOfRangeError under ErrValidation.
+	MaxGracePeriodDays = 90
 
 	// DefaultExportDownloadTTL is the default time a download link is valid.
 	DefaultExportDownloadTTL = 7 * 24 * time.Hour
@@ -128,8 +134,51 @@ type GDPRManager struct {
 	exportDownloadTTL  time.Duration
 }
 
+// GracePeriodOutOfRangeError reports a deletion grace period that lies
+// outside 1 to Max days. RequestDeletion returns it wrapped in a QBError
+// with Code ErrValidation, so every transport answers it as a bad request.
+type GracePeriodOutOfRangeError struct {
+	// Days is the grace period that was asked for.
+	Days int
+	// Max is the longest grace period allowed.
+	Max int
+}
+
+// Error implements the error interface.
+func (e *GracePeriodOutOfRangeError) Error() string {
+	return "grace_period_days " + strconv.Itoa(e.Days) + " is out of range: the maximum is " + strconv.Itoa(e.Max)
+}
+
+// newGracePeriodOutOfRangeError wraps a GracePeriodOutOfRangeError as a
+// validation error for the given operation.
+func newGracePeriodOutOfRangeError(op string, days int) *dberrors.QBError {
+	return &dberrors.QBError{
+		Code: dberrors.ErrValidation,
+		Op:   op,
+		Err:  &GracePeriodOutOfRangeError{Days: days, Max: MaxGracePeriodDays},
+	}
+}
+
+// GDPRManagerOption configures a GDPRManager at construction.
+type GDPRManagerOption func(*gdprManagerSettings)
+
+// gdprManagerSettings holds the values GDPRManagerOption sets.
+type gdprManagerSettings struct {
+	defaultGracePeriodDays int
+}
+
+// WithDefaultDeletionGracePeriodDays sets the grace period, in days, that a
+// deletion request takes when it asks for none (0 or less). A value of 0
+// keeps DefaultGracePeriodDays. NewGDPRManager refuses a negative value or
+// one above MaxGracePeriodDays.
+func WithDefaultDeletionGracePeriodDays(days int) GDPRManagerOption {
+	return func(s *gdprManagerSettings) {
+		s.defaultGracePeriodDays = days
+	}
+}
+
 // NewGDPRManager creates a new GDPR compliance manager.
-func NewGDPRManager(deps GDPRManagerDependencies) (*GDPRManager, error) {
+func NewGDPRManager(deps GDPRManagerDependencies, opts ...GDPRManagerOption) (*GDPRManager, error) {
 	if deps.ConsentStorage == nil {
 		return nil, api.NewRequiredFieldError("consent storage")
 	}
@@ -143,11 +192,30 @@ func NewGDPRManager(deps GDPRManagerDependencies) (*GDPRManager, error) {
 		return nil, api.NewRequiredFieldError("user storage")
 	}
 
+	settings := gdprManagerSettings{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&settings)
+		}
+	}
+	defaultDays := DefaultGracePeriodDays
+	if settings.defaultGracePeriodDays != 0 {
+		if settings.defaultGracePeriodDays < 0 || settings.defaultGracePeriodDays > MaxGracePeriodDays {
+			return nil, newGracePeriodOutOfRangeError("iam.gdpr.new_manager", settings.defaultGracePeriodDays)
+		}
+		defaultDays = settings.defaultGracePeriodDays
+	}
+
 	return &GDPRManager{
 		deps:               deps,
-		defaultGracePeriod: DefaultGracePeriodDays * 24 * time.Hour,
+		defaultGracePeriod: time.Duration(defaultDays) * 24 * time.Hour,
 		exportDownloadTTL:  DefaultExportDownloadTTL,
 	}, nil
+}
+
+// defaultGracePeriodDays is the configured default grace period in days.
+func (m *GDPRManager) defaultGracePeriodDays() int {
+	return int(m.defaultGracePeriod / (24 * time.Hour))
 }
 
 // ==================== Consent Management ====================
@@ -629,9 +697,12 @@ func (m *GDPRManager) determineCategories(request *DataExportRequest) []string {
 
 // ==================== Data Deletion ====================
 
-// RequestDeletion creates a new data deletion request with grace period.
-// A gracePeriodDays of 0 means immediate deletion (no grace period).
-// A gracePeriodDays < 0 (e.g., -1) means use the default grace period.
+// RequestDeletion creates a pending data deletion request with a grace
+// period. A gracePeriodDays of 0 or less takes the manager's default grace
+// period (DefaultGracePeriodDays unless configured otherwise). A value above
+// MaxGracePeriodDays is refused with a GracePeriodOutOfRangeError under
+// ErrValidation. The request is never processed here: ProcessDeletion
+// refuses it until its grace period has ended.
 func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, userID, requestedBy uint64, reason string, deleteCategories, preserveCategories []string, gracePeriodDays int) (*DataDeletionRequest, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -667,10 +738,13 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 		return nil, err
 	}
 
-	// Use default grace period only if negative value is passed (sentinel for "use default")
-	// A value of 0 means immediate deletion (no grace period)
-	if gracePeriodDays < 0 {
-		gracePeriodDays = DefaultGracePeriodDays
+	// Every transport passes the caller's value through; the manager alone
+	// decides the default and the bound.
+	if gracePeriodDays > MaxGracePeriodDays {
+		return nil, newGracePeriodOutOfRangeError("iam.gdpr.request_deletion", gracePeriodDays)
+	}
+	if gracePeriodDays <= 0 {
+		gracePeriodDays = m.defaultGracePeriodDays()
 	}
 
 	opts := CreateDeletionRequestOptions{
@@ -699,17 +773,13 @@ func (m *GDPRManager) RequestDeletion(ctx context.Context, tenantID string, user
 		})
 	}
 
-	// If immediate deletion (gracePeriodDays=0), start background processing
-	if gracePeriodDays == 0 {
-		// The deletion must outlive the request that scheduled it.
-		go m.processDeletionAsync(request.ID) // #nosec G118 -- the work must outlive the caller; a request-scoped context would cancel it.
-	}
-
 	return request, nil
 }
 
-// processDeletionAsync processes a deletion request in the background.
-// This is called automatically by RequestDeletion for immediate deletions.
+// processDeletionAsync processes a deletion request in the background, with
+// a context of its own so the work outlives the caller. RequestDeletion does
+// not call it: every request starts with a grace period, and ProcessDeletion
+// refuses a request whose grace period is still active.
 func (m *GDPRManager) processDeletionAsync(deletionID string) {
 	// Recover from any panic to prevent crashing the server
 	defer func() {

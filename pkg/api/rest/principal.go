@@ -87,6 +87,20 @@ func (s *Server) requireTenantUserSubject(w http.ResponseWriter, r *http.Request
 	return subject, userID, true
 }
 
+// callerAccountID returns the qrdb account id of the request's authenticated
+// caller, in any tenant, the system tenant included. It is the id a handler
+// records as the actor of a request, in place of any id the request body or
+// query names. No authenticated principal answers 401, a principal that
+// names no user account 403. Writes the response and returns false on
+// failure.
+func (s *Server) callerAccountID(w http.ResponseWriter, r *http.Request) (uint64, bool) {
+	subject, ok := requireSubject(w, r)
+	if !ok {
+		return 0, false
+	}
+	return s.resolveCallerAccount(w, r, subject)
+}
+
 // resolveCallerAccount asks the service layer for the qrdb account the
 // authenticated caller verified. A caller with no such account gets 403;
 // any other failure is reported as the service error it is. Writes the

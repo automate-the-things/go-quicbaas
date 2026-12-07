@@ -222,6 +222,31 @@ pre-side-effect chokepoint and both deny-by-default:
 | Sandbox | Is the agent isolated from the host? | [sandbox.md](sandbox.md) |
 | Trust | Is the agent the code we approved, and can the host prove it? | Container Trust, below |
 
+## Tenant Agent
+
+Planned, not yet implemented: the Tenant Agent row is `future` (see
+[SPEC.md](../SPEC.md)), and go-quicbaas keeps no identity, role or
+credential model of its own for it. The design below is what the
+successor PR to PR #2462 builds, after go-qrdb#1877 is pinned. See the
+[plan](../plans/1695.md).
+
+Each tenant will have exactly one Tenant Agent. It keeps the tenant's
+priorities and milestones and reports to the owner. Its appointment and
+its plan are records in `pkg/orchestration`, one of each per tenant.
+
+- Identity: an mTLS-only go-qrdb certificate principal holding the
+  per-tenant role `tenant-agent` (`role-tenant-agent-<tenant>`), defined
+  by go-qrdb, with a read-only grant (no `kv:put`).
+- Signing key: `tenant-agent-signing-<tenant>` in go-xkms, separate from
+  the policy-signing key.
+- Decision (D9): go-qrdb defines the `tenant-agent` role, in
+  automate-the-things/go-qrdb#1877. This repository's go-qrdb pin moves
+  only after that lands; until then go-quicbaas has no tenant-agent role,
+  grant or Tenant Agent code.
+- Dependency: binding the first Admin at tenant creation, atomically, is
+  automate-the-things/go-qrdb#1876. Both go-qrdb issues land before
+  PR #2462.
+
 ## Rejected alternatives
 
 - **Claude Code agent teams as the coordination layer.** They are
@@ -256,6 +281,8 @@ pre-side-effect chokepoint and both deny-by-default:
 - [Autonomous Projects](autonomy-and-dispatch.md): `Project.Autonomous`, the
   task dispatcher, context repositories and the container workspace contract.
 - [Fleet](../agent-fleet/architecture.md) and [Job runners](job-runners.md).
+- [Volumes](volumes.md): go-blockstore volumes, broker-class devices and the
+  NBD volume store.
 - The Software Factory modules: [SDLC](../sdlc/architecture.md),
   [projects](../projects/architecture.md),
   [pooled accounts](../accounts/architecture.md) and
@@ -395,7 +422,7 @@ Full distributed mode with Raft consensus. Multiple QuicBaaS nodes, agents on an
 A long-lived daemon (`quicbaas fleet serve`) runs on remote GPU hosts and exposes a FleetRuntime gRPC service. The central orchestrator calls this service to spawn sandboxed (containerized) sessions. This is the **sandbox-first** default.
 
 ```
-  CENTRAL QUICBAAS               REMOTE GPU HOST (gpu-host.example.com)
+  CENTRAL QUICBAAS               REMOTE GPU HOST (gpu-01.example.com)
 ┌────────────────────────┐     ┌──────────────────────────────────────┐
 │                        │     │                                       │
 │ BackendDispatcher      │     │  quicbaas fleet serve                 │
