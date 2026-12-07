@@ -42,6 +42,9 @@ func (s *BackendStorage) ClaimSelfRegistration(ctx context.Context, tenantID str
 		return nil, &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimUnsupported}
 	}
 	key := tenantKey(tenantID)
+	// The tenant record lives in the system catalog, read and written under
+	// tenantCatalogContext like every other tenant-record operation.
+	ctx = tenantCatalogContext(ctx)
 	for range selfRegistrationClaimAttempts {
 		raw, err := s.get(ctx, key)
 		if err != nil {

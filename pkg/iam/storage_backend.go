@@ -373,18 +373,37 @@ func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error
 	key := tenantKey(tenant.ID)
 	ctx = tenantCatalogContext(ctx)
 
-	// Check if tenant already exists
-	_, err := s.get(ctx, key)
-	if err == nil {
-		return ErrAlreadyExists
-	}
-
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
+	// A kv with PutIfAbsent creates the record atomically, so two creates of
+	// one ID cannot both write (the second would overwrite the first's
+	// SelfRegistration).
+	if reserver, ok := s.kv.(tenantRecordCreator); ok {
+		stored, err := reserver.PutIfAbsent(ctx, key, data)
+		if err != nil {
+			return err
+		}
+		if !stored {
+			return ErrAlreadyExists
+		}
+		return nil
+	}
+
+	// Check if tenant already exists
+	if _, err := s.get(ctx, key); err == nil {
+		return ErrAlreadyExists
+	}
+
 	return s.put(ctx, key, data)
+}
+
+// tenantRecordCreator is the optional kv capability CreateTenant uses to
+// write a new tenant record only when its key is absent.
+type tenantRecordCreator interface {
+	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
 
 // GetTenant retrieves a tenant by ID.
@@ -404,21 +423,43 @@ func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, err
 
 // UpdateTenant updates an existing tenant.
 func (s *BackendStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
+	const op = "iam.tenant.update"
 	key := tenantKey(tenant.ID)
 	ctx = tenantCatalogContext(ctx)
 
-	// Verify tenant exists
-	_, err := s.get(ctx, key)
-	if err != nil {
-		return err
+	// The record's SelfRegistration is owned by the fenced
+	// Claim/Finish/DiscardSelfRegistration writers: an update writes the
+	// caller's record with the stored SelfRegistration, swapped against the
+	// bytes it read, so a stale read copy never undoes a committed finish or
+	// discard. Without CompareAndSwap the update is refused, never put.
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok {
+		return &SelfRegistrationClaimError{TenantID: tenant.ID, Reason: SelfRegistrationClaimUnsupported}
 	}
-
-	data, err := json.Marshal(tenant)
-	if err != nil {
-		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.update", Err: err}
+	for range selfRegistrationClaimAttempts {
+		raw, err := s.get(ctx, key)
+		if err != nil {
+			return err
+		}
+		var cur Tenant
+		if err := json.Unmarshal(raw, &cur); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		next := *tenant
+		next.SelfRegistration = cur.SelfRegistration
+		data, err := json.Marshal(&next)
+		if err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+		}
+		swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
-
-	return s.put(ctx, key, data)
+	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: op, Err: fmt.Errorf("tenant %s changed during update", tenant.ID)}
 }
 
 // DeleteTenant removes a tenant and all associated BaaS-owned data (cascade

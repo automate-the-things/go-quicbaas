@@ -146,21 +146,24 @@ func (m *MemoryStorage) GetTenant(ctx context.Context, id string) (*Tenant, erro
 		return nil, NewTenantNotFoundError(id)
 	}
 
-	// Return a copy
-	t := *tenant
-	return &t, nil
+	// Return a copy that shares no pointer with the stored record.
+	return copySelfRegTenant(tenant), nil
 }
 
 func (m *MemoryStorage) UpdateTenant(ctx context.Context, tenant *Tenant) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, exists := m.tenants[tenant.ID]; !exists {
+	cur, exists := m.tenants[tenant.ID]
+	if !exists {
 		return NewTenantNotFoundError(tenant.ID)
 	}
 
-	// Create a copy
+	// Store a copy that keeps the stored SelfRegistration: only the fenced
+	// Claim/Finish/DiscardSelfRegistration writers change it, so a caller's
+	// stale read copy can never undo a committed finish or discard.
 	t := *tenant
+	t.SelfRegistration = copySelfRegTenant(cur).SelfRegistration
 	t.Updated = time.Now()
 	m.tenants[tenant.ID] = &t
 
