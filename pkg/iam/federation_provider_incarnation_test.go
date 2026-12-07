@@ -23,6 +23,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -82,9 +84,12 @@ func TestFederationManager_LinkForDeletedProviderIncarnationNeverResolves(t *tes
 		require.NoError(t, mgrB.DeleteProvider(ctx, "acme", "p"))
 		require.NoError(t, mgrB.RegisterProvider(ctx, linksTestProvider("acme", "p")))
 	}
-	require.NoError(t, mgrA.createLinkForCurrentProvider(ctx, "acme", p1, "test", &FederatedIdentity{
+	err := mgrA.createLinkForCurrentProvider(ctx, "acme", p1, "test", &FederatedIdentity{
 		ID: "l-1", UserID: 7, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: nowA, Updated: nowA,
-	}))
+	})
+	requireErrorCode(t, err, dberrors.ErrConflict)
+	var changed *ProviderChangedError
+	require.ErrorAs(t, err, &changed, "a login over a provider replaced during its link write is refused")
 
 	p2, err := providers.GetProvider(ctx, "acme", "p")
 	require.NoError(t, err)

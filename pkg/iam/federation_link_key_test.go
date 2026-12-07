@@ -575,7 +575,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 		witnessed bool
 		run       func(t *testing.T, changeAt int, change changeFunc) linkFlowRun
 	}{
-		{"JIT", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"JIT", 3, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			wrapper.witness = func() bool {
 				_, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
@@ -598,7 +598,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			_, err := manager.processAuthentication(ctx, loaded, claims, state)
 			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "jit-user"})
 		}},
-		{"email", 2, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"email", 3, false, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
 				Email:    "linkable@example.com",
@@ -623,7 +623,7 @@ func TestProviderChangedBeforeCreateLink_RefusesLink(t *testing.T) {
 			_, err = manager.processAuthentication(ctx, loaded, claims, state)
 			return finish(wrapper, linkFlowRun{err: err, links: links, providerID: loaded.ID, externalID: "link-user", userID: user.ID})
 		}},
-		{"LinkAccount", 2, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
+		{"LinkAccount", 3, true, func(t *testing.T, changeAt int, change changeFunc) linkFlowRun {
 			inner, wrapper, links, manager, identityStore := newStores(t)
 			var served atomic.Bool
 			wrapper.witness = served.Load
