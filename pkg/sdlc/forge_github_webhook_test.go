@@ -62,7 +62,7 @@ func TestGitHubVerifyWebhook_RefusesEveryUnprovenDelivery(t *testing.T) {
 		"a tampered payload":  {[]byte(`{"action":"closed"}`), valid, githubWebhookSecret},
 		"a truncated digest":  {payload, valid[:len(valid)-2], githubWebhookSecret},
 		"an unprefixed match": {payload, strings.TrimPrefix(valid, githubSignaturePrefix), githubWebhookSecret},
-		"a short secret":      {[]byte(shortSecretPayload), githubSignaturePrefix + shortSecretSignature, []byte(shortSecret)},
+		"a short secret":      {[]byte(shortSecretPayload), githubSignaturePrefix + rawHMACSHA256([]byte(shortSecretPayload), []byte(shortSecret)), []byte(shortSecret)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
