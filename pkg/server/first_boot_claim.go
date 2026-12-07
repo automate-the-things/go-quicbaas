@@ -32,7 +32,10 @@ import (
 // guarded verbs, which go-qrdb decides at the committed raft log position, so
 // exactly one node holds it at a time. Its holder renews it while it works and
 // deletes it when it is done; a holder that died is taken over once its lease
-// has expired.
+// has expired. The holder stops one renewal interval before the lease it last
+// wrote runs out, even while a renewal is stalled, and reads the claim again
+// right before it delivers the credential or grants the administrator, so a
+// holder that was paused past its lease never writes after a takeover.
 
 // firstBootClaimStore is the store the claim is written through: a reader plus
 // the guarded verbs. A store without guarded writes cannot arbitrate the claim
@@ -194,8 +197,10 @@ func acquireFirstBootClaim(ctx context.Context, store firstBootClaimStore, logge
 
 // hold keeps the claim alive while first boot runs. The returned context is
 // cancelled with a *FirstBootClaimLostError when a renewal finds the claim no
-// longer holds this node's value, or when renewals keep failing until the
-// lease has run out. The returned stop func ends the renewals and releases the
+// longer holds this node's value, and at the fence: one renewal interval
+// before the lease this node last wrote runs out, even while a renewal is
+// still in flight (each renewal runs under that deadline). The returned stop
+// func ends the renewals and releases the
 // claim; it returns a *FirstBootClaimLostError when the claim was no longer
 // this node's to release.
 func (c *firstBootClaim) hold(ctx context.Context) (context.Context, func() error) {
@@ -203,11 +208,20 @@ func (c *firstBootClaim) hold(ctx context.Context) (context.Context, func() erro
 	done := make(chan struct{})
 	stopped := make(chan struct{})
 
+	// The fence: this node stops treating the claim as its own a renewal
+	// interval before the lease it last wrote runs out, whether or not a
+	// renewal is still in flight. A renewal that stalls in the store cannot
+	// keep the work running past the point where another node may take over.
+	c.mu.Lock()
+	fenceAt := firstBootClaimFence(c.value, time.Now())
+	c.mu.Unlock()
+	fence := time.AfterFunc(time.Until(fenceAt), func() { cancel(&FirstBootClaimLostError{}) })
+
 	go func() {
 		defer close(stopped)
+		defer fence.Stop()
 		ticker := time.NewTicker(firstBootClaimRenewEvery)
 		defer ticker.Stop()
-		lastRenewed := time.Now()
 		for {
 			select {
 			case <-done:
@@ -216,20 +230,25 @@ func (c *firstBootClaim) hold(ctx context.Context) (context.Context, func() erro
 				return
 			case <-ticker.C:
 			}
+			renewedAt := time.Now()
 			next, err := newFirstBootClaimValue(c.holder)
 			if err != nil {
 				cancel(&FirstBootClaimError{Op: "encode claim", Cause: err})
 				return
 			}
+			renewCtx, renewCancel := context.WithDeadline(held, fenceAt)
 			c.mu.Lock()
-			swapped, err := c.store.CompareAndSwap(held, firstBootClaimKey, c.value, next)
+			swapped, err := c.store.CompareAndSwap(renewCtx, firstBootClaimKey, c.value, next)
 			if err == nil && swapped {
 				c.value = next
 			}
 			c.mu.Unlock()
+			renewCancel()
 			switch {
 			case err != nil:
-				if time.Since(lastRenewed) >= firstBootClaimLease {
+				// The fence timer ends the work once the lease can no longer be
+				// trusted; until then a failed renewal is retried.
+				if !time.Now().Before(fenceAt) {
 					cancel(&FirstBootClaimLostError{})
 					return
 				}
@@ -237,7 +256,13 @@ func (c *firstBootClaim) hold(ctx context.Context) (context.Context, func() erro
 				cancel(&FirstBootClaimLostError{})
 				return
 			default:
-				lastRenewed = time.Now()
+				fenceAt = firstBootClaimFence(next, renewedAt)
+				if !fence.Stop() {
+					// The fence fired while the renewal was in flight: the work
+					// has already been cancelled.
+					return
+				}
+				fence.Reset(time.Until(fenceAt))
 			}
 		}
 	}()
@@ -266,4 +291,50 @@ func (c *firstBootClaim) hold(ctx context.Context) (context.Context, func() erro
 		return stopErr
 	}
 	return held, stop
+}
+
+// firstBootClaimFence is the time this node stops trusting a claim value it
+// wrote: the value's expiry less one renewal interval. The expiry is capped at
+// written plus the lease, so a value that does not decode is fenced as if it
+// had just been written.
+func firstBootClaimFence(value []byte, written time.Time) time.Time {
+	expires := written.Add(firstBootClaimLease)
+	var record firstBootClaimRecord
+	if err := json.Unmarshal(value, &record); err == nil && record.ExpiresAt.Before(expires) {
+		expires = record.ExpiresAt
+	}
+	return expires.Add(-firstBootClaimRenewEvery)
+}
+
+// verify reports whether this node still holds the claim. It returns a
+// *FirstBootClaimLostError when ctx (the context hold returned) was cancelled
+// because the claim was lost or fenced, and when the stored claim is no longer
+// the value this node last wrote. First boot calls it right before each write
+// another node's bootstrap would conflict with, so a holder that was paused
+// past its lease never delivers a credential or a grant.
+func (c *firstBootClaim) verify(ctx context.Context) error {
+	c.mu.Lock()
+	value := bytes.Clone(c.value)
+	c.mu.Unlock()
+	current, err := c.store.Get(ctx, firstBootClaimKey)
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return &FirstBootClaimLostError{}
+		}
+		return &FirstBootClaimError{Op: "verify claim", Cause: err}
+	}
+	if bytes.Equal(current, value) {
+		return nil
+	}
+	// A renewal may have replaced the value between the snapshot and the read.
+	c.mu.Lock()
+	latest := bytes.Clone(c.value)
+	c.mu.Unlock()
+	if !bytes.Equal(current, latest) {
+		return &FirstBootClaimLostError{}
+	}
+	return nil
 }

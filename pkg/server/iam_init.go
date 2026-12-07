@@ -1137,6 +1137,9 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 		}
 		s.logger.Infof("Bootstrap admin %d bound to PIV cert at %s", user.ID, path)
 		// LAST, exactly as on the enrollment path below.
+		if err := verifyFirstBootClaim(ctx, claim); err != nil {
+			return err
+		}
 		return s.grantFirstBootSuperAdmin(ctx, c, user.ID)
 	}
 
@@ -1148,7 +1151,11 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 		return err
 	}
 
-	// Persist the issued bundle for the operator and tell them where it is.
+	// Persist the issued bundle for the operator and tell them where it is,
+	// only while this node still holds the first-boot claim.
+	if err := verifyFirstBootClaim(ctx, claim); err != nil {
+		return err
+	}
 	banner, err := s.writeAdminBundle(result)
 	if err != nil {
 		return err
@@ -1178,7 +1185,19 @@ func (s *Server) firstBootBootstrap(ctx context.Context, c *iamComponents) (retE
 	writeFirstBootBannerFn(os.Stderr, banner)
 
 	// LAST. Every step above must have succeeded for control to arrive here.
+	if err := verifyFirstBootClaim(ctx, claim); err != nil {
+		return err
+	}
 	return s.grantFirstBootSuperAdmin(ctx, c, user.ID)
+}
+
+// verifyFirstBootClaim checks, right before a write another node's bootstrap
+// would conflict with, that this node still holds the first-boot claim.
+func verifyFirstBootClaim(ctx context.Context, claim *firstBootClaim) error {
+	if err := claim.verify(ctx); err != nil {
+		return &FirstBootBootstrapError{Op: "hold first-boot claim", Cause: err}
+	}
+	return nil
 }
 
 // grantFirstBootSuperAdmin gives the bootstrap admin their system super_admin
