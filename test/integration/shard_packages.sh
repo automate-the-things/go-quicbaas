@@ -56,11 +56,12 @@ cli_files() {
 			ceremony_test.go cli_e2e_test.go credential_probe_test.go \
 			crypto_test.go fleet_test.go iam_audit_test.go \
 			iam_federation_test.go iam_tenant_test.go \
-			runner_admin_cert_test.go scheduler_test.go vector_test.go
+			runner_admin_cert_test.go scheduler_test.go trust_test.go \
+			trusted_ca_test.go vector_test.go
 		;;
 	cli-2)
-		echo backup_test.go cache_test.go credential_test.go data_test.go \
-			iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
+		echo backup_test.go cache_test.go credential_test.go \
+			data_crosstransport_test.go data_test.go iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go kms_test.go rag_test.go registry_test.go
 		;;
 	cli-3)
