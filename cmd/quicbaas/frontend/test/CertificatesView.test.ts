@@ -304,6 +304,26 @@ describe('CertificatesView — utilities', () => {
     await waitFor(() => expect(screen.getByText(/certificate is revoked/i)).toBeInTheDocument());
   });
 
+  it('a failed revocation check shows the error, not "not revoked"', async () => {
+    mockIsRevoked.mockRejectedValue(new Error('forbidden'));
+    const { container } = render(CertificatesView);
+    const checkOpenBtn = screen.getByRole('button', { name: /check revocation status/i });
+    await fireEvent.click(checkOpenBtn);
+    await waitFor(() => expect(container.querySelector('#check-serial')).not.toBeNull());
+
+    await fireEvent.input(container.querySelector('#check-serial') as HTMLInputElement, {
+      target: { value: 'serial-abc' },
+    });
+    const submitBtn = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Check',
+    ) as HTMLButtonElement;
+    await fireEvent.click(submitBtn);
+
+    await waitFor(() => expect(mockIsRevoked).toHaveBeenCalledWith('serial-abc'));
+    await waitFor(() => expect(screen.getByText(/forbidden/)).toBeInTheDocument());
+    expect(screen.queryByText(/certificate is not revoked/i)).toBeNull();
+  });
+
   it('downloads the CA bundle when Bundle is clicked', async () => {
     render(CertificatesView);
     const bundleBtn = screen.getByRole('button', { name: /download ca bundle/i });

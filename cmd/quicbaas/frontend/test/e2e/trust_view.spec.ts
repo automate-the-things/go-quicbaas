@@ -37,9 +37,10 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helper
@@ -67,7 +68,7 @@ let gatedReason = '';
 
 test.describe.serial('Security > Trust — root pool, AIA validation and bootstrap link', () => {
   test('1. Trust page renders heading and header controls', async ({ page }) => {
-    const probe = await authFetch(`${serverBase()}/api/v1/trust/cross-signed-roots`);
+    const probe = await factoryAuthFetch(`${serverBase()}/api/v1/trust/cross-signed-roots`);
     if (probe.status === 503) {
       gated = true;
       gatedReason = `GET /api/v1/trust/cross-signed-roots returned 503: ${await probe.text()}`;

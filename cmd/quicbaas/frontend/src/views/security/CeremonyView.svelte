@@ -28,6 +28,7 @@
 -->
 <script lang="ts">
   import { showToast } from '../../stores/toast.svelte.ts';
+  import { getValidAccessToken } from '../../stores/auth.svelte.ts';
   import PageHeader from '../../components/core/PageHeader.svelte';
   import { Users } from 'lucide-svelte';
   import { createCeremonyClient, isWailsRuntime } from '@quicbaas/sdk';
@@ -84,10 +85,13 @@
   }
 
   async function fetchOfficers(): Promise<CeremonyOfficer[]> {
-    const resp = await fetch(listOfficersURL(), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    // The officer list is an authenticated route like every other view's: send
+    // the session bearer so the daemon answers with its real status (404 on a
+    // node that does not serve the ceremony plane) instead of a bare 401.
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    const token = await getValidAccessToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await fetch(listOfficersURL(), { method: 'GET', headers });
     if (!resp.ok) {
       let msg = resp.statusText;
       try {
@@ -96,8 +100,11 @@
       } catch { /* keep statusText */ }
       // 503 with a typed envelope means the ceremony subsystem isn't
       // active yet — surface it as a typed error so the view renders an
-      // informational empty state, not a destructive banner.
-      if (resp.status === 503) {
+      // informational empty state, not a destructive banner. A 404 means
+      // this node does not serve the ceremony plane at all (a composed
+      // node leaves /api/v1/init/* to its owning module, go-quicbaas#405):
+      // the same unavailable state, never a "404 Not Found" banner.
+      if (resp.status === 503 || resp.status === 404) {
         throw new ServiceUnavailableError(msg);
       }
       throw new Error(`${resp.status} ${msg}`);
@@ -110,7 +117,8 @@
   // components consume by adapting the typed SDK CeremonyClient.
   async function makeClient(): Promise<CeremonyClient> {
     const baseURL = typeof window !== 'undefined' ? window.location.origin : '';
-    const sdk: SDKCeremonyClient = await createCeremonyClient(resolveTransport(), { baseURL });
+    const token = async (): Promise<string> => getValidAccessToken();
+    const sdk: SDKCeremonyClient = await createCeremonyClient(resolveTransport(), { baseURL, token });
 
     return {
       async listOfficers() {

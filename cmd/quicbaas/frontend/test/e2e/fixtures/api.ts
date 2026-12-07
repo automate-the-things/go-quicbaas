@@ -10,7 +10,8 @@
  * in a test harness against a locally-run development daemon.
  */
 
-import { serverBase, authHeader, apiFetch, SYSTEM_TENANT_ID } from './_http.ts';
+import { serverBase, authHeader, apiFetch, factoryApiFetch, SYSTEM_TENANT_ID } from './_http.ts';
+import { factoryTenantID } from './auth.ts';
 
 export { SYSTEM_TENANT_ID };
 
@@ -79,8 +80,8 @@ interface FleetList {
 
 // listTestFleetNodes returns every fleet node registered for the given tenant.
 // Throws if the daemon is unreachable, so beforeAll will fail fast.
-export async function listTestFleetNodes(tenantID = SYSTEM_TENANT_ID): Promise<FleetList> {
-  return apiFetch<FleetList>(
+export async function listTestFleetNodes(tenantID = factoryTenantID()): Promise<FleetList> {
+  return factoryApiFetch<FleetList>(
     `${serverBase()}/api/v1/fleet?tenant_id=${encodeURIComponent(tenantID)}`,
   );
 }
@@ -195,7 +196,7 @@ function iamApiURL(path: string): string {
   return `${serverBase()}/api/v1/iam${path}`;
 }
 
-// InviteMetadata mirrors GET /api/v1/iam/invites/{token}.
+// InviteMetadata mirrors GET /api/v1/iam/{tenant_id}/invites/{token}.
 export interface InviteMetadata {
   user_id: string;
   email?: string;
@@ -207,8 +208,8 @@ export interface InviteMetadata {
 // getInviteMetadata fetches the invite metadata for the given token.
 // Returns null when the token is not found (404) rather than throwing,
 // so callers can gate tests on a valid token being present.
-export async function getInviteMetadata(token: string): Promise<InviteMetadata | null> {
-  const url = iamApiURL(`/invites/${encodeURIComponent(token)}`);
+export async function getInviteMetadata(tenantID: string, token: string): Promise<InviteMetadata | null> {
+  const url = iamApiURL(`/${encodeURIComponent(tenantID)}/invites/${encodeURIComponent(token)}`);
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
   });

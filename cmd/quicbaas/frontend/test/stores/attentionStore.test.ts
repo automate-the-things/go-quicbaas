@@ -32,6 +32,7 @@ import {
   refreshAttention,
   resolveAttentionItem,
 } from '../../src/stores/attentionStore.svelte.ts';
+import { capabilities } from '../../src/stores/capabilities.svelte.ts';
 
 function sessionToken(tenantID: string): string {
   const b64url = (o: unknown): string =>
@@ -51,6 +52,10 @@ let inbox: Record<string, unknown>[] = [];
 
 /** Every attention listing URL the SDK issued. */
 let listings: URL[] = [];
+
+/** When true, the listing answers 500, the way a failed load does. */
+let failListing = false;
+let moduleOff = false;
 
 /** Every resolve the SDK posted, as task ids. */
 let resolved: string[] = [];
@@ -75,6 +80,15 @@ function stubFetch(): void {
     }
     if (url.pathname.endsWith('/orchestrator/attention')) {
       listings.push(url);
+      if (moduleOff) {
+        return new Response(JSON.stringify({ error: 'the sdlc module is not running on this node' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (failListing) {
+        return new Response(JSON.stringify({ error: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
       const limit = Number(url.searchParams.get('limit') ?? '25');
       const offset = Number(url.searchParams.get('offset') ?? '0');
       const page = inbox.slice(offset, offset + limit);
@@ -92,6 +106,9 @@ describe('attentionStore', () => {
   beforeEach(() => {
     inbox = [];
     listings = [];
+    failListing = false;
+    moduleOff = false;
+    capabilities.reset();
     resolved = [];
     resetOrchestratorStore();
     resetSDKClient();
@@ -129,6 +146,38 @@ describe('attentionStore', () => {
       expect(url.searchParams.get('project_id')).toBeNull();
     }
     expect(attentionStore.visibleAlerts.length).toBe(1);
+  });
+
+  it('a failed load keeps an error until the next good load', async () => {
+    inbox = [parked(1), ALERT];
+    failListing = true;
+    await refreshAttention();
+    expect(typeof attentionStore.error).toBe('string');
+    expect(attentionStore.error).not.toBe('');
+
+    failListing = false;
+    await refreshAttention();
+    expect(attentionStore.error).toBe('');
+  });
+
+  it('a node without the SDLC module is unavailable, not an error, and the poll stops asking', async () => {
+    moduleOff = true;
+    await refreshAttention();
+    expect(attentionStore.unavailable).toBe(true);
+    expect(attentionStore.error).toBe('');
+    // Sign-in's own scope-change refresh may have asked too; count from here.
+    const asked = listings.length;
+
+    // The background poll does not ask again; an explicit load does.
+    await refreshAttention();
+    expect(listings).toHaveLength(asked);
+
+    moduleOff = false;
+    inbox = [parked(1)];
+    await refreshAttention({ probe: true });
+    expect(listings).toHaveLength(asked + 1);
+    expect(attentionStore.unavailable).toBe(false);
+    expect(attentionStore.items).toHaveLength(1);
   });
 
   it('a background refresh replaces the set with the complete current one', async () => {

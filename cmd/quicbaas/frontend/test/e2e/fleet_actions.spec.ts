@@ -41,12 +41,16 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { seedAgent, removeSeededAgent } from './fixtures/fleet_seed.ts';
 import type { SeededAgent } from './fixtures/fleet_seed.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Fleet — operational disable / enable / remove round-trips', () => {
+  // Fleet permissions are tenant-scoped: run as the factory tenant's admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   // Serial execution: each test builds on the previous one.
   test.describe.configure({ mode: 'serial' });
 
@@ -91,7 +95,7 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
    * Individual tests that need the grid populated use toBeVisible({ timeout })
    * which is sufficient because the store is already hydrated.
    *
-   * Endpoint: GET /api/v1/fleet?tenant_id=system
+   * Endpoint: GET /api/v1/fleet?tenant_id=<factory tenant>
    *   → HandleOrchestratorListAgents (handlers_orchestrator.go line 1190)
    */
   async function goToFleet(page: Parameters<Parameters<typeof test>[1]>[0]): Promise<void> {
@@ -168,18 +172,17 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
     // Click "Disable fleet node" — this opens the confirmation dialog.
     await disableBtn.click();
 
-    // Confirm dialog appears — aria-label="Confirm disable agent"
+    // Confirm dialog appears — aria-label="Confirm disable fleet node"
     // (FleetNodeDetailView.svelte line 202, derived from !isDisabled case).
-    const dialog = page.locator('dialog[aria-label="Confirm disable agent"]');
+    const dialog = page.locator('dialog[aria-label="Confirm disable fleet node"]');
     await expect(dialog).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('h3', { hasText: 'Disable Agent?' })).toBeVisible();
+    await expect(dialog.locator('h3', { hasText: 'Disable fleet node?' })).toBeVisible();
 
     // Capture the disable HTTP response BEFORE clicking the action button.
     // SDK sends: POST /api/v1/fleet/{id}/disable
     const disableResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes('/agents/') &&
-        resp.url().includes('/disable') &&
+        resp.url().includes(`/api/v1/fleet/${primaryAgent.id}/disable?`) &&
         resp.request().method() === 'POST',
       { timeout: 10_000 },
     );
@@ -199,10 +202,10 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
     await expect(dialog).not.toBeVisible({ timeout: 5_000 });
 
     // After refreshFleet() completes, the status badge must show "disabled".
-    // StatusBadge renders badge-error for variant "error" (statusVariant("disabled") === "error").
-    // Verified: FleetNodeDetailView.svelte lines 68–74 + StatusBadge.svelte line 49.
+    // StatusBadge (.status-badge) carries its tone as data-variant; statusVariant("disabled")
+    // === "error" in FleetNodeDetailView.svelte.
     await expect(
-      page.locator('.badge.badge-error', { hasText: 'disabled' }).first(),
+      page.locator('.status-badge[data-variant="error"]', { hasText: 'disabled' }).first(),
     ).toBeVisible({ timeout: 10_000 });
 
     // The Disable button must now show "Enable fleet node" (isDisabled=true toggles label).
@@ -229,18 +232,17 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
     // Click "Enable fleet node" — opens the enable confirmation dialog.
     await enableBtn.click();
 
-    // Confirm dialog appears — aria-label="Confirm enable agent"
+    // Confirm dialog appears — aria-label="Confirm enable fleet node"
     // (FleetNodeDetailView.svelte line 202, derived from isDisabled=true case).
-    const dialog = page.locator('dialog[aria-label="Confirm enable agent"]');
+    const dialog = page.locator('dialog[aria-label="Confirm enable fleet node"]');
     await expect(dialog).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('h3', { hasText: 'Re-enable Agent?' })).toBeVisible();
+    await expect(dialog.locator('h3', { hasText: 'Re-enable fleet node?' })).toBeVisible();
 
     // Capture the enable HTTP response.
     // SDK sends: POST /api/v1/fleet/{id}/enable
     const enableResponsePromise = page.waitForResponse(
       (resp) =>
-        resp.url().includes('/agents/') &&
-        resp.url().includes('/enable') &&
+        resp.url().includes(`/api/v1/fleet/${primaryAgent.id}/enable?`) &&
         resp.request().method() === 'POST',
       { timeout: 10_000 },
     );
@@ -262,7 +264,7 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
     // Status badge must no longer show "disabled" — the agent is active again.
     // The badge for a running/idle/registered agent uses badge-success or badge-info.
     await expect(
-      page.locator('.badge.badge-error', { hasText: 'disabled' }),
+      page.locator('.status-badge[data-variant="error"]', { hasText: 'disabled' }),
     ).toHaveCount(0, { timeout: 10_000 });
 
     // The button must have reverted to "Disable fleet node".
@@ -273,7 +275,7 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
 
   test('5. Remove: DELETE returns 2xx, agent disappears from fleet and afterAll cleanup is no-op', async ({ page }) => {
     // The Remove action on FleetNodeDetailView posts to:
-    //   DELETE /api/v1/fleet/{id}?tenant_id=system
+    //   DELETE /api/v1/fleet/{id}?tenant_id=<factory tenant>
     //   → HandleOrchestratorRemoveAgent (handlers_orchestrator.go line 1252)
     // The SDK path is correct: fetchJSON('/agents/{id}?...', DELETE) → /api/v1/fleet/{id}.
 
@@ -285,14 +287,14 @@ test.describe('Fleet — operational disable / enable / remove round-trips', () 
     await expect(removeBtn).toBeVisible({ timeout: 10_000 });
     await removeBtn.click();
 
-    // Confirm dialog appears — aria-label="Confirm remove agent"
+    // Confirm dialog appears — aria-label="Confirm remove fleet node"
     // Verified: FleetNodeDetailView.svelte line 163.
-    const dialog = page.locator('dialog[aria-label="Confirm remove agent"]');
+    const dialog = page.locator('dialog[aria-label="Confirm remove fleet node"]');
     await expect(dialog).toBeVisible({ timeout: 5_000 });
-    await expect(dialog.locator('h3', { hasText: 'Remove Agent?' })).toBeVisible();
+    await expect(dialog.locator('h3', { hasText: 'Remove fleet node?' })).toBeVisible();
 
     // Capture the remove HTTP response before confirming.
-    // Exact URL: DELETE /api/v1/fleet/{disposableAgent.id}?tenant_id=system
+    // Exact URL: DELETE /api/v1/fleet/{disposableAgent.id}?tenant_id=<factory tenant>
     const removeResponsePromise = page.waitForResponse(
       (resp) =>
         resp.url().includes(`/api/v1/fleet/${disposableAgent.id}`) &&

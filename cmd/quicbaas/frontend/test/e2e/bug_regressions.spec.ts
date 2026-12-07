@@ -186,7 +186,8 @@ test.describe('KMS view — system key filtering', () => {
 
     // If no tenant-managed keys exist, the empty state renders.
     // If keys exist, each must have a non-empty algorithm.
-    const rows = page.locator('tbody tr');
+    // Data rows only: DataTable's empty and loading rows are one <td colspan>.
+    const rows = page.locator('tbody tr:not(:has(td[colspan]))');
     const rowCount = await rows.count();
 
     if (rowCount > 0) {

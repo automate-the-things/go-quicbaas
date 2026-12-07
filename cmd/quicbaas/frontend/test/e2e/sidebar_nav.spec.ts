@@ -35,17 +35,16 @@ test.use({ ignoreHTTPSErrors: true });
 // breadcrumb text (last breadcrumb <li>).
 // ---------------------------------------------------------------------------
 
-// Sidebar labels are now disambiguated by section name so each entry is
-// unique within the sidebar (no more three "Dashboard" buttons). The
-// breadcrumb still reads "Dashboard" as the leaf segment because the
-// rendered surface in each case is a dashboard view; it's the parent
-// breadcrumb segment (Overview / Software Factory / Cluster) that
-// differentiates them.
+// Sidebar labels are unique within the sidebar: the OVERVIEW item reads
+// "Overview" and the SOFTWARE FACTORY item reads "Dashboard". The
+// breadcrumb leaf reads "Dashboard" for both because each renders a
+// dashboard view; the parent breadcrumb segment (Overview / Software
+// Factory) differentiates them.
 const sidebarItems = [
   // OVERVIEW section
   { section: 'OVERVIEW',       label: 'Overview',      hash: '#/dashboard',     breadcrumb: 'Dashboard',      buttonIndex: 0 },
   // SOFTWARE FACTORY section
-  { section: 'SOFTWARE FACTORY', label: 'Software Factory', hash: '#/orchestration', breadcrumb: 'Dashboard', buttonIndex: 0 },
+  { section: 'SOFTWARE FACTORY', label: 'Dashboard',     hash: '#/orchestration', breadcrumb: 'Dashboard',      buttonIndex: 0 },
   { section: 'SOFTWARE FACTORY', label: 'Jobs',          hash: '#/jobs',          breadcrumb: 'Jobs',           buttonIndex: 0 },
   { section: 'SOFTWARE FACTORY', label: 'Fleet',         hash: '#/fleet',         breadcrumb: 'Fleet',          buttonIndex: 0 },
   { section: 'SOFTWARE FACTORY', label: 'Sessions',      hash: '#/sessions',      breadcrumb: 'Sessions',       buttonIndex: 0 },
@@ -64,9 +63,8 @@ test.describe('Sidebar navigation — hash routing', () => {
 
   for (const { label, hash, breadcrumb, buttonIndex } of sidebarItems) {
     test(`clicking "${label}" (${hash}) sets hash and updates breadcrumb`, async ({ page }) => {
-      // Locate the sidebar button by visible text and disambiguate with nth()
-      // for labels that appear more than once (e.g. "Dashboard" in OVERVIEW
-      // and ORCHESTRATION sections).
+      // Locate the sidebar button by visible text; nth() disambiguates a
+      // label that appears more than once (every current label is unique).
       const btn = page.locator('aside nav button', { hasText: label }).nth(buttonIndex);
       await expect(btn).toBeVisible();
 

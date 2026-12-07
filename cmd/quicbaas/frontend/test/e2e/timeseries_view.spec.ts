@@ -117,8 +117,11 @@ async function probeMetrics(): Promise<boolean> {
     return gated;
   }
   const body = await resp.text().catch(() => '');
-  if (resp.status === 503 ||
-      ([408, 500, 501].includes(resp.status) && /not (available|configured|compiled)/i.test(body))) {
+  // Mirror the view's own gate (src/lib/capabilities.ts unavailableReason):
+  // any 501 means the subsystem is off on this node (the server redacts the
+  // 5xx body to "not_implemented: ..."), 408/500 only with the phrase.
+  if (resp.status === 501 || resp.status === 503 ||
+      ([408, 500].includes(resp.status) && /not (available|configured|compiled)/i.test(body))) {
     gated = true;
     return gated;
   }

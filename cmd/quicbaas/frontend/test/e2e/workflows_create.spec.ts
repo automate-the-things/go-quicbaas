@@ -49,11 +49,16 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { deleteSeededWorkflow } from './fixtures/workflows_seed.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Workflows — create workflow via wizard round-trip', () => {
+  // Orchestrator permissions are tenant-scoped: run as the factory tenant's
+  // admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   // Serial execution: tests build on shared page state (wizard navigation).
   test.describe.configure({ mode: 'serial' });
 
@@ -348,7 +353,7 @@ test.describe('Workflows — create workflow via wizard round-trip', () => {
     await expect(wizard).not.toBeVisible({ timeout: 5_000 });
 
     // After wizardOpen = false, fetchWorkflows() reruns:
-    //   GET /api/v1/orchestrator/workflows?tenant_id=system
+    //   GET /api/v1/orchestrator/workflows?tenant_id=<factory tenant>
     // The new row must appear in the table.
     // Verified: WorkflowsView.svelte line 524 — <td class="font-mono text-xs font-semibold">{wf.name}</td>
     await expect(
@@ -386,7 +391,7 @@ test.describe('Workflows — create workflow via wizard round-trip', () => {
     await expect(deleteModal.locator('span.font-mono', { hasText: wfName })).toBeVisible();
 
     // Capture the delete response.
-    // SDK sends: DELETE /api/v1/orchestrator/workflows/{name}?tenant_id=system
+    // SDK sends: DELETE /api/v1/orchestrator/workflows/{name}?tenant_id=<factory tenant>
     // Verified: sdk/typescript/src/rest.ts line 586-589.
     const deleteResponsePromise = page.waitForResponse(
       (resp) =>

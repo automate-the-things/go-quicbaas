@@ -29,8 +29,10 @@
   import { untrack } from 'svelte';
   import type { TSGroupedResult, TSPoint, TSQueryRequest, TSRetentionPolicy } from '@quicbaas/sdk';
   import { localInputToRFC3339, parseTagFilter, pointsToCSV, toLocalInput } from '../../lib/timeseries.ts';
-  import { APIError } from '@quicbaas/sdk';
   import { Plus, Search, BarChart2, Trash2, LineChart, Download } from 'lucide-svelte';
+  import UnavailableNotice from '../../components/core/UnavailableNotice.svelte';
+  import { FEATURES, unavailableReason } from '../../lib/capabilities.ts';
+  import { capabilities } from '../../stores/capabilities.svelte.ts';
 
   // ---------------------------------------------------------------------------
   // Metrics list
@@ -39,28 +41,21 @@
   let metrics = $state<string[]>([]);
   let metricsLoading = $state(false);
   let metricsError = $state('');
-  let subsystemDisabled = $state(false);
-
-  function isDisabledError(err: unknown): boolean {
-    if (err instanceof APIError && (err.status === 408 || err.status === 503 || err.status === 500 || err.status === 501)) {
-      const msg = err.message.toLowerCase();
-      return msg.includes('not available') || msg.includes('not configured') || msg.includes('not compiled');
-    }
-    return false;
-  }
+  const unavailable = $derived(capabilities.unavailable('timeseries') !== undefined);
 
   async function fetchMetrics(): Promise<void> {
     metricsLoading = true;
     metricsError = '';
-    subsystemDisabled = false;
+    capabilities.clear('timeseries');
     try {
       const client = await getSDKClient();
       // Deduplicate metric names: {#each metrics as m (m)} uses the string
       // itself as the key, so server-side duplicates would fire each_key_duplicate.
       metrics = [...new Set(await client.timeseries.listMetrics())];
     } catch (err: unknown) {
-      if (isDisabledError(err)) {
-        subsystemDisabled = true;
+      const r = unavailableReason(err);
+      if (r) {
+        capabilities.markUnavailable('timeseries', r);
       } else {
         metricsError = err instanceof Error ? err.message : String(err);
       }
@@ -269,7 +264,7 @@
   $effect(() => {
     const m = queryMetric.trim();
     const known = metrics.includes(m);
-    const disabled = subsystemDisabled;
+    const disabled = unavailable;
     untrack(() => {
       if (disabled || !known) {
         retentionMetric = '';
@@ -404,8 +399,9 @@
       <button
         class="btn btn-primary btn-sm"
         onclick={openWriteDialog}
-        disabled={subsystemDisabled}
-        title={subsystemDisabled ? 'Time series subsystem is not enabled on this node' : undefined}
+        disabled={unavailable}
+        title={unavailable ? FEATURES.timeseries.disabledTitle : undefined}
+        aria-describedby={unavailable ? 'timeseries-unavailable' : undefined}
       >
         <Plus class="h-4 w-4" />
         Write Point
@@ -413,16 +409,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if subsystemDisabled}
-    <div class="alert alert-info text-sm mb-4" role="alert">
-      <span>
-        Time series storage is not enabled on this node. Start the daemon with
-        <code class="font-mono">QUICBAAS_TIMESERIES_ENABLED=true</code>
-        or set <code class="font-mono">timeseries.enabled: true</code>
-        in the config file.
-      </span>
-    </div>
-  {/if}
+  <UnavailableNotice feature="timeseries" id="timeseries-unavailable" />
 
   <!-- Top layout: metric list + query panel -->
   <div class="flex gap-6 flex-wrap lg:flex-nowrap mb-6">
@@ -438,7 +425,7 @@
 
       {#if metricsLoading}
         <div class="flex justify-center py-8"><span class="loading loading-spinner loading-sm"></span></div>
-      {:else if subsystemDisabled}
+      {:else if unavailable}
         <div class="text-center text-base-content/30 py-8 text-sm">Subsystem disabled.</div>
       {:else if metricsError}
         <div class="alert alert-error text-xs flex items-center justify-between">
@@ -585,8 +572,9 @@
           <button
             class="btn btn-primary btn-sm w-full"
             onclick={() => { void handleQuery(); }}
-            disabled={querying || subsystemDisabled}
-            title={subsystemDisabled ? 'Time series subsystem is not enabled on this node' : undefined}
+            disabled={querying || unavailable}
+            title={unavailable ? FEATURES.timeseries.disabledTitle : undefined}
+            aria-describedby={unavailable ? 'timeseries-unavailable' : undefined}
           >
             {#if querying}
               <span class="loading loading-spinner loading-xs"></span>
@@ -600,7 +588,7 @@
 
       <h2 class="text-sm font-semibold text-base-content/50 uppercase tracking-wider mt-6 mb-3">Retention</h2>
       <div class="card bg-base-200" data-testid="ts-retention">
-        <fieldset class="card-body gap-3" disabled={subsystemDisabled || !retentionMetric}>
+        <fieldset class="card-body gap-3" disabled={unavailable || !retentionMetric}>
           {#if !retentionMetric}
             <div class="text-xs text-base-content/50">Select a metric to see its retention policy.</div>
           {:else if retentionLoading}
@@ -665,7 +653,7 @@
           <button
             class="btn btn-secondary btn-sm w-full"
             onclick={() => { void saveRetention(); }}
-            disabled={retentionSaving || retentionLoading || subsystemDisabled || !retentionMetric}
+            disabled={retentionSaving || retentionLoading || unavailable || !retentionMetric}
           >
             {#if retentionSaving}<span class="loading loading-spinner loading-xs"></span>{/if}
             Save

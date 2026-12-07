@@ -37,7 +37,15 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `messaging` | `#/messaging` | render, list (search), create, edit (publish), delete, error (validation), gated | detail | `messaging_view.spec.ts`, `ai_async_surfaces.spec.ts` |
 | `scheduler` | `#/scheduler` | render, list (search), create, edit (pause, resume, run now), delete, error (validation), gated | detail | `scheduler_view.spec.ts`, `ai_async_surfaces.spec.ts` |
 | `iam` | `#/iam`, `#/iam/users`, `#/iam/tenants`, `#/iam/roles`, `#/iam/policies` | render, list (users, tenants, roles, policies), create (invite user), edit (assign role) | delete, error | `iam_rbac.spec.ts`, `bug_regressions.spec.ts`, `security_surfaces.spec.ts` |
+| `my-sessions` | `#/my-sessions` | none | list, detail, delete | none |
+| `attestation` | `#/attestation` | none | list, create, delete | none |
+| `oauth-apps` | `#/oauth-apps` | none | list, create, edit, delete | none |
+| `identity-providers` | `#/identity-providers` | none | list, create, edit, delete | none |
+| `policy-tester` | `#/policy-tester` | none | detail | none |
+| `impersonation` | `#/impersonation` | none | list, create, delete | none |
+| `iam-audit` | `#/iam-audit` | none | list, detail, delete | none |
 | `kms` | `#/kms` | render, list, create, delete | edit (rotate), error | `kms_roundtrip.spec.ts`, `security_surfaces.spec.ts`, `bug_regressions.spec.ts` |
+| `xkms-keys` | `#/xkms-keys` | none | list, generate, detail, versions, rotate, delete, encrypt, decrypt, sign, verify, certificates, ca cert, ca bundle, issue, sign csr, revoke, seal capability, seal, unseal, piv slots, piv cert, piv store, piv delete, piv key, piv csr, fido2 add credential, fido2 register, fido2 authenticate | none |
 | `secrets` | `#/secrets` | render, list (masked), create, detail (fetch), delete | edit, error | `secrets_roundtrip.spec.ts`, `security_surfaces.spec.ts` |
 | `certificates` | `#/certificates` | render, list, create (issue), delete (revoke), error (validation) | detail | `certificates_view.spec.ts` |
 | `trust` | `#/trust` | render, list (root pool), error (AIA validation), nav (bootstrap link) | create (AIA import) | `trust_view.spec.ts` |
@@ -50,6 +58,8 @@ Flow words: render, list, create, edit, delete, detail, error (validation or fai
 | `bootstrap` | `#/bootstrap` | render, create (submit request sent to the daemon), nav | error | `bootstrap.spec.ts`, `security_surfaces.spec.ts`, `trust_view.spec.ts` |
 | `ssh-keys` | `#/ssh-keys`, `#/sshkeys` | render, list, create (generate), delete, detail (known hosts) | create (import), error | `ssh_generate.spec.ts`, `ssh_keys.spec.ts` |
 | `inference` | `#/inference` | render, error (prompt validation); nothing is sent | create (run inference) | `inference_view.spec.ts`, `inference_no_provider.spec.ts` |
+| `agents` | `#/agents` | none | list, create, edit, delete, used-by, pool list, pool create, pool edit, pool delete, pool used-by | none |
+| `prompts` | `#/prompts` | none | list, detail, edit, history, diff, rollback, reset | none |
 | `projects` | `#/projects` | render, create (dialog and validation) | create (saved project), edit, delete | `projects.spec.ts`, `ref_picker_ssh_key.spec.ts`, `ref_picker_secret_create.spec.ts` |
 | `accounts` | `#/accounts` | render, list (search), create, edit (set default, revoke), detail (usage), delete, error (validation) | none | `accounts_view.spec.ts` |
 | `attention` | `#/attention` | render, list (filter), edit (answer, close), error (validation), nav (to task) | none | `attention_view.spec.ts` |

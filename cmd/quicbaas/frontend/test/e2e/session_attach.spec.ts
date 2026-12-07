@@ -13,12 +13,17 @@
  */
 
 import { test, expect } from '@playwright/test';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
 const BASE = process.env['QUICBAAS_UI_URL'] ?? 'https://localhost:18080/ui/';
 
 test.use({ ignoreHTTPSErrors: true });
 
 test.describe('Sessions view — UI smoke tests', () => {
+  // Orchestrator permissions are tenant-scoped: run as the factory tenant's
+  // admin.
+  test.use({ storageState: FACTORY_STORAGE_STATE });
+
   test('1. Load /ui/ and see QuicBaaS brand in header', async ({ page }) => {
     await page.goto(BASE, { waitUntil: 'networkidle' });
     await expect(page.locator('header .gradient-text').getByText(/^QuicBaaS$/)).toBeVisible({
@@ -38,7 +43,10 @@ test.describe('Sessions view — UI smoke tests', () => {
   test('3. Sessions view shows "0 of 0 sessions" counter when empty', async ({ page }) => {
     await page.goto(`${BASE}#/sessions`, { waitUntil: 'networkidle' });
     // The sessions counter must be visible. With 0 sessions it reads "0 of 0 sessions".
-    await expect(page.locator('text=/\\d+ of \\d+ sessions/').first()).toBeVisible({
+    // SessionList is a server-mode DataTable: its pager range label reads
+    // "0 of 0" when empty and "1–25 of 1,987" otherwise (lib/dataTable.ts
+    // rangeLabel). The old toolbar's "N of M sessions" counter is gone.
+    await expect(page.getByTestId('data-table-range')).toHaveText(/^\s*[\d,]+(–[\d,]+)? of [\d,]+\s*$/, {
       timeout: 10_000,
     });
   });
@@ -164,10 +172,13 @@ test.describe('Sessions view — UI smoke tests', () => {
     page,
   }) => {
     await page.goto(`${BASE}#/sessions`, { waitUntil: 'networkidle' });
-    await expect(page.locator('select[aria-label="Filter by backend"]')).toBeVisible({
+    // The filters are the shared FilterBar (lib/listFilters.ts sessionFilters):
+    // a field renders as chips or a select depending on its option count, and
+    // carries data-testid="filter-field-<key>" either way.
+    await expect(page.getByTestId('filter-field-backend')).toBeVisible({
       timeout: 10_000,
     });
-    await expect(page.locator('select[aria-label="Filter by status"]')).toBeVisible();
+    await expect(page.getByTestId('filter-field-status')).toBeVisible();
   });
 
   test('12. Refresh button is present in sessions toolbar', async ({ page }) => {

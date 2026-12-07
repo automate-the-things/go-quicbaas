@@ -598,6 +598,16 @@ export function levelLabel(level: SpendLevel | string | undefined | null): strin
  * the opposite of "nothing has been spent", and rendering it as an empty
  * report is precisely the reassuring lie this feature exists to remove.
  */
+/**
+ * isSystemTenantDenied reports whether err is the server's 403 for a
+ * tenant-only permission asked by a system-tenant account. That is not a
+ * failure the operator can fix by retrying or by a grant: the resource is
+ * per tenant, and the system tenant has none.
+ */
+export function isSystemTenantDenied(err: unknown): boolean {
+  return httpStatus(err) === 403 && /tenant-only permission denied to system tenant/.test(errorText(err));
+}
+
 export function spendErrorMessage(err: unknown, subject: string): string {
   if (httpStatus(err) === 503) {
     return `This deployment is not recording provider consumption, so ${subject} cannot be reported.`;

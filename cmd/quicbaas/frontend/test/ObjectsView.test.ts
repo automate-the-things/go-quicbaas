@@ -7,7 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
-import { APIError } from '@quicbaas/sdk';
+import { APIError, TransportNotSupportedError } from '@quicbaas/sdk';
+import { capabilities } from '../src/stores/capabilities.svelte.ts';
 
 // ---------------------------------------------------------------------------
 // Mock data
@@ -244,5 +245,52 @@ describe('ObjectsView', () => {
     expect(alert.className).toContain('alert-error');
     expect(alert.className).not.toContain('alert-info');
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument();
+  });
+
+  // ---------------------------------------------------------------------------
+  // #2576: the Upload button is gated through the capabilities store
+  // ---------------------------------------------------------------------------
+
+  beforeEach(() => {
+    capabilities.reset();
+  });
+
+  it('Upload button is described by the unavailable banner (#2576)', async () => {
+    vi.mocked(getSDKClient).mockResolvedValueOnce({
+      objects: {
+        listObjects:  vi.fn().mockRejectedValueOnce(new APIError(503, 'object storage service not available')),
+        getObject:    vi.fn(),
+        putObject:    vi.fn(),
+        deleteObject: vi.fn(),
+      },
+    } as never);
+
+    render(ObjectsView);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.id).not.toBe('');
+    const uploadBtn = screen.getByRole('button', { name: /Upload/i });
+    expect(uploadBtn).toHaveAttribute('aria-describedby', alert.id);
+  });
+
+  it('shows the transport reason and disables Upload when the transport refuses objects (#2576)', async () => {
+    vi.mocked(getSDKClient).mockResolvedValueOnce({
+      objects: {
+        listObjects:  vi.fn().mockRejectedValueOnce(
+          new TransportNotSupportedError('grpc-web', 'objects', 'no gRPC-Web service', 'listObjects'),
+        ),
+        getObject:    vi.fn(),
+        putObject:    vi.fn(),
+        deleteObject: vi.fn(),
+      },
+    } as never);
+
+    render(ObjectsView);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.className).toContain('alert-info');
+    expect(alert).toHaveTextContent('grpc-web');
+    expect(alert).toHaveTextContent('no gRPC-Web service');
+    expect(screen.getByRole('button', { name: /Upload/i })).toBeDisabled();
   });
 });

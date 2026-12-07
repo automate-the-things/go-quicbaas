@@ -18,6 +18,7 @@
     costSettingsForm,
     costSettingsRequest,
     electricitySourceLabel,
+    isSystemTenantDenied,
     spendErrorMessage,
   } from '../../lib/cost.ts';
 
@@ -28,6 +29,10 @@
   let error = $state('');
   let saved = $state(false);
   let saving = $state(false);
+  // Cost settings are per tenant: a system-tenant account is refused them
+  // (403, tenant-only permission). That is shown as what it is, not as an
+  // error, and Save stays disabled because no settings were read.
+  let perTenantOnly = $state(false);
 
   // The tenant the panel shows. A reply for a tenant the operator has left is
   // discarded rather than shown as this tenant's settings.
@@ -44,6 +49,7 @@
     form = { price: '', engines: [] };
     error = '';
     saved = false;
+    perTenantOnly = false;
     void load(tenant);
   });
 
@@ -59,6 +65,10 @@
       form = costSettingsForm(resp);
     } catch (err: unknown) {
       if (tenant !== shownTenant) return;
+      if (isSystemTenantDenied(err)) {
+        perTenantOnly = true;
+        return;
+      }
       error = spendErrorMessage(err, 'cost settings');
     }
   }
@@ -196,6 +206,11 @@
         {/if}
       </div>
 
+      {#if perTenantOnly}
+        <div role="status" class="alert alert-info py-2 text-sm" data-testid="cost-settings-per-tenant">
+          Cost settings are kept per tenant, and the system tenant has none. Open a tenant to view or change its settings.
+        </div>
+      {/if}
       {#if error !== ''}
         <div role="alert" class="alert alert-error py-2 text-sm">{error}</div>
       {/if}

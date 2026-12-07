@@ -42,19 +42,20 @@
  *  - Task detail:      TaskDetailView.svelte PageHeader h1 "Task", subtitle = subject (236)
  *
  * REST endpoints:
- *  GET    /api/v1/orchestrator/attention?tenant_id=system   → {items: [...]}
+ *  GET    /api/v1/orchestrator/attention?tenant_id=<factory tenant>   → {items: [...]}
  *  POST   /api/v1/orchestrator/tasks                         (park: needs_info → status blocked)
- *  GET    /api/v1/orchestrator/tasks/{id}?tenant_id=system   → task
- *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=system
+ *  GET    /api/v1/orchestrator/tasks/{id}?tenant_id=<factory tenant>   → task
+ *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=<factory tenant>
  *
  * The seeded tasks have no forge issue, so answering or closing them posts
  * nothing to a forge; they use team "e2e" and no auto-spawn, so no job runs.
  */
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helper
@@ -76,7 +77,10 @@ const SUBJECT_A = `e2e-attn-a-${TS}`;
 const SUBJECT_B = `e2e-attn-b-${TS}`;
 const PARK_MESSAGE = 'e2e: which branch should this use?';
 const TASKS_URL = `${serverBase()}/api/v1/orchestrator/tasks`;
-const ATTENTION_URL = `${serverBase()}/api/v1/orchestrator/attention?tenant_id=${SYSTEM_TENANT_ID}`;
+// A function, not a constant: the factory token file exists only after
+// global-setup, and `playwright test --list` loads the spec without it.
+const attentionURL = (): string =>
+  `${serverBase()}/api/v1/orchestrator/attention?tenant_id=${factoryTenantID()}`;
 
 let taskA = '';
 let taskB = '';
@@ -85,15 +89,15 @@ let taskB = '';
 let gated: boolean | null = null;
 
 function taskURL(id: string): string {
-  return `${TASKS_URL}/${encodeURIComponent(id)}?tenant_id=${SYSTEM_TENANT_ID}`;
+  return `${TASKS_URL}/${encodeURIComponent(id)}?tenant_id=${factoryTenantID()}`;
 }
 
 async function seedParkedTask(subject: string): Promise<string> {
-  const resp = await authFetch(TASKS_URL, {
+  const resp = await factoryAuthFetch(TASKS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      tenant_id: SYSTEM_TENANT_ID,
+      tenant_id: factoryTenantID(),
       team_name: 'e2e',
       subject,
       park: { kind: 'needs_info', message: PARK_MESSAGE },
@@ -109,7 +113,7 @@ async function seedParkedTask(subject: string): Promise<string> {
 async function deleteTask(id: string): Promise<void> {
   if (!id) return;
   try {
-    const resp = await authFetch(taskURL(id), { method: 'DELETE' });
+    const resp = await factoryAuthFetch(taskURL(id), { method: 'DELETE' });
     if (!resp.ok && resp.status !== 404) {
       console.warn(`afterAll: delete task ${id} answered ${resp.status}`);
     }
@@ -120,7 +124,7 @@ async function deleteTask(id: string): Promise<void> {
 
 async function probeAttention(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(ATTENTION_URL);
+  const resp = await factoryAuthFetch(attentionURL());
   if (resp.status === 503) {
     gated = true;
     return gated;
@@ -131,7 +135,7 @@ async function probeAttention(): Promise<boolean> {
   }
   // The parked tasks are seeded through the orchestrator's task API, which
   // answers 503 on its own when the orchestrator service is not running.
-  const tasks = await authFetch(`${TASKS_URL}?tenant_id=${SYSTEM_TENANT_ID}`);
+  const tasks = await factoryAuthFetch(`${TASKS_URL}?tenant_id=${factoryTenantID()}`);
   if (tasks.status === 503) {
     gated = true;
   } else if (tasks.ok) {
@@ -263,7 +267,7 @@ test.describe.serial('Orchestrator > Needs you — parked tasks answered and clo
     await expect(card(page, SUBJECT_A)).toHaveCount(0, { timeout: 15_000 });
 
     await expect.poll(async () => {
-      const resp = await authFetch(taskURL(taskA));
+      const resp = await factoryAuthFetch(taskURL(taskA));
       if (!resp.ok) return `HTTP ${resp.status}`;
       const t = (await resp.json()) as { status?: string };
       return t.status ?? '';

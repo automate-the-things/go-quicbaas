@@ -52,10 +52,11 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, OBJECTS_UNAVAILABLE } from './fixtures/refusal.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helpers
@@ -89,7 +90,7 @@ let refused = false;
 
 async function probeObjects(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(OBJECTS_URL);
+  const resp = await factoryAuthFetch(OBJECTS_URL);
   if (GATED_STATUSES.includes(resp.status)) {
     gated = true;
     gatedStatus = resp.status;
@@ -127,7 +128,7 @@ async function openUploadDialog(page: Page) {
 
 async function deleteObject(): Promise<void> {
   try {
-    const resp = await authFetch(`${OBJECTS_URL}/${encodeURIComponent(KEY)}`, { method: 'DELETE' });
+    const resp = await factoryAuthFetch(`${OBJECTS_URL}/${encodeURIComponent(KEY)}`, { method: 'DELETE' });
     if (!resp.ok && resp.status !== 404) {
       console.warn(`afterAll: delete object ${KEY} answered ${resp.status}`);
     }
@@ -188,6 +189,7 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const uploaded = page.getByText(`Object "${KEY}" uploaded.`);
     const failure = dialog.locator('.alert.alert-error');
     await expect(uploaded.or(failure).first()).toBeVisible();
+    expect(resp, 'the upload sent PUT /api/v1/objects/{key} to the daemon').not.toBeNull();
     if (await failure.isVisible()) {
       const message = await expectDaemonRefusal(resp, failure, OBJECTS_UNAVAILABLE);
       refused = true;

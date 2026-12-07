@@ -291,6 +291,7 @@ func (h *IAMHandler) RegisterProvider(w http.ResponseWriter, r *http.Request) {
 		AuthURL:      req.AuthURL,
 		TokenURL:     req.TokenURL,
 		UserInfoURL:  req.UserInfoURL,
+		JWKSURL:      req.JWKSURL,
 		Scopes:       req.Scopes,
 		Created:      time.Now(),
 		Updated:      time.Now(),
@@ -505,6 +506,9 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UserInfoURL != nil {
 		updated.UserInfoURL = *req.UserInfoURL
+	}
+	if req.JWKSURL != nil {
+		updated.JWKSURL = *req.JWKSURL
 	}
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes

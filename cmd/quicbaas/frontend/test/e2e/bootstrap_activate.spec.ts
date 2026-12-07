@@ -2,22 +2,22 @@
  * bootstrap_activate.spec.ts
  *
  * Playwright tests for the invite-activation flow that renders
- * InviteActivateView.svelte at the hash route #/invite/:token.
+ * InviteActivateView.svelte at the hash route #/invite/:tenant/:token.
  *
  * Background: when the daemon boots fresh (no admin assigned) it prints a
- * one-time activation URL containing a hex invite token. The banner and the
- * SPA router now agree on the single canonical route #/invite/:token (path
- * parameter). A prior bug printed the dead query-string form
- * #/activate?token=<hex>, which the router never matched, silently bouncing
- * the operator to #/login; that is fixed (pkg/server/iam_init.go) and guarded
- * by a Go unit test (TestFirstBootBootstrap_ActivationURLUsesCanonicalInviteRoute).
+ * one-time activation URL containing a hex invite token. Invites are
+ * tenant-scoped: the SPA router accepts only #/invite/:tenant/:token, and the
+ * view reads the invite from GET /api/v1/iam/{tenant_id}/invites/{token}.
+ * The dead query-string form #/activate?token=<hex> is never matched; the
+ * daemon's banner prints the canonical route, guarded by a Go unit test
+ * (TestFirstBootBootstrap_ActivationURLUsesCanonicalInviteRoute).
  * This suite uses the standard IAM user-creation API
  * (POST /api/v1/tenants/system/users) to seed a deterministic invite token in
- * the daemon's in-memory invite store, then exercises the UI via the
- * #/invite/:token route.
+ * the system tenant, then exercises the UI via the
+ * #/invite/system/:token route.
  *
  * Tests:
- *   1. Navigate to #/invite/<known-good-token>; activation view renders.
+ *   1. Navigate to #/invite/system/<known-good-token>; activation view renders.
  *   2. Activation view shows the invited user's name/email from invite metadata.
  *   3. WebAuthn registration button is visible (registration not completed —
  *      that requires hardware).
@@ -50,9 +50,12 @@ async function gotoInvite(page: Page, token: string): Promise<void> {
   // Navigate to the app root first, then switch to the invite hash so that
   // the SPA is fully mounted before the route change fires.
   await page.goto('./', { waitUntil: 'networkidle' });
-  await page.evaluate((tok: string) => {
-    window.location.hash = `#/invite/${tok}`;
-  }, token);
+  await page.evaluate(
+    ({ tenant, tok }: { tenant: string; tok: string }) => {
+      window.location.hash = `#/invite/${encodeURIComponent(tenant)}/${tok}`;
+    },
+    { tenant: SYSTEM_TENANT_ID, tok: token },
+  );
   await page.waitForLoadState('networkidle');
 }
 
@@ -65,7 +68,7 @@ test.beforeAll(async () => {
   invite = await createTestInvite(SYSTEM_TENANT_ID, 'e2e-activate@quicbaas.test', 'E2E Activate Test');
 
   // Hard-assert the token is accessible via the invite metadata endpoint.
-  const meta = await getInviteMetadata(invite.invite_token);
+  const meta = await getInviteMetadata(SYSTEM_TENANT_ID, invite.invite_token);
   expect(meta).not.toBeNull();
   expect(meta?.email).toContain('e2e-activate');
 });

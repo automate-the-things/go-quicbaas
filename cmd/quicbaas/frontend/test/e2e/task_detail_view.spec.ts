@@ -37,17 +37,18 @@
  *  - Raw JSON panel:      #task-raw-json-panel                        (line 543)
  *
  * REST endpoints:
- *  GET    /api/v1/orchestrator/tasks?tenant_id=system        (probe)
+ *  GET    /api/v1/orchestrator/tasks?tenant_id=<factory tenant>        (probe)
  *  POST   /api/v1/orchestrator/tasks                          (seed; park: needs_info → blocked)
- *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=system    (cleanup)
+ *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=<factory tenant>    (cleanup)
  *
  * Seeded tasks use team "e2e" and no auto-spawn, so no job is dispatched.
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helpers
@@ -90,7 +91,7 @@ let gated: boolean | null = null;
 
 async function probeTasks(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(`${TASKS_URL}?tenant_id=${SYSTEM_TENANT_ID}`);
+  const resp = await factoryAuthFetch(`${TASKS_URL}?tenant_id=${factoryTenantID()}`);
   if (resp.status === 503) {
     gated = true;
   } else if (resp.ok) {
@@ -110,10 +111,10 @@ async function assertGatedState(page: Page): Promise<void> {
 }
 
 async function seedTask(fields: Record<string, unknown>): Promise<string> {
-  const resp = await authFetch(TASKS_URL, {
+  const resp = await factoryAuthFetch(TASKS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tenant_id: SYSTEM_TENANT_ID, team_name: 'e2e', ...fields }),
+    body: JSON.stringify({ tenant_id: factoryTenantID(), team_name: 'e2e', ...fields }),
   });
   const text = await resp.text();
   expect(resp.status, `POST orchestrator/tasks for ${String(fields.subject)}: ${text}`).toBe(201);
@@ -125,8 +126,8 @@ async function seedTask(fields: Record<string, unknown>): Promise<string> {
 async function deleteTask(id: string): Promise<void> {
   if (!id) return;
   try {
-    const resp = await authFetch(
-      `${TASKS_URL}/${encodeURIComponent(id)}?tenant_id=${SYSTEM_TENANT_ID}`,
+    const resp = await factoryAuthFetch(
+      `${TASKS_URL}/${encodeURIComponent(id)}?tenant_id=${factoryTenantID()}`,
       { method: 'DELETE' },
     );
     if (!resp.ok && resp.status !== 404) {

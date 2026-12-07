@@ -87,6 +87,19 @@
   // Data loading and actions
   // ---------------------------------------------------------------------------
 
+  /**
+   * failureText is the text a failed call shows. An APIError's message is the
+   * body's error field or the status text, and a non-JSON error body over
+   * HTTP/2 (which carries no status text) leaves it empty: the fallback, with
+   * the status when there is one, keeps such a failure visible rather than
+   * reading as success.
+   */
+  function failureText(e: unknown, fallback: string): string {
+    if (e instanceof Error && e.message.trim() !== '') return e.message;
+    const status = typeof e === 'object' && e !== null ? (e as { status?: unknown }).status : undefined;
+    return typeof status === 'number' ? `${fallback} (HTTP ${status})` : fallback;
+  }
+
   async function loadBackups(): Promise<void> {
     // Only the newest list request writes the view's state: an older one
     // that finishes later must not replace a newer result or its error.
@@ -110,7 +123,7 @@
       backups = resp.backups ?? [];
       totalCount = resp.total_count ?? backups.length;
     } catch (e) {
-      if (gen === listGen) error = e instanceof Error ? e.message : 'Failed to load backups';
+      if (gen === listGen) error = failureText(e, 'Failed to load backups');
     } finally {
       if (gen === listGen) loading = false;
     }
@@ -130,7 +143,7 @@
       showToast('success', `Backup "${r.backup_id}" created`);
       backupOps.listVersion += 1;
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
+      showToast('error', failureText(e, 'Failed to create backup'));
     } finally {
       backupOps.creating = false;
     }
@@ -144,7 +157,7 @@
       const resp = await client.backups.verify(b.backup_id);
       verifyResults = { ...verifyResults, [b.backup_id]: resp };
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to verify backup');
+      showToast('error', failureText(e, 'Failed to verify backup'));
     } finally {
       setBusy(b.backup_id, false);
     }
@@ -161,7 +174,7 @@
       showToast('success', `Backup "${label}" deleted`);
       await loadBackups();
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to delete backup');
+      showToast('error', failureText(e, 'Failed to delete backup'));
     } finally {
       setBusy(b.backup_id, false);
     }
@@ -185,7 +198,7 @@
       await client.backups.restore(b.backup_id);
       showToast('success', `Backup "${b.backup_id}" restored into the live data`);
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to restore backup');
+      showToast('error', failureText(e, 'Failed to restore backup'));
     } finally {
       backupOps.restoringId = null;
     }
