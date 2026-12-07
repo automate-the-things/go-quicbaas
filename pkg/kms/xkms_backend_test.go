@@ -679,8 +679,7 @@ func TestXKMSBackend_buildFullKeyID_AES256GCM(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildFullKeyID("my-key", "AES-256-GCM")
-	require.NoError(t, err)
+	result := backend.buildFullKeyID("my-key", "AES-256-GCM")
 	assert.Equal(t, "software:encryption:aes256-gcm:my-key", result)
 }
 
@@ -691,8 +690,7 @@ func TestXKMSBackend_buildFullKeyID_AES128GCM(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildFullKeyID("my-key", "AES-128-GCM")
-	require.NoError(t, err)
+	result := backend.buildFullKeyID("my-key", "AES-128-GCM")
 	assert.Equal(t, "software:encryption:aes128-gcm:my-key", result)
 }
 
@@ -703,8 +701,7 @@ func TestXKMSBackend_buildFullKeyID_ChaCha20(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildFullKeyID("my-key", "CHACHA20-POLY1305")
-	require.NoError(t, err)
+	result := backend.buildFullKeyID("my-key", "CHACHA20-POLY1305")
 	assert.Equal(t, "software:encryption:chacha20-poly1305:my-key", result)
 }
 
@@ -715,8 +712,7 @@ func TestXKMSBackend_buildFullKeyID_TPM2Backend(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildFullKeyID("my-key", "AES-256-GCM")
-	require.NoError(t, err)
+	result := backend.buildFullKeyID("my-key", "AES-256-GCM")
 	assert.Equal(t, "tpm2:encryption:aes256-gcm:my-key", result)
 }
 
@@ -731,8 +727,7 @@ func TestXKMSBackend_buildSigningKeyID_RSA(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "RSA-2048")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "RSA-2048")
 	assert.Equal(t, "software:signing:rsa:my-key", result)
 }
 
@@ -743,8 +738,7 @@ func TestXKMSBackend_buildSigningKeyID_RSA4096(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "RSA-4096")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "RSA-4096")
 	assert.Equal(t, "software:signing:rsa:my-key", result)
 }
 
@@ -755,8 +749,7 @@ func TestXKMSBackend_buildSigningKeyID_ECDSA(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "ECDSA-P256")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "ECDSA-P256")
 	assert.Equal(t, "software:signing:ecdsa-p256:my-key", result)
 }
 
@@ -767,8 +760,7 @@ func TestXKMSBackend_buildSigningKeyID_ECDSA_P384(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "ECDSA-P384")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "ECDSA-P384")
 	assert.Equal(t, "software:signing:ecdsa-p384:my-key", result)
 }
 
@@ -779,8 +771,7 @@ func TestXKMSBackend_buildSigningKeyID_Ed25519(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "ED25519")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "ED25519")
 	assert.Equal(t, "software:signing:ed25519:my-key", result)
 }
 
@@ -791,8 +782,7 @@ func TestXKMSBackend_buildSigningKeyID_TPM2Backend(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "RSA-2048")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "RSA-2048")
 	assert.Equal(t, "tpm2:signing:rsa:my-key", result)
 }
 
@@ -803,8 +793,7 @@ func TestXKMSBackend_buildSigningKeyID_PKCS11Backend(t *testing.T) {
 		metadata:    make(map[string]*KeyMetadata),
 	}
 
-	result, err := backend.buildSigningKeyID("my-key", "ECDSA-P256")
-	require.NoError(t, err)
+	result := backend.buildSigningKeyID("my-key", "ECDSA-P256")
 	assert.Equal(t, "pkcs11:signing:ecdsa-p256:my-key", result)
 }
 

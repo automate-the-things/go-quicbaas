@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -236,6 +237,8 @@ func newCascadeIdentityStore(t *testing.T) (*IdentityStore, string) {
 // resolves its credential lister from the reaper it is given
 // (SetWebAuthnCredentialReaper) exactly as the production wiring does.
 type recordingReaper struct {
+	// mu guards calls: a tenant delete deprovisions its users concurrently.
+	mu    sync.Mutex
 	calls []string
 	count int
 	err   error
@@ -245,7 +248,16 @@ type recordingReaper struct {
 	listErr error
 }
 
+// snapshot returns a copy of the revocations recorded so far.
+func (r *recordingReaper) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
 func (r *recordingReaper) DeleteCredentials(_ context.Context, tenantID, email string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.calls = append(r.calls, tenantID+"/"+email)
 	if r.err != nil {
 		return 0, r.err
@@ -285,11 +297,11 @@ func TestIdentityStoreDeleteUser_CascadesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("DeleteUser: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("the cascade must run exactly once, got %d calls", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("the cascade must run exactly once, got %d calls", len(reaper.snapshot()))
 	}
-	if want := tenantID + "/alice@example.com"; reaper.calls[0] != want {
-		t.Errorf("cascade called with %q, want %q", reaper.calls[0], want)
+	if want := tenantID + "/alice@example.com"; reaper.snapshot()[0] != want {
+		t.Errorf("cascade called with %q, want %q", reaper.snapshot()[0], want)
 	}
 }
 
@@ -543,8 +555,8 @@ func TestIdentityStoreUpdateUser_KeepsCredentialsOnEmailChange(t *testing.T) {
 		t.Errorf("email = %q, want %q", updated.Email, newEmail)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("a rename must revoke nothing, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a rename must revoke nothing, got %v", reaper.snapshot())
 	}
 }
 
@@ -732,8 +744,8 @@ func TestIdentityStoreUpdateUser_NoRevocationWithoutEmailChange(t *testing.T) {
 		t.Fatalf("UpdateUser: %v", uErr)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("no email change must revoke nothing, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("no email change must revoke nothing, got %v", reaper.snapshot())
 	}
 }
 
@@ -799,11 +811,9 @@ func newGDPRTestManagerWithReaper(t *testing.T, reaper WebAuthnCredentialReaper)
 // newDueDeletionRequest files a deletion request that this test will process
 // itself, with nothing racing it.
 //
-// RequestDeletion(gracePeriodDays=0) spawns a background processor, so a test
-// that then calls ProcessDeletion has two goroutines contending for the same
-// row and the outcome depends on which wins. Filing with a grace period takes
-// that branch out entirely, and moving GracePeriodEndsAt into the past then
-// satisfies the grace check for the manual call.
+// RequestDeletion always files the request with a grace period and never
+// processes it, so moving GracePeriodEndsAt into the past is what satisfies
+// the grace check for the manual ProcessDeletion call.
 func newDueDeletionRequest(t *testing.T, mgr *GDPRManager, tenantID string, userID uint64,
 	deleteCategories, preserveCategories []string) *DataDeletionRequest {
 	t.Helper()
@@ -844,13 +854,13 @@ func TestGDPRErasure_DeletesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("erasure must revoke credentials exactly once, got %d calls", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("erasure must revoke credentials exactly once, got %d calls", len(reaper.snapshot()))
 	}
 	// Keyed by the subject's email, resolved BEFORE the profile is deleted —
 	// afterwards the address is gone and the credential cannot be named.
-	if want := tenantID + "/11@example.com"; reaper.calls[0] != want {
-		t.Errorf("revocation called with %q, want %q", reaper.calls[0], want)
+	if want := tenantID + "/11@example.com"; reaper.snapshot()[0] != want {
+		t.Errorf("revocation called with %q, want %q", reaper.snapshot()[0], want)
 	}
 	if summary.CredentialsDeleted != 2 {
 		t.Errorf("CredentialsDeleted = %d, want 2 reported to the subject", summary.CredentialsDeleted)
@@ -918,8 +928,8 @@ func TestIdentityStoreUpdateUser_RevocationPrecedesPersistence(t *testing.T) {
 	if _, uErr := store.UpdateUser(ctx, tenantID, user.ID, UpdateUserOptions{Email: &taken}); uErr == nil {
 		t.Fatal("renaming onto a taken address must be rejected")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a rename rejected before the revocation must not burn a passkey, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a rename rejected before the revocation must not burn a passkey, got %v", reaper.snapshot())
 	}
 }
 
@@ -951,12 +961,12 @@ func TestDeleteTenant_RevokesWebAuthnCredentials(t *testing.T) {
 		t.Fatalf("DeleteTenant: %v", err)
 	}
 
-	if len(reaper.calls) != len(ids) {
-		t.Fatalf("revocation ran %d times, want once per user (%d)", len(reaper.calls), len(ids))
+	if len(reaper.snapshot()) != len(ids) {
+		t.Fatalf("revocation ran %d times, want once per user (%d)", len(reaper.snapshot()), len(ids))
 	}
 	// Each call must name that user's own address within the tenant.
 	seen := map[string]bool{}
-	for _, call := range reaper.calls {
+	for _, call := range reaper.snapshot() {
 		seen[call] = true
 	}
 	for _, id := range ids {
@@ -1015,8 +1025,8 @@ func TestGDPRErasure_RejectsPreserveCredentialsWithProfileDeletion(t *testing.T)
 	if err == nil {
 		t.Fatal("deleting the profile while preserving credentials must be refused, not resolved silently")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a refused request must not touch credentials, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a refused request must not touch credentials, got %v", reaper.snapshot())
 	}
 }
 
@@ -1039,8 +1049,8 @@ func TestGDPRErasure_PreservedCredentialsSurviveWhenProfileIsKept(t *testing.T) 
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 0 {
-		t.Errorf("preserved credentials must be left alone, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("preserved credentials must be left alone, got %v", reaper.snapshot())
 	}
 	if summary.CredentialsDeleted != 0 {
 		t.Errorf("CredentialsDeleted = %d, want 0", summary.CredentialsDeleted)
@@ -1069,8 +1079,8 @@ func TestGDPRErasure_OmittedCredentialsGoWithTheProfile(t *testing.T) {
 		t.Fatalf("ProcessDeletion: %v", err)
 	}
 
-	if len(reaper.calls) != 1 {
-		t.Fatalf("credentials must go with the profile, revocations = %d", len(reaper.calls))
+	if len(reaper.snapshot()) != 1 {
+		t.Fatalf("credentials must go with the profile, revocations = %d", len(reaper.snapshot()))
 	}
 	if summary.CredentialsDeleted != 2 {
 		t.Errorf("CredentialsDeleted = %d, want 2", summary.CredentialsDeleted)
@@ -1101,8 +1111,8 @@ func TestGDPRErasure_StoredConflictFailsClosed(t *testing.T) {
 	if _, pErr := mgr.ProcessDeletion(ctx, request.ID); pErr == nil {
 		t.Fatal("a stored conflicting request must fail the erasure closed")
 	}
-	if len(reaper.calls) != 0 {
-		t.Errorf("a refused erasure must not touch credentials, got %v", reaper.calls)
+	if len(reaper.snapshot()) != 0 {
+		t.Errorf("a refused erasure must not touch credentials, got %v", reaper.snapshot())
 	}
 	if _, gErr := mgr.deps.UserStorage.GetUser(ctx, tenantID, userID); gErr != nil {
 		t.Errorf("the profile must survive a refused erasure, got %v", gErr)

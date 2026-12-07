@@ -106,7 +106,7 @@ func TestXKMSKeyName(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.LessOrEqual(t, len(got), xkmsMaxKeyNameLen)
-			assert.Equal(t, tc.keyID, quicbaasKeyIDFromXKMSName(got))
+			assert.Equal(t, tc.keyID, keyIDFromXKMSName(got))
 		})
 	}
 }
