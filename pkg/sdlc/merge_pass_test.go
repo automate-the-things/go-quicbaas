@@ -148,3 +148,39 @@ func TestSF_MR_01_EvaluateMergeGateDoesNotMutateReviews(t *testing.T) {
 		t.Fatalf("reviews mutated: %+v", c.Review.Reviews)
 	}
 }
+
+func TestSF_MR_04_OrderByReverifyCost(t *testing.T) {
+	candidate := func(number, cost int) MergeCandidate {
+		return MergeCandidate{PullRequest: ForgePullRequest{Number: number}, ReverifyCost: cost}
+	}
+	numbers := func(cs []MergeCandidate) []int {
+		out := make([]int, 0, len(cs))
+		for _, c := range cs {
+			out = append(out, c.PullRequest.Number)
+		}
+		return out
+	}
+	cases := []struct {
+		name string
+		in   []MergeCandidate
+		want []int
+	}{
+		{name: "empty", in: nil, want: []int{}},
+		{name: "differing costs", in: []MergeCandidate{candidate(1, 30), candidate(2, 10), candidate(3, 20)},
+			want: []int{2, 3, 1}},
+		{name: "ties by pull request number", in: []MergeCandidate{candidate(9, 5), candidate(4, 5), candidate(6, 1), candidate(2, 5)},
+			want: []int{6, 2, 4, 9}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := numbers(tc.in)
+			got := numbers(OrderByReverifyCost(tc.in))
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("order = %v, want %v", got, tc.want)
+			}
+			if after := numbers(tc.in); !slices.Equal(before, after) {
+				t.Fatalf("input reordered: %v, was %v", after, before)
+			}
+		})
+	}
+}

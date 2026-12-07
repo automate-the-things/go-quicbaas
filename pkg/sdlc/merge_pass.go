@@ -1,6 +1,9 @@
 package sdlc
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // MergeRefusalCode names one reason the factory merge gate refuses a pull
 // request.
@@ -250,4 +253,20 @@ func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSH
 		}
 	}
 	return refusals
+}
+
+// OrderByReverifyCost returns the candidates in merge order: the cheapest to
+// re-verify first, so a merge that moves the main tip invalidates the
+// least verification behind it. Equal costs keep pull request number order.
+// It is pure: the input slice is not reordered, and the cost is the caller's
+// ReverifyCost, never computed here.
+func OrderByReverifyCost(candidates []MergeCandidate) []MergeCandidate {
+	ordered := slices.Clone(candidates)
+	slices.SortStableFunc(ordered, func(a, b MergeCandidate) int {
+		return cmp.Or(
+			cmp.Compare(a.ReverifyCost, b.ReverifyCost),
+			cmp.Compare(a.PullRequest.Number, b.PullRequest.Number),
+		)
+	})
+	return ordered
 }
