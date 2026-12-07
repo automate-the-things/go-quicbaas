@@ -161,6 +161,28 @@ func TestIAMPolicyEffective_REST_DecodesServerResult(t *testing.T) {
 	}
 }
 
+// TestIAMPolicyEffective_REST_DeniedOnlyWhenRequested checks a denied action
+// in the server's result yields no deny entry when IncludeDenied is false.
+func TestIAMPolicyEffective_REST_DeniedOnlyWhenRequested(t *testing.T) {
+	rec := newIAMRecorder(t)
+	rec.respBody = effectiveServerResult
+	tr := newTestTransport(t, rec.server)
+
+	resp, err := iam.NewPolicyClient(tr).GetEffectivePermissions(context.Background(), "t-1",
+		&iam.EffectivePermissionsRequest{Subject: iam.Subject{ID: "u-1"}, ResourceType: "orders"})
+	if err != nil {
+		t.Fatalf("GetEffectivePermissions: %v", err)
+	}
+	if len(resp.Permissions) != 2 {
+		t.Fatalf("permissions = %+v, want the 2 allow entries only", resp.Permissions)
+	}
+	for i, p := range resp.Permissions {
+		if p.Effect != iam.EffectAllow {
+			t.Errorf("permissions[%d] = %+v, want effect allow (IncludeDenied=false)", i, p)
+		}
+	}
+}
+
 func TestIAMPolicyEffective_REST_ServerRefusalSurfaces(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
