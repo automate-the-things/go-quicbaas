@@ -213,84 +213,12 @@ func (s *BarrierServer) BarrierShamirInitialize(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() > req.GetTotalShares() {
 		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total_shares")
 	}
-	secret := req.GetSecret()
-	defer secure.Wipe(secret)
-	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, secret, int(req.GetThreshold()), int(req.GetTotalShares()))
+	info, err := s.barrierSvc.BarrierInitializeShamir(ctx, int(req.GetThreshold()), int(req.GetTotalShares()))
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
 	// Share material is never returned (qrdb share-free contract);
 	// Security Officers claim their shares via the share-claim flow.
-	return &pb.BarrierShamirInitializeResponse{
-		Threshold:   int32(info.Threshold),
-		TotalShares: int32(info.TotalShares),
-	}, nil
-}
-
-// BarrierShamirUnsealShare submits a single Shamir share toward the
-// unseal quorum.
-func (s *BarrierServer) BarrierShamirUnsealShare(ctx context.Context, req *pb.BarrierShamirUnsealShareRequest) (*pb.BarrierShamirUnsealShareResponse, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if req.GetShare() == "" {
-		return nil, status.Error(codes.InvalidArgument, "share is required")
-	}
-	progress, err := s.barrierSvc.BarrierUnsealWithShare(ctx, req.GetShare())
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &pb.BarrierShamirUnsealShareResponse{
-		Required:  int32(progress.Required),
-		Submitted: int32(progress.Submitted),
-		Complete:  progress.Complete,
-	}, nil
-}
-
-// BarrierShamirUnsealShares unseals the barrier with a complete set of
-// shares supplied in one call.
-func (s *BarrierServer) BarrierShamirUnsealShares(ctx context.Context, req *pb.BarrierShamirUnsealSharesRequest) (*emptypb.Empty, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(req.GetShares()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "shares is required")
-	}
-	if err := s.barrierSvc.BarrierUnsealWithShares(ctx, req.GetShares()); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
-}
-
-// BarrierRekey regenerates Shamir shares for the existing root key.
-func (s *BarrierServer) BarrierRekey(ctx context.Context, req *pb.BarrierRekeyRequest) (*pb.BarrierShamirInitializeResponse, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if req.GetThreshold() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
-	}
-	if req.GetTotal() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotal() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
-	}
-	info, err := s.barrierSvc.BarrierRekey(ctx, int(req.GetThreshold()), int(req.GetTotal()))
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	// New shares are sealed to enrolled Security Officers and never
-	// returned; only the threshold/total metadata is reported.
 	return &pb.BarrierShamirInitializeResponse{
 		Threshold:   int32(info.Threshold),
 		TotalShares: int32(info.TotalShares),
@@ -308,13 +236,7 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 	if req.GetThreshold() <= 0 {
 		return nil, status.Error(codes.InvalidArgument, "threshold must be greater than 0")
 	}
-	if req.GetTotal() <= 0 {
-		return nil, status.Error(codes.InvalidArgument, "total must be greater than 0")
-	}
-	if req.GetThreshold() > req.GetTotal() {
-		return nil, status.Error(codes.InvalidArgument, "threshold cannot exceed total")
-	}
-	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, int(req.GetThreshold()), int(req.GetTotal()))
+	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(ctx, int(req.GetThreshold()))
 	if err != nil {
 		return nil, mapBarrierError(err)
 	}
@@ -324,23 +246,6 @@ func (s *BarrierServer) BarrierRecoveryGenerate(ctx context.Context, req *pb.Bar
 		Threshold: int32(info.Threshold),
 		Total:     int32(info.Total),
 	}, nil
-}
-
-// BarrierRecoveryRecover unseals the barrier using recovery shares.
-func (s *BarrierServer) BarrierRecoveryRecover(ctx context.Context, req *pb.BarrierRecoveryRecoverRequest) (*emptypb.Empty, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(req.GetKeys()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "keys is required")
-	}
-	if err := s.barrierSvc.BarrierRecoverWithKeys(ctx, req.GetKeys()); err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &emptypb.Empty{}, nil
 }
 
 // BarrierRecoveryDelete removes all persisted recovery key metadata.
@@ -364,28 +269,6 @@ func (s *BarrierServer) BarrierRecoveryStatus(ctx context.Context, _ *emptypb.Em
 		return nil, mapBarrierError(err)
 	}
 	return &pb.BarrierRecoveryStatusResponse{HasRecoveryKeys: has}, nil
-}
-
-// BarrierRootToken generates a fresh root token by proving knowledge of
-// the master key through Shamir shares.
-func (s *BarrierServer) BarrierRootToken(ctx context.Context, req *pb.BarrierRootTokenRequest) (*pb.BarrierRootTokenResponse, error) {
-	if err := s.requireBarrierService(); err != nil {
-		return nil, err
-	}
-	if req == nil {
-		return nil, status.Error(codes.InvalidArgument, "request is required")
-	}
-	if len(req.GetShares()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "shares is required")
-	}
-	info, err := s.barrierSvc.BarrierGenerateRootToken(ctx, req.GetShares())
-	if err != nil {
-		return nil, mapBarrierError(err)
-	}
-	return &pb.BarrierRootTokenResponse{
-		Token:     info.Token,
-		CreatedAt: formatTime(info.CreatedAt),
-	}, nil
 }
 
 // BarrierEnableEncryption migrates the system barrier from the none (unencrypted)
