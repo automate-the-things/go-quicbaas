@@ -36,6 +36,7 @@ export type {
   CeremonyClient,
   BootstrapClient,
   ClusterClient,
+  BackupClient,
   /** @deprecated Use BarrierClient. */
   SealClient,
   SecretsClient,
@@ -106,6 +107,14 @@ export type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  MessagingSubscription,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupEntry,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 export type {
   SchedulerClient,
@@ -400,6 +409,7 @@ export {
   RestCeremonyClient,
   RestBootstrapClient,
   RestClusterClient,
+  RestBackupClient,
 } from './rest.js';
 
 // Certificate authority / trust / crypto REST clients — exported so callers
