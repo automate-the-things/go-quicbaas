@@ -96,8 +96,11 @@
       } catch { /* keep statusText */ }
       // 503 with a typed envelope means the ceremony subsystem isn't
       // active yet — surface it as a typed error so the view renders an
-      // informational empty state, not a destructive banner.
-      if (resp.status === 503) {
+      // informational empty state, not a destructive banner. A 404 means
+      // this node does not serve the ceremony plane at all (a composed
+      // node leaves /api/v1/init/* to its owning module, go-quicbaas#405):
+      // the same unavailable state, never a "404 Not Found" banner.
+      if (resp.status === 503 || resp.status === 404) {
         throw new ServiceUnavailableError(msg);
       }
       throw new Error(`${resp.status} ${msg}`);

@@ -79,7 +79,8 @@ test.describe('Security > Ceremony', () => {
     // The surface shown is the one the daemon's answer calls for.
     if (res.status === 200) {
       await expect(officerList).toBeVisible();
-    } else if (res.status === 503) {
+    } else if (res.status === 503 || res.status === 404) {
+      // 404: this node does not serve the ceremony plane (go-quicbaas#405).
       await expect(serviceUnavailable).toBeVisible();
     } else {
       throw new Error(`GET /api/v1/init/officers: unexpected ${res.status} ${resText}`);
@@ -135,10 +136,17 @@ test.describe('Security > Ceremony', () => {
    */
   test('7. listing officers never renders a 404 banner (404 was the regression)', async ({ page }) => {
     const legacy = watchLegacyURLs(page);
-    // The daemon itself must not answer 404 for the officers list.
+    // A node that does not serve the ceremony plane answers 404 (the unified
+    // server leaves /api/v1/init/* to its owning module, go-quicbaas#405);
+    // that, like the typed 503, must render the informational unavailable
+    // state, never the 404 as an error.
     const res = await authFetch(`${serverBase()}/api/v1/init/officers`);
-    expect(res.status, `GET /api/v1/init/officers: ${res.status}`).not.toBe(404);
+    expect([200, 404, 503], `GET /api/v1/init/officers: ${res.status}`).toContain(res.status);
     await gotoCeremony(page);
+    if (res.status !== 200) {
+      await expect(page.getByTestId('ceremony-service-unavailable')).toBeVisible();
+      await expect(page.locator('.alert.alert-error')).toHaveCount(0);
+    }
 
     // The Pending Officers heading lives at the top of the first card. Find
     // that card by anchoring on the heading.
