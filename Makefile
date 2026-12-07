@@ -5232,7 +5232,8 @@ integration-test-fleet-runtime: ## Run fleet node daemon integration tests in Do
 	echo "$(GREEN)Environment ready$(NC)"; \
 	echo "$(BLUE)Running tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T \
-		-e QUICBAAS_URL=http://central:8080 \
+		-e QUICBAAS_URL=https://central:8080 \
+		-e QUICBAAS_CA_FILE=/central-data/certs/ca-chain.crt \
 		-e OLLAMA_URL=http://ollama:11434 \
 		-e OLLAMA_MODEL=qwen3:1.7b \
 		-e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" \
