@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"testing"
 	"time"
 
@@ -9,8 +11,77 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/lease"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
+
+// failingCreateLeases refuses every lease and cancels the caller's context
+// as it does, the way a caller that gave up on a slow request would.
+type failingCreateLeases struct {
+	lease.LeaseManager
+	cancel context.CancelFunc
+}
+
+func (m *failingCreateLeases) CreateLease(context.Context, string, time.Duration, *lease.LeaseOptions) (*lease.Lease, error) {
+	m.cancel()
+	return nil, stderrors.New("lease store unavailable")
+}
+
+// mintCleanupRecords returns the credential IDs of the cleanup records in
+// ctx's store.
+func mintCleanupRecords(t *testing.T, f *materialFixture, ctx context.Context) []string {
+	t.Helper()
+	var ids []string
+	require.NoError(t, f.kv.Scan(ctx, MintCleanupPrefix, func(_ string, value []byte) error {
+		task := &mintCleanup{}
+		require.NoError(t, json.Unmarshal(value, task))
+		require.Nil(t, task.Credential.Data, "the cleanup record carries the minted material")
+		ids = append(ids, task.Credential.CredentialID)
+		return nil
+	}))
+	return ids
+}
+
+func TestMintedCleanupSurvivesLeaseAndRevokeFailure(t *testing.T) {
+	f := newMaterialFixture(t)
+	failLeases := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		f.svc.leaseManager = &failingCreateLeases{LeaseManager: f.leases, cancel: cancel}
+		return ctx
+	}
+
+	// The revoke succeeds even though the caller's context is cancelled: the
+	// material and its cleanup record are both gone.
+	_, err := f.svc.GenerateCredential(failLeases(), &GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	require.Empty(t, mintCleanupRecords(t, f, context.Background()))
+	f.stores.mu.Lock()
+	require.Equal(t, 1, f.stores.deletes[""], "the minted material was not deleted")
+	f.stores.mu.Unlock()
+
+	// The revoke fails: the record survives and names the material.
+	f.stores.mu.Lock()
+	f.stores.failNextD = 1
+	f.stores.mu.Unlock()
+	_, err = f.svc.GenerateCredential(failLeases(), &GenerateCredentialRequest{RoleName: "app-token"})
+	require.Error(t, err)
+	ids := mintCleanupRecords(t, f, context.Background())
+	require.Len(t, ids, 1)
+	name := credstore.ReferenceName(ids[0])
+	require.True(t, f.stores.has("", name), "the material is gone though its revoke failed")
+
+	// A restart retries the record: the material is deleted, then the record.
+	_, err = NewDynamicSecretsHandler(context.Background(), &DynamicSecretsConfig{
+		Store:             f.kv,
+		LeaseManager:      f.leases,
+		GeneratorRegistry: f.svc.generatorReg,
+		Logger:            f.svc.logger,
+	})
+	require.NoError(t, err)
+	require.False(t, f.stores.has("", name), "the boot retry left the minted material")
+	require.Empty(t, mintCleanupRecords(t, f, context.Background()))
+}
 
 // createTenantRole creates the credstore-backed role name in ctx's tenant.
 func createTenantRole(t *testing.T, svc *dynamicSecretsHandler, ctx context.Context, name string, ttl time.Duration) {

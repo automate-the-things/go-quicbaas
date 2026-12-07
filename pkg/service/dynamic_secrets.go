@@ -39,6 +39,11 @@ const (
 	// CredentialPrefix is the storage key prefix for generated credentials.
 	CredentialPrefix = "/_credentials/"
 
+	// MintCleanupPrefix keys the durable cleanup record of a minted
+	// credential whose lease could not be created. The record is deleted
+	// only once the material is revoked; a leftover is retried at boot.
+	MintCleanupPrefix = "/_mint_cleanup/"
+
 	// leaseMetaRole, leaseMetaCredentialID and leaseMetaGenerator are the
 	// metadata keys GenerateCredential writes on a credential's lease.
 	//
@@ -160,6 +165,15 @@ func NewDynamicSecretsHandler(ctx context.Context, config *DynamicSecretsConfig)
 	// Load existing roles from storage
 	if err := svc.loadRoles(ctx); err != nil {
 		return nil, err
+	}
+
+	// Minted material a crash or a failed revoke left without a lease is
+	// retried now. A failure here must not stop the server: the record stays
+	// and the next boot retries it.
+	if n, err := svc.RetryMintCleanups(ctx); err != nil {
+		svc.logger.WithError(err).Warn("Some minted credentials awaiting cleanup could not be revoked")
+	} else if n > 0 {
+		svc.logger.WithField("count", n).Info("Revoked minted credentials left awaiting cleanup")
 	}
 
 	// Expiry reaches the material: a lease manager that offers an expire
@@ -599,7 +613,7 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	credLease, err := s.leaseManager.CreateLease(ctx, leasePath, ttl, leaseOpts)
 	if err != nil {
 		s.metrics.credentialsGenerated.With(role.GeneratorType, "error").Inc()
-		s.discardMinted(ctx, generator, credential, "")
+		s.cleanupMinted(ctx, generator, role.GeneratorType, credential)
 		return nil, api.NewOperationFailedError("create lease", err)
 	}
 
@@ -867,6 +881,129 @@ func (s *dynamicSecretsHandler) discardMinted(ctx context.Context, generator cre
 		fields["error"] = err.Error()
 		s.logger.WithFields(fields).Warn("Lease of a discarded credential could not be revoked")
 	}
+}
+
+// mintCleanupTimeout bounds one attempt to revoke minted material and settle
+// its cleanup record.
+const mintCleanupTimeout = 30 * time.Second
+
+// mintCleanup is the durable record of minted material that has no lease to
+// carry its teardown. Its Credential follows the credential record's rule:
+// no Data for a generator that keeps its own material (it revokes by ID).
+type mintCleanup struct {
+	GeneratorType string                  `json:"generator_type"`
+	TenantID      string                  `json:"tenant_id,omitempty"`
+	Credential    *credentials.Credential `json:"credential"`
+}
+
+// cleanupMinted removes material GenerateCredential minted when the lease
+// could not be created. With no lease, nothing else would ever revisit the
+// material, so a cleanup record is written to the caller's store FIRST and
+// deleted only once the generator has revoked the material: a revoke that
+// fails (or a crash) leaves the record for RetryMintCleanups. The work runs
+// on a bounded context.WithoutCancel context, so a caller that gave up does
+// not abandon the cleanup.
+func (s *dynamicSecretsHandler) cleanupMinted(ctx context.Context, generator credentials.CredentialGenerator, generatorType string, credential *credentials.Credential) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	defer cancel()
+
+	fields := map[string]interface{}{
+		"credential_id": credential.CredentialID,
+		"generator":     generatorType,
+	}
+	record := credential
+	if keepsMaterial(generator) {
+		stripped := *credential
+		stripped.Data = nil
+		record = &stripped
+	}
+	task := &mintCleanup{GeneratorType: generatorType, Credential: record}
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		task.TenantID = tenantID
+	}
+	key := MintCleanupPrefix + credential.CredentialID
+	data, err := json.Marshal(task)
+	if err == nil {
+		err = s.store.Put(cctx, key, data)
+	}
+	recorded := err == nil
+	if !recorded {
+		s.logger.WithFields(fields).WithError(err).Error("Cleanup record of a minted credential could not be written")
+	}
+
+	if err := generator.Revoke(cctx, credential); err != nil {
+		fields["error"] = err.Error()
+		if recorded {
+			s.logger.WithFields(fields).Warn("Minted credential could not be deleted; its cleanup record is kept for retry")
+			return
+		}
+		s.logger.WithFields(fields).Error("Minted credential could not be deleted and has no lease or cleanup record")
+		return
+	}
+	if !recorded {
+		return
+	}
+	if err := s.store.Delete(cctx, key); err != nil {
+		// The material is gone; a retry of the leftover record revokes an
+		// absent credential, which the generators treat as done.
+		s.logger.WithFields(fields).WithError(err).Warn("Cleanup record of a revoked minted credential could not be deleted")
+	}
+}
+
+// RetryMintCleanups revokes the minted material whose cleanup records are in
+// ctx's store and deletes each record whose revoke succeeds. A record whose
+// revoke fails is kept for the next retry; every record is attempted and the
+// failures are joined. It reports how many records it settled.
+func (s *dynamicSecretsHandler) RetryMintCleanups(ctx context.Context) (int, error) {
+	var tasks []*mintCleanup
+	err := s.store.Scan(ctx, MintCleanupPrefix, func(_ string, value []byte) error {
+		task := &mintCleanup{}
+		if err := json.Unmarshal(value, task); err != nil || task.Credential == nil || task.Credential.CredentialID == "" {
+			s.logger.WithError(err).Warn("Skipping an undecodable minted credential cleanup record")
+			return nil
+		}
+		tasks = append(tasks, task)
+		return nil
+	})
+	if err != nil {
+		return 0, api.NewStorageOperationError("dynamicSecretsHandler.RetryMintCleanups", "scan cleanup records", err)
+	}
+
+	settled := 0
+	var errs []error
+	for _, task := range tasks {
+		if err := s.retryMintCleanup(ctx, task); err != nil {
+			errs = append(errs, fmt.Errorf("credential %s: %w", task.Credential.CredentialID, err))
+			continue
+		}
+		settled++
+	}
+	return settled, stderrors.Join(errs...)
+}
+
+// retryMintCleanup revokes one recorded credential, in the tenant it was
+// minted in, and deletes its record once the revoke succeeded.
+func (s *dynamicSecretsHandler) retryMintCleanup(ctx context.Context, task *mintCleanup) error {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintCleanupTimeout)
+	defer cancel()
+	if task.TenantID != "" {
+		cctx = tenantctx.WithTenant(cctx, task.TenantID)
+	}
+	generator, err := s.generatorReg.Get(task.GeneratorType)
+	if err != nil {
+		return err
+	}
+	if err := generator.Revoke(cctx, task.Credential); err != nil {
+		return api.NewOperationFailedError("revoke minted credential", err)
+	}
+	if err := s.store.Delete(cctx, MintCleanupPrefix+task.Credential.CredentialID); err != nil {
+		return api.NewStorageOperationError("dynamicSecretsHandler.retryMintCleanup", "delete cleanup record", err)
+	}
+	s.logger.WithFields(map[string]interface{}{
+		"credential_id": task.Credential.CredentialID,
+		"generator":     task.GeneratorType,
+	}).Info("Minted credential awaiting cleanup revoked")
+	return nil
 }
 
 // ReapTenantLeases runs one expiry pass of lm inside each listed tenant.
