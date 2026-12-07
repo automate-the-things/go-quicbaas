@@ -1024,6 +1024,113 @@ func TestTaskStore_ArtifactOffload(t *testing.T) {
 	}
 }
 
+// losingSwapKV forwards every verb to the real store, but once loseSwaps is
+// set each record compare-and-swap loses, as if another writer committed
+// first on every attempt. It records the keys Put while swaps lose, which are
+// the payloads the losing submission offloaded.
+type losingSwapKV struct {
+	interfaces.KVStore
+
+	mu        sync.Mutex
+	loseSwaps bool
+	lostPuts  []string
+}
+
+func (k *losingSwapKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
+}
+
+func (k *losingSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	lose := k.loseSwaps
+	k.mu.Unlock()
+	if lose {
+		return false, nil
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
+func (k *losingSwapKV) Put(ctx context.Context, key string, value []byte) error {
+	k.mu.Lock()
+	if k.loseSwaps {
+		k.lostPuts = append(k.lostPuts, key)
+	}
+	k.mu.Unlock()
+	return k.KVStore.Put(ctx, key, value)
+}
+
+func TestSubmitTaskArtifacts_LosingSwapLeavesTheCommittedPayload(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	kv := &losingSwapKV{KVStore: NewMemoryTaskKV()}
+	store := NewTaskStore(kv, NewProcessClaimArbiter(), WithInlineArtifactLimit(8))
+	seedTask(t, store, "ten", "task-race")
+
+	committed := strings.Repeat("c", 64)
+	if err := store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(committed)},
+	}); err != nil {
+		t.Fatalf("first SubmitTaskArtifacts: %v", err)
+	}
+	listed, err := store.ListTaskArtifacts(ctx, "ten", "task-race")
+	if err != nil {
+		t.Fatalf("ListTaskArtifacts: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Kind != ArtifactKindKVKey {
+		t.Fatalf("expected one offloaded artifact, got %+v", listed)
+	}
+	committedKey := listed[0].Ref.Path
+
+	kv.mu.Lock()
+	kv.loseSwaps = true
+	kv.mu.Unlock()
+
+	err = store.SubmitTaskArtifacts(ctx, "ten", "task-race", []Artifact{
+		{Kind: ArtifactKindInline, Name: "large", Content: []byte(strings.Repeat("l", 64))},
+	})
+	if !errors.Is(err, ErrTaskVersionConflict) {
+		t.Fatalf("losing SubmitTaskArtifacts error = %v, want ErrTaskVersionConflict", err)
+	}
+
+	kv.mu.Lock()
+	kv.loseSwaps = false
+	lostPuts := append([]string(nil), kv.lostPuts...)
+	kv.mu.Unlock()
+
+	if len(lostPuts) == 0 {
+		t.Fatal("the losing submission offloaded no payload; the test does not exercise the offload path")
+	}
+	for _, key := range lostPuts {
+		if key == committedKey {
+			t.Fatalf("the losing submission wrote the committed payload key %q", key)
+		}
+		exists, err := kv.Exists(ctx, key)
+		if err != nil {
+			t.Fatalf("Exists(%q): %v", key, err)
+		}
+		if exists {
+			t.Errorf("the losing submission's payload key %q was left behind", key)
+		}
+	}
+
+	resolved, err := store.GetTaskArtifact(ctx, "ten", "task-race", "large")
+	if err != nil {
+		t.Fatalf("GetTaskArtifact: %v", err)
+	}
+	if string(resolved.Content) != committed {
+		t.Errorf("committed payload = %q, want %q", resolved.Content, committed)
+	}
+
+	keys, err := kv.List(ctx, "orch/taskartifact/ten/task-race/")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != committedKey {
+		t.Errorf("payload keys = %v, want only the committed key %q", keys, committedKey)
+	}
+}
+
 // TestTaskStore_ForeignArtifactRefIsNotDereferenced proves a kv_key ref that
 // points outside the task's own artifact subtree is returned unresolved instead
 // of turning GetTaskArtifact into an arbitrary read of the shared keyspace.

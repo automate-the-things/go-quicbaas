@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"sort"
 	"strconv"
@@ -59,13 +60,20 @@ func TestRunSummary_CarriesOnlyAllowlistedFields(t *testing.T) {
 	}
 }
 
+// userinfoURL is an https URL to host and path that carries a user and a
+// password in its userinfo, the shape a clone URL leaks a forge login in.
+func userinfoURL(host, path string) string {
+	u := url.URL{Scheme: "https", User: url.UserPassword("bot", "pw-"+host), Host: host, Path: path}
+	return u.String()
+}
+
 // privateMarkers are values that must never reach a public summary. The
 // forge-shaped one is built at run time.
 func privateMarkers() []string {
 	return []string{
 		"git.example.com",
 		"10.20.30.40",
-		"https://bot:hunter2@git.example.com/acme/api.git",
+		userinfoURL("git.example.com", "/acme/api.git"),
 		"qbx_live_9f8e7d6c5b4a3f2e1d0c",
 		"ghp_" + strings.Repeat("a1B2c3", 6),
 		"/home/builder/.ssh/id_ed25519",
@@ -78,7 +86,7 @@ func privateMarkers() []string {
 func TestRunSummary_LeaksNothingPrivate(t *testing.T) {
 	markers := privateMarkers()
 	all := strings.Join(markers, " ")
-	failedName := "DEPLOY_TOKEN=s3cr3t-v4lue /home/builder/bin/make test --url=https://bot:hunter2@git.example.com"
+	failedName := "DEPLOY_TOKEN=s3cr3t-v4lue /home/builder/bin/make test --url=" + userinfoURL("git.example.com", "")
 	delivery := &Delivery{
 		TaskID:      "task-1",
 		Branch:      all,
