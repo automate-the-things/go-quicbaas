@@ -12,18 +12,38 @@ import (
 
 var ctx = context.Background()
 
+// holdsAllButName reports whether svc holds every grant kind but the name,
+// as a record does whose instance never launched: the name is registered
+// only at the endpoint a launch records.
+func holdsAllButName(svc *Service) bool {
+	if _, ok := svc.Grants[GrantName]; ok || len(svc.Grants) != len(GrantKinds)-1 {
+		return false
+	}
+	for _, k := range GrantKinds {
+		if k != GrantName && svc.Grants[k] == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func TestDeploy_GrantsAllFiveInOrderAndLaunches(t *testing.T) {
 	f := newFixture(t)
 	svc := f.deploy(t, "web")
 	if svc.State != StateRunning || svc.Revision != 1 || svc.Verb != "" {
 		t.Fatalf("deployed service = %+v", svc)
 	}
-	want := "grant secrets prior=,grant identity prior=,grant certificate prior=,grant name prior=,grant rbac prior="
+	// The name is registered last, after the launch, at the endpoint the
+	// launch recorded.
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=,grant rbac prior=,grant name prior="
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("grants = %s, want %s", got, want)
 	}
 	if svc.Grants[GrantRBAC] != "rbac:web:operator" || len(svc.Grants) != len(GrantKinds) {
 		t.Fatalf("grant refs = %v", svc.Grants)
+	}
+	if svc.Endpoint != "web@:8443" {
+		t.Fatalf("endpoint = %q, want the launch's", svc.Endpoint)
 	}
 	if got := strings.Join(f.launcher.calls, ","); got != "launch web" {
 		t.Fatalf("launcher calls = %s", got)
@@ -96,8 +116,10 @@ func TestDeploy_AFailedGrantRevokesTheMadeOnesAndReleasesTheName(t *testing.T) {
 	f.grants[GrantRBAC].fail = errors.New("role store down")
 	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 	wantErr(t, err, ErrGrant)
-	want := "grant secrets prior=,grant identity prior=,grant certificate prior=,grant name prior=," +
-		"revoke name:web:operator,revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator"
+	// The name is registered only after a launch: a deploy that fails
+	// before it never registers one, and revokes what it made.
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=," +
+		"revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator"
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("ledger = %s, want %s", got, want)
 	}
@@ -141,12 +163,13 @@ func TestDeploy_AFailedLaunchHaltsAndResumeRecovers(t *testing.T) {
 	_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 	wantErr(t, err, ErrLaunch)
 	svc, _ := f.plane.Get(ctx, "acme", "web")
-	if svc.State != StateHalted || svc.Reason != "image pull failed" || len(svc.Grants) != len(GrantKinds) {
+	// Every grant but the name, which no instance was launched to carry.
+	if svc.State != StateHalted || svc.Reason != "image pull failed" || !holdsAllButName(svc) {
 		t.Fatalf("after a failed launch = %+v", svc)
 	}
 	f.launcher.launchErr = nil
 	svc, err = f.plane.Resume(ctx, "acme", "web")
-	if err != nil || svc.State != StateRunning || svc.Reason != "" {
+	if err != nil || svc.State != StateRunning || svc.Reason != "" || len(svc.Grants) != len(GrantKinds) || svc.Endpoint == "" {
 		t.Fatalf("resume = %+v, %v", svc, err)
 	}
 }
@@ -168,7 +191,7 @@ func TestLaunch_ACancelledRequestStillSettles(t *testing.T) {
 		t.Fatal("deploy: want the cancellation")
 	}
 	svc, err := f.plane.Get(ctx, "acme", "web")
-	if err != nil || svc.State != StateHalted || len(svc.Grants) != len(GrantKinds) {
+	if err != nil || svc.State != StateHalted || !holdsAllButName(svc) {
 		t.Fatalf("after a cancelled deploy = %+v, %v", svc, err)
 	}
 
@@ -263,7 +286,9 @@ func TestRecover_LeavesAClaimThatSettledAfterTheScan(t *testing.T) {
 func TestDeploy_ALostSettlementKeepsEveryGrantForUndeploy(t *testing.T) {
 	f := newFixture(t)
 	f.launcher.onLaunch = func(context.Context) error {
-		f.guard.setLoseSwaps(true) // the final write is lost
+		// The name's checkpoint is written after the launch; the final
+		// write is lost.
+		f.guard.setLoseOnce(1)
 		return nil
 	}
 	m := validManifest()
@@ -289,6 +314,28 @@ func TestDeploy_ALostSettlementKeepsEveryGrantForUndeploy(t *testing.T) {
 		"revoke certificate:web:operator,revoke identity:web:operator,revoke secrets:web:operator"
 	if got := f.ledger.String(); !strings.HasSuffix(got, want) {
 		t.Fatalf("ledger = %s, want it to end with %s", got, want)
+	}
+}
+
+// A name registered at the launch's endpoint whose checkpoint is lost is
+// revoked: no record holds it, so no undeploy would.
+func TestDeploy_ALostNameCheckpointRevokesTheEndpointName(t *testing.T) {
+	f := newFixture(t)
+	f.launcher.onLaunch = func(context.Context) error {
+		f.guard.setLoseSwaps(true)
+		return nil
+	}
+	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err == nil {
+		t.Fatal("deploy: want the lost checkpoint")
+	}
+	f.guard.setLoseSwaps(false)
+	f.launcher.onLaunch = nil
+	if got := f.ledger.String(); !strings.HasSuffix(got, "grant name prior=,revoke name:web:operator") {
+		t.Fatalf("ledger = %s, want the unrecorded name revoked", got)
+	}
+	svc, err := f.plane.Get(ctx, "acme", "web")
+	if err != nil || !holdsAllButName(svc) {
+		t.Fatalf("after a lost name checkpoint = %+v, %v", svc, err)
 	}
 }
 
@@ -319,15 +366,16 @@ func TestRedeploy_AFailedCheckpointRestoresAReplacedGrant(t *testing.T) {
 	f.ledger.reset()
 	m := validManifest()
 	m.Role = "admin"
-	// The claim and the secrets, identity, certificate and name checkpoints
-	// are written; the RBAC one is lost.
-	f.guard.setLoseOnce(5)
+	// The claim and the secrets, identity and certificate checkpoints are
+	// written; the RBAC one is lost. The name is registered only after
+	// the launch, so the failed redeploy never moved it.
+	f.guard.setLoseOnce(4)
 	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
 	want := "grant secrets prior=secrets:web:operator," +
 		"grant identity prior=identity:web:operator,grant certificate prior=certificate:web:operator," +
-		"grant name prior=name:web:operator,grant rbac prior=rbac:web:operator," +
-		"grant rbac prior=rbac:web:admin,grant name prior=name:web:admin," +
+		"grant rbac prior=rbac:web:operator," +
+		"grant rbac prior=rbac:web:admin," +
 		"grant certificate prior=certificate:web:admin,grant identity prior=identity:web:admin," +
 		"grant secrets prior=secrets:web:admin"
 	if got := f.ledger.String(); got != want {
@@ -351,14 +399,15 @@ func TestRedeploy_AFailedRestoreKeepsTheReplacementForUndeploy(t *testing.T) {
 	f.deploy(t, "web")
 	m := validManifest()
 	m.Role = "admin"
-	// The name checkpoint is lost, and giving the operator name back fails.
+	// The RBAC checkpoint is lost, and giving the operator certificate back
+	// fails.
 	f.guard.setLoseOnce(4)
-	f.grants[GrantName].failRole = "operator"
+	f.grants[GrantCertificate].failRole = "operator"
 	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
 	svc, err := f.plane.Get(ctx, "acme", "web")
-	if err != nil || svc.State != StateHalted || !svc.Cleanup || svc.Grants[GrantName] != "name:web:admin" ||
-		svc.Grants[GrantRBAC] != "rbac:web:operator" {
+	if err != nil || svc.State != StateHalted || !svc.Cleanup || svc.Grants[GrantCertificate] != "certificate:web:admin" ||
+		svc.Grants[GrantRBAC] != "rbac:web:operator" || svc.Grants[GrantName] != "name:web:operator" {
 		t.Fatalf("after a failed restore = %+v, %v", svc, err)
 	}
 	f.launcher.calls = nil
@@ -378,8 +427,9 @@ func TestRedeploy_AFailedRestoreKeepsTheReplacementForUndeploy(t *testing.T) {
 	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 		t.Fatal(err)
 	}
-	if got := f.ledger.String(); !strings.Contains(got, "revoke name:web:admin") {
-		t.Fatalf("undeploy ledger = %s, want the replacement name revoked", got)
+	if got := f.ledger.String(); !strings.Contains(got, "revoke certificate:web:admin") ||
+		!strings.Contains(got, "revoke name:web:operator") {
+		t.Fatalf("undeploy ledger = %s, want the replacement certificate and the name revoked", got)
 	}
 }
 
@@ -390,7 +440,9 @@ func TestRelaunch_RefusesARecordWithGrantsMissingOrPartlyRevoked(t *testing.T) {
 	t.Run("deploy rollback", func(t *testing.T) {
 		f := newFixture(t)
 		f.grants[GrantRBAC].fail = errors.New("role store down")
-		f.grants[GrantName].revoked = errors.New("registry down")
+		// The name is not registered before a launch; the certificate
+		// is the grant the rollback fails to revoke.
+		f.grants[GrantCertificate].revoked = errors.New("CA unreachable")
 		_, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest()))
 		wantErr(t, err, ErrGrant)
 		f.grants[GrantRBAC].fail = nil
@@ -399,7 +451,7 @@ func TestRelaunch_RefusesARecordWithGrantsMissingOrPartlyRevoked(t *testing.T) {
 		if len(f.launcher.calls) != 0 {
 			t.Fatalf("launched without its grants: %v", f.launcher.calls)
 		}
-		f.grants[GrantName].revoked = nil
+		f.grants[GrantCertificate].revoked = nil
 		if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
 			t.Fatal(err)
 		}
@@ -636,7 +688,8 @@ func TestUndeploy_AFailedRevokeDropsTheRevokedGrants(t *testing.T) {
 	if _, err := f.plane.Replace(ctx, "acme", f.sign(t, validManifest())); err != nil {
 		t.Fatalf("redeploy: %v", err)
 	}
-	want := "grant secrets prior=,grant identity prior=,grant certificate prior=certificate:web:operator,grant name prior=,grant rbac prior="
+	// The name is registered afresh after the relaunch.
+	want := "grant secrets prior=,grant identity prior=,grant certificate prior=certificate:web:operator,grant rbac prior=,grant name prior="
 	if got := f.ledger.String(); got != want {
 		t.Fatalf("redeploy grants = %s, want %s", got, want)
 	}

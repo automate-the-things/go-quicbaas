@@ -668,11 +668,25 @@ func (p *Plane) register(ctx context.Context, verb Verb, cur **stored, next *Ser
 	if err != nil {
 		return fmt.Errorf("grant %s: %w", GrantName, err)
 	}
-	refs := make(map[GrantKind]string, len(next.Grants)+1)
-	for k, r := range next.Grants {
+	// The registered name is checkpointed before the launch settles, so
+	// a lost settlement still leaves it on the record for undeploy. A
+	// name the record cannot hold is revoked, never left registered.
+	st, err := p.checkpoint(ctx, verb, *cur, next, next.Grants, map[GrantKind]string{GrantName: ref})
+	if err != nil {
+		if ref != next.Grants[GrantName] {
+			sctx, cancel := settleCtx(rctx)
+			defer cancel()
+			if rerr := p.grants[GrantName].Revoke(sctx, &next.Manifest, ref); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("revoke the unrecorded name: %w", rerr))
+			}
+		}
+		return fmt.Errorf("grant %s: checkpoint: %w", GrantName, err)
+	}
+	*cur = st
+	refs := make(map[GrantKind]string, len(st.svc.Grants))
+	for k, r := range st.svc.Grants {
 		refs[k] = r
 	}
-	refs[GrantName] = ref
 	next.Grants = refs
 	return nil
 }

@@ -36,6 +36,8 @@ type Launcher struct {
 	// serving maps the host an instance is served at to its release
 	// version ("" when the instance has no release).
 	serving map[string]string
+	// at is the version each published endpoint serves.
+	at map[string]string
 }
 
 // Endpoint is the endpoint the Launcher publishes an instance at.
@@ -72,7 +74,20 @@ func (l *Launcher) Launch(_ context.Context, svc *serviceplane.Service) error {
 	// Each instance is published at an endpoint of its own, as the node
 	// launcher publishes it on a host port of its own.
 	svc.Endpoint = Endpoint(svc.Tenant, svc.Name, svc.Slot)
+	if l.at == nil {
+		l.at = make(map[string]string)
+	}
+	l.at[svc.Endpoint] = version
 	return nil
+}
+
+// ServingAt reports the release version of the instance a request to
+// endpoint reaches, as a client following a resolved name would.
+func (l *Launcher) ServingAt(endpoint string) (version string, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	version, ok = l.at[endpoint]
+	return version, ok
 }
 
 // Halt records the service as halted.
