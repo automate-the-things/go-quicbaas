@@ -973,7 +973,10 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 			}
 			return fmt.Errorf("XKMSBackend.DeleteKey: %w", err)
 		}
-		attrs = owned
+		attrs, err = kb.literalSymmetricKeyAttrs(ctx, owned)
+		if err != nil {
+			return fmt.Errorf("XKMSBackend.DeleteKey: %w", err)
+		}
 	} else {
 		// No algorithm is known. An encoded name is deleted only under the
 		// identity its record vouches for, so with none known there is no
@@ -1012,10 +1015,12 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	// Delete from go-xkms using attributes.
 	// go-xkms resolves the backend from attrs.Backend and falls back to its
 	// default backend, not to StoreType; delete from this backend.
-	// A symmetric key stored under the legacy type is deleted there.
+	// Only the identity ownedXKMSKeyAttrs verified is deleted: an owned key
+	// stored under the legacy symmetric type already resolves to that type,
+	// and no other identity is ever tried.
 	del := *attrs
 	del.Backend = string(kb.backendType)
-	if err := kb.deleteSymmetricAware(ctx, &del); err != nil {
+	if err := goXKMSDeleteKey(ctx, &del); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
 			// The material is already gone: this is the retry of a delete
 			// whose release failed, or the key never existed. The record,
@@ -1053,30 +1058,41 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	return nil
 }
 
-// deleteSymmetricAware deletes the key attrs names and, when attrs is a
-// symmetric key under symmetricKeyType that could not be deleted, the same
-// key under legacySymmetricKeyType. go-xkms's not-found error is not one this
-// package can match, so any failure tries the legacy type; when that fails
-// too, the first error is returned.
-func (kb *XKMSBackend) deleteSymmetricAware(ctx context.Context, attrs *kctypes.KeyAttributes) error {
-	err := xkms.DeleteKey(ctx, attrs)
-	if err == nil || attrs.KeyType != symmetricKeyType {
-		return err
-	}
-	legacy := *attrs
-	legacy.KeyType = legacySymmetricKeyType
-	if legacyErr := xkms.DeleteKey(ctx, &legacy); legacyErr == nil {
-		return nil
-	}
-	return err
-}
-
 // releaseStaleXKMSKeyRecords drops the ownership records of keyID's encoded
 // name whose material is confirmed absent: the record of a delete whose
 // release failed. A record is released only after its material is confirmed
 // absent; a record whose material is present stays, and a material read error
 // is returned. It returns ErrKeyNotFound when no record was released, and for
 // a literal name.
+// literalSymmetricKeyAttrs returns attrs, or for a symmetric key with a
+// literal name stored only under legacySymmetricKeyType, attrs under that
+// type. A literal name has no ownership record, so its identity is the type
+// go-xkms holds the material under; an encoded name is returned unchanged,
+// as ownedXKMSKeyAttrs already resolved it to the identity its record vouches
+// for. A material read error is returned: the key may be live under either.
+func (kb *XKMSBackend) literalSymmetricKeyAttrs(ctx context.Context, attrs *kctypes.KeyAttributes) (*kctypes.KeyAttributes, error) {
+	if attrs.KeyType != symmetricKeyType {
+		return attrs, nil
+	}
+	if _, encoded := decodeXKMSKeyName(attrs.CN); encoded {
+		return attrs, nil
+	}
+	absent, err := kb.xkmsMaterialAbsent(ctx, kb.xkmsKeyIdentity(attrs), true)
+	if err != nil || !absent {
+		return attrs, err
+	}
+	legacy := *attrs
+	legacy.KeyType = legacySymmetricKeyType
+	absent, err = kb.xkmsMaterialAbsent(ctx, kb.xkmsKeyIdentity(&legacy), true)
+	if err != nil {
+		return nil, err
+	}
+	if absent {
+		return attrs, nil
+	}
+	return &legacy, nil
+}
+
 func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID string) error {
 	name := xkmsKeyName(keyID)
 	if _, ok := decodeXKMSKeyName(name); !ok {
@@ -1159,6 +1175,10 @@ var ErrLegacyKeyLookup = stderrors.New("kms: legacy symmetric key lookup failed"
 // classification xkms.GetSymmetricKeyVia applies; tests replace it to inject
 // the faults go-xkms returns.
 var goXKMSGetSymmetricKey = kctypes.ServiceGetSymmetricKey
+
+// goXKMSDeleteKey is the go-xkms delete DeleteKey calls; tests replace it to
+// inject a failed delete.
+var goXKMSDeleteKey = xkms.DeleteKey
 
 func (kb *XKMSBackend) holdsLegacySymmetricKey(ctx context.Context, keyID string, algorithm string) (bool, error) {
 	_, err := xkms.GetSymmetricKeyVia(ctx, kb.legacySymmetricKeyID(keyID, algorithm), goXKMSGetSymmetricKey)
