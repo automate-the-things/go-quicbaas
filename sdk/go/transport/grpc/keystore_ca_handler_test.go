@@ -276,12 +276,8 @@ func TestKeystoreCA_TCPRefusesFieldsItCannotCarry(t *testing.T) {
 		name, service, verb string
 		req                 interface{}
 	}{
-		{"tenant", "quicbaas.TrustedCA", "GetCABundle", &xkmstransport.GetCABundleRequest{TenantID: "t1"}},
 		{"attestation format", "quicbaas.TrustedCA", "SignCSR", &xkmstransport.SignCSRRequest{CSRPEM: []byte("PEM"), AttestationFormat: "tpm2"}},
 		{"attestation nonce", "quicbaas.TrustedCA", "SignCSR", &xkmstransport.SignCSRRequest{CSRPEM: []byte("PEM"), AttestationNonce: []byte("n")}},
-		{"tcg tenant", "quicbaas.TCGCA", "IssueEKCertificate", &xkmstransport.IssueEKCertificateRequest{
-			CommonName: "ek", EKPublicKey: []byte("EK"), TenantID: "t1",
-		}},
 	}
 	for _, tc := range cases {
 		_, err := tr.Request(ctx, tc.service, tc.verb, tc.req)
@@ -328,5 +324,54 @@ func TestKeystoreCA_UnixRoutesTCGToTrustedCAService(t *testing.T) {
 	resp, ok := out.(*xkmstransport.IssueEKCertificateResponse)
 	if !ok || resp.SerialNumber != "0e" {
 		t.Errorf("IssueEKCertificate over Unix = %#v", out)
+	}
+}
+
+// TestKeystoreCA_TCPRoutesOwnTenantToTrustedCAService checks a TCP CA
+// request that names the caller's own tenant is served (on
+// TrustedCAService, which carries tenant_id) instead of being refused.
+func TestKeystoreCA_TCPRoutesOwnTenantToTrustedCAService(t *testing.T) {
+	srv := &recordingTrustedCAServer{}
+	tr := caTestTransport(startTrustedCAServer(t, srv), transport.AddressTypeTCP)
+	resp, err := tr.Request(context.Background(), "quicbaas.TrustedCA", "GetCABundle",
+		&xkmstransport.GetCABundleRequest{StoreType: "tpm2", TenantID: "t1"})
+	if err != nil {
+		t.Fatalf("GetCABundle over TCP with own tenant: %v", err)
+	}
+	if got := resp.(*xkmstransport.GetCABundleResponse); string(got.BundlePEM) != "B" {
+		t.Errorf("GetCABundle response = %+v", got)
+	}
+	if g, ok := srv.got.(*pb.TrustedCAGetCABundleRequest); !ok || g.TenantId != "t1" {
+		t.Errorf("TrustedCAService request = %#v", srv.got)
+	}
+}
+
+// TestKeystoreCA_TCPRoutesOwnTenantTCGToTrustedCAService checks the same for
+// a TCG verb.
+func TestKeystoreCA_TCPRoutesOwnTenantTCGToTrustedCAService(t *testing.T) {
+	srv := &recordingTrustedCAServer{}
+	tr := caTestTransport(startTrustedCAServer(t, srv), transport.AddressTypeTCP)
+	_, err := tr.Request(context.Background(), "quicbaas.TCGCA", "IssueEKCertificate",
+		&xkmstransport.IssueEKCertificateRequest{CommonName: "ek", EKPublicKey: []byte("EK"), TenantID: "t1"})
+	if err != nil {
+		t.Fatalf("TCGCA over TCP with own tenant: %v", err)
+	}
+	if g, ok := srv.got.(*pb.TrustedCAIssueEKCertificateRequest); !ok || g.TenantId != "t1" {
+		t.Errorf("TrustedCAService request = %#v", srv.got)
+	}
+}
+
+// TestKeystoreCA_TCPWithoutTenantStaysOnKeystoreService checks a TCP request
+// without a TenantID never reaches TrustedCAService.
+func TestKeystoreCA_TCPWithoutTenantStaysOnKeystoreService(t *testing.T) {
+	srv := &recordingTrustedCAServer{}
+	tr := caTestTransport(startTrustedCAServer(t, srv), transport.AddressTypeTCP)
+	_, err := tr.Request(context.Background(), "quicbaas.TrustedCA", "GetCABundle",
+		&xkmstransport.GetCABundleRequest{StoreType: "tpm2"})
+	if err == nil {
+		t.Fatal("GetCABundle without tenant over TCP reached a TrustedCAService-only server")
+	}
+	if srv.got != nil {
+		t.Errorf("TrustedCAService got %#v, want nothing", srv.got)
 	}
 }

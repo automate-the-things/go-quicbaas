@@ -457,12 +457,13 @@ func (t *Transport) doRequest(ctx context.Context, service, method string, req i
 	}
 
 	// The re-exported go-xkms CAService and TCGCAService
-	// (Security().TrustedCA(), Security().TCGCA()). The node's TCP gRPC
-	// listener serves their verbs only on go-xkms's xkms.v1.KeystoreService;
-	// the Unix socket serves both the CA verbs and the TCG verbs on
-	// TrustedCAService.
+	// (Security().TrustedCA(), Security().TCGCA()). The node serves both
+	// the CA verbs and the TCG verbs on TrustedCAService, over Unix and
+	// TCP; it carries tenant_id, so a request naming a tenant goes there
+	// on every gRPC address. Over TCP a request without a TenantID keeps
+	// using go-xkms's canonical xkms.v1.KeystoreService.
 	if isTrustedCAService(service) || isTCGCAService(service) {
-		if onUnixSocket(t.cfg) {
+		if onUnixSocket(t.cfg) || caRequestTenantID(req) != "" {
 			return newTrustedCAHandler(conn).handleRequest(ctx, service, method, req)
 		}
 		return newKeystoreCAHandler(conn).handleRequest(ctx, service, method, req)

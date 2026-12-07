@@ -284,7 +284,6 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		pb.CertificateService_ServiceDesc.ServiceName,
 		pb.TrustService_ServiceDesc.ServiceName,
 		pb.PIVService_ServiceDesc.ServiceName,
-		pb.TrustedCAService_ServiceDesc.ServiceName,
 	}
 	for _, name := range legacy {
 		_, ok := info[name]
@@ -292,6 +291,9 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
+	_, ok := info[pb.TrustedCAService_ServiceDesc.ServiceName]
+	assert.True(t, ok, "TrustedCAService must be registered")
+	assert.False(t, unixOnly[pb.TrustedCAService_ServiceDesc.ServiceName], "TrustedCAService is served over TCP too: the SDK routes tenant-scoped CA/TCG requests to it")
 }
 
 // startBufconnModule registers the module on a bufconn-backed gRPC server and

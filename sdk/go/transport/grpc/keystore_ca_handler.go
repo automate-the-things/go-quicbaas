@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"reflect"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -43,6 +44,27 @@ func onUnixSocket(cfg *transport.Config) bool {
 		return true
 	}
 	return cfg.Address != "" && transport.ParseAddress(cfg.Address).IsUnix()
+}
+
+// caRequestTenantID returns the TenantID a go-xkms CA/TCG request names, or
+// "" when the request is not a struct pointer carrying a TenantID string.
+// The transport routes a tenant-scoped request to TrustedCAService, which
+// carries tenant_id and lets the node enforce the caller's tenant binding;
+// xkms.v1.KeystoreService has no tenant_id field.
+func caRequestTenantID(req interface{}) string {
+	v := reflect.ValueOf(req)
+	if v.Kind() != reflect.Pointer || v.IsNil() {
+		return ""
+	}
+	v = v.Elem()
+	if v.Kind() != reflect.Struct {
+		return ""
+	}
+	f := v.FieldByName("TenantID")
+	if !f.IsValid() || f.Kind() != reflect.String {
+		return ""
+	}
+	return f.String()
 }
 
 // keystoreCAHandler converts between the go-xkms CA and TCG CA wire structs
