@@ -141,8 +141,8 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 			t.baseTransport = httpTransport
 		}
 		c.Transport = qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: base}, "rest", qrdbtransport.ConfiguredHost(t.baseURL))
-		// Tenant verbs refuse plaintext and cross-host redirects; the caller's policy decides the rest.
-		c.CheckRedirect = tenantRedirectPolicy(c.CheckRedirect)
+		// A request carrying credentials refuses plaintext and cross-host redirects; the caller's policy decides the rest.
+		c.CheckRedirect = credentialRedirectPolicy(c.CheckRedirect)
 		t.client = &c
 	}
 
@@ -261,8 +261,8 @@ func (t *Transport) buildHTTPClient() (*http.Client, error) {
 	return &http.Client{
 		Transport: qrdbtransport.SOPINRoundTripper(secretHopRoundTripper{base: httpTransport}, "rest", qrdbtransport.ConfiguredHost(t.baseURL)),
 		Timeout:   timeout,
-		// Tenant verbs refuse plaintext and cross-host redirects; others keep net/http's default.
-		CheckRedirect: tenantRedirectPolicy(nil),
+		// A request carrying credentials refuses plaintext and cross-host redirects; others keep net/http's default.
+		CheckRedirect: credentialRedirectPolicy(nil),
 	}, nil
 }
 
@@ -311,7 +311,7 @@ var credentialHeaders = []string{
 }
 
 // hasCredentialHeader reports whether h carries any credential header. It is
-// the one rule secretHopRoundTripper and tenantRedirectPolicy share.
+// the one rule secretHopRoundTripper and credentialRedirectPolicy share.
 func hasCredentialHeader(h http.Header) bool {
 	for _, name := range credentialHeaders {
 		if h.Get(name) != "" {
@@ -1549,7 +1549,11 @@ func (t *Transport) streamHTTPClient() *http.Client {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.streamClient == nil {
-		t.streamClient = &http.Client{Transport: t.client.Transport}
+		// Streams follow the same credential redirect policy as every other request.
+		t.streamClient = &http.Client{
+			Transport:     t.client.Transport,
+			CheckRedirect: credentialRedirectPolicy(t.client.CheckRedirect),
+		}
 	}
 	return t.streamClient
 }
