@@ -73,9 +73,9 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
-	// users:update, as GetUser, ListUsers and DeleteUser take their users
-	// grant; a request naming roles also takes roles:assign.
-	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
+	// PUT .../users/{user_id}; a request naming roles or attributes also
+	// takes roles:assign, a lifecycle write users:enable or users:disable.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
