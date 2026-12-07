@@ -100,19 +100,29 @@ func NewPIVActivator(deps PIVActivatorDependencies) (*PIVActivator, error) {
 	}, nil
 }
 
-// Activate processes a PIV activation request.
+// Activate processes a PIV activation request; it is ActivateUser for a
+// caller that does not need the activated user's ID.
+func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, certPEM []byte) error {
+	_, err := a.ActivateUser(ctx, tenantID, token, certPEM)
+	return err
+}
+
+// ActivateUser processes a PIV activation request and returns the ID of the
+// user it activated.
 //
 // It validates the invite token, verifies the certificate chain (ClientAuth EKU required),
 // fetches the pending user, transitions the user to active, stores the certificate thumbprint,
-// and consumes the invite.
+// and consumes the invite. The ID is read from the invite resolved before it
+// was consumed: a consumed invite no longer resolves, so a caller cannot read
+// it back afterwards.
 //
 // tenantID is required because invitations live in that tenant's own store: a
 // token issued for one tenant is simply absent from another, so isolation is
 // structural rather than a check that could be forgotten. A token replayed
 // against the wrong tenant is indistinguishable from one that never existed.
-func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, certPEM []byte) error {
+func (a *PIVActivator) ActivateUser(ctx context.Context, tenantID, token string, certPEM []byte) (uint64, error) {
 	if tenantID == "" {
-		return ErrInviteNotFound
+		return 0, ErrInviteNotFound
 	}
 
 	// 1. Look up the invite WITHOUT consuming it. Validation runs first
@@ -122,35 +132,35 @@ func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, cer
 	//    right one rather than having to be re-invited.
 	invite, err := a.inviteStore.Lookup(ctx, tenantID, token)
 	if err != nil {
-		return err // typed: ErrInviteNotFound
+		return 0, err // typed: ErrInviteNotFound
 	}
 	if invite.Used {
-		return ErrInviteUsed
+		return 0, ErrInviteUsed
 	}
 	if time.Now().After(invite.ExpiresAt) {
-		return ErrInviteExpired
+		return 0, ErrInviteExpired
 	}
 
 	// 2. Decode and parse the PEM certificate.
 	block, _ := pem.Decode(certPEM)
 	if block == nil {
-		return &PIVCertDecodeError{Reason: "no PEM block found"}
+		return 0, &PIVCertDecodeError{Reason: "no PEM block found"}
 	}
 	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return &PIVCertDecodeError{Reason: "failed to parse certificate: " + err.Error()}
+		return 0, &PIVCertDecodeError{Reason: "failed to parse certificate: " + err.Error()}
 	}
 
 	// 3. Verify the certificate chain (ClientAuth EKU enforced inside VerifyChain).
 	if err := xkmssdk.PIVVerifyChain(cert, a.roots, a.intermediates); err != nil {
-		return ErrPIVCertRejected
+		return 0, ErrPIVCertRejected
 	}
 
 	// 3a. Defense-in-depth: check the issuing CA's Subject DN against the
 	// operator-configured TrustedIssuers allowlist. An empty list means "any
 	// issuer that validates against the CA pool is accepted" (backward-compatible).
 	if err := a.checkTrustedIssuer(cert); err != nil {
-		return err
+		return 0, err
 	}
 
 	// 4. Compute both PIV thumbprints. The primary is the canonical SPKI
@@ -166,10 +176,10 @@ func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, cer
 	// 5. Fetch the pending user.
 	user, err := a.userStorage.GetUser(ctx, invite.TenantID, invite.UserID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if user.Lifecycle != LifecyclePending {
-		return ErrUserNotPending
+		return 0, ErrUserNotPending
 	}
 
 	// Steps 5a-8 run in the order check -> claim -> redeem -> enroll ->
@@ -209,13 +219,13 @@ func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, cer
 	// 5a. Reject a certificate enrolled as another user's login factor while
 	// the invite is still unspent. Enrollment re-checks it after the redeem.
 	if err := a.checkLoginFactorOwner(ctx, invite.TenantID, invite.UserID, cert); err != nil {
-		return &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
+		return 0, &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
 	}
 
 	// 5b. Claim the user before anything is written.
 	claim, err := a.claims.Claim(ctx, invite.TenantID, invite.UserID, user.Updated)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// The claim's lease outlives this bound, so the claim cannot expire and be
@@ -223,7 +233,7 @@ func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, cer
 	workCtx, cancel := context.WithTimeout(ctx, userActivationWorkTimeout)
 	defer cancel()
 	if err := a.commitActivation(workCtx, tenantID, token, invite, user, cert); err != nil {
-		return a.releaseClaim(ctx, invite, claim, err)
+		return 0, a.releaseClaim(ctx, invite, claim, err)
 	}
 	a.completeClaim(ctx, invite, claim, user.Updated)
 
@@ -231,7 +241,7 @@ func (a *PIVActivator) Activate(ctx context.Context, tenantID, token string, cer
 		"piv_spki_thumbprint": spkiThumbprint,
 		"piv_cert_thumbprint": legacyThumbprint,
 	})
-	return nil
+	return invite.UserID, nil
 }
 
 // commitActivation runs the writes of an activation that holds the user's
@@ -249,7 +259,8 @@ func (a *PIVActivator) commitActivation(ctx context.Context, tenantID, token str
 	// resolve it.
 	factor, err := a.enrollLoginFactor(ctx, invite.TenantID, invite.UserID, cert)
 	if err != nil {
-		return &PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err}
+		// The invite was redeemed above: a replay meets a spent invite.
+		return MarkReplayUnsafe(&PIVActivationLoginFactorError{UserID: invite.UserID, Cause: err})
 	}
 
 	// 8. Transition user to active. The invite was consumed from the invite
@@ -463,6 +474,12 @@ func (e *PIVActivationUpdateError) Error() string {
 func (e *PIVActivationUpdateError) Unwrap() error {
 	return e.Cause
 }
+
+// ReplayUnsafe reports true: the update comes after the invite was redeemed,
+// so a replay meets a spent invite and cannot finish the activation.
+func (e *PIVActivationUpdateError) ReplayUnsafe() bool { return true }
+
+var _ ReplayUnsafe = (*PIVActivationUpdateError)(nil)
 
 // pivInviteBindingSource marks a login factor enrolled by PIV invite
 // activation.
