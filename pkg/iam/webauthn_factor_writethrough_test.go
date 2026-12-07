@@ -24,8 +24,9 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -219,6 +220,10 @@ func (s *stubCredentialStore) Update(context.Context, *xkmswebauthn.Credential) 
 	return errors.New("Update not expected")
 }
 
+func (s *stubCredentialStore) UpdateSignCount(context.Context, *xkmswebauthn.Credential, uint32) error {
+	return errors.New("UpdateSignCount not expected")
+}
+
 func (s *stubCredentialStore) DeleteByUserID(context.Context, []byte) error {
 	return errors.New("DeleteByUserID not expected")
 }
@@ -253,7 +258,7 @@ func testCredential(userID uint64, credID []byte) *xkmswebauthn.Credential {
 // the tests exercise genuine persistence semantics rather than a mock.
 func newTestWriteThrough(t *testing.T, factors qrdbtransport.UserAuthFactorClient) (*webAuthnFactorWriteThrough, xkmswebauthn.UserStore, xkmswebauthn.CredentialStore) {
 	t.Helper()
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, creds := waStores.Users, waStores.Credentials
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -550,7 +555,7 @@ func TestWriteThroughSave_CompensatesOnEnrollFailure(t *testing.T) {
 	enrollErr := errors.New("qrdb unavailable")
 	factors := &fakeUserAuthFactorClient{addErr: enrollErr}
 
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -589,7 +594,7 @@ func TestWriteThroughSave_CompensatesOnEnrollFailure(t *testing.T) {
 // before this Save, a subsequent enrollment failure leaves it in place.
 func TestWriteThroughSave_DoesNotCompensateAPreExistingCredential(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{}
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
@@ -629,7 +634,7 @@ func TestWriteThroughSave_DoesNotCompensateAPreExistingCredential(t *testing.T) 
 // state the store is not in.
 func TestWriteThroughSave_ReportsFailedCompensation(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{addErr: errors.New("qrdb unavailable")}
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	// The registrant is seeded because the assurance gate holds an
 	// UNIDENTIFIABLE registrant to hardware; this test is about compensation
 	// ordering, not about identity, so it uses a resolvable one.
@@ -659,7 +664,7 @@ func TestWriteThroughSave_ReportsFailedCompensation(t *testing.T) {
 // ordering would leave a factor pointing at a credential that does not exist.
 func TestWriteThroughSave_InnerSaveFailureSkipsEnrollment(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{}
-	users := webauthntest.NewStores(t).Users
+	users := webauthnstores.NewStores(t).Users
 	seedUser(t, users, 42, "alice@example.com", "alice")
 	storeErr := errors.New("kv put failed")
 	inner := newStubCredentialStore()
@@ -731,7 +736,7 @@ func TestWriteThroughSave_EmptyCredentialIDDelegates(t *testing.T) {
 	factors := &fakeUserAuthFactorClient{}
 	inner := newStubCredentialStore()
 	wt, err := newWebAuthnFactorWriteThrough(
-		inner, webauthntest.NewStores(t).Users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
+		inner, webauthnstores.NewStores(t).Users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
 	}
@@ -753,7 +758,7 @@ func TestWriteThroughSave_EmptyCredentialIDDelegates(t *testing.T) {
 // reproduce the split-store bug (registration succeeds, login can never
 // resolve), so it must be a startup error, not a runtime no-op.
 func TestNewWebAuthnFactorWriteThrough_RequiresEveryDependency(t *testing.T) {
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, creds := waStores.Users, waStores.Credentials
 	factors := &fakeUserAuthFactorClient{}
 
@@ -788,8 +793,8 @@ func TestNewWebAuthnFactorWriteThrough_RequiresEveryDependency(t *testing.T) {
 // tolerated (production always supplies one; tests should not have to).
 func TestNewWebAuthnFactorWriteThrough_DefaultsLogger(t *testing.T) {
 	wt, err := newWebAuthnFactorWriteThrough(
-		webauthntest.NewStores(t).Credentials,
-		webauthntest.NewStores(t).Users,
+		webauthnstores.NewStores(t).Credentials,
+		webauthnstores.NewStores(t).Users,
 		&fakeUserAuthFactorClient{},
 		recorderOf(&fakeUserAuthFactorClient{}),
 		testWriteThroughTenant,

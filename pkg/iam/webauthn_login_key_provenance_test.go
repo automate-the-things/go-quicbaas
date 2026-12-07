@@ -28,8 +28,9 @@ import (
 	// so this test reaches the same pkg/webauthn package the production
 	// credential adapter in webauthn_credentials.go already imports. Nothing
 	// new is coupled: the SDK aliases are used everywhere they exist.
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/webauthnstores"
 )
 
 // =============================================================================
@@ -85,7 +86,7 @@ func newProvenanceHarness(t *testing.T) *provenanceHarness {
 	t.Helper()
 	ctx := context.Background()
 
-	waStores := webauthntest.NewStores(t)
+	waStores := webauthnstores.NewStores(t)
 	users, creds := waStores.Users, waStores.Credentials
 
 	// Public registration enrols the first passkey of a NEW account in one
