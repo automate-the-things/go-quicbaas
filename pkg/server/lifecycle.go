@@ -14,12 +14,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -765,16 +767,27 @@ func (s *Server) initializeCA() error {
 	// clones this config and overrides NextProtos for its own dispatch.
 	s.tlsConfig.NextProtos = []string{"h2", "http/1.1"}
 
-	// Save server cert and CA chain to disk (skip if cert already existed)
+	// Save the server cert to disk when it was issued on this boot (a kept
+	// cert is already there).
 	if issuedCert != nil {
 		if err := saveServerCert(issuedCert, s.config.Security.TLSCertFile); err != nil {
 			return err
 		}
+	}
 
-		caBundle, err := xkmsCA.CABundle()
-		if err != nil {
-			return api.NewOperationFailedError("get CA bundle", err)
-		}
+	// Restore the CA chain on every boot of a node-managed certificate, not
+	// only when the leaf is issued: a deleted chain file, or a newly configured
+	// chain path, would otherwise stay missing on a restart that keeps the
+	// leaf, and clients could not load the configured trust chain.
+	caBundle, err := xkmsCA.CABundle()
+	if err != nil {
+		return api.NewOperationFailedError("get CA bundle", err)
+	}
+	onDisk, readErr := os.ReadFile(s.config.Security.TLSCAFile)
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, readErr)
+	}
+	if readErr != nil || !bytes.Equal(onDisk, caBundle) {
 		if err := os.WriteFile(s.config.Security.TLSCAFile, caBundle, 0600); err != nil {
 			return api.NewDataDirOperationError("server.initializeCA", "write CA chain", s.config.Security.TLSCAFile, err)
 		}

@@ -370,10 +370,14 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 	cn := keyID
 	ref := keyRef{tenantID: tenantID, name: keyID}
 
-	// Check cache first
+	// Check cache first. The entry is copied under the lock: RotateKey,
+	// DisableKey and EnableKey update the cached record in place, and a
+	// caller gets a snapshot.
 	kb.mu.RLock()
-	if meta, ok := kb.metadata[ref]; ok {
+	if cached, ok := kb.metadata[ref]; ok {
+		snapshot := *cached
 		kb.mu.RUnlock()
+		meta := &snapshot
 		return meta, nil
 	}
 	kb.mu.RUnlock()
@@ -400,23 +404,50 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 		foundAlgorithm = kb.attrsToAlgorithmString(attrs)
 	}
 
+	// A rotated key's versions live under the tenant as "<id>_v<n>". Without
+	// the probe a key read after a restart would sign with its base material.
+	version := 1
+	if !kb.isSymmetricAlgorithm(foundAlgorithm) {
+		version = kb.recoverXKMSKeyVersion(ctx, tenantID, keyID)
+	}
+
 	// Key exists but we don't have metadata - create minimal metadata
-	meta := &KeyMetadata{
+	fresh := KeyMetadata{
 		KeyID:     keyID,
 		Name:      keyID,
 		TenantID:  tenantID,
 		Algorithm: foundAlgorithm,
 		State:     KeyStateEnabled,
-		Version:   1,
+		Version:   version,
 		Created:   time.Now(),
 		Updated:   time.Now(),
 	}
 
 	kb.mu.Lock()
-	kb.metadata[ref] = meta
+	if cached, ok := kb.metadata[ref]; ok {
+		// Another caller cached the key meanwhile; its record wins.
+		fresh = *cached
+	} else {
+		stored := fresh
+		kb.metadata[ref] = &stored
+	}
 	kb.mu.Unlock()
 
-	return meta, nil
+	return &fresh, nil
+}
+
+// recoverXKMSKeyVersion returns the current version of an asymmetric key
+// whose metadata is not cached: RotateKey creates each new version as the
+// "<id>_v<n>" key under the same tenant, so the current version is the last
+// one go-xkms lists for tenantID.
+func (kb *XKMSBackend) recoverXKMSKeyVersion(ctx context.Context, tenantID, keyID string) int {
+	version := 1
+	for n := 2; ; n++ {
+		if _, err := kb.findKeyAttributesByName(ctx, tenantID, kb.buildVersionedKeyID(keyID, n)); err != nil {
+			return version
+		}
+		version = n
+	}
 }
 
 // probeKIDAlgorithm finds a platform key's algorithm by trying the common
@@ -574,14 +605,20 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	tenantID := keyTenant(ctx)
 	ref := keyRef{tenantID: tenantID, name: keyID}
 
-	// Get key metadata to retrieve the algorithm (with proper locking)
+	// Get key metadata to retrieve the algorithm. The entry is copied under
+	// the lock, since the cached record is updated in place.
 	kb.mu.RLock()
-	meta, exists := kb.metadata[ref]
+	cached, exists := kb.metadata[ref]
+	var current KeyMetadata
+	if exists {
+		current = *cached
+	}
 	kb.mu.RUnlock()
 
 	if !exists {
 		return nil, ErrKeyNotFound
 	}
+	meta := &current
 
 	// Calculate new version
 	oldVersion := meta.Version
@@ -611,9 +648,9 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 
 	now := time.Now()
 	// Re-fetch metadata in case it was updated between RUnlock and Lock
-	meta, exists = kb.metadata[ref]
+	stored, exists := kb.metadata[ref]
 	if !exists {
-		meta = &KeyMetadata{
+		stored = &KeyMetadata{
 			KeyID:    keyID,
 			Name:     keyID,
 			TenantID: tenantID,
@@ -623,12 +660,14 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 		}
 	}
 
-	meta.Version = newVersion
-	meta.Updated = now
+	stored.Version = newVersion
+	stored.Updated = now
 
-	kb.metadata[ref] = meta
+	kb.metadata[ref] = stored
 
-	return meta, nil
+	// The caller gets a snapshot; the cached record stays behind the lock.
+	result := *stored
+	return &result, nil
 }
 
 // buildVersionedKeyID creates a versioned key identifier.
@@ -637,6 +676,29 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 // alphanumeric characters plus - and _ in key names.
 func (kb *XKMSBackend) buildVersionedKeyID(keyID string, version int) string {
 	return fmt.Sprintf("%s_v%d", keyID, version)
+}
+
+// deleteXKMSKeyVersions deletes the rotated versions of keyID (2, 3, ...)
+// that RotateKey made under tenantID, highest first. Every version is found
+// before any is deleted, and a failure returns before the caller deletes the
+// base key, so a retry finds the remaining versions. Without this, a key
+// recreated under the same name would resume the deleted key's versions on
+// its next cold metadata read.
+func (kb *XKMSBackend) deleteXKMSKeyVersions(ctx context.Context, tenantID, keyID, algorithm string) error {
+	last := 1
+	for n := 2; ; n++ {
+		if _, err := kb.findKeyAttributesByName(ctx, tenantID, kb.buildVersionedKeyID(keyID, n)); err != nil {
+			break
+		}
+		last = n
+	}
+	for n := last; n >= 2; n-- {
+		attrs := kb.xkmsKeyAttributes(tenantID, kb.buildVersionedKeyID(keyID, n), algorithm)
+		if err := kb.deleteWithLegacyFallback(ctx, attrs); err != nil && !isKeyNotFound(err) {
+			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
+		}
+	}
+	return nil
 }
 
 // DisableKey temporarily disables a key.
@@ -716,6 +778,13 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		attrs = kb.xkmsKeyAttributes(tenantID, keyID, AlgAES256GCM)
 	}
 
+	// The rotated versions go first: a key recreated under this name must never resume them.
+	if meta != nil && meta.Algorithm != "" {
+		if err := kb.deleteXKMSKeyVersions(ctx, tenantID, keyID, meta.Algorithm); err != nil {
+			return err
+		}
+	}
+
 	// Delete from go-xkms using attributes
 	if err := kb.deleteWithLegacyFallback(ctx, attrs); err != nil {
 		if stderrors.Is(err, xkms.ErrKeyNotFound) {
@@ -737,6 +806,24 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 	kb.mu.Unlock()
 
 	return nil
+}
+
+// xkmsVersionSigner returns the signer of one version of keyID under
+// tenantID: version 1 is the base key, a later version the "<id>_v<n>" key
+// RotateKey created. A version that is absent is ErrKeyNotFound.
+func (kb *XKMSBackend) xkmsVersionSigner(ctx context.Context, tenantID, keyID string, version int, algorithm string) (crypto.Signer, error) {
+	name := keyID
+	if version > 1 {
+		name = kb.buildVersionedKeyID(keyID, version)
+	}
+	signer, err := kb.signerFor(ctx, tenantID, name, algorithm)
+	if err != nil {
+		if isKeyNotFound(err) {
+			return nil, ErrKeyNotFound
+		}
+		return nil, err
+	}
+	return signer, nil
 }
 
 // formatKeyID returns the key ID as stored.
@@ -1022,6 +1109,129 @@ func (kb *XKMSBackend) Sign(ctx context.Context, keyID string, digest []byte, al
 	return sig, nil
 }
 
+// pssBackendSupported reports whether a backend type is verified to honor
+// both the RSA-PSS padding and the requested salt length. Only the software
+// backend is. PKCS#11 stays refused until a signature-verifying PKCS#11 test
+// exists. Other backends at the pinned go-xkms drop the padding (TPM2, GCP
+// KMS) or the salt length (AWS KMS, Azure Key Vault, Vault), or are not
+// verified, so they are refused rather than returning a signature the caller
+// did not ask for. Widening this list waits for a go-xkms change plus a
+// per-backend verification test.
+func pssBackendSupported(bt config.BackendType) bool {
+	switch bt {
+	case config.BackendTypeSoftware:
+		return true
+	default:
+		return false
+	}
+}
+
+// pssSaltLengthAuto is the wire salt length that lets the signer choose; it
+// matches service.PSSSaltLengthAuto (pkg/kms does not import pkg/service).
+const pssSaltLengthAuto = -1
+
+// pssSaltLengthOption maps a wire salt length to the rsa.PSSOptions value:
+// 0 is rsa.PSSSaltLengthEqualsHash, pssSaltLengthAuto is
+// rsa.PSSSaltLengthAuto, a positive value is kept and any other negative
+// value is refused with ErrPSSSaltLength.
+func pssSaltLengthOption(saltLength int) (int, error) {
+	switch {
+	case saltLength == 0:
+		return rsa.PSSSaltLengthEqualsHash, nil
+	case saltLength == pssSaltLengthAuto:
+		return rsa.PSSSaltLengthAuto, nil
+	case saltLength > 0:
+		return saltLength, nil
+	default:
+		return 0, fmt.Errorf("%w: %d", ErrPSSSaltLength, saltLength)
+	}
+}
+
+// checkPSSHash accepts only the hashes RSA-PSS signing supports: SHA-256,
+// SHA-384 and SHA-512. Any other value, including crypto.Hash(0) and values
+// out of range, is refused with ErrPSSHash before hash.Size can panic.
+func checkPSSHash(hash crypto.Hash) error {
+	switch hash {
+	case crypto.SHA256, crypto.SHA384, crypto.SHA512:
+		return nil
+	default:
+		return fmt.Errorf("%w: hash %d", ErrPSSHash, uint(hash))
+	}
+}
+
+// SignPSS signs a pre-hashed digest with an RSA key using RSA-PSS padding.
+// A saltLength of 0 means the salt length equals the hash length, -1 lets the
+// signer choose (rsa.PSSSaltLengthAuto) and any other negative value is
+// refused with ErrPSSSaltLength. Non-RSA keys, and backends
+// pssBackendSupported does not list, are refused with ErrPSSNotSupported.
+// It signs with the key's current version (the base key until RotateKey adds
+// a version) and returns that version.
+func (kb *XKMSBackend) SignPSS(ctx context.Context, keyID string, digest []byte, hash crypto.Hash, saltLength int) ([]byte, int, error) {
+	// hash.Size panics for a hash this binary does not know, so the hash is
+	// checked before anything reads it.
+	if err := checkPSSHash(hash); err != nil {
+		return nil, 0, err
+	}
+	salt, err := pssSaltLengthOption(saltLength)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	if !kb.IsAvailable(ctx) {
+		return nil, 0, ErrBackendNotReady
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, 0, api.NewKeyMetadataRetrievalError("XKMSBackend.SignPSS", err)
+	}
+	// PSS is an RSA scheme: refuse any other key before a signer is looked
+	// up, since an unknown algorithm would otherwise resolve to the RSA
+	// signing identity of the same name.
+	if kb.isSymmetricAlgorithm(meta.Algorithm) || !strings.HasPrefix(strings.ToUpper(meta.Algorithm), "RSA") {
+		return nil, 0, fmt.Errorf("%w: key algorithm %s", ErrPSSNotSupported, meta.Algorithm)
+	}
+
+	// Sign with the key's current version, so a rotated key keeps signing
+	// and its retired versions can be disabled.
+	version := meta.Version
+	if version < 1 {
+		version = 1
+	}
+	// The backend check follows key resolution so that a missing key is
+	// reported as missing on every backend. Nothing is signed on such a
+	// backend, so resolving the key's metadata is enough there.
+	if !pssBackendSupported(kb.backendType) {
+		return nil, 0, fmt.Errorf("%w: backend %s", ErrPSSNotSupported, kb.backendType)
+	}
+
+	// The signer is the tenant's key of this version: another tenant's key of
+	// the same name is never found.
+	signer, err := kb.xkmsVersionSigner(ctx, keyTenant(ctx), keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	pub, ok := signer.Public().(*rsa.PublicKey)
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: key type %T", ErrPSSNotSupported, signer.Public())
+	}
+	// Caller errors are reported as such, not as signing failures.
+	if saltLength > 0 && saltLength > pub.Size()-hash.Size()-2 {
+		return nil, 0, fmt.Errorf("%w: %d is too long for a %d-bit key and %s", ErrPSSSaltLength, saltLength, pub.N.BitLen(), hash)
+	}
+	if len(digest) != hash.Size() {
+		return nil, 0, fmt.Errorf("%w: got %d bytes, %s needs %d", ErrPSSDigestLength, len(digest), hash, hash.Size())
+	}
+
+	sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{SaltLength: salt, Hash: hash})
+	if err != nil {
+		return nil, 0, api.NewSigningOperationError("XKMSBackend.SignPSS", err)
+	}
+
+	return sig, version, nil
+}
+
 // Verify verifies a digital signature.
 // The digest parameter is expected to be a pre-hashed value.
 func (kb *XKMSBackend) Verify(ctx context.Context, keyID string, digest, signature []byte, algorithm string) (bool, error) {
@@ -1117,6 +1327,38 @@ func (kb *XKMSBackend) ExportPublicKey(ctx context.Context, keyID string) ([]byt
 		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKey", err)
 	}
 
+	return derBytes, nil
+}
+
+// ExportPublicKeyVersion exports the DER-encoded public key of one version of
+// an asymmetric key: version 1 is the base key, a later version the material
+// RotateKey created. A version above the key's current version, or one the
+// caller's tenant has no key for, is ErrKeyNotFound.
+func (kb *XKMSBackend) ExportPublicKeyVersion(ctx context.Context, keyID string, version int) ([]byte, error) {
+	if !kb.IsAvailable(ctx) {
+		return nil, ErrBackendNotReady
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return nil, ErrKeyNotFound
+	}
+	if kb.isSymmetricAlgorithm(meta.Algorithm) {
+		return nil, api.NewNoPublicComponentError("XKMSBackend.ExportPublicKeyVersion")
+	}
+
+	signer, err := kb.xkmsVersionSigner(ctx, keyTenant(ctx), keyID, version, meta.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+
+	derBytes, err := x509.MarshalPKIXPublicKey(signer.Public())
+	if err != nil {
+		return nil, api.NewPublicKeyMarshalError("XKMSBackend.ExportPublicKeyVersion", err)
+	}
 	return derBytes, nil
 }
 
