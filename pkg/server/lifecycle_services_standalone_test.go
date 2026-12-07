@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -17,17 +19,42 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
 
-// TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants proves the
-// default single-node deployment builds the deploy grants over its own
-// standalone qrdb node, which has no raft lease plane.
-func TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants(t *testing.T) {
-	node := buildMemoryStandaloneNode(t)
-	t.Cleanup(func() { _ = node.Close() })
+// noRaftTransport is a qrdb transport whose node reports go-qrdb's standalone
+// capabilities: no lease, MVCC or watch plane. Every other call panics, so a
+// test proves the plane refuses before it reaches any of them.
+type noRaftTransport struct {
+	qrdbtransport.Transport
+	qrdbtransport.AdminClient
+}
+
+func (noRaftTransport) Capabilities(context.Context) (*qrdbtransport.CapabilitiesResponse, error) {
+	return &qrdbtransport.CapabilitiesResponse{Mode: "standalone", KV: true}, nil
+}
+
+func noRaftClient(t *testing.T) *qrdbsdk.Client {
+	t.Helper()
+	c, err := qrdbsdk.NewClient(noRaftTransport{})
+	require.NoError(t, err)
+	return c
+}
+
+func grantsReadyServer(t *testing.T) *Server {
+	t.Helper()
 	srv := grantsTestServer(t)
 	srv.xkmsCA = xkmsca.New(t, "service plane grants "+t.Name())
 	srv.secretsManager = &secrets.Manager{}
 	srv.iamComponents = &iamComponents{identityStore: &iam.IdentityStore{}}
 	withServiceACME(srv, &stubACMEService{ca: srv.xkmsCA})
+	return srv
+}
+
+// TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants proves the
+// default single-node deployment builds the deploy grants over its own
+// qrdb node, whose lease, MVCC and watch planes go-qrdb serves.
+func TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants(t *testing.T) {
+	node := buildMemoryStandaloneNode(t)
+	t.Cleanup(func() { _ = node.Close() })
+	srv := grantsReadyServer(t)
 
 	got, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, node.Client())
 	require.NoError(t, err)
@@ -35,8 +62,8 @@ func TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants(t *testing.T) {
 }
 
 // TestServicePlaneGrants_StandaloneRegistryRegistersNames drives the registry
-// the grants use on a standalone node: a name registers, resolves, renews and
-// deregisters, and another tenant never sees it.
+// the grants use on a single node: a name registers, resolves, renews and
+// deregisters on go-qrdb's leases, and another tenant never sees it.
 func TestServicePlaneGrants_StandaloneRegistryRegistersNames(t *testing.T) {
 	node := buildMemoryStandaloneNode(t)
 	t.Cleanup(func() { _ = node.Close() })
@@ -67,39 +94,28 @@ func TestServicePlaneGrants_StandaloneRegistryRegistersNames(t *testing.T) {
 	got, _, err = reg.Resolve(acme, "web")
 	require.NoError(t, err)
 	require.Empty(t, got)
-
-	_, err = newStandaloneLeaseBackend(node.Client().KV()).WatchPrefix(acme, "web", 0)
-	var raftErr *registry.RegistryRequiresRaftError
-	require.True(t, errors.As(err, &raftErr), "watch has no standalone plane: %v", err)
 }
 
-// TestServicePlaneGrants_StandaloneLeaseExpires proves an unrenewed name
-// stops resolving at its deadline and a renewal before it keeps the name.
-func TestServicePlaneGrants_StandaloneLeaseExpires(t *testing.T) {
-	node := buildMemoryStandaloneNode(t)
-	t.Cleanup(func() { _ = node.Close() })
-	now := time.Unix(1_000_000, 0)
-	b := newStandaloneLeaseBackend(node.Client().KV())
-	b.now = func() time.Time { return now }
-	reg := registry.New(b)
-	acme := tenantctx.WithTenant(context.Background(), "acme")
+// TestServicePlaneGrants_NoRaftNodeRefusesTheRegistry proves a node without
+// go-qrdb's lease plane gets no registry: the plane fails closed with a typed
+// error that says it needs raft and keeps go-qrdb's refusal as its cause.
+func TestServicePlaneGrants_NoRaftNodeRefusesTheRegistry(t *testing.T) {
+	reg, err := servicePlaneRegistry(context.Background(), noRaftClient(t))
+	require.Nil(t, reg)
+	var needsRaft *ServicePlaneRequiresRaftError
+	require.True(t, errors.As(err, &needsRaft), "the registry refuses: %v", err)
+	require.Contains(t, err.Error(), "raft")
+	var raftErr *registry.RegistryRequiresRaftError
+	require.True(t, errors.As(err, &raftErr), "go-qrdb's refusal is the cause: %v", err)
+}
 
-	lease, err := reg.Register(acme, registry.ServiceInstance{ID: "a", Service: "web", Address: "10.0.0.1:8443"}, time.Minute)
-	require.NoError(t, err)
+// TestServicePlaneGrants_NoRaftNodeRefusesTheGrants proves the deploy grants
+// refuse on such a node rather than fall back to a lease copy.
+func TestServicePlaneGrants_NoRaftNodeRefusesTheGrants(t *testing.T) {
+	srv := grantsReadyServer(t)
 
-	now = now.Add(50 * time.Second)
-	_, err = reg.Renew(acme, lease)
-	require.NoError(t, err)
-	now = now.Add(50 * time.Second)
-	got, _, err := reg.Resolve(acme, "web")
-	require.NoError(t, err)
-	require.Len(t, got, 1, "a renewed name outlives its first deadline")
-
-	now = now.Add(61 * time.Second)
-	got, _, err = reg.Resolve(acme, "web")
-	require.NoError(t, err)
-	require.Empty(t, got, "an expired name does not resolve")
-	_, err = b.KeepAlive(acme, lease)
-	var gone *StandaloneLeaseNotFoundError
-	require.True(t, errors.As(err, &gone), "an expired lease cannot be kept alive: %v", err)
+	got, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, noRaftClient(t))
+	require.Nil(t, got)
+	var needsRaft *ServicePlaneRequiresRaftError
+	require.True(t, errors.As(err, &needsRaft), "the grants refuse: %v", err)
 }
