@@ -189,7 +189,6 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const uploaded = page.getByText(`Object "${KEY}" uploaded.`);
     const failure = dialog.locator('.alert.alert-error');
     await expect(uploaded.or(failure).first()).toBeVisible();
-    const resp = await put;
     expect(resp, 'the upload sent PUT /api/v1/objects/{key} to the daemon').not.toBeNull();
     if (await failure.isVisible()) {
       const message = await expectDaemonRefusal(resp, failure, OBJECTS_UNAVAILABLE);
