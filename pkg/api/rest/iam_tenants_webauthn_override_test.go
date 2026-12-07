@@ -28,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -67,7 +68,7 @@ func putTenant(handler *IAMHandler, tenantID, body string) *httptest.ResponseRec
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("tenant_id", tenantID)
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/"+tenantID, strings.NewReader(body))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(context.WithValue(tenantctx.WithTenant(req.Context(), tenantID), chi.RouteCtxKey, rctx))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.UpdateTenant(w, req)

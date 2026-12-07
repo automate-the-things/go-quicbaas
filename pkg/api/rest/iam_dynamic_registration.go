@@ -27,6 +27,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
@@ -318,8 +319,10 @@ func (h *IAMHandler) dcrConfig() config.IAMDynamicClientRegistrationConfig {
 //
 //  1. The surface must be enabled by the operator (403 otherwise).
 //  2. The verified principal's tenant (the RFC 7591 initial access token) wins.
-//     The authz middleware on the route group put it there; a caller cannot
-//     forge or override it, and cannot name another tenant.
+//     It comes from the AuthorizedContext or, on the unified API server, from
+//     the authenticated Subject projected from the qrdb-verified identity
+//     (projectQRDBIdentity); a caller cannot forge or override it, and cannot
+//     name another tenant.
 //  3. Only if no verified tenant exists may an explicitly configured ANONYMOUS
 //     landing tenant be used — never the control-plane system tenant, which is
 //     re-checked here because the rest.Config may be populated programmatically
@@ -338,6 +341,10 @@ func (h *IAMHandler) dcrRegistrationTenant(r *http.Request) (string, *dcrGateErr
 
 	if ac := AuthorizedContextFromRequest(r.Context()); ac != nil && ac.TenantID != "" {
 		return ac.TenantID, nil
+	}
+	// The verified identity qrdb admitted, projected by projectQRDBIdentity.
+	if subject, ok := auth.SubjectFromContext(r.Context()); ok && subject.Authenticated && subject.TenantID != "" {
+		return subject.TenantID, nil
 	}
 
 	if cfg.AnonymousTenantID != "" {
