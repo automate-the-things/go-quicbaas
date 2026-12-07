@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1075,5 +1077,131 @@ func TestDeleteProject_StaleDeleteCannotRemoveAProjectBoundAfterItsFenceWasTaken
 	}
 	if _, err := rig.store.GetBinding(ctx, sdlcTestTenant, projectID); err != nil {
 		t.Fatalf("binding after the stale delete: %v", err)
+	}
+}
+
+// markHookStore runs before ahead of the deleting mark and after once it
+// has landed, so a test can place a change on either side of it. It
+// forwards the guarded record writes the delete path type-asserts for.
+type markHookStore struct {
+	orchestration.ProjectStore
+	before func()
+	after  func()
+}
+
+func (m *markHookStore) MarkDeleting(ctx context.Context, tenantID, projectID string, readAt time.Time) (time.Time, error) {
+	if m.before != nil {
+		m.before()
+	}
+	marked, err := m.ProjectStore.(orchestration.ProjectDeletingMarker).MarkDeleting(ctx, tenantID, projectID, readAt)
+	if err == nil && m.after != nil {
+		m.after()
+	}
+	return marked, err
+}
+
+func (m *markHookStore) DeleteIfUnchanged(ctx context.Context, tenantID, projectID string, readAt time.Time) error {
+	return m.ProjectStore.(orchestration.ProjectVersionedDeleter).DeleteIfUnchanged(ctx, tenantID, projectID, readAt)
+}
+
+func (m *markHookStore) SettleDelete(ctx context.Context, tenantID, projectID string) (bool, error) {
+	return m.ProjectStore.(orchestration.ProjectDeleteSettler).SettleDelete(ctx, tenantID, projectID)
+}
+
+// newMarkHookService wires a project service with a managed workspace over a
+// markHookStore, and creates one managed project in it.
+func newMarkHookService(t *testing.T) (ProjectService, *markHookStore, string, string) {
+	t.Helper()
+	inner := orchestration.NewInMemoryProjectStore()
+	hooked := &markHookStore{ProjectStore: inner}
+	svc := NewProjectService(hooked)
+	root := t.TempDir()
+	workspaces, err := orchestration.NewWorkspaceManager(root)
+	if err != nil {
+		t.Fatalf("NewWorkspaceManager: %v", err)
+	}
+	provisioner, err := NewProjectWorkspaceProvisioner(ProjectWorkspaceProvisionerConfig{
+		Workspaces: workspaces,
+		Git:        &GitProvisioner{},
+		Store:      inner,
+	})
+	if err != nil {
+		t.Fatalf("NewProjectWorkspaceProvisioner: %v", err)
+	}
+	svc.(*projectServiceImpl).SetWorkspaceProvisioner(provisioner)
+	resp, err := svc.CreateProject(context.Background(), &CreateProjectRequest{
+		TenantID:         "tenant-a",
+		Name:             "mark-deleting",
+		WorkspaceManaged: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	projectDir := filepath.Join(root, "tenant-a", resp.Project.ID)
+	if _, err := os.Stat(projectDir); err != nil {
+		t.Fatalf("workspace missing before the delete: %v", err)
+	}
+	return svc, hooked, resp.Project.ID, projectDir
+}
+
+// A managed project updated after DeleteProject read it is refused at the
+// deleting mark, before the teardown: the workspace and the update both
+// survive (go-quicbaas#1679).
+func TestDeleteProject_UpdateBetweenReadAndDeleteKeepsTheWorkspace(t *testing.T) {
+	ctx := context.Background()
+	svc, hooked, projectID, projectDir := newMarkHookService(t)
+	hooked.before = func() {
+		if _, err := svc.UpdateProject(ctx, &UpdateProjectRequest{
+			TenantID: "tenant-a", ProjectID: projectID, Description: "changed after the delete read it",
+		}); err != nil {
+			t.Errorf("UpdateProject before the mark: %v", err)
+		}
+	}
+
+	if _, err := svc.DeleteProject(ctx, &DeleteProjectRequest{TenantID: "tenant-a", ProjectID: projectID}); err == nil {
+		t.Fatal("the delete of a project changed after its read was not refused")
+	}
+	if _, err := os.Stat(projectDir); err != nil {
+		t.Fatalf("the workspace was torn down by a refused delete: %v", err)
+	}
+	got, err := svc.GetProject(ctx, &GetProjectRequest{TenantID: "tenant-a", ProjectID: projectID})
+	if err != nil {
+		t.Fatalf("GetProject after the refused delete: %v", err)
+	}
+	if got.Project.Description != "changed after the delete read it" {
+		t.Fatalf("description = %q, want the update kept", got.Project.Description)
+	}
+	if got.Project.Provisioning.State == orchestration.ProvisioningStateDeleting {
+		t.Fatal("a refused delete left the project marked deleting")
+	}
+}
+
+// Once the delete has marked the project deleting, an update is refused as
+// a delete in progress, and the delete then removes the project and its
+// workspace (go-quicbaas#1679).
+func TestDeleteProject_UpdateAfterMarkDeletingIsRefused(t *testing.T) {
+	ctx := context.Background()
+	svc, hooked, projectID, projectDir := newMarkHookService(t)
+	var updateErr error
+	hooked.after = func() {
+		_, updateErr = svc.UpdateProject(ctx, &UpdateProjectRequest{
+			TenantID: "tenant-a", ProjectID: projectID, Description: "changed during the teardown",
+		})
+	}
+
+	if _, err := svc.DeleteProject(ctx, &DeleteProjectRequest{TenantID: "tenant-a", ProjectID: projectID}); err != nil {
+		t.Fatalf("DeleteProject: %v", err)
+	}
+	var inProgress *sdlc.DeleteInProgressError
+	if !errors.As(updateErr, &inProgress) {
+		t.Fatalf("UpdateProject of a deleting project = %v, want a DeleteInProgressError", updateErr)
+	}
+	if _, err := os.Stat(projectDir); !os.IsNotExist(err) {
+		t.Fatalf("workspace after the delete: stat err %v, want it removed", err)
+	}
+	_, err := svc.GetProject(ctx, &GetProjectRequest{TenantID: "tenant-a", ProjectID: projectID})
+	var notFound *ProjectNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("GetProject after the delete = %v, want a ProjectNotFoundError", err)
 	}
 }

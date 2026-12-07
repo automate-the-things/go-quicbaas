@@ -207,3 +207,85 @@ func TestProjectStore_DeleteIfUnchangedRefusesARestampedRecord(t *testing.T) {
 		t.Fatalf("Get after the delete = %v, want a ProjectStoreNotFoundError", err)
 	}
 }
+
+// MarkDeleting refuses a record changed since the caller read it, and
+// leaves it as it is; on the current version it marks the record deleting,
+// and a retried mark of a deleting record is accepted (go-quicbaas#1679).
+func TestProjectStore_MarkDeletingRefusesAChangedRecord(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	store, project := newSettleProjectStore(t, inner)
+
+	read, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	changed := *read
+	changed.Description = "changed after the delete read it"
+	if err := store.Update(ctx, &changed); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	_, err = store.MarkDeleting(ctx, settleTenant, project.ID, read.UpdatedAt)
+	var storeErr *ProjectStoreError
+	if !errors.As(err, &storeErr) {
+		t.Fatalf("MarkDeleting on a stale version = %v, want a ProjectStoreError", err)
+	}
+	current, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get after the refused mark: %v", err)
+	}
+	if current.Provisioning.State == ProvisioningStateDeleting {
+		t.Fatal("a refused mark left the record deleting")
+	}
+	if current.Description != changed.Description {
+		t.Fatalf("description = %q, want the update kept", current.Description)
+	}
+
+	marked, err := store.MarkDeleting(ctx, settleTenant, project.ID, current.UpdatedAt)
+	if err != nil {
+		t.Fatalf("MarkDeleting on the current version: %v", err)
+	}
+	if !marked.After(current.UpdatedAt) {
+		t.Fatalf("marked version %v does not follow the read version %v", marked, current.UpdatedAt)
+	}
+	again, err := store.MarkDeleting(ctx, settleTenant, project.ID, current.UpdatedAt)
+	if err != nil {
+		t.Fatalf("a retried mark of a deleting record: %v", err)
+	}
+	if err := store.DeleteIfUnchanged(ctx, settleTenant, project.ID, again); err != nil {
+		t.Fatalf("DeleteIfUnchanged on the marked version: %v", err)
+	}
+}
+
+// An update of a record marked deleting is refused with a
+// ProjectDeletingError and writes nothing (go-quicbaas#1679).
+func TestProjectStore_UpdateRefusesADeletingRecord(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	store, project := newSettleProjectStore(t, inner)
+
+	read, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if _, err := store.MarkDeleting(ctx, settleTenant, project.ID, read.UpdatedAt); err != nil {
+		t.Fatalf("MarkDeleting: %v", err)
+	}
+	before := rawProjectRecord(t, inner, project.ID)
+
+	changed := *read
+	changed.Description = "changed during the teardown"
+	changed.Provisioning.State = ProvisioningStateReady
+	err = store.Update(ctx, &changed)
+	var deleting *ProjectDeletingError
+	if !errors.As(err, &deleting) {
+		t.Fatalf("Update of a deleting record = %v, want a ProjectDeletingError", err)
+	}
+	if !errors.Is(err, ErrProjectStore) {
+		t.Fatalf("Update of a deleting record = %v, want it to wrap ErrProjectStore", err)
+	}
+	if after := rawProjectRecord(t, inner, project.ID); !bytes.Equal(before, after) {
+		t.Fatal("a refused update rewrote the deleting record")
+	}
+}
