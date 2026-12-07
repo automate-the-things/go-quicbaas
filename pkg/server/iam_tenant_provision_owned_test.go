@@ -87,6 +87,51 @@ func TestTenantProvisioner_OwnedTenantIsRefusedThroughTheGRPCAdapter(t *testing.
 	}
 }
 
+// An owner that activates between the ownership check and the tenant write
+// must not see the system issue a second administrator certificate: the
+// cert-mode recheck refuses the call and deletes the admin it created.
+func TestTenantProvisioner_CertModeRefusesWhenAnOwnerActivatesMidProvision(t *testing.T) {
+	f := newProvisionFixture(t)
+	ctx := context.Background()
+
+	pending, err := f.p.Provision(ctx, inviteRequest())
+	require.NoError(t, err)
+	require.True(t, pending.AdminPending, "the seeded owner starts pending")
+
+	activated := false
+	f.p.afterOwnerCheck = func() {
+		if activated {
+			return
+		}
+		activated = true
+		owner, err := f.c.identityStore.GetUser(ctx, provisionTenantID, pending.AdminUserID)
+		require.NoError(t, err)
+		owner.Lifecycle = iam.LifecycleActive
+		require.NoError(t, f.storage.UpdateUser(ctx, owner))
+	}
+
+	resp, err := f.p.Provision(ctx, &service.IAMProvisionTenantRequest{
+		IsolationType: qrdbsdk.TenantIsolationPrefix,
+		TenantID:      provisionTenantID,
+		AdminUsername: "second",
+		AdminCSRPEM:   string(makeCSRPEM(t, "second")),
+	})
+	require.True(t, activated, "the hook ran between the check and the write")
+	assert.Nil(t, resp, "a refused provision returns no admin or certificate")
+	var qe *dberrors.QBError
+	require.True(t, errors.As(err, &qe), "want a *QBError, got %v", err)
+	assert.Equal(t, dberrors.ErrForbidden, qe.Code)
+	var cross *tenantctx.CrossTenantError
+	require.ErrorAs(t, err, &cross)
+	assert.Equal(t, provisionTenantID, cross.TargetTenant)
+
+	_, err = f.c.identityStore.GetUserByUsername(ctx, provisionTenantID, "second")
+	require.Error(t, err, "the admin this call created is deleted")
+	owner, err := f.c.identityStore.GetUser(ctx, provisionTenantID, pending.AdminUserID)
+	require.NoError(t, err)
+	assert.Equal(t, iam.LifecycleActive, owner.Lifecycle, "the activated owner is untouched")
+}
+
 // A tenant whose ownership cannot be established is treated as owned: the
 // provisioner refuses before any write.
 func TestTenantProvisioner_UnknownOwnershipIsRefused(t *testing.T) {
