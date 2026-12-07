@@ -290,12 +290,35 @@ func withSecretHop(ctx context.Context, verb string) context.Context {
 // https. A secret must reach the configured https origin and nothing
 // else; go-qrdb's SOPINRoundTripper does the same for a bound SO PIN.
 // It also refuses any hop, the first included, of a request whose context
-// withTenantBearerHop marked when the hop carries an Authorization header
-// and is not https, with ErrPlaintextBearer: a tenant barrier verb never
-// sends the platform bearer in plaintext. Unmarked requests, and marked
-// ones without a bearer, pass through untouched.
+// withTenantBearerHop marked when the hop carries a credential header (see
+// hasCredentialHeader) and is not https, with ErrPlaintextBearer: a tenant
+// barrier verb never sends credentials in plaintext. Unmarked requests, and
+// marked ones without credentials, pass through untouched.
 type secretHopRoundTripper struct {
 	base http.RoundTripper
+}
+
+// credentialHeaders are the request headers that carry a caller credential:
+// the bearer, proxy credentials, cookies and the two WithBasicAuth headers.
+// net/http strips only some of them on a cross-host redirect, so the
+// plaintext and redirect guards check them all.
+var credentialHeaders = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"Cookie",
+	"X-QuicBaaS-BasicAuth-User",
+	"X-QuicBaaS-BasicAuth-Pass",
+}
+
+// hasCredentialHeader reports whether h carries any credential header. It is
+// the one rule secretHopRoundTripper and tenantRedirectPolicy share.
+func hasCredentialHeader(h http.Header) bool {
+	for _, name := range credentialHeaders {
+		if h.Get(name) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // RoundTrip implements http.RoundTripper.
@@ -317,7 +340,7 @@ func (s secretHopRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				"refusing to send "+req.URL.Path+" over "+req.URL.Scheme+": the request carries a barrier secret and needs https")
 		}
 	}
-	if bearerMarked && req.Header.Get("Authorization") != "" && req.URL.Scheme != "https" {
+	if bearerMarked && hasCredentialHeader(req.Header) && req.URL.Scheme != "https" {
 		closeRequestBody(req)
 		return nil, fmt.Errorf("%w: %s", ErrPlaintextBearer, req.URL.Redacted())
 	}
