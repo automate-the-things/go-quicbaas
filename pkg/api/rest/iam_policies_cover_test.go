@@ -21,10 +21,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -229,6 +233,59 @@ func TestCreatePolicy_DuplicateLeavesStoredPolicy(t *testing.T) {
 	handler.CreatePolicy(w, policyRequest(t, http.MethodPost, "/x", duplicate, tenantParams))
 	assert.NotEqual(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 	assert.JSONEq(t, before, getPolicyBody(t, handler, "p1"))
+}
+
+// readbackLeaderLossStorage loses the qrdb leader on every policy read once a
+// policy has been stored, so CreatePolicy's readback fails after the commit.
+type readbackLeaderLossStorage struct {
+	iam.PolicyStorage
+	created atomic.Bool
+}
+
+func (s *readbackLeaderLossStorage) CreatePolicy(ctx context.Context, tenantID string, policy *iam.Policy) error {
+	if err := s.PolicyStorage.CreatePolicy(ctx, tenantID, policy); err != nil {
+		return err
+	}
+	s.created.Store(true)
+	return nil
+}
+
+func (s *readbackLeaderLossStorage) GetPolicy(ctx context.Context, tenantID, name string) (*iam.Policy, error) {
+	if s.created.Load() {
+		return nil, &qrdbservice.NotLeaderError{ShardID: 1}
+	}
+	return s.PolicyStorage.GetPolicy(ctx, tenantID, name)
+}
+
+// TestCreatePolicy_LeaderLossAtReadbackIsTerminal proves a leader loss after
+// the policy is stored is not answered as a retryable 503: the policy is
+// stored, and a replay conflicts.
+func TestCreatePolicy_LeaderLossAtReadbackIsTerminal(t *testing.T) {
+	storage := &readbackLeaderLossStorage{PolicyStorage: iam.NewMemoryStorage()}
+	engine := iam.NewPolicyEngine(iam.PolicyEngineOptions{Storage: storage, Simulator: testPolicySimulator{}})
+	handler, cleanup := setupPolicyHandlerWithEngine(t, engine)
+	defer cleanup()
+
+	tenantParams := map[string]string{"tenant_id": policyTenant}
+	w := httptest.NewRecorder()
+	handler.CreatePolicy(w, policyRequest(t, http.MethodPost, "/x", validPolicyDoc("p-readback"), tenantParams))
+	require.NotEqual(t, http.StatusServiceUnavailable, w.Code, "body: %s", w.Body.String())
+	require.Equal(t, http.StatusInternalServerError, w.Code, "body: %s", w.Body.String())
+	var resp struct {
+		Retryable bool `json:"retryable"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), "body: %s", w.Body.String())
+	assert.False(t, resp.Retryable, "body: %s", w.Body.String())
+	assert.NotContains(t, strings.ToLower(w.Body.String()), "not leader")
+
+	storage.created.Store(false)
+	stored, err := storage.PolicyStorage.GetPolicy(context.Background(), policyTenant, "p-readback")
+	require.NoError(t, err)
+	require.NotNil(t, stored, "the policy must be stored before the readback failed")
+
+	w = httptest.NewRecorder()
+	handler.CreatePolicy(w, policyRequest(t, http.MethodPost, "/x", validPolicyDoc("p-readback"), tenantParams))
+	assert.Equal(t, http.StatusConflict, w.Code, "body: %s", w.Body.String())
 }
 
 func TestUpdatePolicy_ResponseMatchesFollowingGet(t *testing.T) {
