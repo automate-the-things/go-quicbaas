@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
 
+	qrdbgrpc "github.com/jeremyhahn/go-qrdb/pkg/api/grpc"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -92,17 +93,16 @@ func newInventoryFacade() *inventoryFacade {
 // fails if one of them gets mounted, so the entry is dropped with the change.
 var unixOnlyServices = map[string]string{
 	// IAMService is mounted (its six annotated RPCs carry their permissions,
-	// the four invite RPCs are public and the rest stay default-denied). The
-	// RPCs below carry no (qrdb.v1.permission) option in
-	// api/proto/iam/iam.proto (PEPService, MFAService and AuditService
-	// none): the node default-denies them and the
-	// QUIC projection assertion refuses them. The Unix listener has no
-	// permission for them either (pkg/api/grpc/authz_mapping.go leaves them
-	// unmapped, so it denies them too): annotating them is an owner
-	// authorization-policy decision, not a copy of an existing grant.
-	"quicbaas.iam.v1.PEPService":   "unannotated",
-	"quicbaas.iam.v1.MFAService":   "unannotated",
-	"quicbaas.iam.v1.AuditService": "unannotated",
+	// the four invite RPCs are public and the rest stay default-denied), and
+	// so is PEPService (Check and CheckBatch carry permissions:resolve, and
+	// Subscribe stays default-denied). The RPCs of MFAService carry no
+	// (qrdb.v1.permission) option in api/proto/iam/iam.proto: the node
+	// default-denies them and the QUIC projection assertion refuses them.
+	// The Unix listener has no permission for them either
+	// (pkg/api/grpc/authz_mapping.go leaves them unmapped, so it denies them
+	// too): annotating them is an owner authorization-policy decision, not a
+	// copy of an existing grant.
+	"quicbaas.iam.v1.MFAService": "unannotated",
 	// qrdb-proxy planes: go-qrdb's own server owns the canonical surface
 	// (pkg/apimodule TestModule_RegisterGRPC_ExcludesProxyPlanes).
 	"quicbaas.barrier.v1.Barrier":      "qrdb proxy plane",
@@ -154,6 +154,11 @@ func TestNodeGRPC_MountsEveryUnixSocketService(t *testing.T) {
 	node := ggrpc.NewServer()
 	module.RegisterGRPC(node)
 	qrdbsdk.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
+	// The real node passes qrdbsdk.WithAuditLogger(s.qrdbAuditSink)
+	// (qrdb_node.go), and go-qrdb's gRPC server registers qrdb.v1.AuditService
+	// natively whenever its audit logger is set. The stand-in node above does
+	// not run go-qrdb's server, so model that native registration here.
+	qrdbgrpc.RegisterAuditService(node, newQRDBAuditSinkProxy(srv))
 	mounted := node.GetServiceInfo()
 
 	var missing, excluded []string

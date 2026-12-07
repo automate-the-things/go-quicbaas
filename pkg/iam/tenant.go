@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -101,6 +102,14 @@ type TenantPromptSeeder interface {
 	SeedTenant(ctx context.Context, tenantID string) error
 }
 
+// TenantPromptPurger is an optional interface the prompt seeder may
+// implement. DeleteTenant uses it to remove the tenant's prompt records
+// before the DEK and engine teardown.
+type TenantPromptPurger interface {
+	// PurgeTenant deletes tenantID's tenant-wide prompt records.
+	PurgeTenant(ctx context.Context, tenantID string) error
+}
+
 // Tenant ID validation constraints.
 const (
 	TenantIDMinLength = 3
@@ -121,6 +130,14 @@ type TenantSettingsObserver interface {
 	// OnTenantSettingsChanged is invoked with the tenant id whose settings
 	// just changed.
 	OnTenantSettingsChanged(tenantID string)
+}
+
+// TenantCreatedObserver is told after CreateTenant has created and fully
+// seeded a tenant. It runs on the creating request's goroutine, must be
+// idempotent, and cannot fail the creation: a step that may fail without
+// undoing the tenant belongs here, not in a seeder.
+type TenantCreatedObserver interface {
+	TenantCreated(ctx context.Context, tenantID string)
 }
 
 // DefaultTenantManager is the default implementation of TenantManager.
@@ -163,6 +180,83 @@ type DefaultTenantManager struct {
 	// time (server init) before the manager is shared, so reads during
 	// UpdateTenant need no lock.
 	settingsObservers []TenantSettingsObserver
+
+	// createdObservers are told after CreateTenant has created and seeded a
+	// tenant. The slice is append-only at wiring time (server init) before
+	// the manager is shared, so reads during CreateTenant need no lock.
+	createdObservers []TenantCreatedObserver
+
+	// seedRetryWait waits d between two attempts of a seed step that lost
+	// its qrdb leader. Nil means a timer wait that ends early with ctx.Err()
+	// when ctx ends; tests replace it to run without sleeping.
+	seedRetryWait func(ctx context.Context, d time.Duration) error
+}
+
+// Bounds of CreateTenant's seed retry on a leader loss: up to
+// tenantSeedAttempts calls, waiting tenantSeedFirstWait before the second
+// and doubling after each, never more than tenantSeedMaxWait in total.
+const (
+	tenantSeedAttempts  = 5
+	tenantSeedFirstWait = 200 * time.Millisecond
+	tenantSeedMaxWait   = 3 * time.Second
+
+	// tenantRollbackTimeout bounds the rollback of a failed creation, which
+	// outlives the request: a caller that gave up must not strand a
+	// partially provisioned tenant.
+	tenantRollbackTimeout = 30 * time.Second
+)
+
+// seedWithLeaderRetry runs seed and, while it fails with a leader loss that is
+// not replay-unsafe, waits and runs it again, a bounded number of times. It
+// guards the tenant record write and both seeders: the seeders are idempotent
+// (the prompt seeder deletes its own writes on failure), and a retried record
+// write that finds the record already written fails with ErrAlreadyExists,
+// which is not a leader loss, so a re-run is safe. Any other error,
+// exhaustion of the attempts, or the end of ctx during a wait returns the
+// last error, and the caller's rollback then runs.
+func (m *DefaultTenantManager) seedWithLeaderRetry(ctx context.Context, seed func(context.Context) error) error {
+	wait := m.seedRetryWait
+	if wait == nil {
+		wait = timerWait
+	}
+	delay := tenantSeedFirstWait
+	var waited time.Duration
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = seed(ctx)
+		if err == nil || attempt >= tenantSeedAttempts || !IsLeaderLoss(err) || IsReplayUnsafe(err) {
+			return err
+		}
+		if waited+delay > tenantSeedMaxWait {
+			delay = tenantSeedMaxWait - waited
+		}
+		if waitErr := wait(ctx, delay); waitErr != nil {
+			return err
+		}
+		waited += delay
+		delay *= 2
+	}
+}
+
+// deleteEngineTenantWithLeaderRetry deletes the engine-side tenant during a
+// create rollback, retrying a qrdb leader loss with the same bounds as
+// seedWithLeaderRetry. ctx is the rollback context.
+func (m *DefaultTenantManager) deleteEngineTenantWithLeaderRetry(ctx context.Context, tenantID string) error {
+	return m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+	})
+}
+
+// timerWait waits d, or returns ctx.Err() when ctx ends first.
+func timerWait(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // AddSettingsObserver registers an observer notified after each successful
@@ -197,6 +291,7 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 
 	// Generate or validate tenant ID
 	tenantID := opts.ID
+	idGenerated := opts.ID == ""
 	if tenantID == "" {
 		var err error
 		tenantID, err = generateTenantIDString()
@@ -264,8 +359,10 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// BaaS operator wiring plan-tier limits at tenant creation time).
 		if opts.EngineQuotas != nil {
 			if err := m.qrdbProvisioner.UpdateQuotas(ctx, tenantID, *opts.EngineQuotas); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.quotas", err)
+				rbCtx, cancel := rollbackContext(ctx)
+				defer cancel()
+				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.quotas", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
 
@@ -273,30 +370,42 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 		// WAL features, barrier modes) when provided.
 		if opts.EngineEntitlements != nil {
 			if err := m.qrdbProvisioner.UpdateEntitlements(ctx, tenantID, *opts.EngineEntitlements); err != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
-				return nil, mapQRDBTenantError("iam.CreateTenant.entitlements", err)
+				rbCtx, cancel := rollbackContext(ctx)
+				defer cancel()
+				rollback := m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID)
+				return nil, joinIntoQBError(mapQRDBTenantError("iam.CreateTenant.entitlements", err), m.createRollbackMarker(tenantID, idGenerated, err, rollback))
 			}
 		}
 	}
 
 	// Store the tenant in the BaaS-layer IAM storage.
-	if err := m.storage.CreateTenant(ctx, tenant); err != nil {
+	// A qrdb leader election is retried like the seed steps below: the write
+	// either landed or did not, and a retried write that finds the record
+	// (ErrAlreadyExists) is not a leader loss, so it returns at once.
+	if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+		return m.storage.CreateTenant(ctx, tenant)
+	}); err != nil {
 		// Roll back the engine-side tenant creation on BaaS storage failure.
+		rbCtx, cancel := rollbackContext(ctx)
+		defer cancel()
+		var rollback error
 		if m.qrdbProvisioner != nil {
-			_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+			rollback = m.deleteEngineTenantWithLeaderRetry(rbCtx, tenantID)
 		}
-		return nil, dberrors.Wrapf(err, dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
+		return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, rollback)), dberrors.ErrStorage, "iam.CreateTenant", "failed to create tenant")
 	}
 
 	// Provision tenant database infrastructure if a provisioner is configured.
 	if m.provisioner != nil {
 		if err := m.provisioner.ProvisionTenant(ctx, tenantID); err != nil {
 			// Roll back: delete the tenant record since provisioning failed.
-			_ = m.storage.DeleteTenant(ctx, tenantID)
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			rollback := []error{m.storage.DeleteTenant(rbCtx, tenantID)}
 			if m.qrdbProvisioner != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
 			}
-			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant database")
 		}
 	}
 
@@ -304,14 +413,17 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	if m.dekProvisioner != nil {
 		if err := m.dekProvisioner.ProvisionDEK(ctx, tenantID); err != nil {
 			// Roll back: deprovision database and delete tenant record.
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			var rollback []error
 			if m.provisioner != nil {
-				_ = m.provisioner.DeprovisionTenant(ctx, tenantID)
+				rollback = append(rollback, m.provisioner.DeprovisionTenant(rbCtx, tenantID))
 			}
-			_ = m.storage.DeleteTenant(ctx, tenantID)
+			rollback = append(rollback, m.storage.DeleteTenant(rbCtx, tenantID))
 			if m.qrdbProvisioner != nil {
-				_ = m.qrdbProvisioner.DeleteTenant(ctx, tenantID)
+				rollback = append(rollback, m.qrdbProvisioner.DeleteTenant(rbCtx, tenantID))
 			}
-			return nil, dberrors.Wrapf(err, dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(rollback...))), dberrors.ErrInternal, "iam.CreateTenant", "failed to provision tenant DEK")
 		}
 	}
 
@@ -322,8 +434,12 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// about, and a seeding failure fails the whole creation rather than
 	// leaving behind a tenant nothing can be provisioned into.
 	if m.roleSeeder != nil {
-		if err := m.roleSeeder.SeedBuiltInRoles(ctx, tenantID); err != nil {
-			return nil, dberrors.Wrapf(errors.Join(err, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
+		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+			return m.roleSeeder.SeedBuiltInRoles(ctx, tenantID)
+		}); err != nil {
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, m.rollbackCreate(rbCtx, tenantID))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant built-in roles")
 		}
 	}
 
@@ -332,14 +448,27 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 	// whose prompts could not be copied is refused rather than created half
 	// configured, the same reasoning as the roles above.
 	if m.promptSeeder != nil {
-		if err := m.promptSeeder.SeedTenant(ctx, tenantID); err != nil {
+		if err := m.seedWithLeaderRetry(ctx, func(ctx context.Context) error {
+			return m.promptSeeder.SeedTenant(ctx, tenantID)
+		}); err != nil {
 			// The roles seeded above are this creation's own step to undo,
 			// innermost first: the tenant's deletion would not remove them.
+			rbCtx, cancel := rollbackContext(ctx)
+			defer cancel()
 			var unseed error
 			if m.roleSeeder != nil {
-				unseed = m.roleSeeder.DeleteBuiltInRoles(ctx, tenantID)
+				unseed = m.roleSeeder.DeleteBuiltInRoles(rbCtx, tenantID)
 			}
-			return nil, dberrors.Wrapf(errors.Join(err, unseed, m.rollbackCreate(ctx, tenantID)), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+			return nil, dberrors.Wrapf(errors.Join(err, m.createRollbackMarker(tenantID, idGenerated, err, errors.Join(unseed, m.rollbackCreate(rbCtx, tenantID)))), dberrors.ErrInternal, "iam.CreateTenant", "failed to seed tenant prompt set")
+		}
+	}
+
+	// The tenant now exists and is fully seeded. Observers follow it through
+	// even when the caller has gone, and cannot undo it.
+	if len(m.createdObservers) > 0 {
+		observerCtx := context.WithoutCancel(ctx)
+		for _, observer := range m.createdObservers {
+			observer.TenantCreated(observerCtx, tenantID)
 		}
 	}
 
@@ -350,6 +479,12 @@ func (m *DefaultTenantManager) CreateTenant(ctx context.Context, opts CreateTena
 // seeding step failed, innermost first. Every step is attempted; the failures
 // are returned joined so the caller reports a tenant left partly provisioned
 // instead of hiding it.
+// rollbackContext returns the context a failed creation's rollback runs on:
+// ctx's values without its cancellation, bounded by tenantRollbackTimeout.
+func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), tenantRollbackTimeout)
+}
+
 func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID string) error {
 	var errs []error
 	if m.dekProvisioner != nil {
@@ -364,6 +499,143 @@ func (m *DefaultTenantManager) rollbackCreate(ctx context.Context, tenantID stri
 	}
 	return errors.Join(errs...)
 }
+
+// TenantRollbackError reports that undoing a failed tenant creation itself
+// failed, so the tenant's record or engine state may survive. A caller must
+// treat it as terminal: replaying the creation can meet the leftover tenant.
+// Unwrap returns the rollback failure.
+type TenantRollbackError struct {
+	TenantID string
+	Err      error
+}
+
+// Error implements error.
+func (e *TenantRollbackError) Error() string {
+	return "rollback of tenant " + e.TenantID + " failed: " + e.Err.Error()
+}
+
+// Unwrap returns the rollback failure.
+func (e *TenantRollbackError) Unwrap() error {
+	return e.Err
+}
+
+// ReplayUnsafe reports true: the tenant the rollback failed to remove may
+// survive, so a replayed creation would meet it.
+func (e *TenantRollbackError) ReplayUnsafe() bool { return true }
+
+// OperatorDetail names the tenant and the rollback failure for the server log.
+func (e *TenantRollbackError) OperatorDetail() string {
+	return "rollback of tenant " + e.TenantID + " failed: " + e.Err.Error()
+}
+
+// TenantIDRetiredError reports that the rollback of a failed tenant creation
+// deleted the engine tenant, which retires its ID for good: a replay of the
+// same creation cannot succeed and needs a new tenant ID. Callers must treat
+// it as terminal. Unwrap returns the failure that aborted the creation.
+type TenantIDRetiredError struct {
+	TenantID string
+	Cause    error
+}
+
+// Error implements error.
+func (e *TenantIDRetiredError) Error() string {
+	return "tenant ID " + e.TenantID + " was retired by the rollback of a failed creation; a new tenant ID is needed"
+}
+
+// Unwrap returns the failure that aborted the creation.
+func (e *TenantIDRetiredError) Unwrap() error {
+	return e.Cause
+}
+
+// ReplayUnsafe reports true: the retired ID can never be created again.
+func (e *TenantIDRetiredError) ReplayUnsafe() bool { return true }
+
+// TenantEngineCleanupError reports that DeleteTenant removed the tenant's
+// catalog record but could not delete its qrdb engine tenant. The deletion is
+// terminal: a replay finds no catalog record and answers not found, so the
+// failure is never advertised as retryable, whatever Err is. Err is carried
+// for the operator; it is kept out of Error so engine internals stay
+// unnamed.
+type TenantEngineCleanupError struct {
+	TenantID string
+	Err      error
+}
+
+func (e *TenantEngineCleanupError) Error() string {
+	return "tenant " + e.TenantID + " was removed from the catalog but its engine tenant was not deleted"
+}
+
+// Unwrap returns the engine deletion failure.
+func (e *TenantEngineCleanupError) Unwrap() error { return e.Err }
+
+// OperatorDetail names the tenant and the engine deletion failure for the
+// server log.
+func (e *TenantEngineCleanupError) OperatorDetail() string {
+	cause := "unknown error"
+	if e.Err != nil {
+		cause = e.Err.Error()
+	}
+	return "engine cleanup of tenant " + e.TenantID + " failed: " + cause
+}
+
+// ReplayUnsafe reports that the catalog record is already gone, so a replay
+// of the DELETE cannot finish the cleanup.
+func (e *TenantEngineCleanupError) ReplayUnsafe() bool { return true }
+
+var _ ReplayUnsafe = (*TenantEngineCleanupError)(nil)
+var _ OperatorDetail = (*TenantEngineCleanupError)(nil)
+
+// createRollbackMarker returns what a creation that failed with cause after
+// its first write must carry about its rollback: a *TenantRollbackError when
+// the rollback failed, a *TenantIDRetiredError when it deleted the engine
+// tenant of a caller-supplied ID, and nil when it cleanly undid writes a
+// replay can redo. A replay of a creation whose ID was generated asks for a
+// fresh ID, so a clean rollback leaves it replayable even when the engine
+// tenant was deleted.
+func (m *DefaultTenantManager) createRollbackMarker(tenantID string, idGenerated bool, cause, rollback error) error {
+	if rollback != nil {
+		return &TenantRollbackError{TenantID: tenantID, Err: rollback}
+	}
+	if m.qrdbProvisioner != nil && !idGenerated {
+		return &TenantIDRetiredError{TenantID: tenantID, Cause: cause}
+	}
+	return nil
+}
+
+// joinIntoQBError attaches marker to err's *dberrors.QBError, so the error
+// keeps its code while carrying the marker. The marker rides on a
+// markedError: it is reachable by errors.As, errors.Is and IsReplayUnsafe but
+// adds nothing to the error text, so a request-class refusal (e.g. a 403
+// entitlement) keeps its public reason and the rollback detail reaches the
+// operator only (OperatorDetails). A nil marker leaves err as is.
+func joinIntoQBError(err, marker error) error {
+	if marker == nil {
+		return err
+	}
+	var qbErr *dberrors.QBError
+	if errors.As(err, &qbErr) {
+		qbErr.Err = &markedError{err: qbErr.Err, marker: marker}
+		return err
+	}
+	return &markedError{err: err, marker: marker}
+}
+
+// markedError carries marker beside err without changing err's text.
+type markedError struct {
+	err    error
+	marker error
+}
+
+// Error returns err's text only.
+func (e *markedError) Error() string {
+	if e.err == nil {
+		return ""
+	}
+	return e.err.Error()
+}
+
+// Unwrap returns both err and the marker.
+func (e *markedError) Unwrap() []error { return []error{e.err, e.marker} }
 
 // GetTenant retrieves a tenant by ID.
 func (m *DefaultTenantManager) GetTenant(ctx context.Context, id string) (*Tenant, error) {
@@ -449,7 +721,7 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	// tenant delete on any per-user deprovision error (fail-closed, consistent
 	// with the DEK / database / engine steps below).
 	if m.userStorage != nil {
-		const userPage = 256
+		const userPage = 1000
 		for {
 			users, listErr := m.userStorage.ListUsers(ctx, id, ListOptions{Limit: userPage})
 			if listErr != nil {
@@ -458,19 +730,8 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 			if len(users) == 0 {
 				break
 			}
-			for _, u := range users {
-				// Revoke the user's WebAuthn credentials first, for the same
-				// reason IdentityStore.DeleteUser does: the credential store
-				// is keyed by (tenant, email), so once the user record is
-				// gone the address that names its credentials is gone too.
-				if m.webauthnCredentials != nil && u.Email != "" {
-					if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
-						return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
-					}
-				}
-				if delErr := m.userStorage.DeleteUser(ctx, id, u.ID); delErr != nil {
-					return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
-				}
+			if err := m.deprovisionTenantUsers(ctx, id, users); err != nil {
+				return err
 			}
 			// DeleteUser removes the listed records, so the next page reads
 			// the new head of the list (Offset stays 0). A page shorter than
@@ -478,6 +739,14 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 			if len(users) < userPage {
 				break
 			}
+		}
+	}
+
+	// Remove the tenant's prompt records before the DEK so the tenant's store
+	// still resolves; the engine reclaim would delete them one key per proposal.
+	if purger, ok := m.promptSeeder.(TenantPromptPurger); ok {
+		if err := purger.PurgeTenant(ctx, id); err != nil {
+			return dberrors.Wrapf(err, dberrors.ErrStorage, "iam.DeleteTenant", "failed to purge tenant prompts")
 		}
 	}
 
@@ -507,10 +776,74 @@ func (m *DefaultTenantManager) DeleteTenant(ctx context.Context, id string) erro
 	// per-tenant barrier and DEK are destroyed after BaaS-layer state is gone.
 	if m.qrdbProvisioner != nil {
 		if err := m.qrdbProvisioner.DeleteTenant(ctx, id); err != nil {
-			return dberrors.Wrapf(err, dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
+			return dberrors.Wrapf(&TenantEngineCleanupError{TenantID: id, Err: err},
+				dberrors.ErrInternal, "iam.DeleteTenant", "qrdb engine tenant deletion failed")
 		}
 	}
 
+	return nil
+}
+
+// tenantUserDeprovisionWorkers bounds how many users of one listing page are
+// deprovisioned at once. Each deprovision is a chain of about six sequential
+// replicated writes, so throughput depends on how many writes are in flight
+// for the consensus layer to batch into each commit round. With too few
+// workers, a tenant with a thousand users cannot be removed inside a
+// request-scoped deadline.
+const tenantUserDeprovisionWorkers = 64
+
+// deprovisionTenantUsers revokes each listed user's WebAuthn credentials and
+// deletes the user, a bounded number of users at a time. It is fail-closed:
+// once any user fails, no further user is started, and the first error is
+// returned after the in-flight ones finish.
+func (m *DefaultTenantManager) deprovisionTenantUsers(ctx context.Context, id string, users []*User) error {
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		firstErr error
+	)
+	failed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr != nil
+	}
+	sem := make(chan struct{}, tenantUserDeprovisionWorkers)
+	for _, u := range users {
+		if failed() {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(u *User) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := m.deprovisionTenantUser(ctx, id, u); err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
+		}(u)
+	}
+	wg.Wait()
+	return firstErr
+}
+
+// deprovisionTenantUser revokes one user's WebAuthn credentials and deletes
+// the user. The credentials go first, for the same reason
+// IdentityStore.DeleteUser revokes them first: the credential store is keyed
+// by (tenant, email), so once the user record is gone the address that names
+// its credentials is gone too.
+func (m *DefaultTenantManager) deprovisionTenantUser(ctx context.Context, id string, u *User) error {
+	if m.webauthnCredentials != nil && u.Email != "" {
+		if _, rErr := m.webauthnCredentials.DeleteCredentials(ctx, id, u.Email); rErr != nil {
+			return dberrors.Wrapf(rErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to revoke tenant user webauthn credentials")
+		}
+	}
+	if delErr := m.userStorage.DeleteUser(ctx, id, u.ID); delErr != nil {
+		return dberrors.Wrapf(delErr, dberrors.ErrStorage, "iam.DeleteTenant", "failed to deprovision tenant user")
+	}
 	return nil
 }
 

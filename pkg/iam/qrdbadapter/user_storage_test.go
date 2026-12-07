@@ -18,12 +18,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 const testTenant = "acme"
@@ -145,6 +147,23 @@ func TestCreateUser_CoreErrorIsWrapped(t *testing.T) {
 // GetUser / GetUserByEmail / GetUserByUsername
 // -----------------------------------------------------------------------------
 
+// TestGetUser_DeletedTenantIsNotFound: once a tenant is deleted, qrdb refuses
+// to route its id. Reading a user through it is answered not-found, not
+// surfaced as an internal failure.
+func TestGetUser_DeletedTenantIsNotFound(t *testing.T) {
+	svc := newFakeUserServicer()
+	svc.forceErr = &qrdbsdk.TenantDeletedError{TenantID: testTenant}
+	store := newTestUserStorage(t, svc)
+	ctx := context.Background()
+
+	if _, err := store.GetUser(ctx, testTenant, 1001); !errors.Is(err, iam.ErrTenantNotFound) {
+		t.Fatalf("GetUser err = %v, want iam.ErrTenantNotFound", err)
+	}
+	if _, err := store.GetUserByEmail(ctx, testTenant, "alice@acme.example"); !errors.Is(err, iam.ErrTenantNotFound) {
+		t.Fatalf("GetUserByEmail err = %v, want iam.ErrTenantNotFound", err)
+	}
+}
+
 func TestGetUser_RoundTripsEveryProjectedField(t *testing.T) {
 	svc := newFakeUserServicer()
 	store := newTestUserStorage(t, svc)
@@ -199,18 +218,18 @@ func TestGetUserByEmail_ResolvesThroughTheCanonicalIndex(t *testing.T) {
 	// Seeded straight into qrdb — never through this adapter, so no broker-side
 	// index could have been written for it.
 	svc.seed(&qrdbsdk.User{
-		Username: "burnin-operator@automatethethings.com",
-		Email:    "burnin-operator@automatethethings.com",
+		Username: "burnin-operator@example.com",
+		Email:    "burnin-operator@example.com",
 		Name:     "Burn-in Operator",
 		TenantID: testTenant,
 		RoleIDs:  []string{"role-operator"},
 	})
 
-	got, err := store.GetUserByEmail(ctx, testTenant, "burnin-operator@automatethethings.com")
+	got, err := store.GetUserByEmail(ctx, testTenant, "burnin-operator@example.com")
 	if err != nil {
 		t.Fatalf("a record present in qrdb must resolve by its canonical email: %v", err)
 	}
-	if got.Email != "burnin-operator@automatethethings.com" {
+	if got.Email != "burnin-operator@example.com" {
 		t.Fatalf("Email = %q", got.Email)
 	}
 	if len(got.Roles) != 1 || got.Roles[0] != "role-operator" {
@@ -755,10 +774,38 @@ func TestMapQRDBUserError(t *testing.T) {
 	if got := mapQRDBUserError("create", &qrdbsdk.UsernameExistsError{Username: "a"}); !errors.Is(got, iam.ErrAlreadyExists) {
 		t.Fatalf("got = %v, want iam.ErrAlreadyExists", got)
 	}
+	// A deleted tenant holds no users: the lookup is answered not-found, never
+	// reported as an internal failure.
+	if got := mapQRDBUserError("get", &qrdbsdk.TenantDeletedError{TenantID: testTenant}); !errors.Is(got, iam.ErrTenantNotFound) {
+		t.Fatalf("got = %v, want iam.ErrTenantNotFound for a deleted tenant", got)
+	}
 	// An error the mapper does not recognise is wrapped, never swallowed.
 	got := mapQRDBUserError("update", errInjected)
 	if !errors.Is(got, errInjected) {
 		t.Fatalf("got = %v, want the original error preserved", got)
+	}
+}
+
+// TestLivenessOutageThroughAdapter pins the production error shape: a store
+// outage the user adapter wraps as an internal error is still classified as
+// a retryable store outage by the token liveness check, while an unrecognised
+// failure stays a refusal.
+func TestLivenessOutageThroughAdapter(t *testing.T) {
+	for _, code := range []qrdbsdk.ErrorCode{
+		qrdbsdk.ErrUnavailable,
+		qrdbsdk.ErrLeaderNotAvailable,
+		qrdbsdk.ErrClusterNotReady,
+		qrdbsdk.ErrTimeout,
+		qrdbsdk.ErrDeadlineExceeded,
+	} {
+		err := mapQRDBUserError("get", &qrdbsdk.QRDBError{Code: code})
+		if !platformtoken.IsStoreUnavailable(&platformtoken.LivenessCheckError{Cause: err}) {
+			t.Errorf("code %v through the adapter: IsStoreUnavailable = false, want true (err %v)", code, err)
+		}
+	}
+	err := mapQRDBUserError("get", errInjected)
+	if platformtoken.IsStoreUnavailable(&platformtoken.LivenessCheckError{Cause: err}) {
+		t.Errorf("unrecognised failure through the adapter: IsStoreUnavailable = true, want false (err %v)", err)
 	}
 }
 
@@ -867,6 +914,14 @@ func TestCreateUser_ConcurrentDuplicateEmailIsAConflictNotAnInternalError(t *tes
 type failAfterCreateServicer struct {
 	*fakeUserServicer
 	failUpdate error
+	failDelete error
+}
+
+func (f *failAfterCreateServicer) DeleteUser(ctx context.Context, id uint64) error {
+	if f.failDelete != nil {
+		return f.failDelete
+	}
+	return f.fakeUserServicer.DeleteUser(ctx, id)
 }
 
 func (f *failAfterCreateServicer) UpdateUser(ctx context.Context, req *qrdbsdk.UpdateUserRequest) (*qrdbsdk.User, error) {
@@ -904,6 +959,61 @@ func TestCreateUser_CompensatesAFailedFollowUp(t *testing.T) {
 	svc.failUpdate = nil
 	if err := store.CreateUser(ctx, newTestUser()); err != nil {
 		t.Fatalf("a retry after a compensated create must succeed, got %v", err)
+	}
+}
+
+// TestCreateUser_FailedCompensationIsReplayUnsafe proves a create whose
+// compensating delete fails reports it as an *iam.UserRollbackError naming
+// the surviving user, so the failure is terminal and not replayed.
+func TestCreateUser_FailedCompensationIsReplayUnsafe(t *testing.T) {
+	deleteErr := errors.New("delete met a leader election")
+	fake := newFakeUserServicer()
+	svc := &failAfterCreateServicer{fakeUserServicer: fake, failUpdate: errInjected, failDelete: deleteErr}
+	store := newTestUserStorage(t, svc)
+
+	err := store.CreateUser(context.Background(), newTestUser())
+	var rollbackErr *iam.UserRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Fatalf("err = %v, want an *iam.UserRollbackError", err)
+	}
+	if rollbackErr.UserID == 0 {
+		t.Error("UserRollbackError.UserID = 0, want the surviving user's id")
+	}
+	if !errors.Is(err, errInjected) {
+		t.Errorf("err = %v, want the follow-up failure as its cause", err)
+	}
+	if !errors.Is(rollbackErr.Rollback, deleteErr) {
+		t.Errorf("Rollback = %v, want the delete failure", rollbackErr.Rollback)
+	}
+	if !iam.IsReplayUnsafe(err) {
+		t.Errorf("err = %v is not replay-unsafe", err)
+	}
+}
+
+// TestCreateUser_FailedCompensationKeepsPublicReason pins that a create whose
+// compensation failed reads as the failure the caller asked about, while the
+// deletion failure is carried as operator detail only.
+func TestCreateUser_FailedCompensationKeepsPublicReason(t *testing.T) {
+	deleteErr := errors.New("delete refused by peer node-b")
+	fake := newFakeUserServicer()
+	svc := &failAfterCreateServicer{fakeUserServicer: fake, failUpdate: errInjected, failDelete: deleteErr}
+	store := newTestUserStorage(t, svc)
+
+	err := store.CreateUser(context.Background(), newTestUser())
+	var rollbackErr *iam.UserRollbackError
+	if !errors.As(err, &rollbackErr) {
+		t.Fatalf("err = %v, want an *iam.UserRollbackError", err)
+	}
+	// The cause is the follow-up failure under its operation prefix; the
+	// public text is exactly that, with nothing of the deletion failure.
+	if err.Error() != rollbackErr.Cause.Error() || !strings.Contains(err.Error(), errInjected.Error()) {
+		t.Errorf("err = %q, want exactly the follow-up failure %q", err.Error(), rollbackErr.Cause.Error())
+	}
+	if strings.Contains(err.Error(), deleteErr.Error()) {
+		t.Errorf("err = %q discloses the deletion failure", err.Error())
+	}
+	if detail := rollbackErr.OperatorDetail(); !strings.Contains(detail, deleteErr.Error()) {
+		t.Errorf("OperatorDetail = %q, want it to contain %q", detail, deleteErr.Error())
 	}
 }
 

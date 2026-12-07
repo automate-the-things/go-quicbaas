@@ -6931,8 +6931,7 @@ func TestXKMSBackend_buildFullKeyID_AllAlgorithms(t *testing.T) {
 			backend := &XKMSBackend{
 				backendType: tc.backendType,
 			}
-			result, err := backend.buildFullKeyID(tc.keyID, tc.algorithm)
-			require.NoError(t, err)
+			result := backend.buildFullKeyID(tc.keyID, tc.algorithm)
 			assert.Equal(t, tc.expected, result)
 		})
 	}
@@ -6965,8 +6964,7 @@ func TestXKMSBackend_buildSigningKeyID_AllVariants(t *testing.T) {
 			backend := &XKMSBackend{
 				backendType: tc.backendType,
 			}
-			result, err := backend.buildSigningKeyID(tc.keyID, tc.algorithm)
-			require.NoError(t, err)
+			result := backend.buildSigningKeyID(tc.keyID, tc.algorithm)
 			assert.Equal(t, tc.expected, result)
 		})
 	}

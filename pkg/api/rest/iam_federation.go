@@ -466,6 +466,21 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Keep the stored identity source to compare against after the update,
+	// and apply the update to a copy: the manager may return the provider it
+	// holds, and a refused update must leave that untouched.
+	before := *existing
+	if existing.ClaimMappings != nil {
+		mappings := *existing.ClaimMappings
+		before.ClaimMappings = &mappings
+	}
+	working := before
+	if before.ClaimMappings != nil {
+		mappings := *before.ClaimMappings
+		working.ClaimMappings = &mappings
+	}
+	existing = &working
+
 	// Apply updates to existing provider
 	if req.Name != nil {
 		existing.Name = *req.Name
@@ -495,6 +510,15 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		existing.Scopes = *req.Scopes
 	}
 	existing.Updated = time.Now()
+
+	// On a link-enabled provider the identity source decides which accounts
+	// can be linked. Changing it needs the federation linking permission,
+	// which REST does not carry, so REST always refuses it.
+	if before.AllowLinking && iam.IdentitySourceChanged(&before, existing) {
+		RespondIAMError(w, r, http.StatusForbidden,
+			NewIAMAPIError(ErrForbidden, "changing the identity source of a link-enabled provider requires the federation linking permission, which REST does not carry"))
+		return
+	}
 
 	// Update provider
 	if err := mgr.UpdateProvider(ctx, existing); err != nil {
@@ -716,7 +740,7 @@ func (h *IAMHandler) LinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -801,7 +825,7 @@ func (h *IAMHandler) UnlinkAccount(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}
@@ -852,7 +876,7 @@ func (h *IAMHandler) GetUserLinks(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
-	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	ctx, tenantID, ok := h.server.urlTenantData(w, r, "rest.IAM", "tenant_id")
 	if !ok {
 		return
 	}

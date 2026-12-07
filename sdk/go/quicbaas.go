@@ -15,6 +15,7 @@ package quicbaas
 
 import (
 	"crypto/tls"
+	stderrors "errors"
 	"strings"
 	"sync"
 
@@ -167,6 +168,11 @@ type Client interface {
 	// DataStore returns a KVStore suitable for constructing DAOs.
 	// Uses the QRDB transport layer.
 	DataStore() (QRDBKVStore, error)
+
+	// QRDBData returns go-qrdb's data services (KV, batch, transaction,
+	// MVCC, collection and index) as go-qrdb's own clients, carried on the
+	// transport this client was built with.
+	QRDBData() (QRDBDataService, error)
 
 	// Connection management
 	Transport() Transport
@@ -1646,6 +1652,8 @@ const (
 
 	// AccountStatusError marks an account whose last refresh failed.
 	AccountStatusError = account.StatusError
+	// AccountStatusAwaitingCredential marks an account waiting for its first credential.
+	AccountStatusAwaitingCredential = account.StatusAwaitingCredential
 
 	// AccountRefreshNone marks a credential that never needs refreshing.
 	AccountRefreshNone = account.RefreshNone
@@ -2052,10 +2060,11 @@ func (c *client) Close() error {
 	}
 	c.closed = true
 
+	var terr error
 	if c.transport != nil {
-		return c.transport.Close()
+		terr = c.transport.Close()
 	}
-	return nil
+	return stderrors.Join(terr, c.closeQRDB())
 }
 
 // KV returns the KV client.

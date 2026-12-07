@@ -690,6 +690,10 @@ func TestVectorToolRouting(t *testing.T) {
 		"quicbaas_vector_list_indexes",
 		"quicbaas_vector_describe_index",
 		"qrdb_vector_update_metadata",
+		"quicbaas_vector_upsert",
+		"quicbaas_vector_get",
+		"quicbaas_vector_create_namespace",
+		"quicbaas_vector_update_metadata",
 	}
 
 	for _, tool := range vectorTools {

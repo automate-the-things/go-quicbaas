@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -117,14 +118,19 @@ func provisionTestTenant(t *testing.T, baseURL, tenantID string) (*ProvisionedTe
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	systemBearer, err := AuthSystemAdminContext(ctx, baseURL)
 	if err != nil {
 		return nil, &TenantProvisionError{Step: "system admin login", TenantID: tenantID, Cause: err}
 	}
+	t.Logf("tenant %s: system admin login took %s", tenantID, time.Since(start))
+
+	start = time.Now()
 	tenant, err := ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	if err != nil {
 		return nil, err
 	}
+	t.Logf("tenant %s: provision and first admin login took %s", tenantID, time.Since(start))
 	t.Cleanup(func() { deleteTestTenant(t, baseURL, tenantID) })
 	return tenant, nil
 }
@@ -136,9 +142,11 @@ func deleteTestTenant(t *testing.T, baseURL, tenantID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), tenantSetupTimeout)
 	defer cancel()
 
+	start := time.Now()
 	if err := deleteTenantAsSystemAdmin(ctx, baseURL, tenantID); err != nil {
 		t.Errorf("delete fixture tenant %q: %v", tenantID, err)
 	}
+	t.Logf("tenant %s: delete took %s", tenantID, time.Since(start))
 }
 
 // deleteTenantAsSystemAdmin logs in as the system admin and deletes
@@ -153,11 +161,11 @@ func deleteTenantAsSystemAdmin(ctx context.Context, baseURL, tenantID string) er
 
 // enrollTenantPIVUser has the fixture CA issue an ephemeral tenant-scoped
 // client cert, creates a PIV user in tenantID and activates it through the
-// invite flow, binding the cert. adminBearer must be the system admin's: the
-// users route requires tenants:create, a cross-scope permission a tenant's own
-// admin never holds, and since go-quicbaas#2342 a system caller acts in the
-// tenant the URL names. The user holds no role: the caller grants whatever
-// the principal is for.
+// invite flow, binding the cert. adminBearer is the system admin's: the users
+// route requires users:create (the same permission as gRPC CreateUser), and
+// since go-quicbaas#2342 a system caller acts in the tenant the URL names,
+// re-authorized there through the tenant lift. The user holds no role: the
+// caller grants whatever the principal is for.
 func enrollTenantPIVUser(ctx context.Context, baseURL, tenantID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
 	certPEM, keyPEM, err = IssueTenantClientCert(ctx, tenantID)
 	if err != nil {
@@ -416,6 +424,38 @@ func postJSON(ctx context.Context, rawURL, bearer string, body interface{}) ([]b
 	}
 
 	return respBody, nil
+}
+
+// retryUnavailable calls op and, while it fails with an *AuthBadStatusError
+// carrying 503, waits and calls it again. A 503 is the server's retryable
+// "store unavailable" answer: a check that could not reach the store (for
+// example a shard briefly without a leader) refused the request without
+// saying anything about the caller. The wait starts at 250ms and doubles up to
+// 2s; retrying stops when ctx is done, and the last error is returned.
+//
+// Any other error, or nil, returns at once. A 500, a timeout or a transport
+// error is never retried: provisioning a tenant is not idempotent.
+func retryUnavailable(ctx context.Context, op func() error) error {
+	const maxBackoff = 2 * time.Second
+	backoff := 250 * time.Millisecond
+	for {
+		err := op()
+		var bad *AuthBadStatusError
+		if err == nil || !errors.As(err, &bad) || bad.Status != http.StatusServiceUnavailable {
+			return err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
 }
 
 // getJSON GETs rawURL with bearer and returns the response body, or an
