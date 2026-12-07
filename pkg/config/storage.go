@@ -16,24 +16,21 @@ package config
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
-	"github.com/jeremyhahn/go-objstore/pkg/factory"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
-
-	// Register storage backends.
-	_ "github.com/jeremyhahn/go-objstore/pkg/local"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // GetStorageBackend returns a storage backend by name from the config.
 // If the name references a named backend in ObjectStorage.Backends, that backend is used.
 // Otherwise, the name is treated as a backend type for backward compatibility.
-func GetStorageBackend(backendName string, cfg *Config) (common.Storage, error) {
+func GetStorageBackend(backendName string, cfg *Config) (objectstore.Store, error) {
 	if backendName == "" {
 		return nil, api.NewRequiredFieldError("backend name")
 	}
@@ -50,7 +47,7 @@ func GetStorageBackend(backendName string, cfg *Config) (common.Storage, error) 
 }
 
 // CreateStorageBackend creates a storage backend from a StorageBackendConfig.
-func CreateStorageBackend(cfg *StorageBackendConfig) (common.Storage, error) {
+func CreateStorageBackend(cfg *StorageBackendConfig) (objectstore.Store, error) {
 	if cfg == nil {
 		return nil, api.NewNilConfigError("config.CreateStorageBackend")
 	}
@@ -59,10 +56,10 @@ func CreateStorageBackend(cfg *StorageBackendConfig) (common.Storage, error) {
 }
 
 // CreateStorageBackendByType creates a storage backend from type and config map.
-func CreateStorageBackendByType(backendType string, config map[string]string) (common.Storage, error) {
+func CreateStorageBackendByType(backendType string, config map[string]string) (objectstore.Store, error) {
 	backendType = strings.ToLower(backendType)
 
-	// Handle memory backend specially (not in go-objstore factory)
+	// The memory backend is this package's MemoryStorage.
 	if backendType == "memory" {
 		return NewMemoryStorage(), nil
 	}
@@ -81,19 +78,24 @@ func CreateStorageBackendByType(backendType string, config map[string]string) (c
 			backendType, supportedBackends)
 	}
 
-	// Create storage using go-objstore factory.
-	// The factory registers backends by their canonical names (e.g., "local"),
-	// so we pass the backend type directly without remapping.
-	storage, err := factory.NewStorage(backendType, config)
+	// The other backends are go-qrdb's object-storage engine. s3, gcs, azure
+	// and minio are compiled in only with their storage tag; without it the
+	// type is as unsupported as an unknown one.
+	store, err := objectstore.New(backendType, config)
 	if err != nil {
+		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
+		if errors.As(err, &unsupported) {
+			return nil, api.NewUnsupportedBackendError("config.CreateStorageBackendByType",
+				backendType, supportedBackends)
+		}
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
 
-	return storage, nil
+	return store, nil
 }
 
 // ResolveBackupStorageBackend returns the storage backend for backups.
-func ResolveBackupStorageBackend(cfg *Config) (common.Storage, error) {
+func ResolveBackupStorageBackend(cfg *Config) (objectstore.Store, error) {
 	if !cfg.Backup.Enabled {
 		return nil, api.NewBackupNotEnabledError("config.ResolveBackupStorageBackend")
 	}
@@ -105,19 +107,19 @@ func ResolveBackupStorageBackend(cfg *Config) (common.Storage, error) {
 	return GetStorageBackend(cfg.Backup.StorageBackend, cfg)
 }
 
-// MemoryStorage implements common.Storage using in-memory storage.
+// MemoryStorage implements objectstore.Store using in-memory storage.
 // This is useful for development and testing. It is thread-safe.
 type MemoryStorage struct {
-	mu       sync.RWMutex
-	data     map[string][]byte
-	metadata map[string]*common.Metadata
+	mu   sync.RWMutex
+	data map[string][]byte
 }
+
+var _ objectstore.Store = (*MemoryStorage)(nil)
 
 // NewMemoryStorage creates a new in-memory storage backend.
 func NewMemoryStorage() *MemoryStorage {
 	return &MemoryStorage{
-		data:     make(map[string][]byte),
-		metadata: make(map[string]*common.Metadata),
+		data: make(map[string][]byte),
 	}
 }
 
@@ -143,21 +145,6 @@ func (m *MemoryStorage) PutWithContext(_ context.Context, key string, data io.Re
 	return m.Put(key, data)
 }
 
-// PutWithMetadata stores data with metadata.
-func (m *MemoryStorage) PutWithMetadata(_ context.Context, key string, data io.Reader, meta *common.Metadata) error {
-	b, err := io.ReadAll(data)
-	if err != nil {
-		return api.NewOperationFailedError("read data", err)
-	}
-	m.mu.Lock()
-	m.data[key] = b
-	if meta != nil {
-		m.metadata[key] = meta
-	}
-	m.mu.Unlock()
-	return nil
-}
-
 // Get retrieves data for the given key.
 func (m *MemoryStorage) Get(key string) (io.ReadCloser, error) {
 	m.mu.RLock()
@@ -174,37 +161,10 @@ func (m *MemoryStorage) GetWithContext(_ context.Context, key string) (io.ReadCl
 	return m.Get(key)
 }
 
-// GetMetadata retrieves metadata for the given key.
-func (m *MemoryStorage) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
-	m.mu.RLock()
-	_, dataOk := m.data[key]
-	meta := m.metadata[key]
-	m.mu.RUnlock()
-	if !dataOk {
-		return nil, api.NewStorageKeyNotFoundError("MemoryStorage.GetMetadata", key)
-	}
-	if meta != nil {
-		return meta, nil
-	}
-	return &common.Metadata{}, nil
-}
-
-// UpdateMetadata updates metadata for the given key.
-func (m *MemoryStorage) UpdateMetadata(_ context.Context, key string, meta *common.Metadata) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.data[key]; !ok {
-		return api.NewStorageKeyNotFoundError("MemoryStorage.UpdateMetadata", key)
-	}
-	m.metadata[key] = meta
-	return nil
-}
-
 // Delete removes data for the given key.
 func (m *MemoryStorage) Delete(key string) error {
 	m.mu.Lock()
 	delete(m.data, key)
-	delete(m.metadata, key)
 	m.mu.Unlock()
 	return nil
 }
@@ -240,67 +200,8 @@ func (m *MemoryStorage) ListWithContext(_ context.Context, prefix string) ([]str
 	return m.List(prefix)
 }
 
-// ListWithOptions returns keys with options.
-func (m *MemoryStorage) ListWithOptions(_ context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	prefix := ""
-	if opts != nil && opts.Prefix != "" {
-		prefix = opts.Prefix
-	}
-
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	var keys []string
-	for key := range m.data {
-		if strings.HasPrefix(key, prefix) {
-			keys = append(keys, key)
-		}
-	}
-
-	objects := make([]*common.ObjectInfo, 0, len(keys))
-	for _, key := range keys {
-		meta := m.metadata[key]
-		if meta == nil {
-			meta = &common.Metadata{}
-		}
-		objects = append(objects, &common.ObjectInfo{
-			Key:      key,
-			Metadata: meta,
-		})
-	}
-
-	return &common.ListResult{
-		Objects:   objects,
-		Truncated: false,
-	}, nil
-}
-
-// Archive archives the key to the destination.
-func (m *MemoryStorage) Archive(key string, _ common.Archiver) error {
-	return api.NewArchiveNotSupportedError("MemoryStorage.Archive", "memory")
-}
-
-// AddPolicy adds a lifecycle policy.
-func (m *MemoryStorage) AddPolicy(_ common.LifecyclePolicy) error {
-	return nil // No-op for memory storage
-}
-
-// RemovePolicy removes a lifecycle policy.
-func (m *MemoryStorage) RemovePolicy(_ string) error {
-	return nil // No-op for memory storage
-}
-
-// GetPolicies returns all lifecycle policies.
-func (m *MemoryStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	return nil, nil
-}
-
 // Close closes the storage backend.
 func (m *MemoryStorage) Close() error {
 	m.data = nil
-	m.metadata = nil
 	return nil
 }
-
-// Ensure fmt is available for methods that still need it (e.g., Sprintf for version numbers).
-var _ = fmt.Sprintf
