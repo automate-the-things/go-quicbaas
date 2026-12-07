@@ -157,6 +157,8 @@ func (a *hostAppraiser) AppraiseHost(ctx context.Context, ev *orchestration.Host
 		PCRs:            ev.PCRs,
 		EventLog:        ev.EventLog,
 		ReferenceValues: ev.ReferenceValues,
+		PCRBank:         ev.PCRBank,
+		LaunchLog:       ev.LaunchLog,
 	}
 	if ev.AKCertificate != nil {
 		req.AKCertificatePEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ev.AKCertificate.Raw})
