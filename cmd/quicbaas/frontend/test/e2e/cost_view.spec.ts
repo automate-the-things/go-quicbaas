@@ -140,6 +140,13 @@ test.describe.serial('Orchestrator > Cost Tracking — read the spend report acr
       outcome = 'The scope is the deepest level; the breakdown has no children.';
     }
     test.info().annotations.push({ type: 'breakdown', description: outcome });
+
+    // The admin is a system-tenant account and cost settings are tenant-only
+    // (the server answers 403 to the system tenant): the settings panel says
+    // so, as a note rather than an error, and Save stays disabled.
+    const settings = page.locator('section[data-testid="cost-settings"]');
+    await expect(settings.getByTestId('cost-settings-per-tenant')).toBeVisible();
+    await expect(settings.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
   test('3. Each spend range re-reads the report without an error', async ({ page }) => {
