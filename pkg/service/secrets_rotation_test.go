@@ -310,7 +310,8 @@ func TestSecretsService_RotationLosesToAnInterleavedWrite(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, 1, result.Due)
 			assert.Equal(t, 0, result.Rotated)
-			assert.Equal(t, 1, result.Failed)
+			assert.Equal(t, 0, result.Failed, "a lost race is not a failure")
+			assert.Equal(t, 1, result.Skipped)
 			tc.check(t, svc, mgr)
 		})
 	}

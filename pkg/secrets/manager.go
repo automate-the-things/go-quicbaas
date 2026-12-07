@@ -272,8 +272,14 @@ func (m *Manager) StoreVersionIfCurrent(ctx context.Context, path string, expect
 	}
 	version, err := backend.StoreVersionIfCurrent(ctx, path, expected, data, metadata)
 	if err != nil {
+		// A stale expectation is a conflict the caller lost, not an
+		// internal fault; the chain keeps errors.Is(err, ErrWriteConflict).
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrWriteConflict) {
+			code = errors.ErrConflict
+		}
 		return 0, &errors.QBError{
-			Code: errors.ErrInternal,
+			Code: code,
 			Op:   "Manager.StoreVersionIfCurrent",
 			Err:  err,
 		}
