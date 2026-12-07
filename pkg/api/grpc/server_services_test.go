@@ -64,7 +64,7 @@ func TestServicesServer_TheSevenVerbs(t *testing.T) {
 	for _, step := range []struct {
 		verb  func(context.Context, *pb.ServiceNameRequest) (*pb.ServiceRecord, error)
 		state string
-	}{{srv.Stop, "stopped"}, {srv.Start, "running"}, {srv.Restart, "running"}, {srv.Get, "running"}} {
+	}{{srv.Stop, "stopped"}, {srv.Start, "running"}, {srv.Restart, "running"}} {
 		if rec, err = step.verb(ctx, name); err != nil || rec.State != step.state {
 			t.Fatalf("verb -> %+v, %v, want %s", rec, err, step.state)
 		}
@@ -72,14 +72,10 @@ func TestServicesServer_TheSevenVerbs(t *testing.T) {
 	if rec, err = srv.Redeploy(ctx, releaseProto(rt.SignRelease(t, "acme", "web"))); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
-	list, err := srv.List(ctx, &pb.ListServicesRequest{})
-	if err != nil || len(list.Services) != 1 {
-		t.Fatalf("list = %+v, %v", list, err)
-	}
 	if _, err := srv.Undeploy(ctx, name); err != nil {
 		t.Fatal(err)
 	}
-	_, err = srv.Get(ctx, name)
+	_, err = srv.Start(ctx, name)
 	wantGRPCCode(t, err, codes.NotFound)
 }
 
@@ -117,14 +113,15 @@ func TestServicesServer_CodesRefusals(t *testing.T) {
 	wantGRPCCode(t, err, codes.InvalidArgument)
 	_, err = srv.Stop(ctx, nil)
 	wantGRPCCode(t, err, codes.InvalidArgument)
-	_, err = srv.Get(tenantctx.WithTenant(context.Background(), "other"), &pb.ServiceNameRequest{Name: "web"})
+	_, err = srv.Stop(tenantctx.WithTenant(context.Background(), "other"), &pb.ServiceNameRequest{Name: "web"})
 	wantGRPCCode(t, err, codes.NotFound)
 }
 
 func TestServicesServer_NotConfigured(t *testing.T) {
-	_, err := NewServicesServer(nil).List(context.Background(), &pb.ListServicesRequest{})
+	web := &pb.ServiceNameRequest{Name: "web"}
+	_, err := NewServicesServer(nil).Stop(context.Background(), web)
 	wantGRPCCode(t, err, codes.Unavailable)
 	_, err = NewServicesServer(service.NewServicesService(nil)).
-		List(tenantctx.WithTenant(context.Background(), "acme"), &pb.ListServicesRequest{})
+		Stop(tenantctx.WithTenant(context.Background(), "acme"), web)
 	wantGRPCCode(t, err, codes.FailedPrecondition)
 }

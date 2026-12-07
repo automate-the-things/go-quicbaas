@@ -88,7 +88,7 @@ func TestGRPCServices_TheSevenVerbs(t *testing.T) {
 	}
 	name := &servicesclient.NameRequest{Name: "web"}
 	for _, step := range []struct{ method, state string }{
-		{"Stop", "stopped"}, {"Start", "running"}, {"Restart", "running"}, {"Get", "running"},
+		{"Stop", "stopped"}, {"Start", "running"}, {"Restart", "running"},
 	} {
 		if rec, err = callServices(t, conn, step.method, name); err != nil || rec.State != step.state {
 			t.Fatalf("%s -> %+v, %v", step.method, rec, err)
@@ -97,15 +97,16 @@ func TestGRPCServices_TheSevenVerbs(t *testing.T) {
 	if rec, err = callServices(t, conn, "Redeploy", releaseRequest(t, rt, "acme", "web")); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
-	list, err := handleServicesRequest(context.Background(), conn, "List", &servicesclient.ListRequest{})
-	if err != nil || len(list.(*servicesclient.ListResponse).Services) != 1 {
-		t.Fatalf("list = %+v, %v", list, err)
-	}
 	if _, err := handleServicesRequest(context.Background(), conn, "Undeploy", name); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := callServices(t, conn, "Get", name); err == nil {
-		t.Fatal("get after undeploy succeeded")
+	if _, err := callServices(t, conn, "Start", name); err == nil {
+		t.Fatal("start after undeploy succeeded")
+	}
+	for _, gone := range []string{"Get", "List"} {
+		if _, err := handleServicesRequest(context.Background(), conn, gone, name); err == nil {
+			t.Fatalf("%s is not a services method and was served", gone)
+		}
 	}
 }
 

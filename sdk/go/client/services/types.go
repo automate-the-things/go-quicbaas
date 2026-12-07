@@ -67,9 +67,6 @@ type NameRequest struct {
 	Name string `json:"name"`
 }
 
-// ListRequest lists the caller tenant's services.
-type ListRequest struct{}
-
 // Record is a service as the plane holds it.
 type Record struct {
 	// Tenant owns the service.
@@ -106,10 +103,4 @@ type Record struct {
 
 	// Manifest is the verified manifest, as JSON.
 	Manifest json.RawMessage `json:"manifest,omitempty"`
-}
-
-// ListResponse lists services.
-type ListResponse struct {
-	// Services are the caller tenant's services, ordered by name.
-	Services []Record `json:"services"`
 }

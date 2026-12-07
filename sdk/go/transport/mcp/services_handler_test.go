@@ -92,7 +92,7 @@ func TestMCPServices_TheSevenVerbsOnTheRealTools(t *testing.T) {
 	}
 	name := &servicesclient.NameRequest{Name: "web"}
 	for _, step := range []struct{ method, state string }{
-		{"Stop", "stopped"}, {"Start", "running"}, {"Restart", "running"}, {"Get", "running"},
+		{"Stop", "stopped"}, {"Start", "running"}, {"Restart", "running"},
 	} {
 		out, err := call(step.method, name)
 		if err != nil || out.(*servicesclient.Record).State != step.state {
@@ -104,14 +104,11 @@ func TestMCPServices_TheSevenVerbsOnTheRealTools(t *testing.T) {
 	if out, err := call("Redeploy", release); err != nil || out.(*servicesclient.Record).Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", out, err)
 	}
-	if out, err := call("List", &servicesclient.ListRequest{}); err != nil || len(out.(*servicesclient.ListResponse).Services) != 1 {
-		t.Fatalf("list = %+v, %v", out, err)
-	}
 	if out, err := call("Undeploy", name); err != nil || out != nil {
 		t.Fatalf("undeploy = %+v, %v", out, err)
 	}
-	if _, err := call("Get", name); err == nil {
-		t.Fatal("get after undeploy succeeded")
+	if _, err := call("Start", name); err == nil {
+		t.Fatal("start after undeploy succeeded")
 	}
 }
 
@@ -131,7 +128,7 @@ func TestMCPServices_ArgumentErrors(t *testing.T) {
 	if _, err := mcp.ServicesArguments("Watch", nil); sdkerrors.Code(err) != sdkerrors.CodeUnimplemented {
 		t.Fatalf("unknown method = %v", err)
 	}
-	if _, err := mcp.ServicesResult("Get", map[string]interface{}{"revision": "x"}); sdkerrors.Code(err) != sdkerrors.CodeInternal {
+	if _, err := mcp.ServicesResult("Start", map[string]interface{}{"revision": "x"}); sdkerrors.Code(err) != sdkerrors.CodeInternal {
 		t.Fatalf("malformed result = %v", err)
 	}
 	if got := mcp.ToolName(servicesclient.ServiceName, "Restart"); got != "quicbaas_services_restart" {

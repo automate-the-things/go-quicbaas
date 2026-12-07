@@ -45,12 +45,6 @@ type Client interface {
 
 	// Restart restarts a running or halted service.
 	Restart(ctx context.Context, name string) (*Record, error)
-
-	// Get reads one service.
-	Get(ctx context.Context, name string) (*Record, error)
-
-	// List lists the caller tenant's services.
-	List(ctx context.Context) (*ListResponse, error)
 }
 
 type client struct{ t transport.Transport }
@@ -92,22 +86,6 @@ func (c *client) Resume(ctx context.Context, name string) (*Record, error) {
 
 func (c *client) Restart(ctx context.Context, name string) (*Record, error) {
 	return c.named(ctx, "Restart", name)
-}
-
-func (c *client) Get(ctx context.Context, name string) (*Record, error) {
-	return c.named(ctx, "Get", name)
-}
-
-func (c *client) List(ctx context.Context) (*ListResponse, error) {
-	resp, err := c.t.Request(ctx, ServiceName, "List", &ListRequest{})
-	if err != nil {
-		return nil, err
-	}
-	out, ok := resp.(*ListResponse)
-	if !ok {
-		return nil, errors.NewInternal("services.List", "invalid response type")
-	}
-	return out, nil
 }
 
 func (c *client) manifest(ctx context.Context, method string, manifest *SignedManifest) (*Record, error) {

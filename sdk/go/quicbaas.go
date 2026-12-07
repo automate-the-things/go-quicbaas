@@ -1210,7 +1210,6 @@ type (
 	SignedServiceManifest = servicesclient.SignedManifest
 	SignedServiceRelease  = servicesclient.SignedRelease
 	ServiceRecord         = servicesclient.Record
-	ListServicesResponse  = servicesclient.ListResponse
 )
 
 // Service registry request, response and event aliases, so consumers never

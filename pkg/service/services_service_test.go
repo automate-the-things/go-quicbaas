@@ -254,18 +254,17 @@ func TestServicesService_TheSevenVerbsInTheCallersTenant(t *testing.T) {
 			t.Fatalf("verb -> %+v, %v, want %s", rec, err, step.state)
 		}
 	}
+	if rec.Restarts != 1 {
+		t.Fatalf("restarted = %+v", rec)
+	}
 	h.useSlotRoller(t)
 	if rec, err = h.svc.Redeploy(ctx, h.release(t, "acme", "web")); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
-	list, err := h.svc.List(ctx)
-	if err != nil || len(list.Services) != 1 || list.Services[0].Restarts != 1 {
-		t.Fatalf("list = %+v, %v", list, err)
-	}
 	if err := h.svc.Undeploy(ctx, name); err != nil {
 		t.Fatal(err)
 	}
-	_, err = h.svc.Get(ctx, name)
+	_, err = h.svc.Start(ctx, name)
 	wantCode(t, err, errors.ErrNotFound)
 }
 
@@ -289,13 +288,14 @@ func TestServicesService_RefusesAnotherTenant(t *testing.T) {
 	}
 	_, err := h.svc.Deploy(in("acme"), h.signed(t, "other", "api"))
 	wantCode(t, err, errors.ErrForbidden)
-	_, err = h.svc.Get(in("other"), &ServiceNameRequest{Name: "web"})
+	web := &ServiceNameRequest{Name: "web"}
+	_, err = h.svc.Stop(in("other"), web)
 	wantCode(t, err, errors.ErrNotFound)
-	_, err = h.svc.List(tenantctx.WithSystem(context.Background()))
+	_, err = h.svc.Stop(tenantctx.WithSystem(context.Background()), web)
 	wantCode(t, err, errors.ErrForbidden)
-	_, err = h.svc.List(context.Background())
+	_, err = h.svc.Stop(context.Background(), web)
 	if err == nil {
-		t.Fatal("a caller with no tenant listed services")
+		t.Fatal("a caller with no tenant stopped a service")
 	}
 }
 
@@ -325,7 +325,7 @@ func TestServicesService_CodesThePlanesRefusals(t *testing.T) {
 
 func TestServicesService_NotConfigured(t *testing.T) {
 	svc := NewServicesService(nil)
-	_, err := svc.List(in("acme"))
+	_, err := svc.Stop(in("acme"), &ServiceNameRequest{Name: "web"})
 	wantCode(t, err, errors.ErrPreconditionFailed)
 	if !stderrors.Is(err, ErrServicePlaneNotConfigured) {
 		t.Fatalf("error = %v", err)
@@ -333,6 +333,6 @@ func TestServicesService_NotConfigured(t *testing.T) {
 	failing := NewServicesService(func(context.Context) (*serviceplane.Plane, error) {
 		return nil, stderrors.New("platform shard down")
 	})
-	_, err = failing.Get(in("acme"), &ServiceNameRequest{Name: "web"})
+	_, err = failing.Stop(in("acme"), &ServiceNameRequest{Name: "web"})
 	wantCode(t, err, errors.ErrUnavailable)
 }

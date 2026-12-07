@@ -355,10 +355,6 @@ const (
 	// ServicesControl ("services:control") authorizes start, stop, resume
 	// and restart of a deployed service in the caller's tenant.
 	ServicesControl qrdbsdk.Permission = "services:control"
-
-	// ServicesRead ("services:read") authorizes reading a service and
-	// listing the caller tenant's services. It mutates nothing.
-	ServicesRead qrdbsdk.Permission = "services:read"
 )
 
 // duty states which of FIPS 140-3 AS10.03's separated duties a contributed
@@ -754,19 +750,6 @@ var contributions = []contribution{
 		scope:      scopeSelf,
 		roles:      []string{qrdbsdk.PermissionRoleAdmin, qrdbsdk.PermissionRoleOperator},
 		duty:       dutyOutsideSecurityOfficer,
-	},
-	{
-		// services:read reveals the caller tenant's services and their
-		// state. Auditor holds it as read-only state visibility (FIPS 140-3
-		// AS10.10), beside Admin and Operator.
-		permission: ServicesRead,
-		scope:      scopeSelf,
-		roles: []string{
-			qrdbsdk.PermissionRoleAdmin,
-			qrdbsdk.PermissionRoleOperator,
-			qrdbsdk.PermissionRoleAuditor,
-		},
-		duty: dutyOutsideSecurityOfficer,
 	},
 	{
 		permission: AgentAccountList,

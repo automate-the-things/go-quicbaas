@@ -76,7 +76,7 @@ func TestServicesTools_TheSevenVerbs(t *testing.T) {
 
 	for _, step := range []struct{ tool, state string }{
 		{"quicbaas_services_stop", "stopped"}, {"quicbaas_services_start", "running"},
-		{"quicbaas_services_restart", "running"}, {"quicbaas_services_get", "running"},
+		{"quicbaas_services_restart", "running"},
 	} {
 		out, err = reg.executeServicesTool(ctx, step.tool, name)
 		require.NoError(t, err, step.tool)
@@ -86,14 +86,14 @@ func TestServicesTools_TheSevenVerbs(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, out.(*service.ServiceRecord).Revision)
 
-	out, err = reg.executeServicesTool(ctx, "quicbaas_services_list", nil)
-	require.NoError(t, err)
-	assert.Len(t, out.(*service.ListServicesResponse).Services, 1)
-
 	_, err = reg.executeServicesTool(ctx, "quicbaas_services_undeploy", name)
 	require.NoError(t, err)
-	_, err = reg.executeServicesTool(ctx, "quicbaas_services_get", name)
+	_, err = reg.executeServicesTool(ctx, "quicbaas_services_start", name)
 	assert.Equal(t, qberrors.ErrNotFound, qbCode(t, err))
+	for _, gone := range []string{"quicbaas_services_get", "quicbaas_services_list"} {
+		_, err = reg.executeServicesTool(ctx, gone, name)
+		assert.Error(t, err, gone)
+	}
 }
 
 func TestServicesTools_ResumeAfterAFailedLaunch(t *testing.T) {
@@ -126,7 +126,7 @@ func TestServicesTools_Refusals(t *testing.T) {
 	_, err = reg.executeServicesTool(ctx, "quicbaas_services_stop", map[string]interface{}{})
 	assert.Equal(t, qberrors.ErrInvalidInput, qbCode(t, err))
 
-	_, err = (&ToolRegistry{service: &mockService{}}).executeServicesTool(ctx, "quicbaas_services_list", nil)
+	_, err = (&ToolRegistry{service: &mockService{}}).executeServicesTool(ctx, "quicbaas_services_stop", map[string]interface{}{"name": "web"})
 	assert.Error(t, err, "no service plane configured")
 }
 

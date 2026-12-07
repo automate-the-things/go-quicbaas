@@ -53,14 +53,12 @@ func servicesArguments(method string, req interface{}) (map[string]interface{}, 
 		return map[string]interface{}{"release": map[string]interface{}{
 			"payload": r.Release.Payload, "key_id": r.Release.KeyID, "signature": r.Release.Signature,
 		}}, nil
-	case "Undeploy", "Start", "Stop", "Resume", "Restart", "Get":
+	case "Undeploy", "Start", "Stop", "Resume", "Restart":
 		r, ok := req.(*servicesclient.NameRequest)
 		if !ok || r == nil {
 			return nil, errors.NewInvalidInput(op, "invalid request type, expected *services.NameRequest")
 		}
 		return map[string]interface{}{"name": r.Name}, nil
-	case "List":
-		return map[string]interface{}{}, nil
 	}
 	return nil, errors.NewUnimplemented(op, "method not exposed by the services MCP tool set")
 }
@@ -72,8 +70,6 @@ func servicesResult(method string, result interface{}) (interface{}, error) {
 	switch method {
 	case "Undeploy":
 		return nil, nil
-	case "List":
-		out = &servicesclient.ListResponse{}
 	default:
 		out = &servicesclient.Record{}
 	}

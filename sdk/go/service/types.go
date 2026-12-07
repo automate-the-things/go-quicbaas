@@ -143,9 +143,6 @@ type (
 	// ServiceRecord is one service's state, manifest and grant references.
 	ServiceRecord = pkgservice.ServiceRecord
 
-	// ListServicesResponse lists the caller tenant's services by name.
-	ListServicesResponse = pkgservice.ListServicesResponse
-
 	// ServicePlaneResolver answers the node's plane, built on first use, or
 	// why it cannot be built yet.
 	ServicePlaneResolver = pkgservice.ServicePlaneResolver

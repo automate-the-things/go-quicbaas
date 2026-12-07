@@ -56,7 +56,7 @@ func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	if _, err := c.Redeploy(ctx, release); err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []func(context.Context, string) (*Record, error){c.Start, c.Stop, c.Resume, c.Restart, c.Get} {
+	for _, verb := range []func(context.Context, string) (*Record, error){c.Start, c.Stop, c.Resume, c.Restart} {
 		if _, err := verb(ctx, "web"); err != nil {
 			t.Fatal(err)
 		}
@@ -64,7 +64,7 @@ func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	if err := c.Undeploy(ctx, "web"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Deploy", "Redeploy", "Start", "Stop", "Resume", "Restart", "Get", "Undeploy"}
+	want := []string{"Deploy", "Redeploy", "Start", "Stop", "Resume", "Restart", "Undeploy"}
 	for i, m := range want {
 		if ft.calls[i] != ServiceName+"/"+m {
 			t.Fatalf("call %d = %s, want %s", i, ft.calls[i], m)
@@ -78,11 +78,6 @@ func TestClient_VerbsNameTheirMethodsAndRequests(t *testing.T) {
 	}
 	if r := ft.reqs[2].(*NameRequest); r.Name != "web" {
 		t.Fatalf("start request = %+v", r)
-	}
-
-	ft.reply = &ListResponse{Services: []Record{{Name: "web"}}}
-	if list, err := c.List(ctx); err != nil || len(list.Services) != 1 {
-		t.Fatalf("list = %+v, %v", list, err)
 	}
 }
 
@@ -110,14 +105,11 @@ func TestClient_RefusesBeforeTheWireAndChecksReplies(t *testing.T) {
 		t.Fatalf("refused calls reached the transport: %v", ft.calls)
 	}
 	ft.reply = "wrong"
-	if _, err := c.Get(ctx, "web"); errors.Code(err) != errors.CodeInternal {
+	if _, err := c.Start(ctx, "web"); errors.Code(err) != errors.CodeInternal {
 		t.Fatalf("wrong reply = %v", err)
 	}
-	if _, err := c.List(ctx); errors.Code(err) != errors.CodeInternal {
-		t.Fatalf("wrong list reply = %v", err)
-	}
 	ft.err = errors.NewNotFound("x", "gone")
-	if _, err := c.Get(ctx, "web"); !errors.IsNotFound(err) {
+	if _, err := c.Start(ctx, "web"); !errors.IsNotFound(err) {
 		t.Fatalf("transport error = %v", err)
 	}
 }
