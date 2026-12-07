@@ -452,11 +452,11 @@ func (k *takenCheckBarrierKV) CompareAndSwap(ctx context.Context, key string, ex
 	return k.routingTestKV.CompareAndSwap(ctx, key, expected, next)
 }
 
-// TestCreateLink_ConcurrentSameSubjectOneWins pins that of concurrent creates
-// of one provider subject for different users exactly one succeeds: the
-// others are refused as taken, the external index names the winner, and no
-// loser's record is left.
-func TestCreateLink_ConcurrentSameSubjectOneWins(t *testing.T) {
+// TestCreateLink_ConcurrentSameSubjectOneWinsPastTakenCheck pins that of
+// concurrent creates of one provider subject for different users, all past
+// the taken check, exactly one succeeds: the others are refused as taken, the
+// external index names the winner, and no loser's record is left.
+func TestCreateLink_ConcurrentSameSubjectOneWinsPastTakenCheck(t *testing.T) {
 	const n = 16
 	base := newRoutingTestKV()
 	base.barrierTenant("acme")
@@ -506,11 +506,6 @@ func TestCreateLink_ConcurrentSameSubjectOneWins(t *testing.T) {
 			t.Fatalf("loser %d kept its record: %v", i, err)
 		}
 	}
-}
-
-// unguardedKV hides the store's guarded-create verbs.
-type unguardedKV struct {
-	interfaces.KVStore
 }
 
 // TestCreateLink_RefusedWithoutGuardedCreate pins that a store that cannot
