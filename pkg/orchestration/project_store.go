@@ -782,14 +782,13 @@ const updateSwapRounds = 8
 
 // swapRecord writes project over the record only if the record still holds
 // expected, the bytes the caller read. It reports false, with no error, when
-// another writer changed the record first. A store with no guarded swap
-// falls back to the unconditional write, which recordMu guards in-process.
+// another writer changed the record first. A store with no guarded swap is
+// refused with a ProjectStoreError: an unconditional write would overwrite a
+// change another node made after the read (a MarkDeleting, a rename), and
+// recordMu guards only this process.
 func (s *projectStore) swapRecord(ctx context.Context, recordKey string, expected []byte, project *Project) (bool, error) {
 	if s.swapper == nil {
-		if err := s.writeRecord(ctx, recordKey, project); err != nil {
-			return false, err
-		}
-		return true, nil
+		return false, &ProjectStoreError{Message: "updating a project needs a store that can guard a write"}
 	}
 	encoded, perr := marshalProject(project)
 	if perr != nil {
