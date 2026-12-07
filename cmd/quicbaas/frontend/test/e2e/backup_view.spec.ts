@@ -123,6 +123,9 @@ const createButton = (page: Page) => page.getByRole('button', { name: 'Create', 
 async function expectGated(page: Page): Promise<void> {
   const alert = page.locator('div[role="alert"]', { has: page.getByRole('button', { name: 'Retry' }) });
   await expect(alert).toBeVisible();
+  // The daemon's 500 body is plain text, so the alert names the failure and
+  // its status, or the server's own words when they reach the page.
+  await expect(alert).toContainText(/Failed to load backups \(HTTP 500\)|not configured|backup store unavailable/);
   await expect(createButton(page)).toBeDisabled();
 }
 
