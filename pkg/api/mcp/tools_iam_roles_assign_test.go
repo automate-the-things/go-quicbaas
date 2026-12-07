@@ -230,7 +230,7 @@ func TestMCP_IAMUserWriteArgumentGrants(t *testing.T) {
 }
 
 // TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate proves an MCP user
-// update that sets email or auth_methods (even an empty list, which clears
+// update that sets email, username or auth_methods (even an empty list, which clears
 // the restriction) asks tenants:create, as gRPC does: a caller holding only
 // users:update is refused before the write, and the tenant-admin grant
 // admits it.
@@ -240,6 +240,7 @@ func TestMCP_UserUpdateCredentialFieldsNeedTenantsCreate(t *testing.T) {
 		args map[string]interface{}
 	}{
 		{"email", map[string]interface{}{"email": "victim-new@acme.test"}},
+		{"username", map[string]interface{}{"username": "victim-renamed"}},
 		{"empty auth_methods", map[string]interface{}{"auth_methods": []interface{}{}}},
 		{"auth_methods", map[string]interface{}{"auth_methods": []interface{}{"password"}}},
 	}

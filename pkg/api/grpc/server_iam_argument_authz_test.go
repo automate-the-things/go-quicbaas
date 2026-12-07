@@ -159,6 +159,18 @@ func TestIAMServer_UpdateUserEmailNeedsTenantsCreate(t *testing.T) {
 	assert.False(t, svc.updated)
 }
 
+// TestIAMServer_UpdateUserUsernameNeedsTenantsCreate proves a username
+// change, the password-login handle, is a credential change: users:update
+// alone is refused and the user is not written.
+func TestIAMServer_UpdateUserUsernameNeedsTenantsCreate(t *testing.T) {
+	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
+	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
+		TenantId: argumentTenant, UserId: "7", Username: "renamed",
+	})
+	requireDenied(t, err)
+	assert.False(t, svc.updated)
+}
+
 func TestIAMServer_UpdateUserAuthMethodsNeedTenantsCreate(t *testing.T) {
 	srv, svc := newArgumentIAMServer(t, newRecordingAuthorizer("users:update"))
 	_, err := srv.UpdateUser(argumentAuthzContext(), &iampb.UpdateUserRequest{
