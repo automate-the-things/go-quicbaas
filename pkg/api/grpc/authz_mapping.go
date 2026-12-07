@@ -208,6 +208,28 @@ var qrdbIdentityGatedMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/BarrierRecoveryShareClaimComplete": true,
 }
 
+// providerSettingsPermissions is the further grant a federation provider
+// create or update takes for its provisioning, account-linking and
+// default-role settings: roles:assign when any of them is set, none
+// otherwise.
+func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
+	if autoProvision || allowLinking || len(defaultRoles) > 0 {
+		return []methodPermission{{"roles", "assign"}}
+	}
+	return nil
+}
+
+// providerRequestPermissions is the further grant a federation provider
+// create or update takes for its settings: federation_linking:manage when it
+// sets allow_linking, then the roles:assign providerSettingsPermissions asks.
+func providerRequestPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
+	perms := providerSettingsPermissions(autoProvision, allowLinking, defaultRoles)
+	if allowLinking {
+		return append([]methodPermission{federationLinkingPermission}, perms...)
+	}
+	return perms
+}
+
 // federationLinkingPermission is federation_linking:manage
 // (permission.FederationLinkingManage), the permission a request needs to
 // turn federated account linking on.
@@ -437,16 +459,26 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// BeginFederatedLogin and HandleFederatedCallback are public
 	// (publicGRPCMethods) and carry no grant.
 	//
-	// POST /api/v1/tenants/{tenant_id}/providers/
+	// POST /api/v1/tenants/{tenant_id}/providers/ — a request setting
+	// provisioning, account linking or default roles also takes
+	// roles:assign (grpcArgumentPermissions).
 	"/quicbaas.iam.v1.FederationService/CreateProvider": {"tenants", "create"},
 	// GET /api/v1/tenants/{tenant_id}/providers/{provider_id}
 	"/quicbaas.iam.v1.FederationService/GetProvider": {"tenants", "read"},
 	// GET /api/v1/tenants/{tenant_id}/providers/
 	"/quicbaas.iam.v1.FederationService/ListProviders": {"tenants", "read"},
 	// PUT /api/v1/tenants/{tenant_id}/providers/{provider_id} — REST gates the
-	// update with tenants:create, and gRPC mirrors it.
+	// update with tenants:create, and gRPC mirrors it. A request setting
+	// provisioning, account linking or default roles also takes roles:assign
+	// (grpcArgumentPermissions). An update that rebinds a stored provider
+	// which grants roles or has linked accounts also takes roles:assign,
+	// decided by the handler from stored state
+	// (FederationServer.requireProviderRebindGrant).
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": {"tenants", "create"},
-	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id}
+	// DELETE /api/v1/tenants/{tenant_id}/providers/{provider_id} — deleting a
+	// provider that has linked accounts removes those links and also takes
+	// roles:assign, decided from stored state by the federation manager
+	// with the grant checker the interceptor binds.
 	"/quicbaas.iam.v1.FederationService/DeleteProvider": {"tenants", "delete"},
 	// An account link is a user credential (it lets an external identity log
 	// in as the user). Reading and removing a link take users:* grants
@@ -1133,10 +1165,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// ---- quicbaas.embedding.v1.EmbeddingService ----
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate":           {"embedding", "embed"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate":      {"embedding", "embed"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"embedding", "embed"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache":         {"admin", "capabilities"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders":      {"embedding", "list_models"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo":    {"embedding", "list_models"},
-	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"embedding", "list_models"},
+	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider": {"admin", "capabilities"},
 	"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats":      {"embedding", "list_models"},
 
 	// ==== qrdb.v1 composition surface ====
