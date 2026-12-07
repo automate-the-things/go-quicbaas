@@ -16,6 +16,7 @@ package ociregistry
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,6 +48,9 @@ const (
 	// object-storage service refuses empty values, and an empty blob
 	// is a valid OCI blob.
 	objectEmptyTag = "ociregistry.empty"
+	// objectExpiresTag carries the expiry (Unix nanoseconds) of an
+	// object stored with a TTL; only sessions are.
+	objectExpiresTag = "ociregistry.expires"
 )
 
 // objectStatusActive is the catalog status of a live object.
@@ -175,9 +179,11 @@ func unescapeObjectPath(path string) (string, bool) {
 }
 
 // Put stores value under (entityType, key). The object store keeps
-// objects until they are deleted, so ttl must be zero.
+// objects until they are deleted, so ttl must be zero, except for an
+// attested session: its expiry is stored with it and Get reads an
+// expired session as absent.
 func (c *ObjectStoreClient) Put(ctx context.Context, entityType, key string, value []byte, ttl time.Duration) error {
-	if ttl != 0 {
+	if ttl != 0 && (entityType != sessionEntityType || ttl < 0) {
 		return ObjectStoreTTLError{TTL: ttl}
 	}
 	req := &service.PutObjectRequest{
@@ -188,6 +194,12 @@ func (c *ObjectStoreClient) Put(ctx context.Context, entityType, key string, val
 	if len(value) == 0 {
 		req.Value = []byte{0}
 		req.Tags = map[string]string{objectEmptyTag: "true"}
+	}
+	if ttl > 0 {
+		if req.Tags == nil {
+			req.Tags = map[string]string{}
+		}
+		req.Tags[objectExpiresTag] = strconv.FormatInt(time.Now().Add(ttl).UnixNano(), 10)
 	}
 	_, err := c.objects.PutObject(c.ctx(ctx), req)
 	return err
@@ -222,6 +234,15 @@ func (c *ObjectStoreClient) Get(ctx context.Context, entityType, key string) ([]
 			return nil, false, nil
 		}
 		return nil, false, err
+	}
+	if expires, ok := resp.Tags[objectExpiresTag]; ok {
+		// An unreadable expiry is read as expired: a session never
+		// outlives the time it was stored with.
+		at, perr := strconv.ParseInt(expires, 10, 64)
+		if perr != nil || time.Now().UnixNano() >= at {
+			_ = c.Delete(ctx, entityType, key)
+			return nil, false, nil
+		}
 	}
 	if resp.Tags[objectEmptyTag] == "true" {
 		return []byte{}, true, nil

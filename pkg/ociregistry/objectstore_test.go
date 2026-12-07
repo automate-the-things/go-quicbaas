@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -441,6 +443,8 @@ func TestObjectStoreClient_Errors(t *testing.T) {
 	require.NoError(t, err)
 	err = client.Put(context.Background(), entityTypeBlob, "k", []byte("v"), time.Minute)
 	assert.ErrorAs(t, err, &ObjectStoreTTLError{})
+	err = client.Put(context.Background(), sessionEntityType, "k", []byte("v"), -time.Minute)
+	assert.ErrorAs(t, err, &ObjectStoreTTLError{})
 
 	boom := errors.New("object store down")
 	failing, err := NewObjectStoreClient(failingObjectStore{err: boom})
@@ -450,6 +454,36 @@ func TestObjectStoreClient_Errors(t *testing.T) {
 	assert.ErrorIs(t, failing.Delete(context.Background(), entityTypeBlob, "k"), boom)
 	_, _, _, err = failing.List(context.Background(), entityTypeBlob, "", 1, "")
 	assert.ErrorIs(t, err, boom)
+}
+
+// TestObjectStoreClient_AttestedSession drives a challenge, an attestation
+// and a session reuse through the auth handler over the object-store
+// adapter, and checks a stored session stops resolving at its TTL.
+func TestObjectStoreClient_AttestedSession(t *testing.T) {
+	ctx := context.Background()
+	client, err := NewObjectStoreClient(newObjectStorageService(t))
+	require.NoError(t, err)
+
+	handler, err := NewRegistryAuthHandler(&mockAttestor{}, &mockPolicyEngine{}, client)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/v2/test/manifests/latest", nil)
+	req.Header.Set(HeaderAttestationEvidence, createTestEvidence(t, handler, "client-a"))
+	session, err := handler.Authenticate(ctx, req)
+	require.NoError(t, err)
+
+	reused, err := handler.LookupSession(ctx, session.SessionID)
+	require.NoError(t, err)
+	assert.Equal(t, "client-a", reused.ClientID)
+
+	require.NoError(t, client.Put(ctx, sessionEntityType, "short", []byte("v"), 50*time.Millisecond))
+	value, found, err := client.Get(ctx, sessionEntityType, "short")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, []byte("v"), value)
+	time.Sleep(100 * time.Millisecond)
+	_, found, err = client.Get(ctx, sessionEntityType, "short")
+	require.NoError(t, err)
+	assert.False(t, found, "a session past its TTL must read as absent")
 }
 
 // TestObjectStoreClient_BackendKeyNotFound covers the object store
