@@ -257,7 +257,22 @@ func handleKMSGetPublicKey(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.KMS", "GetPublicKey", "struct{KeyID string}", typeNameOf(req))
 	}
 
-	return kms.GetPublicKey(ctx, &service.GetPublicKeyRequest{KeyID: keyIDField.String()})
+	svcReq := &service.GetPublicKeyRequest{KeyID: keyIDField.String()}
+	// An optional Version asks for that version's key; 0 is the base key.
+	if versionField := reqVal.FieldByName("Version"); versionField.IsValid() {
+		switch versionField.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			v := versionField.Int()
+			if v < 0 {
+				return nil, NewInvalidRequestTypeError("quicbaas.KMS", "GetPublicKey", "struct{KeyID string; Version int} with Version >= 0", typeNameOf(req))
+			}
+			svcReq.Version = uint64(v)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			svcReq.Version = versionField.Uint()
+		}
+	}
+
+	return kms.GetPublicKey(ctx, svcReq)
 }
 
 func handleKMSListKeys(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
