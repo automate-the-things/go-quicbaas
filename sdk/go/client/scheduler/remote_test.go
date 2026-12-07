@@ -184,6 +184,45 @@ func TestWorkerRetriesReportAfterTransientFailure(t *testing.T) {
 	}
 }
 
+// A rate-limited report (HTTP 429, CodeRateLimited) is a client error that is
+// retried: the handler's result is delivered once the scheduler takes it.
+func TestWorkerRetriesReportAfterRateLimit(t *testing.T) {
+	svc := &remoteService{
+		open:    []*pkgscheduler.RemoteRun{openRemoteRun(8, time.Now().Add(time.Minute))},
+		answers: []error{sdkerrors.NewRateLimited("scheduler.CompleteRemoteRun", "too many requests")},
+	}
+	calls := 0
+	w := remoteWorker(t, svc, func(context.Context, *RemoteRun) (*RemoteResult, error) {
+		calls++
+		return &RemoteResult{Message: "priced"}, nil
+	})
+	w.reportBackoff = time.Millisecond
+	var reportErrs []error
+	w.OnReportError = func(_ *RemoteRun, err error) { reportErrs = append(reportErrs, err) }
+
+	if err := w.Poll(context.Background()); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	w.Wait()
+
+	if calls != 1 {
+		t.Fatalf("the handler ran %d times for one run, want 1", calls)
+	}
+	results := svc.results()
+	if len(results) != 2 {
+		t.Fatalf("%d reports sent, want 2 (rate-limited, then taken)", len(results))
+	}
+	if got := results[1]; got.Run.JobID != 8 || got.Message != "priced" || got.Error != "" {
+		t.Fatalf("delivered report: %+v", got)
+	}
+	if len(svc.answers) != 0 {
+		t.Fatalf("the run was not concluded: %d answers left", len(svc.answers))
+	}
+	if len(reportErrs) != 0 {
+		t.Fatalf("OnReportError called with %v for a report that was taken", reportErrs)
+	}
+}
+
 // TestWorkerStopsReportingOnRefusal: a report the scheduler refuses (the run
 // is no longer open) is not sent again, and the refusal reaches OnReportError.
 func TestWorkerStopsReportingOnRefusal(t *testing.T) {

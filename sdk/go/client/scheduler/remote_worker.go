@@ -157,7 +157,9 @@ func (w *Worker) report(ctx context.Context, run *RemoteRun, report *CompleteRem
 		if err == nil {
 			return
 		}
-		if errors.IsClientError(err) || ctx.Err() != nil ||
+		// A rate-limited report (HTTP 429) is a client error the scheduler
+		// asks us to retry: only a client error that is not retryable ends it.
+		if (errors.IsClientError(err) && !errors.IsRetryable(err)) || ctx.Err() != nil ||
 			(!run.Deadline.IsZero() && time.Now().Add(backoff).After(run.Deadline)) {
 			if w.OnReportError != nil {
 				w.OnReportError(run, err)
