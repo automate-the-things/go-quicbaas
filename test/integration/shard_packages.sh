@@ -59,7 +59,8 @@ cli_files() {
 			runner_admin_cert_test.go scheduler_test.go vector_test.go
 		;;
 	cli-2)
-		echo backup_test.go cache_test.go credential_test.go data_test.go \
+		echo backup_test.go barrier_ports_test.go cache_test.go \
+			credential_test.go data_crosstransport_test.go data_test.go \
 			iam_admin_test.go iam_app_test.go iam_gdpr_test.go \
 			iam_invite_test.go kms_test.go rag_test.go registry_test.go
 		;;
