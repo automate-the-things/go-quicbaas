@@ -309,13 +309,14 @@ func firstBootClaimFence(value []byte, written time.Time) time.Time {
 // verify reports whether this node still holds the claim. It returns a
 // *FirstBootClaimLostError when ctx (the context hold returned) was cancelled
 // because the claim was lost or fenced, and when the stored claim is no longer
-// the value this node last wrote. First boot calls it right before each write
-// another node's bootstrap would conflict with, so a holder that was paused
-// past its lease never delivers a credential or a grant.
+// one this node wrote. First boot calls it right before each write another
+// node's bootstrap would conflict with, so a holder that was paused past its
+// lease never delivers a credential or a grant.
+//
+// The stored value is matched on its holder, the random identity only this
+// claim writes, rather than on c.value: a renewal holds c.mu across its store
+// write, and a check that waited on a stalled renewal would stall with it.
 func (c *firstBootClaim) verify(ctx context.Context) error {
-	c.mu.Lock()
-	value := bytes.Clone(c.value)
-	c.mu.Unlock()
 	current, err := c.store.Get(ctx, firstBootClaimKey)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
@@ -326,14 +327,8 @@ func (c *firstBootClaim) verify(ctx context.Context) error {
 		}
 		return &FirstBootClaimError{Op: "verify claim", Cause: err}
 	}
-	if bytes.Equal(current, value) {
-		return nil
-	}
-	// A renewal may have replaced the value between the snapshot and the read.
-	c.mu.Lock()
-	latest := bytes.Clone(c.value)
-	c.mu.Unlock()
-	if !bytes.Equal(current, latest) {
+	var record firstBootClaimRecord
+	if err := json.Unmarshal(current, &record); err != nil || record.Holder != c.holder || !time.Now().Before(record.ExpiresAt) {
 		return &FirstBootClaimLostError{}
 	}
 	return nil

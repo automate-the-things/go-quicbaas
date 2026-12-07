@@ -357,3 +357,84 @@ func TestFirstBootClaim_LostClaimCancelsTheWork(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, other, value, "the other holder's claim must be left in place")
 }
+
+// stallingClaimStore stalls one node's claim renewals and claim reads until
+// release is closed, as a store or a runtime pause would stall a holder. The
+// stalled call then runs with the context it was given.
+type stallingClaimStore struct {
+	firstBootClaimStore
+	paused  chan struct{} // closed when the first claim read stalls
+	release chan struct{}
+	once    sync.Once
+}
+
+func newStallingClaimStore(inner firstBootClaimStore) *stallingClaimStore {
+	return &stallingClaimStore{firstBootClaimStore: inner, paused: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (s *stallingClaimStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	<-s.release
+	return s.firstBootClaimStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (s *stallingClaimStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if key == firstBootClaimKey {
+		s.once.Do(func() { close(s.paused) })
+		<-s.release
+	}
+	return s.firstBootClaimStore.Get(ctx, key)
+}
+
+func TestFirstBootBootstrap_PausedHolderLosesTheClaimToATakeover(t *testing.T) {
+	// The reviewer's race: node A holds the claim, its renewal stalls past
+	// the lease and A itself is paused inside the bootstrap. Node B takes the
+	// expired claim over and completes first boot. When A resumes it must stop
+	// without delivering a second credential or granting a second admin.
+	shortenFirstBootClaimTimings(t)
+	banners := recordFirstBootBanners(t)
+	c, _ := buildTestIAMComponentsWithFactors(t)
+	ca := newFakeTrustedCA(t)
+	nodeA, nodeB := firstBootNode(t, ca), firstBootNode(t, ca)
+	ctx := context.Background()
+
+	stalling := newStallingClaimStore(c.firstBootClaims)
+	componentsA := *c
+	componentsA.firstBootClaims = stalling
+
+	errA := make(chan error, 1)
+	go func() { errA <- nodeA.firstBootBootstrap(ctx, &componentsA) }()
+
+	var resultA error
+	finishedA := false
+	select {
+	case <-stalling.paused:
+	case resultA = <-errA:
+		// A reached its fence before the claim check: it already stopped.
+		finishedA = true
+	case <-time.After(10 * time.Second):
+		t.Fatal("node A never reached the claim check")
+	}
+
+	require.NoError(t, nodeB.firstBootBootstrap(ctx, c), "node B takes over the stalled claim")
+
+	close(stalling.release)
+	if !finishedA {
+		select {
+		case resultA = <-errA:
+		case <-time.After(10 * time.Second):
+			t.Fatal("node A never returned after it resumed")
+		}
+	}
+	var lost *FirstBootClaimLostError
+	require.ErrorAs(t, resultA, &lost, "node A must stop on the lost claim")
+
+	var delivered []adminEnrollmentBanner
+	for _, b := range banners.all() {
+		if b.CertPath != "" && b.KeyPath != "" {
+			delivered = append(delivered, b)
+		}
+	}
+	require.Len(t, delivered, 1, "exactly one admin credential is delivered")
+	assert.Len(t, activeAdminAssignments(t, c), 1, "exactly one super-admin grant")
+	requireFirstBootClaimGone(t, c)
+}
