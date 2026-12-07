@@ -712,50 +712,100 @@ func (s *projectStore) update(ctx context.Context, project *Project) error {
 	unlockRecord := s.recordMu.lock(recordKey)
 	defer unlockRecord()
 
-	current, err := s.load(ctx, recordKey, project.TenantID, project.ID)
-	if err != nil {
-		return err
-	}
-	// A delete has begun tearing the workspace down: no change may land on
-	// the record, or it would outlive its workspace (go-quicbaas#1679).
-	if current.Provisioning.State == ProvisioningStateDeleting {
-		return &ProjectDeletingError{TenantID: project.TenantID, ProjectID: project.ID}
-	}
+	// The caller's own name and creation time, kept apart from the values a
+	// round adopts from the stored record, so a retry after a lost swap
+	// adopts them from the record it reloaded and not from a stale one.
+	requestedName := project.Name
+	requestedCreatedAt := project.CreatedAt
 
-	// An empty name means "leave the name alone". Adopting the stored name
-	// keeps the record and its index entry in agreement.
-	if project.Name == "" {
-		project.Name = current.Name
-	}
-	if project.CreatedAt.IsZero() {
-		project.CreatedAt = current.CreatedAt
-	}
-	project.UpdatedAt = time.Now().UTC()
-
-	if project.Name == current.Name {
-		if err := s.writeRecord(ctx, recordKey, project); err != nil {
+	// recordMu only serializes this process. Another node's MarkDeleting (or
+	// update) can land between the read below and the write, so the write is
+	// a compare-and-swap on the bytes this round read: a lost swap reloads
+	// and decides again, and a reload that finds the project deleting refuses
+	// (go-quicbaas#3109).
+	for round := 0; round < updateSwapRounds; round++ {
+		current, raw, err := s.loadRaw(ctx, recordKey, project.TenantID, project.ID)
+		if err != nil {
 			return err
 		}
-		return nil
+		// A delete has begun tearing the workspace down: no change may land
+		// on the record, or it would outlive its workspace (go-quicbaas#1679).
+		if current.Provisioning.State == ProvisioningStateDeleting {
+			return &ProjectDeletingError{TenantID: project.TenantID, ProjectID: project.ID}
+		}
+
+		// An empty name means "leave the name alone". Adopting the stored
+		// name keeps the record and its index entry in agreement.
+		project.Name = requestedName
+		if project.Name == "" {
+			project.Name = current.Name
+		}
+		project.CreatedAt = requestedCreatedAt
+		if project.CreatedAt.IsZero() {
+			project.CreatedAt = current.CreatedAt
+		}
+		project.UpdatedAt = time.Now().UTC()
+		if !project.UpdatedAt.After(current.UpdatedAt) {
+			project.UpdatedAt = current.UpdatedAt.Add(time.Nanosecond)
+		}
+
+		var swapped bool
+		if project.Name == current.Name {
+			swapped, err = s.swapRecord(ctx, recordKey, raw, project)
+		} else {
+			swapped, err = s.rename(ctx, recordKey, current.Name, raw, project)
+		}
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
 	}
-	return s.rename(ctx, recordKey, current.Name, project)
+	return &ProjectStoreError{Message: "project kept changing while it was being updated; retry the update"}
+}
+
+// updateSwapRounds bounds update's compare-and-swap retry, as
+// settleDeleteRounds bounds SettleDelete's.
+const updateSwapRounds = 8
+
+// swapRecord writes project over the record only if the record still holds
+// expected, the bytes the caller read. It reports false, with no error, when
+// another writer changed the record first. A store with no guarded swap
+// falls back to the unconditional write, which recordMu guards in-process.
+func (s *projectStore) swapRecord(ctx context.Context, recordKey string, expected []byte, project *Project) (bool, error) {
+	if s.swapper == nil {
+		if err := s.writeRecord(ctx, recordKey, project); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	encoded, perr := marshalProject(project)
+	if perr != nil {
+		return false, perr
+	}
+	swapped, err := s.swapper.CompareAndSwap(ctx, recordKey, expected, encoded)
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to write project: " + err.Error()}
+	}
+	return swapped, nil
 }
 
 // rename re-points the tenant's name index at project while writing the new
 // record body. The tenant's name scope is held throughout so no other project
 // can claim the same name mid-sequence.
-func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, project *Project) error {
+func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, expected []byte, project *Project) (bool, error) {
 	newNameKey, err := projectNameIndexKey(project.TenantID, project.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	nameScope, err := projectNameScope(project.TenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if err := s.guarded(); err != nil {
-		return err
+		return false, err
 	}
 
 	unlockName := s.nameMu.lock(nameScope)
@@ -763,13 +813,23 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, pr
 
 	reserved, reserveErr := s.reserveName(ctx, newNameKey, project)
 	if reserveErr != nil {
-		return reserveErr
+		return false, reserveErr
 	}
 	if !reserved {
-		return &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
+		return false, &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
 	}
-	if err := s.writeRecord(ctx, recordKey, project); err != nil {
-		return s.releaseNameReservation(ctx, newNameKey, project.ID, err)
+	swapped, err := s.swapRecord(ctx, recordKey, expected, project)
+	if err != nil {
+		return false, s.releaseNameReservation(ctx, newNameKey, project.ID, err)
+	}
+	if !swapped {
+		// Another writer changed the record after update read it. Release the
+		// new name so the record still answers only to its stored name; the
+		// next round reloads and reserves again if the rename still applies.
+		if _, err := s.deleter.CompareAndDelete(ctx, newNameKey, []byte(project.ID)); err != nil {
+			return false, &ProjectStoreError{Message: "failed to release project name after a lost update: " + err.Error()}
+		}
+		return false, nil
 	}
 
 	// The old reservation is only removed once the rename is durable, so a
@@ -778,7 +838,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, pr
 	if err != nil {
 		// A stored name that is not a valid key segment never had an index
 		// entry, so there is nothing to remove.
-		return nil
+		return true, nil
 	}
 	// GUARDED, for the reason releaseNameReservation gives: an unguarded delete
 	// here releases whatever holds the old name, which after a slow rename may
@@ -790,9 +850,9 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, pr
 	// deliberately NOT auto-healed — see reserveName for why it cannot be, and
 	// whose job it is.
 	if _, err := s.deleter.CompareAndDelete(ctx, oldNameKey, []byte(project.ID)); err != nil {
-		return &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
+		return true, &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
 	}
-	return nil
+	return true, nil
 }
 
 // writeRecord marshals and stores a project record. It returns the concrete
