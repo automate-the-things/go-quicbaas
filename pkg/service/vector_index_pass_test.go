@@ -33,6 +33,17 @@ func (s *shuffledStore) add(id uint64) {
 	s.ids = append(s.ids, id)
 }
 
+func (s *shuffledStore) remove(id uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, have := range s.ids {
+		if have == id {
+			s.ids = append(s.ids[:i], s.ids[i+1:]...)
+			return
+		}
+	}
+}
+
 func (s *shuffledStore) mock() *vecMockStorage {
 	m := newVecMockStorage()
 	m.getNamespaceInfoFn = func(context.Context, string) (*interfaces.VectorNamespaceInfo, error) {
@@ -75,10 +86,16 @@ func (s *shuffledStore) mock() *vecMockStorage {
 type countingIndex struct {
 	interfaces.VectorIndex
 	inserts map[uint64]int
+	deleted []uint64
 }
 
 func (c *countingIndex) Insert(id uint64, _ []float32) error {
 	c.inserts[id]++
+	return nil
+}
+
+func (c *countingIndex) Delete(id uint64) error {
+	c.deleted = append(c.deleted, id)
 	return nil
 }
 
@@ -163,6 +180,30 @@ func TestRAGIndexPass_IncompleteLoadIsRefused(t *testing.T) {
 	require.ErrorAs(t, err, &incomplete)
 	assert.Equal(t, 10, incomplete.Loaded)
 	assert.Equal(t, uint64(15), incomplete.Stored)
+}
+
+// A store whose count stays the same while its IDs change (10 deleted, 11
+// added between walks) must not end the load on the count alone: the index
+// holds the stored set, 11 inserted and stale 10 deleted.
+func TestRAGIndexPass_CountMatchWithDifferentIDsLoadsTheStoredSet(t *testing.T) {
+	store := &shuffledStore{}
+	for id := uint64(1); id <= 10; id++ {
+		store.add(id)
+	}
+	store.onScan = func(scan int) {
+		if scan == 2 {
+			store.remove(10)
+			store.add(11)
+		}
+	}
+	vs := newPassService(t, store)
+	idx := &countingIndex{inserts: map[uint64]int{}}
+
+	loaded, err := vs.loadIndexVectors(context.Background(), "ns", idx)
+	require.NoError(t, err)
+	assert.Equal(t, 10, loaded)
+	assert.Equal(t, 1, idx.inserts[11], "the vector added between walks is indexed")
+	assert.Equal(t, []uint64{10}, idx.deleted, "the vector deleted between walks leaves the index")
 }
 
 // passIndexFactory builds counting indexes.
