@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **One embedded go-qrdb node per process.** A second Server that tries to
+  build an embedded go-qrdb node while another one runs in the process is
+  refused with `EmbeddedNodeRunningError`, before it opens a seal or TPM
+  session. The CLI's concurrent first callers share one embedded server
+  (#1648).
+
 - **Module-credential and live-forge variables use forge-neutral names.**
   `make stage-gomodauth` reads the read token from `FORGE_READ_TOKEN`, and the
   key it looks up in the agent tokens file now defaults to `FORGE_READ_TOKEN`;
