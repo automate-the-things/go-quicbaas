@@ -22,10 +22,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
+	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -67,6 +71,14 @@ type ToolRegistry struct {
 	// TenantBarrierServiceUnavailableError.
 	tenantBarrierSvc service.TenantBarrierServicer
 
+	// caSvc backs the xkms.ca.* tools: the same xkmsca adapter around the
+	// embedded TrustedCA that the REST /api/v1/xkms/ca/* routes serve
+	// through (go-quicbaas#1631). nil until the CA is wired; the tools then
+	// return a service-unavailable error.
+	caSvc xkmsca.Servicer
+	// caMu guards caSvc: SetCAService may run while tools read it.
+	caMu sync.RWMutex
+
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
 	// SetTenantGovernance once the iam.DefaultTenantManager is online; nil
@@ -86,6 +98,12 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
+	// xkmsHandlers is this registry's xkms.* dispatch table. Each entry is
+	// a method value bound to this registry, so the table must never be
+	// shared between registries. xkmsHandlersOnce builds it on first use,
+	// which keeps registries made as struct literals working too.
+	xkmsHandlersOnce sync.Once
+	xkmsHandlers     map[string]XKMSToolHandler
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
@@ -916,6 +934,14 @@ func (r *ToolRegistry) SetTenantBarrierService(svc service.TenantBarrierServicer
 	r.tenantBarrierSvc = svc
 }
 
+// SetCAService wires the xkms CA servicer behind the xkms.ca.* tools.
+// Passing nil takes them offline (service-unavailable).
+func (r *ToolRegistry) SetCAService(svc xkmsca.Servicer) {
+	r.caMu.Lock()
+	defer r.caMu.Unlock()
+	r.caSvc = svc
+}
+
 // SetTenantGovernance installs the mcpTenantGovernancer used by the
 // qrdb_tenant_update_quotas and qrdb_tenant_update_entitlements tools.
 // Pass nil to take the surface offline; tools will then return
@@ -926,9 +952,16 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
+	// Log the argument names only: a value can be a secret (a spawn's env,
+	// a password, a key).
+	argKeys := make([]string, 0, len(args))
+	for key := range args {
+		argKeys = append(argKeys, key)
+	}
+	sort.Strings(argKeys)
 	r.logger.WithFields(map[string]interface{}{
-		"tool": name,
-		"args": args,
+		"tool":     name,
+		"arg_keys": argKeys,
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present
@@ -1584,6 +1617,97 @@ func getStrictBool(args map[string]interface{}, key string) (bool, error) {
 	v, ok := raw.(bool)
 	if !ok {
 		return false, &BoolArgError{Arg: key}
+	}
+	return v, nil
+}
+
+// strictIntArgError reports a tool argument that must be an integer but is not:
+// a fractional, non-finite or out-of-range number, a non-numeric string, or
+// a value of another type. It maps to an invalid-input error.
+type strictIntArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictIntArgError) Error() string {
+	return "mcp: " + e.Arg + " must be an integer"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictIntArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictInt reads an integer argument without truncating or zeroing an
+// invalid value. An absent key returns 0. A JSON number must be finite,
+// whole and within int range; a string must parse as a base-10 integer.
+// Any other value returns a strictIntArgError.
+func getStrictInt(args map[string]interface{}, key string) (int, error) {
+	raw, present := args[key]
+	if !present {
+		return 0, nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) ||
+			v < float64(math.MinInt) || v >= float64(math.MaxInt) {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case int:
+		return v, nil
+	case int64:
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return int(v), nil
+	case uint64:
+		n, err := conv.SafeUint64ToInt(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	case string:
+		if v == "" {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, &strictIntArgError{Arg: key}
+		}
+		return n, nil
+	default:
+		return 0, &strictIntArgError{Arg: key}
+	}
+}
+
+// strictStringArgError reports a tool argument that must be a string but is a value
+// of another type. It maps to an invalid-input error.
+type strictStringArgError struct {
+	Arg string
+}
+
+// Error implements error.
+func (e *strictStringArgError) Error() string {
+	return "mcp: " + e.Arg + " must be a string"
+}
+
+// ErrorCode classifies the error as invalid input.
+func (e *strictStringArgError) ErrorCode() qberrors.ErrorCode {
+	return qberrors.ErrInvalidInput
+}
+
+// getStrictString reads a string argument without zeroing a value of another
+// type. An absent key or a JSON null returns "". Any other non-string value
+// returns a strictStringArgError.
+func getStrictString(args map[string]interface{}, key string) (string, error) {
+	raw, present := args[key]
+	if !present || raw == nil {
+		return "", nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return "", &strictStringArgError{Arg: key}
 	}
 	return v, nil
 }

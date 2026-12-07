@@ -64,16 +64,19 @@ func (t *Transport) Tenants(inner qrdbtransport.TenantClient) *TenantClient {
 
 const tenantClientOp = "rest.TenantClient"
 
-// ErrInsecureRedirect is wrapped by the error a bearer-carrying tenant verb
-// returns when it refuses a redirect to a non-https URL or to a host:port
-// other than the one the request was sent to. It is a plain error, not a
-// QBError, so errors.Is matches it alone and never the secret-hop refusals.
-var ErrInsecureRedirect = stderrors.New("rest: refusing a redirect that would carry the bearer over plaintext or to another host")
+// ErrInsecureRedirect is wrapped by the error a credential-carrying tenant
+// verb returns when it refuses a redirect to a non-https URL or to a
+// host:port other than the one the request was sent to. Credentials are any
+// header hasCredentialHeader names: Authorization, Proxy-Authorization,
+// Cookie and the WithBasicAuth headers. It is a plain error, not a QBError,
+// so errors.Is matches it alone and never the secret-hop refusals.
+var ErrInsecureRedirect = stderrors.New("rest: refusing a redirect that would carry credentials over plaintext or to another host")
 
 // ErrPlaintextBearer is wrapped by the error a tenant barrier verb returns
-// when it refuses to send the platform bearer on a hop that is not https,
-// the first hop included. Like ErrInsecureRedirect it is a plain error.
-var ErrPlaintextBearer = stderrors.New("rest: refusing to send the bearer over plaintext http")
+// when it refuses to send credentials (any header hasCredentialHeader names)
+// on a hop that is not https, the first hop included. Like
+// ErrInsecureRedirect it is a plain error.
+var ErrPlaintextBearer = stderrors.New("rest: refusing to send credentials over plaintext http")
 
 // tenantBearerHopKey marks a request context as a tenant barrier verb whose
 // hops tenantRedirectPolicy and secretHopRoundTripper check.
@@ -86,13 +89,14 @@ func withTenantBearerHop(ctx context.Context) context.Context {
 
 // tenantRedirectPolicy wraps an http.Client CheckRedirect (prev, nil for
 // net/http's default of stopping after 10 redirects). For a request marked
-// by withTenantBearerHop whose first hop carried an Authorization header,
+// by withTenantBearerHop whose first hop carried a credential header (see
+// hasCredentialHeader),
 // it refuses a redirect to a non-https URL or to a host:port other than the
 // first hop's with ErrInsecureRedirect; every other redirect goes to prev.
 func tenantRedirectPolicy(prev func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if marked, _ := req.Context().Value(tenantBearerHopKey{}).(bool); marked && len(via) > 0 &&
-			via[0].Header.Get("Authorization") != "" {
+			hasCredentialHeader(via[0].Header) {
 			if req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
 				return fmt.Errorf("%w: %s", ErrInsecureRedirect, req.URL.Redacted())
 			}
@@ -150,7 +154,7 @@ func (c *TenantClient) doTenantRequest(ctx context.Context, verb, method, path s
 			return nil, errors.Wrap(err, errors.CodeForbidden, tenantClientOp, verb+": refused an insecure redirect")
 		}
 		if stderrors.Is(err, ErrPlaintextBearer) {
-			return nil, errors.Wrap(err, errors.CodeForbidden, tenantClientOp, verb+": refused to send the bearer over plaintext")
+			return nil, errors.Wrap(err, errors.CodeForbidden, tenantClientOp, verb+": refused to send credentials over plaintext")
 		}
 		return nil, err
 	}
