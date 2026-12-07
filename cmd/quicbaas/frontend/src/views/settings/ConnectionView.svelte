@@ -14,9 +14,11 @@
 -->
 
 <!--
-  ConnectionView shows the transport and daemon address this UI uses: the
-  page's own daemon over REST in a browser, and 'wails' under the desktop app.
-  It is read-only.
+  ConnectionView shows, read-only, the transport and daemon address this UI's
+  SDK client uses. The UI always talks to the daemon that serves it, so the
+  address is the page's origin. Only REST works in a browser today, so the
+  other transports are listed but disabled. Under Wails the transport is
+  'wails'.
 -->
 <script lang="ts">
   import PageHeader from '../../components/core/PageHeader.svelte';
@@ -25,10 +27,13 @@
   import { connectionStore } from '../../stores/connection.svelte.ts';
   import { activeConnection } from '../../stores/sdkClient.ts';
 
+  const UNAVAILABLE = 'not available in the browser yet';
+  const BROWSER_STUBS = ['grpc-web', 'quic', 'mcp'];
   // lucide-svelte's class component type does not match Svelte 5's Component.
   const HeaderIcon = Settings as unknown as Component<{ class?: string }>;
 
   const active = activeConnection();
+  const isWails = active.transport === 'wails';
 </script>
 
 <div class="p-6 space-y-6">
@@ -51,6 +56,25 @@
           {/if}
         </dd>
       </dl>
+    </div>
+  </div>
+
+  <div class="card bg-base-200 shadow-sm">
+    <div class="card-body py-4 gap-4">
+      <label class="form-control w-full max-w-lg">
+        <span class="label-text mb-1">Transport</span>
+        <select id="connection-transport" class="select select-bordered select-sm" disabled>
+          {#if isWails}
+            <option value="wails" selected>wails</option>
+          {:else}
+            <option value="rest" selected>rest</option>
+            {#each BROWSER_STUBS as t (t)}
+              <option value={t} disabled>{t} ({UNAVAILABLE})</option>
+            {/each}
+          {/if}
+        </select>
+      </label>
+      <p class="text-xs text-base-content/60" data-testid="connection-note">This UI talks to the daemon that serves it.</p>
     </div>
   </div>
 </div>

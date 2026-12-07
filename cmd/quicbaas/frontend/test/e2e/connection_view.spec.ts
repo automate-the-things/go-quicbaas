@@ -1,8 +1,9 @@
 /**
  * connection_view.spec.ts
  *
- * Settings > Connection: the view shows the REST transport and the page
- * origin, and its sidebar entry has no "soon" badge.
+ * Settings > Connection: the read-only view shows the REST transport and the
+ * page origin (the daemon serving the UI), offers no address input or Apply
+ * button, and its sidebar entry is no longer marked "soon".
  *
  * Runs in the chromium-no-backend project (daemon at QUICBAAS_UI_URL).
  */
@@ -25,6 +26,13 @@ test.describe('Connection view', () => {
     const origin = await page.evaluate(() => window.location.origin);
     await expect(page.getByTestId('connection-address')).toHaveText(origin);
     await expect(page.getByTestId('connection-transport')).toHaveText('rest');
+  });
+
+  test('offers no address input and no Apply button', async ({ page }) => {
+    await navigateTo(page, '#/connection');
+    await expect(page.getByRole('heading', { name: 'Connection' })).toBeVisible({ timeout: 8_000 });
+    await expect(page.locator('#connection-address')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Apply' })).toHaveCount(0);
   });
 
   test('the Connection sidebar item has no "soon" badge', async ({ page }) => {
