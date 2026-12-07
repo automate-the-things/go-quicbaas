@@ -27,7 +27,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -264,6 +266,15 @@ func (c *Client) do(ctx context.Context, req request) (*http.Response, error) {
 // HTTP client sets no CheckRedirect, as net/http's default policy.
 const maxRedirects = 10
 
+// transferChunkBytes is the most blob content one request or response
+// carries: a larger blob is pushed as a chunked upload and pulled in byte
+// ranges, so every exchange stays under ExchangeMaxBody.
+const transferChunkBytes = 8 << 20
+
+// uploadIDRE is the shape of an upload session id the client puts back in
+// a path: one segment, no separators.
+var uploadIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.=-]*$`)
+
 // originBoundClient is a shallow copy of the client's HTTP client whose
 // redirect policy strips the registry session and attestation evidence
 // from a redirect that leaves the registry's origin (scheme and host),
@@ -464,8 +475,9 @@ func (c *Client) Tags(ctx context.Context, name string) ([]string, error) {
 	return out.Tags, nil
 }
 
-// PushBlob uploads content to repository name in one request and returns
-// its sha256 digest.
+// PushBlob uploads content to repository name and returns its sha256
+// digest. Content up to one transfer chunk goes in one request; larger
+// content goes as a chunked upload session.
 func (c *Client) PushBlob(ctx context.Context, name string, content []byte) (string, error) {
 	if err := checkName(name); err != nil {
 		return "", err
@@ -474,6 +486,9 @@ func (c *Client) PushBlob(ctx context.Context, name string, content []byte) (str
 		content = []byte{}
 	}
 	digest := sha256Digest(content)
+	if len(content) > transferChunkBytes {
+		return digest, c.pushBlobChunked(ctx, name, digest, content)
+	}
 	resp, err := c.do(ctx, request{
 		method: http.MethodPost,
 		path:   name + "/blobs/uploads/",
@@ -492,6 +507,69 @@ func (c *Client) PushBlob(ctx context.Context, name string, content []byte) (str
 		return "", &DigestMismatchError{Want: digest, Got: got}
 	}
 	return digest, nil
+}
+
+// pushBlobChunked uploads a blob larger than one request may carry as an
+// upload session: POST opens it, each PATCH sends at most transferChunkBytes
+// with its Content-Range, and PUT ?digest= commits it. A failed upload is
+// cancelled (best effort) so the session does not linger.
+func (c *Client) pushBlobChunked(ctx context.Context, name, digest string, content []byte) error {
+	resp, err := c.do(ctx, request{method: http.MethodPost, path: name + "/blobs/uploads/"})
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob upload not opened"}
+	}
+	id := resp.Header.Get("Docker-Upload-UUID")
+	if id == "" {
+		id = path.Base(resp.Header.Get("Location"))
+	}
+	if !uploadIDRE.MatchString(id) {
+		return &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob upload has no usable session id"}
+	}
+	upload := name + "/blobs/uploads/" + id
+	committed := false
+	defer func() {
+		if !committed {
+			if r, err := c.do(context.WithoutCancel(ctx), request{method: http.MethodDelete, path: upload}); err == nil {
+				_ = r.Body.Close()
+			}
+		}
+	}()
+	for off := 0; off < len(content); off += transferChunkBytes {
+		end := min(off+transferChunkBytes, len(content))
+		resp, err := c.do(ctx, request{
+			method: http.MethodPatch,
+			path:   upload,
+			header: http.Header{
+				"Content-Type":  {"application/octet-stream"},
+				"Content-Range": {fmt.Sprintf("%d-%d", off, end-1)},
+			},
+			body: content[off:end],
+		})
+		if err != nil {
+			return err
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusAccepted {
+			return &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob chunk not accepted"}
+		}
+	}
+	resp, err = c.do(ctx, request{method: http.MethodPut, path: upload, query: url.Values{"digest": {digest}}})
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob upload not committed"}
+	}
+	committed = true
+	if got := resp.Header.Get(HeaderContentDigest); got != "" && got != digest {
+		return &DigestMismatchError{Want: digest, Got: got}
+	}
+	return nil
 }
 
 // BlobExists reports whether repository name holds the blob digest.
@@ -526,15 +604,28 @@ func (c *Client) GetBlob(ctx context.Context, name, digest string) ([]byte, erro
 	if _, err := digestOf(digest, nil); err != nil {
 		return nil, err
 	}
-	resp, err := c.do(ctx, request{method: http.MethodGet, path: name + "/blobs/" + digest})
+	// The first read asks for one transfer chunk; a registry that answers
+	// 206 is then read range by range, so no response exceeds what one
+	// exchange may carry. A registry that ignores Range answers 200 with
+	// the whole blob.
+	resp, err := c.do(ctx, request{
+		method: http.MethodGet,
+		path:   name + "/blobs/" + digest,
+		header: http.Header{"Range": {fmt.Sprintf("bytes=0-%d", transferChunkBytes-1)}},
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.ContentLength > c.maxBlobBytes {
-		return nil, &ResponseTooLargeError{Limit: c.maxBlobBytes}
+	var data []byte
+	if resp.StatusCode == http.StatusPartialContent {
+		data, err = c.getBlobRanges(ctx, name, digest, resp)
+	} else {
+		if resp.ContentLength > c.maxBlobBytes {
+			return nil, &ResponseTooLargeError{Limit: c.maxBlobBytes}
+		}
+		data, err = readBounded(resp.Body, c.maxBlobBytes)
 	}
-	data, err := readBounded(resp.Body, c.maxBlobBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -542,6 +633,82 @@ func (c *Client) GetBlob(ctx context.Context, name, digest string) ([]byte, erro
 		return nil, err
 	}
 	return data, nil
+}
+
+// getBlobRanges reads a blob whose first range the registry answered with
+// 206 (first), then requests each following range of at most
+// transferChunkBytes until the total the registry named is read.
+func (c *Client) getBlobRanges(ctx context.Context, name, digest string, first *http.Response) ([]byte, error) {
+	start, end, total, err := parseContentRange(first.Header.Get("Content-Range"))
+	if err != nil || start != 0 {
+		return nil, &RegistryError{Status: first.StatusCode, Code: "UNKNOWN", Message: "blob range response has no usable Content-Range"}
+	}
+	if total > c.maxBlobBytes {
+		return nil, &ResponseTooLargeError{Limit: c.maxBlobBytes}
+	}
+	data := make([]byte, 0, total)
+	resp := first
+	for {
+		part, err := readBounded(resp.Body, end-start+1)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(part)) != end-start+1 {
+			return nil, &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob range response is short"}
+		}
+		data = append(data, part...)
+		if resp != first {
+			_ = resp.Body.Close()
+		}
+		next := int64(len(data))
+		if next >= total {
+			return data, nil
+		}
+		resp, err = c.do(ctx, request{
+			method: http.MethodGet,
+			path:   name + "/blobs/" + digest,
+			header: http.Header{"Range": {fmt.Sprintf("bytes=%d-%d", next, min(next+transferChunkBytes, total)-1)}},
+		})
+		if err != nil {
+			return nil, err
+		}
+		var t int64
+		start, end, t, err = parseContentRange(resp.Header.Get("Content-Range"))
+		if resp.StatusCode != http.StatusPartialContent || err != nil || start != next || t != total {
+			_ = resp.Body.Close()
+			return nil, &RegistryError{Status: resp.StatusCode, Code: "UNKNOWN", Message: "blob range response does not continue the blob"}
+		}
+	}
+}
+
+// parseContentRange parses a 206 response's "bytes START-END/TOTAL".
+func parseContentRange(v string) (start, end, total int64, err error) {
+	bad := fmt.Errorf("images: malformed Content-Range %q", v)
+	spec, ok := strings.CutPrefix(v, "bytes ")
+	if !ok {
+		return 0, 0, 0, bad
+	}
+	rng, tot, ok := strings.Cut(spec, "/")
+	if !ok {
+		return 0, 0, 0, bad
+	}
+	a, b, ok := strings.Cut(rng, "-")
+	if !ok {
+		return 0, 0, 0, bad
+	}
+	if start, err = strconv.ParseInt(a, 10, 64); err != nil {
+		return 0, 0, 0, bad
+	}
+	if end, err = strconv.ParseInt(b, 10, 64); err != nil {
+		return 0, 0, 0, bad
+	}
+	if total, err = strconv.ParseInt(tot, 10, 64); err != nil {
+		return 0, 0, 0, bad
+	}
+	if start < 0 || end < start || end >= total || end-start+1 > transferChunkBytes {
+		return 0, 0, 0, bad
+	}
+	return start, end, total, nil
 }
 
 // PutManifest pushes body, of media type mediaType, to repository name at
