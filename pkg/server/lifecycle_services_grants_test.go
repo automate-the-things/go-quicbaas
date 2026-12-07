@@ -372,6 +372,57 @@ func TestServiceGrantCA_RestartAfterUpdateCALeavesTheOldCredentialToExpire(t *te
 	}
 }
 
+func TestServiceGrantCA_UndeployAfterUpdateCAAndRestartFreesTheName(t *testing.T) {
+	kv := kvstore.NewMemory()
+	guard := &rolloutGuard{kv: kv}
+	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
+	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
+	srv := grantsRestartServer(t, oldCA, guard, kv)
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	if err != nil {
+		t.Fatalf("secrets.NewManager: %v", err)
+	}
+	// The identity grant is real, over the node's grants CA; the other
+	// kinds stay stubs.
+	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
+	rt := serviceplanetest.NewRuntime(t)
+	replaced := false
+	for i, g := range rt.Grants {
+		if g.Kind() == serviceplane.GrantIdentity {
+			rt.Grants[i] = id
+			replaced = true
+		}
+	}
+	if !replaced {
+		t.Fatal("the runtime has no identity grant to replace")
+	}
+	plane := rt.Plane(t)
+	ctx := context.Background()
+	if _, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web")); err != nil {
+		t.Fatalf("Deploy: %v", err)
+	}
+	if err := srv.UpdateCA(newCA); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+
+	// Restart without RetainServiceGrantCA: the node holds only the new CA.
+	restarted := grantsRestartServer(t, newCA, guard, kv)
+	id.CA = restarted.serviceGrantsCA()
+
+	if err := plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("Undeploy after UpdateCA and a restart: %v", err)
+	}
+	if _, err := plane.Get(ctx, "acme", "web"); !errors.Is(err, serviceplane.ErrNotFound) {
+		t.Fatalf("after Undeploy Get = %v; want ErrNotFound", err)
+	}
+	if _, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web")); err != nil {
+		t.Fatalf("Deploy of the freed name: %v", err)
+	}
+	if oldCA.revokes != 0 || newCA.revokes != 0 {
+		t.Fatalf("old CA got %d revokes, new CA %d; want 0, 0", oldCA.revokes, newCA.revokes)
+	}
+}
+
 // grantsTestCert is a leaf certificate ca signed.
 func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
 	t.Helper()
