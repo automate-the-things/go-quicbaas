@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -506,6 +507,36 @@ func TestXKMSLoginPlatformToken_PasskeyLoginLogoutRevokesThePlatformSession(t *t
 
 	_, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
 	assert.Error(t, err, "logout revokes the platform access token")
+}
+
+// TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204 proves a
+// logout whose refresh revocation fails for any reason other than not found
+// is refused: answering 204 would leave the refresh token live.
+func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	hosted, err := newXKMSLoginPlatformTokenModule(srv, stub, []string{platformTokenLoginRoute}, xkmsPasskeyLoginRoutes)
+	require.NoError(t, err)
+	module, ok := hosted.(*xkmsLoginPlatformTokenModule)
+	require.True(t, ok, "hosted module is %T", hosted)
+	router := moduleRouter(hosted)
+	login := passkeyLoginTokens(t, router)
+
+	outage := errors.New("token store unavailable")
+	module.revokeToken = func(ctx context.Context, provider *iam.OIDCProvider, token string) error {
+		if token == login.RefreshToken {
+			return fmt.Errorf("iam.TokenService.RevokeToken: look up token: %w", outage)
+		}
+		return provider.RevokeSessionToken(ctx, token)
+	}
+
+	rec := postLifecycleRoute(router, "/api/v1/auth/logout", login.AccessToken, refreshBody(login.RefreshToken))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	_, logoutCalls := stub.calls()
+	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
+	_, err = components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.Error(t, err, "the access token was revoked before the refresh revocation failed")
 }
 
 func TestXKMSLoginPlatformToken_ModuleRefreshAndLogoutPassThrough(t *testing.T) {
