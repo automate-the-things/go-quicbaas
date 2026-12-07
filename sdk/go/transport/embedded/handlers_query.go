@@ -54,12 +54,7 @@ func handleQueryExecute(ctx context.Context, svc service.QuicBaaS, req interface
 	if err := <-errCh; err != nil {
 		return nil, err
 	}
-
-	hasMore := r.Limit > 0 && len(results) > r.Limit
-	if hasMore {
-		results = results[:r.Limit]
-	}
-	return &query.QueryResponse{Results: results, HasMore: hasMore}, nil
+	return &query.QueryResponse{Results: results}, nil
 }
 
 // queryRequestFromSDK converts an SDK query request to the service request,
@@ -67,6 +62,11 @@ func handleQueryExecute(ctx context.Context, svc service.QuicBaaS, req interface
 func queryRequestFromSDK(r *query.QueryRequest) (*service.QueryRequest, error) {
 	if r.Operator != query.OpEqual {
 		return nil, &UnsupportedQueryFieldError{Service: queryServiceName, Method: "Execute", Field: "Operator", Value: r.Operator.String()}
+	}
+	// The node's query streams every match and has no continuation, so a
+	// page limit is refused rather than silently truncating, as on gRPC.
+	if r.Limit != 0 {
+		return nil, &UnsupportedQueryFieldError{Service: queryServiceName, Method: "Execute", Field: "Limit", Value: strconv.Itoa(r.Limit)}
 	}
 	if r.Cursor != "" {
 		return nil, &UnsupportedQueryFieldError{Service: queryServiceName, Method: "Execute", Field: "Cursor", Value: r.Cursor}
