@@ -17,12 +17,25 @@ type leaseGrant struct {
 	gate    chan struct{}
 	entered chan struct{}
 	revoked map[string]bool
+	// fail, when set, fails every Grant: the registry is unavailable.
+	fail error
+}
+
+func (g *leaseGrant) setFail(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.fail = err
 }
 
 func (*leaseGrant) Kind() GrantKind { return GrantName }
 
 func (g *leaseGrant) Grant(context.Context, *Manifest, string) (string, error) {
 	g.mu.Lock()
+	if g.fail != nil {
+		err := g.fail
+		g.mu.Unlock()
+		return "", err
+	}
 	g.n++
 	ref := fmt.Sprintf("lease-%d", g.n)
 	gate := g.gate
