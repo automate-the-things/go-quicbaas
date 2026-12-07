@@ -1484,7 +1484,7 @@ func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
 	}
 
 	var sealed *secret.SecretValue
-	err := src.WithBytes(func(key []byte) error {
+	err := src.WithBytes(context.Background(), func(key []byte) error {
 		if len(key) == 0 {
 			return required
 		}
@@ -1497,7 +1497,7 @@ func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
 		if len(key) < MinAuditSignKeyLen {
 			return newSignKeyTooShortError(len(key))
 		}
-		v, err := secret.NewSecretValue(src.Raw, key, src.Strategy)
+		v, err := secret.NewSecretValue(context.Background(), src.Raw, key, src.Strategy)
 		if err != nil {
 			return &AuditError{
 				Code:    ErrCodeAuditSignKeyRequired,
@@ -2076,7 +2076,7 @@ func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
 		return "", newSignKeyTooShortError(0)
 	}
 	var sig string
-	err := al.signKey.WithBytes(func(key []byte) error {
+	err := al.signKey.WithBytes(context.Background(), func(key []byte) error {
 		// NewAuditLogger rejects short keys, so this only guards a logger
 		// built by other means or a key destroyed by Close. crypto/hmac
 		// panics on short keys in FIPS 140-only mode; a typed error keeps
