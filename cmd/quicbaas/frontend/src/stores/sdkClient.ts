@@ -88,3 +88,18 @@ export function resetSDKClient(): void {
   _client = null;
   _initPromise = null;
 }
+
+/**
+ * Returns the transport and daemon address the SDK client uses: under Wails
+ * the in-process 'wails' transport, otherwise REST to the daemon that serves
+ * this page (its origin).
+ */
+export function activeConnection(): { transport: string; address: string } {
+  if (isWailsRuntime()) {
+    return { transport: 'wails', address: '' };
+  }
+  return {
+    transport: 'rest',
+    address: typeof window === 'undefined' ? '' : window.location.origin,
+  };
+}
