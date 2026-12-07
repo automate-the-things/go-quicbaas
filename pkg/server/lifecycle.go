@@ -1659,7 +1659,9 @@ func (s *Server) startBackupManager() error {
 	// one exists: that entry's type and settings (bucket, credentials, path)
 	// are used. Otherwise the name is itself the backend type.
 	storageConfig := map[string]string{}
+	namedTarget := false
 	if named := s.config.ObjectStorage.Backends[storageBackend]; named != nil {
+		namedTarget = true
 		storageBackend = named.Type
 		if named.Config != nil {
 			storageConfig = maps.Clone(named.Config)
@@ -1704,11 +1706,18 @@ func (s *Server) startBackupManager() error {
 			if len(encryptionKey) != 32 {
 				return api.NewEncryptionKeySizeError("server.startBackupManager", 32, len(encryptionKey))
 			}
-		} else {
-			// Never fall back to plaintext: a named cloud target would
-			// receive unencrypted backups the operator asked to encrypt.
+		} else if namedTarget || !strings.EqualFold(storageBackend, "local") {
+			// Never fall back to plaintext for a named object_storage
+			// target or a non-local backend: it would receive unencrypted
+			// backups the operator asked to encrypt.
 			return api.NewConfigValidationError("server.startBackupManager",
 				"backup.default_encryption aes-256-gcm needs backup.encryption_key; set the key or set default_encryption to none")
+		} else {
+			// The unnamed local default stays on this host: keep booting
+			// default configs, unencrypted, with a warning.
+			s.logger.WithFields(map[string]interface{}{"component": "server"}).Warn(
+				"backup.default_encryption aes-256-gcm without backup.encryption_key: local backups are written unencrypted")
+			encryption = backup.EncryptionNone
 		}
 	case "none", "":
 		encryption = backup.EncryptionNone
