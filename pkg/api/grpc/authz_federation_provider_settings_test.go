@@ -18,10 +18,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-<<<<<<< HEAD
 	"github.com/stretchr/testify/mock"
-=======
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -39,11 +36,8 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 	type settingsCase struct {
 		name string
 		req  interface{}
-<<<<<<< HEAD
-=======
 		// linking rows also need federation_linking:manage, asked first.
 		linking bool
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	}
 	methods := []struct {
 		method string
@@ -54,15 +48,9 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		{
 			method: "/quicbaas.iam.v1.FederationService/CreateProvider",
 			set: []settingsCase{
-<<<<<<< HEAD
-				{"auto_provision", &iampb.CreateProviderRequest{AutoProvision: true}},
-				{"allow_linking", &iampb.CreateProviderRequest{AllowLinking: true}},
-				{"default_roles", &iampb.CreateProviderRequest{DefaultRoles: []string{"admin"}}},
-=======
 				{"auto_provision", &iampb.CreateProviderRequest{AutoProvision: true}, false},
 				{"allow_linking", &iampb.CreateProviderRequest{AllowLinking: true}, true},
 				{"default_roles", &iampb.CreateProviderRequest{DefaultRoles: []string{"admin"}}, false},
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 			},
 			none:  &iampb.CreateProviderRequest{Name: "idp", ClientId: "c"},
 			other: &iampb.UpdateProviderRequest{},
@@ -70,15 +58,9 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		{
 			method: "/quicbaas.iam.v1.FederationService/UpdateProvider",
 			set: []settingsCase{
-<<<<<<< HEAD
-				{"auto_provision", &iampb.UpdateProviderRequest{AutoProvision: true}},
-				{"allow_linking", &iampb.UpdateProviderRequest{AllowLinking: true}},
-				{"default_roles", &iampb.UpdateProviderRequest{DefaultRoles: []string{"admin"}}},
-=======
 				{"auto_provision", &iampb.UpdateProviderRequest{AutoProvision: true}, false},
 				{"allow_linking", &iampb.UpdateProviderRequest{AllowLinking: true}, true},
 				{"default_roles", &iampb.UpdateProviderRequest{DefaultRoles: []string{"admin"}}, false},
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 			},
 			none:  &iampb.UpdateProviderRequest{Name: "idp"},
 			other: &iampb.CreateProviderRequest{},
@@ -103,16 +85,6 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		}
 
 		for _, tc := range m.set {
-<<<<<<< HEAD
-			// allow_linking also asks federation_linking:manage, ahead of
-			// roles:assign; the denied caller is refused at that first ask.
-			linking := tc.name == "allow_linking"
-			denied := []string{"tenants:create", "roles:assign"}
-			granted := []string{"tenants:create", "roles:assign"}
-			if linking {
-				denied = []string{"tenants:create", "federation_linking:manage"}
-				granted = []string{"tenants:create", "federation_linking:manage", "roles:assign"}
-=======
 			if tc.linking {
 				t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
 					authz, called, err := run(t, []string{"tenants:create"}, tc.req)
@@ -137,24 +109,12 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 					assert.Equal(t, []string{"tenants:create", "federation_linking:manage", "roles:assign"}, authz.asked)
 				})
 				continue
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 			}
 
 			t.Run(m.method+"/tenants:create only, "+tc.name, func(t *testing.T) {
 				authz, called, err := run(t, []string{"tenants:create"}, tc.req)
 				require.Error(t, err)
 				assert.Equal(t, codes.PermissionDenied, status.Code(err))
-<<<<<<< HEAD
-				assert.False(t, called, "handler must not run without the settings grants")
-				assert.Equal(t, denied, authz.asked)
-			})
-
-			t.Run(m.method+"/tenants:create and roles:assign, "+tc.name, func(t *testing.T) {
-				authz, called, err := run(t, granted, tc.req)
-				require.NoError(t, err)
-				assert.True(t, called)
-				assert.Equal(t, granted, authz.asked)
-=======
 				assert.False(t, called, "handler must not run without roles:assign")
 				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
 			})
@@ -164,7 +124,6 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 				require.NoError(t, err)
 				assert.True(t, called)
 				assert.Equal(t, []string{"tenants:create", "roles:assign"}, authz.asked)
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 			})
 		}
 
@@ -190,7 +149,6 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 		})
 	}
 }
-<<<<<<< HEAD
 
 // TestFederationServer_ProviderSettingsGrantsAtHandler calls the handlers
 // directly, with no interceptor, as a server that does not run the method
@@ -235,5 +193,3 @@ func TestFederationServer_ProviderSettingsGrantsAtHandler(t *testing.T) {
 		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
 	})
 }
-=======
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5

@@ -67,21 +67,11 @@ func (s *FederationServer) CreateProvider(ctx context.Context, req *iampb.Create
 	if req.ClientId == "" {
 		return nil, status.Error(codes.InvalidArgument, "client_id is required")
 	}
-<<<<<<< HEAD
 	// The settings that bind accounts take their further grants here as
 	// well as in the method table, so a server that serves this handler
 	// without the table's interceptor still decides them.
 	if err := requireCallerGrants(ctx, providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles())); err != nil {
 		return nil, err
-=======
-	// The provisioning settings take roles:assign here as well as in the
-	// interceptor, so a transport that reaches this handler without the
-	// interceptor fails closed.
-	for _, p := range providerSettingsPermissions(req.GetAutoProvision(), req.GetAllowLinking(), req.GetDefaultRoles()) {
-		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
-			return nil, err
-		}
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	}
 
 	provider := convertProtoToExternalProvider(req)
@@ -551,39 +541,6 @@ func mergeProtoUpdateToExternalProvider(req *iampb.UpdateProviderRequest, existi
 	return &provider
 }
 
-<<<<<<< HEAD
-// mergeProtoClaimMappings overlays the claim-mapping fields an update sets
-// onto the stored mappings. A field the request leaves empty keeps its stored
-// value, so the group-to-role and group-to-scope mappings, which the proto
-// does not carry, survive a gRPC update. Attributes, when sent, replace the
-// stored attribute map. The stored mappings are not modified.
-func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings) *iam.ClaimMappings {
-	var merged iam.ClaimMappings
-	if stored != nil {
-		merged = *stored
-		merged.Attributes = maps.Clone(stored.Attributes)
-		merged.GroupRoleMappings = slices.Clone(stored.GroupRoleMappings)
-		merged.GroupScopeMappings = slices.Clone(stored.GroupScopeMappings)
-	}
-	if v := req.GetSubject(); v != "" {
-		merged.Subject = v
-	}
-	if v := req.GetEmail(); v != "" {
-		merged.Email = v
-	}
-	if v := req.GetName(); v != "" {
-		merged.Name = v
-	}
-	if v := req.GetGroups(); v != "" {
-		merged.Groups = v
-	}
-	if v := req.GetRoles(); v != "" {
-		merged.Roles = v
-	}
-	if attrs := req.GetAttributes(); len(attrs) > 0 {
-		merged.Attributes = maps.Clone(attrs)
-	}
-=======
 // mergeProtoClaimMappings builds the claim mappings of an update that sends
 // them: Subject, Email, Name, Groups, Roles and Attributes come from the
 // request as sent, so an empty field or a missing attribute map clears the
@@ -603,7 +560,6 @@ func mergeProtoClaimMappings(req *iampb.ClaimMappings, stored *iam.ClaimMappings
 		merged.GroupRoleMappings = slices.Clone(stored.GroupRoleMappings)
 		merged.GroupScopeMappings = slices.Clone(stored.GroupScopeMappings)
 	}
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	return &merged
 }
 

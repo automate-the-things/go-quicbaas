@@ -233,74 +233,28 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 	// A provider that provisions users on first login, links a federated
 	// login to an existing account, or grants default roles to the users it
 	// provisions hands out role membership, so setting any of those also
-<<<<<<< HEAD
-	// takes roles:assign. Turning federated account linking on is also
-	// administrative: a create or update that sets allow_linking needs
-	// federation_linking:manage as well. The update applies allow_linking
-	// only when it is true, so false asks for nothing more. The REST
-	// provider routes never set them.
-=======
 	// takes roles:assign. The REST provider routes never set them.
 	//
 	// Turning federated account linking on is administrative: a create or
 	// update that sets allow_linking also needs federation_linking:manage.
 	// The update applies allow_linking only when it is true, so false asks
 	// for nothing more.
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	"/quicbaas.iam.v1.FederationService/CreateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.CreateProviderRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
 		}
-<<<<<<< HEAD
 		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
-=======
-		return providerRequestPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	},
 	"/quicbaas.iam.v1.FederationService/UpdateProvider": func(req interface{}) ([]methodPermission, error) {
 		r, ok := req.(*iampb.UpdateProviderRequest)
 		if !ok {
 			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
 		}
-<<<<<<< HEAD
 		return providerSettingsPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
 	},
 }
 
-=======
-		return providerRequestPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles()), nil
-	},
-}
-
-// providerSettingsPermissions is the further grant a federation provider
-// create or update takes for its provisioning, account-linking and
-// default-role settings: roles:assign when any of them is set, none
-// otherwise.
-func providerSettingsPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
-	if autoProvision || allowLinking || len(defaultRoles) > 0 {
-		return []methodPermission{{"roles", "assign"}}
-	}
-	return nil
-}
-
-// providerRequestPermissions is the further grant a federation provider
-// create or update takes for its settings: federation_linking:manage when it
-// sets allow_linking, then the roles:assign providerSettingsPermissions asks.
-func providerRequestPermissions(autoProvision, allowLinking bool, defaultRoles []string) []methodPermission {
-	perms := providerSettingsPermissions(autoProvision, allowLinking, defaultRoles)
-	if allowLinking {
-		return append([]methodPermission{federationLinkingPermission}, perms...)
-	}
-	return perms
-}
-
-// federationLinkingPermission is federation_linking:manage
-// (permission.FederationLinkingManage), the permission a request needs to
-// turn federated account linking on.
-var federationLinkingPermission = methodPermission{"federation_linking", "manage"}
-
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 // RequestFieldPermissions returns the further "resource:action" permissions
 // req's own fields demand for fullMethod (grpcRequestPermissions), on top of
 // the method's own grant. ok is false when fullMethod has no entry. A non-nil

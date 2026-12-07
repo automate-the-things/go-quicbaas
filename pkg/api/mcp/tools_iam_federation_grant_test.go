@@ -141,8 +141,6 @@ func TestExecuteIAMFederationDeleteProvider_LinkedNeedsRolesAssign(t *testing.T)
 		})
 	}
 }
-<<<<<<< HEAD
-=======
 
 func TestExecuteIAMFederationProviderSettingsNeedRolesAssign(t *testing.T) {
 	baseArgs := func(extra map[string]interface{}) map[string]interface{} {
@@ -315,4 +313,3 @@ func TestExecuteIAMFederationProviderSettingsNeedRolesAssign(t *testing.T) {
 		})
 	}
 }
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5

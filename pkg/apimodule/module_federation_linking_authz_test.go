@@ -112,17 +112,10 @@ func TestUnifiedFederation_AllowLinkingRequiresFederationLinkingManage(t *testin
 	}{
 		{"create linking denied", create(true), nil, codes.PermissionDenied, 0, []string{"federation_linking:manage"}},
 		{"update linking denied", update(true), nil, codes.PermissionDenied, 0, []string{"federation_linking:manage"}},
-<<<<<<< HEAD
-		{"create linking allowed", create(true), map[string]bool{"federation_linking:manage": true, "roles:assign": true}, codes.OK, 1, []string{"federation_linking:manage", "roles:assign"}},
-		{"update linking allowed", update(true), map[string]bool{"federation_linking:manage": true, "roles:assign": true}, codes.OK, 1, []string{"federation_linking:manage", "roles:assign"}},
-		{"create linking without roles:assign", create(true), map[string]bool{"federation_linking:manage": true}, codes.PermissionDenied, 0, []string{"federation_linking:manage", "roles:assign"}},
-		{"update linking without roles:assign", update(true), map[string]bool{"federation_linking:manage": true}, codes.PermissionDenied, 0, []string{"federation_linking:manage", "roles:assign"}},
-=======
 		{"create linking without roles:assign denied", create(true), map[string]bool{"federation_linking:manage": true}, codes.PermissionDenied, 0, []string{"federation_linking:manage", "roles:assign"}},
 		{"create linking allowed", create(true), map[string]bool{"federation_linking:manage": true, "roles:assign": true}, codes.OK, 1, []string{"federation_linking:manage", "roles:assign"}},
 		{"update linking without roles:assign denied", update(true), map[string]bool{"federation_linking:manage": true}, codes.PermissionDenied, 0, []string{"federation_linking:manage", "roles:assign"}},
 		{"update linking allowed", update(true), map[string]bool{"federation_linking:manage": true, "roles:assign": true}, codes.OK, 1, []string{"federation_linking:manage", "roles:assign"}},
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		{"create without linking", create(false), nil, codes.OK, 1, nil},
 	}
 	for _, tt := range tests {
