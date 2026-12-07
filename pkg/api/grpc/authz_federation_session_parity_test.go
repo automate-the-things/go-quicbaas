@@ -127,6 +127,15 @@ func federationSessionRequest(method string) interface{} {
 // update that sets allow_linking also needs federation_linking:manage, so a
 // caller holding only the method grant is refused before the handler runs,
 // and a caller holding both reaches it.
+// federationOpGrant returns the permission pkg/authzmap maps op to, the grant
+// a FederationService method checks before its further checks.
+func federationOpGrant(t *testing.T, op authzmap.Operation) string {
+	t.Helper()
+	p, ok := authzmap.For(op)
+	require.True(t, ok, "authzmap has no permission for %s", op)
+	return p.String()
+}
+
 func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 	assert.Equal(t, string(permission.FederationLinkingManage),
 		federationLinkingPermission.resource+":"+federationLinkingPermission.action)
@@ -202,7 +211,7 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 		// allow_linking also takes roles:assign, and re-pointing a
 		// link-enabled provider takes it too.
 		saved, err := runProviderUpdate(t, stored(true), false,
-			[]string{"tenants:create", "federation_linking:manage", "roles:assign"}, issuerChange(true))
+			[]string{federationOpGrant(t, authzmap.ProviderUpdate), "federation_linking:manage", "roles:assign"}, issuerChange(true))
 		require.NoError(t, err)
 		require.NotNil(t, saved, "the update must reach the manager")
 	})
@@ -218,7 +227,7 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 
 	t.Run("change outside the identity source is updated", func(t *testing.T) {
 		saved, err := runProviderUpdate(t, stored(true), false,
-			[]string{"tenants:create", "roles:assign"}, &iampb.UpdateProviderRequest{
+			[]string{federationOpGrant(t, authzmap.ProviderUpdate), "roles:assign"}, &iampb.UpdateProviderRequest{
 				TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
 			})
 		require.NoError(t, err)
