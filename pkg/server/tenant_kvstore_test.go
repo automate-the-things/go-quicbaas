@@ -53,7 +53,7 @@ func newFakeStoreResolver(shared interfaces.KVStore) *fakeStoreResolver {
 // barrierTenant registers tenantID as a barrier-isolated tenant with its own
 // store and returns that store so the test can assert isolation.
 func (f *fakeStoreResolver) barrierTenant(tenantID string) interfaces.KVStore {
-	st := kvstore.NewMemory()
+	st := qrdbsdk.NewMemoryKVStore()
 	f.stores[tenantID] = st
 	return st
 }
@@ -158,7 +158,8 @@ func TestTenantRoutingKVStore_PrefixTenantSharedStore(t *testing.T) {
 	}
 
 	// The unrelated barrier tenant's store stays empty.
-	if _, err := resolver.stores["acme"].Get(context.Background(), "__iam:tenant:prefixco:app:c1"); err == nil {
+	// Exists, not Get: a qrdb store reports a missing key as (nil, nil).
+	if ok, err := resolver.stores["acme"].Exists(context.Background(), "__iam:tenant:prefixco:app:c1"); err != nil || ok {
 		t.Fatal("prefix tenant data leaked into a barrier tenant store")
 	}
 }
@@ -688,7 +689,8 @@ func TestTenantRoutingKVStore_ClearedIAMTenantRoutesToSharedStore(t *testing.T) 
 	if string(got) != "burnin:jti-1" {
 		t.Fatalf("value = %q, want %q", got, "burnin:jti-1")
 	}
-	if _, err := tenantStore.Get(context.Background(), key); err == nil {
+	// Exists, not Get: a qrdb store reports a missing key as (nil, nil).
+	if ok, err := tenantStore.Exists(context.Background(), key); err != nil || ok {
 		t.Fatal("the index landed in the tenant's own store, where an untenanted read cannot reach it")
 	}
 }
