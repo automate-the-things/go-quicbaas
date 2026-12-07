@@ -72,16 +72,6 @@ func (f *fakeServicesClient) Resume(_ context.Context, n string) (*servicesSDK.R
 func (f *fakeServicesClient) Restart(_ context.Context, n string) (*servicesSDK.Record, error) {
 	return f.rec("restart", n)
 }
-func (f *fakeServicesClient) Get(_ context.Context, n string) (*servicesSDK.Record, error) {
-	return f.rec("get", n)
-}
-func (f *fakeServicesClient) List(context.Context) (*servicesSDK.ListResponse, error) {
-	f.calls = append(f.calls, "list")
-	if f.err != nil {
-		return nil, f.err
-	}
-	return &servicesSDK.ListResponse{Services: []servicesSDK.Record{{Name: "web", State: "running", Revision: 3}}}, nil
-}
 
 func withFakeServices(t *testing.T, fake *fakeServicesClient) {
 	t.Helper()
@@ -150,16 +140,17 @@ func TestServicesCLI_DeployReadsTheSignedManifest(t *testing.T) {
 func TestServicesCLI_NamedVerbsAndList(t *testing.T) {
 	fake := &fakeServicesClient{}
 	withFakeServices(t, fake)
-	for _, verb := range []string{"start", "stop", "resume", "restart", "get", "undeploy"} {
+	for _, verb := range []string{"start", "stop", "resume", "restart", "undeploy"} {
 		if _, err := runServicesCLI(t, verb, "web"); err != nil {
 			t.Fatalf("%s: %v", verb, err)
 		}
 	}
-	out, err := runServicesCLI(t, "list")
-	if err != nil || !strings.Contains(out, "NAME") || !strings.Contains(out, "running") {
-		t.Fatalf("list = %q, %v", out, err)
+	for _, gone := range []string{"get", "list"} {
+		if _, err := runServicesCLI(t, gone, "web"); err == nil {
+			t.Fatalf("services %s is not a command and ran", gone)
+		}
 	}
-	want := []string{"start web", "stop web", "resume web", "restart web", "get web", "undeploy web", "list"}
+	want := []string{"start web", "stop web", "resume web", "restart web", "undeploy web"}
 	if strings.Join(fake.calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls = %v, want %v", fake.calls, want)
 	}
@@ -189,8 +180,8 @@ func TestServicesCLI_RefusesBadManifestsAndSurfacesErrors(t *testing.T) {
 		t.Fatal("start without a name succeeded")
 	}
 	fake.err = errors.New("service not found")
-	if _, err := runServicesCLI(t, "get", "web"); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("get error = %v", err)
+	if _, err := runServicesCLI(t, "stop", "web"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("stop error = %v", err)
 	}
 	var bad *InvalidSignedManifestError
 	if _, err := readSignedManifest(""); !errors.As(err, &bad) {

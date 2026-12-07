@@ -36,7 +36,6 @@ func isServicesService(service string) bool {
 // servicesNamedRoutes maps the verbs that address a service by name to their
 // HTTP method and the path suffix after /api/v1/services/{name}.
 var servicesNamedRoutes = map[string]struct{ method, suffix string }{
-	"Get":      {http.MethodGet, ""},
 	"Undeploy": {http.MethodDelete, ""},
 	"Start":    {http.MethodPost, "/start"},
 	"Stop":     {http.MethodPost, "/stop"},
@@ -68,12 +67,6 @@ func (t *Transport) handleServicesRequest(ctx context.Context, method string, re
 			return nil, err
 		}
 		return &rec, nil
-	case "List":
-		var resp servicesclient.ListResponse
-		if err := t.doJSONRequest(ctx, http.MethodGet, "/api/v1/services", nil, &resp); err != nil {
-			return nil, err
-		}
-		return &resp, nil
 	}
 	route, ok := servicesNamedRoutes[method]
 	if !ok {

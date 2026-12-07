@@ -111,8 +111,6 @@ Examples:
   quicbaas services start web
   quicbaas services restart web
   quicbaas services resume web
-  quicbaas services get web
-  quicbaas services list
   quicbaas services undeploy web`,
 	}
 	cmd.PersistentFlags().StringVar(&servicesOutputFmt, "output", "table", "Output format (json, yaml, table)")
@@ -131,12 +129,10 @@ Examples:
 		{"restart", "Restart a running or halted service", func(c servicesSDK.Client) func(context.Context, string) (*servicesSDK.Record, error) {
 			return c.Restart
 		}},
-		{"get", "Show one service", func(c servicesSDK.Client) func(context.Context, string) (*servicesSDK.Record, error) { return c.Get }},
 	} {
 		cmd.AddCommand(newServicesNamedCommand(v.use, v.short, v.verb))
 	}
 	cmd.AddCommand(newServicesUndeployCommand())
-	cmd.AddCommand(newServicesListCommand())
 	return cmd
 }
 
@@ -233,32 +229,6 @@ func newServicesUndeployCommand() *cobra.Command {
 			done := map[string]interface{}{"name": args[0], "undeployed": true}
 			return writeServicesOutput(cmd.OutOrStdout(), done, func(tw io.Writer) {
 				fmt.Fprintf(tw, "Undeployed:\t%s\n", args[0])
-			})
-		},
-	}
-}
-
-func newServicesListCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:   "list",
-		Short: "List your services",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			client, err := servicesClientFactory()
-			if err != nil {
-				return formatError(err)
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
-			defer cancel()
-			list, err := client.List(ctx)
-			if err != nil {
-				return formatError(err)
-			}
-			return writeServicesOutput(cmd.OutOrStdout(), list, func(tw io.Writer) {
-				fmt.Fprintln(tw, "NAME\tSTATE\tREVISION\tRESTARTS\tVERB")
-				for _, s := range list.Services {
-					fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\n", s.Name, s.State, s.Revision, s.Restarts, s.Verb)
-				}
 			})
 		},
 	}

@@ -107,26 +107,6 @@ func handleServicesUndeploy(ctx context.Context, svc service.QuicBaaS, req inter
 	return nil, s.Undeploy(ctx, &service.ServiceNameRequest{Name: r.Name})
 }
 
-func handleServicesList(ctx context.Context, svc service.QuicBaaS, _ interface{}) (interface{}, error) {
-	s, err := servicesOf(svc)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := s.List(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := &servicesclient.ListResponse{Services: make([]servicesclient.Record, 0, len(resp.Services))}
-	for _, rec := range resp.Services {
-		r, err := servicesRecord(rec)
-		if err != nil {
-			return nil, err
-		}
-		out.Services = append(out.Services, *r)
-	}
-	return out, nil
-}
-
 // servicesRecord converts a service record to the SDK's.
 func servicesRecord(rec *service.ServiceRecord) (*servicesclient.Record, error) {
 	out := &servicesclient.Record{

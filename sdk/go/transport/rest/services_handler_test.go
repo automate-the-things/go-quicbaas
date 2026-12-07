@@ -87,20 +87,17 @@ func TestRESTServices_RoutesAndRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, verb := range []func(context.Context, string) (*servicesclient.Record, error){
-		client.Start, client.Stop, client.Resume, client.Restart, client.Get,
+		client.Start, client.Stop, client.Resume, client.Restart,
 	} {
 		if _, err := verb(ctx, "web"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if list, err := client.List(ctx); err != nil || len(list.Services) != 1 {
-		t.Fatalf("list = %+v, %v", list, err)
-	}
 	if err := client.Undeploy(ctx, "web"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Get(ctx, "missing"); err == nil {
-		t.Fatal("a 404 read succeeded")
+	if _, err := client.Start(ctx, "missing"); err == nil {
+		t.Fatal("a 404 start succeeded")
 	}
 
 	want := []struct{ method, path string }{

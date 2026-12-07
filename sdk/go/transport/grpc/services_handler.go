@@ -40,7 +40,6 @@ var servicesNameRPCs = map[string]servicesNameRPC{
 	"Stop":    pb.ServicesServiceClient.Stop,
 	"Resume":  pb.ServicesServiceClient.Resume,
 	"Restart": pb.ServicesServiceClient.Restart,
-	"Get":     pb.ServicesServiceClient.Get,
 }
 
 var servicesManifestRPCs = map[string]servicesManifestRPC{
@@ -98,16 +97,6 @@ func handleServicesRequest(ctx context.Context, conn *grpc.ClientConn, method st
 			return nil, convertGRPCError(err, op)
 		}
 		return nil, nil
-	case "List":
-		resp, err := client.List(ctx, &pb.ListServicesRequest{})
-		if err != nil {
-			return nil, convertGRPCError(err, op)
-		}
-		out := &servicesclient.ListResponse{Services: make([]servicesclient.Record, 0, len(resp.Services))}
-		for _, rec := range resp.Services {
-			out.Services = append(out.Services, *servicesRecordFromProto(rec))
-		}
-		return out, nil
 	}
 	return nil, errors.NewUnimplemented(op, "method not exposed by ServicesService")
 }

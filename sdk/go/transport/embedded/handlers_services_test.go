@@ -72,7 +72,7 @@ func TestEmbeddedServices_TheSevenVerbs(t *testing.T) {
 	for _, step := range []struct {
 		verb  func(context.Context, string) (*servicesclient.Record, error)
 		state string
-	}{{client.Stop, "stopped"}, {client.Start, "running"}, {client.Restart, "running"}, {client.Get, "running"}} {
+	}{{client.Stop, "stopped"}, {client.Start, "running"}, {client.Restart, "running"}} {
 		rec, err = step.verb(ctx, "web")
 		require.NoError(t, err)
 		assert.Equal(t, step.state, rec.State)
@@ -80,12 +80,9 @@ func TestEmbeddedServices_TheSevenVerbs(t *testing.T) {
 	rec, err = client.Redeploy(ctx, sdkRelease(t, rt, "acme", "web"))
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, rec.Revision)
-	list, err := client.List(ctx)
-	require.NoError(t, err)
-	require.Len(t, list.Services, 1)
 	require.NoError(t, client.Undeploy(ctx, "web"))
-	_, err = client.Get(ctx, "web")
-	assert.Error(t, err)
+	_, err = client.Start(ctx, "web")
+	assert.Error(t, err, "an undeployed service is gone")
 }
 
 func TestEmbeddedServices_ResumeAndTenantScope(t *testing.T) {
@@ -100,8 +97,8 @@ func TestEmbeddedServices_ResumeAndTenantScope(t *testing.T) {
 	assert.Equal(t, "running", rec.State)
 
 	globex := tenantctx.WithTenant(context.Background(), "globex")
-	_, err = client.Get(globex, "web")
-	assert.Error(t, err, "another tenant cannot read the service")
+	_, err = client.Stop(globex, "web")
+	assert.Error(t, err, "another tenant cannot stop the service")
 	_, err = client.Deploy(globex, sdkSigned(t, rt, "acme", "api"))
 	assert.Error(t, err, "a tenant cannot deploy another tenant's manifest")
 	_, err = client.Deploy(acme, nil)

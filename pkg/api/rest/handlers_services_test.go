@@ -85,18 +85,9 @@ func TestHandleServices_TheSevenVerbsOverTheRouteTable(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.EqualValues(t, 2, decodeServiceRecord(t, w).Revision)
 
-	w = serveServices(t, h, "acme", http.MethodGet, "/api/v1/services", nil)
-	require.Equal(t, http.StatusOK, w.Code)
-	var list service.ListServicesResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &list))
-	require.Len(t, list.Services, 1)
-
-	w = serveServices(t, h, "acme", http.MethodGet, "/api/v1/services/web", nil)
-	require.Equal(t, http.StatusOK, w.Code)
-
 	w = serveServices(t, h, "acme", http.MethodDelete, "/api/v1/services/web", nil)
 	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
-	w = serveServices(t, h, "acme", http.MethodGet, "/api/v1/services/web", nil)
+	w = serveServices(t, h, "acme", http.MethodPost, "/api/v1/services/web/start", nil)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
@@ -124,7 +115,7 @@ func TestHandleServices_Refusals(t *testing.T) {
 		serveServices(t, h, "acme", http.MethodPost, "/api/v1/services/web/start", nil).Code)
 	assert.Equal(t, http.StatusForbidden, serveServices(t, h, "acme", http.MethodPost, "/api/v1/services",
 		&service.DeployServiceRequest{Manifest: rt.Sign(t, "other", "api")}).Code)
-	assert.Equal(t, http.StatusNotFound, serveServices(t, h, "other", http.MethodGet, "/api/v1/services/web", nil).Code)
+	assert.Equal(t, http.StatusNotFound, serveServices(t, h, "other", http.MethodPost, "/api/v1/services/web/stop", nil).Code)
 	assert.Equal(t, http.StatusBadRequest, serveServices(t, h, "acme", http.MethodPost, "/api/v1/services", map[string]any{}).Code)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/services", bytes.NewReader([]byte("{")))
@@ -137,10 +128,8 @@ func TestHandleServices_Refusals(t *testing.T) {
 func TestHandleServices_ServiceUnavailable(t *testing.T) {
 	h := servicesRouter(t, nil)
 	for _, c := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/services"},
 		{http.MethodPost, "/api/v1/services"},
 		{http.MethodPut, "/api/v1/services"},
-		{http.MethodGet, "/api/v1/services/web"},
 		{http.MethodDelete, "/api/v1/services/web"},
 		{http.MethodPost, "/api/v1/services/web/start"},
 		{http.MethodPost, "/api/v1/services/web/stop"},
