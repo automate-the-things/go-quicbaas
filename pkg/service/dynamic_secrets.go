@@ -234,7 +234,7 @@ func (s *dynamicSecretsHandler) loadRoles(ctx context.Context) error {
 			return nil
 		}
 
-		s.credentialRoles[role.Name] = role
+		s.credentialRoles[roleCacheKey(ctx, role.Name)] = role
 		count++
 		return nil
 	})
@@ -319,11 +319,13 @@ func (s *dynamicSecretsHandler) CreateRole(ctx context.Context, req *CreateCrede
 	}
 
 	// Check if role already exists
-	s.mu.RLock()
-	_, exists := s.credentialRoles[req.Name]
-	s.mu.RUnlock()
+	existing, err := s.lookupRole(ctx, req.Name)
+	if err != nil {
+		s.metrics.rolesCreated.With(req.GeneratorType, "error").Inc()
+		return nil, err
+	}
 
-	if exists {
+	if existing != nil {
 		s.metrics.rolesCreated.With(req.GeneratorType, "error").Inc()
 		return nil, api.NewAlreadyExistsError("dynamicSecretsHandler.CreateRole", "role", req.Name)
 	}
@@ -345,7 +347,7 @@ func (s *dynamicSecretsHandler) CreateRole(ctx context.Context, req *CreateCrede
 
 	// Update in-memory cache
 	s.mu.Lock()
-	s.credentialRoles[role.Name] = role
+	s.credentialRoles[roleCacheKey(ctx, role.Name)] = role
 	s.mu.Unlock()
 
 	s.metrics.rolesCreated.With(req.GeneratorType, "success").Inc()
@@ -386,11 +388,12 @@ func (s *dynamicSecretsHandler) GetRole(ctx context.Context, req *GetCredentialR
 		}
 	}
 
-	s.mu.RLock()
-	role, exists := s.credentialRoles[req.Name]
-	s.mu.RUnlock()
+	role, err := s.lookupRole(ctx, req.Name)
+	if err != nil {
+		return nil, err
+	}
 
-	if !exists {
+	if role == nil {
 		return nil, api.NewNotFoundByNameError("dynamicSecretsHandler.GetRole", "role", req.Name)
 	}
 
@@ -416,16 +419,32 @@ func (s *dynamicSecretsHandler) ListRoles(ctx context.Context, req *ListCredenti
 		}
 	}
 
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	roles := make([]*credentials.Role, 0, len(s.credentialRoles))
-	for _, role := range s.credentialRoles {
+	// The caller's roles are the ones its tenant-scoped store holds: the
+	// cache is shared by every tenant, so it is never listed directly.
+	roles := make([]*credentials.Role, 0)
+	err := s.store.Scan(ctx, RolePrefix, func(_ string, value []byte) error {
+		role, err := decodeRole("dynamicSecretsHandler.ListRoles", value)
+		if err != nil {
+			s.logger.WithError(err).Warn("Failed to unmarshal role")
+			return nil
+		}
 		// Filter by prefix if specified
 		if req.Prefix != "" && !strings.HasPrefix(role.Name, req.Prefix) {
-			continue
+			return nil
 		}
+		key := roleCacheKey(ctx, role.Name)
+		s.mu.Lock()
+		if cached, ok := s.credentialRoles[key]; ok {
+			role = cached
+		} else {
+			s.credentialRoles[key] = role
+		}
+		s.mu.Unlock()
 		roles = append(roles, role)
+		return nil
+	})
+	if err != nil {
+		return nil, api.NewStorageOperationError("dynamicSecretsHandler.ListRoles", "scan roles", err)
 	}
 
 	return &ListCredentialRolesResponse{
@@ -458,11 +477,12 @@ func (s *dynamicSecretsHandler) DeleteRole(ctx context.Context, req *DeleteCrede
 	}
 
 	// Check if role exists
-	s.mu.RLock()
-	_, exists := s.credentialRoles[req.Name]
-	s.mu.RUnlock()
+	role, err := s.lookupRole(ctx, req.Name)
+	if err != nil {
+		return nil, err
+	}
 
-	if !exists {
+	if role == nil {
 		return nil, api.NewNotFoundByNameError("dynamicSecretsHandler.DeleteRole", "role", req.Name)
 	}
 
@@ -473,7 +493,7 @@ func (s *dynamicSecretsHandler) DeleteRole(ctx context.Context, req *DeleteCrede
 
 	// Remove from in-memory cache
 	s.mu.Lock()
-	delete(s.credentialRoles, req.Name)
+	delete(s.credentialRoles, roleCacheKey(ctx, req.Name))
 	s.mu.Unlock()
 
 	s.logger.WithField("role", req.Name).Info("Credential role deleted")
@@ -505,11 +525,13 @@ func (s *dynamicSecretsHandler) GenerateCredential(ctx context.Context, req *Gen
 	}
 
 	// Get role
-	s.mu.RLock()
-	role, exists := s.credentialRoles[req.RoleName]
-	s.mu.RUnlock()
+	role, err := s.lookupRole(ctx, req.RoleName)
+	if err != nil {
+		s.metrics.credentialsGenerated.With("unknown", "error").Inc()
+		return nil, err
+	}
 
-	if !exists {
+	if role == nil {
 		s.metrics.credentialsGenerated.With("unknown", "error").Inc()
 		return nil, api.NewNotFoundByNameError("dynamicSecretsHandler.GenerateCredential", "role", req.RoleName)
 	}
@@ -951,6 +973,62 @@ func (s *dynamicSecretsHandler) storeRole(ctx context.Context, role *credentials
 	}
 
 	return nil
+}
+
+// roleCacheKey keys the role cache by the caller's tenant and the role name,
+// so two tenants' roles of one name never share an entry.
+func roleCacheKey(ctx context.Context, name string) string {
+	tenantID, ok := tenantctx.Lookup(ctx)
+	if !ok || tenantID == "" {
+		return name
+	}
+	return "\x00" + tenantID + "\x00" + name
+}
+
+// decodeRole decodes a stored role.
+func decodeRole(op string, data []byte) (*credentials.Role, error) {
+	role := &credentials.Role{}
+	if err := json.Unmarshal(data, role); err != nil {
+		return nil, api.NewStorageOperationError(op, "decode role", err)
+	}
+	return role, nil
+}
+
+// lookupRole returns the caller's role: from the cache, or on a miss from the
+// caller's tenant-scoped store, caching what it finds under the caller's
+// tenant. A role no store holds is (nil, nil).
+func (s *dynamicSecretsHandler) lookupRole(ctx context.Context, name string) (*credentials.Role, error) {
+	key := roleCacheKey(ctx, name)
+	s.mu.RLock()
+	role, ok := s.credentialRoles[key]
+	s.mu.RUnlock()
+	if ok {
+		return role, nil
+	}
+
+	data, err := s.store.Get(ctx, RolePrefix+name)
+	if err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, api.NewStorageOperationError("dynamicSecretsHandler.lookupRole", "read role", err)
+	}
+	if len(data) == 0 {
+		return nil, nil
+	}
+	role, err = decodeRole("dynamicSecretsHandler.lookupRole", data)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	if cached, ok := s.credentialRoles[key]; ok {
+		role = cached
+	} else {
+		s.credentialRoles[key] = role
+	}
+	s.mu.Unlock()
+	return role, nil
 }
 
 // keepsMaterial reports whether generator keeps the secret material it
