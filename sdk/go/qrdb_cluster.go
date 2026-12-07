@@ -162,8 +162,15 @@ type qrdbMembershipView struct {
 
 var _ QRDBMembershipClient = (*qrdbMembershipView)(nil)
 
+// NewMembershipManager on the embedded path builds the manager on a guarded
+// store and reconfigurer, rather than forwarding to go-qrdb, whose
+// constructor builds its own unguarded ones.
 func (v *qrdbMembershipView) NewMembershipManager(self QRDBRaftMember, shardID uint64, cfg QRDBMembershipConfig, opts ...QRDBMembershipOption) (*QRDBMembershipManager, error) {
-	return v.c.NewMembershipManager(self, shardID, cfg, opts...)
+	if !v.embedded {
+		return v.c.NewMembershipManager(self, shardID, cfg, opts...)
+	}
+	opts = append([]QRDBMembershipOption{qrdbcluster.WithReconfigurer(v.NewMembershipReconfigurer())}, opts...)
+	return qrdbcluster.NewMembershipManager(v.guardStore(v.c.NewMembershipStore()), self, shardID, cfg, opts...)
 }
 
 func (v *qrdbMembershipView) NewMembershipStore() QRDBMembershipStore {
@@ -221,11 +228,53 @@ func (s *systemOnlyMembershipStore) ListMembers(ctx context.Context) ([]qrdbclus
 }
 
 func (v *qrdbMembershipView) NewMembershipReconfigurer() QRDBMembershipReconfigurer {
-	return v.c.NewMembershipReconfigurer()
+	r := v.c.NewMembershipReconfigurer()
+	if !v.embedded || r == nil {
+		return r
+	}
+	return &systemOnlyMembershipReconfigurer{inner: r}
 }
 
+// systemOnlyMembershipReconfigurer refuses an AddMember or RemoveMember
+// bound to a non-system tenant before the embedded node's Admin servicer
+// sees it, as systemOnlyMembershipStore does for the store. Leader and
+// IsMember carry no context and pass through.
+type systemOnlyMembershipReconfigurer struct{ inner QRDBMembershipReconfigurer }
+
+var _ QRDBMembershipReconfigurer = (*systemOnlyMembershipReconfigurer)(nil)
+
+func (r *systemOnlyMembershipReconfigurer) AddMember(ctx context.Context, shardID, replicaID uint64, raftAddr string) error {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return err
+	}
+	return r.inner.AddMember(ctx, shardID, replicaID, raftAddr)
+}
+
+func (r *systemOnlyMembershipReconfigurer) RemoveMember(ctx context.Context, shardID, replicaID uint64) error {
+	ctx, err := refuseTenantBoundQRDBCall(ctx)
+	if err != nil {
+		return err
+	}
+	return r.inner.RemoveMember(ctx, shardID, replicaID)
+}
+
+func (r *systemOnlyMembershipReconfigurer) Leader(shardID uint64) (uint64, bool, error) {
+	return r.inner.Leader(shardID)
+}
+
+func (r *systemOnlyMembershipReconfigurer) IsMember(shardID, replicaID uint64) (bool, error) {
+	return r.inner.IsMember(shardID, replicaID)
+}
+
+// NewNodeAdvertiser on the embedded path builds the advertiser on a guarded
+// store, rather than forwarding to go-qrdb, whose constructor builds its own
+// unguarded one.
 func (v *qrdbMembershipView) NewNodeAdvertiser(self QRDBRaftMember, cfg QRDBAdvertiseConfig, opts ...QRDBAdvertiseOption) (*QRDBNodeAdvertiser, error) {
-	return v.c.NewNodeAdvertiser(self, cfg, opts...)
+	if !v.embedded {
+		return v.c.NewNodeAdvertiser(self, cfg, opts...)
+	}
+	return qrdbcluster.NewAdvertiser(v.guardStore(v.c.NewMembershipStore()), self, cfg, opts...)
 }
 
 // qrdbClusterSubClient returns the qrdb client the cluster and membership
