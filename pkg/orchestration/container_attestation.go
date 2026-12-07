@@ -418,16 +418,32 @@ func (r *TPMAttestingRuntime) Remove(ctx context.Context, containerID string) er
 	if err := r.ContainerRuntime.Remove(ctx, containerID); err != nil {
 		return err
 	}
+	r.forgetLaunch(ctx, containerID, "")
+	return nil
+}
+
+// forgetLaunch drops the launch binding of containerID and saves the
+// bindings when one was dropped. A nonempty chain forgets the binding only
+// while it is still that launch's, so the late exit of an earlier container
+// does not drop the binding of a later launch reusing its name.
+func (r *TPMAttestingRuntime) forgetLaunch(ctx context.Context, containerID, chain string) {
+	if containerID == "" {
+		return
+	}
 	r.launchedMu.Lock()
-	_, bound := r.launched[containerID]
-	delete(r.launched, containerID)
+	binding, bound := r.launched[containerID]
+	if bound && chain != "" && binding.Chain != chain {
+		bound = false
+	}
+	if bound {
+		delete(r.launched, containerID)
+	}
 	r.launchedMu.Unlock()
 	if bound {
 		if err := r.saveLaunchBindings(ctx); err != nil {
-			r.logger.Warnf("measured launch: remove %s: %v", containerID, err)
+			r.logger.Warnf("measured launch: forget %s: %v", containerID, err)
 		}
 	}
-	return nil
 }
 
 // RunInteractive performs a measured launch when the spec asks for one,
@@ -441,8 +457,40 @@ func (r *TPMAttestingRuntime) RunInteractive(ctx context.Context, spec *Containe
 	p, err := r.ContainerRuntime.RunInteractive(ctx, spec)
 	if err == nil && p != nil {
 		r.rememberLaunch(ctx, p.ContainerID, entry)
+		r.endBindingWithProcess(ctx, p, entry)
 	}
 	return p, err
+}
+
+// endBindingWithProcess forgets the launch binding of an interactive
+// container when it ends. An interactive container runs with --rm, so a
+// normal exit removes it without Remove; its name can then be reused by
+// another launch, which must not inherit this launch's measured identity.
+// Wait returning, or the owner's Cleanup at teardown, ends the binding.
+func (r *TPMAttestingRuntime) endBindingWithProcess(ctx context.Context, p *InteractiveProcess, entry *MeasurementLogEntry) {
+	if entry == nil || entry.Chain == "" || p.ContainerID == "" {
+		return
+	}
+	containerID, chain := p.ContainerID, entry.Chain
+	saveCtx := context.WithoutCancel(ctx)
+	var once sync.Once
+	forget := func() {
+		once.Do(func() { r.forgetLaunch(saveCtx, containerID, chain) })
+	}
+	if wait := p.Wait; wait != nil {
+		p.Wait = func(waitCtx context.Context) ContainerExit {
+			exit := wait(waitCtx)
+			forget()
+			return exit
+		}
+	}
+	cleanup := p.Cleanup
+	p.Cleanup = func() {
+		forget()
+		if cleanup != nil {
+			cleanup()
+		}
+	}
 }
 
 // prepareLaunch measures the launch and, for a spec that requires a host
@@ -640,6 +688,15 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 			return nil, &AttestationUnavailableError{
 				TrustLevel: spec.TrustLevel,
 				Reason:     "container was not launched measured by this node",
+			}
+		}
+		// A binding names a container, not a launch: once that container
+		// has exited (an interactive one is removed on exit) the name can be
+		// reused, so a container that is not running is not attested.
+		if running, err := r.ContainerRuntime.IsRunning(ctx, containerID); err != nil || !running {
+			return nil, &AttestationUnavailableError{
+				TrustLevel: spec.TrustLevel,
+				Reason:     "the measured container is not running",
 			}
 		}
 	}

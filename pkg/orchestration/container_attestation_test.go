@@ -421,6 +421,8 @@ type recordingRuntime struct {
 	// nextID, when set, is the container ID Run returns instead of
 	// "container-1".
 	nextID string
+	// exited holds the interactive containers whose Wait has returned.
+	exited map[string]bool
 }
 
 func (r *recordingRuntime) Run(_ context.Context, spec *ContainerSpec) (string, error) {
@@ -443,7 +445,27 @@ func (r *recordingRuntime) RunInteractive(_ context.Context, spec *ContainerSpec
 	if r.runErr != nil {
 		return nil, r.runErr
 	}
-	return &InteractiveProcess{ContainerID: "container-1"}, nil
+	id := r.nextID
+	if id == "" {
+		id = "container-1"
+	}
+	if r.exited != nil {
+		delete(r.exited, id)
+	}
+	return &InteractiveProcess{
+		ContainerID: id,
+		// The interactive container runs with --rm: once it exits it is
+		// gone.
+		Wait: func(context.Context) ContainerExit {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.exited == nil {
+				r.exited = make(map[string]bool)
+			}
+			r.exited[id] = true
+			return ContainerExit{Known: true}
+		},
+	}, nil
 }
 
 func (r *recordingRuntime) Stop(context.Context, string) error { return nil }
@@ -458,9 +480,13 @@ func (r *recordingRuntime) Remove(context.Context, string) error { return nil }
 func (r *recordingRuntime) Logs(context.Context, string) (io.ReadCloser, error) {
 	return io.NopCloser(bytes.NewReader(nil)), nil
 }
-func (r *recordingRuntime) IsRunning(context.Context, string) (bool, error) { return true, nil }
-func (r *recordingRuntime) IsAvailable() bool                               { return true }
-func (r *recordingRuntime) Pull(context.Context, string) error              { return nil }
+func (r *recordingRuntime) IsRunning(_ context.Context, id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.exited[id], nil
+}
+func (r *recordingRuntime) IsAvailable() bool                  { return true }
+func (r *recordingRuntime) Pull(context.Context, string) error { return nil }
 
 func (r *recordingRuntime) launchCount() int {
 	r.mu.Lock()
@@ -601,6 +627,63 @@ func TestAttest_LaunchBindingIsAttestedOnlyToItsLaunchingTenant(t *testing.T) {
 	}
 	if _, err := rt.Attest(ctxA, spec, "container-a"); err != nil {
 		t.Fatalf("tenant A attesting its own container: %v", err)
+	}
+}
+
+// TestRunInteractive_ExitedContainerLosesItsBinding checks that an
+// interactive container's measured identity ends when it exits (it runs
+// with --rm, so it is gone without Remove), and that a later launch reusing
+// its name binds only the new launch.
+func TestRunInteractive_ExitedContainerLosesItsBinding(t *testing.T) {
+	spec := measuredTestSpec("legacy")
+	signed, err := LaunchMeasurement(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := make([]byte, sha256.Size)
+	pcr := uint32(MeasurementPCRDefault)
+	once := expectedExtend(zero, signed)
+	rt, base := newAttestingTestRuntimeDigests(t, newFakeHostTPM(), []attestationtest.PCRDigest{
+		{Index: 7, Hash: crypto.SHA256, Value: zero},
+		{Index: pcr, Hash: crypto.SHA256, Value: once},
+		{Index: pcr, Hash: crypto.SHA256, Value: expectedExtend(once, signed)},
+	})
+	base.nextID = "session-1"
+	first, err := rt.RunInteractive(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("RunInteractive: %v", err)
+	}
+	if _, bound := rt.launchedConfig("session-1"); !bound {
+		t.Fatal("the running interactive container has no binding")
+	}
+	first.Wait(t.Context())
+	if _, bound := rt.launchedConfig("session-1"); bound {
+		t.Fatal("the exited interactive container kept its binding")
+	}
+	_, err = rt.Attest(t.Context(), spec, "session-1")
+	var unavailable *AttestationUnavailableError
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("attest of an exited container: err = %v, want AttestationUnavailableError", err)
+	}
+
+	second, err := rt.RunInteractive(t.Context(), spec)
+	if err != nil {
+		t.Fatalf("second RunInteractive: %v", err)
+	}
+	entries := rt.MeasurementLog().Entries()
+	last := entries[len(entries)-1]
+	// The first process's late teardown must not drop the new binding.
+	first.Cleanup()
+	binding, bound := rt.launchedConfig("session-1")
+	if !bound || binding.Chain != last.Chain {
+		t.Fatalf("binding = %+v (bound %v), want the second launch's chain %s", binding, bound, last.Chain)
+	}
+	if _, err := rt.Attest(t.Context(), spec, "session-1"); err != nil {
+		t.Fatalf("attest of the second launch: %v", err)
+	}
+	second.Cleanup()
+	if _, bound := rt.launchedConfig("session-1"); bound {
+		t.Fatal("the second container's teardown kept its binding")
 	}
 }
 

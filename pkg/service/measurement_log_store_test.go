@@ -118,6 +118,12 @@ func (startingRuntime) Run(context.Context, *orchestration.ContainerSpec) (strin
 	return "c1", nil
 }
 
+// IsRunning reports the launched container running: a measured container
+// that is not running is not attested.
+func (startingRuntime) IsRunning(context.Context, string) (bool, error) {
+	return true, nil
+}
+
 // TestMeasuredLaunchRuntime_PersistsTheLog proves the measured-launch
 // runtime writes the node measurement log, the audited allow-unsigned grant
 // included, to the Verifier's go-qrdb store and restores it on restart.
