@@ -743,7 +743,7 @@ const productionTimingEqualizerDigest = "$pbkdf2-sha256$i=600000$sSoZG5u3qQzR+p1
 
 // timingEqualizerDigest is the equalizer this process compares against. It is
 // productionTimingEqualizerDigest in every production binary; only pkg/iam's
-// TestMain replaces it, with a digest at the lowered secretWorkFactor, so the
+// TestMain replaces it, with a digest at the lowered kdfWorkFactor, so the
 // equalizer keeps costing exactly what a real verification costs (#721).
 var timingEqualizerDigest = productionTimingEqualizerDigest
 

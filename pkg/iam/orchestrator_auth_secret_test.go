@@ -77,8 +77,8 @@ func TestHashSecret_ProducesNonInvertibleDigest(t *testing.T) {
 	if parseErr != nil {
 		t.Fatalf("digest is not a PBKDF2 hash: %v", parseErr)
 	}
-	if parsed.iterations != secretWorkFactor {
-		t.Errorf("iterations = %d, want %d", parsed.iterations, secretWorkFactor)
+	if parsed.iterations != kdfWorkFactor {
+		t.Errorf("iterations = %d, want %d", parsed.iterations, kdfWorkFactor)
 	}
 	if len(parsed.salt) != pbkdf2SaltLength {
 		t.Errorf("salt = %d bytes, want %d — FIPS requires at least 128 bits", len(parsed.salt), pbkdf2SaltLength)
@@ -139,12 +139,12 @@ func TestParseSecretHash_RejectsMalformedDigests(t *testing.T) {
 		{"too few fields", "$pbkdf2-sha256$" + fields[2] + "$c2FsdA"},
 		{"no leading delimiter", strings.TrimPrefix(valid, "$")},
 		{"unknown scheme", "$scrypt$" + fields[2] + "$" + fields[3] + "$" + fields[4]},
-		{"missing iteration prefix", "$pbkdf2-sha256$" + strconv.Itoa(secretWorkFactor) + "$" + fields[3] + "$" + fields[4]},
+		{"missing iteration prefix", "$pbkdf2-sha256$" + strconv.Itoa(kdfWorkFactor) + "$" + fields[3] + "$" + fields[4]},
 		{"non-numeric iterations", "$pbkdf2-sha256$i=many$" + fields[3] + "$" + fields[4]},
 		{"zero iterations", "$pbkdf2-sha256$i=0$" + fields[3] + "$" + fields[4]},
 		{"negative iterations", "$pbkdf2-sha256$i=-1$" + fields[3] + "$" + fields[4]},
-		{"iterations above the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(secretWorkFactor+1) + "$" + fields[3] + "$" + fields[4]},
-		{"iterations below the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(secretWorkFactor-1) + "$" + fields[3] + "$" + fields[4]},
+		{"iterations above the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(kdfWorkFactor+1) + "$" + fields[3] + "$" + fields[4]},
+		{"iterations below the accepted factor", "$pbkdf2-sha256$i=" + strconv.Itoa(kdfWorkFactor-1) + "$" + fields[3] + "$" + fields[4]},
 		{"iterations at MaxInt32", "$pbkdf2-sha256$i=2147483647$" + fields[3] + "$" + fields[4]},
 		{"salt is not base64", "$pbkdf2-sha256$" + fields[2] + "$!!!!$" + fields[4]},
 		{"salt below 128 bits", "$pbkdf2-sha256$" + fields[2] + "$c2hvcnQ$" + fields[4]},
@@ -186,11 +186,11 @@ func TestCompareSecretHash_RejectsEveryWorkFactorButTheAccepted(t *testing.T) {
 
 	salt := []byte("sixteen-byte-slt")
 
-	// The neighbours of the accepted factor are relative to secretWorkFactor
+	// The neighbours of the accepted factor are relative to kdfWorkFactor
 	// (lowered in this test binary, #721); pbkdf2Iterations itself is only a
 	// non-accepted factor here, which the production-side check in
 	// secret_kdf_workfactor_test.go mirrors.
-	for _, iterations := range []int{1, secretWorkFactor - 1, secretWorkFactor + 1, 10 * secretWorkFactor} {
+	for _, iterations := range []int{1, kdfWorkFactor - 1, kdfWorkFactor + 1, 10 * kdfWorkFactor} {
 		key, err := pbkdf2.Key(sha256.New, secret, salt, iterations, pbkdf2KeyLength)
 		if err != nil {
 			t.Fatalf("i=%d: unexpected error: %v", iterations, err)
@@ -1227,9 +1227,9 @@ func TestAuthenticateServiceAccount_CostsTheSameWhateverTheStoredState(t *testin
 			t.Errorf("%s: compared against a value that is not a digest: %v", tc.name, parseErr)
 			continue
 		}
-		if digest.iterations != secretWorkFactor {
+		if digest.iterations != kdfWorkFactor {
 			t.Errorf("%s: compared at %d iterations, want %d — this attempt costs a different amount than an unknown client ID",
-				tc.name, digest.iterations, secretWorkFactor)
+				tc.name, digest.iterations, kdfWorkFactor)
 		}
 	}
 }
@@ -1244,9 +1244,9 @@ func TestTimingEqualizerDigest_MatchesCurrentParameters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("equalizer digest is not a PBKDF2 hash: %v", err)
 	}
-	if digest.iterations != secretWorkFactor {
+	if digest.iterations != kdfWorkFactor {
 		t.Errorf("equalizer iterations = %d, want %d — it must cost the same as a real verification",
-			digest.iterations, secretWorkFactor)
+			digest.iterations, kdfWorkFactor)
 	}
 	if len(digest.salt) != pbkdf2SaltLength {
 		t.Errorf("equalizer salt = %d bytes, want %d", len(digest.salt), pbkdf2SaltLength)
