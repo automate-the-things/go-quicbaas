@@ -91,10 +91,6 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_put":               {"kv", "put"},
 	"qrdb_delete":            {"kv", "delete"},
 
-	// KV conditional writes, in the keyspace qrdb_put writes.
-	"quicbaas_kv_compare_and_swap": {"kv", "put"},
-	"quicbaas_kv_put_if_absent":    {"kv", "put"},
-
 	// The quicbaas_kv_* names of the same entity tools (addKVEntityTool): a
 	// full node serves them in place of the qrdb_* names go-qrdb owns there
 	// (CA ruling 574). quicbaas_kv_list answers every entity's Data, so it

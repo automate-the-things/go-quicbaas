@@ -140,20 +140,6 @@ func (m *mockQuicBaaS) Put(ctx context.Context, req *service.PutRequest) (*servi
 	return &service.PutResponse{ID: req.ID, Version: 1}, nil
 }
 
-func (m *mockQuicBaaS) CompareAndSwap(ctx context.Context, req *service.CompareAndSwapRequest) (*service.ConditionalPutResponse, error) {
-	if m.compareAndSwapFunc != nil {
-		return m.compareAndSwapFunc(ctx, req)
-	}
-	return &service.ConditionalPutResponse{}, nil
-}
-
-func (m *mockQuicBaaS) PutIfAbsent(ctx context.Context, req *service.PutIfAbsentRequest) (*service.ConditionalPutResponse, error) {
-	if m.putIfAbsentFunc != nil {
-		return m.putIfAbsentFunc(ctx, req)
-	}
-	return &service.ConditionalPutResponse{}, nil
-}
-
 func (m *mockQuicBaaS) Get(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error) {
 	if m.getFunc != nil {
 		return m.getFunc(ctx, req)
