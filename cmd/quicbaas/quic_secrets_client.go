@@ -38,7 +38,8 @@ const alpnHTTP3 = "h3"
 // delegates every method to pkg/api/rest.RESTClient — the same REST-dialect
 // client the "rest" CLI transport uses — so request/response encoding, error
 // decoding, and endpoint mapping are shared verbatim. Only the http.Client's
-// RoundTripper differs: HTTP/3 over QUIC instead of HTTP/1.1 or HTTP/2.
+// RoundTripper differs: HTTP/3 over QUIC instead of HTTP/1.1 or HTTP/2, and it
+// sends the stored session token as a bearer token, like the SDK path does.
 type QUICSecretsClient struct {
 	client *rest.RESTClient
 }
@@ -105,6 +106,8 @@ func (c *QUICSecretsClient) Close() error {
 // is the CLI-layer mirror of sdk/go/transport/quic: rather than maintaining a
 // separate opcode wire protocol, every QUIC-transport CLI client shares this
 // one REST-dialect request/response encoder, changing only the RoundTripper.
+// The RoundTripper sends the stored session token as a bearer
+// Authorization header, as the SDK path does with WithAuthToken.
 func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 	level := logLevel
 	if level == "" {
@@ -137,8 +140,11 @@ func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 	}
 
 	httpClient := &http.Client{
-		Transport: &http3.Transport{TLSClientConfig: tlsCfg},
-		Timeout:   globalTimeout,
+		Transport: &bearerRoundTripper{
+			base:  &http3.Transport{TLSClientConfig: tlsCfg},
+			token: loadStoredAuthToken(),
+		},
+		Timeout: globalTimeout,
 	}
 
 	restClient, err := rest.NewRESTClient(quicBaseURL(address), log, rest.WithHTTPClient(httpClient))
@@ -148,6 +154,33 @@ func newQUICRESTClient(component string) (*rest.RESTClient, error) {
 	}
 
 	return restClient, nil
+}
+
+// bearerRoundTripper sets "Authorization: Bearer <token>" on each request
+// that has none, so the QUIC REST client authenticates with the stored
+// session token. pkg/api/rest.RESTClient never sets Authorization itself.
+type bearerRoundTripper struct {
+	base  http.RoundTripper
+	token string
+}
+
+// RoundTrip clones req and adds the bearer header when a token is set and
+// req carries no Authorization header; otherwise req passes through as is.
+func (b *bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if b.token == "" || req.Header.Get("Authorization") != "" {
+		return b.base.RoundTrip(req)
+	}
+	authed := req.Clone(req.Context())
+	authed.Header.Set("Authorization", "Bearer "+b.token)
+	return b.base.RoundTrip(authed)
+}
+
+// CloseIdleConnections forwards to the base transport so http.Client's
+// CloseIdleConnections still reaches the HTTP/3 transport behind the wrapper.
+func (b *bearerRoundTripper) CloseIdleConnections() {
+	if c, ok := b.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
 }
 
 // quicBaseURL builds an https:// base URL from a bare host:port address.
