@@ -20,13 +20,11 @@ import (
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/x509"
-	stderrors "errors"
+	"fmt"
 	"io"
 	"strconv"
-	"sync"
 
 	sdkcrypto "github.com/jeremyhahn/go-quicbaas/sdk/go/client/crypto"
-	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/service"
 )
 
@@ -180,14 +178,15 @@ func (e *ErrSignatureVerification) Unwrap() error { return e.Err }
 // for TLS, x509 certificate signing, and other cryptographic operations
 // that accept a crypto.Signer.
 //
-// An RSA-PSS signature is checked with the public key of the key version
-// that made it, so the signer keeps working after the key is rotated, and
-// Public() follows the key's current version once a rotation is seen.
+// The signer is bound to one public key and key version, set once by
+// NewQuicBaaSSigner and never replaced, so Public() never changes under a
+// caller (a TLS or X.509 stack) that captured it. Every RSA and ECDSA
+// signature is verified against that key before it is returned, and a
+// reply made by another key version (after a rotation) is refused: build a
+// new signer to use the rotated key.
 type QuicBaaSSigner struct {
-	client Client
-	keyID  string
-
-	mu        sync.RWMutex
+	client    Client
+	keyID     string
 	publicKey crypto.PublicKey
 	version   int
 }
@@ -212,8 +211,6 @@ func NewQuicBaaSSigner(client Client, keyID string) (*QuicBaaSSigner, error) {
 
 // Public returns the public key associated with this signer.
 func (s *QuicBaaSSigner) Public() crypto.PublicKey {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	return s.publicKey
 }
 
@@ -222,16 +219,12 @@ func (s *QuicBaaSSigner) Public() crypto.PublicKey {
 // remotely by the QuicBaaS server. The opts parameter is used to determine
 // the hash algorithm that was applied to produce the digest.
 //
-// An RSA-PSS signature is verified before it is returned, with the public
-// key of the key version the service says signed it. When that version is
-// newer than the cached one (the key was rotated), the signer caches it, so
-// Public() matches what the signer now signs with.
+// The reply must come from the bound key version (a reply naming another
+// version is refused) and its signature must verify under the bound public
+// key: RSA-PSS with the requested salt rule, PKCS#1 v1.5 for other RSA
+// options, ASN.1 ECDSA for an ECDSA key. Other key types are returned as is.
 func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	s.mu.RLock()
-	pub, version := s.publicKey, s.version
-	s.mu.RUnlock()
-
-	req, err := signRequestForOpts(s.keyID, pub, digest, opts)
+	req, err := signRequestForOpts(s.keyID, s.publicKey, digest, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -240,41 +233,24 @@ func (s *QuicBaaSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts
 	if err != nil {
 		return nil, &ErrSignerSign{KeyID: s.keyID, Err: err}
 	}
-
-	// An RSA-PSS signature is checked against the key version that made it
-	// before it is returned, with the same salt rule the request asked for.
-	pss, ok := opts.(*rsa.PSSOptions)
-	if !ok {
-		return resp.Signature, nil
+	if resp.KeyVersion != 0 && resp.KeyVersion != s.version {
+		return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: fmt.Errorf("signed by key version %d, signer is bound to version %d", resp.KeyVersion, s.version)}
 	}
-	rsaPub, ok := pub.(*rsa.PublicKey)
-	if !ok {
-		return resp.Signature, nil
-	}
-	fetched := false
-	if resp.KeyVersion > 0 && resp.KeyVersion != version {
-		versionPub, err := fetchPublicKeyVersion(s.client, s.keyID, resp.KeyVersion)
-		if err != nil {
-			return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: err}
+	switch pub := s.publicKey.(type) {
+	case *rsa.PublicKey:
+		if pss, ok := opts.(*rsa.PSSOptions); ok {
+			verifyOpts := &rsa.PSSOptions{SaltLength: pss.SaltLength, Hash: pss.HashFunc()}
+			err = rsa.VerifyPSS(pub, pss.HashFunc(), digest, resp.Signature, verifyOpts)
+		} else {
+			err = rsa.VerifyPKCS1v15(pub, opts.HashFunc(), digest, resp.Signature)
 		}
-		rsaPub, ok = versionPub.(*rsa.PublicKey)
-		if !ok {
-			return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: &ErrUnsupportedKeyType{KeyID: s.keyID, KeyType: publicKeyTypeName(versionPub)}}
+	case *ecdsa.PublicKey:
+		if !ecdsa.VerifyASN1(pub, digest, resp.Signature) {
+			err = fmt.Errorf("ECDSA signature does not verify under the signer's public key")
 		}
-		fetched = true
 	}
-	verifyOpts := &rsa.PSSOptions{SaltLength: pss.SaltLength, Hash: pss.HashFunc()}
-	if err := rsa.VerifyPSS(rsaPub, pss.HashFunc(), digest, resp.Signature, verifyOpts); err != nil {
+	if err != nil {
 		return nil, &ErrSignatureVerification{KeyID: s.keyID, Err: err}
-	}
-	if fetched && resp.KeyVersion > version {
-		// A rotation moved the key forward; an older version never replaces
-		// the cached one.
-		s.mu.Lock()
-		if resp.KeyVersion > s.version {
-			s.publicKey, s.version = rsaPub, resp.KeyVersion
-		}
-		s.mu.Unlock()
 	}
 	return resp.Signature, nil
 }
@@ -388,28 +364,6 @@ func fetchPublicKey(client Client, keyID string) (crypto.PublicKey, error) {
 		return nil, &ErrParsePublicKey{KeyID: keyID, Err: err}
 	}
 
-	return parsed, nil
-}
-
-// errNoPublicKeyVersions is returned when the KMS client cannot fetch the
-// public key of a specific key version.
-var errNoPublicKeyVersions = stderrors.New("kms client does not fetch public key versions")
-
-// fetchPublicKeyVersion retrieves and parses the public key of one version
-// of keyID.
-func fetchPublicKeyVersion(client Client, keyID string, version int) (crypto.PublicKey, error) {
-	getter, ok := client.Security().KMS().(kms.PublicKeyVersionGetter)
-	if !ok {
-		return nil, errNoPublicKeyVersions
-	}
-	resp, err := getter.GetPublicKeyVersion(context.Background(), keyID, version)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := x509.ParsePKIXPublicKey(resp.PublicKey)
-	if err != nil {
-		return nil, &ErrParsePublicKey{KeyID: keyID, Err: err}
-	}
 	return parsed, nil
 }
 

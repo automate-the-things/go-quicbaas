@@ -343,9 +343,8 @@ func TestQuicBaaSSigner_PSSAfterRotation(t *testing.T) {
 		t.Fatalf("NewQuicBaaSSigner: %v", err)
 	}
 
-	var sig1 []byte
 	t.Run("before rotation", func(t *testing.T) {
-		sig1, err = s.Sign(rand.Reader, d1[:], opts)
+		sig1, err := s.Sign(rand.Reader, d1[:], opts)
 		if err != nil {
 			t.Fatalf("Sign: %v", err)
 		}
@@ -357,72 +356,73 @@ func TestQuicBaaSSigner_PSSAfterRotation(t *testing.T) {
 		}
 	})
 
-	t.Run("after rotation", func(t *testing.T) {
+	t.Run("version-2 reply refused, Public unchanged", func(t *testing.T) {
 		fake.rotate()
-		sig2, err := s.Sign(rand.Reader, d2[:], opts)
-		if err != nil {
-			t.Fatalf("Sign after rotation: %v", err)
+		var verr *ErrSignatureVerification
+		if sig, err := s.Sign(rand.Reader, d2[:], opts); sig != nil || !errors.As(err, &verr) {
+			t.Fatalf("version-2 reply: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
 		}
-		if err := rsa.VerifyPSS(fake.pub(2), crypto.SHA256, d2[:], sig2, opts); err != nil {
-			t.Fatalf("v2 signature does not verify with v2: %v", err)
-		}
-		if rsa.VerifyPSS(fake.pub(1), crypto.SHA256, d2[:], sig2, opts) == nil {
-			t.Fatal("v2 signature verifies with v1")
-		}
-		if !fake.pub(2).Equal(s.Public()) {
-			t.Fatal("Public() is not v2 after rotation")
-		}
-		if _, err := s.Sign(rand.Reader, d2[:], opts); err != nil {
-			t.Fatalf("second Sign after rotation: %v", err)
+		if !fake.pub(1).Equal(s.Public()) {
+			t.Fatal("Public() moved after a version-2 reply")
 		}
 	})
 
-	t.Run("old signature verifies with old version", func(t *testing.T) {
-		if err := rsa.VerifyPSS(fake.pub(1), crypto.SHA256, d1[:], sig1, opts); err != nil {
-			t.Fatalf("v1 signature no longer verifies with v1: %v", err)
-		}
-		resp, err := rotatingKMS{rotatingKMSBase{f: fake}}.GetPublicKeyVersion(context.Background(), "k", 1)
-		if err != nil {
-			t.Fatalf("GetPublicKeyVersion(1): %v", err)
-		}
-		got, err := x509.ParsePKIXPublicKey(resp.PublicKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !fake.pub(1).Equal(got) {
-			t.Fatal("GetPublicKeyVersion(1) is not v1")
-		}
-	})
-
-	t.Run("fail closed", func(t *testing.T) {
+	t.Run("signature by another key refused", func(t *testing.T) {
 		forged := newRotatingKMSClient(t)
 		fs, err := NewQuicBaaSSigner(forged, "k")
 		if err != nil {
 			t.Fatal(err)
 		}
-		forged.rotate()
-		v1sig, err := rsa.SignPSS(rand.Reader, forged.keys[0], crypto.SHA256, d2[:], opts)
+		other, err := rsa.GenerateKey(rand.Reader, 2048)
 		if err != nil {
 			t.Fatal(err)
 		}
-		forged.forgeSig = v1sig
+		forged.forgeSig, err = rsa.SignPSS(rand.Reader, other, crypto.SHA256, d2[:], opts)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var verr *ErrSignatureVerification
 		if sig, err := fs.Sign(rand.Reader, d2[:], opts); sig != nil || !errors.As(err, &verr) {
-			t.Fatalf("v1 signature labelled v2: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
+			t.Fatalf("foreign signature: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
 		}
-		if !forged.pub(1).Equal(fs.Public()) {
-			t.Fatal("a refused signature moved Public()")
-		}
+	})
+}
 
-		plain := newRotatingKMSClient(t)
-		ps, err := NewQuicBaaSSigner(plain, "k")
+func TestQuicBaaSSigner_PKCS1v15Verified(t *testing.T) {
+	digest := sha256.Sum256([]byte("pkcs1v15"))
+	fake := newRotatingKMSClient(t)
+	s, err := NewQuicBaaSSigner(fake, "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("signature by the bound key returned", func(t *testing.T) {
+		good, err := rsa.SignPKCS1v15(rand.Reader, fake.keys[0], crypto.SHA256, digest[:])
 		if err != nil {
 			t.Fatal(err)
 		}
-		plain.noVersions = true
-		plain.rotate()
-		if sig, err := ps.Sign(rand.Reader, d2[:], opts); sig != nil || !errors.As(err, &verr) {
-			t.Fatalf("KMS without versions: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
+		fake.forgeSig = good
+		sig, err := s.Sign(rand.Reader, digest[:], crypto.SHA256)
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		if string(sig) != string(good) {
+			t.Fatal("returned signature differs from the reply")
+		}
+	})
+
+	t.Run("signature not made by the bound key refused", func(t *testing.T) {
+		other, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake.forgeSig, err = rsa.SignPKCS1v15(rand.Reader, other, crypto.SHA256, digest[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var verr *ErrSignatureVerification
+		if sig, err := s.Sign(rand.Reader, digest[:], crypto.SHA256); sig != nil || !errors.As(err, &verr) {
+			t.Fatalf("foreign PKCS#1 v1.5 signature: got sig=%v err=%v, want ErrSignatureVerification", sig != nil, err)
 		}
 	})
 }
