@@ -34,6 +34,10 @@ const (
 	Delete
 	Quotas
 	Seal
+	// TenantRecord reads or updates the tenant's catalog record (its name,
+	// status and settings) in the system catalog: the tenant as a resource,
+	// none of the data inside it.
+	TenantRecord
 )
 
 // OwnerProbe reports whether tenantID has an active owner: at least one
@@ -48,7 +52,7 @@ type OwnerProbe func(ctx context.Context, tenantID string) (bool, error)
 // and after an owner exists.
 func SystemReach(op Operation, hasActiveOwner bool) bool {
 	switch op {
-	case TenantCreate, Suspend, Resume, Delete, Quotas, Seal:
+	case TenantCreate, Suspend, Resume, Delete, Quotas, Seal, TenantRecord:
 		return true
 	case FirstOwnerInvite:
 		return !hasActiveOwner
