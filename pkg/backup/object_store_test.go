@@ -26,6 +26,7 @@ import (
 
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage/memory"
 )
 
@@ -36,7 +37,7 @@ func newLocalObjectStore(t *testing.T) ObjectStore {
 		StorageConfig:  map[string]string{"path": t.TempDir()},
 	})
 	require.NoError(t, err)
-	require.IsType(t, &qrdbObjectStore{}, store)
+	require.IsType(t, &objectstore.QrdbStore{}, store)
 	t.Cleanup(func() { _ = store.(io.Closer).Close() })
 	return store
 }
@@ -183,7 +184,7 @@ func TestBackupManager_LocalBackendThroughQRDB(t *testing.T) {
 
 	manager, err := NewBackupManager(config, memStorage, &mockRaftNode{shardCount: 1}, log)
 	require.NoError(t, err)
-	require.IsType(t, &qrdbObjectStore{}, manager.backend)
+	require.IsType(t, &objectstore.QrdbStore{}, manager.backend)
 	t.Cleanup(func() { _ = manager.backend.(io.Closer).Close() })
 
 	ctx := context.Background()
