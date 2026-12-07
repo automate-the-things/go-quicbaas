@@ -928,7 +928,7 @@ func (s *SDLCService) onboardAndRecord(ctx context.Context, tenantID string, bin
 		return nil, err
 	}
 	if binding.ProvisionedWebhookURL != before {
-		if err := s.store.PutBinding(ctx, tenantID, binding); err != nil {
+		if _, err := s.store.PutBinding(ctx, tenantID, binding); err != nil {
 			return nil, err
 		}
 	}
