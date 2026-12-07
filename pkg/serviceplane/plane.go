@@ -478,56 +478,124 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := p.grants[GrantName]
-	if g == nil {
-		return nil, nil
-	}
 	var out []*Service
 	var errs []error
 	for _, svc := range all {
-		prior := svc.Grants[GrantName]
-		if svc.State != StateRunning || prior == "" {
+		if svc.State != StateRunning {
 			continue
 		}
-		// The manifest the service was granted with: a rollout's active
-		// slot carries its own.
-		m := &svc.Manifest
-		if svc.Slot != "" {
-			if rel, ok := svc.Slots[svc.Slot]; ok {
-				m = &rel.Manifest
-			}
-		}
-		ref, err := g.Grant(WithEndpoint(WithSlot(ctx, svc.Slot), svc.Endpoint), m, prior)
+		next, err := p.renew(ctx, svc)
 		if err != nil {
+			errs = append(errs, err)
+		}
+		if next != nil {
+			out = append(out, next)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// renewed are the grants the recovery tick renews on a running service, in
+// grant order: the SVID first, then the TLS leaf, then the role's
+// certificate binding to the (possibly renewed) SVID, then the name. Each
+// grant keeps a credential that is not yet due and issues its successor
+// otherwise.
+var renewed = []GrantKind{GrantIdentity, GrantCertificate, GrantRBAC, GrantName}
+
+// CredentialRefresher is implemented by a Launcher that hands renewed
+// credentials (the SVID, its key and the TLS leaf) to a running instance.
+type CredentialRefresher interface {
+	Refresh(ctx context.Context, svc *Service) error
+}
+
+// renew renews svc's held grants before they expire, delivers renewed
+// credentials to the running instance and records the new references. It
+// returns the updated record, or nil when nothing changed.
+func (p *Plane) renew(ctx context.Context, svc *Service) (*Service, error) {
+	// The manifest the service was granted with: a rollout's active slot
+	// carries its own.
+	m := &svc.Manifest
+	if svc.Slot != "" {
+		if rel, ok := svc.Slots[svc.Slot]; ok {
+			m = &rel.Manifest
+		}
+	}
+	gctx := WithEndpoint(WithSlot(ctx, svc.Slot), svc.Endpoint)
+	refs := make(map[GrantKind]string, len(renewed))
+	var errs []error
+	for _, k := range renewed {
+		g, prior := p.grants[k], svc.Grants[k]
+		if g == nil || prior == "" {
+			continue
+		}
+		ref, err := g.Grant(gctx, m, prior)
+		if err != nil {
+			// A failed renewal keeps the held grant in force; the others
+			// still renew.
 			errs = append(errs, p.fail("renew", svc, ErrGrant, err))
 			continue
 		}
-		if ref == prior {
-			continue
+		if ref != prior {
+			refs[k] = ref
 		}
-		cur, err := p.store.load(ctx, "renew", svc.Tenant, svc.Name)
-		if err != nil || cur.svc.State != StateRunning || cur.svc.Grants[GrantName] != prior {
-			// Another verb owns the record now: best effort.
-			_ = g.Revoke(ctx, m, ref)
-			continue
-		}
-		next := *cur.svc
-		next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
-		for k, r := range cur.svc.Grants {
-			next.Grants[k] = r
-		}
-		next.Grants[GrantName] = ref
-		next.UpdatedAt = p.now()
-		if _, err := p.store.swap(ctx, "renew", cur, &next); err != nil {
-			_ = g.Revoke(ctx, m, ref)
-			if !errors.Is(err, ErrConflict) {
-				errs = append(errs, err)
-			}
-			continue
-		}
-		out = append(out, &next)
 	}
-	return out, errors.Join(errs...)
+	if len(refs) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	// A renewed SVID or TLS leaf replaced the stored one and its prior is
+	// revoked: the running instance gets the successor now.
+	_, newID := refs[GrantIdentity]
+	_, newLeaf := refs[GrantCertificate]
+	if newID || newLeaf {
+		if r, ok := p.launcher.(CredentialRefresher); ok {
+			if err := r.Refresh(ctx, svc); err != nil {
+				errs = append(errs, p.fail("renew", svc, ErrGrant, fmt.Errorf("deliver renewed credentials: %w", err)))
+			}
+		} else {
+			errs = append(errs, p.fail("renew", svc, ErrGrant, errors.New("deliver renewed credentials: the launcher cannot refresh a running instance")))
+		}
+	}
+	// dropName revokes a name registered by this renewal that the record
+	// will not carry. Renewed credentials stay: they are the stored ones,
+	// and the next grant against the record's references replaces them.
+	dropName := func() {
+		if ref, ok := refs[GrantName]; ok {
+			_ = p.grants[GrantName].Revoke(ctx, m, ref)
+		}
+	}
+	cur, err := p.store.load(ctx, "renew", svc.Tenant, svc.Name)
+	if err != nil {
+		dropName()
+		return nil, errors.Join(append(errs, err)...)
+	}
+	if cur.svc.State != StateRunning {
+		// Another verb owns the record now: best effort.
+		dropName()
+		return nil, errors.Join(errs...)
+	}
+	for k := range refs {
+		if cur.svc.Grants[k] != svc.Grants[k] {
+			dropName()
+			return nil, errors.Join(errs...)
+		}
+	}
+	next := *cur.svc
+	next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
+	for k, r := range cur.svc.Grants {
+		next.Grants[k] = r
+	}
+	for k, r := range refs {
+		next.Grants[k] = r
+	}
+	next.UpdatedAt = p.now()
+	if _, err := p.store.swap(ctx, "renew", cur, &next); err != nil {
+		dropName()
+		if !errors.Is(err, ErrConflict) {
+			errs = append(errs, err)
+		}
+		return nil, errors.Join(errs...)
+	}
+	return &next, errors.Join(errs...)
 }
 
 func (p *Plane) relaunch(ctx context.Context, verb Verb, tenant, name string, restart bool) (*Service, error) {

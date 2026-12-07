@@ -38,6 +38,27 @@ type Launcher struct {
 	serving map[string]string
 	// at is the version each published endpoint serves.
 	at map[string]string
+	// refreshed lists tenant/name of each credential refresh delivered.
+	refreshed []string
+}
+
+// Refresh records that renewed credentials were delivered to svc's running
+// instance.
+func (l *Launcher) Refresh(_ context.Context, svc *serviceplane.Service) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fail != nil {
+		return l.fail
+	}
+	l.refreshed = append(l.refreshed, svc.Tenant+"/"+svc.Name)
+	return nil
+}
+
+// Refreshed lists tenant/name of each credential refresh delivered.
+func (l *Launcher) Refreshed() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.refreshed...)
 }
 
 // Endpoint is the endpoint the Launcher publishes an instance at.

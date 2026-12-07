@@ -1366,6 +1366,52 @@ func TestIdentity_KeepsALoadableKeyPair(t *testing.T) {
 
 // onceRoles fails the next role assignment once, then binds as the wrapped
 // binder does.
+func TestPlane_RenewCredentialsBeforeExpiryAndDeliverThem(t *testing.T) {
+	e := newEnv(t)
+	id, ok := e.grant(serviceplane.GrantIdentity).(*Identity)
+	require.True(t, ok)
+	leaf, ok := e.grant(serviceplane.GrantCertificate).(*Certificate)
+	require.True(t, ok)
+	rt := serviceplanetest.NewRuntime(t)
+	rt.Grants = e.grants
+	plane := rt.Plane(t)
+	ctx := context.Background()
+
+	_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+	require.NoError(t, err)
+	before, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+
+	// Nothing is due: the tick renews nothing and delivers nothing.
+	renewed, err := plane.RenewNames(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, renewed)
+	assert.Empty(t, rt.Launcher.Refreshed())
+
+	// Three quarters of the way to expiry the SVID and the leaf are due.
+	tlsLeaf, err := storedCert(tenantCtx(ctx, &before.Manifest), e.secrets, tlsPath(&before.Manifest))
+	require.NoError(t, err)
+	id.Now = func() time.Time { return held.NotAfter.Add(-held.NotAfter.Sub(held.NotBefore) / 4) }
+	leaf.Now = func() time.Time { return tlsLeaf.NotAfter.Add(-tlsLeaf.NotAfter.Sub(tlsLeaf.NotBefore) / 4) }
+	renewed, err = plane.RenewNames(ctx)
+	require.NoError(t, err)
+	require.Len(t, renewed, 1)
+
+	after, err := plane.Get(ctx, "acme", "web")
+	require.NoError(t, err)
+	kept := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	require.NotEqual(t, held.SerialNumber, kept.SerialNumber, "the SVID is renewed")
+	assert.True(t, e.revoked(t, held), "the prior SVID is revoked")
+	assert.Equal(t, after.Grants[serviceplane.GrantIdentity], renewed[0].Grants[serviceplane.GrantIdentity])
+	assert.NotEqual(t, before.Grants[serviceplane.GrantIdentity], after.Grants[serviceplane.GrantIdentity])
+	assert.NotEqual(t, before.Grants[serviceplane.GrantCertificate], after.Grants[serviceplane.GrantCertificate], "the TLS leaf is renewed")
+	bound := e.roles.svids["acme|"+SPIFFEID(trustDomain, &after.Manifest)]
+	require.NotNil(t, bound)
+	assert.Equal(t, kept.SerialNumber, bound.SerialNumber, "the role's certificate binding follows the renewed SVID")
+	assert.Equal(t, []string{"acme/web"}, rt.Launcher.Refreshed(), "the running instance gets the renewed credentials")
+}
+
 type onceRoles struct {
 	RoleBinder
 	mu  sync.Mutex
