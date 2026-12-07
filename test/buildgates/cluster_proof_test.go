@@ -336,8 +336,12 @@ func TestClusterConfigEnablesFixturePIVLogin(t *testing.T) {
 	if got := piv["enabled"]; got != true {
 		t.Errorf("iam.piv_login.enabled = %v, want true", got)
 	}
-	if got := piv["ca_file"]; got != "/etc/quicbaas/certs/ca.crt" {
-		t.Errorf("iam.piv_login.ca_file = %v, want /etc/quicbaas/certs/ca.crt", got)
+	security, ok := config["security"].(map[string]any)
+	if !ok {
+		t.Fatalf("quicbaas-cluster.yaml has no security block")
+	}
+	if got := security["tls_ca_file"]; got != "/etc/quicbaas/certs/ca.crt" {
+		t.Errorf("security.tls_ca_file = %v, want /etc/quicbaas/certs/ca.crt", got)
 	}
 	if got := piv["allow_unattested"]; got != true {
 		t.Errorf("iam.piv_login.allow_unattested = %v, want true", got)
