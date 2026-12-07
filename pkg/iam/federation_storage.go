@@ -80,9 +80,10 @@ type providerIncarnationStore interface {
 
 // providerReplacedError reports that the stored provider is no longer the
 // incarnation the caller read: it was deleted and registered again.
-func providerReplacedError() error {
+func providerReplacedError(providerID string) error {
 	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.delete",
-		Err: &IAMMessageError{Message: "the provider was replaced by a provider registered again under its ID"}}
+		Err: &ProviderChangedError{ProviderID: providerID,
+			Cause: &IAMMessageError{Message: "the provider was replaced by a provider registered again under its ID"}}}
 }
 
 // FederationStorage manages federated identity links.
@@ -296,7 +297,7 @@ func (m *MemoryProviderStorage) SetProviderDeletePendingIf(_ context.Context, te
 		return ErrProviderNotFound
 	}
 	if !created.IsZero() && !stored.Created.Equal(created) {
-		return providerReplacedError()
+		return providerReplacedError(providerID)
 	}
 	p := *stored
 	p.DeletePending = pending
@@ -347,7 +348,7 @@ func (m *MemoryProviderStorage) DeleteProviderIf(_ context.Context, tenantID, pr
 		return ErrProviderNotFound
 	}
 	if !created.IsZero() && !provider.Created.Equal(created) {
-		return providerReplacedError()
+		return providerReplacedError(providerID)
 	}
 
 	nameKey := makeKey(tenantID, provider.Name)

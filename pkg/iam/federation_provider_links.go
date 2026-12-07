@@ -69,7 +69,7 @@ func (m *DefaultFederationManager) deleteProviderRecord(ctx context.Context, pro
 		return err
 	}
 	if stored == nil || !stored.Created.Equal(provider.Created) {
-		return providerReplacedError()
+		return providerReplacedError(provider.ID)
 	}
 	return m.providerStorage.DeleteProvider(ctx, provider.TenantID, provider.ID)
 }

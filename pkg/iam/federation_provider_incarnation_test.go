@@ -195,14 +195,18 @@ func TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives(t *testing.T) {
 	err = mgr.createLinkForCurrentProvider(ctx, "acme", cur, "test", &FederatedIdentity{
 		ID: "l-new", UserID: 10, TenantID: "acme", ProviderID: "p", ExternalID: "ext-1", Created: now, Updated: now,
 	})
-	require.Error(t, err, "the login must not bind over another tenant's link")
+	// Links are keyed by tenant (#2882): the login's link is acme's own and
+	// does not bind over the other tenant's link, which shares no key with it.
+	require.NoError(t, err, "the login links in its own tenant")
 
 	got, err := links.GetLink(ctx, "l-other")
 	require.NoError(t, err, "another tenant's link must survive the stale-link cleanup")
 	assert.Equal(t, "other", got.TenantID)
 	assert.Equal(t, uint64(7), got.UserID)
-	_, err = links.GetLink(ctx, "l-new")
-	require.ErrorIs(t, err, ErrLinkNotFound)
+	assert.True(t, got.ProviderCreated.Equal(cur.Created.Add(-time.Hour)), "another tenant's link is left as it was")
+	created, err := links.GetLink(ctx, "l-new")
+	require.NoError(t, err)
+	assert.Equal(t, "acme", created.TenantID)
 }
 
 // A user's link of a deleted incarnation of the provider does not count as a
