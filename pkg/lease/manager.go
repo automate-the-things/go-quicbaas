@@ -133,6 +133,145 @@ type Manager struct {
 	mu        sync.RWMutex
 	closed    bool
 	closeOnce sync.Once
+
+	// expireHook, guarded by mu, runs for each expired lease before the
+	// reaper revokes it.
+	expireHook ExpireHook
+
+	// leaseMu serializes every read-modify-write of a stored lease (renew,
+	// revoke, the reaper's expiry claim), standing in for the compare-and-swap
+	// the KV store does not offer.
+	leaseMu sync.Mutex
+	// reapClaims, guarded by leaseMu, maps a lease ID to the version the
+	// reaper observed when it claimed the lease's expiry. A claimed lease
+	// cannot be renewed, and the reaper destroys it only while the stored
+	// lease still carries that version.
+	reapClaims map[string]leaseVersion
+}
+
+// leaseVersion identifies one written state of a lease. Every renewal moves
+// ExpiresAt and RenewCount and every revocation sets RevokedAt, so two reads
+// with equal versions saw the same lease.
+type leaseVersion struct {
+	expiresAt  int64 // UnixNano: comparable across JSON round trips
+	renewCount int
+	revoked    bool
+}
+
+func versionOf(l *Lease) leaseVersion {
+	return leaseVersion{expiresAt: l.ExpiresAt.UnixNano(), renewCount: l.RenewCount, revoked: l.RevokedAt != nil}
+}
+
+// claimExpiry claims the expiry of the lease the reaper observed in its
+// snapshot. It succeeds only if the stored lease still carries the observed
+// version and is still expired and unrevoked: a lease renewed or revoked
+// after the snapshot is left alone. The caller must releaseExpiryClaim.
+func (m *Manager) claimExpiry(ctx context.Context, op string, observed *Lease) (bool, error) {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+
+	current, err := m.loadLease(ctx, op, observed.LeaseID)
+	if err != nil {
+		if IsLeaseNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if current.RevokedAt != nil || current.State() != LeaseStateExpired ||
+		versionOf(current) != versionOf(observed) {
+		return false, nil
+	}
+	if m.reapClaims == nil {
+		m.reapClaims = make(map[string]leaseVersion)
+	}
+	m.reapClaims[observed.LeaseID] = versionOf(current)
+	return true, nil
+}
+
+// releaseExpiryClaim drops the reaper's claim on a lease.
+func (m *Manager) releaseExpiryClaim(leaseID string) {
+	m.leaseMu.Lock()
+	delete(m.reapClaims, leaseID)
+	m.leaseMu.Unlock()
+}
+
+// revokeClaimed destroys a lease whose expiry the reaper claimed, re-checking
+// under leaseMu that the stored lease still carries the claimed version and
+// is still expired. It reports whether the lease was revoked.
+func (m *Manager) revokeClaimed(ctx context.Context, op, leaseID string) (bool, error) {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+
+	claimed, ok := m.reapClaims[leaseID]
+	if !ok {
+		return false, nil
+	}
+	current, err := m.loadLease(ctx, op, leaseID)
+	if err != nil {
+		if IsLeaseNotFound(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if versionOf(current) != claimed || current.State() != LeaseStateExpired {
+		return false, nil
+	}
+	if err := m.revokeLocked(ctx, op, leaseID, "expired"); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reapExpiredLease reaps one lease the reaper's snapshot saw expired: it
+// claims the expiry against the observed version, runs the expire hook, and
+// destroys the lease only if it is still the claimed, expired version. It
+// reports whether the lease was revoked.
+func (m *Manager) reapExpiredLease(ctx context.Context, observed *Lease) bool {
+	const op = "Manager.ReapExpired"
+	fields := func(err error) map[string]interface{} {
+		return map[string]interface{}{"lease_id": observed.LeaseID, "error": err}
+	}
+
+	claimed, err := m.claimExpiry(ctx, op, observed)
+	if err != nil {
+		m.logger.WithFields(fields(err)).Warn("Failed to claim expired lease")
+		return false
+	}
+	if !claimed {
+		// Renewed, revoked or removed after the snapshot.
+		return false
+	}
+	defer m.releaseExpiryClaim(observed.LeaseID)
+
+	m.mu.RLock()
+	hook := m.expireHook
+	m.mu.RUnlock()
+	if hook != nil {
+		if err := hook(ctx, observed); err != nil {
+			m.logger.WithFields(fields(err)).Warn("Expire hook failed; lease kept for retry")
+			return false
+		}
+	}
+
+	revoked, err := m.revokeClaimed(ctx, op, observed.LeaseID)
+	if err != nil {
+		m.logger.WithFields(fields(err)).Warn("Failed to revoke expired lease")
+		return false
+	}
+	return revoked
+}
+
+// ExpireHook runs for each expired lease before the reaper revokes it. It
+// tears down what the lease governed. An error leaves the lease active, so
+// the next pass retries it; a nil error lets the revoke proceed.
+type ExpireHook func(ctx context.Context, l *Lease) error
+
+// SetExpireHook sets the hook ReapExpired runs for each expired lease before
+// revoking it. A nil hook clears it.
+func (m *Manager) SetExpireHook(hook ExpireHook) {
+	m.mu.Lock()
+	m.expireHook = hook
+	m.mu.Unlock()
 }
 
 // Compile-time interface satisfaction check.
@@ -348,10 +487,22 @@ func (m *Manager) RenewLease(ctx context.Context, leaseID string, increment time
 		return nil, err
 	}
 
+	// The load, the checks and the store run under leaseMu, so a renewal
+	// cannot interleave with the reaper's expiry claim or its destroy.
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+
 	lease, err := m.loadLease(ctx, "Manager.RenewLease", leaseID)
 	if err != nil {
 		m.metrics.leasesRenewed.With("error").Inc()
 		return nil, err
+	}
+
+	// The reaper has claimed this lease's expiry: it is being destroyed, and
+	// a renewal must not resurrect it.
+	if _, claimed := m.reapClaims[leaseID]; claimed && lease.RevokedAt == nil {
+		m.metrics.leasesRenewed.With("error").Inc()
+		return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
 	}
 
 	// A RENEWAL IS AN AUTHORIZATION DECISION, so it answers in the same
@@ -498,6 +649,13 @@ func (m *Manager) RevokeLease(ctx context.Context, leaseID string) error {
 // revoke is the shared tombstone write behind RevokeLease, RevokePrefix and
 // the expiration reaper, which differ only in what they call the revocation.
 func (m *Manager) revoke(ctx context.Context, op, leaseID, kind string) error {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+	return m.revokeLocked(ctx, op, leaseID, kind)
+}
+
+// revokeLocked is revoke with leaseMu already held.
+func (m *Manager) revokeLocked(ctx context.Context, op, leaseID, kind string) error {
 	lease, err := m.loadLease(ctx, op, leaseID)
 	if err != nil {
 		if IsLeaseNotFound(err) {
@@ -659,15 +817,10 @@ func (m *Manager) ReapExpired(ctx context.Context) (int, int, error) {
 		if lease.State() != LeaseStateExpired {
 			continue
 		}
-		if err := m.revoke(ctx, "Manager.ReapExpired", lease.LeaseID, "expired"); err != nil {
-			m.logger.WithFields(map[string]interface{}{
-				"lease_id": lease.LeaseID,
-				"error":    err,
-			}).Warn("Failed to revoke expired lease")
-			continue
+		if m.reapExpiredLease(ctx, lease) {
+			revoked++
+			m.metrics.leasesExpired.Inc()
 		}
-		revoked++
-		m.metrics.leasesExpired.Inc()
 	}
 
 	if revoked > 0 || purged > 0 {
