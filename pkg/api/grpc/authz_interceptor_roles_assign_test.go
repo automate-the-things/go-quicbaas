@@ -209,6 +209,7 @@ func TestAuthorizeGRPCArguments_UpdateUserEmailOrAuthMethodsRequireTenantsCreate
 	method := iampb.IAMService_UpdateUser_FullMethodName
 	reqs := map[string]*iampb.UpdateUserRequest{
 		"email":                {Email: "new@example.com"},
+		"username":             {Username: "renamed"},
 		"auth methods":         {AuthMethods: &iampb.AuthMethodsUpdate{Values: []string{"password"}}},
 		"auth methods cleared": {AuthMethods: &iampb.AuthMethodsUpdate{}},
 	}
