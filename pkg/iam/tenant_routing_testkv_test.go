@@ -180,6 +180,24 @@ func (r *routingTestKV) CompareAndSwap(ctx context.Context, key string, expected
 
 var _ deletionSwapper = (*routingTestKV)(nil)
 
+// CompareAndDelete removes key only while it holds expected.
+func (m *memStore) CompareAndDelete(_ context.Context, key string, expected []byte) (bool, error) {
+	current, ok := m.data[key]
+	if !ok || !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	delete(m.data, key)
+	return true, nil
+}
+
+func (r *routingTestKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	st, err := r.resolve(ctx)
+	if err != nil {
+		return false, err
+	}
+	return st.CompareAndDelete(ctx, key, expected)
+}
+
 // PutIfAbsent stores value only when key is absent.
 func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
 	if _, ok := m.data[key]; ok {
