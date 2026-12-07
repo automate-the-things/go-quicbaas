@@ -550,7 +550,10 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 		return nil, api.NewObjectNotAvailableError("objectstorage.GetObject", string(entry.Status))
 	}
 
-	// Get primary backend
+	// Get primary backend. The object is read by the reference of the
+	// location actually selected: a replica holds its copy under its own
+	// ObjectRef, not the primary's.
+	objectRef := entry.PrimaryStore.ObjectRef
 	backend, err := s.backendMgr.GetBackend(entry.PrimaryStore.Store)
 	if err != nil {
 		// Try replicas if primary is unavailable
@@ -558,6 +561,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 			if replica.Status == catalog.LocationStatusActive {
 				backend, err = s.backendMgr.GetBackend(replica.Store)
 				if err == nil {
+					objectRef = replica.ObjectRef
 					break
 				}
 			}
@@ -571,7 +575,7 @@ func (s *objectStorageService) GetObject(ctx context.Context, req *GetObjectRequ
 	}
 
 	// Read from backend
-	reader, err := backend.GetWithContext(ctx, entry.PrimaryStore.ObjectRef)
+	reader, err := backend.GetWithContext(ctx, objectRef)
 	if err != nil {
 		if s.metrics != nil && s.metrics.operationErrors != nil {
 			s.metrics.operationErrors.WithLabelValues("get_object", "storage_error").Inc()
