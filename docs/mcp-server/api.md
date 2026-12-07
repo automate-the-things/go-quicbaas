@@ -194,6 +194,8 @@ arguments are in its `inputSchema` from `tools/list`.
 - `quicbaas_parameter_*` — parameter store
 - `quicbaas_msg_*` — messaging channels, publish and subscribe
 
+The put and delete tools (`qrdb_put` / `quicbaas_kv_put`, `qrdb_delete` / `quicbaas_kv_delete`) take an optional `expectedVersion`. When it is given, the write is applied only if the key's current version equals it; a key that does not exist has version 0, so `expectedVersion` 0 means create-only. On a mismatch the call fails with a resource-conflict tool error and nothing changes. When it is omitted, the write is unconditional. The get tool (`qrdb_get` / `quicbaas_kv_get`) returns the key's current version, read together with the value, so a caller can read a key and pass that version back as `expectedVersion`. A successful conditional put returns the new version, `expectedVersion` + 1.
+
 ### Cluster and operations
 
 - `quicbaas_cluster_status` — cluster status
