@@ -148,7 +148,7 @@ func TestConfiguredServicePlaneRuntime_EnabledAnswersServices(t *testing.T) {
 
 func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
-	l := &containerLauncher{node: testServiceNode, engine: fake}
+	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "b"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}, {Name: "dns", Port: 53, Protocol: "UDP"}}
@@ -195,7 +195,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 // carries both, with its CPU limit and a dropped capability set.
 func TestContainerLauncher_AppliesSignedIsolation(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
-	l := &containerLauncher{node: testServiceNode, engine: fake}
+	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
@@ -242,7 +242,7 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeServiceContainers{missing: true}
-			l := &containerLauncher{node: testServiceNode, engine: fake}
+			l := testLauncher(t, fake)
 			svc := base()
 			mutate(svc)
 			err := l.Launch(context.Background(), svc)
@@ -270,7 +270,7 @@ func TestServiceContainerName_HyphensDoNotCollide(t *testing.T) {
 }
 
 func TestContainerLauncher_HaltReportsOtherErrors(t *testing.T) {
-	l := &containerLauncher{node: testServiceNode, engine: &failingStop{}}
+	l := testLauncher(t, &failingStop{})
 	if err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: testServiceNode}); err == nil {
 		t.Fatal("Halt hid a stop failure")
 	}
@@ -284,7 +284,7 @@ const testServiceNode = "node-a"
 func TestContainerLauncher_OwningAgent(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeServiceContainers{missing: true}
-	l := &containerLauncher{node: testServiceNode, engine: fake}
+	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
@@ -334,7 +334,7 @@ func (f *rejectedImage) Run(_ context.Context, spec *orchestration.ContainerSpec
 
 func TestContainerLauncher_RemovesContainerWhenImageVerificationFails(t *testing.T) {
 	fake := &rejectedImage{}
-	l := &containerLauncher{node: testServiceNode, engine: fake}
+	l := testLauncher(t, fake)
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Resources.MemoryBytes = 64 << 20

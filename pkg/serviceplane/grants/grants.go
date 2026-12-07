@@ -580,6 +580,41 @@ func storedCert(ctx context.Context, store SecretStore, path string) (*x509.Cert
 	if err != nil {
 		return nil, err
 	}
+	return bundleCert(data, path)
+}
+
+// WorkloadCredentials answers the SVID and TLS leaf bundles the identity
+// and certificate grants stored for m, each a PEM certificate followed by
+// its private key: the initial identity the launcher delivers to the
+// service's instance. A bundle that is missing, or holds no certificate or
+// no key, is an error, so an instance is never started without it.
+func WorkloadCredentials(ctx context.Context, store SecretStore, m *serviceplane.Manifest) (svid, tls []byte, err error) {
+	tctx := tenantCtx(ctx, m)
+	if svid, err = storedBundle(tctx, store, svidPath(m)); err != nil {
+		return nil, nil, fmt.Errorf("read the SVID: %w", err)
+	}
+	if tls, err = storedBundle(tctx, store, tlsPath(m)); err != nil {
+		return nil, nil, fmt.Errorf("read the TLS leaf: %w", err)
+	}
+	return svid, tls, nil
+}
+
+// storedBundle reads the PEM bundle at path and checks it holds a
+// certificate and its key.
+func storedBundle(ctx context.Context, store SecretStore, path string) ([]byte, error) {
+	data, _, err := store.Get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := bundleCert(data, path); err != nil {
+		return nil, err
+	}
+	return data["data"], nil
+}
+
+// bundleCert parses the certificate of the PEM bundle a grant stored,
+// refusing a bundle without its private key.
+func bundleCert(data map[string][]byte, path string) (*x509.Certificate, error) {
 	var (
 		certDER []byte
 		key     bool
