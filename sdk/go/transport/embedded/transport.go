@@ -17,6 +17,7 @@ import (
 	"context"
 	"sync/atomic"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
@@ -613,6 +614,12 @@ func inProcessTenant(ctx context.Context) context.Context {
 	}
 	if subject, ok := auth.SubjectFromContext(ctx); ok && subject.TenantID != "" {
 		return tenantctx.WithTenant(ctx, subject.TenantID)
+	}
+	// A caller that carries only a go-qrdb identity (qrdbsdk.WithIdentity)
+	// is bound to the identity's tenant, the same second source
+	// tenantctx.FromContext reads; it never falls through to system.
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil && identity.TenantID != "" {
+		return tenantctx.WithTenant(ctx, identity.TenantID)
 	}
 	return tenantctx.WithSystem(ctx)
 }
