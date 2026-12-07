@@ -1938,7 +1938,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea iam init kms lifecycle login mcp merge-result messaging \
-	observability orchestration orchestration-gpu orchestrator parameter_store \
+	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
@@ -1970,6 +1970,7 @@ FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
 FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
+FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
 FEATURE_PATHS_orchestration     := test/integration/orchestration/
 FEATURE_PATHS_orchestration-gpu := test/integration/orchestration_gpu/
