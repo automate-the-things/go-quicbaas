@@ -169,6 +169,17 @@ type QuicBaaSStorageClient interface {
 	List(ctx context.Context, entityType, prefix string, limit int, cursor string) (keys []string, nextCursor string, hasMore bool, err error)
 }
 
+// objectSizer is the optional metadata read of a storage client: the
+// stored size of an object, read without its bytes. BlobSize uses it when
+// a blob has no valid size record.
+type objectSizer interface {
+	Size(ctx context.Context, entityType, key string) (size int64, found bool, err error)
+}
+
+// errBlobSizeUnavailable reports a blob with no size record on a storage
+// client that cannot read object sizes from metadata.
+var errBlobSizeUnavailable = errors.New("blob size record missing and the storage client has no size metadata")
+
 // StorageOption is a functional option for configuring QuicBaaSStorage.
 type StorageOption func(*QuicBaaSStorage)
 
@@ -259,13 +270,21 @@ func (s *QuicBaaSStorage) BlobSize(ctx context.Context, digest string) (int64, e
 		if perr == nil && size >= 0 {
 			return size, nil
 		}
-		// A malformed record is rebuilt from the content below.
+		// A malformed record is rebuilt from the object metadata below.
 	}
-	content, err := s.GetBlob(ctx, digest)
+	// The blob's bytes are never loaded to learn its size: the stored
+	// object's metadata carries it.
+	sizer, ok := s.client.(objectSizer)
+	if !ok {
+		return 0, ErrStorageError{Operation: "blob_size", Key: digest, Cause: errBlobSizeUnavailable}
+	}
+	size, found, err := sizer.Size(ctx, entityTypeBlob, s.blobKey(digest))
 	if err != nil {
-		return 0, err
+		return 0, ErrStorageError{Operation: "blob_size", Key: digest, Cause: err}
 	}
-	size := int64(len(content))
+	if !found || size < 0 {
+		return 0, BlobNotFoundError{Digest: digest}
+	}
 	if err := s.putBlobSize(ctx, digest, size); err != nil {
 		return 0, err
 	}

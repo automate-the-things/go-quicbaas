@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,6 +230,59 @@ func TestObjectStorage_DigestReferenceRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, img.Layers, 1)
 	assert.Equal(t, layer, img.Layers[0].Content)
+}
+
+// blobReadCountingStore counts the GetObject reads of one object key.
+type blobReadCountingStore struct {
+	service.ObjectStorageService
+	mu    sync.Mutex
+	key   string
+	reads int
+}
+
+func (s *blobReadCountingStore) GetObject(ctx context.Context, req *service.GetObjectRequest) (*service.GetObjectResponse, error) {
+	s.mu.Lock()
+	if req.Key == s.key {
+		s.reads++
+	}
+	s.mu.Unlock()
+	return s.ObjectStorageService.GetObject(ctx, req)
+}
+
+func TestObjectStorage_BlobSizeWithoutRecordReadsMetadataOnly(t *testing.T) {
+	ctx := context.Background()
+	objects := &blobReadCountingStore{ObjectStorageService: newObjectStorageService(t)}
+	storage, err := NewObjectStorage(objects, nil)
+	require.NoError(t, err)
+	reg, err := NewRegistry(validTestConfig(), testLogger(), WithStorage(storage))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reg.Close() })
+
+	for _, n := range []int{0, 3000} {
+		content := bytes.Repeat([]byte{0x42}, n)
+		digest := sha256Digest(content)
+		require.NoError(t, reg.PutBlob(ctx, "apps/web", digest, content))
+		key := reg.storage.blobKey(digest)
+		// A blob stored before size records existed has none.
+		require.NoError(t, reg.storage.client.Delete(ctx, entityTypeBlobSize, key))
+		objects.mu.Lock()
+		objects.key, objects.reads = objectKey(entityTypeBlob, key), 0
+		objects.mu.Unlock()
+
+		size, err := reg.BlobSize(ctx, "apps/web", digest)
+		require.NoError(t, err)
+		assert.Equal(t, int64(n), size)
+		objects.mu.Lock()
+		reads := objects.reads
+		objects.mu.Unlock()
+		assert.Zero(t, reads, "BlobSize read the blob bytes of a %d-byte blob", n)
+
+		// The size record is backfilled.
+		value, found, err := reg.storage.client.Get(ctx, entityTypeBlobSize, key)
+		require.NoError(t, err)
+		require.True(t, found)
+		assert.Equal(t, strconv.Itoa(n), string(value))
+	}
 }
 
 // TestObjectStorage_RegistryRoundTrip pushes blobs and manifests through
