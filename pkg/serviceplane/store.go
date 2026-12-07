@@ -65,9 +65,15 @@ type Service struct {
 	// revoke, and
 	// start, resume and restart refuse the record until a redeploy grants
 	// it anew.
-	Cleanup   bool      `json:"cleanup,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Cleanup bool `json:"cleanup,omitempty"`
+	// RenewClaim is set while a recovery tick renews the running service's
+	// grants: the renewer claims the record by compare-and-swap before it
+	// touches the registry, so a concurrent renewer that loses the claim
+	// never registers or revokes a name. A claim older than the plane's
+	// stale-claim window is taken over; any verb's claim clears it.
+	RenewClaim *time.Time `json:"renew_claim,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	// Release is the release the service runs once a rollout switched it;
 	// its manifest is then the service's Manifest. Nil for a service that
 	// runs the manifest it was deployed with.
