@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"testing"
 	"time"
 
@@ -472,6 +473,52 @@ func TestXKMSBackend_DeleteKey_NotAvailable(t *testing.T) {
 	err := backend.DeleteKey(ctx, "test-key")
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, ErrBackendNotReady)
+}
+
+// A failed delete of an owned key never falls back to another identity: an
+// unrelated key go-xkms holds under the legacy symmetric type at the same name
+// is not deleted, the delete returns its error, and the owned key's ownership
+// record stays.
+func TestXKMSBackend_DeleteKey_FailedDeleteNeverTouchesALegacyTypedKey(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{CN: "victim", SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM})
+	require.NoError(t, err)
+	current := backend.xkmsKeyAttributes("victim", AlgAES256GCM)
+
+	// Another writer's key under the legacy type, at the same go-xkms name,
+	// with no ownership record of this backend.
+	legacy := *current
+	legacy.KeyType = legacySymmetricKeyType
+	_, err = xkms.GenerateSymmetricKey(ctx, "software", &legacy)
+	require.NoError(t, err)
+
+	deleteFault := errors.New("storage unavailable")
+	orig := goXKMSDeleteKey
+	t.Cleanup(func() { goXKMSDeleteKey = orig })
+	goXKMSDeleteKey = func(ctx context.Context, attrs *xkmssdk.KeyAttributes) error {
+		if attrs.KeyType == symmetricKeyType {
+			return deleteFault
+		}
+		return orig(ctx, attrs)
+	}
+
+	err = backend.DeleteKey(ctx, "victim")
+	require.Error(t, err, "a failed delete must not report success through another identity")
+	require.ErrorIs(t, err, deleteFault)
+	goXKMSDeleteKey = orig
+
+	held, err := backend.holdsLegacySymmetricKey(ctx, "victim", AlgAES256GCM)
+	require.NoError(t, err)
+	assert.True(t, held, "the unrelated legacy-typed key must not be deleted")
+
+	owned, err := backend.ownsXKMSKey(ctx, current.CN, backend.xkmsKeyIdentity(current), true)
+	require.NoError(t, err)
+	assert.True(t, owned, "the owned key's ownership record must stay after a failed delete")
 }
 
 // =============================================================================
