@@ -196,7 +196,6 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.DEKManagement_ServiceDesc,
 		&pb.Crypto_ServiceDesc,
 		&pb.AttestationService_ServiceDesc,
-		&pb.Crypto_ServiceDesc,
 		&pb.VectorDB_ServiceDesc,
 		&pb.VectorAdmin_ServiceDesc,
 		&pb.PromptService_ServiceDesc,
