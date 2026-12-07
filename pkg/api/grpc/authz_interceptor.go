@@ -237,7 +237,9 @@ func UnaryAuthorizationInterceptor(authorizer GRPCValidatorAuthorizer, opts ...A
 		if err := authorizeGRPCArguments(authedCtx, info.FullMethod, req, authorizer, cfg); err != nil {
 			return nil, err
 		}
-		return handler(authedCtx, req)
+		// A handler whose further grant depends on stored state decides it
+		// with the same token and authorizer (requireCallerGrant).
+		return handler(contextWithGrantChecker(authedCtx, authorizer), req)
 	}
 }
 
@@ -328,6 +330,11 @@ func requireUserCreateArguments(req interface{}) ([]string, error) {
 var grpcArgumentPermissions = map[string]func(req interface{}) ([]string, error){
 	iampb.IAMService_CreateUser_FullMethodName: requireUserCreateArguments,
 	iampb.IAMService_UpdateUser_FullMethodName: requireUserUpdateArguments,
+	// A provider that provisions users on first login, links a federated
+	// login to an existing account, or grants default roles to the users it
+	// provisions hands out role membership, so setting any of those also
+	// takes roles:assign. The REST provider routes never set them.
+	//
 	// Turning federated account linking on is administrative: a create or
 	// update that sets allow_linking also needs federation_linking:manage.
 	// The update applies allow_linking only when it is true, so false asks
@@ -337,21 +344,27 @@ var grpcArgumentPermissions = map[string]func(req interface{}) ([]string, error)
 		if !ok || r == nil {
 			return nil, fmt.Errorf("unexpected request type %T for CreateProvider", req)
 		}
-		if r.GetAllowLinking() {
-			return []string{federationLinkingPermission.resource + ":" + federationLinkingPermission.action}, nil
-		}
-		return nil, nil
+		return methodPermissionStrings(providerRequestPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles())), nil
 	},
 	iampb.FederationService_UpdateProvider_FullMethodName: func(req interface{}) ([]string, error) {
 		r, ok := req.(*iampb.UpdateProviderRequest)
 		if !ok || r == nil {
 			return nil, fmt.Errorf("unexpected request type %T for UpdateProvider", req)
 		}
-		if r.GetAllowLinking() {
-			return []string{federationLinkingPermission.resource + ":" + federationLinkingPermission.action}, nil
-		}
-		return nil, nil
+		return methodPermissionStrings(providerRequestPermissions(r.GetAutoProvision(), r.GetAllowLinking(), r.GetDefaultRoles())), nil
 	},
+}
+
+// methodPermissionStrings renders each permission as "resource:action".
+func methodPermissionStrings(perms []methodPermission) []string {
+	if len(perms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(perms))
+	for _, p := range perms {
+		out = append(out, p.resource+":"+p.action)
+	}
+	return out
 }
 
 // grpcArgumentPermissionsFor returns the extra permissions req demands for

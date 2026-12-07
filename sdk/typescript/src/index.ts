@@ -95,6 +95,10 @@ export type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 export type {
   MessagingClient,
@@ -107,6 +111,14 @@ export type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  MessagingSubscription,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupEntry,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 export type {
   SchedulerClient,
