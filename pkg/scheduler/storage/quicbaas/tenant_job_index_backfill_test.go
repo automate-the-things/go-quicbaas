@@ -125,6 +125,53 @@ func TestTenantJobIndexBackfill_IsIdempotent(t *testing.T) {
 	}
 }
 
+// indexPutCountingKV is a mockKVStore that counts the Puts under
+// TenantJobIndexPrefix.
+type indexPutCountingKV struct {
+	*mockKVStore
+	indexPuts int
+}
+
+func (c *indexPutCountingKV) Put(ctx context.Context, key string, value []byte) error {
+	if strings.HasPrefix(key, TenantJobIndexPrefix) {
+		c.indexPuts++
+	}
+	return c.mockKVStore.Put(ctx, key, value)
+}
+
+// TestTenantJobIndexBackfill_SteadyOpenWritesNothing proves the backfill
+// writes only missing entries: once an open has indexed every tenant job, a
+// later open writes no index entry.
+func TestTenantJobIndexBackfill_SteadyOpenWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	kv := &indexPutCountingKV{mockKVStore: newMockKVStore()}
+	storage := NewStorage(kv)
+
+	indexed := createTestJob("indexed", scheduler.OwnerTypeTenant, "acme")
+	if err := storage.CreateJob(ctx, indexed); err != nil {
+		t.Fatalf("CreateJob: %v", err)
+	}
+	legacy := createTestJob("legacy", scheduler.OwnerTypeTenant, "globex")
+	legacy.ID = indexed.ID + 1
+	putUnindexedTenantJob(t, kv.mockKVStore, legacy)
+
+	kv.indexPuts = 0
+	if err := storage.reconcileTenantJobIndex(ctx); err != nil {
+		t.Fatalf("first backfill: %v", err)
+	}
+	if kv.indexPuts != 1 {
+		t.Fatalf("first backfill index writes = %d, want 1 (the unindexed job only)", kv.indexPuts)
+	}
+
+	kv.indexPuts = 0
+	if err := storage.reconcileTenantJobIndex(ctx); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	if kv.indexPuts != 0 {
+		t.Fatalf("steady-state backfill index writes = %d, want 0", kv.indexPuts)
+	}
+}
+
 // TestUpdateJob_KeepsTenantJobIndex proves an update writes the tenant job's
 // index entry, so a job whose entry is missing is due again after it.
 func TestUpdateJob_KeepsTenantJobIndex(t *testing.T) {
