@@ -378,6 +378,93 @@ func TestAppraiseHost_LaunchOnlyReferenceAdmitsSecondIdenticalLaunch(t *testing.
 	}
 }
 
+// workloadLaunch is a measured launch entry of one workload on PCR 16.
+func workloadLaunch(t *testing.T, digestByte, label string) orchestration.MeasurementLogEntry {
+	t.Helper()
+	spec := &orchestration.ContainerSpec{
+		Image:      "alpine@sha256:" + strings.Repeat(digestByte, sha256.Size),
+		TrustLevel: orchestration.TrustLevelMeasured,
+		TrustLabel: label,
+	}
+	policy := orchestration.LaunchPolicy{
+		TrustLevel:      orchestration.TrustLevelMeasured,
+		MeasurementPCR:  16,
+		MeasurementBank: "sha256",
+	}
+	measurement, err := orchestration.LaunchMeasurementUnder(spec, policy)
+	if err != nil {
+		t.Fatalf("LaunchMeasurementUnder: %v", err)
+	}
+	configDigest, err := orchestration.ContainerConfigDigest(spec)
+	if err != nil {
+		t.Fatalf("ContainerConfigDigest: %v", err)
+	}
+	return orchestration.MeasurementLogEntry{
+		Kind: orchestration.MeasurementLogLaunch, Image: spec.Image, ImageDigest: spec.ResolvedImageDigest(),
+		ConfigDigest: configDigest, PolicyDigest: policy.Digest(), TrustLabel: spec.TrustLabel,
+		PCR: 16, Bank: "sha256", Measurement: measurement,
+	}
+}
+
+func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	a := workloadLaunch(t, "0a", "tenant-a")
+	b := workloadLaunch(t, "0b", "tenant-b")
+	fromReset := func(e orchestration.MeasurementLogEntry) []byte {
+		h := sha256.Sum256(e.Measurement)
+		return attestationtest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	// Disjoint signed baselines: each lists only its own launch.
+	w.putReferenceValues(t, "workload-a", map[uint32][]byte{16: fromReset(a)})
+	w.putReferenceValues(t, "workload-b", map[uint32][]byte{16: fromReset(b)})
+	w.putReferenceValues(t, "workload-c", map[uint32][]byte{16: bytes.Repeat([]byte{0x44}, sha256.Size)})
+
+	log := chainedLog(t, []orchestration.MeasurementLogEntry{
+		{Kind: orchestration.MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"},
+		a, b, a,
+	})
+	register := make([]byte, sha256.Size)
+	for _, e := range []orchestration.MeasurementLogEntry{a, b, a} {
+		h := sha256.Sum256(e.Measurement)
+		register = attestationtest.ExtendSHA256(register, h[:])
+	}
+	appraise := func(t *testing.T, name string, quoted []byte) *orchestration.HostAppraisal {
+		t.Helper()
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, name)
+		ev.PCRBank = "sha256"
+		ev.LaunchPCRs = []uint32{16}
+		ev.LaunchLog = log
+		appraisal, err := appraiser.AppraiseHost(w.ctx, ev)
+		if err != nil {
+			t.Fatalf("AppraiseHost: %v", err)
+		}
+		return appraisal
+	}
+
+	for _, name := range []string{"workload-a", "workload-b"} {
+		if appraisal := appraise(t, name, register); !appraisal.Verified {
+			t.Fatalf("%s: appraisal = %+v: another workload's approved launch must not refuse this one", name, appraisal)
+		}
+	}
+
+	t.Run("WorkloadWithNoLaunchIsRefused", func(t *testing.T) {
+		appraisal := appraise(t, "workload-c", register)
+		if appraisal.Verified || failureOf(appraisal, AppraisalCheckBaseline) == nil {
+			t.Fatalf("appraisal = %+v: a register holding none of the workload's launches must fail the baseline", appraisal)
+		}
+	})
+
+	t.Run("ForgedExtraExtendIsRefused", func(t *testing.T) {
+		forged := attestationtest.ExtendSHA256(register, bytes.Repeat([]byte{0x55}, sha256.Size))
+		for _, name := range []string{"workload-a", "workload-b"} {
+			appraisal := appraise(t, name, forged)
+			if appraisal.Verified || failureOf(appraisal, AppraisalCheckLaunchLog) == nil {
+				t.Fatalf("%s: appraisal = %+v: an extend the log does not record must fail the launch-log check", name, appraisal)
+			}
+		}
+	})
+}
+
 func TestAppraiseHost_LaunchOnlyReferenceRefusesUnquotedLaunchPCR(t *testing.T) {
 	w, appraiser := newHostAppraiserWorld(t)
 	log, launched, _ := twoIdenticalLaunches(t)

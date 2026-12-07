@@ -1064,9 +1064,10 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 	// the launch-log check, not by a fixed cumulative digest, also when
 	// the reference names only such registers. An excluded register must be
 	// in the quote: an unquoted one is not proven and fails. A reference
-	// lists the launches it approves: each logged launch's from-reset value,
-	// or the register's value after the launches logged up to it, must be
-	// one of them before the register's cumulative value is excluded. A
+	// lists the launches it approves: the register's log must hold a launch
+	// whose from-reset value, or the register's value after the launches
+	// logged up to it, is one of them before the register's cumulative
+	// value is excluded; the other launches are judged below. A
 	// logged launch on a register the reference does not name is refused:
 	// log consistency alone does not authorize a launch. A register with no
 	// logged launch is never excluded (launchPCRsFromReset), so the signed
@@ -1089,7 +1090,21 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 			}
 			continue
 		}
+		// The register is shared by every workload launched on the node
+		// this boot, and each workload is approved by its own reference
+		// values. The request's reference values judge only its own
+		// launches: at least one logged launch on the register must be one
+		// they list (its from-reset value, or the register's value after
+		// the launches logged up to it). The other launches are other
+		// workloads' approved launches: each was admitted before its
+		// extend (an entry is logged only after its launch passed
+		// admission), and the launch-log check proves their integrity: the
+		// log's chain must verify and its full replay must reproduce the
+		// quoted register, so an extend the log does not record is refused
+		// there. A register whose log holds no listed launch is refused.
 		register := make([]byte, bankHash.Size())
+		var last []byte
+		own := false
 		for i := range host.LaunchLog {
 			e := &host.LaunchLog[i]
 			if e.PCR != idx || e.Bank != host.PCRBank || e.Kind != orchestration.MeasurementLogLaunch {
@@ -1097,11 +1112,15 @@ func (s *attestationService) appraiseBaseline(ctx context.Context, store Attesta
 			}
 			value := launchFromReset(bankHash, e.Measurement)
 			register = extendRegister(bankHash, register, e.Measurement)
-			if !admits(listed, value) && !admits(listed, register) {
-				return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
-						Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"},
-					[]pcrDivergence{{Index: idx, Expected: listed, Quoted: value}}, nil
+			last = value
+			if admits(listed, value) || admits(listed, register) {
+				own = true
 			}
+		}
+		if last != nil && !own {
+			return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged,
+					Reason: "PCR " + strconv.Itoa(idx) + " launch measurement is not in the signed reference values"},
+				[]pcrDivergence{{Index: idx, Expected: listed, Quoted: last}}, nil
 		}
 	}
 	if len(exclude) > 0 {
