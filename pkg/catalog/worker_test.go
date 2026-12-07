@@ -2788,6 +2788,72 @@ func TestArchiveWorker_DeletePrimaryDataKeepsOverwrittenPrimaryActive(t *testing
 	verifyMustEqual(t, LocationStatusStale, entry.PrimaryStore.Status)
 }
 
+// overwritingCatalog runs overwrite once before the first Update, as a
+// PutObject landing between the archive's read and its catalog update.
+type overwritingCatalog struct {
+	*mockCatalogManager
+	overwrite func()
+}
+
+func (c *overwritingCatalog) Update(ctx context.Context, key string, updater func(*CatalogEntry) error) error {
+	if c.overwrite != nil {
+		f := c.overwrite
+		c.overwrite = nil
+		f()
+	}
+	return c.mockCatalogManager.Update(ctx, key, updater)
+}
+
+func TestArchiveWorker_ArchiveAttachesOnlyToTheObjectItRead(t *testing.T) {
+	catalog := &overwritingCatalog{mockCatalogManager: newMockCatalogManager()}
+	backends := newMockBackendManager()
+	primary := newMockStorage()
+	archive := newMockStorage()
+	backends.addBackend("primary", primary)
+	backends.addBackend("archive", archive)
+	primary.putRaw("obj-ref-a", []byte("old data"))
+	primary.putRaw("obj-ref-b", []byte("new data"))
+
+	ctx := context.Background()
+	read := &CatalogEntry{
+		Key:          "test-key",
+		Status:       StatusActive,
+		LastAccessAt: time.Now().Add(-30 * 24 * time.Hour).Unix(),
+		PrimaryStore: StoreLocation{Store: "primary", ObjectRef: "obj-ref-a", Status: LocationStatusActive},
+		ArchivePolicy: &ArchivePolicy{
+			Enabled:           true,
+			ArchiveAfterDays:  7,
+			DeleteFromPrimary: true,
+		},
+	}
+	verifyMustNoError(t, catalog.Put(ctx, read))
+	catalog.overwrite = func() {
+		current := read.Clone()
+		current.PrimaryStore.ObjectRef = "obj-ref-b"
+		verifyMustNoError(t, catalog.Put(ctx, current))
+	}
+
+	w, err := NewArchiveWorker(catalog, backends, DefaultWorkerConfig(), &mockLogger{})
+	verifyMustNoError(t, err)
+	w.ctx = ctx
+	verifyMustNoError(t, w.executeArchive(&ArchiveTask{Key: "test-key", TargetStore: "archive"}))
+
+	entry, err := catalog.Get(ctx, "test-key")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, "obj-ref-b", entry.PrimaryStore.ObjectRef)
+	verifyMustEqual(t, StatusActive, entry.Status)
+	if entry.ArchiveStore != nil {
+		t.Fatalf("the replacement object was marked archived with the old bytes: %+v", entry.ArchiveStore)
+	}
+	archive.mu.Lock()
+	left := len(archive.data)
+	archive.mu.Unlock()
+	verifyMustEqual(t, 0, left)
+	ok, err := primary.Exists(ctx, "obj-ref-b")
+	verifyMustNoError(t, err)
+	verifyMustEqual(t, true, ok)
+}
+
 // Test VerifyWorker with no checksum - should skip
 func TestVerifyWorker_NoChecksum(t *testing.T) {
 	logger := &mockLogger{}
