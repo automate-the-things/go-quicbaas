@@ -59,6 +59,18 @@ func (f *faultyTokenStorage) RevokeToken(ctx context.Context, jti string) error 
 	return f.MemoryStorage.RevokeToken(ctx, jti)
 }
 
+// ConsumeRefreshToken fails for failRevokeOf as RevokeToken does: consuming
+// the presented credential is the rotation's revoke.
+func (f *faultyTokenStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	f.mu.Lock()
+	fail := f.failRevokeOf != "" && jti == f.failRevokeOf
+	f.mu.Unlock()
+	if fail {
+		return false, errInjectedStorage
+	}
+	return f.MemoryStorage.ConsumeRefreshToken(ctx, jti)
+}
+
 // disarm stops injecting failures and returns the JTIs whose records were
 // written while it was armed.
 func (f *faultyTokenStorage) disarm() []string {

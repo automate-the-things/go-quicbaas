@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam/dpop"
@@ -182,6 +183,29 @@ func (p *OIDCProvider) IssueRefreshForSessionBearer(ctx context.Context, bearer 
 
 // RefreshSession redeems a refresh credential: it validates and rotates the
 // presented token and mints a renewed access token for the same session.
+// refreshTokenConsumer is the token storage capability a refresh redemption
+// needs: revoke the presented refresh credential only while it is still
+// live, reporting whether this call revoked it, so of concurrent redemptions
+// of one credential exactly one wins.
+type refreshTokenConsumer interface {
+	ConsumeRefreshToken(ctx context.Context, jti string) (bool, error)
+}
+
+// errRefreshConsumeUnsupported refuses a refresh on a token storage (or kv)
+// that cannot consume a credential atomically: a refresh fails closed rather
+// than letting two redemptions of one credential both succeed.
+var errRefreshConsumeUnsupported = errors.New("iam: token storage cannot consume a refresh credential atomically")
+
+// consumeRefreshToken consumes the refresh credential jti through storage,
+// refusing a storage without refreshTokenConsumer.
+func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, error) {
+	consumer, ok := storage.(refreshTokenConsumer)
+	if !ok {
+		return false, errRefreshConsumeUnsupported
+	}
+	return consumer.ConsumeRefreshToken(ctx, jti)
+}
+
 func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshRequest) (*SessionTokens, error) {
 	if req.RefreshToken == "" {
 		return nil, &SessionRefreshTokenRequiredError{}
@@ -243,8 +267,9 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		return nil, err
 	}
 
-	// Rotation mints everything first and revokes the presented credential
-	// LAST, so a failure at any step leaves the chain where it was: the
+	// Rotation mints everything first and consumes the presented credential
+	// LAST (a compare-and-swap that revokes it only while it is still live,
+	// so of concurrent redemptions exactly one wins), so a failure at any step leaves the chain where it was: the
 	// presented credential still renews, and the client retries. Revoking
 	// first (as this used to) meant any failure after the revoke left the
 	// chain revoked with no successor, and the user was logged out at the
@@ -252,7 +277,7 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 	//
 	// Minting first does not open a window where the client holds two live
 	// refresh credentials. The successor's value exists only in this call
-	// until the revoke has succeeded; on any failure it is never returned, and
+	// until the consume has succeeded; on any failure or a lost consume it is never returned, and
 	// what was stored for it is revoked again. If that compensating revoke
 	// fails too, the record left behind resolves a secret nobody holds.
 	now := time.Now()
@@ -332,10 +357,17 @@ func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshReq
 		return nil, err
 	}
 
-	// The last write, and the only one that touches the presented credential.
-	if err := p.tokenService.storage.RevokeToken(tenantCtx, stored.JTI); err != nil {
+	// The last write, and the only one that touches the presented credential:
+	// consumed only while still live, so one redemption wins and every
+	// concurrent one is refused with what it minted revoked.
+	consumed, err := consumeRefreshToken(tenantCtx, p.tokenService.storage, stored.JTI)
+	if err != nil {
 		abandon()
 		return nil, &SessionRefreshRejectedError{Reason: "refresh token could not be rotated"}
+	}
+	if !consumed {
+		abandon()
+		return nil, &SessionRefreshRejectedError{Reason: "refresh token revoked"}
 	}
 	refreshExpiresAt := successor.Expires
 
