@@ -70,8 +70,9 @@ type CA interface {
 // IssuerCA is a CA that keeps every CA it has signed with, by issuer ID,
 // so a credential is revoked at the CA that issued it even after the node's
 // CA was replaced. A grant made with an IssuerCA records the issuer in its
-// reference (<hex serial>@<issuer>); a reference without one, as made
-// before references carried it, revokes with Revoke at the current CA.
+// reference (<hex serial>@<issuer>). A reference without one (the normal
+// reference of a CA that is not an IssuerCA, or one made before references
+// carried the issuer) revokes with Revoke at the current CA.
 type IssuerCA interface {
 	CA
 	// IssuerOf answers the issuer ID of the CA that signed cert.
@@ -82,17 +83,22 @@ type IssuerCA interface {
 }
 
 // UnknownIssuerError refuses a revoke at an issuer the CA does not keep:
-// a credential issued by a CA this node no longer holds (the issuer record
-// lives in the node's memory, so a restart drops the CAs replaced before it).
-// The credential is left to expire rather than revoked at the wrong CA.
+// a credential issued by a CA this node neither holds nor has a record of
+// (or a CA that is not an IssuerCA asked to revoke at a named issuer). The
+// credential is left to expire rather than revoked at the wrong CA: the
+// error matches serviceplane.ErrLeftToExpire, which Undeploy and a renewal
+// treat as settled.
 type UnknownIssuerError struct {
 	Issuer string
 }
 
 // Error returns a human-readable description.
 func (e *UnknownIssuerError) Error() string {
-	return "grants: issuer " + e.Issuer + " is not a CA this node keeps; the credential is not revoked at another CA"
+	return "grants: issuer " + e.Issuer + " is not a CA this node keeps; the credential is not revoked at another CA and is left to expire"
 }
+
+// Is matches serviceplane.ErrLeftToExpire.
+func (e *UnknownIssuerError) Is(target error) bool { return target == serviceplane.ErrLeftToExpire }
 
 // serialRef is a credential reference's serial part: the hex serial and,
 // when the grant recorded it, the issuer ID.
@@ -305,8 +311,10 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 		return "", fmt.Errorf("identity %s: %w", id, err)
 	}
 	// The new SVID took the prior one's place in the store; revoke the prior.
+	// A prior whose issuer this node cannot reach is left to expire (never
+	// revoked at another CA) and the renewal stands.
 	if _, old, ok := strings.Cut(prior, "#"); ok {
-		if err := revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, old); err != nil {
+		if err := revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, old); err != nil && !errors.Is(err, serviceplane.ErrLeftToExpire) {
 			return "", errors.Join(fmt.Errorf("identity %s: revoke the prior SVID: %w", id, err),
 				revokeSerial(tenantCtx(ctx, m), g.CA, serviceplane.GrantIdentity, serial),
 				wrapNonNil("restore the prior SVID", restore(tenantCtx(ctx, m))))
@@ -390,8 +398,10 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 	if err != nil {
 		return "", fmt.Errorf("certificate %s: %w", dns, err)
 	}
+	// A prior leaf whose issuer this node cannot reach is left to expire
+	// (never revoked at another CA) and the renewal stands.
 	if prior != "" && prior != serial {
-		if err := revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, prior); err != nil {
+		if err := revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, prior); err != nil && !errors.Is(err, serviceplane.ErrLeftToExpire) {
 			return "", errors.Join(fmt.Errorf("certificate %s: revoke the prior leaf: %w", dns, err),
 				revokeSerial(tctx, g.CA, serviceplane.GrantCertificate, serial),
 				wrapNonNil("restore the prior leaf", restore(tctx)))

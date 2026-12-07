@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -283,7 +284,10 @@ func (p *Plane) replace(ctx context.Context, tenant string, sm *SignedManifest) 
 	return p.launch(ctx, VerbRedeploy, cur, &next, true)
 }
 
-// Undeploy halts a service, revokes its grants and removes it.
+// Undeploy halts a service, revokes its grants and removes it. A grant whose
+// revoke fails with ErrLeftToExpire (its issuer is not reachable from this
+// node) is settled as revoked: it is dropped from the record and left to
+// expire, never revoked at another CA.
 func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 	cur, err := p.claim(ctx, VerbUndeploy, tenant, name)
 	if err != nil {
@@ -339,8 +343,16 @@ func (p *Plane) Undeploy(ctx context.Context, tenant, name string) error {
 			if lostClaim(err) {
 				return err
 			}
-			errs = append(errs, fmt.Errorf("revoke %s: %w", k, err))
-			continue
+			if !errors.Is(err, ErrLeftToExpire) {
+				errs = append(errs, fmt.Errorf("revoke %s: %w", k, err))
+				continue
+			}
+			// The credential's issuer is not reachable from this node: it
+			// is not revoked anywhere and runs out on its own. That
+			// settles the grant like a revoke; a retry could only fail
+			// the same way and keep the name taken.
+			slog.WarnContext(ctx, "serviceplane: undeploy left a credential to expire",
+				"tenant", next.Tenant, "service", next.Name, "grant", string(k), "error", err)
 		}
 		step := next
 		step.Grants = make(map[GrantKind]string, len(next.Grants))

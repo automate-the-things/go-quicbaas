@@ -1499,6 +1499,80 @@ func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
 	assert.False(t, e.revoked(t, held))
 }
 
+// goneIssuerCA answers a CA whose issuer "old" signed the first credential
+// and then went away (UpdateCA plus a restart with no record of it): the
+// current CA is "new" and RevokeAt("old") is refused with UnknownIssuerError.
+func goneIssuerCA(t *testing.T, e *env) *issuerSwapCA {
+	t.Helper()
+	return &issuerSwapCA{
+		cas:     map[string]CA{"old": e.ca, "new": xkmsca.New(t, "serviceplane grants new "+t.Name())},
+		current: "old",
+		issuer:  map[string]string{},
+		revokes: map[string]int{},
+	}
+}
+
+func TestIdentity_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	id := e.grant(serviceplane.GrantIdentity).(*Identity)
+	ca := goneIssuerCA(t, e)
+	id.CA = ca
+	ctx := context.Background()
+
+	prior, err := id.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	require.True(t, strings.HasSuffix(prior, "@old"), prior)
+
+	// The CA is replaced and the old issuer is gone from this node.
+	delete(ca.cas, "old")
+	ca.current = "new"
+	id.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := id.Grant(ctx, m, prior)
+	require.NoError(t, err, "a prior whose issuer is gone is left to expire")
+	assert.True(t, strings.HasSuffix(ref, "@new"), ref)
+	renewed := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	assert.NotEqual(t, held.SerialNumber, renewed.SerialNumber, "the renewed SVID stays in the store")
+	assert.Equal(t, SPIFFEID(trustDomain, m)+"#"+renewed.SerialNumber.Text(16)+"@new", ref)
+	assert.Empty(t, ca.revokes, "nothing is revoked, at the current CA or any other")
+	assert.False(t, e.revoked(t, held))
+}
+
+func TestCertificate_PriorRevokeAtAnUnknownIssuerLeavesItToExpire(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	g := e.grant(serviceplane.GrantCertificate).(*Certificate)
+	ca := goneIssuerCA(t, e)
+	g.CA = ca
+	g.ACME = &fakeACME{ca: ca}
+	ctx := context.Background()
+
+	prior, err := g.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	require.True(t, strings.HasSuffix(prior, "@old"), prior)
+
+	delete(ca.cas, "old")
+	ca.current = "new"
+	g.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
+
+	ref, err := g.Grant(ctx, m, prior)
+	require.NoError(t, err, "a prior whose issuer is gone is left to expire")
+	renewed := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	assert.NotEqual(t, held.SerialNumber, renewed.SerialNumber, "the renewed leaf stays in the store")
+	assert.Equal(t, renewed.SerialNumber.Text(16)+"@new", ref)
+	assert.Empty(t, ca.revokes, "nothing is revoked, at the current CA or any other")
+	assert.False(t, e.revoked(t, held))
+}
+
+func TestUnknownIssuerError_MatchesErrLeftToExpire(t *testing.T) {
+	err := errors.Join(errors.New("revoke"), &UnknownIssuerError{Issuer: "gone"})
+	assert.ErrorIs(t, err, serviceplane.ErrLeftToExpire)
+	assert.NotErrorIs(t, errors.New("other"), serviceplane.ErrLeftToExpire)
+}
+
 // A replacement registration that fails leaves the prior name registered.
 func TestName_AFailedReplacementKeepsThePriorName(t *testing.T) {
 	e := newEnv(t)
