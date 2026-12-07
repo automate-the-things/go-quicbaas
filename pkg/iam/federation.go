@@ -1669,6 +1669,17 @@ func (m *DefaultFederationManager) createLinkForCurrentProvider(ctx context.Cont
 	if err := m.linkStorage.CreateLink(ctx, identity); err != nil {
 		return NewIAMError(ErrFederatedIdentityNotFound, op, "failed to create identity link", err)
 	}
+	// providerLinkMu holds only this node's writers: another node can have
+	// replaced the provider since the confirm above. The login completes
+	// only while the provider is still the generation the link is stamped
+	// with; otherwise the link just written is removed again.
+	if err := m.confirmProviderCurrent(ctx, tenantID, provider, op); err != nil {
+		// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
+		if derr := m.linkStorage.DeleteLink(ctx, identity.ID); derr != nil && !errors.Is(derr, ErrLinkNotFound) {
+			return errors.Join(err, derr)
+		}
+		return err
+	}
 	return nil
 }
 
@@ -1691,6 +1702,16 @@ func (m *DefaultFederationManager) removeStaleIncarnationLink(ctx context.Contex
 	if link == nil || link.ProviderID != provider.ID || link.ExternalID != externalID ||
 		link.TenantID != provider.TenantID || link.ProviderCreated.IsZero() || link.ProviderCreated.Equal(provider.Created) {
 		return nil
+	}
+	// Only a link of an OLDER generation is stale. A newer one was written
+	// by a replacement provider (on another node, after this request read
+	// its provider): this request is the stale one and is refused.
+	if !link.ProviderCreated.Before(provider.Created) {
+		return &dberrors.QBError{
+			Code: dberrors.ErrConflict,
+			Op:   op,
+			Err:  &ProviderChangedError{ProviderID: provider.ID},
+		}
 	}
 	// coded-sentinel-ok: the CLASS is the intent; the delete is idempotent.
 	if err := m.linkStorage.DeleteLink(ctx, link.ID); err != nil && !errors.Is(err, ErrLinkNotFound) {
