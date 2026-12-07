@@ -56,6 +56,54 @@ func TestRelease_SignAndVerify(t *testing.T) {
 	}
 }
 
+// The verified release carries the envelope it was verified from, so the
+// key that signed it travels with it; re-signing it signs the release, not
+// the envelope.
+func TestRelease_VerifiedReleaseCarriesItsSignedEnvelope(t *testing.T) {
+	key, ring := releaseKey(t)
+	sr, err := SignRelease(validRelease(), "release", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ring.VerifyRelease(sr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Signed == nil || got.Signed.KeyID != "release" || string(got.Signed.Payload) != string(sr.Payload) {
+		t.Fatalf("signed = %+v, want the verified envelope", got.Signed)
+	}
+	again, err := SignRelease(got, "release", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again.Payload) != string(sr.Payload) {
+		t.Fatalf("re-signed payload = %s, want %s", again.Payload, sr.Payload)
+	}
+}
+
+// A signed payload that claims an envelope of its own is refused: the key
+// a release reports is only ever the one that verified it.
+func TestRelease_VerifyRefusesAPayloadCarryingAnEnvelope(t *testing.T) {
+	key, ring := releaseKey(t)
+	sr, err := SignRelease(validRelease(), "release", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := append([]byte(strings.TrimSuffix(string(sr.Payload), "}")), []byte(`,"signed":{"key_id":"other"}}`)...)
+	data, opts, err := digestFor(key.Public(), append([]byte(releaseDomain), payload...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := key.Sign(rand.Reader, data, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relErr *ReleaseError
+	if _, err := ring.VerifyRelease(&SignedRelease{Payload: payload, KeyID: "release", Signature: sig}); !errors.As(err, &relErr) || relErr.Field != "signed" {
+		t.Fatalf("payload with an envelope = %v, want a signed field error", err)
+	}
+}
+
 func TestRelease_RefusesTamperUnknownKeysAndManifestSignatures(t *testing.T) {
 	key, ring := releaseKey(t)
 	sr, err := SignRelease(validRelease(), "release", key)
