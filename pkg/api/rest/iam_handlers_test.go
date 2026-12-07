@@ -60,6 +60,24 @@ type testTenantManager struct {
 	// onUpdate, when set, is called first by UpdateTenant, so a test can
 	// observe the state at the moment of a tenant write.
 	onUpdate func(id string, opts iam.UpdateTenantOptions)
+
+	// onFinish, when set, is called first by FinishSelfRegistration, so a
+	// test can observe the state at the moment the record is cleared.
+	onFinish func(id string)
+}
+
+// FinishSelfRegistration and DiscardSelfRegistration run production's fenced
+// swap over the same storage, so the REST finish and cleanup are refused
+// exactly as DefaultTenantManager refuses a holder whose claim was taken over.
+func (m *testTenantManager) FinishSelfRegistration(ctx context.Context, id string, fence iam.SelfRegistrationFence) (*iam.Tenant, error) {
+	if m.onFinish != nil {
+		m.onFinish(id)
+	}
+	return iam.NewDefaultTenantManager(m.storage).FinishSelfRegistration(ctx, id, fence)
+}
+
+func (m *testTenantManager) DiscardSelfRegistration(ctx context.Context, id string, fence iam.SelfRegistrationFence) error {
+	return iam.NewDefaultTenantManager(m.storage).DiscardSelfRegistration(ctx, id, fence)
 }
 
 func (m *testTenantManager) CreateTenant(ctx context.Context, opts iam.CreateTenantOptions) (*iam.Tenant, error) {

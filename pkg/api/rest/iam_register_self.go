@@ -202,6 +202,12 @@ type registrationSession struct {
 	// record, so its own failure path can move the claim to discarding. It is
 	// a fresh random value, never the session ID, which is a bearer secret.
 	claimHolder string
+
+	// claimFence is the holder and lease the finish's claim stored. The
+	// finish clears the registration record only while the record still
+	// carries it, so a finisher whose claim lapsed and was taken over
+	// writes nothing.
+	claimFence iam.SelfRegistrationFence
 }
 
 // registrationSessionStore is a minimal in-memory store for Phase 2.
@@ -728,9 +734,11 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// ungated path the record is cleared after activation, so a crash between
 	// the two leaves a pending account the sweep still finds.
 	recordFinished := func() bool {
-		if _, err := tenantMgr.UpdateTenant(ctx, sess.tenantID, iam.UpdateTenantOptions{
-			FinishSelfRegistration: true,
-		}); err != nil {
+		if err := finishRegistration(ctx, tenantMgr, sess); err != nil {
+			if registrationClaimLost(err) {
+				h.refuseLostRegistration(w, r, err)
+				return false
+			}
 			h.discardRegistration(ctx, sess)
 			h.server.logger.WithError(err).Error("iam.self_registration: recording the enrolment failed, registration refused")
 			RespondIAMError(w, r, http.StatusInternalServerError,
@@ -805,9 +813,15 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// The account is active, which the sweep's discard keeps, so a failed
 	// re-read removes it directly: this finish holds the registration claim
 	// and the record is not yet cleared, so the account and tenant are this
-	// ceremony's own. removeRegistration runs on a live context.
+	// ceremony's own. It moves its own claim to discarding first, so a finish
+	// whose claim was taken over removes nothing. removeRegistration runs on
+	// a live context.
 	createdUser, ok := reread(func() {
-		if err := removeRegistration(ctx, tenantMgr, identityStore, sess); err != nil {
+		fence, err := claimRegistration(ctx, tenantMgr, sess.tenantID, iam.SelfRegistrationDiscarding, sess.claimHolder)
+		if err == nil {
+			err = removeRegistration(ctx, tenantMgr, identityStore, sess, fence)
+		}
+		if err != nil {
 			h.server.logger.WithError(err).Error("iam.self_registration: discarding an incomplete registration failed")
 		}
 	})
@@ -815,10 +829,14 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// The account is active now, so a failed record write is not a reason to
-	// discard it: the sweep keeps a tenant whose registrant is active.
-	if _, err := tenantMgr.UpdateTenant(ctx, sess.tenantID, iam.UpdateTenantOptions{
-		FinishSelfRegistration: true,
-	}); err != nil {
+	// discard it: the sweep keeps a tenant whose registrant is active. A
+	// finish whose claim was taken over mints no session: the registration is
+	// no longer this ceremony's.
+	if err := finishRegistration(ctx, tenantMgr, sess); err != nil {
+		if registrationClaimLost(err) {
+			h.refuseLostRegistration(w, r, err)
+			return
+		}
 		h.server.logger.WithError(err).Error("iam.self_registration: clearing the registration record after activation failed")
 	}
 
@@ -877,6 +895,16 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
 	})
+}
+
+// refuseLostRegistration answers a finish whose claim on the registration
+// record lapsed and was taken over by another holder. It writes and deletes
+// nothing: the record, and the account, are the new holder's.
+func (h *IAMHandler) refuseLostRegistration(w http.ResponseWriter, r *http.Request, err error) {
+	h.server.logger.WithError(err).Warn("iam.self_registration: the registration claim was taken over, registration refused")
+	RespondIAMError(w, r, http.StatusBadRequest,
+		NewIAMAPIError(ErrRegistrationSessionExpired,
+			"registration session not found or expired"))
 }
 
 // provisionRegistrant gives the registrant exactly one account in the new
@@ -1300,8 +1328,8 @@ func (h *IAMHandler) discardRegistration(ctx context.Context, sess *registration
 // second user or a registrant no longer pending is in use. A server with no
 // store or no tenant manager removes what it can, as before.
 func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession) error {
-	if store == nil || tenants == nil {
-		return removeRegistration(ctx, tenants, store, sess)
+	if tenants == nil {
+		return removeRegistration(ctx, nil, store, sess, iam.SelfRegistrationFence{})
 	}
 	ctx = context.WithoutCancel(ctx)
 	tenant, err := tenants.GetTenant(ctx, sess.tenantID)
@@ -1321,15 +1349,17 @@ func (h *IAMHandler) discardRegistrationTenant(ctx context.Context, tenants iam.
 
 // removeRegistration deletes the registration's account and tenant, and
 // returns what failed.
-func removeRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession) error {
+func removeRegistration(ctx context.Context, tenants iam.TenantManager, store *iam.IdentityStore, sess *registrationSession, fence iam.SelfRegistrationFence) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
 	if sess.userID != 0 && store != nil {
 		err = store.DeleteUser(ctx, sess.tenantID, sess.userID)
 	}
-	// A server without a tenant manager provisioned no tenant to remove.
+	// A server without a tenant manager provisioned no tenant to remove. The
+	// tenant goes only while the record still carries the caller's discard
+	// claim, so a cleanup whose claim was taken over deletes nothing.
 	if tenants != nil {
-		err = errors.Join(err, tenants.DeleteTenant(ctx, sess.tenantID))
+		err = errors.Join(err, discardRegistrationRecord(ctx, tenants, sess.tenantID, fence))
 	}
 	return err
 }
