@@ -132,6 +132,11 @@ type KMSClient interface {
 
 	// Decrypt decrypts data using a key.
 	Decrypt(ctx context.Context, keyID string, ciphertext, context []byte) (plaintext []byte, err error)
+
+	// GenerateDataKey asks the platform DEK service for a fresh DEKSize-byte
+	// data key wrapped under keyID. The wrapped key carries no additional
+	// authenticated data: Decrypt(ctx, keyID, wrapped, nil) unwraps it.
+	GenerateDataKey(ctx context.Context, keyID string) (plaintext, wrapped []byte, err error)
 }
 
 // KeyInfo represents encryption key information from KMS.
@@ -309,16 +314,14 @@ func (e *ImageEncryptor) encryptLayer(ctx context.Context, layer *Layer, keyID s
 		}, nil
 	}
 
-	// Generate per-layer DEK
-	dek, err := generateDEK()
-	if err != nil {
-		return nil, err
-	}
-
-	// Wrap DEK with KEK from QuicBaaS
-	wrappedDEK, _, err := e.kms.Encrypt(ctx, keyID, dek, []byte(layer.Digest))
+	// The per-layer DEK comes from the platform DEK service, already
+	// wrapped under the tenant's KEK; the registry never mints key material.
+	dek, wrappedDEK, err := e.kms.GenerateDataKey(ctx, keyID)
 	if err != nil {
 		return nil, KeyWrapFailedError{KeyID: keyID, Cause: err}
+	}
+	if len(dek) != DEKSize || len(wrappedDEK) == 0 {
+		return nil, KeyWrapFailedError{KeyID: keyID, Cause: &MessageError{Msg: "registry: DEK service returned a malformed data key"}}
 	}
 
 	// Encrypt layer content with DEK
@@ -350,8 +353,9 @@ func (e *ImageEncryptor) decryptLayer(ctx context.Context, encLayer *EncryptedLa
 		}, nil
 	}
 
-	// Unwrap DEK using KEK from QuicBaaS
-	dek, err := e.kms.Decrypt(ctx, encLayer.KeyID, encLayer.WrappedDEK, []byte(encLayer.Digest))
+	// Unwrap the DEK service's data key under the tenant's KEK (no AAD, as
+	// GenerateDataKey wrapped it).
+	dek, err := e.kms.Decrypt(ctx, encLayer.KeyID, encLayer.WrappedDEK, nil)
 	if err != nil {
 		return nil, KeyUnwrapFailedError{KeyID: encLayer.KeyID, Cause: err}
 	}

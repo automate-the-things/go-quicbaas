@@ -39,6 +39,7 @@ type fakeSDKEncryptionKMS struct {
 	getErr    error
 	emptyGet  bool // GetKey answers (nil, nil)
 	genReqs   []kms.GenerateKeyRequest
+	dataKeys  [][]byte
 }
 
 func newFakeSDKEncryptionKMS() *fakeSDKEncryptionKMS {
@@ -106,6 +107,25 @@ func (f *fakeSDKEncryptionKMS) Decrypt(_ context.Context, req *quicbaas.DecryptR
 	return &quicbaas.DecryptResponse{Plaintext: plaintext}, nil
 }
 
+// GenerateDataKey mirrors the platform DEK service: a fresh key wrapped
+// under the KEK with no additional authenticated data.
+func (f *fakeSDKEncryptionKMS) GenerateDataKey(_ context.Context, req *quicbaas.GenerateDataKeyRequest) (*quicbaas.GenerateDataKeyResponse, error) {
+	key, ok := f.keys[req.KeyID]
+	if !ok {
+		return nil, sdkerrors.NewNotFound("GenerateDataKey", "key "+req.KeyID+" not found")
+	}
+	plaintext := make([]byte, req.KeySize/8)
+	if _, err := rand.Read(plaintext); err != nil {
+		return nil, err
+	}
+	wrapped, err := gcm.Seal(key, plaintext, nil)
+	if err != nil {
+		return nil, err
+	}
+	f.dataKeys = append(f.dataKeys, plaintext)
+	return &quicbaas.GenerateDataKeyResponse{KeyID: req.KeyID, Plaintext: plaintext, CiphertextBlob: wrapped}, nil
+}
+
 func newTestSDKKMSClient(t *testing.T) (*SDKKMSClient, *fakeSDKEncryptionKMS) {
 	t.Helper()
 	fake := newFakeSDKEncryptionKMS()
@@ -168,6 +188,51 @@ func TestSDKKMSClient_ImageRoundTrip(t *testing.T) {
 	}
 	if _, err := enc.DecryptImage(ctx, second); err != nil {
 		t.Fatalf("DecryptImage second: %v", err)
+	}
+}
+
+// TestSDKKMSClient_LayerDEKFromDEKService pins that each layer's DEK is the
+// platform DEK service's data key (crypto GenerateDataKey), not one the
+// registry minted and wrapped itself.
+func TestSDKKMSClient_LayerDEKFromDEKService(t *testing.T) {
+	client, fake := newTestSDKKMSClient(t)
+	enc, err := NewImageEncryptor(client)
+	if err != nil {
+		t.Fatalf("NewImageEncryptor: %v", err)
+	}
+	image := createTestImage(t)
+	ctx := context.Background()
+
+	encrypted, err := enc.EncryptImage(ctx, image, "img-key")
+	if err != nil {
+		t.Fatalf("EncryptImage: %v", err)
+	}
+	var withContent []EncryptedLayer
+	for _, layer := range encrypted.EncryptedLayers {
+		if len(layer.Encrypted) > 0 {
+			withContent = append(withContent, layer)
+		}
+	}
+	if len(withContent) == 0 {
+		t.Fatal("test image has no non-empty layer")
+	}
+	if len(fake.dataKeys) != len(withContent) {
+		t.Fatalf("DEK service issued %d data keys, want one per non-empty layer (%d)", len(fake.dataKeys), len(withContent))
+	}
+	for i, layer := range withContent {
+		sealed := false
+		for _, dek := range fake.dataKeys {
+			if _, err := decryptContent(layer.Encrypted, dek); err == nil {
+				sealed = true
+				break
+			}
+		}
+		if !sealed {
+			t.Fatalf("layer %d is not sealed under any DEK service data key", i)
+		}
+	}
+	if _, err := enc.DecryptImage(ctx, encrypted); err != nil {
+		t.Fatalf("DecryptImage: %v", err)
 	}
 }
 

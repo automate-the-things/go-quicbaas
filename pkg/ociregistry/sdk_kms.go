@@ -35,6 +35,7 @@ type SDKKeyClient interface {
 type SDKCryptoClient interface {
 	Encrypt(ctx context.Context, req *quicbaas.EncryptRequest) (*quicbaas.EncryptResponse, error)
 	Decrypt(ctx context.Context, req *quicbaas.DecryptRequest) (*quicbaas.DecryptResponse, error)
+	GenerateDataKey(ctx context.Context, req *quicbaas.GenerateDataKeyRequest) (*quicbaas.GenerateDataKeyResponse, error)
 }
 
 // SDKKMSClient is the registry's KMSClient over the platform KMS. Each layer
@@ -169,4 +170,22 @@ func (c *SDKKMSClient) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		return nil, &MessageError{Msg: fmt.Sprintf("registry: decrypt under key %s: KMS returned no plaintext", keyID)}
 	}
 	return resp.Plaintext, nil
+}
+
+// GenerateDataKey asks the platform DEK service (crypto GenerateDataKey) for a
+// DEKSize-byte data key wrapped under keyID. The service wraps it with no
+// additional authenticated data, so Decrypt(ctx, keyID, wrapped, nil)
+// unwraps it.
+func (c *SDKKMSClient) GenerateDataKey(ctx context.Context, keyID string) ([]byte, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	resp, err := c.crypto.GenerateDataKey(ctx, &quicbaas.GenerateDataKeyRequest{KeyID: keyID, KeySize: DEKSize * 8})
+	if err != nil {
+		return nil, nil, &WrappedError{Msg: fmt.Sprintf("registry: generate data key under key %s", keyID), Err: err}
+	}
+	if resp == nil || len(resp.Plaintext) != DEKSize || len(resp.CiphertextBlob) == 0 {
+		return nil, nil, &MessageError{Msg: fmt.Sprintf("registry: generate data key under key %s: DEK service returned a malformed key", keyID)}
+	}
+	return resp.Plaintext, resp.CiphertextBlob, nil
 }
