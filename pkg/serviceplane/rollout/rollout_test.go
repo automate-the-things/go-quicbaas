@@ -309,6 +309,21 @@ func TestABSwitch_AFailedSwitchPointsTheNameBack(t *testing.T) {
 	}
 }
 
+// A first rollout's failed switch points the name back at the deployed
+// instance (slot "") before it drains the target.
+func TestABSwitch_AFailedFirstSwitchPointsTheNameBackAtTheDeployedInstance(t *testing.T) {
+	w, rig := newWorld(t), &slotRig{}
+	c := w.controller("node-1", rig, true)
+	ctx := context.Background()
+	rig.failSwitch = "a"
+	_, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
+	var step *StepError
+	if !errors.Is(err, ErrRolledBack) || !errors.As(err, &step) || step.Phase != PhaseSwitch {
+		t.Fatalf("roll = %v", err)
+	}
+	wantCalls(t, rig, "fill a 1", "appraise a 1", "switch a", "switch ", "drain a")
+}
+
 func TestABSwitch_AFailedRestoreKeepsTheTargetRunning(t *testing.T) {
 	w, rig := newWorld(t), &slotRig{}
 	c := w.controller("node-1", rig, true)

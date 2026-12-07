@@ -122,12 +122,22 @@ func (c *Controller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 	if err != nil {
 		return nil, err
 	}
+	gen, _, known, err := c.generation(ctx, tenant, target.Manifest.Name)
+	if err != nil {
+		return nil, err
+	}
 	var epoch uint64
 	if slots.Rollout != nil {
-		if !slots.Rollout.Phase.Terminal() {
+		epoch = slots.Rollout.Epoch
+		switch {
+		case known && slots.Rollout.Generation != gen:
+			// The record is a prior deployment's, undeployed since: its
+			// slots and any rollout it left are not this service's. The
+			// epoch carries on, so that rollout's claim stays fenced.
+			slots = &Slots{Tenant: tenant, Service: target.Manifest.Name}
+		case !slots.Rollout.Phase.Terminal():
 			return nil, fmt.Errorf("%w: %s is %s under %s", ErrBusy, target.Manifest.Name, slots.Rollout.Phase, slots.Rollout.Owner)
 		}
-		epoch = slots.Rollout.Epoch
 	}
 	ro, err := c.Strategy.Plan(slots, target)
 	if err != nil {
@@ -135,6 +145,7 @@ func (c *Controller) Roll(ctx context.Context, tenant string, sr *serviceplane.S
 	}
 	ro.Owner = c.ID
 	ro.Epoch = epoch + 1
+	ro.Generation = gen
 	slots.Rollout = ro
 	if raw, err = c.write(ctx, slots, raw); err != nil {
 		return nil, err
@@ -167,10 +178,24 @@ func (c *Controller) Resume(ctx context.Context, tenant, service string) (*Slots
 	if ro.Strategy != c.Strategy.Name() {
 		return nil, fmt.Errorf("%w: the rollout runs %s, this controller %s", ErrConfig, ro.Strategy, c.Strategy.Name())
 	}
+	gen, deployed, known, err := c.generation(ctx, tenant, service)
+	if err != nil {
+		return nil, err
+	}
 	ro.Owner = c.ID
 	// A new epoch makes this claim's record differ from the one it took
 	// over, even when the same controller id claims it again.
 	ro.Epoch++
+	if known && (!deployed || ro.Generation != gen) {
+		// The service the rollout began for was undeployed (and maybe
+		// deployed again): undeploy halted its slots, so the rollout is
+		// retired, never driven against the service now under the name.
+		ro.Phase, ro.Reason = PhaseRetired, "the service it began for was undeployed"
+		if _, err = c.write(ctx, slots, raw); err != nil {
+			return nil, err
+		}
+		return slots, nil
+	}
 	if raw, err = c.write(ctx, slots, raw); err != nil {
 		return nil, err
 	}
@@ -392,6 +417,21 @@ func (c *Controller) load(ctx context.Context, tenant, service string) (*Slots, 
 		return nil, nil, fmt.Errorf("%w: slot record: %w", ErrStore, err)
 	}
 	return &slots, raw, nil
+}
+
+// generation answers the deployment generation of the service the
+// strategy deploys to, and whether one is deployed; known is false when
+// the strategy answers no generations.
+func (c *Controller) generation(ctx context.Context, tenant, service string) (gen string, deployed, known bool, err error) {
+	src, ok := c.Strategy.(interface{ Generations() Generations })
+	if !ok || src.Generations() == nil {
+		return "", false, false, nil
+	}
+	gen, deployed, err = src.Generations().Generation(ctx, tenant, service)
+	if err != nil {
+		return "", false, false, fmt.Errorf("%w: service %s/%s: %w", ErrStore, tenant, service, err)
+	}
+	return gen, deployed, true, nil
 }
 
 // write stores slots in place of held (nil: the record must be absent) and

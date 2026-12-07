@@ -188,11 +188,16 @@ func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
 	if err := r.plane.FillSlot(ctx, 1, string(SlotB), &target); err != nil {
 		t.Fatal(err)
 	}
+	deployed, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The rollout failed its appraisal and checkpointed its rollback; the
 	// controller then stopped before rolling back.
 	raw, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Rollout: &Rollout{
 		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
 		Phase: PhaseRollingBack, Failed: PhaseAppraise, Owner: "node-0", Epoch: 1, Reason: "evidence does not match",
+		Generation: deployed.Generation,
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -221,6 +226,117 @@ func TestPlaneRoller_ResumeOfRollingBackRollsBackNotForward(t *testing.T) {
 	stored, err := r.c.Slots(ctx, "acme", "web")
 	if err != nil || stored.Rollout.Phase != PhaseRolledBack {
 		t.Fatalf("stored = %+v, %v", stored, err)
+	}
+}
+
+// seedInFlight fills slot b for the deployed service and stores a rollout
+// that stopped after the fill, bound to the deployment generation.
+func seedInFlight(t *testing.T, r *planeRig) serviceplane.Release {
+	t.Helper()
+	ctx := context.Background()
+	target := targetRelease("2.0.0")
+	if err := r.plane.FillSlot(ctx, 1, string(SlotB), &target); err != nil {
+		t.Fatal(err)
+	}
+	deployed, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deployed.Generation == "" {
+		t.Fatal("deploy stamped no generation")
+	}
+	raw, err := json.Marshal(&Slots{Tenant: "acme", Service: "web", Rollout: &Rollout{
+		Tenant: "acme", Service: "web", Strategy: r.c.Strategy.Name(), To: SlotB, Target: target,
+		Phase: PhaseAppraise, Owner: "node-0", Epoch: 1, Generation: deployed.Generation,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := r.w.guard.Create(ctx, slotsKey("acme", "web"), raw); err != nil || !ok {
+		t.Fatalf("seed the rollout = %v, %v", ok, err)
+	}
+	return target
+}
+
+func TestPlaneRoller_ResumeAllRetiresARolloutOfAnUndeployedService(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	seedInFlight(t, r)
+	if err := r.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	// The same name deployed again is a new deployment.
+	if _, err := r.plane.Deploy(ctx, "acme", r.w.rt.Sign(t, "acme", "web")); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := r.c.ResumeAll(ctx)
+	if err != nil {
+		t.Fatalf("ResumeAll = %v", err)
+	}
+	if len(got) != 1 || got[0].Rollout.Phase != PhaseRetired {
+		t.Fatalf("resumed %+v, want the rollout retired", got)
+	}
+	svc, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.Slots) != 0 || svc.Slot != "" || svc.Release != nil || svc.State != serviceplane.StateRunning || svc.Epoch != 0 {
+		t.Fatalf("replacement = %s slot %q slots %v release %+v epoch %d, want it untouched", svc.State, svc.Slot, svc.Slots, svc.Release, svc.Epoch)
+	}
+	stored, err := r.c.Slots(ctx, "acme", "web")
+	if err != nil || stored.Rollout.Phase != PhaseRetired {
+		t.Fatalf("stored = %+v, %v", stored, err)
+	}
+	// A second resume finds nothing in flight.
+	if again, err := r.c.ResumeAll(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("second ResumeAll = %+v, %v", again, err)
+	}
+	// The replacement rolls out from its own deployed instance, not from
+	// the slots the retired rollout left.
+	slots, err := r.c.Roll(ctx, "acme", r.w.release(t, "acme", "3.0.0", serviceplane.ReleaseService))
+	if err != nil {
+		t.Fatalf("Roll = %v", err)
+	}
+	if slots.Rollout.Phase != PhaseDone || slots.Rollout.From != "" || slots.Active != SlotA || slots.Rollout.Generation != svc.Generation {
+		t.Fatalf("rollout %+v, want done from the deployed instance under generation %s", slots.Rollout, svc.Generation)
+	}
+}
+
+func TestPlaneRoller_ResumeAllRetiresARolloutWhoseServiceIsGone(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	seedInFlight(t, r)
+	if err := r.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.c.ResumeAll(ctx)
+	if err != nil {
+		t.Fatalf("ResumeAll = %v", err)
+	}
+	if len(got) != 1 || got[0].Rollout.Phase != PhaseRetired {
+		t.Fatalf("resumed %+v, want the rollout retired", got)
+	}
+}
+
+func TestPlaneRoller_ASlotChangeOfAnotherGenerationIsFenced(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	target := targetRelease("2.0.0")
+	stale := Fence{Tenant: "acme", Service: "web", Epoch: 5, Generation: "an-undeployed-generation"}
+	slots := PlaneSlots{Plane: r.plane}
+	if err := slots.Fill(ctx, stale, SlotB, &target); !errors.Is(err, serviceplane.ErrFenced) {
+		t.Fatalf("Fill = %v, want fenced", err)
+	}
+	if err := (PlaneNames{Plane: r.plane}).Switch(ctx, stale, SlotB); !errors.Is(err, serviceplane.ErrFenced) {
+		t.Fatalf("Switch = %v, want fenced", err)
+	}
+	svc, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.Slots) != 0 || svc.Epoch != 0 || svc.State != serviceplane.StateRunning {
+		t.Fatalf("service = %s slots %v epoch %d, want untouched", svc.State, svc.Slots, svc.Epoch)
 	}
 }
 
