@@ -143,6 +143,8 @@ func boot(dir string) (*Node, error) {
 	cfg.Protocols.QUIC = false
 	cfg.Protocols.Unix = false
 	cfg.Protocols.MCP = false
+	// Not an authorization test: auth off, as qrdb's own node fixtures do.
+	cfg.Auth.Enabled = qrdbsdk.BoolPtr(false)
 
 	cfg.Raft.ReplicaID = 1
 	cfg.Raft.ShardID = 1
