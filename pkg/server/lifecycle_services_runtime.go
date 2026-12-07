@@ -159,15 +159,27 @@ func freeHostPort(proto string, want int) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		defer c.Close()
-		return c.LocalAddr().(*net.UDPAddr).Port, nil
+		udp, ok := c.LocalAddr().(*net.UDPAddr)
+		if err := c.Close(); err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, net.UnknownNetworkError(proto)
+		}
+		return udp.Port, nil
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return 0, err
 	}
-	defer ln.Close()
-	return ln.Addr().(*net.TCPAddr).Port, nil
+	tcp, ok := ln.Addr().(*net.TCPAddr)
+	if err := ln.Close(); err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, net.UnknownNetworkError(proto)
+	}
+	return tcp.Port, nil
 }
 
 // serviceIdentityMount is where a service instance finds its initial
