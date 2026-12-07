@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // errServicesConfig reports a services block the node cannot build a
@@ -369,7 +370,17 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 	// registers the name at once the instance runs.
 	ports := make([]string, 0, len(m.Ports))
 	endpoint := ""
+	// A broker-class instance runs on the host network: its ports are the
+	// host's own (DHCP, TFTP, the NBD export), so none is remapped and the
+	// first port is the endpoint as it stands.
+	broker := m.Class == serviceplane.ClassBroker
+	if broker && len(m.Ports) > 0 {
+		endpoint = net.JoinHostPort(l.node, strconv.Itoa(int(m.Ports[0].Port)))
+	}
 	for i, p := range m.Ports {
+		if broker {
+			break
+		}
 		proto := strings.ToLower(p.Protocol)
 		if proto == "" {
 			proto = "tcp"
@@ -485,15 +496,53 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 		return fmt.Errorf("%w: a CPU limit is required", errServiceUnenforceable)
 	}
 	spec.MilliCPU = m.Resources.MilliCPU
+	fsType := serviceVolumeFSDefault
+	if m.Class == serviceplane.ClassBroker {
+		if err := applyBrokerClass(m, spec); err != nil {
+			return err
+		}
+		// The broker reaches its go-blockstore volumes as block devices.
+		fsType = ""
+	}
 	for _, v := range m.Volumes {
 		spec.Volumes = append(spec.Volumes, orchestration.VolumeClaim{
 			Name:      v.Name,
 			SizeBytes: v.SizeBytes,
-			FSType:    serviceVolumeFSDefault,
+			FSType:    fsType,
 			Target:    v.MountPath,
 		})
 	}
 	return nil
+}
+
+// brokerCapabilities are the only capabilities a broker-class instance gets
+// back after dropping ALL: raw sockets for DHCP and binding the privileged
+// DHCP, TFTP and NBD ports.
+var brokerCapabilities = []string{"NET_BIND_SERVICE", "NET_RAW"}
+
+// applyBrokerClass grants a broker-class manifest what the class carries
+// (docs/service-plane/architecture.md): the host network, raw DHCP and TFTP
+// sockets, its ports on the host, and block-device access to its volumes.
+// The plane admits the class only for its broker tenants. A broker whose
+// network policy is none cannot be enforced on the host network and is
+// refused.
+func applyBrokerClass(m *serviceplane.Manifest, spec *orchestration.ContainerSpec) error {
+	if m.Policy.Network != serviceNetworkEgress {
+		return fmt.Errorf("%w: a broker-class service runs on the host network, not under network policy %q",
+			errServiceUnenforceable, m.Policy.Network)
+	}
+	spec.PrivilegeClass = orchestration.PrivilegeClassBroker
+	spec.Network = string(orchestration.SandboxNetworkHost)
+	spec.CapAdd = append([]string(nil), brokerCapabilities...)
+	spec.Ports = nil
+	return nil
+}
+
+// BrokerTenants names the tenants the node runs broker-class services for:
+// the system tenant only, which delivers the platform's boot node and NBD
+// export. No customer tenant gets the class.
+func (l *containerLauncher) BrokerTenants() []string {
+	return []string{tenantctx.SystemTenantID}
 }
 
 // Halt stops and removes the instance's container. A container that is
