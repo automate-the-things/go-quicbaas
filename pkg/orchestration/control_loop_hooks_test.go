@@ -1209,6 +1209,31 @@ func TestJobRunConfig_PolicyOnlyFromTheAgentService(t *testing.T) {
 	}
 }
 
+// TestJobRunConfig_TheOperatorPolicyHasOneSource: the operator's policy and
+// the validator registry are properties of the daemon, so a run reads them
+// from its agent service and the engine, never from its config. A config
+// field for either was written only by tests, and a policy supplied that way
+// skipped the stage-timeout defaults the agent-service path applies
+// (go-quicbaas#724).
+func TestJobRunConfig_TheOperatorPolicyHasOneSource(t *testing.T) {
+	t.Parallel()
+	config := reflect.TypeOf(JobRunConfig{})
+	for _, name := range []string{"Policy", "Validators"} {
+		if _, ok := config.FieldByName(name); ok {
+			t.Errorf("JobRunConfig.%s is a second source beside the agent service and the engine", name)
+		}
+	}
+	svc := &controlLoopMockService{lifecyclePolicy: JobLifecyclePolicy{StageTimeouts: StageTimeouts{Blocked: 3 * time.Second}}}
+	run := newJobRun(JobRunConfig{Agents: svc, Logger: &controlLoopMockLogger{}})
+	timeouts := run.Policy().StageTimeouts
+	if timeouts.Blocked != 3*time.Second || timeouts.Discard != DefaultStageTimeouts.Discard {
+		t.Fatalf("a partial operator policy keeps every other stage's default bound: %+v", timeouts)
+	}
+	if run.Validators() != validators {
+		t.Fatal("a run judges criteria through the engine's validator registry")
+	}
+}
+
 // TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy: the loop runs
 // the moments of the hook set the envelope installed on the run it adopted,
 // under the operator's own stage bounds.
@@ -1226,7 +1251,7 @@ func TestControlLoop_HookSetFromTheEnvelopeAndTheOperatorPolicy(t *testing.T) {
 		t.Fatalf("an unnamed set is named explicit, got %q", cl.job.hooksName)
 	}
 	if cl.lifecyclePolicy().StageTimeouts.Blocked != 3*time.Second {
-		t.Fatal("the operator policy the envelope installed must reach the loop")
+		t.Fatal("the operator policy the agent service answers for must reach the loop")
 	}
 	if err := cl.enterStage(context.Background(), JobStateDecomposing); err != nil {
 		t.Fatalf("a state with no moment is a no-op: %v", err)

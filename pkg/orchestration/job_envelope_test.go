@@ -337,7 +337,8 @@ func TestJobRun_UseHooksIsRefusedAfterTheFirstState(t *testing.T) {
 func TestJobRun_SpawnAppliesTheEnvironmentAndTracksTheSession(t *testing.T) {
 	t.Parallel()
 	svc := &spawnRecordingService{controlLoopMockService: &controlLoopMockService{
-		lifecyclePolicy: JobLifecyclePolicy{AgentConfigDir: "/etc/quicbaas/agent"}}}
+		lifecyclePolicy: JobLifecyclePolicy{AgentConfigDir: "/etc/quicbaas/agent"},
+	}}
 	run := newEnvelopeRun(t, JobRunConfig{
 		Config: &JobConfig{TenantID: "acme", Description: "d", ProjectID: "proj-1"},
 		Agents: svc,
