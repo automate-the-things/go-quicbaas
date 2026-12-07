@@ -67,6 +67,63 @@ type CA interface {
 	Revoke(ctx context.Context, serial *big.Int, reason int) error
 }
 
+// IssuerCA is a CA that keeps every CA it has signed with, by issuer ID,
+// so a credential is revoked at the CA that issued it even after the node's
+// CA was replaced. A grant made with an IssuerCA records the issuer in its
+// reference (<hex serial>@<issuer>); a reference without one, as made
+// before references carried it, revokes with Revoke at the current CA.
+type IssuerCA interface {
+	CA
+	// IssuerOf answers the issuer ID of the CA that signed cert.
+	IssuerOf(cert *x509.Certificate) (string, error)
+	// RevokeAt revokes serial at the CA issuer names. An issuer it does not
+	// keep is refused with UnknownIssuerError, never revoked elsewhere.
+	RevokeAt(ctx context.Context, issuer string, serial *big.Int, reason int) error
+}
+
+// UnknownIssuerError refuses a revoke at an issuer the CA does not keep:
+// a credential issued by a CA this node no longer holds (the issuer record
+// lives in the node's memory, so a restart drops the CAs replaced before it).
+// The credential is left to expire rather than revoked at the wrong CA.
+type UnknownIssuerError struct {
+	Issuer string
+}
+
+// Error returns a human-readable description.
+func (e *UnknownIssuerError) Error() string {
+	return "grants: issuer " + e.Issuer + " is not a CA this node keeps; the credential is not revoked at another CA"
+}
+
+// serialRef is a credential reference's serial part: the hex serial and,
+// when the grant recorded it, the issuer ID.
+type serialRef struct {
+	serial *big.Int
+	hex    string
+	issuer string
+}
+
+// parseSerialRef parses <hex serial>[@<issuer>].
+func parseSerialRef(kind serviceplane.GrantKind, ref string) (serialRef, error) {
+	hexSerial, issuer, hasIssuer := strings.Cut(ref, "@")
+	serial, ok := new(big.Int).SetString(hexSerial, 16)
+	if !ok || (hasIssuer && issuer == "") {
+		return serialRef{}, &RefError{Kind: kind, Ref: ref}
+	}
+	return serialRef{serial: serial, hex: hexSerial, issuer: issuer}, nil
+}
+
+// revokeAt revokes serial at issuer when it is set, and at ca otherwise.
+func revokeAt(ctx context.Context, ca CA, issuer string, serial *big.Int) error {
+	if issuer == "" {
+		return ca.Revoke(ctx, serial, reasonCessation)
+	}
+	ica, ok := ca.(IssuerCA)
+	if !ok {
+		return &UnknownIssuerError{Issuer: issuer}
+	}
+	return ica.RevokeAt(ctx, issuer, serial, reasonCessation)
+}
+
 // ACME is go-xkms's re-exported ACME order flow, the issuance step of
 // xkmsacme.WorkflowInterface: create the order for the domains, authorize
 // them, finalize with the CSR and download the chain. The certificate grant
@@ -173,7 +230,7 @@ type Identity struct {
 func (*Identity) Kind() serviceplane.GrantKind { return serviceplane.GrantIdentity }
 
 // Grant issues the SVID, recorded as the tenant's, and keeps it with its
-// key. Its reference is <spiffe id>#<hex serial>; a prior reference for
+// key. Its reference is <spiffe id>#<hex serial>[@<issuer>]; a prior reference for
 // another identity, as one made under another trust domain, is replaced.
 func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	id, err := workloadID(serviceplane.GrantIdentity, g.TrustDomain, m)
@@ -258,7 +315,7 @@ func (g *Certificate) DNSName(m *serviceplane.Manifest) string {
 }
 
 // Grant issues the leaf and keeps it with its key. Its reference is the hex
-// serial.
+// serial, with @<issuer> when the CA is an IssuerCA.
 func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	if g.Domain == "" {
 		return "", &ConfigError{Kind: serviceplane.GrantCertificate, Reason: "no domain"}
@@ -315,7 +372,8 @@ func (g *Certificate) Revoke(ctx context.Context, m *serviceplane.Manifest, ref 
 // issue makes a P-256 key with the audited requester-key generator (the
 // launcher holds the key, so it cannot stay in a go-xkms keystore), has
 // go-xkms build the CSR and the CA sign it, and keeps the certificate and
-// key at path. It answers the hex serial. The CSR names cn and, when
+// key at path. It answers the serial reference: the hex serial, with
+// @<issuer> when ca is an IssuerCA. The CSR names cn and, when
 // given, carries dns as its DNS SANs, so an ACME issuer that copies the
 // request's names issues a leaf valid for them.
 func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns []string, sign signer) (string, error) {
@@ -336,9 +394,16 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns [
 		return "", err
 	}
 	serial := cert.SerialNumber.Text(16)
+	ref, issuer := serial, ""
+	if ica, ok := ca.(IssuerCA); ok {
+		if issuer, err = ica.IssuerOf(cert); err != nil {
+			return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		}
+		ref = serial + "@" + issuer
+	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		return "", errors.Join(err, revokeAt(ctx, ca, issuer, cert.SerialNumber))
 	}
 	// One PEM bundle, the certificate then the key: the secrets API serves
 	// the "data" field, and tls.X509KeyPair loads the bundle as both.
@@ -346,9 +411,9 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns [
 	bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})...)
 	data := map[string][]byte{"data": bundle}
 	if err := store.Store(ctx, path, data, map[string]string{"serial": serial}); err != nil {
-		return "", errors.Join(err, ca.Revoke(ctx, cert.SerialNumber, reasonCessation))
+		return "", errors.Join(err, revokeAt(ctx, ca, issuer, cert.SerialNumber))
 	}
-	return serial, nil
+	return ref, nil
 }
 
 // signer turns a PEM CSR into its issued certificate.
@@ -426,21 +491,22 @@ func (e *ACMEOrderError) Unwrap() error { return e.Err }
 // withdraw revokes a serial and destroys the kept credential. A serial
 // already revoked and a credential already gone are done, so a partial
 // undeploy can be retried.
-func withdraw(ctx context.Context, ca CA, store SecretStore, path string, kind serviceplane.GrantKind, hexSerial string) error {
-	if _, ok := new(big.Int).SetString(hexSerial, 16); !ok {
-		return &RefError{Kind: kind, Ref: hexSerial}
+func withdraw(ctx context.Context, ca CA, store SecretStore, path string, kind serviceplane.GrantKind, ref string) error {
+	if _, err := parseSerialRef(kind, ref); err != nil {
+		return err
 	}
-	return errors.Join(revokeSerial(ctx, ca, kind, hexSerial), destroyAbsent(ctx, store, path))
+	return errors.Join(revokeSerial(ctx, ca, kind, ref), destroyAbsent(ctx, store, path))
 }
 
-// revokeSerial revokes the certificate with the hex serial. One the CA has
-// already revoked is revoked.
-func revokeSerial(ctx context.Context, ca CA, kind serviceplane.GrantKind, hexSerial string) error {
-	serial, ok := new(big.Int).SetString(hexSerial, 16)
-	if !ok {
-		return &RefError{Kind: kind, Ref: hexSerial}
+// revokeSerial revokes the certificate a serial reference names, at the
+// issuer it records (or the current CA when it records none). One the CA
+// has already revoked is revoked.
+func revokeSerial(ctx context.Context, ca CA, kind serviceplane.GrantKind, ref string) error {
+	sr, err := parseSerialRef(kind, ref)
+	if err != nil {
+		return err
 	}
-	if err := ca.Revoke(ctx, serial, reasonCessation); err != nil && !errors.Is(err, xkmsacme.CAErrAlreadyRevoked) {
+	if err := revokeAt(ctx, ca, sr.issuer, sr.serial); err != nil && !errors.Is(err, xkmsacme.CAErrAlreadyRevoked) {
 		return err
 	}
 	return nil
@@ -737,10 +803,11 @@ func bundleCert(data map[string][]byte, path string) (*x509.Certificate, error) 
 	return x509.ParseCertificate(certDER)
 }
 
-// svidFresh reports whether the stored SVID is the one serial names and
+// svidFresh reports whether the stored SVID is the one ref names and
 // has more than a third of its lifetime left: past that, the identity grant
 // renews it, so a long-running service never holds an expired credential.
-func svidFresh(cert *x509.Certificate, serial string, now time.Time) bool {
+func svidFresh(cert *x509.Certificate, ref string, now time.Time) bool {
+	serial, _, _ := strings.Cut(ref, "@")
 	if cert == nil || cert.SerialNumber == nil || cert.SerialNumber.Text(16) != serial {
 		return false
 	}

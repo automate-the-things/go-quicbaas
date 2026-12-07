@@ -1344,6 +1344,93 @@ func TestIdentity_AFailedPriorRevokeKeepsThePriorSVID(t *testing.T) {
 	assert.False(t, e.revoked(t, held))
 }
 
+// issuerSwapCA is an IssuerCA over two real CAs, "old" and "new": it signs
+// with the current one and revokes at the issuer a reference names.
+type issuerSwapCA struct {
+	cas     map[string]CA
+	current string
+	mu      sync.Mutex
+	issuer  map[string]string // hex serial -> issuer
+	revokes map[string]int    // issuer -> revokes
+}
+
+func (c *issuerSwapCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
+	cert, err := c.cas[c.current].SignCSR(ctx, csrPEM, opts)
+	if err == nil {
+		c.mu.Lock()
+		c.issuer[cert.SerialNumber.Text(16)] = c.current
+		c.mu.Unlock()
+	}
+	return cert, err
+}
+
+func (c *issuerSwapCA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
+	return c.RevokeAt(ctx, c.current, serial, reason)
+}
+
+func (c *issuerSwapCA) IssuerOf(cert *x509.Certificate) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id, ok := c.issuer[cert.SerialNumber.Text(16)]
+	if !ok {
+		return "", &UnknownIssuerError{Issuer: "of " + cert.SerialNumber.Text(16)}
+	}
+	return id, nil
+}
+
+func (c *issuerSwapCA) RevokeAt(ctx context.Context, issuer string, serial *big.Int, reason int) error {
+	ca, ok := c.cas[issuer]
+	if !ok {
+		return &UnknownIssuerError{Issuer: issuer}
+	}
+	c.mu.Lock()
+	c.revokes[issuer]++
+	c.mu.Unlock()
+	return ca.Revoke(ctx, serial, reason)
+}
+
+// F12: a grant made with an IssuerCA records the issuer, and its revoke
+// reaches that issuer after the node's CA was replaced; an issuer the CA
+// does not keep is refused, never revoked at the current CA.
+func TestIdentity_RevokeReachesTheIssuerAfterTheCAIsReplaced(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	id := e.grant(serviceplane.GrantIdentity).(*Identity)
+	ca := &issuerSwapCA{
+		cas:     map[string]CA{"old": e.ca, "new": xkmsca.New(t, "serviceplane grants new "+t.Name())},
+		current: "old",
+		issuer:  map[string]string{},
+		revokes: map[string]int{},
+	}
+	id.CA = ca
+	ctx := context.Background()
+
+	ref, err := id.Grant(ctx, m, "")
+	require.NoError(t, err)
+	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
+	assert.Equal(t, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@old", ref)
+
+	// The node's CA is replaced: the revoke still goes to the issuer.
+	ca.current = "new"
+	require.NoError(t, id.Revoke(ctx, m, ref))
+	assert.True(t, e.revoked(t, held), "the SVID is revoked at the CA that issued it")
+	assert.Equal(t, map[string]int{"old": 1}, ca.revokes)
+
+	// An issuer the CA does not keep is refused.
+	err = id.Revoke(ctx, m, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@gone")
+	var unknown *UnknownIssuerError
+	require.ErrorAs(t, err, &unknown)
+	assert.Equal(t, "gone", unknown.Issuer)
+	assert.Equal(t, map[string]int{"old": 1}, ca.revokes, "nothing is revoked at another CA")
+
+	// A reference with an issuer is refused by a CA that keeps none.
+	id.CA = e.ca
+	require.ErrorAs(t, id.Revoke(ctx, m, ref), &unknown)
+	// An empty issuer is a malformed reference.
+	var bad *RefError
+	require.ErrorAs(t, id.Revoke(ctx, m, SPIFFEID(trustDomain, m)+"#"+held.SerialNumber.Text(16)+"@"), &bad)
+}
+
 // A renewal whose revoke of the prior leaf fails revokes the new leaf and
 // puts the prior one back in the store.
 func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
