@@ -16,7 +16,6 @@ package server
 import (
 	"context"
 	"crypto/x509"
-	"encoding/pem"
 	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -97,26 +96,17 @@ func callerTenant(ctx context.Context, tenantID string) string {
 
 // SignCSRWithSPIFFE signs for the caller's tenant when tenantID is empty.
 // With a trust domain (the request's, else the configured one) and a tenant,
-// an unset kind comes from the profile and an unset workload name from the
-// CSR's common name, as the caadapter sets them on every other transport.
+// an unset kind comes from the profile, as the caadapter sets it on every
+// other transport; an unset workload name is left to go-xkms, which owns the
+// SPIFFE name policy (docs/SPEC.md) and derives it from the CSR's common name.
 func (c callerTenantCA) SignCSRWithSPIFFE(ctx context.Context, csrPEM []byte, profile string, validityDays int, trustDomain, tenantID, kind, name string) (*x509.Certificate, error) {
 	tenant := callerTenant(ctx, tenantID)
 	td := trustDomain
 	if td == "" {
 		td = c.trustDomain
 	}
-	if td != "" && tenant != "" {
-		if kind == "" {
-			kind = service.SPIFFEKindForProfile(profile)
-		}
-		if name == "" {
-			// A CSR that does not parse is left for the CA to reject.
-			if block, _ := pem.Decode(csrPEM); block != nil {
-				if csr, err := x509.ParseCertificateRequest(block.Bytes); err == nil {
-					name = service.SPIFFEWorkloadName(csr.Subject.CommonName)
-				}
-			}
-		}
+	if td != "" && tenant != "" && kind == "" {
+		kind = service.SPIFFEKindForProfile(profile)
 	}
 	return c.CA.SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, td, tenant, kind, name)
 }
