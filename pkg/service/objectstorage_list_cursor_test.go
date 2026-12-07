@@ -55,7 +55,7 @@ func listAll(t *testing.T, keys []string, owner map[string]string, caller string
 			}
 			return true, nil
 		}
-		next, more, err := pageAuthorized(list, cursor, limit, first, accept)
+		next, more, err := pageAuthorized(list, encode, limit, first, accept)
 		require.NoError(t, err)
 		pages = append(pages, page)
 		cursors = append(cursors, next)
@@ -73,6 +73,53 @@ func identity(s string) string { return s }
 
 func tagCursor(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte("idx:tag:t:v:" + s))
+}
+
+// TestPageAuthorized_CursorSurvivesConcurrentInsert inserts another
+// tenant's key ahead of the last returned entry after the first catalog page
+// was read (a concurrent PutObject). The cursor must still name the last
+// returned entry, never the inserted key, so the next page neither leaks
+// the filtered key's position nor repeats an entry.
+func TestPageAuthorized_CursorSurvivesConcurrentInsert(t *testing.T) {
+	for name, encode := range map[string]func(string) string{"prefix": identity, "tag": tagCursor} {
+		t.Run(name, func(t *testing.T) {
+			owner := map[string]string{"ns:a": "t1", "ns:b": "t1", "ns:c": "t2", "ns:d": "t1", "ns:a0": "t2"}
+			keys := []string{"ns:a", "ns:b", "ns:c", "ns:d"}
+			list := func(cursor string, n int) (*catalog.ListResult, error) {
+				return fakeCatalogList(keys, encode)(cursor, n)
+			}
+			first, err := list("", 3)
+			require.NoError(t, err)
+			// The concurrent write lands between the two catalog reads.
+			keys = []string{"ns:a", "ns:a0", "ns:b", "ns:c", "ns:d"}
+
+			var page []string
+			accept := func(key string, keep bool) (bool, error) {
+				if !tenantMayAccess("t1", owner[key]) {
+					return false, nil
+				}
+				if keep {
+					page = append(page, key)
+				}
+				return true, nil
+			}
+			next, more, err := pageAuthorized(list, encode, 2, first, accept)
+			require.NoError(t, err)
+			require.Equal(t, []string{"ns:a", "ns:b"}, page)
+			require.True(t, more)
+			require.Equal(t, encode("ns:b"), next, "cursor names the last returned entry")
+
+			rest, err := list(next, 10)
+			require.NoError(t, err)
+			require.Equal(t, []string{"ns:c", "ns:d"}, rest.Keys, "no entry repeats on the next page")
+		})
+	}
+}
+
+// TestTagListCursor_MatchesCatalogTagIndex pins tagListCursor to the
+// catalog's tag-index cursor encoding.
+func TestTagListCursor_MatchesCatalogTagIndex(t *testing.T) {
+	require.Equal(t, tagCursor("ns:a/b"), tagListCursor("t", "v")("ns:a/b"))
 }
 
 // The cursor of a filtered page is never a key the tenant filter hid
