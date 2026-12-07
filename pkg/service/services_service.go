@@ -84,6 +84,10 @@ type ServicePlaneRuntime struct {
 	// controller and Plane.Redeploy rolls signed releases through the A/B
 	// slots; with none, a release redeploy is refused.
 	Appraiser rollout.Appraiser
+	// TransparencyLog receives the deployment and slot-switch records a
+	// rollout appends before it switches a name. Appends fail closed: with
+	// none, a release rollout never switches and rolls back.
+	TransparencyLog rollout.TransparencyLog
 	// Domain is the zone registered names and certificates live under
 	// (<name>.<tenant>.<Domain>) when the node builds the grants. Empty
 	// means the operator SPIFFE trust domain.

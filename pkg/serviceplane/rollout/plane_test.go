@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,27 @@ type planeRig struct {
 	c     *Controller
 }
 
+// memLog is a transparency log that accepts every append with a receipt.
+type memLog struct {
+	mu      sync.Mutex
+	records []Record
+}
+
+func (l *memLog) Append(_ context.Context, rec Record) (Receipt, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.records = append(l.records, rec)
+	return Receipt{ID: fmt.Sprintf("entry-%d", len(l.records))}, nil
+}
+
+// loggedPlaneStrategy is NewPlaneStrategy with a transparency log, which a
+// switch requires.
+func loggedPlaneStrategy(plane *serviceplane.Plane, appraiser Appraiser) ABSwitch {
+	s := NewPlaneStrategy(plane, appraiser)
+	s.Log = &memLog{}
+	return s
+}
+
 func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 	t.Helper()
 	w := newWorld(t)
@@ -53,7 +75,7 @@ func newPlaneRig(t *testing.T, appraiser Appraiser) *planeRig {
 	}
 	c := &Controller{
 		ID: "node-1", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
-		Strategy: NewPlaneStrategy(plane, appraiser),
+		Strategy: loggedPlaneStrategy(plane, appraiser),
 	}
 	plane.SetRoller(PlaneRoller{Controller: c})
 	return &planeRig{w: w, plane: plane, c: c}
@@ -461,7 +483,7 @@ func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
 	}
 	c1 := &Controller{
 		ID: "node-1", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
-		Strategy: NewPlaneStrategy(plane, appraisal{}),
+		Strategy: loggedPlaneStrategy(plane, appraisal{}),
 	}
 	plane.SetRoller(PlaneRoller{Controller: c1})
 
@@ -493,7 +515,7 @@ func TestPlaneRoller_ATakeoverDuringASwitchFinishesTheRollout(t *testing.T) {
 	// A new leader takes the rollout over while the switch still runs.
 	c2 := &Controller{
 		ID: "node-2", Guard: w.guard, KV: w.kv, Verifier: w.rt.Verifier,
-		Strategy: NewPlaneStrategy(plane, appraisal{}), RetryWait: 10 * time.Millisecond,
+		Strategy: loggedPlaneStrategy(plane, appraisal{}), RetryWait: 10 * time.Millisecond,
 	}
 	second := make(chan error, 1)
 	go func() {

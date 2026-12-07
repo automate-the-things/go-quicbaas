@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,29 @@ type slotRig struct {
 	failRestore bool
 	filling     chan struct{}
 	block       chan struct{}
+	// logDown fails every transparency-log append; records are the
+	// appends the log accepted.
+	logDown bool
+	records []Record
+}
+
+// Append is the rig's transparency log: it keeps every record it accepts
+// and answers a receipt, or fails every append while logDown is set. It
+// adds nothing to Calls, which list the slot and name side effects.
+func (r *slotRig) Append(_ context.Context, rec Record) (Receipt, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.logDown {
+		return Receipt{}, errors.New("transparency log unavailable")
+	}
+	r.records = append(r.records, rec)
+	return Receipt{ID: fmt.Sprintf("entry-%d", len(r.records))}, nil
+}
+
+func (r *slotRig) Records() []Record {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Record(nil), r.records...)
 }
 
 func (r *slotRig) log(s string) {
@@ -188,7 +212,7 @@ func newWorld(t *testing.T) *world {
 func (w *world) controller(id string, rig *slotRig, isLeader bool) *Controller {
 	return &Controller{
 		ID: id, Guard: w.guard, KV: w.kv, Leader: leader(isLeader), Verifier: w.rt.Verifier,
-		Strategy: ABSwitch{Slots: rig, Appraiser: rig, Names: rig},
+		Strategy: ABSwitch{Slots: rig, Appraiser: rig, Names: rig, Log: rig},
 	}
 }
 
@@ -306,6 +330,72 @@ func TestABSwitch_AFailedSwitchPointsTheNameBack(t *testing.T) {
 	}
 	if stored.Active != SlotA || stored.Rollout.Phase != PhaseRolledBack {
 		t.Fatalf("after a failed switch: %+v %+v", stored, stored.Rollout)
+	}
+}
+
+// TestABSwitch_SwitchAppendsTheRecordsWithAReceipt pins that a switch puts
+// the deployment and slot-switch records in the transparency log first.
+func TestABSwitch_SwitchAppendsTheRecordsWithAReceipt(t *testing.T) {
+	w, rig := newWorld(t), &slotRig{}
+	c := w.controller("node-1", rig, true)
+	if _, err := c.Roll(context.Background(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
+		t.Fatal(err)
+	}
+	recs := rig.Records()
+	if len(recs) != 2 || recs[0].Kind != RecordDeployment || recs[1].Kind != RecordSlotSwitch {
+		t.Fatalf("records = %+v", recs)
+	}
+	for _, rec := range recs {
+		if rec.Tenant != "acme" || rec.Service != "web" || rec.To != SlotA || rec.Version != "1" || rec.KeyID == "" {
+			t.Fatalf("record = %+v", rec)
+		}
+	}
+}
+
+// TestABSwitch_AnUnavailableLogLeavesThePriorRouteWithoutAReceipt pins
+// that appends fail closed: with no receipt the name never moves to the
+// target, and the rollout rolls back to the slot that was serving.
+func TestABSwitch_AnUnavailableLogLeavesThePriorRouteWithoutAReceipt(t *testing.T) {
+	w, rig := newWorld(t), &slotRig{}
+	c := w.controller("node-1", rig, true)
+	ctx := context.Background()
+	if _, err := c.Roll(ctx, "acme", w.release(t, "acme", "1", serviceplane.ReleaseService)); err != nil {
+		t.Fatal(err)
+	}
+	rig.mu.Lock()
+	rig.logDown = true
+	rig.mu.Unlock()
+	_, err := c.Roll(ctx, "acme", w.release(t, "acme", "2", serviceplane.ReleaseService))
+	var step *StepError
+	if !errors.Is(err, ErrRolledBack) || !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, ErrNoReceipt) {
+		t.Fatalf("roll = %v", err)
+	}
+	wantCalls(t, rig, "fill a 1", "appraise a 1", "switch a", "fill b 2", "appraise b 2", "switch a", "drain b")
+	if rig.Routed() != SlotA {
+		t.Fatalf("routed = %q, want the prior slot a", rig.Routed())
+	}
+	stored, err := c.Slots(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Active != SlotA || stored.Rollout.Phase != PhaseRolledBack {
+		t.Fatalf("after a refused switch: %+v %+v", stored, stored.Rollout)
+	}
+}
+
+// TestABSwitch_NoLogRefusesTheSwitch pins that a strategy without a
+// transparency log never moves a name.
+func TestABSwitch_NoLogRefusesTheSwitch(t *testing.T) {
+	w, rig := newWorld(t), &slotRig{}
+	c := w.controller("node-1", rig, true)
+	c.Strategy = ABSwitch{Slots: rig, Appraiser: rig, Names: rig}
+	_, err := c.Roll(context.Background(), "acme", w.release(t, "acme", "1", serviceplane.ReleaseService))
+	var step *StepError
+	if !errors.As(err, &step) || step.Phase != PhaseSwitch || !errors.Is(step, ErrNoReceipt) {
+		t.Fatalf("roll = %v", err)
+	}
+	if rig.Routed() != "" {
+		t.Fatalf("routed = %q with no log", rig.Routed())
 	}
 }
 
@@ -454,7 +544,7 @@ func TestController_ADelayedSwitchOfASupersededLeaderNeverRoutes(t *testing.T) {
 	late := delayedSwitch{slotRig: shared, switching: make(chan struct{}, 1), release: make(chan struct{})}
 	c1 := &Controller{
 		ID: "node-1", Guard: w.guard, KV: w.kv, Leader: leader(true), Verifier: w.rt.Verifier,
-		Strategy: ABSwitch{Slots: shared, Appraiser: shared, Names: late},
+		Strategy: ABSwitch{Slots: shared, Appraiser: shared, Names: late, Log: shared},
 	}
 	c2 := w.controller("node-2", shared, true)
 	ctx := context.Background()
