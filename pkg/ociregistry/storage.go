@@ -39,6 +39,10 @@ const (
 	// entityTypeBlobSize holds a blob's length in decimal, so its size
 	// is known without reading its content.
 	entityTypeBlobSize = "registry_blob_size"
+	// entityTypeBlobSealed records, under a blob's plaintext digest, the
+	// digest of the encrypted copy a registry that encrypts at rest
+	// stored instead of the plaintext.
+	entityTypeBlobSealed = "registry_blob_sealed"
 
 	// Default TTL for blobs (0 = no expiration).
 	defaultBlobTTL = 0
@@ -372,7 +376,21 @@ func (s *QuicBaaSStorage) DeleteBlob(ctx context.Context, digest string) error {
 		return RegistryClosedError{}
 	}
 
+	// An encrypted copy goes with the blob: first the record naming it,
+	// so no reader follows it to a deleted envelope, then the envelope.
+	envDigest, sealed, err := s.SealedBlob(ctx, digest)
+	if err != nil {
+		return err
+	}
 	key := s.blobKey(digest)
+	if sealed {
+		if err := s.client.Delete(ctx, entityTypeBlobSealed, key); err != nil {
+			return ErrStorageError{Operation: "delete_sealed_blob", Key: digest, Cause: err}
+		}
+		if err := s.DeleteBlob(ctx, envDigest); err != nil {
+			return err
+		}
+	}
 	if err := s.client.Delete(ctx, entityTypeBlob, key); err != nil {
 		return ErrStorageError{Operation: "delete_blob", Key: digest, Cause: err}
 	}
@@ -400,8 +418,69 @@ func (s *QuicBaaSStorage) BlobExists(ctx context.Context, digest string) (bool, 
 	if err != nil {
 		return false, ErrStorageError{Operation: "blob_exists", Key: digest, Cause: err}
 	}
+	if found {
+		return true, nil
+	}
+	// A blob encrypted at rest exists through its sealed record.
+	_, sealed, err := s.SealedBlob(ctx, digest)
+	if err != nil {
+		return false, err
+	}
+	return sealed, nil
+}
 
-	return found, nil
+// StoreSealedBlob stores the encrypted copy of the blob at digest: the
+// envelope under its own digest, the plaintext size under digest, and
+// last the sealed record naming the envelope, so a reader that finds the
+// record finds the envelope and the size. The plaintext is never stored.
+func (s *QuicBaaSStorage) StoreSealedBlob(ctx context.Context, digest string, size int64, envelope []byte) error {
+	if ctx == nil {
+		return NilContextError{Operation: "StoreSealedBlob"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return err
+	}
+	if s.closed.Load() {
+		return RegistryClosedError{}
+	}
+	envDigest := sha256Digest(envelope)
+	if err := s.StoreBlob(ctx, envDigest, envelope); err != nil {
+		return err
+	}
+	if err := s.putBlobSize(ctx, digest, size); err != nil {
+		return err
+	}
+	if err := s.client.Put(ctx, entityTypeBlobSealed, s.blobKey(digest), []byte(envDigest), defaultBlobTTL); err != nil {
+		return ErrStorageError{Operation: "store_sealed_blob", Key: digest, Cause: err}
+	}
+	return nil
+}
+
+// SealedBlob returns the digest of the encrypted copy StoreSealedBlob
+// stored for the blob at digest; found is false for a blob stored in plain
+// or not at all.
+func (s *QuicBaaSStorage) SealedBlob(ctx context.Context, digest string) (string, bool, error) {
+	if ctx == nil {
+		return "", false, NilContextError{Operation: "SealedBlob"}
+	}
+	if err := s.validateDigest(digest); err != nil {
+		return "", false, err
+	}
+	if s.closed.Load() {
+		return "", false, RegistryClosedError{}
+	}
+	value, found, err := s.getObject(ctx, entityTypeBlobSealed, s.blobKey(digest))
+	if err != nil {
+		return "", false, ErrStorageError{Operation: "sealed_blob", Key: digest, Cause: err}
+	}
+	if !found {
+		return "", false, nil
+	}
+	envDigest := string(value)
+	if err := s.validateDigest(envDigest); err != nil {
+		return "", false, ErrStorageError{Operation: "sealed_blob", Key: digest, Cause: err}
+	}
+	return envDigest, true, nil
 }
 
 // StoreManifest stores an image manifest.

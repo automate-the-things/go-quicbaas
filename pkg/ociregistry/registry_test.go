@@ -717,8 +717,13 @@ func TestRegistry_EncryptedRoundTrip(t *testing.T) {
 	if string(storedBlob) == string(plaintext) {
 		t.Fatal("encrypted push left plaintext in storage")
 	}
-	if exists, err := storage.BlobExists(ctx, digest); err != nil || exists {
-		t.Fatalf("blob under the plaintext layer digest: exists=%v err=%v", exists, err)
+	// Under the plaintext digest only the sealed record naming the
+	// envelope is stored, never the plaintext.
+	if _, err := storage.GetBlob(ctx, digest); err == nil {
+		t.Fatal("encrypted push stored a blob under the plaintext layer digest")
+	}
+	if env, sealed, err := storage.SealedBlob(ctx, digest); err != nil || !sealed || env == digest {
+		t.Fatalf("sealed record of the layer = %s, %v, %v; want the envelope digest", env, sealed, err)
 	}
 
 	got, err := reg.Pull(ctx, ref, PullOptions{})
@@ -1004,9 +1009,14 @@ func TestRegistryPush_EncryptByDefault(t *testing.T) {
 	blob, err := storage.GetBlob(ctx, envDigest)
 	require.NoError(t, err)
 	assert.NotEqual(t, []byte("plain layer"), blob, "default push stored the plaintext")
-	exists, err := storage.BlobExists(ctx, img.Layers[0].Digest)
+	// The layer exists under its plaintext digest only as a sealed
+	// record naming the envelope: the plaintext slot holds nothing.
+	_, plainErr := storage.GetBlob(ctx, img.Layers[0].Digest)
+	assert.Error(t, plainErr, "default push stored a blob under the plaintext layer digest")
+	sealedEnv, sealed, err := storage.SealedBlob(ctx, img.Layers[0].Digest)
 	require.NoError(t, err)
-	assert.False(t, exists, "default push stored a blob under the plaintext layer digest")
+	assert.True(t, sealed, "default push recorded no sealed copy of the layer")
+	assert.NotEqual(t, img.Layers[0].Digest, sealedEnv)
 
 	plainStorage, err := NewQuicBaaSStorage(newMockStorageClient())
 	require.NoError(t, err)
@@ -1053,9 +1063,14 @@ func TestRegistryPush_DefaultConfigObtainsItsKey(t *testing.T) {
 	blob, err := storage.GetBlob(ctx, envDigest)
 	require.NoError(t, err)
 	assert.NotContains(t, string(blob), "plain layer", "default push stored the plaintext")
-	exists, err := storage.BlobExists(ctx, plainDigest)
+	// The layer exists under its plaintext digest only as a sealed
+	// record naming the envelope: the plaintext slot holds nothing.
+	_, plainErr := storage.GetBlob(ctx, plainDigest)
+	assert.Error(t, plainErr, "default push stored a blob under the plaintext layer digest")
+	sealedEnv, sealed, err := storage.SealedBlob(ctx, plainDigest)
 	require.NoError(t, err)
-	assert.False(t, exists, "default push stored a blob under the plaintext layer digest")
+	assert.True(t, sealed, "default push recorded no sealed copy of the layer")
+	assert.NotEqual(t, plainDigest, sealedEnv)
 	client.mu.RLock()
 	for k, v := range client.data {
 		assert.NotContains(t, string(v), "plain layer", "storage entry %s holds the plaintext", k)

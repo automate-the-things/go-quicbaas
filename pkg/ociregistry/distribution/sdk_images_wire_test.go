@@ -63,9 +63,9 @@ func wireRegistryAndBackend(t *testing.T) (http.Handler, *ociregistry.Registry) 
 	cfg := ociregistry.DefaultRegistryConfig()
 	cfg.TLS.Enabled = false
 	cfg.Storage.Encrypted = false
-	cfg.Encryption.EncryptByDefault = false
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	reg, err := ociregistry.NewRegistry(cfg, logger, ociregistry.WithStorage(storage))
+	// Encryption by default stays on, as on a node: the fake KMS seals.
+	reg, err := ociregistry.NewRegistry(cfg, logger, ociregistry.WithStorage(storage), ociregistry.WithKMS(newFakeKMS()))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = reg.Close() })
 

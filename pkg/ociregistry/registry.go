@@ -554,6 +554,15 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	for i := range image.Layers {
 		digest, blob := image.Layers[i].Digest, image.Layers[i].Content
 		if encrypt {
+			// The envelope is also the layer's sealed copy, so the
+			// distribution API serves the layer under its plaintext
+			// digest without the plaintext being stored.
+			if err := r.storage.StoreSealedBlob(ctx, digest, int64(len(blob)), envelopes[i]); err != nil {
+				return err
+			}
+			if err := r.storage.LinkBlob(ctx, name, digest); err != nil {
+				return err
+			}
 			digest = image.Manifest.Layers[i].Annotations[LayerAnnotationEncryptedBlob]
 			blob = envelopes[i]
 		}
@@ -565,7 +574,7 @@ func (r *Registry) Push(ctx context.Context, ref string, image *Image, opts Push
 	// Persist the config blob if present so it survives independent of
 	// the manifest. The manifest references it by digest.
 	if len(image.Config) > 0 && image.Manifest.Config.Digest != "" {
-		if err := r.storeLinkedBlob(ctx, name, image.Manifest.Config.Digest, image.Config); err != nil {
+		if err := r.storeBlobAtRest(ctx, name, image.Manifest.Config.Digest, image.Config); err != nil {
 			return err
 		}
 	}
@@ -595,7 +604,85 @@ func (r *Registry) linkedBlob(ctx context.Context, name, digest string) ([]byte,
 	if !linked {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	return r.storage.GetBlob(ctx, digest)
+	return r.readBlob(ctx, digest)
+}
+
+// defaultAtRestKeyID is the key a registry that encrypts at rest seals
+// distribution blobs and manifests under, the key an encrypting Push
+// uses when the caller names none.
+const defaultAtRestKeyID = "registry-default"
+
+// storeBlobAtRest stores a blob and links it to the repository. While
+// EncryptByDefault is on the blob is stored only encrypted (an envelope
+// under its own digest and a sealed record under digest); a registry
+// without a KMS then refuses and stores nothing.
+func (r *Registry) storeBlobAtRest(ctx context.Context, name, digest string, content []byte) error {
+	if !r.config.Encryption.EncryptByDefault {
+		return r.storeLinkedBlob(ctx, name, digest, content)
+	}
+	if r.encryptor == nil {
+		return EncryptionNotConfiguredError{Reference: refJoin(name, digest)}
+	}
+	if err := r.storage.validateDigest(digest); err != nil {
+		return err
+	}
+	if actual := contentDigest(digest, content); actual != digest {
+		return DigestMismatchError{Expected: digest, Actual: actual}
+	}
+	enc, err := r.encryptor.EncryptImage(ctx, &Image{Layers: []Layer{{
+		Digest:  digest,
+		Size:    int64(len(content)),
+		Content: content,
+	}}}, defaultAtRestKeyID)
+	if err != nil {
+		return err
+	}
+	if len(enc.EncryptedLayers) != 1 {
+		return EncryptionFailedError{LayerID: digest}
+	}
+	env, err := encodeEncryptedLayer(&enc.EncryptedLayers[0])
+	if err != nil {
+		return err
+	}
+	if err := r.storage.StoreSealedBlob(ctx, digest, int64(len(content)), env); err != nil {
+		return err
+	}
+	return r.storage.LinkBlob(ctx, name, digest)
+}
+
+// readBlob returns the plaintext of the blob at digest: the stored bytes,
+// or for a blob encrypted at rest its decrypted envelope, which must hash
+// to digest.
+func (r *Registry) readBlob(ctx context.Context, digest string) ([]byte, error) {
+	envDigest, sealed, err := r.storage.SealedBlob(ctx, digest)
+	if err != nil {
+		return nil, err
+	}
+	if !sealed {
+		return r.storage.GetBlob(ctx, digest)
+	}
+	if r.encryptor == nil {
+		return nil, EncryptionNotConfiguredError{Reference: digest}
+	}
+	data, err := r.storage.GetBlob(ctx, envDigest)
+	if err != nil {
+		return nil, err
+	}
+	encLayer, err := decodeEncryptedLayer(data)
+	if err != nil {
+		return nil, err
+	}
+	if encLayer.Digest != digest {
+		return nil, DigestMismatchError{Expected: digest, Actual: encLayer.Digest}
+	}
+	layer, err := r.encryptor.decryptLayer(ctx, encLayer)
+	if err != nil {
+		return nil, err
+	}
+	if got := sha256Digest(layer.Content); got != digest {
+		return nil, DigestMismatchError{Expected: digest, Actual: got}
+	}
+	return layer.Content, nil
 }
 
 // manifestBlobDigests lists the blobs a pull of m reads: its config and,
