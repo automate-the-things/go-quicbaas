@@ -20,12 +20,15 @@ import (
 	"io"
 	"testing"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// mockObjStore is a mock implementation of common.Storage for testing.
+var _ objectstore.Store = (*mockObjStore)(nil)
+
+// mockObjStore is a mock implementation of objectstore.Store for testing.
 type mockObjStore struct {
 	getFunc        func(key string) (io.ReadCloser, error)
 	putFunc        func(key string, data io.Reader) error
@@ -296,8 +299,8 @@ func TestObjStoreAdapter_List_EmptyResult(t *testing.T) {
 func TestObjStoreAdapter_Exists_True(t *testing.T) {
 	ctx := context.Background()
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return true, nil
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte("data"))), nil
 		},
 	}
 
@@ -311,8 +314,8 @@ func TestObjStoreAdapter_Exists_True(t *testing.T) {
 func TestObjStoreAdapter_Exists_False(t *testing.T) {
 	ctx := context.Background()
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return false, nil
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, api.NewNotFoundError("key", key)
 		},
 	}
 
@@ -327,8 +330,8 @@ func TestObjStoreAdapter_Exists_Error(t *testing.T) {
 	ctx := context.Background()
 	expectedErr := errors.New("exists error")
 	mock := &mockObjStore{
-		existsFunc: func(ctx context.Context, key string) (bool, error) {
-			return false, expectedErr
+		getFunc: func(key string) (io.ReadCloser, error) {
+			return nil, expectedErr
 		},
 	}
 
