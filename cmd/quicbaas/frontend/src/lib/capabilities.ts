@@ -20,7 +20,7 @@
 
 import { APIError, TransportNotSupportedError } from '@quicbaas/sdk';
 
-export type Feature = 'timeseries' | 'objects';
+export type Feature = 'timeseries' | 'objects' | 'sdlc';
 
 export type Unavailable =
   | { kind: 'server' }
@@ -39,9 +39,15 @@ export const FEATURES: Record<Feature, { label: string; disabledTitle: string; e
     env: 'QUICBAAS_OBJECTSTORAGE_ENABLED=true',
     configKey: 'object_storage.enabled: true',
   },
+  sdlc: {
+    label: 'The SDLC module',
+    disabledTitle: 'The SDLC module is not running on this node',
+    env: 'QUICBAAS_SDLC_ENABLED=true',
+    configKey: 'sdlc.enabled: true',
+  },
 };
 
-const UNAVAILABLE_PHRASES = ['not available', 'not configured', 'not compiled'];
+const UNAVAILABLE_PHRASES = ['not available', 'not configured', 'not compiled', 'not running on this node'];
 
 /**
  * unavailableReason returns why a feature is unavailable when err says so,

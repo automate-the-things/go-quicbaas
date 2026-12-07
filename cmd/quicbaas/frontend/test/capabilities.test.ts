@@ -26,6 +26,7 @@ describe('unavailableReason', () => {
 
   it('returns server for not compiled', () => {
     expect(unavailableReason(new APIError(503, 'timeseries not compiled into this build'))).toEqual({ kind: 'server' });
+    expect(unavailableReason(new APIError(503, 'the sdlc module is not running on this node'))).toEqual({ kind: 'server' });
   });
 
   it('returns server for any 501 Not Implemented', () => {
