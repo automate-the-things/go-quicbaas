@@ -258,7 +258,8 @@ var ContainerConfigDigest = pkgorch.ContainerConfigDigest
 const MaxPCRIndex = pkgorch.MaxPCRIndex
 
 // MeasurementPCRDefault is the PCR index used for measured launch when a spec
-// does not name one. PCR 16 is the TCG PC Client "debug" register.
+// does not name one. PCR 23 is the TCG PC Client application-support
+// register, which provisioning leaves at its reset value.
 const MeasurementPCRDefault = pkgorch.MeasurementPCRDefault
 
 // DefaultMeasurementBank is the PCR bank used for measured launch when a spec
