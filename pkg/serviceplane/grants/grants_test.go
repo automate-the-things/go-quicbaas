@@ -609,6 +609,48 @@ func TestDeploy_ExistingSecretAtCredentialPathIsRefused(t *testing.T) {
 	}
 }
 
+// F10: a tenant secret already at a reserved services/<name>/svid, tls or
+// binding name refuses the deploy with a ReservedSecretError naming the
+// conflict and its cleanup; once the tenant deletes it, the deploy goes
+// through.
+func TestDeploy_ReservedSecretNameIsRefusedUntilTheTenantDeletesIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path func(*serviceplane.Manifest) string
+	}{
+		{"svid", svidPath},
+		{"tls", tlsPath},
+		{"binding", bindingPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			rt := serviceplanetest.NewRuntime(t)
+			rt.Grants = e.grants
+			plane := rt.Plane(t)
+			ctx := context.Background()
+			acme := tenantctx.WithTenant(ctx, "acme")
+			m := serviceplanetest.Manifest("acme", "web")
+			require.NoError(t, e.secrets.Store(acme, tc.path(m), map[string][]byte{"data": []byte("the tenant's own")}, nil))
+
+			_, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+			var reserved *ReservedSecretError
+			require.ErrorAs(t, err, &reserved)
+			require.ErrorIs(t, err, ErrSecretsInUse)
+			assert.Equal(t, "services/web/", reserved.Namespace)
+			assert.Equal(t, "services/web/"+tc.name, reserved.Path)
+			assert.True(t, reserved.Reserved)
+			assert.Contains(t, err.Error(), "services/web/"+tc.name)
+			assert.Contains(t, err.Error(), "delete services/web/"+tc.name+" with the secrets API")
+
+			// The documented cleanup: the tenant deletes its secret.
+			require.NoError(t, e.secrets.Destroy(acme, tc.path(m)))
+			svc, err := plane.Deploy(ctx, "acme", rt.Sign(t, "acme", "web"))
+			require.NoError(t, err)
+			assert.Equal(t, serviceplane.StateRunning, svc.State)
+		})
+	}
+}
+
 func TestPlane_UndeployLeftoverSecretBlocksANewDeploy(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)

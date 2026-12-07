@@ -163,7 +163,12 @@ lease, RBAC binds the manifest's role to the identity, and the secrets grant
 binds `services/<name>/` to it. The plane stores these under the tenant's
 scope (`tenant/<tenant>/services/<name>/...`), the same place the secrets
 service maps the tenant's `services/<name>/` to, so two tenants' services of
-one name never share credentials. The identity and certificate grants keep
+one name never share credentials. A tenant secret already under
+`services/<name>/` (at a reserved `svid`, `tls` or `binding` name, or any
+other) refuses the deploy with `grants.ReservedSecretError`, which names the
+path; the plane never overwrites it. Cleanup: unless it belongs to a running
+service, the tenant deletes that secret through the secrets API and deploys
+again, or deploys under another name. The identity and certificate grants keep
 their credential as one `data` PEM bundle (certificate, then key), which the
 secrets API serves to the bound workload. A redeploy keeps every grant whose
 ref still fits the manifest; an SVID under another ID is reissued and the old one
