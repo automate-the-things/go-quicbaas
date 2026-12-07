@@ -321,18 +321,6 @@ func (s *Server) Put(ctx context.Context, req *pb.PutRequest) (*pb.PutResponse, 
 	return resp, nil
 }
 
-// PutIfAbsent atomically stores an entity only when it does not exist. A
-// present entity is applied=false, not an error.
-func (s *Server) PutIfAbsent(ctx context.Context, req *pb.PutIfAbsentRequest) (*pb.ConditionalPutResponse, error) {
-	resp, err := s.service.PutIfAbsent(ctx, &service.PutIfAbsentRequest{
-		EntityType: req.GetEntityType(),
-		ID:         req.GetId(),
-		Data:       req.GetData(),
-		ShardID:    req.GetShardId(),
-	})
-	return s.conditionalPutResult("PutIfAbsent", resp, err)
-}
-
 // Get retrieves a value by key with configurable consistency.
 func (s *Server) Get(ctx context.Context, req *pb.GetRequest) (*pb.GetResponse, error) {
 	ctx, endSpan := startGRPCSpan(ctx, "grpc.Get", map[string]interface{}{

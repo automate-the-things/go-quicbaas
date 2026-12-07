@@ -52,17 +52,6 @@ type PutResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// PutIfAbsentRequest is the body of POST
-// /api/v1/kv/{type}/{key}/put-if-absent. Data is the value, base64-encoded
-// in JSON.
-type PutIfAbsentRequest struct {
-	// Data is the value stored when the entity is absent
-	Data []byte `json:"data"`
-
-	// ShardID optionally names the shard to target; zero means the default.
-	ShardID uint64 `json:"shard_id,omitempty"`
-}
-
 // GetRequest represents a request to retrieve an entity.
 type GetRequest struct {
 	// EntityType is the type/category of the entity

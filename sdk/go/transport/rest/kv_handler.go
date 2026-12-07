@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	neturl "net/url"
 	"strings"
 	"time"
 
@@ -50,10 +49,6 @@ func (h *kvHandler) handleRequest(ctx context.Context, method string, req interf
 		return h.handleDelete(ctx, req)
 	case "List":
 		return h.handleList(ctx, req)
-	case "CompareAndSwap":
-		return h.handleCompareAndSwap(ctx, req)
-	case "PutIfAbsent":
-		return h.handlePutIfAbsent(ctx, req)
 	default:
 		return nil, errors.NewUnimplemented("kvHandler.handleRequest",
 			"unsupported KV method: "+method)
@@ -134,21 +129,6 @@ func (h *kvHandler) handlePut(ctx context.Context, req interface{}) (interface{}
 		ID:        sdkReq.ID,
 		Timestamp: restResp.Timestamp.UnixNano(),
 	}, nil
-}
-
-// handlePutIfAbsent handles PutIfAbsent requests via
-// POST /api/v1/kv/{type}/{id}/put-if-absent, the key handlePut writes.
-func (h *kvHandler) handlePutIfAbsent(ctx context.Context, req interface{}) (interface{}, error) {
-	sdkReq, ok := req.(*service.PutIfAbsentRequest)
-	if !ok || sdkReq == nil {
-		return nil, errors.NewInvalidInput("kvHandler.handlePutIfAbsent",
-			"invalid request type, expected *service.PutIfAbsentRequest")
-	}
-	body := map[string]interface{}{
-		"data": sdkReq.Data,
-	}
-	return h.conditionalPut(ctx, "kvHandler.handlePutIfAbsent",
-		sdkReq.EntityType, sdkReq.ID, sdkReq.ShardID, "put-if-absent", body)
 }
 
 // handleGet handles Get requests.

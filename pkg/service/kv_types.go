@@ -59,22 +59,6 @@ type PutResponse struct {
 	LeaderID uint64 `json:"leader_id,omitempty"`
 }
 
-// PutIfAbsentRequest atomically stores an entity only when it does not exist.
-type PutIfAbsentRequest struct {
-	// EntityType is the logical type/namespace for the entity.
-	EntityType string `json:"entity_type"`
-
-	// ID is the entity identifier within its type.
-	ID uint64 `json:"id,omitempty"`
-
-	// Data is the value stored when the entity is absent.
-	Data []byte `json:"data"`
-
-	// ShardID optionally specifies which shard to target.
-	// If zero, defaults to shard 1.
-	ShardID uint64 `json:"shard_id,omitempty"`
-}
-
 // GetRequest represents a get operation request.
 // It contains parameters to retrieve a specific entity.
 type GetRequest struct {

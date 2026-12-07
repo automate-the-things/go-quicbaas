@@ -90,10 +90,6 @@ func (h *kvHandler) handleRequest(ctx context.Context, svc, method string, req i
 		return h.handleList(ctx, client, req)
 	case "ListEntityTypes":
 		return h.handleListEntityTypes(ctx, client, req)
-	case "CompareAndSwap":
-		return h.handleCompareAndSwap(ctx, client, req)
-	case "PutIfAbsent":
-		return h.handlePutIfAbsent(ctx, client, req)
 
 	// Batch operations
 	case "BatchPut":
