@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -321,8 +322,9 @@ func (s *BackendProviderStorage) DeleteProvider(ctx context.Context, tenantID, p
 // the incarnation created at created: the record is removed with the
 // store's compare-and-delete against the value read, so a provider
 // re-registered under the ID since is left alone and the call returns a
-// conflict. The name index goes only while it still names this provider. A
-// store without a compare-and-delete refuses the delete.
+// conflict. The name index goes only while it still names this provider; a
+// failure to release it is returned as an internal error, the record being
+// already deleted. A store without a compare-and-delete refuses the delete.
 func (s *BackendProviderStorage) DeleteProviderIf(ctx context.Context, tenantID, providerID string, created time.Time) error {
 	ctx = withTenant(ctx, tenantID)
 	deleter, ok := s.kv.(linkIndexConditionalDeleter)
@@ -354,8 +356,13 @@ func (s *BackendProviderStorage) DeleteProviderIf(ctx context.Context, tenantID,
 			continue
 		}
 		// The name index is released only while it names this provider: a
-		// provider registered since under the name keeps its index.
-		_, _ = deleter.CompareAndDelete(ctx, providerNameIdxKey(stored.Name), []byte(providerID))
+		// provider registered since under the name keeps its index (a false
+		// result is success). A failed release is returned: a stale index
+		// would block registering the name again.
+		if _, err := deleter.CompareAndDelete(ctx, providerNameIdxKey(stored.Name), []byte(providerID)); err != nil {
+			return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.federation.provider.delete",
+				Err: fmt.Errorf("provider %s is deleted but its name index was not released: %w", providerID, err)}
+		}
 		return nil
 	}
 	return &dberrors.QBError{Code: dberrors.ErrConflict, Op: "iam.federation.provider.delete",

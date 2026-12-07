@@ -304,6 +304,30 @@ func TestDeleteProvider_RecordDeleteFails_ClearsDeletePending(t *testing.T) {
 	require.False(t, stored.DeletePending, "a refused delete clears its marker")
 }
 
+// TestDeleteProviderIf_ReturnsNameIndexReleaseFailure pins that a delete
+// whose name-index release fails reports the failure instead of success: a
+// stale index would block registering the name again.
+func TestDeleteProviderIf_ReturnsNameIndexReleaseFailure(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	p := linksTestProvider("acme", "p")
+	failing := &failFirstDeleteKV{KVStore: kv, key: providerNameIdxKey(p.Name)}
+	providers := NewBackendProviderStorage(failing)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	require.NoError(t, providers.CreateProvider(ctx, p))
+	stored, err := providers.GetProvider(ctx, "acme", "p")
+	require.NoError(t, err)
+
+	err = providers.DeleteProviderIf(ctx, "acme", "p", stored.Created)
+	require.Error(t, err, "a failed name-index release is reported")
+	require.True(t, failing.failed)
+	var qb *dberrors.QBError
+	require.ErrorAs(t, err, &qb)
+	require.Equal(t, dberrors.ErrInternal, qb.Code)
+	require.Contains(t, err.Error(), "name index was not released")
+}
+
 // TestDeleteProvider_DelayedPastReRegister_KeepsNewProvider delays a delete
 // after its link check while another server deletes the provider and
 // registers a new one under the same ID: the delayed delete refuses and the
