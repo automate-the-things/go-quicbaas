@@ -673,10 +673,30 @@ func (kb *XKMSBackend) ListKeys(ctx context.Context, prefix string, limit int) (
 		if err != nil {
 			return nil, "", err
 		}
+		keyID := keyIDFromXKMSName(attrs.CN)
+		// go-xkms may list several keys under one name (another writer's
+		// key beside this backend's); the key ID is listed once.
+		if seen[keyID] {
+			continue
+		}
+		// A listing may carry no algorithm (a freshly started node lists a
+		// symmetric key without one), so its identity is unknown: retry the
+		// ownership check for each identity the key can have, as
+		// GetKeyMetadata does after a restart.
+		if !owned {
+			for _, p := range kb.xkmsKeyProbes(ctx, keyID) {
+				owned, err = kb.ownsXKMSKey(ctx, attrs.CN, p.kid, p.symmetric)
+				if err != nil {
+					return nil, "", err
+				}
+				if owned {
+					break
+				}
+			}
+		}
 		if !owned {
 			continue
 		}
-		keyID := keyIDFromXKMSName(attrs.CN)
 		// Filter by prefix
 		if prefix != "" && !strings.HasPrefix(keyID, prefix) {
 			continue
