@@ -357,11 +357,6 @@ type UpdateTenantOptions struct {
 
 	// Quotas contains tenant quotas
 	Quotas *TenantQuotas
-
-	// FinishSelfRegistration, when true, removes the tenant's
-	// SelfRegistration record: the registrant finished the ceremony, so the
-	// tenant is no longer an unfinished registration's to discard.
-	FinishSelfRegistration bool
 }
 
 // IdentityStoreOptions contains options for creating an identity store.

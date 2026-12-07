@@ -133,9 +133,6 @@ func (m *testTenantManager) UpdateTenant(ctx context.Context, id string, opts ia
 	if opts.Quotas != nil {
 		tenant.Quotas = *opts.Quotas
 	}
-	if opts.FinishSelfRegistration {
-		tenant.SelfRegistration = nil
-	}
 	tenant.Updated = time.Now()
 	if err := m.storage.UpdateTenant(ctx, tenant); err != nil {
 		return nil, err
