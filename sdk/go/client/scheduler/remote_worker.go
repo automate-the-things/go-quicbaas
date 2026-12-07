@@ -131,7 +131,15 @@ func (w *Worker) execute(ctx context.Context, fn RemoteHandlerFunc, run *RemoteR
 	case result != nil:
 		report.Message, report.Output = result.Message, result.Output
 	}
-	w.report(ctx, run, report)
+	// The report is bounded by the run's deadline too: past it the scheduler
+	// no longer accepts the result, so neither a CompleteRemoteRun call nor
+	// the wait between retries outlives it.
+	reportCtx, cancelReport := ctx, context.CancelFunc(func() {})
+	if !run.Deadline.IsZero() {
+		reportCtx, cancelReport = context.WithDeadline(ctx, run.Deadline)
+	}
+	defer cancelReport()
+	w.report(reportCtx, run, report)
 }
 
 // report sends a run's result. While the scheduler cannot take it (any

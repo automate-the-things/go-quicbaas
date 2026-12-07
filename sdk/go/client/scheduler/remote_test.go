@@ -217,6 +217,65 @@ func TestWorkerStopsReportingOnRefusal(t *testing.T) {
 	}
 }
 
+// stalledRemoteService is a scheduler whose CompleteRemoteRun records the
+// report and then hangs until the caller's context ends.
+type stalledRemoteService struct {
+	*remoteService
+}
+
+func (s stalledRemoteService) CompleteRemoteRun(ctx context.Context, req *service.CompleteRemoteRunRequest) (*service.CompleteRemoteRunResponse, error) {
+	s.mu.Lock()
+	s.completed = append(s.completed, req)
+	s.mu.Unlock()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestWorkerReportBoundedByRunDeadline: a report to a scheduler that does not
+// answer is abandoned at the run's deadline, after which the scheduler no
+// longer takes the result, and the failure reaches OnReportError once.
+func TestWorkerReportBoundedByRunDeadline(t *testing.T) {
+	deadline := time.Now().Add(200 * time.Millisecond)
+	svc := &remoteService{open: []*pkgscheduler.RemoteRun{openRemoteRun(7, deadline)}}
+	client := NewRemoteRunClient(&dispatchTransport{backends: Backends{Jobs: stalledRemoteService{svc}}})
+	w, err := NewWorker(client, map[string]RemoteHandlerFunc{renewHandler: func(context.Context, *RemoteRun) (*RemoteResult, error) {
+		return &RemoteResult{Message: "renewed"}, nil
+	}}, time.Millisecond)
+	if err != nil {
+		t.Fatalf("NewWorker: %v", err)
+	}
+	w.reportBackoff = time.Millisecond
+	var reportErrs []error
+	w.OnReportError = func(_ *RemoteRun, err error) { reportErrs = append(reportErrs, err) }
+
+	// The worker's own context never ends during the run; it is cancelled
+	// only to release a report the deadline failed to bound.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := w.Poll(ctx); err != nil {
+		t.Fatalf("Poll: %v", err)
+	}
+	waited := make(chan struct{})
+	go func() {
+		w.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report outlived the run's deadline")
+	}
+	if late := time.Since(deadline); late > 2*time.Second {
+		t.Fatalf("Wait returned %s after the run's deadline", late)
+	}
+	if len(svc.results()) == 0 {
+		t.Fatal("no report was sent")
+	}
+	if len(reportErrs) != 1 {
+		t.Fatalf("OnReportError called %d times (%v), want once", len(reportErrs), reportErrs)
+	}
+}
+
 // A schedule change moves the firing a running job is listed under; the run is
 // the same one and is not handed to the handler again.
 func TestWorker_ARunListedUnderANewFiringRunsOnce(t *testing.T) {
