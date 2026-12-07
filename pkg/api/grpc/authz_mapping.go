@@ -730,8 +730,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.services.v1.ServicesService/Stop":     {"services", "control"},
 	"/quicbaas.services.v1.ServicesService/Resume":   {"services", "control"},
 	"/quicbaas.services.v1.ServicesService/Restart":  {"services", "control"},
-	"/quicbaas.services.v1.ServicesService/Get":      {"services", "read"},
-	"/quicbaas.services.v1.ServicesService/List":     {"services", "read"},
 
 	// The Verifier: reading endorsements and reference values, and appraising
 	// evidence against them, are reads (attestation:verify); storing or
