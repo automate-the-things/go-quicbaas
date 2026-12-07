@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
 
@@ -94,6 +95,12 @@ func (r *tenantPartitionedRBAC) ListPermissions(ctx context.Context, identity *q
 		}
 	}
 	return out, nil
+}
+
+// ListOwnPermissions resolves the caller from the request, which this fake
+// does not model; the login crossing never asks for it.
+func (r *tenantPartitionedRBAC) ListOwnPermissions(context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	return nil, nil
 }
 
 // roleNotFoundInTenantError mirrors go-qrdb's "role: not found: <uuid>", which

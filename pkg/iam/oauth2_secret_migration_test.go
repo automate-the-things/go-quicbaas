@@ -59,7 +59,7 @@ func currentSecretHash(t *testing.T, secret string) string {
 // tests exercise the protected-memory contract rather than routing around it.
 func hashChosenSecret(t *testing.T, secret string) (string, error) {
 	t.Helper()
-	sec, err := secure.NewSecret([]byte(secret))
+	sec, err := secure.NewSecret(context.Background(), []byte(secret))
 	if err != nil {
 		t.Fatalf("secure.NewSecret: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestValidateClientSecret_CostsTheSameWhateverTheStoredState(t *testing.T) {
 // checked because a nil pointer is the one empty input the type does permit.
 func TestHashClientSecret_RefusesEmpty(t *testing.T) {
 	t.Run("an empty secret cannot be constructed at all", func(t *testing.T) {
-		sec, err := secure.NewSecret([]byte(""))
+		sec, err := secure.NewSecret(context.Background(), []byte(""))
 		if err == nil {
 			sec.Destroy()
 			t.Fatal("secure.NewSecret accepted an empty secret; the provisioning guarantee this test documents is gone")

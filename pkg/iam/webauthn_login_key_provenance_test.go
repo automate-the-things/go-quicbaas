@@ -28,6 +28,7 @@ import (
 	// so this test reaches the same pkg/webauthn package the production
 	// credential adapter in webauthn_credentials.go already imports. Nothing
 	// new is coupled: the SDK aliases are used everywhere they exist.
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
 

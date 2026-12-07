@@ -197,6 +197,25 @@ func (c *renameTestUserClient) setLifecycle(id uint64, state Lifecycle) error {
 	return nil
 }
 
+func (c *renameTestUserClient) ActivatePending(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+	if err := c.setLifecycle(id, LifecycleActive); err != nil {
+		return nil, err
+	}
+	return c.GetUser(ctx, id)
+}
+
+func (c *renameTestUserClient) ActivateWithCertBinding(context.Context, uint64, string, int64) (*qrdbtransport.User, error) {
+	return nil, &renameTestUnsupportedError{Op: "ActivateWithCertBinding"}
+}
+
+func (c *renameTestUserClient) SuspendUser(_ context.Context, id uint64) error {
+	return c.setLifecycle(id, LifecycleSuspended)
+}
+
+func (c *renameTestUserClient) UnsuspendUser(_ context.Context, id uint64) error {
+	return c.setLifecycle(id, LifecycleActive)
+}
+
 func (c *renameTestUserClient) lookup(tenantID string, match func(*qrdbtransport.User) bool) (*qrdbtransport.User, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
