@@ -248,11 +248,12 @@ func (r *Registry) head(ctx context.Context, repository, imageDigest string) (oc
 
 // putBlob uploads data as blob d of repository with a monolithic upload: a
 // POST to start the upload, then a PUT to the Location the registry
-// answered, resolved against the POST's request URL. A Location that is
-// empty or leaves the registry origin (another host:port or scheme) is
-// refused before any request is sent to it.
+// answered, resolved against the upload URL the client POSTed to. A
+// Location that is empty or leaves the registry origin (another host:port
+// or scheme) is refused before any request is sent to it.
 func (r *Registry) putBlob(ctx context.Context, repository string, d digest.Digest, data []byte) error {
-	resp, err := r.do(ctx, http.MethodPost, r.path(repository, "blobs", "uploads")+"/", "", nil, "")
+	uploadURL := r.base.String() + r.path(repository, "blobs", "uploads") + "/"
+	resp, err := r.doURL(ctx, http.MethodPost, uploadURL, "", nil, "")
 	if err != nil {
 		return err
 	}
@@ -264,11 +265,11 @@ func (r *Registry) putBlob(ctx context.Context, repository string, d digest.Dige
 	if location == "" {
 		return errors.New("provenance: upload location: the registry sent no Location")
 	}
-	reqURL := r.base
-	if resp.Request != nil && resp.Request.URL != nil {
-		reqURL = resp.Request.URL
+	start, err := url.Parse(uploadURL)
+	if err != nil {
+		return fmt.Errorf("provenance: upload location: %w", err)
 	}
-	loc, err := reqURL.Parse(location)
+	loc, err := start.Parse(location)
 	if err != nil {
 		return fmt.Errorf("provenance: upload location: %w", err)
 	}
