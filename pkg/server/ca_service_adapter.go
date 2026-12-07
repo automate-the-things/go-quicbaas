@@ -290,9 +290,8 @@ func (a *caServiceAdapter) signOptionsWithSPIFFE(profile string, validityDays in
 	if trustDomain != "" && tenantID != "" {
 		opts.SPIFFETrustDomain = trustDomain
 		opts.SPIFFEKind = service.SPIFFEKindForProfile(profile)
-		// The subject CN is kept as requested; the SAN's workload name is
-		// derived from it as a valid SPIFFE path segment (#1894).
-		opts.SPIFFEName = service.SPIFFEWorkloadName(commonName)
+		// SPIFFEName stays empty: go-xkms owns the SPIFFE name policy and
+		// derives the workload name from the subject CN (docs/SPEC.md).
 	}
 	return opts
 }

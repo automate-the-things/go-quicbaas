@@ -210,9 +210,8 @@ func stampKeypairSPIFFE(certReq *xkmssdk.TrustedCACertificateRequest, profile, t
 	}
 	certReq.SPIFFETrustDomain = spiffeTrustDomain
 	certReq.SPIFFEKind = service.SPIFFEKindForProfile(profile)
-	// The subject CN is kept as requested; the SAN's workload name is derived
-	// from it as a valid SPIFFE path segment (#1894).
-	certReq.SPIFFEName = service.SPIFFEWorkloadName(certReq.Subject.CommonName)
+	// SPIFFEName stays empty: go-xkms owns the SPIFFE name policy and
+	// derives the workload name from the subject CN (docs/SPEC.md).
 }
 
 // KeypairCertificateRequest builds the keypair-issuance request every
@@ -247,7 +246,6 @@ func (a *XKMSCAServicer) signOptionsWithSPIFFE(profile string, validityDays int,
 	if a.spiffeTrustDomain != "" && tenantID != "" {
 		opts.SPIFFETrustDomain = a.spiffeTrustDomain
 		opts.SPIFFEKind = service.SPIFFEKindForProfile(profile)
-		opts.SPIFFEName = service.SPIFFEWorkloadName(commonName)
 	}
 	return opts
 }
