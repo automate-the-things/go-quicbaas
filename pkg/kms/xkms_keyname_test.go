@@ -188,9 +188,8 @@ func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
 		})
 	}
 
-	encoded, err := xkmsKeyName("t1/k")
-	require.NoError(t, err)
-	_, err = backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
+	encoded := xkmsKeyName("t1/k")
+	_, err := backend.CreateKey(ctx, &xkmssdk.KeyAttributes{
 		CN:                 encoded,
 		StoreType:          xkmssdk.StoreType("software"),
 		KeyType:            xkmssdk.KeyTypeEncryption,
@@ -288,9 +287,8 @@ func TestXKMSBackend_DecryptRefusesNonpositiveKeyVersion(t *testing.T) {
 // way a key could be created before version names were refused.
 func createRawKeyNameTestKey(t *testing.T, b *XKMSBackend, keyID string) {
 	t.Helper()
-	attrs, err := b.algorithmToKeyAttributes(keyID, "AES-256-GCM")
-	require.NoError(t, err)
-	_, err = dbxkms.GenerateSymmetricKey(context.Background(), string(config.BackendTypeSoftware), attrs)
+	attrs := b.xkmsKeyAttributes(keyID, "AES-256-GCM")
+	_, err := dbxkms.GenerateSymmetricKey(context.Background(), string(config.BackendTypeSoftware), attrs)
 	require.NoError(t, err)
 }
 
@@ -540,8 +538,7 @@ func TestXKMSBackend_DeleteRotatedKeyRetryAfterPartialFailure(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			v3Name, err := xkmsKeyName(keyID + "_v3")
-			require.NoError(t, err)
+			v3Name := xkmsKeyName(keyID + "_v3")
 			orig := deleteXKMSKey
 			t.Cleanup(func() { deleteXKMSKey = orig })
 			failed := false
@@ -579,8 +576,7 @@ func TestXKMSBackend_DeleteRotatedKeyRetryAfterPartialFailure(t *testing.T) {
 		}
 		meta, err := backend.GetKeyMetadata(ctx, keyID)
 		require.NoError(t, err)
-		attrs, err := backend.algorithmToKeyAttributes(keyID+"_v2", meta.Algorithm)
-		require.NoError(t, err)
+		attrs := backend.xkmsKeyAttributes(keyID+"_v2", meta.Algorithm)
 		require.NoError(t, deleteXKMSKey(ctx, attrs))
 
 		require.NoError(t, backend.DeleteKey(ctx, keyID))
@@ -589,8 +585,7 @@ func TestXKMSBackend_DeleteRotatedKeyRetryAfterPartialFailure(t *testing.T) {
 		assert.Equal(t, map[string]struct{}{keyID + "_v3": {}}, left,
 			"a version stranded above a gap is outside the contiguous run and is kept as an ordinary key")
 
-		v3Attrs, err := backend.algorithmToKeyAttributes(keyID+"_v3", meta.Algorithm)
-		require.NoError(t, err)
+		v3Attrs := backend.xkmsKeyAttributes(keyID+"_v3", meta.Algorithm)
 		require.NoError(t, deleteXKMSKey(ctx, v3Attrs))
 	})
 }

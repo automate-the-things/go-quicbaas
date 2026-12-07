@@ -625,8 +625,7 @@ func TestXKMSBackend_formatKeyID_WithPrefix(t *testing.T) {
 	}
 
 	// formatKeyID now returns key ID as-is (no transformation)
-	result, err := backend.formatKeyID("software:encryption:aes256-gcm:my-key")
-	require.NoError(t, err)
+	result := backend.formatKeyID("software:encryption:aes256-gcm:my-key")
 	assert.Equal(t, "software:encryption:aes256-gcm:my-key", result)
 }
 
@@ -638,8 +637,7 @@ func TestXKMSBackend_formatKeyID_WithoutPrefix(t *testing.T) {
 	}
 
 	// formatKeyID now returns key ID as-is (matching how keys are stored with attrs.CN)
-	result, err := backend.formatKeyID("my-key")
-	require.NoError(t, err)
+	result := backend.formatKeyID("my-key")
 	assert.Equal(t, "my-key", result)
 }
 
@@ -651,8 +649,7 @@ func TestXKMSBackend_formatKeyID_TPM2Backend(t *testing.T) {
 	}
 
 	// formatKeyID returns key ID as-is regardless of backend type
-	result, err := backend.formatKeyID("my-key")
-	require.NoError(t, err)
+	result := backend.formatKeyID("my-key")
 	assert.Equal(t, "my-key", result)
 }
 
@@ -664,8 +661,7 @@ func TestXKMSBackend_formatKeyID_PKCS11Backend(t *testing.T) {
 	}
 
 	// formatKeyID returns key ID as-is regardless of backend type
-	result, err := backend.formatKeyID("my-key")
-	require.NoError(t, err)
+	result := backend.formatKeyID("my-key")
 	assert.Equal(t, "my-key", result)
 }
 
@@ -888,8 +884,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_AES256GCM(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
 	require.NotNil(t, attrs)
 	assert.Equal(t, "test-key", attrs.CN)
 	assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
@@ -900,8 +895,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_AES192GCM(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "AES-192-GCM")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "AES-192-GCM")
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricAES192GCM, attrs.SymmetricAlgorithm)
 }
@@ -911,8 +905,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_AES128GCM(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "AES-128-GCM")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "AES-128-GCM")
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricAES128GCM, attrs.SymmetricAlgorithm)
 }
@@ -922,8 +915,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ChaCha20-Poly1305")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ChaCha20-Poly1305")
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
@@ -933,8 +925,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_XChaCha20(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "XChaCha20-Poly1305")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "XChaCha20-Poly1305")
 	require.NotNil(t, attrs)
 	assert.Equal(t, xkmssdk.SymmetricXChaCha20Poly1305, attrs.SymmetricAlgorithm)
 }
@@ -944,8 +935,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_RSA4096(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "RSA-4096")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "RSA-4096")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
 	assert.Equal(t, xkmssdk.KeyTypeSigning, attrs.KeyType)
@@ -958,8 +948,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_RSA3072(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "RSA-3072")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "RSA-3072")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.RSAAttributes)
@@ -971,8 +960,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_RSA2048(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "RSA-2048")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "RSA-2048")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.RSAAttributes)
@@ -984,8 +972,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_RSADefault(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "RSA")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "RSA")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.RSAAttributes)
@@ -997,8 +984,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECDSAP256(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ECDSA-P256")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ECDSA-P256")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
 	assert.Equal(t, xkmssdk.KeyTypeSigning, attrs.KeyType)
@@ -1011,8 +997,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECDSAP384(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ECDSA-P384")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ECDSA-P384")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.ECCAttributes)
@@ -1024,8 +1009,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECDSAP521(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ECDSA-P521")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ECDSA-P521")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.ECCAttributes)
@@ -1037,8 +1021,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECDSADefault(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ECDSA")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ECDSA")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
 	require.NotNil(t, attrs.ECCAttributes)
@@ -1050,8 +1033,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_Ed25519(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "ED25519")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "ED25519")
 	require.NotNil(t, attrs)
 	assert.Equal(t, x509.Ed25519, attrs.KeyAlgorithm)
 	assert.Equal(t, xkmssdk.KeyTypeSigning, attrs.KeyType)
@@ -1062,8 +1044,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_Default(t *testing.T) {
 		backendType: config.BackendTypeSoftware,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", "unknown-algorithm")
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", "unknown-algorithm")
 	require.NotNil(t, attrs)
 	// Default to AES-256-GCM
 	assert.Equal(t, xkmssdk.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
@@ -1543,8 +1524,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_CaseInsensitive(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.algorithm, func(t *testing.T) {
-			attrs, err := backend.algorithmToKeyAttributes("test", tc.algorithm)
-			require.NoError(t, err)
+			attrs := backend.algorithmToKeyAttributes("test", tc.algorithm)
 			assert.Equal(t, tc.expected, attrs.SymmetricAlgorithm)
 		})
 	}
@@ -1570,8 +1550,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_AlternateFormats(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.algorithm, func(t *testing.T) {
-			attrs, err := backend.algorithmToKeyAttributes("test", tc.algorithm)
-			require.NoError(t, err)
+			attrs := backend.algorithmToKeyAttributes("test", tc.algorithm)
 			if tc.checkRSA {
 				assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
 				require.NotNil(t, attrs.RSAAttributes)
@@ -1601,8 +1580,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECAlternateFormats(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.algorithm, func(t *testing.T) {
-			attrs, err := backend.algorithmToKeyAttributes("test", tc.algorithm)
-			require.NoError(t, err)
+			attrs := backend.algorithmToKeyAttributes("test", tc.algorithm)
 			assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
 			require.NotNil(t, attrs.ECCAttributes)
 			assert.Equal(t, tc.curve, attrs.ECCAttributes.Curve)
@@ -1619,8 +1597,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_StoreType(t *testing.T) {
 		backendType: config.BackendTypeTPM2,
 	}
 
-	attrs, err := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
-	require.NoError(t, err)
+	attrs := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
 	assert.Equal(t, xkmssdk.StoreType("tpm2"), attrs.StoreType)
 }
 
@@ -1630,13 +1607,11 @@ func TestXKMSBackend_algorithmToKeyAttributes_KeyType(t *testing.T) {
 	}
 
 	// Symmetric key should have encryption key type
-	symAttrs, err := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
-	require.NoError(t, err)
+	symAttrs := backend.algorithmToKeyAttributes("test-key", AlgAES256GCM)
 	assert.Equal(t, xkmssdk.KeyTypeEncryption, symAttrs.KeyType)
 
 	// Asymmetric signing key should have signing key type
-	rsaAttrs, err := backend.algorithmToKeyAttributes("test-key", AlgRSA4096)
-	require.NoError(t, err)
+	rsaAttrs := backend.algorithmToKeyAttributes("test-key", AlgRSA4096)
 	assert.Equal(t, xkmssdk.KeyTypeSigning, rsaAttrs.KeyType)
 }
 

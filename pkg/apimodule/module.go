@@ -423,7 +423,6 @@ type grpcServers struct {
 	dekManagement      pb.DEKManagementServer
 	crypto             pb.CryptoServer
 	attestation        pb.AttestationServiceServer
-	crypto             pb.CryptoServer
 	vectorDB           pb.VectorDBServer
 	vectorAdmin        pb.VectorAdminServer
 	prompt             pb.PromptServiceServer

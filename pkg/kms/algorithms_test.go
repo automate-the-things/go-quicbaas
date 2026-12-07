@@ -7107,8 +7107,7 @@ func TestXKMSBackend_algorithmToKeyAttributes_ECVariants(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.algorithm, func(t *testing.T) {
-			attrs, err := backend.algorithmToKeyAttributes("test", tc.algorithm)
-			require.NoError(t, err)
+			attrs := backend.algorithmToKeyAttributes("test", tc.algorithm)
 			require.NotNil(t, attrs.ECCAttributes)
 			require.NotNil(t, attrs.ECCAttributes.Curve)
 			assert.Equal(t, tc.expectedBit, attrs.ECCAttributes.Curve.Params().BitSize)
@@ -7200,8 +7199,7 @@ func TestXKMSBackend_formatKeyID_Passthrough(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc, func(t *testing.T) {
-			result, err := backend.formatKeyID(tc)
-			require.NoError(t, err)
+			result := backend.formatKeyID(tc)
 			// formatKeyID should return the input unchanged
 			assert.Equal(t, tc, result)
 		})
