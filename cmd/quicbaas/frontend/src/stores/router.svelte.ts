@@ -113,6 +113,7 @@ export type RouteName =
   | 'cluster'
   | 'nodes'
   | 'backup'
+  | 'connection'
   | 'invite-activate'
   | 'not-found';
 
@@ -323,6 +324,9 @@ function matchPath(path: string, hash: string): Route {
   }
   if (path === '/backup') {
     return { name: 'backup', params: {}, hash };
+  }
+  if (path === '/connection') {
+    return { name: 'connection', params: {}, hash };
   }
 
   // Parameterised: /sessions/:id
