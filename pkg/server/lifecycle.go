@@ -2165,13 +2165,9 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
-	servicePlane := s.opts.servicePlane
-	if servicePlane == nil {
-		configured, err := s.configuredServicePlaneRuntime()
-		if err != nil {
-			return fmt.Errorf("service plane: %w", err)
-		}
-		servicePlane = configured
+	servicePlane, err := s.composedServicePlaneRuntime()
+	if err != nil {
+		return fmt.Errorf("service plane: %w", err)
 	}
 	if servicePlane != nil {
 		resolve := s.servicePlaneResolver(*servicePlane)
