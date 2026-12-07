@@ -16,7 +16,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,6 +110,19 @@ type SDLCServiceConfig struct {
 	// takes sdlc.DefaultForgeTransport's.
 	ForgeTransport sdlc.ForgeTransport
 
+	// ForgeTokens is the node's forge token commands
+	// (sdlc.forge.token_commands), one source per forge type. A binding whose
+	// forge type has a source takes its token from it and its TokenSecretRef
+	// is not read. Optional: a type with no source reads the tenant secret.
+	ForgeTokens map[sdlc.ForgeType]sdlc.ForgeTokenSource
+
+	// ForgeTokenGrants are, per forge type, the tenants and repositories
+	// whose bindings may use that type's ForgeTokens source
+	// (sdlc.forge.token_commands.<type>.grants). sdlc:bind is a tenant
+	// permission and the node's credential is the node's forge account, so
+	// a binding no grant names is refused, never served the node's token.
+	ForgeTokenGrants map[sdlc.ForgeType]sdlc.ForgeTokenGrants
+
 	// Rulers is the node's configured ruler policy: the forge logins whose
 	// comment on a parked issue is an owner ruling, per tenant. The attention
 	// inbox's "ruling posted" flag reads it; a malformed policy is refused.
@@ -151,6 +166,8 @@ type SDLCService struct {
 	verification  orchestration.ExecutionGuard
 	onboarder     *sdlc.Onboarder
 	transport     sdlc.ForgeTransport
+	forgeTokens   map[sdlc.ForgeType]sdlc.ForgeTokenSource
+	forgeGrants   map[sdlc.ForgeType]sdlc.ForgeTokenGrants
 	logger        *slog.Logger
 	agents        sdlc.AgentCatalog
 	sshKeys       SSHKeyGetter
@@ -220,7 +237,8 @@ func NewSDLCService(cfg SDLCServiceConfig) (*SDLCService, error) {
 	svc := &SDLCService{
 		store: cfg.Store, routes: cfg.Routes, projects: cfg.Projects, projectWriter: cfg.ProjectWriter,
 		secrets: cfg.Secrets, guard: cfg.Guard, verification: cfg.Verification, transport: cfg.ForgeTransport, logger: logger,
-		auditor: cfg.Auditor, agents: cfg.Agents, sshKeys: cfg.SSHKeys,
+		auditor: cfg.Auditor, agents: cfg.Agents, sshKeys: cfg.SSHKeys, forgeTokens: cfg.ForgeTokens,
+		forgeGrants: cfg.ForgeTokenGrants,
 	}
 	onboarder, err := sdlc.NewOnboarder(svc, svc, cfg.WebhookPublicURL)
 	if err != nil {
@@ -355,7 +373,7 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkProject(project); err != nil {
+	if err := s.checkProject(binding, project); err != nil {
 		return nil, err
 	}
 	if err := s.checkSecrets(ctx, tenantID, binding); err != nil {
@@ -389,6 +407,13 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	}
 	if fenced {
 		return nil, &sdlc.ProjectDeletingError{TenantID: tenantID, ProjectID: binding.ProjectID}
+	}
+	// A binding that asks for deliveries this node cannot take is refused
+	// here, before the prior delivery is retired, autonomy is switched on or
+	// the binding is stored. Found only when the webhook is provisioned, the
+	// refusal would come back with the binding already active.
+	if err := s.onboarder.CheckDelivery(binding); err != nil {
+		return nil, err
 	}
 	if err := s.retirePriorDelivery(ctx, tenantID, binding); err != nil {
 		return nil, err
@@ -494,7 +519,7 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	if err := hold.confirm(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := s.onboarder.Onboard(ctx, tenantID, binding); err != nil {
+	if _, err := s.onboardAndRecord(ctx, tenantID, binding); err != nil {
 		if ctx.Err() != nil {
 			// The lease was lost mid-onboard: report why, not a bare cancel.
 			return nil, context.Cause(ctx)
@@ -874,6 +899,9 @@ func (s *SDLCService) offboardBinding(ctx context.Context, tenantID string, bind
 // nothing: onboarding the replacement reconciles the existing webhook in
 // place.
 func (s *SDLCService) retirePriorDelivery(ctx context.Context, tenantID string, next *sdlc.ProjectBinding) error {
+	// The provisioned delivery is the node's record, never the caller's: a
+	// value sent in could aim a later offboarding at somebody else's hook.
+	next.ProvisionedWebhookURL = ""
 	prior, err := s.store.GetBinding(ctx, tenantID, next.ProjectID)
 	if err != nil {
 		if errors.Is(err, sdlc.ErrNotFound) {
@@ -882,9 +910,29 @@ func (s *SDLCService) retirePriorDelivery(ctx context.Context, tenantID string, 
 		return err
 	}
 	if !orphansDelivery(prior, next) {
+		// Same repository: the delivery the prior binding provisioned is
+		// still live there, so the new record keeps it for offboarding.
+		next.ProvisionedWebhookURL = prior.ProvisionedWebhookURL
 		return nil
 	}
 	return s.offboardBinding(ctx, tenantID, prior)
+}
+
+// onboardAndRecord provisions the binding and stores the delivery URL
+// onboarding recorded on it when that changed, so that Offboard later
+// deletes exactly that delivery.
+func (s *SDLCService) onboardAndRecord(ctx context.Context, tenantID string, binding *sdlc.ProjectBinding) (*sdlc.OnboardingReport, error) {
+	before := binding.ProvisionedWebhookURL
+	report, err := s.onboarder.Onboard(ctx, tenantID, binding)
+	if err != nil {
+		return nil, err
+	}
+	if binding.ProvisionedWebhookURL != before {
+		if _, err := s.store.PutBinding(ctx, tenantID, binding); err != nil {
+			return nil, err
+		}
+	}
+	return report, nil
 }
 
 // orphansDelivery reports whether replacing prior with next would leave
@@ -926,7 +974,7 @@ func (s *SDLCService) Onboard(ctx context.Context, tenantID, projectID string) (
 	if err := binding.CheckVerification(s.verification); err != nil {
 		return nil, err
 	}
-	return s.onboarder.Onboard(ctx, tenantID, binding)
+	return s.onboardAndRecord(ctx, tenantID, binding)
 }
 
 // Conformance reports whether the project is correctly onboarded. It changes
@@ -1162,8 +1210,11 @@ func (s *SDLCService) projectGone(ctx context.Context, tenantID, projectID strin
 }
 
 // checkProject refuses a project the pipeline could not deliver.
-func (s *SDLCService) checkProject(project *orchestration.Project) error {
+func (s *SDLCService) checkProject(binding *sdlc.ProjectBinding, project *orchestration.Project) error {
 	if err := s.guard.CheckProject(project); err != nil {
+		return err
+	}
+	if err := checkProjectRepo(binding.Forge, project.Git.RepoURL); err != nil {
 		return err
 	}
 	if !project.Git.Signing.Enabled {
@@ -1176,6 +1227,72 @@ func (s *SDLCService) checkProject(project *orchestration.Project) error {
 		return err
 	}
 	return nil
+}
+
+// checkProjectRepo refuses a project whose repository is not the binding's
+// forge repository. The binding's issues, pulls and webhook are the forge's
+// <owner>/<repo>; a project cloning and pushing anywhere else would have the
+// pipeline adopt work in one repository and deliver it to another.
+//
+// Every URL must carry the path /<owner>/<repo>[.git]. A GitHub binding's
+// HTTPS URL must also be on GitHub's web host, which its API root fixes
+// (api.github.com serves github.com, https://host/api/v3 serves host). A
+// self-hosted forge's API root need not be its clone host, so there the
+// host is the RepoHostGuard allowlist's to pin, as is an SSH URL's, whose
+// key the binding pins.
+func checkProjectRepo(forge sdlc.ForgeConfig, repoURL string) error {
+	refuse := func(why string) error {
+		return &sdlc.InvalidInputError{
+			Field: "project.git.repo_url",
+			Message: fmt.Sprintf("the project's repository %q is not the forge repository %s/%s: %s",
+				repoURL, forge.Owner, forge.Repo, why),
+		}
+	}
+	var host, path string
+	switch {
+	case strings.HasPrefix(repoURL, "https://"), strings.HasPrefix(repoURL, "ssh://"):
+		u, err := url.Parse(repoURL)
+		if err != nil || u.Host == "" {
+			return refuse("the URL does not parse")
+		}
+		path = u.Path
+		if u.Scheme == "https" {
+			host = u.Host
+		}
+	default:
+		// scp-like SSH: [user@]host:owner/repo.git
+		_, after, ok := strings.Cut(repoURL, ":")
+		if !ok || strings.Contains(repoURL, "://") {
+			return refuse("only an HTTPS or SSH URL names a forge repository")
+		}
+		path = "/" + after
+	}
+	if host != "" && forge.Type == sdlc.ForgeGitHub {
+		want := forgeWebHost(forge.BaseURL)
+		if want == "" || !strings.EqualFold(host, want) {
+			return refuse(fmt.Sprintf("host %q is not the forge's host %q", host, want))
+		}
+	}
+	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+	if !strings.EqualFold(path, "/"+forge.Owner+"/"+forge.Repo) {
+		return refuse(fmt.Sprintf("path %q is not /%s/%s", path, forge.Owner, forge.Repo))
+	}
+	return nil
+}
+
+// forgeWebHost is the host a forge serves its repositories on, derived from
+// its API root: github.com for GitHub's public api.github.com, the API
+// root's own host otherwise (GitHub Enterprise's https://host/api/v3, a
+// Gitea or GitLab root).
+func forgeWebHost(baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if strings.EqualFold(u.Host, "api.github.com") {
+		return "github.com"
+	}
+	return u.Host
 }
 
 // checkSecrets refuses a binding whose secrets do not resolve. A secret that
@@ -1202,6 +1319,17 @@ func (s *SDLCService) checkSecrets(ctx context.Context, tenantID string, binding
 			Reason:    "the secret named by " + binding.Forge.WebhookSecretRef + " resolved empty",
 		}
 	}
+	// The signing secret is an HMAC key on Gitea and GitHub, and the forge
+	// layer refuses one below the floor only when the webhook is provisioned,
+	// after the binding is already active. GitLab's is a plain token.
+	hmacKeyed := binding.Forge.Type == sdlc.ForgeGitea || binding.Forge.Type == sdlc.ForgeGitHub
+	if hmacKeyed && len(secret) < sdlc.MinWebhookSecretBytes {
+		floor := sdlc.MinWebhookSecretBytes
+		return &sdlc.InvalidInputError{
+			Field:   "forge.webhook_secret_ref",
+			Message: "the webhook signing secret is shorter than " + strconv.Itoa(floor) + " bytes, the " + strconv.Itoa(floor*8) + "-bit HMAC key floor",
+		}
+	}
 	return nil
 }
 
@@ -1216,7 +1344,24 @@ func (s *SDLCService) ForgeFor(ctx context.Context, tenantID string, cfg sdlc.Fo
 	if err != nil {
 		return nil, err
 	}
-	return sdlc.NewForgeBackend(cfg, sdlc.ForgeCredentials{Token: token}, s.transport)
+	creds := sdlc.ForgeCredentials{Token: token}
+	if s.usesNodeForgeToken(cfg) {
+		// The node's token command mints short-lived tokens. The adapter
+		// may outlive one (a review validator polls for an hour), so it
+		// resolves the token per request; the source caches and refreshes,
+		// and the grant is checked again on every resolution.
+		creds.TokenFunc = func(ctx context.Context) (string, error) {
+			return s.forgeToken(ctx, tenantID, cfg)
+		}
+	}
+	return sdlc.NewForgeBackend(cfg, creds, s.transport)
+}
+
+// usesNodeForgeToken reports whether cfg's token comes from the node's forge
+// token command rather than a tenant secret.
+func (s *SDLCService) usesNodeForgeToken(cfg sdlc.ForgeConfig) bool {
+	_, ok := s.forgeTokens[cfg.Type]
+	return ok && !cfg.ReviewerIdentity
 }
 
 // ForgeToken implements sdlc.ForgeTokenReader: the forge token value the
@@ -1234,8 +1379,26 @@ func (s *SDLCService) ForgeToken(ctx context.Context, tenantID string, cfg sdlc.
 	return []byte(token), nil
 }
 
-// forgeToken reads the forge token a binding names.
+// forgeToken returns the forge token for a binding: from the node's token
+// command for its forge type when one is configured, else from the tenant
+// secret the binding names. A reviewer's config (ReviewerIdentity) always
+// reads its own secret: the node's command acts as the node's account.
+//
+// The node's command serves only a binding whose tenant and repository a
+// grant of that forge type names (ForgeTokenGrants). Any other binding is
+// refused with *sdlc.ForgeTokenGrantError before the command runs: it does
+// not fall back to the tenant's secret, so a node that mints its own tokens
+// never mixes the two custody models for one forge type. The command is asked
+// for the binding's own repository, so the token a worker container receives
+// answers for that repository alone.
 func (s *SDLCService) forgeToken(ctx context.Context, tenantID string, cfg sdlc.ForgeConfig) (string, error) {
+	if s.usesNodeForgeToken(cfg) {
+		source := s.forgeTokens[cfg.Type]
+		if !s.forgeGrants[cfg.Type].AllowsAt(tenantID, cfg.BaseURL, cfg.Owner, cfg.Repo) {
+			return "", &sdlc.ForgeTokenGrantError{TenantID: tenantID, Owner: cfg.Owner, Repo: cfg.Repo}
+		}
+		return source.ForgeToken(ctx, cfg.BaseURL, cfg.Owner+"/"+cfg.Repo)
+	}
 	ref := cfg.TokenSecretRef
 	if ref == "" {
 		return "", &sdlc.InvalidInputError{

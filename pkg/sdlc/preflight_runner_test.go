@@ -84,6 +84,7 @@ func (r *preflightRig) run() error {
 	}
 	project := testOrchProject()
 	project.Workspace = orchestration.ProjectWorkspace{Path: r.root}
+	r.agents.admit(r.guard)
 	job := orchestration.NewJobRun(orchestration.JobRunConfig{
 		JobID:      "job-preflight-1",
 		Runner:     PreflightRunnerName,

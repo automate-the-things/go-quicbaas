@@ -19,6 +19,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -153,12 +155,18 @@ func TestGRPC_UpdateUserRefusesTheDeletingLifecycle(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = srv.UpdateUser(ctx, &iampb.UpdateUserRequest{
+	// The caller holds the lifecycle grant (users:disable), so the refusal
+	// below is the deleting-state guard, not authorization.
+	srv.SetRoleAuthorizer(&grantSetAuthorizer{token: updateUserAuthzToken, subject: updateUserAuthzSubject, tenantID: "acme", granted: map[string]bool{"users:update": true, "users:disable": true}})
+	authzCtx := updateUserAuthzContext("acme")
+
+	_, err = srv.UpdateUser(authzCtx, &iampb.UpdateUserRequest{
 		TenantId:  "acme",
 		UserId:    created.Id,
 		Lifecycle: string(iam.LifecycleDeleting),
 	})
 	require.Error(t, err, "an ordinary update was allowed to claim the deleting state")
+	assert.NotEqual(t, codes.PermissionDenied, status.Code(err), "the refusal must come from the deleting-state guard")
 
 	createdID, err := strconv.ParseUint(created.Id, 10, 64)
 	require.NoError(t, err)
@@ -168,7 +176,7 @@ func TestGRPC_UpdateUserRefusesTheDeletingLifecycle(t *testing.T) {
 		"the refused update changed the account state anyway")
 
 	// And a legitimate transition still works, so the guard is specific.
-	_, err = srv.UpdateUser(ctx, &iampb.UpdateUserRequest{
+	_, err = srv.UpdateUser(authzCtx, &iampb.UpdateUserRequest{
 		TenantId:  "acme",
 		UserId:    created.Id,
 		Lifecycle: string(iam.LifecycleSuspended),
