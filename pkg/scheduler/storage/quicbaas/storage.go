@@ -389,7 +389,16 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 	jobs := make([]*scheduler.Job, 0)
 	var scanErr error
 
+	// A cursor is the storage key, with prefix trimmed, of the last job of
+	// the previous page (see nextCursor below). The scan visits keys in
+	// sorted order, so this page starts at the first key after the cursor;
+	// a cursor job deleted between pages hides nothing.
+	var lastKey string
+
 	err := s.kv.Scan(ctx, prefix, func(key string, value []byte) error {
+		if query.Cursor != "" && strings.TrimPrefix(key, prefix) <= query.Cursor {
+			return nil
+		}
 		var job scheduler.Job
 		if err := json.Unmarshal(value, &job); err != nil {
 			// Skip malformed entries
@@ -422,6 +431,7 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 		}
 
 		jobs = append(jobs, &job)
+		lastKey = strings.TrimPrefix(key, prefix)
 
 		// Stop if we've reached the limit
 		if len(jobs) >= limit {
@@ -441,8 +451,7 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 	// Generate cursor for pagination if we hit the limit
 	var nextCursor string
 	if len(jobs) >= limit && len(jobs) > 0 {
-		lastJob := jobs[len(jobs)-1]
-		nextCursor = fmt.Sprintf("%d", lastJob.ID)
+		nextCursor = lastKey
 	}
 
 	return jobs, nextCursor, nil
