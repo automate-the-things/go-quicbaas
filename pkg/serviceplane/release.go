@@ -15,6 +15,7 @@ package serviceplane
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"encoding/json"
@@ -165,4 +166,44 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 		Signature: bytes.Clone(sr.Signature),
 	}
 	return &r, nil
+}
+
+// ReleaseVerifier verifies a signed release; Keyring is one.
+type ReleaseVerifier interface {
+	VerifyRelease(sr *SignedRelease) (*Release, error)
+}
+
+// NodeStager stages a verified node release on the node it names (the
+// go-trusted-platform node upgrade). It only ever sees a release whose
+// signed envelope verified and whose kind is ReleaseNode.
+type NodeStager interface {
+	StageNode(ctx context.Context, rel *Release) error
+}
+
+// NodeUpgrader is the node-upgrade consumer of the signed Release: it
+// accepts a ReleaseNode envelope only, verified against Verifier, and only
+// then hands it to Stager. A tampered, unsigned or service release is
+// refused before anything is staged.
+type NodeUpgrader struct {
+	Verifier ReleaseVerifier
+	Stager   NodeStager
+}
+
+// UpgradeNode verifies sr and stages the node release it carries, and
+// answers the verified release.
+func (u NodeUpgrader) UpgradeNode(ctx context.Context, sr *SignedRelease) (*Release, error) {
+	if u.Verifier == nil || u.Stager == nil {
+		return nil, &ReleaseError{Field: "upgrader", Reason: "no release verifier or node stager"}
+	}
+	rel, err := u.Verifier.VerifyRelease(sr)
+	if err != nil {
+		return nil, err
+	}
+	if rel.Kind != ReleaseNode {
+		return nil, &ReleaseError{Field: "kind", Reason: "a node upgrade takes a node release, not " + string(rel.Kind)}
+	}
+	if err := u.Stager.StageNode(ctx, rel); err != nil {
+		return nil, err
+	}
+	return rel, nil
 }
