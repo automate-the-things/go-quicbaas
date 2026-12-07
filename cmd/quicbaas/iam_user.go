@@ -59,6 +59,8 @@ All user commands require the --tenant flag to specify the tenant context.`,
 	cmd.AddCommand(newIAMUserRoleCommand())
 	cmd.AddCommand(newIAMUserApproveCommand())
 	cmd.AddCommand(newIAMUserRejectCommand())
+	cmd.AddCommand(newIAMUserSuspendCommand())
+	cmd.AddCommand(newIAMUserUnsuspendCommand())
 
 	return cmd
 }
@@ -627,6 +629,94 @@ func runIAMUserApproveCommand(_ *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("User '%s' approved successfully\n", userID)
+	return nil
+}
+
+// newIAMUserSuspendCommand creates the iam user suspend command.
+func newIAMUserSuspendCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "suspend <user-id>",
+		Short: "Suspend a user (not yet supported)",
+		Long: `Suspend a user within a tenant.
+
+User suspension is go-qrdb IAM state that no transport serves yet
+(go-qrdb#801). Until it lands, the client refuses the request before any
+transport call: this command reports that refusal
+(UserSuspensionUnsupportedError), exits non-zero and changes nothing.
+
+Examples:
+  quicbaas iam user suspend user_abc123 --tenant acme-corp`,
+		Args: cobra.ExactArgs(1),
+		RunE: runIAMUserSuspendCommand,
+	}
+}
+
+// runIAMUserSuspendCommand executes the iam user suspend command.
+func runIAMUserSuspendCommand(_ *cobra.Command, args []string) error {
+	userID := args[0]
+
+	if globalTenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.user.suspend", "--tenant flag is required")
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Suspending user %s in tenant %s", userID, globalTenantID)
+	if err := iamClient.User().Suspend(ctx, globalTenantID, userID); err != nil {
+		return formatError(err)
+	}
+
+	fmt.Printf("User '%s' suspended successfully\n", userID)
+	return nil
+}
+
+// newIAMUserUnsuspendCommand creates the iam user unsuspend command.
+func newIAMUserUnsuspendCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "unsuspend <user-id>",
+		Short: "Unsuspend a user (not yet supported)",
+		Long: `Lift a user's suspension within a tenant.
+
+User suspension is go-qrdb IAM state that no transport serves yet
+(go-qrdb#801). Until it lands, the client refuses the request before any
+transport call: this command reports that refusal
+(UserSuspensionUnsupportedError), exits non-zero and changes nothing.
+
+Examples:
+  quicbaas iam user unsuspend user_abc123 --tenant acme-corp`,
+		Args: cobra.ExactArgs(1),
+		RunE: runIAMUserUnsuspendCommand,
+	}
+}
+
+// runIAMUserUnsuspendCommand executes the iam user unsuspend command.
+func runIAMUserUnsuspendCommand(_ *cobra.Command, args []string) error {
+	userID := args[0]
+
+	if globalTenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.user.unsuspend", "--tenant flag is required")
+	}
+
+	iamClient, err := createIAMClient()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), globalTimeout)
+	defer cancel()
+
+	log.Infof("Unsuspending user %s in tenant %s", userID, globalTenantID)
+	if err := iamClient.User().Unsuspend(ctx, globalTenantID, userID); err != nil {
+		return formatError(err)
+	}
+
+	fmt.Printf("User '%s' unsuspended successfully\n", userID)
 	return nil
 }
 
