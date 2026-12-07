@@ -109,6 +109,7 @@ Status is one of `shipped`, `in progress`, `planned`, `future`.
 | agent-sessions | future | Starting a session with an agent sets session-only options: reasoning effort, context window size and similar | none |
 | ai-native-sdlc | future | The AI-native SDLC is built into go-quicbaas: managed settings, OpenTelemetry export of agent sessions, weekly security scans and a first responder<br>The first responder and every notification channel deliver through the embedded go-signal as well as Slack; Signal is the preferred, more secure channel<br>Signal delivery is integrated with the trusted stack's WebAuthn/FIDO2/OIDC SSO logins and permissions | none |
 | maintenance | standing | One standing maintenance row ([#2713](https://github.com/jeremyhahn/go-quicbaas/issues/2713), owner ruling 1234): dependency updates (Dependabot and manual) and CI configuration (ci.yml template adoptions, workflow fixes) are worked on its row branch and land from it, so no such change sits on a branch outside a row<br>The row stays open and carries no Dev complete milestone, so it never gates a release date (#2519, #2588, #2614) | none |
+| mcp-kv-expected-version | planned | The MCP key-value tools take an optional `expectedVersion` on put and delete ([#2715](https://github.com/jeremyhahn/go-quicbaas/issues/2715), owner ruling 1234)<br>A stale version fails with a version conflict and changes nothing; omitting it keeps today's behaviour | mcp-server |
 
 ### Authorization clean-up
 
