@@ -1179,6 +1179,9 @@ func startFactoryNodeWith(t *testing.T, dataDir string, init bool, reapTTL time.
 	// than guess an address no forge could reach.
 	cfg.SDLC.Webhook.PublicURL = "https://factory.e2e"
 	cfg.SDLC.AllowLocalRepos = true
+	// The project's repository is served by the test's https git server
+	// (serveFactoryRepo); the operator admits its host as it would a forge.
+	cfg.SDLC.RepoHosts = append(cfg.SDLC.RepoHosts, factoryRepoHosts...)
 	cfg.SDLC.Surfacing.RetryInterval = 10 * time.Millisecond
 	if configure != nil {
 		configure(cfg)
@@ -1186,6 +1189,10 @@ func startFactoryNodeWith(t *testing.T, dataDir string, init bool, reapTTL time.
 
 	srv, err := server.NewServer(cfg, append([]server.ServerOption{server.WithSealPassphrase([]byte(f.secret))}, opts...)...)
 	require.NoError(t, err)
+	// Stop the node at the test's end whatever fails after this: a node left
+	// running fails every later test with "an embedded go-qrdb node is already
+	// running in this process". Shutdown is safe to call again.
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	require.NoError(t, srv.Start())
 	require.NotNil(t, srv.SDLCService(), "the sdlc module did not start")
 	return srv
@@ -1329,8 +1336,11 @@ func bareFactoryRepo(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(seed, "README"), []byte("seed\n"), 0o600))
 	git("add", "README")
 	git("commit", "-m", "seed")
-	bare := filepath.Join(t.TempDir(), "remote.git")
+	// The project's repository is its forge's <owner>/<repo>, served over
+	// https: the binding refuses any other (checkProjectRepo).
+	bare := filepath.Join(t.TempDir(), e2eOwner, e2eRepo+".git")
 	git("clone", "--bare", seed, bare)
+	serveFactoryRepo(t, bare)
 	return bare
 }
 
@@ -1429,7 +1439,7 @@ func registerFactoryProject(t *testing.T, srv *server.Server, backend *e2eAgentB
 		created, createErr := projects.CreateProject(ctx, &service.CreateProjectRequest{
 			TenantID: loopE2ETenant, Name: loopE2EProject,
 			WorkspacePath: factoryProjectWorkspace(t),
-			GitRepoURL:    "file://" + repo, GitDefaultBranch: "main",
+			GitRepoURL:    factoryRepoURL(t, repo), GitDefaultBranch: "main",
 			GitAuthorName: "agent-" + loopE2EProject, GitAuthorEmail: "agent-" + loopE2EProject + "@example.com",
 			GitSigningEnabled: true, GitSigningKeyName: loopE2EKeyName, GitSigningKeyScope: loopE2EKeyScope, GitSigningKeyOwner: loopE2EKeyOwner,
 		})
