@@ -7,9 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TestTPMPolicy_Embedded_EveryVerbIsRouted proves each TPM-policy verb is
@@ -118,6 +121,102 @@ func TestTPMPolicy_Embedded_ServiceErrorAndUninitialized(t *testing.T) {
 	tpmPolicyService = func() xkmstransport.TPMPolicyService { return nil }
 	if _, err := tr.Request(context.Background(), tpmPolicyServiceName, "TPMPolicyUpdate", req); !errors.IsUnavailable(err) {
 		t.Fatalf("uninitialized: got %v, want unavailable", err)
+	}
+}
+
+// TestTPMPolicy_Embedded_NoIdentityIsUnauthorized: a context with neither a
+// go-qrdb identity nor a tenantctx tenant is refused as unauthenticated and
+// never reaches go-xkms.
+func TestTPMPolicy_Embedded_NoIdentityIsUnauthorized(t *testing.T) {
+	fake := &fakeTPMPolicyService{}
+	withTPMPolicyService(t, fake)
+	_, err := tpmPolicyHandler("GetTenantTPMMode")(context.Background(), nil, "tenant-b")
+	if errors.Code(err) != errors.CodeUnauthorized {
+		t.Fatalf("no identity: got %v, want unauthorized", err)
+	}
+	if fake.called != "" {
+		t.Fatalf("go-xkms was called (%s) without an identity", fake.called)
+	}
+}
+
+// ctxTPMPolicyService records the context go-xkms is called with.
+type ctxTPMPolicyService struct {
+	*fakeTPMPolicyService
+	ctx context.Context
+}
+
+func (c *ctxTPMPolicyService) GetTenantTPMMode(ctx context.Context, id string) (*xkmstransport.TenantTPMModeResponse, error) {
+	c.ctx = ctx
+	return c.fakeTPMPolicyService.GetTenantTPMMode(ctx, id)
+}
+
+// TestTPMPolicy_Embedded_TenantCallerCarriesIdentity: a tenant-a embedded
+// caller reaches go-xkms with a go-qrdb identity of tenant-a, and an identity
+// already on the context is kept.
+func TestTPMPolicy_Embedded_TenantCallerCarriesIdentity(t *testing.T) {
+	fake := &ctxTPMPolicyService{fakeTPMPolicyService: &fakeTPMPolicyService{}}
+	withTPMPolicyService(t, fake)
+	tr := newPIVTransport(t, nil)
+	ctx := transport.ContextWithTenant(context.Background(), "tenant-a")
+	if _, err := tr.Request(ctx, tpmPolicyServiceName, "GetTenantTPMMode", "tenant-a"); err != nil {
+		t.Fatalf("GetTenantTPMMode: %v", err)
+	}
+	id := qrdbsdk.IdentityFromContext(fake.ctx)
+	if id == nil || id.TenantID != "tenant-a" || id.Subject != inProcessPrincipalID {
+		t.Fatalf("identity seen by go-xkms: got %+v, want tenant-a %s", id, inProcessPrincipalID)
+	}
+
+	own := &qrdbsdk.Identity{Subject: "user-1", TenantID: "tenant-c"}
+	ctx = qrdbsdk.WithIdentity(context.Background(), own)
+	if _, err := tpmPolicyHandler("GetTenantTPMMode")(ctx, nil, "tenant-c"); err != nil {
+		t.Fatalf("GetTenantTPMMode with identity: %v", err)
+	}
+	if got := qrdbsdk.IdentityFromContext(fake.ctx); got != own {
+		t.Fatalf("existing identity replaced: got %+v", got)
+	}
+}
+
+// tpmTenantVerbsOn calls every tenant-addressed TPM-policy verb on target.
+func tpmTenantVerbsOn(t *testing.T, ctx context.Context, tr *Transport, target string) map[string]error {
+	t.Helper()
+	calls := map[string]interface{}{
+		"GetTenantTPMMode": target,
+		"SetTenantTPMMode": &xkmstransport.SetTenantTPMModeRequest{TenantID: target, Mode: "virtual"},
+		"TenantVTPMStatus": target,
+		"TenantVTPMStart":  target,
+		"TenantVTPMStop":   target,
+		"TPMPolicyGet":     &xkmstransport.TPMPolicyRequest{TenantID: target, Name: "policy-b"},
+	}
+	errs := make(map[string]error, len(calls))
+	for method, req := range calls {
+		_, errs[method] = tr.Request(ctx, tpmPolicyServiceName, method, req)
+	}
+	return errs
+}
+
+// TestTPMPolicy_Embedded_TenantVerbsRefuseAnotherTenant: a tenant-a embedded
+// caller is refused by go-xkms's tenant binding on every tenant-b verb.
+func TestTPMPolicy_Embedded_TenantVerbsRefuseAnotherTenant(t *testing.T) {
+	withTPMPolicyService(t, &xkms.XKMSService{})
+	tr := newPIVTransport(t, nil)
+	ctx := transport.ContextWithTenant(context.Background(), "tenant-a")
+	for method, err := range tpmTenantVerbsOn(t, ctx, tr, "tenant-b") {
+		if !stderrors.As(err, new(*xkms.TenantBindingError)) {
+			t.Errorf("%s on tenant-b as tenant-a: got %v, want a TenantBindingError", method, err)
+		}
+	}
+}
+
+// TestTPMPolicy_Embedded_SystemCallerIsNotTenantBound: the default system
+// binding is platform scope, so go-xkms never refuses it on the tenant
+// binding.
+func TestTPMPolicy_Embedded_SystemCallerIsNotTenantBound(t *testing.T) {
+	withTPMPolicyService(t, &xkms.XKMSService{})
+	tr := newPIVTransport(t, nil)
+	for method, err := range tpmTenantVerbsOn(t, context.Background(), tr, "tenant-b") {
+		if stderrors.As(err, new(*xkms.TenantBindingError)) {
+			t.Errorf("%s on tenant-b as system: got a TenantBindingError %v", method, err)
+		}
 	}
 }
 
