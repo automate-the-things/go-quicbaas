@@ -614,6 +614,58 @@ func TestNotificationHub_SubscribeToChannel(t *testing.T) {
 	})
 }
 
+// TestNotificationHub_GetChannelCountsQueuedBroadcasts pins that a channel
+// stats read sees every publish accepted before it. Broadcast only enqueues;
+// the counter moves when the Run loop applies the message, and the loop's
+// select used to pick at random between a ready stats read and an
+// already-queued broadcast, so a read right after a publish could miss it
+// (TestMsgChannelInfo_MCP flaked on this under -race).
+func TestNotificationHub_GetChannelCountsQueuedBroadcasts(t *testing.T) {
+	t.Parallel()
+	log := newTestLogger(t)
+	hub := NewNotificationHub(log)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go hub.Run(ctx)
+
+	require.Eventually(t, func() bool {
+		return hub.IsRunning()
+	}, testTimeout, testPollInterval)
+
+	// Each iteration publishes a small burst, so the read arrives while some of
+	// the burst is still queued: that is the moment the old select raced.
+	const iterations = 200
+	const burst = 8
+	client := NewClient("client-1", iterations*burst+8)
+	hub.RegisterClient(client)
+	require.Eventually(t, func() bool {
+		return hub.ClientCount() == 1
+	}, testTimeout, testPollInterval)
+
+	_, err := hub.CreateChannel("orders")
+	require.NoError(t, err)
+	require.NoError(t, hub.SubscribeToChannel(client, "orders"))
+
+	for i := 1; i <= iterations; i++ {
+		for j := 0; j < burst; j++ {
+			require.NoError(t, hub.Broadcast(&Message{Channel: "orders"}))
+		}
+		ch, found, err := hub.getChannelE("orders")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, int64(i*burst), ch.MessagesPublished(), "GetChannel after burst %d", i)
+	}
+
+	for j := 0; j < burst; j++ {
+		require.NoError(t, hub.Broadcast(&Message{Channel: "orders"}))
+	}
+	channels, err := hub.listChannelsE()
+	require.NoError(t, err)
+	require.Len(t, channels, 1)
+	assert.Equal(t, int64((iterations+1)*burst), channels[0].MessagesPublished())
+}
+
 func TestNotificationHub_Broadcast(t *testing.T) {
 	t.Parallel()
 
