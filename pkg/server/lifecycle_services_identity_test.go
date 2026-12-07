@@ -139,7 +139,7 @@ func TestContainerLauncher_WorkloadIdentityAuthenticatesSecretsRead(t *testing.T
 	if _, err := (&grants.Identity{CA: ca, Secrets: store, TrustDomain: trustDomain}).Grant(ctx, m, ""); err != nil {
 		t.Fatalf("identity grant: %v", err)
 	}
-	if _, err := (&grants.Certificate{CA: ca, Secrets: store, Domain: "svc." + trustDomain}).Grant(ctx, m, ""); err != nil {
+	if _, err := (&grants.Certificate{ACME: testGrantACME{ca: ca}, CA: ca, Secrets: store, Domain: "svc." + trustDomain}).Grant(ctx, m, ""); err != nil {
 		t.Fatalf("certificate grant: %v", err)
 	}
 	secretPath := "tenant/acme/" + grants.SecretPrefix(m) + "db-password"
@@ -289,7 +289,7 @@ func TestContainerLauncher_RefreshRenewedCredentials(t *testing.T) {
 		if _, err := (&grants.Identity{CA: ca, Secrets: store, TrustDomain: trustDomain}).Grant(ctx, m, ""); err != nil {
 			t.Fatalf("identity grant: %v", err)
 		}
-		if _, err := (&grants.Certificate{CA: ca, Secrets: store, Domain: "svc." + trustDomain}).Grant(ctx, m, ""); err != nil {
+		if _, err := (&grants.Certificate{ACME: testGrantACME{ca: ca}, CA: ca, Secrets: store, Domain: "svc." + trustDomain}).Grant(ctx, m, ""); err != nil {
 			t.Fatalf("certificate grant: %v", err)
 		}
 	}

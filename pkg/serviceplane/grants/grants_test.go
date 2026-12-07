@@ -16,8 +16,12 @@ package grants
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -28,6 +32,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -77,6 +82,7 @@ type env struct {
 	secrets *secrets.Manager
 	reg     *registry.Registry
 	roles   *roles
+	acme    *fakeACME
 	grants  []serviceplane.Grant
 }
 
@@ -90,9 +96,56 @@ func newEnv(t *testing.T) *env {
 		reg:     registry.New(registrytest.NewMemoryBackend()),
 		roles:   &roles{bound: map[string]string{}, svids: map[string]*x509.Certificate{}},
 	}
-	e.grants, err = All(Config{CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "svc.example", TrustDomain: trustDomain})
+	e.acme = &fakeACME{ca: e.ca}
+	e.grants, err = All(Config{ACME: e.acme, CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "svc.example", TrustDomain: trustDomain})
 	require.NoError(t, err)
 	return e
+}
+
+// fakeACME stands in for go-xkms's ACME order flow: it signs the order's
+// CSR through the test CA under the ACME leaf profile and records each
+// order. err fails the order; swapKey signs a CSR for another key instead.
+type fakeACME struct {
+	ca      CA
+	mu      sync.Mutex
+	orders  []*xkmsacme.WorkflowCertRequest
+	issued  []*x509.Certificate
+	err     error
+	swapKey bool
+}
+
+func (f *fakeACME) RequestCertificate(ctx context.Context, req *xkmsacme.WorkflowCertRequest) (*xkmsacme.WorkflowCertResponse, error) {
+	f.mu.Lock()
+	f.orders = append(f.orders, req)
+	fail, swap := f.err, f.swapKey
+	f.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	csrDER := req.CSR
+	if swap {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if csrDER, err = x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: req.Domains[0]}, DNSNames: req.Domains}, key); err != nil {
+			return nil, err
+		}
+	}
+	tenant, _ := tenantctx.Lookup(ctx)
+	leaf, err := f.ca.SignCSR(ctx, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}), &xkmssdk.TrustedCASignOptions{
+		Profile:  xkmssdk.ProfileNameACMELeaf,
+		TenantID: tenant,
+	})
+	if err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	f.issued = append(f.issued, leaf)
+	f.mu.Unlock()
+	return &xkmsacme.WorkflowCertResponse{
+		CertificateChain: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})),
+	}, nil
 }
 
 func (e *env) grant(k serviceplane.GrantKind) serviceplane.Grant {
@@ -224,9 +277,61 @@ func TestCertificate_IssuesTheRegisteredNamesLeaf(t *testing.T) {
 	require.NoError(t, g.Revoke(ctx, m, ref))
 	assert.True(t, e.revoked(t, cert))
 
-	_, err = (&Certificate{CA: e.ca, Secrets: e.secrets}).Grant(ctx, m, "")
+	_, err = (&Certificate{ACME: e.acme, CA: e.ca, Secrets: e.secrets}).Grant(ctx, m, "")
 	var cfg *ConfigError
 	assert.ErrorAs(t, err, &cfg)
+}
+
+func TestCertificate_OrdersTheLeafThroughACME(t *testing.T) {
+	e := newEnv(t)
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+
+	ref, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
+	require.NoError(t, err)
+	require.Len(t, e.acme.orders, 1)
+	order := e.acme.orders[0]
+	assert.Equal(t, []string{"web.acme.svc.example"}, order.Domains)
+	csr, err := x509.ParseCertificateRequest(order.CSR)
+	require.NoError(t, err, "the order carries a DER CSR")
+	cert := e.kept(t, "acme", "tenant/acme/services/web/tls")
+	kept, err := x509.MarshalPKIXPublicKey(cert.PublicKey)
+	require.NoError(t, err)
+	ordered, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
+	require.NoError(t, err)
+	assert.Equal(t, ordered, kept, "the kept leaf is the ordered key's")
+	require.Len(t, e.acme.issued, 1)
+	assert.Equal(t, e.acme.issued[0].SerialNumber.Text(16), ref, "the grant keeps the leaf ACME issued")
+}
+
+func TestCertificate_ALeafForAnotherKeyIsRefusedAndRevoked(t *testing.T) {
+	e := newEnv(t)
+	e.acme.swapKey = true
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+
+	_, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
+	var order *ACMEOrderError
+	require.ErrorAs(t, err, &order)
+	require.Len(t, e.acme.issued, 1, "%v", err)
+	assert.True(t, e.revoked(t, e.acme.issued[0]), "the unusable leaf is revoked")
+	_, _, err = e.secrets.Get(tenantctx.WithTenant(ctx, "acme"), "tenant/acme/services/web/tls")
+	assert.Error(t, err, "nothing is kept")
+}
+
+func TestCertificate_AFailedOrderGrantsNothing(t *testing.T) {
+	e := newEnv(t)
+	e.acme.err = errors.New("order refused")
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+
+	_, err := e.grant(serviceplane.GrantCertificate).Grant(ctx, m, "")
+	var order *ACMEOrderError
+	require.ErrorAs(t, err, &order)
+	assert.ErrorIs(t, err, e.acme.err)
+	assert.Empty(t, e.acme.issued)
+	_, _, err = e.secrets.Get(tenantctx.WithTenant(ctx, "acme"), "tenant/acme/services/web/tls")
+	assert.Error(t, err, "nothing is kept")
 }
 
 func TestName_RegistersInTheTenantsRegistry(t *testing.T) {
@@ -480,7 +585,7 @@ func TestDeploy_ExistingSecretAtCredentialPathIsRefused(t *testing.T) {
 			e := newEnv(t)
 			ca := &revokeFailCA{CA: e.ca, fail: big.NewInt(-1)}
 			var err error
-			e.grants, err = All(Config{CA: ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "svc.example", TrustDomain: trustDomain})
+			e.grants, err = All(Config{ACME: &fakeACME{ca: ca}, CA: ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "svc.example", TrustDomain: trustDomain})
 			require.NoError(t, err)
 			rt := serviceplanetest.NewRuntime(t)
 			rt.Grants = e.grants
@@ -736,9 +841,10 @@ func TestSecrets_ReservedNamespaceRefusesAnotherOwner(t *testing.T) {
 
 func TestAll_RequiresEveryDependency(t *testing.T) {
 	e := newEnv(t)
-	full := Config{CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
+	full := Config{ACME: e.acme, CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
 	without := func(mutate func(*Config)) Config { c := full; mutate(&c); return c }
 	for name, c := range map[string]Config{
+		"acme":               without(func(c *Config) { c.ACME = nil }),
 		"ca":                 without(func(c *Config) { c.CA = nil }),
 		"secrets":            without(func(c *Config) { c.Secrets = nil }),
 		"registry":           without(func(c *Config) { c.Registry = nil }),
@@ -763,7 +869,7 @@ func TestAll_RequiresEveryDependency(t *testing.T) {
 
 func TestAll_NameHasTheDefaultTTL(t *testing.T) {
 	e := newEnv(t)
-	full := Config{CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
+	full := Config{ACME: e.acme, CA: e.ca, Secrets: e.secrets, Registry: e.reg, Roles: e.roles, Domain: "d", TrustDomain: trustDomain}
 	nameOf := func(c Config) *Name {
 		t.Helper()
 		gs, err := All(c)
@@ -1242,6 +1348,7 @@ func TestCertificate_AFailedPriorRevokeKeepsThePriorLeaf(t *testing.T) {
 	prior := held.SerialNumber.Text(16)
 	w := &revokeFailCA{CA: e.ca, fail: held.SerialNumber}
 	g.CA = w
+	g.ACME = &fakeACME{ca: w}
 	g.Now = func() time.Time { return held.NotAfter.Add(time.Hour) }
 
 	ref, err := g.Grant(ctx, m, prior)

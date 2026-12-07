@@ -27,6 +27,7 @@ func TestServicePlaneGrants_StandaloneNodeBuildsTheFiveGrants(t *testing.T) {
 	srv.xkmsCA = xkmsca.New(t, "service plane grants "+t.Name())
 	srv.secretsManager = &secrets.Manager{}
 	srv.iamComponents = &iamComponents{identityStore: &iam.IdentityStore{}}
+	withServiceACME(srv, &stubACMEService{ca: srv.xkmsCA})
 
 	got, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, node.Client())
 	require.NoError(t, err)
