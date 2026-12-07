@@ -276,7 +276,7 @@ func TestNewSDLCForgeTokenSources_NoneIsNil(t *testing.T) {
 
 func TestNewSDLCForgeTokenGrants_MapsEachCommandsGrants(t *testing.T) {
 	grants := newSDLCForgeTokenGrants(map[string]config.SDLCForgeTokenCommand{
-		"github": {Grants: []config.SDLCForgeTokenGrant{{Tenant: "acme", Repositories: []string{"acme/web"}}}},
+		"github": {Grants: []config.SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: "https://api.github.com", Repositories: []string{"acme/web"}}}},
 		"gitea":  {},
 	})
 	if !grants[sdlc.ForgeGitHub].Allows("acme", "acme", "web") {
@@ -284,6 +284,12 @@ func TestNewSDLCForgeTokenGrants_MapsEachCommandsGrants(t *testing.T) {
 	}
 	if grants[sdlc.ForgeGitHub].Allows("other", "acme", "web") {
 		t.Fatal("the github grant allows a tenant it does not name")
+	}
+	if !grants[sdlc.ForgeGitHub].AllowsAt("acme", "https://api.github.com", "acme", "web") {
+		t.Fatal("the github grant lost its base URL: acme/web on api.github.com is refused")
+	}
+	if grants[sdlc.ForgeGitHub].AllowsAt("acme", "https://ghes.example.com/api/v3", "acme", "web") {
+		t.Fatal("the github grant allows acme/web on an origin it does not name")
 	}
 	if grants[sdlc.ForgeGitea].Allows("acme", "acme", "web") {
 		t.Fatal("a command with no grants allows a binding")

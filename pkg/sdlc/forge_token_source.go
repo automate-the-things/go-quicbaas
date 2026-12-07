@@ -178,6 +178,12 @@ type ForgeTokenGrant struct {
 	// TenantID is the tenant the grant is for. Required.
 	TenantID string
 
+	// BaseURL is the forge API origin the grant holds on, compared in
+	// normalized form (scheme and host lower-cased, no trailing slash).
+	// The same owner/repo on another origin is another repository.
+	// Required: a grant without one allows nothing.
+	BaseURL string
+
 	// Repositories are "owner/repo" names, or "owner/*" for every
 	// repository of one owner, compared case-insensitively as the forges
 	// do. Required.
@@ -188,14 +194,48 @@ type ForgeTokenGrant struct {
 // zero value grants nothing.
 type ForgeTokenGrants []ForgeTokenGrant
 
-// Allows reports whether a binding of tenantID on owner/repo may use the
-// node's token command.
+// Allows reports whether a grant names tenantID and owner/repo on some
+// well-formed origin. It is the onboarding preflight's question, asked
+// before a binding exists; the token itself is minted only through
+// AllowsAt, which also matches the binding's API origin.
 func (g ForgeTokenGrants) Allows(tenantID, owner, repo string) bool {
 	if tenantID == "" || owner == "" || repo == "" {
 		return false
 	}
 	for _, grant := range g {
 		if grant.TenantID != tenantID {
+			continue
+		}
+		if _, ok := normalizeForgeBaseURL(grant.BaseURL); !ok {
+			continue
+		}
+		for _, pattern := range grant.Repositories {
+			if forgeTokenRepoMatches(pattern, owner, repo) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AllowsAt reports whether a grant names tenantID, the forge API origin
+// baseURL and owner/repo. Both base URLs are compared normalized; an empty
+// or malformed origin on either side allows nothing, so a tenant granted
+// acme/web on one origin cannot bind acme/web on another allowed origin.
+// The node's token is minted only for a binding AllowsAt accepts.
+func (g ForgeTokenGrants) AllowsAt(tenantID, baseURL, owner, repo string) bool {
+	if tenantID == "" || owner == "" || repo == "" {
+		return false
+	}
+	origin, ok := normalizeForgeBaseURL(baseURL)
+	if !ok {
+		return false
+	}
+	for _, grant := range g {
+		if grant.TenantID != tenantID {
+			continue
+		}
+		if granted, ok := normalizeForgeBaseURL(grant.BaseURL); !ok || granted != origin {
 			continue
 		}
 		for _, pattern := range grant.Repositories {

@@ -1124,22 +1124,32 @@ func (f *sdlcFakeTokenSource) ForgeToken(_ context.Context, baseURL, repository 
 // binding's own repository.
 func sdlcTestGrants(cfg sdlc.ForgeConfig) map[sdlc.ForgeType]sdlc.ForgeTokenGrants {
 	return map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{cfg.Owner + "/" + cfg.Repo}}},
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{cfg.Owner + "/" + cfg.Repo}}},
 	}
 }
 
 func TestSDLCService_NodeForgeTokenRefusesAnUngrantedBinding(t *testing.T) {
 	rig := newSDLCServiceRig(t)
 	cfg := rig.binding().Forge
+	// The same owner/repo on a second API origin the command also allows
+	// (a GitHub Enterprise Server next to api.github.com) is another
+	// repository: the grant on the first origin does not reach it.
+	otherOrigin := cfg
+	otherOrigin.BaseURL = "https://ghes.example.com/api/v3"
+	noOrigin := map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
+		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{cfg.Owner + "/" + cfg.Repo}}},
+	}
 	cases := map[string]struct {
 		tenant string
 		cfg    sdlc.ForgeConfig
 		grants map[sdlc.ForgeType]sdlc.ForgeTokenGrants
 	}{
-		"no grants at all":         {sdlcTestTenant, cfg, nil},
-		"another tenant's binding": {"other-tenant", cfg, sdlcTestGrants(cfg)},
-		"another repository":       {sdlcTestTenant, withRepo(cfg, cfg.Owner, "elsewhere"), sdlcTestGrants(cfg)},
-		"another owner":            {sdlcTestTenant, withRepo(cfg, "someone-else", cfg.Repo), sdlcTestGrants(cfg)},
+		"the same repository on another origin": {sdlcTestTenant, otherOrigin, sdlcTestGrants(cfg)},
+		"a grant naming no origin":              {sdlcTestTenant, cfg, noOrigin},
+		"no grants at all":                      {sdlcTestTenant, cfg, nil},
+		"another tenant's binding":              {"other-tenant", cfg, sdlcTestGrants(cfg)},
+		"another repository":                    {sdlcTestTenant, withRepo(cfg, cfg.Owner, "elsewhere"), sdlcTestGrants(cfg)},
+		"another owner":                         {sdlcTestTenant, withRepo(cfg, "someone-else", cfg.Repo), sdlcTestGrants(cfg)},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1171,7 +1181,7 @@ func TestSDLCService_NodeForgeTokenOwnerWildcardGrant(t *testing.T) {
 	cfg := withRepo(rig.binding().Forge, rig.binding().Forge.Owner, "any-repo")
 	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: &sdlcFakeTokenSource{token: "command-token"}}
 	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{strings.ToUpper(cfg.Owner) + "/*"}}},
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{strings.ToUpper(cfg.Owner) + "/*"}}},
 	}
 	token, err := rig.svc.ForgeToken(context.Background(), sdlcTestTenant, cfg)
 	if err != nil || string(token) != "command-token" {
@@ -1219,7 +1229,7 @@ func TestSDLCService_NodeForgeTokenIsAskedForTheBindingsRepository(t *testing.T)
 	source := &sdlcFakeTokenSource{token: "command-token"}
 	rig.svc.forgeTokens = map[sdlc.ForgeType]sdlc.ForgeTokenSource{cfg.Type: source}
 	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		cfg.Type: {{TenantID: sdlcTestTenant, Repositories: []string{cfg.Owner + "/api", cfg.Owner + "/web"}}},
+		cfg.Type: {{TenantID: sdlcTestTenant, BaseURL: cfg.BaseURL, Repositories: []string{cfg.Owner + "/api", cfg.Owner + "/web"}}},
 	}
 	ctx := context.Background()
 	for _, repo := range []string{"api", "web"} {

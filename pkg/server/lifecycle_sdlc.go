@@ -924,6 +924,7 @@ func newSDLCForgeTokenGrants(commands map[string]config.SDLCForgeTokenCommand) m
 		for _, grant := range command.Grants {
 			typed = append(typed, sdlc.ForgeTokenGrant{
 				TenantID:     grant.Tenant,
+				BaseURL:      grant.BaseURL,
 				Repositories: append([]string(nil), grant.Repositories...),
 			})
 		}

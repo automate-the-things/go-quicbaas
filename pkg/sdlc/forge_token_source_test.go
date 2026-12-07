@@ -503,8 +503,9 @@ func TestCommandTokenSource_AllowedOriginsCompareNormalized(t *testing.T) {
 
 func TestForgeTokenGrants_Allows(t *testing.T) {
 	grants := ForgeTokenGrants{
-		{TenantID: "acme", Repositories: []string{"acme/web", "Tools/*"}},
-		{TenantID: "beta", Repositories: []string{"beta/api", "*/*", "bad", "a/b/c"}},
+		{TenantID: "acme", BaseURL: testForgeBaseURL, Repositories: []string{"acme/web", "Tools/*"}},
+		{TenantID: "beta", BaseURL: testForgeBaseURL, Repositories: []string{"beta/api", "*/*", "bad", "a/b/c"}},
+		{TenantID: "gamma", Repositories: []string{"acme/web"}}, // no origin: allows nothing
 	}
 	cases := []struct {
 		tenant, owner, repo string
@@ -529,6 +530,47 @@ func TestForgeTokenGrants_Allows(t *testing.T) {
 		}
 	}
 	if (ForgeTokenGrants)(nil).Allows("acme", "acme", "web") {
+		t.Error("nil grants allowed a binding")
+	}
+}
+
+// A grant holds on one API origin: the same owner/repo on another origin
+// the command also allows is another repository and is refused.
+func TestForgeTokenGrants_AllowsAtMatchesTheOrigin(t *testing.T) {
+	const ghes = "https://ghes.example.com/api/v3"
+	grants := ForgeTokenGrants{
+		{TenantID: "acme", BaseURL: "https://api.github.com", Repositories: []string{"acme/web"}},
+		{TenantID: "beta", BaseURL: ghes + "/", Repositories: []string{"beta/*"}},
+		{TenantID: "gamma", Repositories: []string{"gamma/web"}},
+		{TenantID: "delta", BaseURL: "not a url", Repositories: []string{"delta/web"}},
+	}
+	cases := []struct {
+		tenant, baseURL, owner, repo string
+		want                         bool
+	}{
+		{"acme", "https://api.github.com", "acme", "web", true},
+		{"acme", "https://API.GitHub.com/", "ACME", "Web", true},
+		{"acme", ghes, "acme", "web", false},
+		{"acme", "http://api.github.com", "acme", "web", false},
+		{"acme", "https://api.github.com/other", "acme", "web", false},
+		{"acme", "", "acme", "web", false},
+		{"acme", "not a url", "acme", "web", false},
+		{"beta", ghes, "beta", "api", true},
+		{"beta", "https://GHES.example.com/api/v3/", "beta", "api", true},
+		{"beta", "https://api.github.com", "beta", "api", false},
+		{"gamma", "https://api.github.com", "gamma", "web", false},
+		{"gamma", "", "gamma", "web", false},
+		{"delta", "not a url", "delta", "web", false},
+		{"", "https://api.github.com", "acme", "web", false},
+		{"acme", "https://api.github.com", "", "web", false},
+		{"acme", "https://api.github.com", "acme", "", false},
+	}
+	for _, tc := range cases {
+		if got := grants.AllowsAt(tc.tenant, tc.baseURL, tc.owner, tc.repo); got != tc.want {
+			t.Errorf("AllowsAt(%q, %q, %q, %q) = %v, want %v", tc.tenant, tc.baseURL, tc.owner, tc.repo, got, tc.want)
+		}
+	}
+	if (ForgeTokenGrants)(nil).AllowsAt("acme", "https://api.github.com", "acme", "web") {
 		t.Error("nil grants allowed a binding")
 	}
 }
