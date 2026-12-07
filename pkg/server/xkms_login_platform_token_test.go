@@ -539,6 +539,34 @@ func TestXKMSLoginPlatformToken_LogoutRefreshLookupFailureIsNot204(t *testing.T)
 	assert.Error(t, err, "the access token was revoked before the refresh revocation failed")
 }
 
+// TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer
+// proves a logout that carries a client certificate is still recognised as a
+// provider logout: the certificate must not send the provider's bearer to
+// the module, which would answer 204 with the platform session still live.
+func TestXKMSLoginPlatformToken_LogoutWithPeerCertificateRevokesProviderBearer(t *testing.T) {
+	srv, components, user := newActivePasskeyLoginNode(t)
+	stub := newLifecycleStub(user.ID)
+	router := lifecycleRouter(t, srv, stub)
+	login := passkeyLoginTokens(t, router)
+
+	state := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{buildSelfSignedRoot(t, "logout-peer")}}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/logout", strings.NewReader(refreshBody(login.RefreshToken)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+	req.TLS = state
+	req = req.WithContext(qrdbsdk.WithTLSState(req.Context(), state))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	_, logoutCalls := stub.calls()
+	assert.Zero(t, logoutCalls, "the module's logout handler must not run")
+	_, err := components.GetOIDCProvider().ValidateAccessToken(context.Background(), login.AccessToken)
+	assert.Error(t, err, "logout revokes the platform access token")
+	refresh := postLifecycleRoute(router, "/api/v1/auth/refresh", "", refreshBody(login.RefreshToken))
+	assert.Equal(t, http.StatusUnauthorized, refresh.Code, refresh.Body.String())
+}
+
 func TestXKMSLoginPlatformToken_ModuleRefreshAndLogoutPassThrough(t *testing.T) {
 	srv, _, user := newPasskeyLoginNode(t)
 	stub := newLifecycleStub(user.ID)
