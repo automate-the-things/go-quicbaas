@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	stderrors "errors"
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,6 +210,50 @@ type AppraiseQuoteRequest struct {
 
 	// ReferenceValues names the stored reference values to compare against.
 	ReferenceValues string `json:"reference_values"`
+
+	// PCRBank names the bank PCRs were quoted in ("sha256", ...). It is
+	// read with LaunchLog.
+	PCRBank string `json:"pcr_bank,omitempty"`
+
+	// LaunchLog is the node measurement log of a measured launch. When it
+	// is non-nil the quoted registers it logs launches on are launch
+	// registers: the boot event log leaves them out, the log must replay to
+	// each of them, and the reference values judge the launches it records,
+	// exactly as AppraiseHost judges a measured launch. Optional.
+	LaunchLog []orchestration.MeasurementLogEntry `json:"launch_log,omitempty"`
+}
+
+// launchEvidence is the host evidence of a request that carries a node
+// measurement log, or nil when it carries none. The launch registers are
+// the quoted registers the log records an entry on: a logged register the
+// quote leaves out is not a launch register of this evidence, so the signed
+// comparison judges it, and an unquoted reference register fails there.
+func (req *AppraiseQuoteRequest) launchEvidence() *orchestration.HostEvidence {
+	if req.LaunchLog == nil {
+		return nil
+	}
+	ev := &orchestration.HostEvidence{
+		ReferenceValues: req.ReferenceValues,
+		Nonce:           req.Nonce,
+		Quoted:          req.Quote,
+		Signature:       req.Signature,
+		PCRs:            req.PCRs,
+		EventLog:        req.EventLog,
+		PCRBank:         req.PCRBank,
+		LaunchLog:       req.LaunchLog,
+	}
+	for i := range req.LaunchLog {
+		e := &req.LaunchLog[i]
+		if e.PCR < 0 || uint64(e.PCR) > math.MaxUint32 {
+			continue
+		}
+		index := uint32(e.PCR)
+		if _, quoted := req.PCRs[index]; quoted && !slices.Contains(ev.LaunchPCRs, index) {
+			ev.LaunchPCRs = append(ev.LaunchPCRs, index)
+		}
+	}
+	slices.Sort(ev.LaunchPCRs)
+	return ev
 }
 
 // AppraisalCheck is one check of an appraisal.
@@ -847,7 +893,10 @@ func (s *attestationService) DeleteReferenceValues(ctx context.Context, req *Del
 // only when the request is unusable or the store is unreachable; evidence that
 // fails appraisal is a successful call whose result says Verified=false.
 func (s *attestationService) AppraiseQuote(ctx context.Context, req *AppraiseQuoteRequest) (*AttestationResult, error) {
-	result, _, _, err := s.appraiseQuote(ctx, req, nil)
+	if req == nil {
+		return nil, ErrAttestationNilRequest
+	}
+	result, _, _, err := s.appraiseQuote(ctx, req, req.launchEvidence())
 	return result, err
 }
 

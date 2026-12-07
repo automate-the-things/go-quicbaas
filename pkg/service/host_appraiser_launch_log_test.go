@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/pem"
 	"strings"
 	"testing"
 
@@ -463,6 +464,65 @@ func TestAppraiseHost_LaunchLogJudgesEachWorkloadByItsOwnReference(t *testing.T)
 			}
 		}
 	})
+}
+
+func TestAppraiseQuote_LaunchLogMatchesAppraiseHost(t *testing.T) {
+	w, appraiser := newHostAppraiserWorld(t)
+	log, launched, cumulative := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	forged := attestationtest.ExtendSHA256(cumulative, bytes.Repeat([]byte{0x66}, sha256.Size))
+
+	for _, tc := range []struct {
+		name     string
+		quoted   []byte
+		verified bool
+	}{
+		{name: "TwoApprovedLaunches", quoted: cumulative, verified: true},
+		{name: "ExtendTheLogDoesNotRecord", quoted: forged, verified: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := w.hostEvidence(t, map[uint32][]byte{16: tc.quoted}, "launch-pair")
+			ev.PCRBank = "sha256"
+			ev.LaunchPCRs = []uint32{16}
+			ev.LaunchLog = log
+			host, err := appraiser.AppraiseHost(w.ctx, ev)
+			if err != nil {
+				t.Fatalf("AppraiseHost: %v", err)
+			}
+			req := &AppraiseQuoteRequest{
+				AKCertificatePEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ev.AKCertificate.Raw}),
+				Quote:            ev.Quoted,
+				Signature:        ev.Signature,
+				Nonce:            ev.Nonce,
+				PCRs:             ev.PCRs,
+				ReferenceValues:  ev.ReferenceValues,
+				PCRBank:          ev.PCRBank,
+				LaunchLog:        ev.LaunchLog,
+			}
+			public, err := w.svc.AppraiseQuote(w.ctx, req)
+			if err != nil {
+				t.Fatalf("AppraiseQuote: %v", err)
+			}
+			if host.Verified != tc.verified || public.Verified != tc.verified {
+				t.Fatalf("AppraiseHost verified=%v (%+v), AppraiseQuote verified=%v (%+v): want both %v",
+					host.Verified, host.Failures, public.Verified, public.Checks, tc.verified)
+			}
+			if host.CryptographicFailure != public.CryptographicFailure {
+				t.Fatalf("cryptographic failure: AppraiseHost %v, AppraiseQuote %v", host.CryptographicFailure, public.CryptographicFailure)
+			}
+
+			// Without the log the public appraisal cannot exclude the
+			// launch register and judges its cumulative value.
+			req.LaunchLog, req.PCRBank = nil, ""
+			bare, err := w.svc.AppraiseQuote(w.ctx, req)
+			if err != nil {
+				t.Fatalf("AppraiseQuote without the log: %v", err)
+			}
+			if bare.Verified {
+				t.Fatalf("AppraiseQuote without the log verified %+v", bare.Checks)
+			}
+		})
+	}
 }
 
 func TestAppraiseHost_LaunchOnlyReferenceRefusesUnquotedLaunchPCR(t *testing.T) {
