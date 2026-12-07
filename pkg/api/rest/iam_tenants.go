@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -303,6 +304,9 @@ func (h *IAMHandler) GetTenant(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
+		return
+	}
 
 	// Get tenant manager
 	tenantMgr, ok := h.server.service.(interface {
@@ -343,6 +347,9 @@ func (h *IAMHandler) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 	if tenantID == "" {
 		RespondIAMError(w, r, http.StatusBadRequest,
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
+		return
+	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
 		return
 	}
 
@@ -551,6 +558,9 @@ func (h *IAMHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
 		return
 	}
+	if !h.tenantByIDAllowed(w, r, tenantID) {
+		return
+	}
 
 	// Get tenant manager
 	tenantMgr, ok := h.server.service.(interface {
@@ -580,6 +590,18 @@ func (h *IAMHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondNoContent(w, r)
+}
+
+// tenantByIDAllowed checks that the caller may name tenantID: a system caller
+// names any tenant, a tenant caller only its own. The tenant record is read
+// from the system catalog, so without this check a tenant's admin could read,
+// update or delete another tenant. It answers the refusal and returns false.
+func (h *IAMHandler) tenantByIDAllowed(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	if _, _, err := tenantctx.AdminTarget(r.Context(), "rest.iam.tenant", tenantID); err != nil {
+		h.server.handleServiceError(w, r, err)
+		return false
+	}
+	return true
 }
 
 // jsonObjectPresent reports whether raw carries an actual object. A literal
