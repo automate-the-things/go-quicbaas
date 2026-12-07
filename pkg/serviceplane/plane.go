@@ -82,6 +82,22 @@ type Config struct {
 	// a plane without one refuses Redeploy with ErrConfig. SetRoller sets
 	// it after construction, for a controller built over the plane.
 	Rollout Roller
+	// BrokerTenants are the tenants whose manifests may name the broker
+	// privilege class (host network, raw sockets, block devices). A
+	// broker-class manifest of any other tenant, and every broker-class
+	// manifest when this is empty, is refused with ErrBrokerClass before
+	// anything is granted or launched.
+	// Nil takes them from a Launcher that implements BrokerLauncher.
+	BrokerTenants []string
+}
+
+// BrokerLauncher is a Launcher that enforces the broker privilege class's
+// grants and names the tenants it runs broker-class services for. A plane
+// whose launcher does not implement it, and whose Config names no broker
+// tenants, refuses every broker-class manifest.
+type BrokerLauncher interface {
+	Launcher
+	BrokerTenants() []string
 }
 
 // DefaultStaleClaim is Config.StaleClaim's default.
@@ -97,6 +113,7 @@ type Plane struct {
 	staleClaim time.Duration
 	renewClaim time.Duration
 	roller     Roller
+	brokers    map[string]bool
 }
 
 // NewPlane checks cfg and returns the Plane.
@@ -134,7 +151,28 @@ func NewPlane(cfg Config) (*Plane, error) {
 	if renew <= 0 {
 		renew = stale / 3
 	}
-	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout}, nil
+	brokerTenants := cfg.BrokerTenants
+	if bl, ok := cfg.Launcher.(BrokerLauncher); ok && brokerTenants == nil {
+		brokerTenants = bl.BrokerTenants()
+	}
+	brokers := make(map[string]bool, len(brokerTenants))
+	for _, t := range brokerTenants {
+		if t == "" {
+			return nil, fmt.Errorf("%w: an empty broker tenant", ErrConfig)
+		}
+		brokers[t] = true
+	}
+	return &Plane{store: cfg.Store, verifier: cfg.Verifier, launcher: cfg.Launcher, grants: grants, now: now, staleClaim: stale, renewClaim: renew, roller: cfg.Rollout, brokers: brokers}, nil
+}
+
+// classAllowed refuses a broker-class manifest of a tenant that is not one
+// of the plane's broker tenants.
+func (p *Plane) classAllowed(op string, m *Manifest) error {
+	if m.Class == ClassBroker && !p.brokers[m.Tenant] {
+		return &ServiceError{Op: op, Tenant: m.Tenant, Name: m.Name, Sentinel: ErrBrokerClass,
+			Cause: fmt.Errorf("tenant %q is not a broker tenant", m.Tenant)}
+	}
+	return nil
 }
 
 // SetRoller sets the Roller Redeploy rolls out through. Call it before the
@@ -730,8 +768,8 @@ func (p *Plane) verify(verb Verb, tenant string, sm *SignedManifest) (*Manifest,
 	if tenant == "" || m.Tenant != tenant {
 		return nil, &ServiceError{Op: string(verb), Tenant: tenant, Name: m.Name, Sentinel: ErrTenant}
 	}
-	if m.Class == ClassBroker {
-		return nil, &ServiceError{Op: string(verb), Tenant: tenant, Name: m.Name, Sentinel: ErrBrokerClass}
+	if err := p.classAllowed(string(verb), m); err != nil {
+		return nil, err
 	}
 	return m, nil
 }

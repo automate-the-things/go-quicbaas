@@ -75,8 +75,8 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		return &ServiceError{Op: "fill", Tenant: m.Tenant, Name: m.Name, Sentinel: ErrInvalidManifest,
 			Cause: fmt.Errorf("a %s release is staged by the node, not filled into a slot", rel.Kind)}
 	}
-	if m.Class == ClassBroker {
-		return &ServiceError{Op: "fill", Tenant: m.Tenant, Name: m.Name, Sentinel: ErrBrokerClass}
+	if err := p.classAllowed("fill", m); err != nil {
+		return err
 	}
 	cur, prior, err := p.slotClaim(ctx, "fill", m.Tenant, m.Name, epoch)
 	if err != nil {
