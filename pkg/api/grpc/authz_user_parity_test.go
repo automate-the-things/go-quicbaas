@@ -38,8 +38,13 @@ func TestUserGRPCAuthorization(t *testing.T) {
 // grant when the method has a grpcRequestPermissions entry (which refuses a
 // nil request), and nil otherwise.
 func grantEnforcedRequest(method string) interface{} {
-	if method == "/quicbaas.iam.v1.IAMService/CreateUser" {
+	switch method {
+	case "/quicbaas.iam.v1.IAMService/CreateUser":
 		return &iampb.CreateUserRequest{}
+	case "/quicbaas.iam.v1.FederationService/CreateProvider":
+		return &iampb.CreateProviderRequest{}
+	case "/quicbaas.iam.v1.FederationService/UpdateProvider":
+		return &iampb.UpdateProviderRequest{}
 	}
 	return nil
 }
