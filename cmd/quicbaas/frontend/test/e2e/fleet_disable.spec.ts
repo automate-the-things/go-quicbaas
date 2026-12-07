@@ -3,8 +3,10 @@
  *
  * E2E tests for the Fleet view and agent detail page.
  *
- * The daemon is started with --embedded-fleet-node, so at least one agent is always
- * present.  The Fleet view renders a card grid (not a table).  Clicking
+ * The daemon's --embedded-fleet-node registers in the SYSTEM tenant, and the
+ * fleet is tenant-scoped, so the factory tenant this spec runs as sees none of
+ * it.  The beforeAll therefore seeds an agent into the factory tenant (removed
+ * in afterAll) and checks the factory fleet lists it.  The Fleet view renders a card grid (not a table).  Clicking
  * a card navigates to #/fleet/:id, which is the FleetNodeDetailView that exposes
  * the Disable and Remove actions.
  *
@@ -21,6 +23,8 @@
 import { test, expect } from '@playwright/test';
 import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 import { listTestFleetNodes } from './fixtures/api.js';
+import { seedAgent, removeSeededAgent } from './fixtures/fleet_seed.ts';
+import type { SeededAgent } from './fixtures/fleet_seed.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -28,13 +32,21 @@ test.describe('Fleet — card grid and detail affordances', () => {
   // Fleet permissions are tenant-scoped: run as the factory tenant's admin.
   test.use({ storageState: FACTORY_STORAGE_STATE });
 
+  // The embedded fleet node is in the system tenant, not the factory tenant.
+  let seeded: SeededAgent | null = null;
+
   test.beforeAll(async () => {
+    seeded = await seedAgent('e2e-fleet-grid');
     const list = await listTestFleetNodes();
-    const count = list.nodes?.length ?? 0;
+    const ids = (list.nodes ?? []).map((n) => n.id);
     expect(
-      count,
-      'Expected at least one registered agent — is quicbaasd running with --embedded-fleet-node?',
-    ).toBeGreaterThan(0);
+      ids,
+      'Expected the seeded agent in the factory tenant fleet list',
+    ).toContain(seeded.id);
+  });
+
+  test.afterAll(async () => {
+    if (seeded) await removeSeededAgent(seeded.id);
   });
 
   test.beforeEach(async ({ page }) => {
