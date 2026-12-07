@@ -209,7 +209,9 @@ func registrationRetryDelay(attempt int) time.Duration {
 // first: one that is gone, or whose registration was finished meanwhile, is
 // left alone.
 func (s *registrationSweeper) expire(ctx context.Context, tenantID string) error {
-	if s.stopped.Load() {
+	// A server without a tenant manager provisioned no registration to
+	// discard, as in sweep.
+	if s.stopped.Load() || s.tenants == nil {
 		return nil
 	}
 	tenant, err := s.tenants.GetTenant(ctx, tenantID)
@@ -274,17 +276,50 @@ func newRegistrationClaimHolder() string {
 // claimRegistration takes the claim on the tenant's unfinished registration
 // through the tenant manager. A manager that cannot take it fails closed with
 // an "unsupported" claim error.
-func claimRegistration(ctx context.Context, tenants iam.TenantManager, tenantID, state, holder string) error {
+func claimRegistration(ctx context.Context, tenants iam.TenantManager, tenantID, state, holder string) (iam.SelfRegistrationFence, error) {
 	claimer, ok := tenants.(iam.SelfRegistrationClaimer)
 	if !ok {
-		return &iam.SelfRegistrationClaimError{TenantID: tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+		return iam.SelfRegistrationFence{}, &iam.SelfRegistrationClaimError{TenantID: tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
 	}
-	_, err := claimer.ClaimSelfRegistration(context.WithoutCancel(ctx), tenantID, iam.SelfRegistrationClaim{
+	tenant, err := claimer.ClaimSelfRegistration(context.WithoutCancel(ctx), tenantID, iam.SelfRegistrationClaim{
 		State:  state,
 		Holder: holder,
 		Lease:  registrationClaimLease,
 	})
+	if err != nil {
+		return iam.SelfRegistrationFence{}, err
+	}
+	return iam.SelfRegistrationFenceOf(tenant), nil
+}
+
+// finishRegistration clears the tenant's registration record under the
+// finish's claim. A finisher whose claim was taken over gets
+// SelfRegistrationClaimLost and writes nothing.
+func finishRegistration(ctx context.Context, tenants iam.TenantManager, sess *registrationSession) error {
+	fencer, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		return &iam.SelfRegistrationClaimError{TenantID: sess.tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	_, err := fencer.FinishSelfRegistration(context.WithoutCancel(ctx), sess.tenantID, sess.claimFence)
 	return err
+}
+
+// discardRegistrationRecord marks the tenant's registration discarded and
+// removes the tenant, under the discard claim's fence. A cleanup whose claim
+// was taken over gets SelfRegistrationClaimLost and deletes nothing.
+func discardRegistrationRecord(ctx context.Context, tenants iam.TenantManager, tenantID string, fence iam.SelfRegistrationFence) error {
+	fencer, ok := tenants.(iam.SelfRegistrationFencer)
+	if !ok {
+		return &iam.SelfRegistrationClaimError{TenantID: tenantID, Reason: iam.SelfRegistrationClaimUnsupported}
+	}
+	return fencer.DiscardSelfRegistration(context.WithoutCancel(ctx), tenantID, fence)
+}
+
+// registrationClaimLost reports whether err says the caller's claim on the
+// registration record was taken over by another holder.
+func registrationClaimLost(err error) bool {
+	var claimErr *iam.SelfRegistrationClaimError
+	return errors.As(err, &claimErr) && claimErr.Reason == iam.SelfRegistrationClaimLost
 }
 
 // claimRegistrationForFinish claims the session's registration as finishing.
@@ -293,7 +328,7 @@ func claimRegistration(ctx context.Context, tenants iam.TenantManager, tenantID,
 // nothing for this finish to discard. Any other error is a failure to claim.
 func (h *IAMHandler) claimRegistrationForFinish(ctx context.Context, tenants iam.TenantManager, sess *registrationSession) (refused bool, err error) {
 	sess.claimHolder = newRegistrationClaimHolder()
-	err = claimRegistration(ctx, tenants, sess.tenantID, iam.SelfRegistrationFinishing, sess.claimHolder)
+	sess.claimFence, err = claimRegistration(ctx, tenants, sess.tenantID, iam.SelfRegistrationFinishing, sess.claimHolder)
 	var claimErr *iam.SelfRegistrationClaimError
 	if errors.As(err, &claimErr) &&
 		(claimErr.Reason == iam.SelfRegistrationClaimFinished || claimErr.Reason == iam.SelfRegistrationClaimHeld) {
@@ -320,7 +355,8 @@ func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, sto
 	if holder == "" {
 		holder = newRegistrationClaimHolder()
 	}
-	if err := claimRegistration(ctx, tenants, tenantID, iam.SelfRegistrationDiscarding, holder); err != nil {
+	fence, err := claimRegistration(ctx, tenants, tenantID, iam.SelfRegistrationDiscarding, holder)
+	if err != nil {
 		var claimErr *iam.SelfRegistrationClaimError
 		if errors.As(err, &claimErr) {
 			switch claimErr.Reason {
@@ -332,20 +368,24 @@ func discardUnfinishedTenant(ctx context.Context, tenants iam.TenantManager, sto
 		}
 		return err
 	}
-	// Two is enough to tell "only the registrant" from "more than that".
-	users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: 2})
-	if err != nil {
-		return err
-	}
 	sess := &registrationSession{tenantID: tenantID}
-	switch {
-	case len(users) > 1:
-		return &SelfRegistrationTenantInUseError{TenantID: tenantID}
-	case len(users) == 1:
-		if users[0].Lifecycle != iam.LifecyclePending {
-			return &SelfRegistrationTenantInUseError{TenantID: tenantID}
+	// A server without an identity store created no account to keep or
+	// remove; only the tenant is discarded.
+	if store != nil {
+		// Two is enough to tell "only the registrant" from "more than that".
+		users, err := store.ListUsers(ctx, tenantID, iam.ListOptions{Limit: 2})
+		if err != nil {
+			return err
 		}
-		sess.userID = users[0].ID
+		switch {
+		case len(users) > 1:
+			return &SelfRegistrationTenantInUseError{TenantID: tenantID}
+		case len(users) == 1:
+			if users[0].Lifecycle != iam.LifecyclePending {
+				return &SelfRegistrationTenantInUseError{TenantID: tenantID}
+			}
+			sess.userID = users[0].ID
+		}
 	}
-	return removeRegistration(ctx, tenants, store, sess)
+	return removeRegistration(ctx, tenants, store, sess, fence)
 }

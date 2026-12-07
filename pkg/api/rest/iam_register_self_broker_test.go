@@ -893,10 +893,8 @@ func TestRegisterSelfFinish_ClearsTheRecordAfterActivation(t *testing.T) {
 			newXKMSCeremony(svc, true)
 			sessionID := selfRegBegin(t, handler, "Acme Inc", "jane@acme.example")
 			var recorded []iam.Lifecycle
-			svc.tenants.onUpdate = func(_ string, opts iam.UpdateTenantOptions) {
-				if opts.FinishSelfRegistration {
-					recorded = append(recorded, usersIn(t, handler, "acme-inc")[0].Lifecycle)
-				}
+			svc.tenants.onFinish = func(string) {
+				recorded = append(recorded, usersIn(t, handler, "acme-inc")[0].Lifecycle)
 			}
 
 			w := selfRegFinish(t, handler, sessionID)
