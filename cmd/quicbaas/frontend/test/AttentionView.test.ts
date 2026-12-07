@@ -206,8 +206,9 @@ describe('AttentionView', () => {
 
     await waitFor(() => expect(screen.getAllByTestId('attention-card').length).toBe(1));
     expect(screen.queryByText(/Fleet node agent-04/)).not.toBeInTheDocument();
+    // The view's own load re-probes a gated module; it never narrows the set.
     for (const call of mockRefreshAttention.mock.calls) {
-      expect(call).toEqual([]);
+      expect(call).toEqual([{ probe: true }]);
     }
   });
 

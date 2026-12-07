@@ -31,6 +31,8 @@ import { getSDKClient } from './sdkClient.ts';
 import { orchestratorStore, tenantScope } from './orchestrator.svelte.ts';
 import { authStore, onSessionScopeChange } from './auth.svelte.ts';
 import { showToast } from './toast.svelte.ts';
+import { capabilities } from './capabilities.svelte.ts';
+import { unavailableReason } from '../lib/capabilities.ts';
 import {
   ATTENTION_PAGE_LIMIT,
   fetchAllPages,
@@ -96,6 +98,11 @@ export const attentionStore = {
   get facets() { return inScope() ? facets : NO_FACETS; },
   get error() { return error; },
   get loading() { return loading; },
+  /**
+   * unavailable is true when the node answered that the SDLC module, which
+   * serves the inbox, is not running: the view shows that, not an error.
+   */
+  get unavailable() { return capabilities.unavailable('sdlc') !== undefined; },
   /** resolvingID is the task id a resolve action is currently in flight for. */
   get resolvingID() { return resolving; },
 
@@ -114,8 +121,12 @@ export const attentionStore = {
  * refreshAttention fetches the tenant's complete attention inbox, following
  * every page (see fetchAllPages), and replaces the cached set with it.
  */
-export async function refreshAttention(): Promise<void> {
+export async function refreshAttention(opts: { probe?: boolean } = {}): Promise<void> {
   releaseDepartedScope();
+  // A node without the SDLC module answers every read the same way; the
+  // background poll stops asking once it has been told, and only an explicit
+  // load (the inbox view, its Refresh) asks again.
+  if (capabilities.unavailable('sdlc') && !opts.probe) return;
   const asked = tenantScope();
   const tenantID = orchestratorStore.activeTenantID;
   loading = true;
@@ -130,7 +141,14 @@ export async function refreshAttention(): Promise<void> {
     facets = set.facets;
     scope = asked;
     error = '';
+    capabilities.clear('sdlc');
   } catch (err) {
+    const reason = unavailableReason(err);
+    if (reason) {
+      capabilities.markUnavailable('sdlc', reason);
+      error = '';
+      return;
+    }
     error = `Could not load the attention inbox: ${errorText(err)}`;
     showToast('error', error);
   } finally {

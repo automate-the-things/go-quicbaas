@@ -32,6 +32,7 @@
   import PageHeader from '../../components/core/PageHeader.svelte';
   import StatusBadge from '../../components/core/StatusBadge.svelte';
   import EmptyState from '../../components/core/EmptyState.svelte';
+  import UnavailableNotice from '../../components/core/UnavailableNotice.svelte';
   import {
     itemAgeLabel,
     isEnvironmentalAlert,
@@ -62,7 +63,7 @@
   });
 
   async function load(): Promise<void> {
-    await refreshAttention();
+    await refreshAttention({ probe: true });
   }
 
   /** The cards shown: the store's complete set, narrowed by the dropdowns. */
@@ -132,6 +133,8 @@
     <div class="flex justify-center py-16">
       <span class="loading loading-spinner loading-lg"></span>
     </div>
+  {:else if attentionStore.unavailable}
+    <UnavailableNotice feature="sdlc" id="attention-unavailable" />
   {:else if attentionStore.error && attentionStore.items.length === 0}
     <div class="alert alert-error" role="alert">
       <span>{attentionStore.error}</span>

@@ -40,10 +40,20 @@ test.describe('Asset loading regression — base path', () => {
 
   test('all assets load without 4xx/5xx errors and app mounts', async ({ page }) => {
     const failedRequests: string[] = [];
+    // The e2e daemon runs without the SDLC module, which serves the attention
+    // inbox: the node answers its read 503 "not running on this node". That
+    // is the route's real answer, not a broken asset, and it is asserted on
+    // its own below: the app raises no error for it, and the inbox view shows
+    // the module is off.
+    let attentionGated = 0;
 
     // Collect every response that is a client or server error.
     page.on('response', (response) => {
       const status = response.status();
+      if (status === 503 && new URL(response.url()).pathname === '/api/v1/orchestrator/attention') {
+        attentionGated++;
+        return;
+      }
       if (status >= 400) {
         failedRequests.push(`${status} ${response.url()}`);
       }
@@ -66,6 +76,16 @@ test.describe('Asset loading regression — base path', () => {
       () => document.body.children.length,
     );
     expect(bodyChildCount, 'document.body has no children — Svelte app did not mount').toBeGreaterThan(0);
+
+    if (attentionGated > 0) {
+      // The gated inbox is the module being off, not a failure: no error
+      // toast, and the inbox view names what to turn on.
+      await expect(page.getByText(/could not load the attention inbox/i)).toHaveCount(0);
+      await page.goto('/ui/#/attention', { waitUntil: 'networkidle' });
+      await expect(page.locator('#attention-unavailable')).toContainText(
+        'The SDLC module is not enabled on this node',
+      );
+    }
   });
 
   test('no legacy /v1/ paths or root /health are hit after mount (Bug #4 regression)', async ({ page }) => {
