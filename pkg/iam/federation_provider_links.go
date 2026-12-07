@@ -242,6 +242,9 @@ func (m *MemoryFederationStorage) DeleteLinksForProvider(_ context.Context, tena
 type providerLinkEntry struct {
 	key    string
 	fullID string
+	// raw is the index value as read, so a removal of the entry is
+	// conditional on the entry still holding it.
+	raw string
 }
 
 // providerLinkIndex returns the external-id index entries under providerID in
@@ -264,7 +267,7 @@ func (s *BackendFederationStorage) providerLinkIndex(ctx context.Context, provid
 				return nil
 			}
 			_, fullID := decodeTenantID(string(value))
-			entries = append(entries, providerLinkEntry{key: key, fullID: fullID})
+			entries = append(entries, providerLinkEntry{key: key, fullID: fullID, raw: string(value)})
 			return nil
 		}); err != nil {
 			return nil, err
@@ -293,9 +296,10 @@ func (s *BackendFederationStorage) DeleteLinksForProvider(ctx context.Context, t
 			if !dberrors.IsNotFound(err) {
 				return removed, err
 			}
-			if err := s.deleteIfPresent(ctx, entry.key); err != nil {
-				return removed, err
-			}
+			// A record-less entry is removed only while it still holds
+			// the value read: a link that claimed the key meanwhile
+			// wrote its record first and keeps its index.
+			s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw)
 			continue
 		}
 		if link.ProviderID != providerID || link.TenantID != tenantID {
