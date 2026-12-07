@@ -82,6 +82,17 @@ func oauth2ClientAuthRateLimited(next func(*Server) http.HandlerFunc) func(*Serv
 	}
 }
 
+// selfRegistrationBeginRateLimited wraps a RouteSpec handler factory in the
+// per-source-IP limiter for self-service registration begin (middleware.go
+// RateLimitSelfRegistrationBegin). The legacy listener gets the same limit
+// from IAMHandler.RegisterRoutes, which wraps the handler there; a request
+// takes one path, so it spends one token.
+func selfRegistrationBeginRateLimited(next func(*Server) http.HandlerFunc) func(*Server) http.HandlerFunc {
+	return func(s *Server) http.HandlerFunc {
+		return RateLimitSelfRegistrationBegin(next(s))
+	}
+}
+
 // iamManagedRouteSpecs returns the root-mounted, permission-gated IAM
 // management surface: tenant/user/group/role/policy/provider administration,
 // per-tenant barrier lifecycle, GDPR, session/audit/PEP utility endpoints,
@@ -435,7 +446,7 @@ func apiAuthPublicRouteSpecs() []RouteSpec {
 	return []RouteSpec{
 		{Method: "POST", Pattern: "/api/v1/auth/login/begin", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.CeremonyBeginLogin })},
 		{Method: "POST", Pattern: "/api/v1/auth/login/finish", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.CeremonyFinishLogin })},
-		{Method: "POST", Pattern: "/api/v1/auth/register/begin", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.RegisterSelfBegin })},
+		{Method: "POST", Pattern: "/api/v1/auth/register/begin", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: selfRegistrationBeginRateLimited(iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.RegisterSelfBegin }))},
 		{Method: "POST", Pattern: "/api/v1/auth/register/finish", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.RegisterSelfFinish })},
 		{Method: "GET", Pattern: "/api/v1/auth/providers/{tenant_id}/{provider_name}/login", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.BeginFederatedLogin })},
 		{Method: "GET", Pattern: "/api/v1/auth/providers/{tenant_id}/{provider_name}/callback", Group: GroupAPIAuthPublic, Auth: RouteAuthPublic, Handler: iamRoute(func(h *IAMHandler) http.HandlerFunc { return h.HandleFederatedCallback })},
