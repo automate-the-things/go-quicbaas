@@ -23,7 +23,6 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
@@ -1001,21 +1000,6 @@ func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string)
 // keyID is stored under an encoded name whose owner record does not name
 // keyID: such a stored key (a system key that happens to carry the encoded
 // name) is not keyID's.
-func (kb *XKMSBackend) refuseUnownedName(ctx context.Context, keyID, name string) error {
-	reg := kb.keyRegistry()
-	if reg == nil || name == keyID {
-		return nil
-	}
-	owner, ok, err := readRegistryRecord(ctx, reg, kb.ownerRecordKey(name))
-	if err != nil {
-		return err
-	}
-	if !ok || owner != keyID {
-		return ErrKeyNotFound
-	}
-	return nil
-}
-
 // refuseCollidingName refuses, with a registry set, to create or import
 // keyID when its encoded name is already stored without an owner record for
 // keyID: the stored key belongs to someone else.
@@ -1378,10 +1362,10 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		versionedID := kb.buildVersionedKeyID(keyID, n)
 		var versionAttrs *kctypes.KeyAttributes
 		if algorithm != "" {
-			versionAttrs, err = kb.algorithmToKeyAttributes(versionedID, algorithm)
-			if err != nil {
+			if err := checkXKMSKeyName(versionedID); err != nil {
 				return err
 			}
+			versionAttrs = kb.xkmsKeyAttributes(versionedID, algorithm)
 		} else {
 			versionName, err := xkmsKeyNameChecked(versionedID)
 			if err != nil {
@@ -1394,6 +1378,9 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
 			}
 		}
+		// As for the base key below: go-xkms resolves the backend from
+		// attrs.Backend, so delete from this backend.
+		versionAttrs.Backend = string(kb.backendType)
 		if err := deleteXKMSKey(ctx, versionAttrs); err != nil {
 			// The go-xkms backend reports a missing key with its own
 			// sentinel, which pkg/xkms passes through untranslated.
@@ -1601,7 +1588,7 @@ func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) 
 // default AES-256-GCM attributes otherwise.
 // formatKeyID returns the key ID as stored.
 // Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
-func (kb *XKMSBackend) formatKeyID(keyID string) (string, error) {
+func (kb *XKMSBackend) formatKeyID(keyID string) string {
 	// The go-xkms key name for keyID: it matches the attrs.CN used during
 	// key generation. Do NOT add any other prefix, or key lookup fails.
 	return xkmsKeyName(keyID)
@@ -2001,13 +1988,9 @@ func (kb *XKMSBackend) xkmsKeyAttributes(keyID, algorithm string) *kctypes.KeyAt
 }
 
 // algorithmToKeyAttributes converts an algorithm string to KeyAttributes.
-func (kb *XKMSBackend) algorithmToKeyAttributes(keyID, algorithm string) (*kctypes.KeyAttributes, error) {
-	name, err := xkmsKeyNameChecked(keyID)
-	if err != nil {
-		return nil, err
-	}
+func (kb *XKMSBackend) algorithmToKeyAttributes(keyID, algorithm string) *kctypes.KeyAttributes {
 	attrs := &kctypes.KeyAttributes{
-		CN:        name,
+		CN:        keyID,
 		StoreType: kctypes.StoreType(string(kb.backendType)),
 		KeyType:   kctypes.KeyTypeEncryption,
 	}
@@ -2068,7 +2051,7 @@ func (kb *XKMSBackend) algorithmToKeyAttributes(keyID, algorithm string) (*kctyp
 		attrs.SymmetricAlgorithm = kctypes.SymmetricAES256GCM
 	}
 
-	return attrs, nil
+	return attrs
 }
 
 // isEd25519Algorithm reports whether the algorithm names an Ed25519 key.

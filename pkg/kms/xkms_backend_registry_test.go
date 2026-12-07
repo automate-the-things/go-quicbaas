@@ -33,14 +33,13 @@ func TestXKMSBackend_LegacyEncodedNameNotResolvedForTenant(t *testing.T) {
 
 	backend := newRegistryTestBackend(t, kvstore.NewMemory())
 	const tenantKeyID = "tenant/alice/k1"
-	literal, err := xkmsKeyName(tenantKeyID)
-	require.NoError(t, err)
+	literal := xkmsKeyName(tenantKeyID)
 
 	// The legacy key, stored directly through the xkms service under the
 	// literal encoded name, without any owner record.
 	createRawKeyNameTestKey(t, backend, tenantKeyID)
 
-	_, err = backend.GetKeyMetadata(ctx, tenantKeyID)
+	_, err := backend.GetKeyMetadata(ctx, tenantKeyID)
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 	_, err = backend.Encrypt(ctx, tenantKeyID, []byte("p"), nil)
 	assert.ErrorIs(t, err, ErrKeyNotFound)
