@@ -2,21 +2,12 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/x509"
-	"encoding/binary"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"math/big"
-	"slices"
-	"strconv"
-	"sync"
-	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
@@ -148,227 +139,33 @@ func (s *Server) serviceACME() service.ACMEServicer {
 	return s.quicBaaSService.ACME()
 }
 
+// ServicePlaneRequiresRaftError reports a node whose go-qrdb registry refuses
+// to serve names because the node is not a raft node: leases, MVCC and watch
+// are go-qrdb's raft surface, and the service plane has no copy of them, so a
+// standalone node refuses the deploy grants rather than fall back.
+type ServicePlaneRequiresRaftError struct {
+	Cause error
+}
+
+// Error implements error.
+func (e *ServicePlaneRequiresRaftError) Error() string {
+	return "service plane: the name grant needs a raft node (go-qrdb leases); this node is standalone: " + e.Cause.Error()
+}
+
+// Unwrap returns go-qrdb's refusal.
+func (e *ServicePlaneRequiresRaftError) Unwrap() error { return e.Cause }
+
 // servicePlaneRegistry returns the name registry the deploy grants register
-// in. A raft node serves it from qrdb's lease, MVCC and watch planes. A
-// standalone node has none of them (registry.RegistryRequiresRaftError), so
-// the single-node deployment registers names in standaloneLeaseBackend: the
-// same lease semantics kept in the node's own KV store, which is the only
-// store on that node.
+// in, served from go-qrdb's lease, MVCC and watch planes. A standalone node
+// has none of them (registry.RegistryRequiresRaftError): the plane fails
+// closed with ServicePlaneRequiresRaftError.
 func servicePlaneRegistry(ctx context.Context, client *qrdbsdk.Client) (*registry.Registry, error) {
 	reg, err := registry.NewFromClient(ctx, client)
 	var raftErr *registry.RegistryRequiresRaftError
 	if errors.As(err, &raftErr) {
-		return registry.New(newStandaloneLeaseBackend(client.KV())), nil
+		return nil, &ServicePlaneRequiresRaftError{Cause: err}
 	}
 	return reg, err
-}
-
-// standaloneLeasePrefix is the KV prefix of the standalone lease records.
-const standaloneLeasePrefix = "_serviceplane/standalone/leases/"
-
-// standaloneLeaseMu serialises the lease read-modify-writes of every
-// standaloneLeaseBackend in the process: a standalone node has exactly one
-// writer, this process, so a process lock makes them atomic.
-var standaloneLeaseMu sync.Mutex
-
-// StandaloneLeaseNotFoundError reports a lease that was never granted, was
-// revoked, or has expired.
-type StandaloneLeaseNotFoundError struct {
-	LeaseID int64
-}
-
-// Error implements error.
-func (e *StandaloneLeaseNotFoundError) Error() string {
-	return fmt.Sprintf("service plane: standalone lease %d not found or expired", e.LeaseID)
-}
-
-// standaloneLease is the stored record of one lease: when it expires, the
-// TTL a keep-alive resets it to, and the keys attached to it.
-type standaloneLease struct {
-	ExpiresUnixNano int64    `json:"expires"`
-	TTLSeconds      int64    `json:"ttl"`
-	Keys            []string `json:"keys"`
-}
-
-// standaloneLeaseBackend is a registry.Backend over a standalone node's KV
-// store. Leases expire by deadline: every read first deletes the expired
-// leases and their keys, so an expired name is never resolved. It has no
-// watch plane; WatchPrefix refuses as a standalone registry does.
-type standaloneLeaseBackend struct {
-	kv  qrdbtransport.KVClient
-	now func() time.Time
-}
-
-var _ registry.Backend = (*standaloneLeaseBackend)(nil)
-
-func newStandaloneLeaseBackend(kv qrdbtransport.KVClient) *standaloneLeaseBackend {
-	return &standaloneLeaseBackend{kv: kv, now: time.Now}
-}
-
-func standaloneLeaseKey(id int64) string {
-	return standaloneLeasePrefix + strconv.FormatInt(id, 10)
-}
-
-// load returns the live lease id, or StandaloneLeaseNotFoundError.
-func (b *standaloneLeaseBackend) load(ctx context.Context, id int64) (*standaloneLease, error) {
-	key := standaloneLeaseKey(id)
-	ok, err := b.kv.Exists(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, &StandaloneLeaseNotFoundError{LeaseID: id}
-	}
-	raw, err := b.kv.Get(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	var l standaloneLease
-	if err := json.Unmarshal(raw, &l); err != nil {
-		return nil, err
-	}
-	if b.now().UnixNano() >= l.ExpiresUnixNano {
-		if err := b.drop(ctx, id, &l); err != nil {
-			return nil, err
-		}
-		return nil, &StandaloneLeaseNotFoundError{LeaseID: id}
-	}
-	return &l, nil
-}
-
-func (b *standaloneLeaseBackend) store(ctx context.Context, id int64, l *standaloneLease) error {
-	raw, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
-	return b.kv.Put(ctx, standaloneLeaseKey(id), raw)
-}
-
-// drop deletes a lease's keys, then the lease record.
-func (b *standaloneLeaseBackend) drop(ctx context.Context, id int64, l *standaloneLease) error {
-	for _, k := range l.Keys {
-		if err := b.kv.Delete(ctx, k); err != nil {
-			return err
-		}
-	}
-	return b.kv.Delete(ctx, standaloneLeaseKey(id))
-}
-
-// sweep drops every expired lease.
-func (b *standaloneLeaseBackend) sweep(ctx context.Context) error {
-	recs, err := b.kv.Scan(ctx, standaloneLeasePrefix)
-	if err != nil {
-		return err
-	}
-	now := b.now().UnixNano()
-	for key, raw := range recs {
-		id, err := strconv.ParseInt(key[len(standaloneLeasePrefix):], 10, 64)
-		if err != nil {
-			continue
-		}
-		var l standaloneLease
-		if err := json.Unmarshal(raw, &l); err != nil {
-			return err
-		}
-		if now >= l.ExpiresUnixNano {
-			if err := b.drop(ctx, id, &l); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// Grant creates a lease with a random positive ID.
-func (b *standaloneLeaseBackend) Grant(ctx context.Context, ttlSeconds int64) (int64, error) {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return 0, err
-	}
-	id := int64(binary.BigEndian.Uint64(buf[:])>>1) | 1
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	l := &standaloneLease{
-		ExpiresUnixNano: b.now().Add(time.Duration(ttlSeconds) * time.Second).UnixNano(),
-		TTLSeconds:      ttlSeconds,
-	}
-	if err := b.store(ctx, id, l); err != nil {
-		return 0, err
-	}
-	return id, nil
-}
-
-// KeepAlive resets a live lease's deadline to its TTL.
-func (b *standaloneLeaseBackend) KeepAlive(ctx context.Context, leaseID int64) (int64, error) {
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	l, err := b.load(ctx, leaseID)
-	if err != nil {
-		return 0, err
-	}
-	l.ExpiresUnixNano = b.now().Add(time.Duration(l.TTLSeconds) * time.Second).UnixNano()
-	if err := b.store(ctx, leaseID, l); err != nil {
-		return 0, err
-	}
-	return l.TTLSeconds, nil
-}
-
-// Revoke deletes a lease and its keys.
-func (b *standaloneLeaseBackend) Revoke(ctx context.Context, leaseID int64) error {
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	l, err := b.load(ctx, leaseID)
-	if err != nil {
-		return err
-	}
-	return b.drop(ctx, leaseID, l)
-}
-
-// PutWithLease stores a key attached to a live lease.
-func (b *standaloneLeaseBackend) PutWithLease(ctx context.Context, key string, value []byte, leaseID int64) error {
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	l, err := b.load(ctx, leaseID)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(l.Keys, key) {
-		l.Keys = append(l.Keys, key)
-		if err := b.store(ctx, leaseID, l); err != nil {
-			return err
-		}
-	}
-	return b.kv.Put(ctx, key, value)
-}
-
-// Exists reports whether a key of a live lease is present.
-func (b *standaloneLeaseBackend) Exists(ctx context.Context, key string) (bool, error) {
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	if err := b.sweep(ctx); err != nil {
-		return false, err
-	}
-	return b.kv.Exists(ctx, key)
-}
-
-// Range returns the live keys under prefix. A standalone store has no
-// revisions, so the revision is 0.
-func (b *standaloneLeaseBackend) Range(ctx context.Context, prefix string) (map[string][]byte, int64, error) {
-	standaloneLeaseMu.Lock()
-	defer standaloneLeaseMu.Unlock()
-	if err := b.sweep(ctx); err != nil {
-		return nil, 0, err
-	}
-	kvs, err := b.kv.Scan(ctx, prefix)
-	if err != nil {
-		return nil, 0, err
-	}
-	return kvs, 0, nil
-}
-
-// WatchPrefix refuses: a standalone node has no watch plane.
-func (b *standaloneLeaseBackend) WatchPrefix(context.Context, string, int64) (<-chan qrdbtransport.WatchResponse, error) {
-	return nil, &registry.RegistryRequiresRaftError{Mode: "standalone"}
 }
 
 // serviceGrantCA is the node's current CA for service grants: the CA
