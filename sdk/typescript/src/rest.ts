@@ -65,6 +65,10 @@ import type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 import type {
   MessagingClient,
@@ -75,6 +79,12 @@ import type {
   DeleteChannelResponse,
   PublishRequest,
   PublishResponse,
+  SubscribeRequest,
+  SubscribeResponse,
+  UnsubscribeResponse,
+  MessagingStats,
+  MessagingChannelStats,
+  MessagingDedupStats,
 } from './messaging_sdk.js';
 import type {
   SchedulerClient,
@@ -2374,6 +2384,26 @@ class RestEmbeddingsClient implements EmbeddingsClient {
       { method: 'PUT', body: JSON.stringify({ enabled }) },
     );
   }
+
+  // getCacheStats maps to GET /api/v1/embedding/cache/stats
+  async getCacheStats(): Promise<EmbeddingCacheStats> {
+    return this.fetchJSON<EmbeddingCacheStats>('/api/v1/embedding/cache/stats');
+  }
+
+  // clearCache maps to DELETE /api/v1/embedding/cache
+  async clearCache(req?: ClearEmbeddingCacheRequest): Promise<ClearEmbeddingCacheResponse> {
+    return this.fetchJSON<ClearEmbeddingCacheResponse>('/api/v1/embedding/cache', {
+      method: 'DELETE',
+      body: JSON.stringify(req ?? {}),
+    });
+  }
+
+  // getProvider maps to GET /api/v1/embedding/providers/{provider}
+  async getProvider(name: string): Promise<EmbeddingProviderDetails> {
+    return this.fetchJSON<EmbeddingProviderDetails>(
+      `/api/v1/embedding/providers/${encodeURIComponent(name)}`,
+    );
+  }
 }
 
 // RestMessagingClient implements MessagingClient over the QuicBaaS REST API.
@@ -2470,6 +2500,43 @@ class RestMessagingClient implements MessagingClient {
       `/api/v1/messaging/publish/${encodeURIComponent(channel)}`,
       { method: 'POST', body: JSON.stringify(body) },
     );
+  }
+
+  // subscribe maps to POST /api/v1/messaging/subscribe
+  async subscribe(req: SubscribeRequest): Promise<SubscribeResponse> {
+    return this.fetchJSON<SubscribeResponse>('/api/v1/messaging/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    });
+  }
+
+  // unsubscribe maps to DELETE /api/v1/messaging/subscribe/:id
+  async unsubscribe(id: string): Promise<UnsubscribeResponse> {
+    return this.fetchJSON<UnsubscribeResponse>(
+      `/api/v1/messaging/subscribe/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  // getStats maps to GET /api/v1/messaging/stats
+  async getStats(): Promise<MessagingStats> {
+    return this.fetchJSON<MessagingStats>('/api/v1/messaging/stats');
+  }
+
+  // getChannelStats maps to GET /api/v1/messaging/stats/:channel
+  async getChannelStats(channel: string): Promise<MessagingChannelStats> {
+    return this.fetchJSON<MessagingChannelStats>(
+      `/api/v1/messaging/stats/${encodeURIComponent(channel)}`,
+    );
+  }
+
+  // getDedupStats maps to GET /api/v1/messaging/dedup/stats/:channel
+  // top_duplicates defaults to [] when the server omits it.
+  async getDedupStats(channel: string): Promise<MessagingDedupStats> {
+    const raw = await this.fetchJSON<MessagingDedupStats>(
+      `/api/v1/messaging/dedup/stats/${encodeURIComponent(channel)}`,
+    );
+    return { ...raw, top_duplicates: raw.top_duplicates ?? [] };
   }
 }
 

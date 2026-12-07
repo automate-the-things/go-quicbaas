@@ -1678,6 +1678,21 @@ class RestEmbeddingsClient {
     async setProviderStatus(name, enabled) {
         return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}/status`, { method: 'PUT', body: JSON.stringify({ enabled }) });
     }
+    // getCacheStats maps to GET /api/v1/embedding/cache/stats
+    async getCacheStats() {
+        return this.fetchJSON('/api/v1/embedding/cache/stats');
+    }
+    // clearCache maps to DELETE /api/v1/embedding/cache
+    async clearCache(req) {
+        return this.fetchJSON('/api/v1/embedding/cache', {
+            method: 'DELETE',
+            body: JSON.stringify(req ?? {}),
+        });
+    }
+    // getProvider maps to GET /api/v1/embedding/providers/{provider}
+    async getProvider(name) {
+        return this.fetchJSON(`/api/v1/embedding/providers/${encodeURIComponent(name)}`);
+    }
 }
 // RestMessagingClient implements MessagingClient over the QuicBaaS REST API.
 // Endpoints live under /api/v1/messaging.
@@ -1759,6 +1774,31 @@ class RestMessagingClient {
     async publish(req) {
         const { channel, ...body } = req;
         return this.fetchJSON(`/api/v1/messaging/publish/${encodeURIComponent(channel)}`, { method: 'POST', body: JSON.stringify(body) });
+    }
+    // subscribe maps to POST /api/v1/messaging/subscribe
+    async subscribe(req) {
+        return this.fetchJSON('/api/v1/messaging/subscribe', {
+            method: 'POST',
+            body: JSON.stringify(req),
+        });
+    }
+    // unsubscribe maps to DELETE /api/v1/messaging/subscribe/:id
+    async unsubscribe(id) {
+        return this.fetchJSON(`/api/v1/messaging/subscribe/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    // getStats maps to GET /api/v1/messaging/stats
+    async getStats() {
+        return this.fetchJSON('/api/v1/messaging/stats');
+    }
+    // getChannelStats maps to GET /api/v1/messaging/stats/:channel
+    async getChannelStats(channel) {
+        return this.fetchJSON(`/api/v1/messaging/stats/${encodeURIComponent(channel)}`);
+    }
+    // getDedupStats maps to GET /api/v1/messaging/dedup/stats/:channel
+    // top_duplicates defaults to [] when the server omits it.
+    async getDedupStats(channel) {
+        const raw = await this.fetchJSON(`/api/v1/messaging/dedup/stats/${encodeURIComponent(channel)}`);
+        return { ...raw, top_duplicates: raw.top_duplicates ?? [] };
     }
 }
 // RestSchedulerClient implements SchedulerClient over the QuicBaaS REST API.
