@@ -19,6 +19,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -278,7 +279,18 @@ func (s *BackendStorage) put(ctx context.Context, key string, value []byte) erro
 
 // get retrieves a value using the KVStore.
 func (s *BackendStorage) get(ctx context.Context, key string) ([]byte, error) {
-	return s.kv.Get(ctx, key)
+	data, err := s.kv.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	// Some stores (the qrdb in-memory store among them) answer a missing key
+	// with no value and no error. A nil value is not found, so the creates'
+	// existence checks do not read it as a record. An empty, non-nil value is
+	// still a stored value.
+	if data == nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrNotFound, Op: "iam.storage.get", Err: fmt.Errorf("key %q not found", key)}
+	}
+	return data, nil
 }
 
 // delete removes a value using the KVStore.
@@ -1429,6 +1441,89 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 	}
 
 	return tokens, nil
+}
+
+// ListTokensByOwner lists the tokens issued to account uid in tenantID,
+// matched on the recorded owner and not on the subject string.
+func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
+	if uid == 0 {
+		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.BackendStorage.ListTokensByOwner", "uid is required")
+	}
+	values, err := s.list(ctx, KeyPrefixIAM+"token:")
+	if err != nil {
+		return nil, err
+	}
+	tokens := make([]*Token, 0)
+	seen := make(map[string]struct{})
+	sessionOwners := make(map[string]bool)
+	for _, data := range values {
+		var token Token
+		if err := json.Unmarshal(data, &token); err != nil {
+			continue
+		}
+		owned := tokenOwnedBy(&token, tenantID, uid)
+		if !owned && preUpgradeSessionToken(&token, tenantID) {
+			owned, err = s.sessionOwnedBy(ctx, sessionOwners, token.SessionID, tenantID, uid)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !owned {
+			continue
+		}
+		if _, dup := seen[token.JTI]; dup {
+			continue
+		}
+		seen[token.JTI] = struct{}{}
+		tokens = append(tokens, &token)
+	}
+	return tokens, nil
+}
+
+// tokenOwnedBy reports whether token was issued to account uid in tenantID.
+// A refresh token stored before Token.UserID existed carries the owner only
+// in its frozen session, so that is read as well.
+func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
+	if token == nil || token.TenantID != tenantID {
+		return false
+	}
+	if token.UserID == uid {
+		return true
+	}
+	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
+}
+
+// preUpgradeSessionToken reports whether token is a credential of tenantID
+// stored before Token.UserID existed that records its owner nowhere but in
+// the login session it was minted for (an access token: no UserID, no frozen
+// Session, only the sid).
+func preUpgradeSessionToken(token *Token, tenantID string) bool {
+	return token != nil && token.TenantID == tenantID && token.UserID == 0 &&
+		token.Session == nil && token.SessionID != ""
+}
+
+// sessionOwnedBy reports whether the login session sessionID belongs to
+// account uid in tenantID, reading the session record. A sid with no record
+// (a login that kept none, or one already gone) attributes nothing; any other
+// read error is returned, so logout-all fails rather than reporting success
+// with the account's credentials still live. Answers are memoised in cache,
+// keyed by sid, since one login usually minted several tokens.
+func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bool, sessionID, tenantID string, uid uint64) (bool, error) {
+	if owned, ok := cache[sessionID]; ok {
+		return owned, nil
+	}
+	sessions := &BackendSessionStorage{kv: s.kv}
+	session, err := sessions.GetSession(withTenant(ctx, tenantID), sessionID)
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			cache[sessionID] = false
+			return false, nil
+		}
+		return false, err
+	}
+	owned := session != nil && session.TenantID == tenantID && session.UserID == uid
+	cache[sessionID] = owned
+	return owned, nil
 }
 
 // RevokeUserTokens revokes all tokens for a user.

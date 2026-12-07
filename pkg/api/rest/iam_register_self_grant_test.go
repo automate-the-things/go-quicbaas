@@ -131,7 +131,7 @@ func TestRegisterSelfFinish_SessionTokenCarriesGrantedRoles(t *testing.T) {
 	}
 }
 
-func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
+func TestRegisterSelfBegin_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	handler, svc := selfRegFixture(t, config.IAMSelfServiceRegistrationConfig{
 		Enabled:               true,
 		AllowedIsolationModes: []string{config.TenantIsolationKeyspace},
@@ -141,10 +141,11 @@ func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 	// resolved, so the grant fails.
 	svc.tenants.roleSeeder = nil
 
-	sessionID := selfRegBegin(t, handler, "Bare Co", "bob@bare.example")
-	w := selfRegFinish(t, handler, sessionID)
+	// The roles are granted at begin, before the ceremony opens, so begin is
+	// where the registration is refused.
+	w := postSelfRegBegin(handler, `{"tenant_name":"Bare Co","email":"bob@bare.example","display_name":"Bob"}`)
 
-	require.Equal(t, http.StatusInternalServerError, w.Code, "finish body: %s", w.Body.String())
+	require.Equal(t, http.StatusInternalServerError, w.Code, "begin body: %s", w.Body.String())
 	assert.Empty(t, w.Header().Values("Set-Cookie"), "a refused registration must set no session cookie")
 
 	var body map[string]any
@@ -157,9 +158,12 @@ func TestRegisterSelfFinish_RoleGrantFailureRefusesRegistration(t *testing.T) {
 		"the account must be deleted when its roles cannot be granted, got %v", err)
 }
 
-// rereadFaultUserStorage fails the first user read after a role grant has
-// been written, which is RegisterSelfFinish's post-grant re-read when the only
-// grant is Admin. It records the context state of the cleanup's writes.
+// rereadFaultUserStorage fails the first user read after finish's final write:
+// the write that activates an account already holding its roles. Begin grants
+// the roles while the account is still pending, and the ceremony reads the
+// account before finish activates it, so arming on the activating write is
+// what makes the failed read RegisterSelfFinish's re-read on the ungated path.
+// It records the context state of the cleanup's writes.
 type rereadFaultUserStorage struct {
 	iam.UserStorage
 	mu             sync.Mutex
@@ -172,7 +176,7 @@ func (s *rereadFaultUserStorage) UpdateUser(ctx context.Context, user *iam.User)
 	if err := s.UserStorage.UpdateUser(ctx, user); err != nil {
 		return err
 	}
-	if len(user.Roles) > 0 {
+	if len(user.Roles) > 0 && user.Lifecycle == iam.LifecycleActive {
 		s.mu.Lock()
 		s.armed = true
 		s.mu.Unlock()
