@@ -446,9 +446,11 @@ func (h *IAMHandler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if disables && !h.authorizeUserWrite(w, r, tenantID, "users", "disable") {
 		return
 	}
-	// Changing another user's email or sign-in methods is a credential change,
-	// which needs the tenant admin grant; a user may change their own.
-	if (req.Email != nil || req.AuthMethods != nil) &&
+	// Changing another user's email, username or sign-in methods is a
+	// credential change (the username is the password-login handle and a
+	// caller-resolution key), which needs the tenant admin grant; a user may
+	// change their own.
+	if (req.Email != nil || req.Username != nil || req.AuthMethods != nil) &&
 		!h.server.requireSelfOrPermissionInTenant(w, r, tenantID, "user_id", "tenants", "create") {
 		return
 	}

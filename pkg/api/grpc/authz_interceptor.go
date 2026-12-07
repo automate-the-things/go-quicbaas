@@ -287,10 +287,11 @@ func requireUserUpdateArguments(req interface{}) ([]string, error) {
 	if len(update.GetAttributes()) > 0 && len(perms) == 0 {
 		perms = append(perms, roleAssignmentPermission)
 	}
-	if update.GetEmail() != "" || update.GetAuthMethods() != nil {
-		// Changing a user's email or auth methods rebinds how the account
-		// signs in; REST gates the same change on tenants:create, with no
-		// self exemption.
+	if update.GetEmail() != "" || update.GetUsername() != "" || update.GetAuthMethods() != nil {
+		// Changing a user's email, username or auth methods rebinds how the
+		// account signs in (the username is the password-login handle and a
+		// caller-resolution key); REST gates the same change on
+		// tenants:create, with no self exemption.
 		perms = append(perms, "tenants:create")
 	}
 	if update.GetLifecycle() == "" {
