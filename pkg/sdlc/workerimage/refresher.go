@@ -416,7 +416,7 @@ func (r *Refresher) refreshStale(ctx context.Context, report *Report, uses []ima
 	if err := r.gate(ctx, report, build, imageID, localRef, staleUses); err != nil {
 		return err
 	}
-	reference, digest, err := r.publish(ctx, imageID, build, localRef)
+	reference, digest, err := r.publish(ctx, imageID, build, localRef, built)
 	if err != nil {
 		return err
 	}
@@ -498,7 +498,7 @@ func (r *Refresher) publishImage(ctx context.Context, image string) (string, err
 		return "", err
 	}
 	remote := r.cfg.Registry + ":" + tagOf(image)
-	digest, err := r.release(ctx, info.ID, remote)
+	digest, err := r.release(ctx, info.ID, remote, false)
 	if err != nil {
 		return "", err
 	}
@@ -888,12 +888,12 @@ func (r *Refresher) stage(ctx context.Context, imageID string, build softwarefac
 // publish returns the reference Agents are repointed to. With a registry it
 // is the pushed, digest-pinned reference and only exists once the push has
 // succeeded; without one it is the local tag.
-func (r *Refresher) publish(ctx context.Context, imageID string, build softwarefactoryworker.Build, localRef string) (string, string, error) {
+func (r *Refresher) publish(ctx context.Context, imageID string, build softwarefactoryworker.Build, localRef string, built bool) (string, string, error) {
 	if r.cfg.Registry == "" {
 		return localRef, "", nil
 	}
 	remote := r.cfg.Registry + ":" + build.Tag()
-	digest, err := r.release(ctx, imageID, remote)
+	digest, err := r.release(ctx, imageID, remote, built)
 	if err != nil {
 		return "", "", err
 	}
@@ -922,10 +922,21 @@ func (r *Refresher) push(ctx context.Context, imageID, remote string) (string, e
 // release pushes imageID as remote, an image Agents are repointed to, and
 // publishes its signed factory provenance. A staged candidate goes through
 // push alone: it is not released, so it carries no provenance.
-func (r *Refresher) release(ctx context.Context, imageID, remote string) (string, error) {
+func (r *Refresher) release(ctx context.Context, imageID, remote string, built bool) (string, error) {
 	digest, err := r.push(ctx, imageID, remote)
 	if err != nil {
 		return "", err
+	}
+	if !built {
+		// The factory signs provenance only for a build it observed. An
+		// image this pass did not build (a held local image or a reused
+		// candidate) is pushed without it, so a measured launch refuses it
+		// until a rebuild: the safe default.
+		if r.cfg.Provenance != nil {
+			r.deps.Logger.Warn("worker image: no factory provenance issued for an image this pass did not build",
+				"reference", remote, "digest", digest, "image_id", imageID)
+		}
+		return digest, nil
 	}
 	if err := r.publishProvenance(ctx, remote, digest); err != nil {
 		return "", err
