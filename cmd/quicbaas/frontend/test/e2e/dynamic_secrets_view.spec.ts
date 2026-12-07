@@ -51,9 +51,10 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helper
@@ -96,7 +97,7 @@ test.describe.serial('Security > Dynamic Secrets — roles and leases against a 
   test.afterAll(async () => {
     try {
       const url = `${ROLES_URL()}/${encodeURIComponent(ROLE_NAME)}`;
-      const resp = await authFetch(url, { method: 'DELETE' });
+      const resp = await factoryAuthFetch(url, { method: 'DELETE' });
       if (!resp.ok && resp.status !== 404) {
         console.warn(`dynamic secrets afterAll: DELETE ${url} returned ${resp.status}`);
       }
@@ -106,7 +107,7 @@ test.describe.serial('Security > Dynamic Secrets — roles and leases against a 
   });
 
   test('1. Dynamic Secrets page renders header controls, roles and leases sections', async ({ page }) => {
-    const probe = await authFetch(ROLES_URL());
+    const probe = await factoryAuthFetch(ROLES_URL());
     if (probe.status === 503) {
       gated = true;
       gatedReason = `GET /api/v1/secrets/dynamic/roles returned 503: ${await probe.text()}`;

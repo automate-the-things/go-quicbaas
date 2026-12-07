@@ -47,16 +47,17 @@
  *  data-testid "data-table-no-match" (643-644).
  *
  * REST endpoints:
- *  GET    /api/v1/orchestrator/tasks?tenant_id=system        (probe, cleanup lookup)
- *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=system    (cleanup)
+ *  GET    /api/v1/orchestrator/tasks?tenant_id=<factory tenant>        (probe, cleanup lookup)
+ *  DELETE /api/v1/orchestrator/tasks/{id}?tenant_id=<factory tenant>    (cleanup)
  *
  * Decompose is never clicked (it may dispatch work); auto-spawn stays off.
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helpers
@@ -87,7 +88,7 @@ let claimRefused = false;
 
 async function probeTasks(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(`${TASKS_URL}?tenant_id=${SYSTEM_TENANT_ID}`);
+  const resp = await factoryAuthFetch(`${TASKS_URL}?tenant_id=${factoryTenantID()}`);
   if (resp.status === 503) {
     gated = true;
   } else if (resp.ok) {
@@ -110,14 +111,14 @@ function row(page: Page) {
 
 async function cleanupTasks(): Promise<void> {
   try {
-    const resp = await authFetch(`${TASKS_URL}?tenant_id=${SYSTEM_TENANT_ID}`);
+    const resp = await factoryAuthFetch(`${TASKS_URL}?tenant_id=${factoryTenantID()}`);
     if (!resp.ok) return;
     const body = (await resp.json()) as { tasks?: Array<{ id?: string; subject?: string }> } | Array<{ id?: string; subject?: string }>;
     const tasks = Array.isArray(body) ? body : (body.tasks ?? []);
     for (const t of tasks) {
       if (t.subject !== SUBJECT || !t.id) continue;
-      const del = await authFetch(
-        `${TASKS_URL}/${encodeURIComponent(t.id)}?tenant_id=${SYSTEM_TENANT_ID}`,
+      const del = await factoryAuthFetch(
+        `${TASKS_URL}/${encodeURIComponent(t.id)}?tenant_id=${factoryTenantID()}`,
         { method: 'DELETE' },
       );
       if (!del.ok && del.status !== 404) {

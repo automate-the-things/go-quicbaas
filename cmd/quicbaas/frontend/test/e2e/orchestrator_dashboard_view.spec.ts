@@ -30,11 +30,11 @@
  *     `div.border-b`; the empty state is "No events yet".
  *   - Links: `a[href="#/jobs"]` "All jobs" (:125), `a[href="#/fleet"]` "Fleet" (:141).
  *
- * REST reads (tenant `system`):
- *   GET /api/v1/orchestrator/jobs?tenant_id=system      ({jobs: [...]} or [...]; `state`)
- *   GET /api/v1/fleet?tenant_id=system                  ({nodes: [...]}; `status`)
- *   GET /api/v1/orchestrator/sessions?tenant_id=system  ({sessions: [...]}; `state` on REST)
- *   GET /api/v1/orchestrator/tasks?tenant_id=system     ({tasks: [...]} or [...]; `status`)
+ * REST reads (the e2e-factory tenant; the system tenant is refused these):
+ *   GET /api/v1/orchestrator/jobs?tenant_id=<factory tenant>      ({jobs: [...]} or [...]; `state`)
+ *   GET /api/v1/fleet?tenant_id=<factory tenant>                  ({nodes: [...]}; `status`)
+ *   GET /api/v1/orchestrator/sessions?tenant_id=<factory tenant>  ({sessions: [...]}; `state` on REST)
+ *   GET /api/v1/orchestrator/tasks?tenant_id=<factory tenant>     ({tasks: [...]} or [...]; `status`)
  * A 503 or 501 counts as an empty list and the resource is annotated `gated`.
  *
  * No flow here sends inference, starts a job, or creates a task or session; it only reads.
@@ -42,9 +42,10 @@
  * asserts there were none.
  */
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 type Item = Record<string, unknown>;
 interface Lists {
@@ -55,12 +56,18 @@ interface Lists {
 }
 type Resource = keyof Lists;
 
-const URLS: Record<Resource, string> = {
-  jobs: `/api/v1/orchestrator/jobs?tenant_id=${SYSTEM_TENANT_ID}`,
-  nodes: `/api/v1/fleet?tenant_id=${SYSTEM_TENANT_ID}`,
-  sessions: `/api/v1/orchestrator/sessions?tenant_id=${SYSTEM_TENANT_ID}`,
-  tasks: `/api/v1/orchestrator/tasks?tenant_id=${SYSTEM_TENANT_ID}`,
-};
+// A function, not a constant: the factory token file exists only after
+// global-setup, and `playwright test --list` loads the spec without it.
+function resourcePath(resource: Resource): string {
+  const tenant = encodeURIComponent(factoryTenantID());
+  const paths: Record<Resource, string> = {
+    jobs: `/api/v1/orchestrator/jobs?tenant_id=${tenant}`,
+    nodes: `/api/v1/fleet?tenant_id=${tenant}`,
+    sessions: `/api/v1/orchestrator/sessions?tenant_id=${tenant}`,
+    tasks: `/api/v1/orchestrator/tasks?tenant_id=${tenant}`,
+  };
+  return paths[resource];
+}
 
 const STAT_LABELS = ['Active Jobs', 'Fleet nodes', 'Active Sessions', 'Pending Tasks'] as const;
 type StatLabel = (typeof STAT_LABELS)[number];
@@ -75,8 +82,8 @@ const FLEET_NODE_STATUSES: readonly string[] = ['running', 'idle', 'registered',
 const gated = new Set<string>();
 
 async function readOne(resource: Resource): Promise<Item[]> {
-  const url = `${serverBase()}${URLS[resource]}`;
-  const res = await authFetch(url);
+  const url = `${serverBase()}${resourcePath(resource)}`;
+  const res = await factoryAuthFetch(url);
   if (res.status === 503 || res.status === 501) {
     gated.add(resource);
     return [];
