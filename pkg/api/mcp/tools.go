@@ -85,6 +85,10 @@ type ToolRegistry struct {
 	// embedded-node proxy; nil during early boot and unit tests, in which
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
+
+	// grantAuthorizer decides further caller permissions a tool needs, such
+	// as roles:assign for a linked provider delete; nil decides none.
+	grantAuthorizer qrdbsdk.Authorizer
 }
 
 // ToolDefinition describes an MCP tool.
