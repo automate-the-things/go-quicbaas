@@ -366,7 +366,10 @@ func TestPlane_SwitchSlotMovesTheRegisteredName(t *testing.T) {
 // TestPlane_RequestRoutesToTheActiveSlot resolves the service name after each
 // slot switch and follows the address to the launcher: the request reaches
 // the instance of the slot the rollout switched to.
-func TestPlane_RequestRoutesToTheActiveSlot(t *testing.T) {
+// TestPlane_RequestRoutesToTheActiveSlotEndpoint checks the name is
+// registered at the endpoint the launcher published, after the launch and
+// again at each switch.
+func TestPlane_RequestRoutesToTheActiveSlotEndpoint(t *testing.T) {
 	e := newEnv(t)
 	rt := serviceplanetest.NewRuntime(t)
 	rt.Grants = e.grants
@@ -1361,10 +1364,35 @@ func TestIdentity_KeepsALoadableKeyPair(t *testing.T) {
 	}
 }
 
+// onceRoles fails the next role assignment once, then binds as the wrapped
+// binder does.
+type onceRoles struct {
+	RoleBinder
+	mu  sync.Mutex
+	err error
+}
+
+func (r *onceRoles) failNext(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.err = err
+}
+
+func (r *onceRoles) AssignRole(ctx context.Context, tenant, principal, role string, svid *x509.Certificate) error {
+	r.mu.Lock()
+	err := r.err
+	r.err = nil
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return r.RoleBinder.AssignRole(ctx, tenant, principal, role, svid)
+}
+
 func TestPlane_ARolledBackRenewalRebindsTheRole(t *testing.T) {
 	e := newEnv(t)
-	flaky := &flakyRegistry{NameRegistry: e.reg}
-	e.grant(serviceplane.GrantName).(*Name).Registry = flaky
+	flaky := &onceRoles{RoleBinder: e.roles}
+	e.grant(serviceplane.GrantRBAC).(*RBAC).Roles = flaky
 	id, ok := e.grant(serviceplane.GrantIdentity).(*Identity)
 	require.True(t, ok)
 	rt := serviceplanetest.NewRuntime(t)
@@ -1383,9 +1411,10 @@ func TestPlane_ARolledBackRenewalRebindsTheRole(t *testing.T) {
 	require.NoError(t, err)
 	held := e.kept(t, "acme", "tenant/acme/services/web/svid")
 
-	// The next grant renews the SVID; the name grant then fails.
+	// The next grant renews the SVID; the role assignment after it then
+	// fails once, so the redeploy rolls back.
 	id.Now = func() time.Time { return held.NotAfter.Add(-held.NotAfter.Sub(held.NotBefore) / 4) }
-	flaky.failRegister(errors.New("registry unavailable"))
+	flaky.failNext(errors.New("role store unavailable"))
 	moved := serviceplanetest.Manifest("acme", "web")
 	moved.Ports = []serviceplane.Port{{Name: "https", Port: 9443, Protocol: "tcp"}}
 	_, err = plane.Replace(ctx, "acme", sign(moved))
