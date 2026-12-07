@@ -28,7 +28,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1167,10 +1167,10 @@ func (r *failReader) Read(p []byte) (n int, err error) {
 }
 
 // ---------------------------------------------------------------------------
-// Ensure mockObjStore satisfies common.Storage for compilation
+// Ensure mockObjStore satisfies objectstore.Store for compilation
 // ---------------------------------------------------------------------------
 
-var _ common.Storage = (*mockObjStore)(nil)
+var _ objectstore.Store = (*mockObjStore)(nil)
 
 func (m *mockSecretBackend) Get(_ context.Context, path string) (*Secret, error) {
 	s, ok := m.secrets[path]
