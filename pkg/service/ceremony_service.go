@@ -248,8 +248,8 @@ func (s *CeremonyService) CeremonyInitialize(ctx context.Context, req *CeremonyI
 		})
 	}
 	resp, err := s.client.CeremonyInitialize(ctx, &transport.CeremonyInitializeRequest{
-		SOPin:                  req.SOPin,
-		UserPin:                req.UserPin,
+		SOPin:                  transport.Secret(req.SOPin),
+		UserPin:                transport.Secret(req.UserPin),
 		CredentialSealStrategy: req.CredentialSealStrategy,
 		Threshold:              req.Threshold,
 		Officers:               officers,
@@ -369,7 +369,7 @@ func (s *CeremonyService) CeremonySignCSR(ctx context.Context, username, soPin, 
 	}
 	resp, err := s.client.CeremonySignCSR(ctx, &transport.SignCSRInitRequest{
 		Username: username,
-		SOPin:    soPin,
+		SOPin:    transport.Secret(soPin),
 		CSRPEM:   csrPEM,
 		Role:     role,
 	})
