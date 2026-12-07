@@ -41,6 +41,17 @@ func IsTenantOwnerRole(role *Role) bool {
 // tenant's administrator role. A pending invitee is not an owner until it
 // activates. It is the production tenantctx.OwnerProbe.
 func (s *IdentityStore) HasActiveOwner(ctx context.Context, tenantID string) (bool, error) {
+	return s.hasActiveOwner(ctx, tenantID, 0, false)
+}
+
+// HasActiveOwnerOtherThan reports whether tenantID has an active owner other
+// than the user exclude: the check a provisioner runs after creating its own
+// administrator, so the administrator it just created does not count.
+func (s *IdentityStore) HasActiveOwnerOtherThan(ctx context.Context, tenantID string, exclude uint64) (bool, error) {
+	return s.hasActiveOwner(ctx, tenantID, exclude, true)
+}
+
+func (s *IdentityStore) hasActiveOwner(ctx context.Context, tenantID string, exclude uint64, excluding bool) (bool, error) {
 	if err := validateTenantID(tenantID); err != nil {
 		return false, err
 	}
@@ -51,6 +62,9 @@ func (s *IdentityStore) HasActiveOwner(ctx context.Context, tenantID string) (bo
 			return false, err
 		}
 		for _, user := range users {
+			if excluding && user.ID == exclude {
+				continue
+			}
 			if !user.CanAuthenticate() {
 				continue
 			}
