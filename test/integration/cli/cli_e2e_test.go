@@ -829,21 +829,26 @@ func TestCLIConcurrentDataOperations(t *testing.T) {
 	numKeys := 5
 
 	// Create keys concurrently
-	errChan := make(chan error, numKeys)
+	type putResult struct {
+		key    string
+		output string
+		err    error
+	}
+	resChan := make(chan putResult, numKeys)
 	for i := 0; i < numKeys; i++ {
 		go func(idx int) {
 			key := fmt.Sprintf("%s-key%d", prefix, idx)
 			value := fmt.Sprintf("value%d", idx)
-			_, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
+			output, err := runCommand(ctx, binary, "data", "put", entityType, key, value,
 				"--address", serverAddr)
-			errChan <- err
+			resChan <- putResult{key: key, output: output, err: err}
 		}(i)
 	}
 
 	// Wait for all operations
 	for i := 0; i < numKeys; i++ {
-		err := <-errChan
-		require.NoError(t, err, "Concurrent put should succeed")
+		res := <-resChan
+		require.NoError(t, res.err, "Concurrent put of %s should succeed; output:\n%s", res.key, res.output)
 	}
 
 	// Clean up
