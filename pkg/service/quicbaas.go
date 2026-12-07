@@ -175,6 +175,7 @@ type quicBaaS struct {
 	certificateService        CertificateService
 	trustService              TrustService
 	attestationService        AttestationService
+	measuredLaunchRuntime     *orchestration.TPMAttestingRuntime
 	registryService           RegistryService
 	pivService                PIVService
 	fido2Service              FIDO2Service
@@ -620,10 +621,13 @@ func newQuicBaaS(b *serviceBuilder) (QuicBaaS, error) {
 	attestationStore := NewQRDBAttestationStore(func() (*qrdbsdk.Client, error) {
 		return svc.qrdbForShard(attestationShardID)
 	})
-	containerAttestor, _, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
+	containerAttestor, measuredRuntime, attestorErr := b.resolveContainerAttestor(attestationStore, logger)
 	if attestorErr != nil {
 		return nil, &errors.QBError{Code: errors.ErrInvalidInput, Op: "service.newQuicBaaS", Err: attestorErr}
 	}
+	// Kept so the co-located fleet node launches through this same
+	// instance: AttestContainer reads the launch bindings it records.
+	svc.measuredLaunchRuntime = measuredRuntime
 	svc.attestationService = NewAttestationService(b.attestationTrustAnchors, containerAttestor,
 		WithAttestationStore(attestationStore))
 

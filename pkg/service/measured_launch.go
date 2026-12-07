@@ -70,6 +70,22 @@ func (b *serviceBuilder) resolveContainerAttestor(store AttestationStore, logger
 	return NewRuntimeContainerAttestor(rt), rt, nil
 }
 
+// MeasuredLaunchRuntimeProvider is the optional side of a QuicBaaS that
+// built a measured-launch runtime (WithMeasuredLaunch). A co-located fleet
+// node launches through that one instance, so the launches it records are
+// the ones AttestContainer finds.
+type MeasuredLaunchRuntimeProvider interface {
+	// MeasuredLaunchRuntime returns the runtime, or nil without
+	// WithMeasuredLaunch.
+	MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime
+}
+
+// MeasuredLaunchRuntime returns the measured-launch runtime this service
+// attests containers through, or nil when WithMeasuredLaunch was not set.
+func (s *quicBaaS) MeasuredLaunchRuntime() *orchestration.TPMAttestingRuntime {
+	return s.measuredLaunchRuntime
+}
+
 // NewMeasuredLaunchRuntime returns the measured-launch runtime for a host:
 // every launch is measured into the node measurement log and extended
 // through cfg.TPM, quotes are appraised by the Verifier over store
