@@ -511,7 +511,49 @@ type CredentialRefresher interface {
 // renew renews svc's held grants before they expire, delivers renewed
 // credentials to the running instance and records the new references. It
 // returns the updated record, or nil when nothing changed.
-func (p *Plane) renew(ctx context.Context, svc *Service) (*Service, error) {
+func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
+	// Claim the record before any grant touches the registry: a concurrent
+	// renewer that loses this compare-and-swap returns without registering
+	// or revoking anything, so it can never revoke the winner's live name.
+	cur, err := p.store.load(ctx, "renew", scanned.Tenant, scanned.Name)
+	if err != nil {
+		return nil, err
+	}
+	if cur.svc.State != StateRunning {
+		return nil, nil
+	}
+	now := p.now()
+	if c := cur.svc.RenewClaim; c != nil && now.Sub(*c) < p.staleClaim {
+		// Another renewer holds the record.
+		return nil, nil
+	}
+	claimed := *cur.svc
+	claimed.RenewClaim = &now
+	if cur, err = p.store.swap(ctx, "renew", cur, &claimed); err != nil {
+		if errors.Is(err, ErrConflict) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	svc := cur.svc
+	// release clears the claim. updated reports whether the record changed
+	// beyond the claim: a renewal that changed nothing leaves UpdatedAt.
+	release := func(refs map[GrantKind]string) (*stored, error) {
+		next := *cur.svc
+		next.RenewClaim = nil
+		if len(refs) > 0 {
+			next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
+			for k, r := range cur.svc.Grants {
+				next.Grants[k] = r
+			}
+			for k, r := range refs {
+				next.Grants[k] = r
+			}
+			next.UpdatedAt = p.now()
+		}
+		return p.store.swap(ctx, "renew", cur, &next)
+	}
+
 	// The manifest the service was granted with: a rollout's active slot
 	// carries its own.
 	m := &svc.Manifest
@@ -540,6 +582,9 @@ func (p *Plane) renew(ctx context.Context, svc *Service) (*Service, error) {
 		}
 	}
 	if len(refs) == 0 {
+		if _, err := release(nil); err != nil && !errors.Is(err, ErrConflict) {
+			errs = append(errs, err)
+		}
 		return nil, errors.Join(errs...)
 	}
 	// A renewed SVID or TLS leaf replaced the stored one and its prior is
@@ -555,47 +600,22 @@ func (p *Plane) renew(ctx context.Context, svc *Service) (*Service, error) {
 			errs = append(errs, p.fail("renew", svc, ErrGrant, errors.New("deliver renewed credentials: the launcher cannot refresh a running instance")))
 		}
 	}
-	// dropName revokes a name registered by this renewal that the record
-	// will not carry. Renewed credentials stay: they are the stored ones,
-	// and the next grant against the record's references replaces them.
-	dropName := func() {
+	st, err := release(refs)
+	if err != nil {
+		// A verb claimed the record while this renewal held it: the name
+		// this renewal registered is its own (no other renewer touched the
+		// registry) and the record will not carry it. Renewed credentials
+		// stay: they are the stored ones, and the verb's grants against the
+		// record's references replace them.
 		if ref, ok := refs[GrantName]; ok {
 			_ = p.grants[GrantName].Revoke(ctx, m, ref)
 		}
-	}
-	cur, err := p.store.load(ctx, "renew", svc.Tenant, svc.Name)
-	if err != nil {
-		dropName()
-		return nil, errors.Join(append(errs, err)...)
-	}
-	if cur.svc.State != StateRunning {
-		// Another verb owns the record now: best effort.
-		dropName()
-		return nil, errors.Join(errs...)
-	}
-	for k := range refs {
-		if cur.svc.Grants[k] != svc.Grants[k] {
-			dropName()
-			return nil, errors.Join(errs...)
-		}
-	}
-	next := *cur.svc
-	next.Grants = make(map[GrantKind]string, len(cur.svc.Grants))
-	for k, r := range cur.svc.Grants {
-		next.Grants[k] = r
-	}
-	for k, r := range refs {
-		next.Grants[k] = r
-	}
-	next.UpdatedAt = p.now()
-	if _, err := p.store.swap(ctx, "renew", cur, &next); err != nil {
-		dropName()
 		if !errors.Is(err, ErrConflict) {
 			errs = append(errs, err)
 		}
 		return nil, errors.Join(errs...)
 	}
-	return &next, errors.Join(errs...)
+	return st.svc, errors.Join(errs...)
 }
 
 func (p *Plane) relaunch(ctx context.Context, verb Verb, tenant, name string, restart bool) (*Service, error) {
@@ -654,6 +674,8 @@ func (p *Plane) claim(ctx context.Context, verb Verb, tenant, name string) (*sto
 	}
 	next := *cur.svc
 	next.State, next.Verb, next.UpdatedAt = StateTransitioning, verb, p.now()
+	// The verb owns the record now: a renewal in flight loses its claim.
+	next.RenewClaim = nil
 	return p.store.swap(ctx, string(verb), cur, &next)
 }
 
