@@ -25,13 +25,13 @@ import (
 func TestKeypairCertificateRequest(t *testing.T) {
 	cases := []struct {
 		name, cn, profile, tenant, domain string
-		wantKind, wantName                string
+		wantKind                          string
 	}{
 		{name: "no-domain", cn: "alice", profile: "client", tenant: "acme"},
 		{name: "no-tenant", cn: "alice", profile: "client", domain: "example.com"},
-		{name: "client-is-user", cn: "alice", profile: "client", tenant: "acme", domain: "example.com", wantKind: "user", wantName: "alice"},
-		{name: "server-is-svc", cn: "acme-svc", profile: "server", tenant: "acme", domain: "example.com", wantKind: "svc", wantName: "acme-svc"},
-		{name: "name-sanitized", cn: "admin@example.com", profile: "client", tenant: "acme", domain: "example.com", wantKind: "user", wantName: "admin_40example.com"},
+		{name: "client-is-user", cn: "alice", profile: "client", tenant: "acme", domain: "example.com", wantKind: "user"},
+		{name: "server-is-svc", cn: "acme-svc", profile: "server", tenant: "acme", domain: "example.com", wantKind: "svc"},
+		{name: "email-cn", cn: "admin@example.com", profile: "client", tenant: "acme", domain: "example.com", wantKind: "user"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,7 +53,7 @@ func TestKeypairCertificateRequest(t *testing.T) {
 			}
 			require.Equal(t, tc.domain, req.SPIFFETrustDomain)
 			require.Equal(t, tc.wantKind, req.SPIFFEKind)
-			require.Equal(t, tc.wantName, req.SPIFFEName)
+			require.Empty(t, req.SPIFFEName, "go-xkms derives the workload name from the CN")
 		})
 	}
 	require.Nil(t, KeypairCertificateRequest("x", "", nil, 0, "", "", "").SANS, "no SANs gives none")

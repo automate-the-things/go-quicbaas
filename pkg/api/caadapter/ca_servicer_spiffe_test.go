@@ -40,8 +40,8 @@ func TestXKMSCAServicer_SignOptionsWithSPIFFE(t *testing.T) {
 		if opts.ValidityDays != 30 {
 			t.Fatalf("ValidityDays = %d", opts.ValidityDays)
 		}
-		if opts.SPIFFEName != "admin_40example.com" {
-			t.Fatalf("SPIFFEName = %q, want the escaped CN admin_40example.com", opts.SPIFFEName)
+		if opts.SPIFFEName != "" {
+			t.Fatalf("SPIFFEName = %q, want empty so go-xkms derives it from the CN", opts.SPIFFEName)
 		}
 	})
 
@@ -91,8 +91,8 @@ func TestXKMSCAServicer_ApplyKeypairSPIFFE(t *testing.T) {
 		if req.Subject.CommonName != "admin@example.com" {
 			t.Fatalf("subject CN = %q, want it kept as requested", req.Subject.CommonName)
 		}
-		if req.SPIFFEName != "admin_40example.com" {
-			t.Fatalf("SPIFFEName = %q, want the escaped CN admin_40example.com", req.SPIFFEName)
+		if req.SPIFFEName != "" {
+			t.Fatalf("SPIFFEName = %q, want empty so go-xkms derives it from the CN", req.SPIFFEName)
 		}
 		if req.TenantID != "acme-corp" {
 			t.Fatalf("TenantID = %q", req.TenantID)

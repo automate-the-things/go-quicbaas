@@ -49,8 +49,8 @@ func requireEmailCNWithSPIFFESAN(t *testing.T, certPEM []byte, tenantID string) 
 	uri := cert.URIs[0]
 	assert.Equal(t, "spiffe", uri.Scheme)
 	assert.Contains(t, uri.Path, "/"+tenantID+"/", "the SAN is scoped to the tenant")
-	assert.True(t, strings.HasSuffix(uri.Path, "/admin_40example.com"),
-		"the SAN's workload name is the escaped CN, got %q", uri.String())
+	assert.True(t, strings.HasSuffix(uri.Path, "/"+emailCommonName),
+		"the SAN's workload name is the CN unchanged (go-xkms owns the name policy), got %q", uri.String())
 }
 
 // TestCAServiceAdapter_EmailCommonNameWithTrustDomain is the regression test
