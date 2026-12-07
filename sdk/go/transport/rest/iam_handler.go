@@ -432,13 +432,15 @@ func (h *iamRESTHandler) handlePolicyRequest(ctx context.Context, method string,
 
 	case "GetEffectivePermissions":
 		// POST /api/v1/tenants/{tenant_id}/policies/effective-permissions
-		body := mapEffectivePermissionsRequest(tenantID, getMap(reqMap, "request"))
+		sdkReq := getMap(reqMap, "request")
+		body := mapEffectivePermissionsRequest(tenantID, sdkReq)
 		resp, permErr := h.doRequest(ctx, http.MethodPost,
 			"/api/v1/tenants/"+url.PathEscape(tenantID)+"/policies/effective-permissions", body)
 		if permErr != nil {
 			return nil, permErr
 		}
-		return mapEffectivePermissionsResult(resp), nil
+		includeDenied, _ := sdkReq["include_denied"].(bool)
+		return mapEffectivePermissionsResult(resp, includeDenied), nil
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handlePolicyRequest", "unsupported method: "+method)
@@ -476,7 +478,7 @@ func mapEffectivePermissionsRequest(tenantID string, sdkReq map[string]interface
 // (permissions keyed by resource pattern, each with allowed and denied
 // actions and their source policies) onto the SDK's flat
 // EffectivePermissionsResponse.
-func mapEffectivePermissionsResult(resp interface{}) *iam.EffectivePermissionsResponse {
+func mapEffectivePermissionsResult(resp interface{}, includeDenied bool) *iam.EffectivePermissionsResponse {
 	out := &iam.EffectivePermissionsResponse{Permissions: []iam.EffectivePermission{}}
 	m, ok := resp.(map[string]interface{})
 	if !ok {
@@ -517,7 +519,11 @@ func mapEffectivePermissionsResult(resp interface{}) *iam.EffectivePermissionsRe
 			}
 		}
 		add("allowed", iam.EffectAllow)
-		add("denied", iam.EffectDeny)
+		// Deny entries only when the caller asked for them, as the other
+		// transports do: IncludeDenied=false yields allow entries only.
+		if includeDenied {
+			add("denied", iam.EffectDeny)
+		}
 	}
 
 	for name := range evaluated {
