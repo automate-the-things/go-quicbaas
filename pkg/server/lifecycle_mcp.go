@@ -94,6 +94,9 @@ func (s *Server) buildMCPServer() (*mcpapi.Server, error) {
 			})))
 		s.logger.Info("CA service wired into MCP server")
 	}
+	// Further caller permissions (roles:assign for a linked provider delete)
+	// are decided by the same node authorizer REST uses.
+	mcpServer.SetCallerGrantAuthorizer(&mcpCallerGrantAuthorizer{server: s})
 
 	// Wire the qrdb user + user auth-factor lazy proxies into the MCP
 	// server so the qrdb_user_get* / qrdb_user_authfactor_* tools serve
