@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -51,6 +52,10 @@ type fakeUserAuthFactorClient struct {
 	listResp *qrdbtransport.AuthFactorListResponse
 	listErr  error
 	removed  []string
+	// firstAddOnly makes every enrollment after the first fail as already
+	// enrolled, the way the factor store answers the loser of a race on one
+	// credential ID.
+	firstAddOnly bool
 }
 
 // addedRequests returns a snapshot of every AddAuthFactor request recorded.
@@ -79,7 +84,11 @@ func (f *fakeUserAuthFactorClient) recordAttested(attestation qrdbsdk.VerifiedAt
 func (f *fakeUserAuthFactorClient) AddAuthFactor(_ context.Context, req *qrdbtransport.AuthFactorAddRequest) (*qrdbtransport.AuthFactorAddResponse, error) {
 	f.mu.Lock()
 	f.added = append(f.added, req)
+	enrolledBefore := len(f.added) > 1
 	f.mu.Unlock()
+	if f.firstAddOnly && enrolledBefore {
+		return nil, &qrdbtransport.FactorAlreadyEnrolledError{Type: qrdbtransport.FactorTypeFIDO2, FactorID: "factor-1"}
+	}
 	if f.addErr != nil {
 		return nil, f.addErr
 	}
@@ -836,6 +845,96 @@ func TestWebAuthnWriteThrough_CrossAccountRegistrationKeepsOriginal(t *testing.T
 	}
 	if len(factors.addedRequests()) != 0 {
 		t.Errorf("no factor enrollment may be attempted, got %d", len(factors.addedRequests()))
+	}
+}
+
+// TestWebAuthnWriteThrough_ConcurrentRegistrationsKeepWinnersCredential races
+// registrations of one credential ID from several accounts. Exactly one may
+// enrol, and the credential stored afterwards must be the winner's: a loser
+// must neither overwrite it nor roll it back.
+func TestWebAuthnWriteThrough_ConcurrentRegistrationsKeepWinnersCredential(t *testing.T) {
+	factors := &fakeUserAuthFactorClient{
+		firstAddOnly: true,
+		listResp:     &qrdbtransport.AuthFactorListResponse{},
+	}
+	wt, users, creds := newTestWriteThrough(t, factors)
+	const racers = 8
+	for i := uint64(0); i < racers; i++ {
+		seedUser(t, users, 100+i, fmt.Sprintf("user%d@example.com", i), fmt.Sprintf("key %d", i))
+	}
+
+	credID := []byte{7, 7, 7, 7}
+	start := make(chan struct{})
+	errs := make([]error, racers)
+	var wg sync.WaitGroup
+	for i := uint64(0); i < racers; i++ {
+		wg.Add(1)
+		go func(i uint64) {
+			defer wg.Done()
+			cred := testCredential(100+i, credID)
+			cred.PublicKey = []byte(fmt.Sprintf("public-key-%d", i))
+			<-start
+			errs[i] = wt.Save(context.Background(), cred)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			if winner >= 0 {
+				t.Fatalf("registrations %d and %d both succeeded", winner, i)
+			}
+			winner = i
+		}
+	}
+	if winner < 0 {
+		t.Fatalf("no registration succeeded: %v", errs)
+	}
+	added := factors.addedRequests()
+	if len(added) == 0 || added[0].UserID != 100+uint64(winner) {
+		t.Fatalf("the enrolled factor is not the winner's (winner %d)", winner)
+	}
+	stored, err := creds.GetByCredentialID(context.Background(), credID)
+	if err != nil {
+		t.Fatalf("the winner's credential must survive the race: %v", err)
+	}
+	if !bytes.Equal(stored.UserID, testUserHandle(100+uint64(winner))) {
+		t.Errorf("stored UserID = %x, want the winner's handle", stored.UserID)
+	}
+	if want := []byte(fmt.Sprintf("public-key-%d", winner)); !bytes.Equal(stored.PublicKey, want) {
+		t.Errorf("stored PublicKey = %q, want %q", stored.PublicKey, want)
+	}
+}
+
+// TestWriteThroughSave_CompensationLeavesAReplacedCredential: when the
+// enrollment fails after another registration replaced the credential this
+// call wrote, the rollback must leave the replacement in place.
+func TestWriteThroughSave_CompensationLeavesAReplacedCredential(t *testing.T) {
+	factors := &fakeUserAuthFactorClient{addErr: errors.New("factor store down")}
+	users := xkmswebauthn.NewMemoryUserStore()
+	inner := newStubCredentialStore()
+	wt, err := newWebAuthnFactorWriteThrough(inner, users, factors, recorderOf(factors), testWriteThroughTenant, permissiveTestGate(), nil)
+	if err != nil {
+		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)
+	}
+	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
+
+	credID := []byte{8, 8, 8, 8}
+	cred := testCredential(42, credID)
+	replacement := testCredential(43, credID)
+	replacement.PublicKey = []byte("bob-public-key")
+	inner.creds[inner.key(credID)] = replacement
+
+	if got := wt.compensateCredential(context.Background(), cred, "k", nil); got {
+		t.Error("compensation reported a rollback of a credential it did not write")
+	}
+	if len(inner.deletes) != 0 {
+		t.Errorf("no delete may be issued for the replacement, got %d", len(inner.deletes))
+	}
+	if inner.creds[inner.key(credID)] != replacement {
+		t.Error("the replacement credential was overwritten")
 	}
 }
 
