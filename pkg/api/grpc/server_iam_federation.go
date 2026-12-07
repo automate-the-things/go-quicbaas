@@ -152,9 +152,7 @@ func (s *FederationServer) UpdateProvider(ctx context.Context, req *iampb.Update
 			"changing the identity source of a link-enabled provider requires allow_linking and the federation linking permission")
 	}
 
-	// The update is written only over the provider the grants were decided
-	// on; one changed since is refused as a conflict, never retried here.
-	if err := iam.UpdateProviderFrom(ctx, s.federationManager, existing, provider); err != nil {
+	if err := s.federationManager.UpdateProvider(ctx, provider); err != nil {
 		return nil, convertFederationError(err)
 	}
 

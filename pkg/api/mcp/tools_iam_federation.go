@@ -570,12 +570,6 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 	if err != nil {
 		return nil, err
 	}
-	// base is the provider as read, before any field changes: the update is
-	// written only over it, so a provider changed since is a conflict.
-	base := *provider
-	base.Scopes = append([]string(nil), provider.Scopes...)
-	base.DefaultRoles = append([]string(nil), provider.DefaultRoles...)
-	base.AllowedEmailDomains = append([]string(nil), provider.AllowedEmailDomains...)
 
 	if name := getString(args, "name"); name != "" {
 		provider.Name = name
@@ -602,7 +596,7 @@ func (r *ToolRegistry) executeIAMFederationUpdateProvider(ctx context.Context, a
 		provider.AllowLinking = getBool(args, "allow_linking")
 	}
 
-	if err := iam.UpdateProviderFrom(ctx, fedMgr, &base, provider); err != nil {
+	if err := fedMgr.UpdateProvider(ctx, provider); err != nil {
 		return nil, err
 	}
 	return marshalResult(provider.Redacted())

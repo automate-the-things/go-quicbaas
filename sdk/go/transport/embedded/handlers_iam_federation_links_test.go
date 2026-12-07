@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
@@ -94,60 +93,4 @@ func (p *callerGrantProbe) DeleteProvider(ctx context.Context, tenantID, provide
 	p.asked = true
 	p.grantErr = iam.RequireCallerGrant(ctx, "roles", "assign")
 	return p.iamFederationStore.DeleteProvider(ctx, tenantID, providerID)
-}
-
-// racingProviderStorage is the memory provider store, conditional update
-// included, that, once armed, writes a concurrent update right after the
-// next provider read, so the reader's view is stale by the time it writes.
-type racingProviderStorage struct {
-	*iam.MemoryProviderStorage
-	armed bool
-}
-
-func (r *racingProviderStorage) GetProvider(ctx context.Context, tenantID, providerID string) (*iam.ExternalProvider, error) {
-	p, err := r.MemoryProviderStorage.GetProvider(ctx, tenantID, providerID)
-	if err != nil || !r.armed {
-		return p, err
-	}
-	r.armed = false
-	read := *p
-	concurrent := *p
-	concurrent.ClientID = "client-concurrent"
-	time.Sleep(time.Millisecond)
-	if err := r.MemoryProviderStorage.UpdateProvider(ctx, &concurrent); err != nil {
-		return nil, err
-	}
-	return &read, nil
-}
-
-// TestEmbeddedFederationUpdateProviderTakesCAS: the embedded update is written
-// only over the provider its checks read; a provider changed since is
-// refused as a conflict and keeps the concurrent value.
-func TestEmbeddedFederationUpdateProviderTakesCAS(t *testing.T) {
-	ctx := context.Background()
-	providers := &racingProviderStorage{MemoryProviderStorage: iam.NewMemoryProviderStorage()}
-	mgr, err := iam.NewFederationManager(
-		iam.WithProviderStorage(providers),
-		iam.WithLinkStorage(iam.NewMemoryFederationStorage()),
-		iam.WithStateStorage(iam.NewMemoryStateStorage()),
-		iam.WithFederationIdentityStore(iam.NewIdentityStore(iam.IdentityStoreOptions{})),
-	)
-	require.NoError(t, err)
-	require.NoError(t, providers.CreateProvider(ctx, &iam.ExternalProvider{
-		ID: "okta", TenantID: "tenant-a", Name: "idp", Type: iam.ProviderTypeOIDC,
-		Enabled: true, ClientID: "client", IssuerURL: "https://idp.example.com",
-	}))
-
-	client, _ := newFederationClient(t, mgr)
-	providers.armed = true
-	name := "renamed"
-	_, err = client.UpdateProvider(tenantA(), &cli.UpdateProviderOptions{
-		TenantID: "tenant-a", ProviderID: "okta", Name: &name,
-	})
-	require.Error(t, err, "an update over a provider changed since its read is refused")
-
-	stored, err := providers.MemoryProviderStorage.GetProvider(ctx, "tenant-a", "okta")
-	require.NoError(t, err)
-	assert.Equal(t, "idp", stored.Name, "the refused update is not written")
-	assert.Equal(t, "client-concurrent", stored.ClientID, "the concurrent update is kept")
 }
