@@ -40,6 +40,11 @@ var allowed = map[Verb][]State{
 // one instance per slot, so the launcher keys its instances by tenant,
 // name and slot, and serves each instance at SlotHost(&svc.Manifest,
 // svc.Slot) under the operator domain.
+//
+// Launch records in svc.Node the node agent it placed a new service on (a
+// service already placed keeps its node), and the plane persists it with
+// the running state; Halt goes to svc.Node and fails, never reports the
+// service halted, when that agent cannot be reached.
 type Launcher interface {
 	Launch(ctx context.Context, svc *Service) error
 	Halt(ctx context.Context, svc *Service) error
