@@ -143,6 +143,8 @@ func TestEmbeddedPEPCheck_Denied(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, resp.Allowed)
 	assert.Equal(t, iamsdk.EffectDeny, resp.Effect)
+	// The denial is the policy engine's: its authorizer was asked exactly once.
+	assert.Equal(t, int32(1), authz.calls.Load())
 }
 
 func TestHandleIAMPEPCheck_WrongRequestType(t *testing.T) {
