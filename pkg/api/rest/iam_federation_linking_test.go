@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -113,8 +114,13 @@ func TestFederationProviderRESTIdentitySourceOnLinkingProvider(t *testing.T) {
 	put := func(t *testing.T, fedMgr *mockFederationManager, body string) int {
 		t.Helper()
 		handler, server := createFederationTestHandler(fedMgr)
+<<<<<<< HEAD
 		// Grant roles:assign so the fold's rebind gate passes and the
 		// identity-source check is what decides the request.
+=======
+		// Re-pointing a link-enabled provider also takes roles:assign; grant
+		// it, so the identity-source rule is what decides.
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		server.SetBarrierScopeAuthorizer(&roleAssignAuthorizer{grantRolesAssign: true})
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/tenants/tenant123/providers/prov_corp", bytes.NewReader([]byte(body)))
 		req.Header.Set("Content-Type", "application/json")

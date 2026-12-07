@@ -16,6 +16,7 @@ package iam
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -284,9 +285,7 @@ func TestUpdateProvider_EvictsIDTokenValidator(t *testing.T) {
 	updated.IssuerURL = "https://other.example.com"
 	require.NoError(t, manager.UpdateProvider(ctx, &updated))
 
-	manager.idTokenValidatorsMu.RLock()
-	_, cached := manager.idTokenValidators[provider.ID]
-	manager.idTokenValidatorsMu.RUnlock()
+	_, cached := cachedForProvider(manager, provider.TenantID, provider.ID)
 	assert.False(t, cached, "update must evict the cached validator")
 
 	reloaded, err := manager.GetProvider(ctx, provider.TenantID, provider.ID)
@@ -296,8 +295,67 @@ func TestUpdateProvider_EvictsIDTokenValidator(t *testing.T) {
 	assert.Equal(t, "https://other.example.com", after.issuer)
 
 	require.NoError(t, manager.DeleteProvider(ctx, provider.TenantID, provider.ID))
-	manager.idTokenValidatorsMu.RLock()
-	_, cached = manager.idTokenValidators[provider.ID]
-	manager.idTokenValidatorsMu.RUnlock()
+	_, cached = cachedForProvider(manager, provider.TenantID, provider.ID)
 	assert.False(t, cached, "delete must evict the cached validator")
+}
+
+// cachedForProvider reports whether the OAuth config cache and the ID-token
+// validator cache hold any entry for the provider ID in the tenant.
+func cachedForProvider(m *DefaultFederationManager, tenantID, providerID string) (oauth, validator bool) {
+	prefix := providerCachePrefix(tenantID, providerID)
+	m.clientCacheMu.RLock()
+	for k := range m.clientCache {
+		if strings.HasPrefix(k, prefix) {
+			oauth = true
+		}
+	}
+	m.clientCacheMu.RUnlock()
+	m.idTokenValidatorsMu.RLock()
+	for k := range m.idTokenValidators {
+		if strings.HasPrefix(k, prefix) {
+			validator = true
+		}
+	}
+	m.idTokenValidatorsMu.RUnlock()
+	return oauth, validator
+}
+
+func TestProviderCaches_BoundToTenantAndIncarnation(t *testing.T) {
+	manager, _, _ := newLinksTestManager(t, NewMemoryFederationStorage())
+	ctx := context.Background()
+	created := time.Now().Add(-time.Hour)
+	mk := func(tenant, client, base string) *ExternalProvider {
+		return &ExternalProvider{
+			ID: "p", TenantID: tenant, Name: "idp", Type: ProviderTypeOIDC, Enabled: true,
+			ClientID: client, ClientSecret: "s1", IssuerURL: base,
+			AuthURL: base + "/auth", TokenURL: base + "/token", JWKSURL: base + "/jwks",
+			Created: created,
+		}
+	}
+	acme := mk("acme", "acme-client", "https://acme.example.com")
+	globex := mk("globex", "globex-client", "https://globex.example.com")
+
+	ac, err := manager.getOAuthConfig(ctx, acme)
+	require.NoError(t, err)
+	gc, err := manager.getOAuthConfig(ctx, globex)
+	require.NoError(t, err)
+	assert.Equal(t, "acme-client", ac.ClientID)
+	assert.Equal(t, "https://acme.example.com/token", ac.Endpoint.TokenURL)
+	assert.Equal(t, "globex-client", gc.ClientID)
+	assert.Equal(t, "https://globex.example.com/token", gc.Endpoint.TokenURL)
+
+	av, err := manager.idTokenValidator(ctx, acme)
+	require.NoError(t, err)
+	gv, err := manager.idTokenValidator(ctx, globex)
+	require.NoError(t, err)
+	assert.NotSame(t, av, gv)
+	assert.Equal(t, "https://acme.example.com", av.issuer)
+	assert.Equal(t, "https://globex.example.com", gv.issuer)
+
+	replaced := mk("acme", "acme-client", "https://acme.example.com")
+	replaced.Created = created.Add(time.Minute)
+	replaced.ClientSecret = "s2"
+	rc, err := manager.getOAuthConfig(ctx, replaced)
+	require.NoError(t, err)
+	assert.Equal(t, "s2", rc.ClientSecret)
 }

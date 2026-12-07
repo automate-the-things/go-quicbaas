@@ -209,6 +209,7 @@ func (s *Server) respondGrantDecisionError(w http.ResponseWriter, r *http.Reques
 	}
 	s.handleServiceError(w, r, err)
 }
+<<<<<<< HEAD
 
 // authorizeRoleCeiling refuses a role write whose permission set exceeds what
 // the caller holds in tenantID (#2866). It runs iam.CheckRoleCeiling, the one
@@ -281,3 +282,5 @@ func (s *Server) authorizeRoleIDsCeiling(ctx context.Context, w http.ResponseWri
 	}
 	return s.authorizeRoleCeiling(w, r, tenantID, permissions)
 }
+=======
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5

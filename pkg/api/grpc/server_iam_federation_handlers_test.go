@@ -136,8 +136,19 @@ func TestFederationServer_CreateProvider_Success(t *testing.T) {
 	mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
 	var asked []string
 
+<<<<<<< HEAD
 	// Auto-provision, linking and default roles take their further grants.
 	resp, err := srv.CreateProvider(grantingCallerContext(&asked, "federation_linking:manage", "roles:assign"), &iampb.CreateProviderRequest{
+=======
+	// The provisioning settings below take roles:assign; this caller holds it.
+	ctx := context.WithValue(callerContext("t1"), grantCheckerKey{}, grantChecker(func(_ context.Context, resource, action string) error {
+		if resource == "roles" && action == "assign" {
+			return nil
+		}
+		return status.Error(codes.PermissionDenied, "not granted")
+	}))
+	resp, err := srv.CreateProvider(ctx, &iampb.CreateProviderRequest{
+>>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		TenantId:      "t1",
 		Name:          "google",
 		ClientId:      "client-123",
