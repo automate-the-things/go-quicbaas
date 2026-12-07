@@ -102,10 +102,14 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 		}
 		return p.slotSettle(ctx, "fill", cur, prior, ErrLaunch, err, func(next *Service) {
 			delete(next.Slots, slot)
+			next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, "")
 		})
 	}
+	// The slot's instance is published at its own endpoint; its name is
+	// registered there only when a switch makes the slot active.
 	return p.slotSettle(ctx, "fill", cur, prior, nil, nil, func(next *Service) {
 		next.Slots[slot] = *rel
+		next.SlotEndpoints = slotEndpoints(next.SlotEndpoints, slot, inst.Endpoint)
 	})
 }
 
@@ -146,7 +150,10 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	}
 	held := cur.svc.Grants
 	cleanup := cur.svc.Cleanup
-	last, grants, incomplete, err := p.grant(ctx, VerbRedeploy, slot, cur, cur.svc, &rel.Manifest, held)
+	// The rollout appraised the slot's instance before this switch: the
+	// name moves to the endpoint that instance was published at.
+	endpoint := cur.svc.SlotEndpoints[slot]
+	last, grants, incomplete, err := p.grant(WithEndpoint(ctx, endpoint), VerbRedeploy, slot, cur, cur.svc, &rel.Manifest, held)
 	if lostClaim(err) {
 		return err
 	}
@@ -183,6 +190,7 @@ func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot
 	return p.slotSettle(ctx, "switch", last, prior, nil, nil, func(next *Service) {
 		r := rel
 		next.Release, next.Manifest, next.Slot = &r, r.Manifest, slot
+		next.Endpoint = endpoint
 		next.Grants, next.Cleanup = grants, false
 		next.State = StateRunning
 		next.Revision++
@@ -222,7 +230,27 @@ func slotInstance(svc *Service, slot string, rel *Release) *Service {
 	inst := *svc
 	r := *rel
 	inst.Release, inst.Manifest, inst.Slot = &r, r.Manifest, slot
+	// The slot's own endpoint, never the active instance's.
+	inst.Endpoint = svc.SlotEndpoints[slot]
 	return &inst
+}
+
+// slotEndpoints returns a copy of eps with slot's endpoint set, or removed
+// when endpoint is empty; nil when none is left.
+func slotEndpoints(eps map[string]string, slot, endpoint string) map[string]string {
+	out := make(map[string]string, len(eps)+1)
+	for s, ep := range eps {
+		out[s] = ep
+	}
+	if endpoint == "" {
+		delete(out, slot)
+	} else {
+		out[slot] = endpoint
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // slotClaim claims the service for a slot change under epoch, as claim
