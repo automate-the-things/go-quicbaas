@@ -462,6 +462,7 @@ var jobRunners = map[string]string{
 	"image":                overflowRunnerDocker,
 	"lint-gates":           overflowRunnerDocker,
 	"integration":          overflowRunnerDocker,
+	"gitleaks":             hostedRunner,
 	"ci-gate":              overflowRunnerGate,
 }
 
