@@ -58,6 +58,110 @@ func newTestManagerOn(t *testing.T, store interfaces.KVStore, retention time.Dur
 	return mgr
 }
 
+// afterScanKV runs afterScan once, after the first Scan returns: it lets a
+// test change the store between the reaper's snapshot and its claim.
+type afterScanKV struct {
+	interfaces.KVStore
+	afterScan func()
+}
+
+func (s *afterScanKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	err := s.KVStore.Scan(ctx, prefix, fn)
+	if s.afterScan != nil {
+		f := s.afterScan
+		s.afterScan = nil
+		f()
+	}
+	return err
+}
+
+// TestReapSkipsLeaseRenewedAfterSnapshot: a renewal that loaded the lease
+// before it lapsed and stored the new deadline after the reaper's snapshot
+// must survive the reap. The reaper claims expiry against the version it
+// observed, so the newer version is neither hooked nor revoked.
+func TestReapSkipsLeaseRenewedAfterSnapshot(t *testing.T) {
+	ctx := context.Background()
+	store := &afterScanKV{KVStore: kvstore.NewMemory()}
+	mgr := newTestManagerOn(t, store, 0)
+
+	lapsed := &Lease{LeaseID: "lease_renewed", SecretPath: "renewed", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute, Renewable: true}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	store.afterScan = func() {
+		renewed := *lapsed
+		renewed.ExpiresAt = time.Now().Add(time.Hour)
+		renewed.RenewCount = 1
+		require.NoError(t, mgr.storeLease(ctx, "test", &renewed))
+	}
+	var hooked []string
+	mgr.SetExpireHook(func(_ context.Context, l *Lease) error {
+		hooked = append(hooked, l.LeaseID)
+		return nil
+	})
+
+	revoked, _, err := mgr.ReapExpired(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, revoked, "the renewed lease is not reaped")
+	assert.Empty(t, hooked, "the expire hook does not run for a lease renewed after the snapshot")
+
+	got, err := mgr.Validate(ctx, lapsed.LeaseID)
+	require.NoError(t, err, "the renewed lease is still valid")
+	assert.Equal(t, 1, got.RenewCount)
+	assert.Empty(t, mgr.reapClaims, "no claim outlives the reap")
+
+	// The renewal is not blocked by a leftover claim.
+	_, err = mgr.RenewLease(ctx, lapsed.LeaseID, time.Hour)
+	require.NoError(t, err)
+}
+
+// TestRenewRefusedWhileExpiryClaimed: once the reaper has claimed a lease's
+// expiry, a renewal is refused as expired, and the destroy still revokes it.
+func TestRenewRefusedWhileExpiryClaimed(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	lapsed := &Lease{LeaseID: "lease_claimed", SecretPath: "claimed", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute, Renewable: true}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	claimed, err := mgr.claimExpiry(ctx, "test", lapsed)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	_, err = mgr.RenewLease(ctx, lapsed.LeaseID, time.Hour)
+	assert.True(t, IsLeaseExpired(err), "renewal of a claimed lease is refused as expired, got %v", err)
+
+	revoked, err := mgr.revokeClaimed(ctx, "test", lapsed.LeaseID)
+	require.NoError(t, err)
+	assert.True(t, revoked)
+	mgr.releaseExpiryClaim(lapsed.LeaseID)
+
+	_, err = mgr.Validate(ctx, lapsed.LeaseID)
+	assert.True(t, IsLeaseRevoked(err), "got %v", err)
+}
+
+// TestRevokeClaimedSkipsChangedLease: the destroy re-checks the stored lease;
+// a lease whose version moved since the claim is not revoked.
+func TestRevokeClaimedSkipsChangedLease(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTestManager(t)
+	lapsed := &Lease{LeaseID: "lease_moved", SecretPath: "moved", ExpiresAt: time.Now().Add(-time.Second), TTL: time.Minute}
+	require.NoError(t, mgr.storeLease(ctx, "test", lapsed))
+
+	claimed, err := mgr.claimExpiry(ctx, "test", lapsed)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	defer mgr.releaseExpiryClaim(lapsed.LeaseID)
+
+	moved := *lapsed
+	moved.ExpiresAt = time.Now().Add(time.Hour)
+	require.NoError(t, mgr.storeLease(ctx, "test", &moved))
+
+	revoked, err := mgr.revokeClaimed(ctx, "test", lapsed.LeaseID)
+	require.NoError(t, err)
+	assert.False(t, revoked)
+	_, err = mgr.Validate(ctx, lapsed.LeaseID)
+	assert.NoError(t, err)
+}
+
 // =============================================================================
 // Construction
 // =============================================================================

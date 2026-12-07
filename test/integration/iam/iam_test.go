@@ -317,8 +317,13 @@ func (tc *testCluster) Close() {
 	}
 }
 
-// isRetryableError checks if an error response indicates a transient Raft error.
+// isRetryableError checks if an error response indicates a transient Raft or
+// unavailable error.
 func isRetryableError(statusCode int, body string) bool {
+	// 503 is the server's "retry": a leader election or store stall, the request was not served.
+	if statusCode == http.StatusServiceUnavailable {
+		return true
+	}
 	if statusCode != http.StatusInternalServerError {
 		return false
 	}
