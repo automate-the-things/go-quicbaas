@@ -47,6 +47,7 @@ import {
   roundLabel,
   scopeLabel,
   spendErrorMessage,
+  isSystemTenantDenied,
   spendRangeFrom,
   windowPercent,
   windowSummary,
@@ -533,6 +534,20 @@ describe('levelLabel', () => {
 // ---------------------------------------------------------------------------
 // Refusals
 // ---------------------------------------------------------------------------
+
+describe('isSystemTenantDenied', () => {
+  const denied = Object.assign(
+    new Error('qrdb/auth/rbac: permission denied: 1 cannot status on orchestrator: tenant-only permission denied to system tenant'),
+    { status: 403 },
+  );
+  it('is true for the 403 a system-tenant account gets on a tenant-only permission', () => {
+    expect(isSystemTenantDenied(denied)).toBe(true);
+  });
+  it('is false for any other 403 and for another status with the same text', () => {
+    expect(isSystemTenantDenied(Object.assign(new Error('permission denied'), { status: 403 }))).toBe(false);
+    expect(isSystemTenantDenied(Object.assign(new Error(denied.message), { status: 500 }))).toBe(false);
+  });
+});
 
 describe('spendErrorMessage', () => {
   it('says the deployment records no spend on a 503, not that nothing was spent', () => {
