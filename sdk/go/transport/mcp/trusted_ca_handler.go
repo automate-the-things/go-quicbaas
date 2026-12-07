@@ -133,12 +133,18 @@ func trustedCATransformResponse(method string, result interface{}) (interface{},
 		return nil, errors.NewUnimplemented(op, "method not exposed by the CA MCP tool set")
 	}
 	out := mk()
+	// Every CA/TCG response carries data (IsRevoked's verdict, a certificate,
+	// a CRL...): an empty or null tool result must not read as a successful
+	// zero-value reply such as Revoked=false.
 	if result == nil {
-		return out, nil
+		return nil, errors.New(errors.CodeInternal, op, "empty tool result")
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to re-encode tool result")
+	}
+	if s := strings.TrimSpace(string(data)); s == "" || s == "null" {
+		return nil, errors.New(errors.CodeInternal, op, "empty tool result")
 	}
 	if err := json.Unmarshal(data, out); err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode tool result")

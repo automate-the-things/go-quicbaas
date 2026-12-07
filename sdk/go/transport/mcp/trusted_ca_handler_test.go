@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,6 +140,28 @@ func TestTrustedCAIsRevoked_OverMCP(t *testing.T) {
 	out, ok := resp.(*xkmstransport.IsRevokedResponse)
 	require.True(t, ok, "got %T", resp)
 	assert.True(t, out.Revoked)
+}
+
+// TestTrustedCAIsRevoked_EmptyResultIsInternal pins that a nil or JSON-null
+// tool result is an internal error, never a successful Revoked=false reply
+// that would let a revoked certificate pass a check.
+func TestTrustedCAIsRevoked_EmptyResultIsInternal(t *testing.T) {
+	for name, result := range map[string]interface{}{
+		"nil":      nil,
+		"raw-null": json.RawMessage("null"),
+		"nil-map":  map[string]interface{}(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := trustedCATransformResponse("IsRevoked", result)
+			require.Error(t, err)
+			assert.Nil(t, out)
+			assert.Equal(t, sdkerrors.CodeInternal, sdkerrors.Code(err))
+		})
+	}
+
+	out, err := trustedCATransformResponse("IsRevoked", map[string]interface{}{"revoked": false})
+	require.NoError(t, err, "an explicit verdict still decodes")
+	assert.False(t, out.(*xkmstransport.IsRevokedResponse).Revoked)
 }
 
 // TestTrustedCATransformRequest_RejectsBadInput keeps the typed contract.

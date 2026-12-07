@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -105,6 +106,27 @@ func TestTrustedCA_RoutesToXKMSCAMount(t *testing.T) {
 	}
 	if r, ok := resp.(*xkmstransport.IsRevokedResponse); !ok || !r.Revoked {
 		t.Fatalf("IsRevoked decoded %#v, want *IsRevokedResponse{Revoked: true}", resp)
+	}
+}
+
+// TestTrustedCA_IsRevokedEmptyBodyIsInternal pins that an empty or null
+// response body is an internal error, never a successful Revoked=false reply
+// that would let a revoked certificate pass a check.
+func TestTrustedCA_IsRevokedEmptyBodyIsInternal(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "whitespace": " \n", "null": "null", "null-padded": " null\n"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer server.Close()
+			tr := newSecurityTestTransport(t, server, "")
+
+			resp, err := tr.Request(context.Background(), securityServiceTrustedCA, "IsRevoked", &xkmstransport.IsRevokedRequest{SerialNumber: "0a"})
+			if sdkerrors.Code(err) != sdkerrors.CodeInternal {
+				t.Fatalf("IsRevoked on body %q = %#v, %v; want an internal error", body, resp, err)
+			}
+		})
 	}
 }
 

@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -164,11 +165,15 @@ func trustedCADo[T any](ctx context.Context, h *securityRESTHandler, op, httpMet
 	if err != nil {
 		return nil, err
 	}
+	// Every CA response carries data (IsRevoked's verdict, a certificate, a
+	// CRL...): an empty or null body must not read as a successful zero-value
+	// reply such as Revoked=false.
+	if trimmed := bytes.TrimSpace(resp.Body); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New(errors.CodeInternal, op, "empty response body")
+	}
 	var out T
-	if len(resp.Body) > 0 {
-		if err := json.Unmarshal(resp.Body, &out); err != nil {
-			return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
-		}
+	if err := json.Unmarshal(resp.Body, &out); err != nil {
+		return nil, errors.Wrap(err, errors.CodeInternal, op, "failed to decode response")
 	}
 	return &out, nil
 }
