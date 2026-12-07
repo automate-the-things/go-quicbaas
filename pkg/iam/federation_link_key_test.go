@@ -1454,6 +1454,20 @@ func TestDeleteOrphanLinkIndexes_KeepsAnIndexReclaimedMeanwhile(t *testing.T) {
 	assert.Equal(t, newID, got.ID)
 }
 
+// TestDeleteOrphanLinkIndexes_ReturnsAReleaseFailure: when releasing an
+// orphan index entry fails, the cleanup stops and returns that error.
+func TestDeleteOrphanLinkIndexes_ReturnsAReleaseFailure(t *testing.T) {
+	fail, store, ctx := newLinkCoverBackend(t)
+	extKey := linkExternalIdxKey("p", "s")
+	goneID := ensureTenantEncoded("acme", "l-gone")
+	// An index entry whose link record does not exist.
+	require.NoError(t, fail.Put(ctx, extKey, []byte(goneID)))
+	fail.failOn("Put", extKey)
+
+	err := store.DeleteOrphanLinkIndexes(ctx, "acme", "p")
+	require.ErrorIs(t, err, errLinkCoverKV)
+}
+
 // deleteHookKV runs onDelete once, before the first Delete of key.
 type deleteHookKV struct {
 	*linkCoverFailKV
