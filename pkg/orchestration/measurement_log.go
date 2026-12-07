@@ -255,6 +255,21 @@ func (l *MeasurementLog) appendLocked(entry MeasurementLogEntry) MeasurementLogE
 func (l *MeasurementLog) Entries() []MeasurementLogEntry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.copyEntriesLocked()
+}
+
+// snapshot runs fn under the log's lock with a copy of the entries. record
+// holds the same lock across a launch's register read, extend and append, so
+// a TPM quote and PCR read taken inside fn see exactly the extends the copy
+// records: no launch can land between them.
+func (l *MeasurementLog) snapshot(fn func(entries []MeasurementLogEntry) error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return fn(l.copyEntriesLocked())
+}
+
+// copyEntriesLocked copies the entries; l.mu must be held.
+func (l *MeasurementLog) copyEntriesLocked() []MeasurementLogEntry {
 	out := make([]MeasurementLogEntry, len(l.entries))
 	for i, e := range l.entries {
 		e.Measurement = append([]byte(nil), e.Measurement...)
