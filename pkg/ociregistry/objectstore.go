@@ -116,7 +116,7 @@ func (c *ObjectStoreClient) ctx(ctx context.Context) context.Context {
 // objectKey is the object-store key of (entityType, key): the entity
 // type is the namespace and the escaped key the path.
 func objectKey(entityType, key string) string {
-	return entityType + ":" + escapeObjectPath(key)
+	return objectscope.RegistryKeyspace + entityType + "/" + escapeObjectPath(key)
 }
 
 // escapeObjectPath makes a registry key a valid object path. Paths
@@ -305,7 +305,7 @@ func (c *ObjectStoreClient) List(ctx context.Context, entityType, prefix string,
 		if o == nil || (o.Status != "" && o.Status != objectStatusActive) {
 			continue
 		}
-		path, ok := strings.CutPrefix(o.Key, entityType+":")
+		path, ok := strings.CutPrefix(o.Key, objectscope.RegistryKeyspace+entityType+"/")
 		if !ok {
 			continue
 		}
