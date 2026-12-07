@@ -1406,6 +1406,54 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	return nil
 }
 
+// ConsumeRefreshToken revokes the credential jti only if it is still live and
+// reports whether this call revoked it: a compare-and-swap from the record's
+// current unrevoked bytes to the same record marked revoked, on the key
+// GetToken resolves (tenant-scoped, else legacy). It returns false when the
+// record is already revoked or the swap is lost, so of concurrent
+// redemptions of one refresh credential exactly one wins. A kv without
+// CompareAndSwap is refused, never written unconditionally. The other copy
+// of the record is then revoked best effort, as RevokeToken does.
+func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
+	const op = "iam.token.consume_refresh"
+	cas, ok := s.kv.(compareAndSwapKV)
+	if !ok {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: errRefreshConsumeUnsupported}
+	}
+	key := tokenKey(contextTenant(ctx), jti)
+	raw, err := s.get(ctx, key)
+	if err != nil {
+		key = legacyTokenKey(jti)
+		raw, err = s.get(ctx, key)
+		if err != nil {
+			return false, err
+		}
+	}
+	var token Token
+	if err := json.Unmarshal(raw, &token); err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	if token.Revoked {
+		return false, nil
+	}
+	token.Revoked = true
+	data, err := json.Marshal(&token)
+	if err != nil {
+		return false, &dberrors.QBError{Code: dberrors.ErrInternal, Op: op, Err: err}
+	}
+	swapped, err := cas.CompareAndSwap(ctx, key, raw, data)
+	if err != nil || !swapped {
+		return false, err
+	}
+	if scoped := tokenKey(token.TenantID, jti); scoped != key {
+		_ = s.put(ctx, scoped, data)
+	}
+	if legacy := legacyTokenKey(jti); legacy != key {
+		_ = s.put(ctx, legacy, data)
+	}
+	return true, nil
+}
+
 // IsTokenRevoked checks if a token is revoked.
 func (s *BackendStorage) IsTokenRevoked(ctx context.Context, jti string) (bool, error) {
 	token, err := s.GetToken(ctx, jti)

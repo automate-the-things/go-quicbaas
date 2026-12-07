@@ -1344,9 +1344,15 @@ func (p *OIDCProvider) handleRefreshTokenGrant(ctx context.Context, req *TokenRe
 
 	// Rotate: the presented credential is consumed. generateTokenResponse mints
 	// its replacement, so leaving the old one live would let a captured refresh
-	// token be replayed for the rest of its TTL (OAuth 2.1 §4.13.2).
-	if err := p.tokenService.storage.RevokeToken(withTokenTenant(ctx, token.TenantID), token.JTI); err != nil {
+	// token be replayed for the rest of its TTL (OAuth 2.1 §4.13.2). It is
+	// consumed only while still live, so of concurrent redemptions of one
+	// credential exactly one is granted.
+	consumed, err := consumeRefreshToken(withTokenTenant(ctx, token.TenantID), p.tokenService.storage, token.JTI)
+	if err != nil {
 		return nil, NewOAuthError(ErrOAuthServerError, "failed to rotate refresh token")
+	}
+	if !consumed {
+		return nil, NewOAuthError(ErrOAuthInvalidGrant, "refresh token revoked")
 	}
 
 	// Refresh tokens inherit audience from original token (no resource param),
