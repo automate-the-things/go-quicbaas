@@ -161,7 +161,9 @@ import (
 // and POST .../{id}/answer) under placement:read and placement:consent.
 // PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
 // handlers_capabilities.go), authenticated with no RBAC permission.
-const baseRouteTableSize = 680
+// PLUS 1 for the namespace-less vector index progress poll
+// (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+const baseRouteTableSize = 681
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
