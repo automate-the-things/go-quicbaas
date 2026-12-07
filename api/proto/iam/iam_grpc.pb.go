@@ -140,11 +140,7 @@ type IAMServiceClient interface {
 	UpdateRole(ctx context.Context, in *UpdateRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	DeleteRole(ctx context.Context, in *DeleteRoleRequest, opts ...grpc.CallOption) (*DeleteRoleResponse, error)
 	ListRoles(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
-	// AssignRole takes the tenant-scoped roles:assign grant, as the QuicBaaS
-	// service's AssignRole does (REST's tenants:create grant is system-scope).
 	AssignRole(ctx context.Context, in *AssignRoleRequest, opts ...grpc.CallOption) (*AssignRoleResponse, error)
-	// RevokeRole takes the tenant-scoped roles:unassign grant, as the QuicBaaS
-	// service's RevokeRole does (REST's tenants:delete grant is system-scope).
 	RevokeRole(ctx context.Context, in *RevokeRoleRequest, opts ...grpc.CallOption) (*RevokeRoleResponse, error)
 	// ReconcileRoles converges a tenant's stored built-in roles onto the
 	// definitions the running build carries. It takes the role-create family
@@ -903,11 +899,7 @@ type IAMServiceServer interface {
 	UpdateRole(context.Context, *UpdateRoleRequest) (*Role, error)
 	DeleteRole(context.Context, *DeleteRoleRequest) (*DeleteRoleResponse, error)
 	ListRoles(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
-	// AssignRole takes the tenant-scoped roles:assign grant, as the QuicBaaS
-	// service's AssignRole does (REST's tenants:create grant is system-scope).
 	AssignRole(context.Context, *AssignRoleRequest) (*AssignRoleResponse, error)
-	// RevokeRole takes the tenant-scoped roles:unassign grant, as the QuicBaaS
-	// service's RevokeRole does (REST's tenants:delete grant is system-scope).
 	RevokeRole(context.Context, *RevokeRoleRequest) (*RevokeRoleResponse, error)
 	// ReconcileRoles converges a tenant's stored built-in roles onto the
 	// definitions the running build carries. It takes the role-create family

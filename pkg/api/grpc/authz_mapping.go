@@ -397,6 +397,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
 	// looks its object up by ID with no tenant check, so a grant would let a
 	// caller reach another tenant's record.
+	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
+	// their grant.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// Mirrors QRDBService CreateUser (users:create). A request naming roles
@@ -451,7 +453,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
 
-	// ---- IAMService apps, policies, role assignment, impersonation, gdpr, UpdateUser ----
+	// ---- IAMService apps, policies, impersonation, gdpr, UpdateUser ----
 	//
 	// By owner ruling each takes exactly its REST route's grant
 	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
@@ -484,13 +486,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/TestPolicy": {"tenants", "create"},
 	// Mirrors REST POST .../policies/validate (tenants:create).
 	"/quicbaas.iam.v1.IAMService/ValidatePolicy": {"tenants", "create"},
-
-	// Takes the same tenant-scoped roles:assign grant as the QuicBaaS
-	// service's AssignRole (REST's tenants:create is a system-scope grant).
-	"/quicbaas.iam.v1.IAMService/AssignRole": {"roles", "assign"},
-	// Takes the same tenant-scoped roles:unassign grant as the QuicBaaS
-	// service's RevokeRole (REST's tenants:delete is a system-scope grant).
-	"/quicbaas.iam.v1.IAMService/RevokeRole": {"roles", "unassign"},
 
 	// Mirrors REST POST /api/v1/admin/impersonation/start (users:update).
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},

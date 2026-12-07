@@ -99,16 +99,8 @@ service IAMService {
   rpc UpdateRole(UpdateRoleRequest) returns (Role);
   rpc DeleteRole(DeleteRoleRequest) returns (DeleteRoleResponse);
   rpc ListRoles(ListRolesRequest) returns (ListRolesResponse);
-  // AssignRole takes the tenant-scoped roles:assign grant, as the QuicBaaS
-  // service's AssignRole does (REST's tenants:create grant is system-scope).
-  rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse) {
-      option (qrdb.v1.permission) = "roles:assign";
-  }
-  // RevokeRole takes the tenant-scoped roles:unassign grant, as the QuicBaaS
-  // service's RevokeRole does (REST's tenants:delete grant is system-scope).
-  rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse) {
-      option (qrdb.v1.permission) = "roles:unassign";
-  }
+  rpc AssignRole(AssignRoleRequest) returns (AssignRoleResponse);
+  rpc RevokeRole(RevokeRoleRequest) returns (RevokeRoleResponse);
   // ReconcileRoles converges a tenant's stored built-in roles onto the
   // definitions the running build carries. It takes the role-create family
   // rather than a verb of its own: a dedicated roles:reconcile would be absent
