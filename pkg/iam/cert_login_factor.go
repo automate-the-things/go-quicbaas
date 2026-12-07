@@ -14,9 +14,11 @@
 package iam
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"strconv"
 
@@ -337,6 +339,91 @@ func (e *CertLoginFactorEnroller) Remove(ctx context.Context, factorID string) e
 	}
 	if err := e.factors.Remove(ctx, factorID, true); err != nil {
 		return &CertLoginFactorRemoveError{FactorID: factorID, Cause: err}
+	}
+	return nil
+}
+
+// RevokeSupersededCertFactors revokes every active mtls login factor of
+// userID that bindingSource created for a certificate other than current.
+// A factor whose cert credential or SPKI credential is current's stays: it
+// is the current certificate's own factor (a renewal over the same key
+// shares its SPKI credential). Any listing or revocation failure is
+// returned, so a caller can fail closed rather than leave an older
+// certificate able to log in.
+func (e *CertLoginFactorEnroller) RevokeSupersededCertFactors(ctx context.Context, userID uint64, current *x509.Certificate, bindingSource string) error {
+	if e == nil || e.factors == nil {
+		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	certKey := MTLSCredentialKey(current)
+	if len(certKey) == 0 {
+		return &CertLoginFactorConfigError{Field: "Certificate"}
+	}
+	if bindingSource == "" {
+		return &CertLoginFactorConfigError{Field: "BindingSource"}
+	}
+	spkiKey := MTLSSPKICredentialKey(current)
+
+	factors, err := e.factors.List(ctx, userID)
+	if err != nil {
+		return &CertLoginFactorRemoveError{Cause: err}
+	}
+	for _, f := range factors {
+		if f == nil || !f.IsActive() || f.Type != qrdbsdk.AuthFactorMTLS || f.UserID != userID || f.Metadata["binding_source"] != bindingSource {
+			continue
+		}
+		if bytes.Equal(f.Credential, certKey) || (len(f.SPKICredential) > 0 && bytes.Equal(f.SPKICredential, spkiKey)) {
+			continue
+		}
+		// Non-forced: the current factor is active, so a refusal as the
+		// user's last factor means something is wrong and must fail.
+		if err := e.factors.Remove(ctx, f.ID, false); err != nil {
+			return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
+		}
+	}
+	return nil
+}
+
+// RevokeBoundCertFactor revokes the mtls login factor indexed under the SPKI
+// key the canonical thumbprint names (base64url of SHA-256(SPKI)), by a point
+// lookup that fails closed: unlike List, which may skip an unreadable factor,
+// a lookup that cannot read the factor returns an error. An empty thumbprint
+// (nothing bound), a missing factor and an already revoked one are not errors.
+// The factor must belong to userID. The revocation is not forced: the caller
+// enrolls the successor factor first, so the bound factor is never the user's
+// last, and qrdb escalates a forced removal of a last factor into disabling
+// the user. A refusal as the last factor therefore fails the call.
+func (e *CertLoginFactorEnroller) RevokeBoundCertFactor(ctx context.Context, userID uint64, thumbprint string) error {
+	if e == nil || e.factors == nil {
+		return &CertLoginFactorConfigError{Field: "UserAuthFactorServicer"}
+	}
+	if userID == 0 {
+		return &CertLoginFactorConfigError{Field: "UserID"}
+	}
+	if thumbprint == "" {
+		return nil
+	}
+	key, err := base64.RawURLEncoding.DecodeString(thumbprint)
+	if err != nil || len(key) != sha256.Size {
+		return &CertLoginFactorConfigError{Field: "Thumbprint"}
+	}
+	f, err := e.factors.LookupByCredentialKey(ctx, qrdbsdk.AuthFactorMTLS, key)
+	if err != nil {
+		if errors.Is(err, qrdbsdk.ErrFactorNotFound) || errors.As(err, new(*qrdbsdk.FactorRevokedError)) {
+			return nil
+		}
+		return &CertLoginFactorRemoveError{Cause: err}
+	}
+	if f == nil {
+		return nil
+	}
+	if f.UserID != userID {
+		return &CertLoginFactorOwnerMismatchError{RequestedUserID: userID, EnrolledUserID: f.UserID, FactorID: f.ID}
+	}
+	if err := e.factors.Remove(ctx, f.ID, false); err != nil {
+		return &CertLoginFactorRemoveError{FactorID: f.ID, Cause: err}
 	}
 	return nil
 }
