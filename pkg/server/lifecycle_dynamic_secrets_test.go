@@ -17,12 +17,15 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials"
+	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
@@ -77,6 +80,38 @@ func TestComposeDynamicSecrets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, listed.Leases)
 	assert.Equal(t, 0, listed.Count)
+}
+
+// TestComposeDynamicSecrets_CredentialRoleRefusedWithoutAGenerator pins the
+// seal-disabled cluster's contract that test/integration/cli/
+// dynamic_secrets_test.go asserts on every transport: a node without a
+// credential service registers no `credential` generator, so CreateRole
+// refuses a credential role as "credential generator not found" and stores
+// nothing (docs/secrets/dynamic-secrets.md).
+func TestComposeDynamicSecrets_CredentialRoleRefusedWithoutAGenerator(t *testing.T) {
+	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	// Register nothing, as a seal-disabled node does.
+	handler, leaseManager, generators, err := composeDynamicSecrets(ctx, kvstore.NewMemory(), logger.NewAdapter(log))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, leaseManager.Close()) }()
+	require.Empty(t, generators.List())
+
+	_, err = handler.CreateRole(ctx, &service.CreateCredentialRoleRequest{
+		Name:          "noseal",
+		GeneratorType: credstore.GeneratorType,
+		DefaultTTL:    time.Hour,
+		MaxTTL:        2 * time.Hour,
+	})
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, credentials.ErrGeneratorNotFound), "want a generator-not-found refusal, got %v", err)
+	assert.Contains(t, err.Error(), "credential generator not found")
+
+	// The refused role was not stored.
+	_, err = handler.GetRole(ctx, &service.GetCredentialRoleRequest{Name: "noseal"})
+	require.Error(t, err)
 }
 
 func TestComposeDynamicSecrets_EmptyRegistryRefusesAnUnknownGenerator(t *testing.T) {
