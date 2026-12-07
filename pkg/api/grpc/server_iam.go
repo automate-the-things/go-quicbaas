@@ -29,9 +29,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // IAMServer implements the IAM gRPC service.
@@ -43,6 +45,12 @@ type IAMServer struct {
 	// inviteOrigin is the origin activation links are built under: the one
 	// the WebAuthn relying party accepts. Empty leaves invite_url unset.
 	inviteOrigin string
+
+	// roleAuthorizer checks the request-dependent permissions the method
+	// annotation cannot carry (roles:assign when UpdateUser names roles), so
+	// the check holds on every gRPC listener, not only the legacy one. Nil
+	// refuses such requests (fail closed).
+	roleAuthorizer GRPCValidatorAuthorizer
 
 	// callers resolves the authenticated caller to its qrdb account, the id
 	// a deletion request and its cancellation are recorded under. Nil
@@ -148,6 +156,93 @@ func NewIAMServer(iamService IAMService, log *logger.Logger) *IAMServer {
 // and the ceremony is then refused.
 func (s *IAMServer) SetInviteOrigin(origin string) {
 	s.inviteOrigin = origin
+}
+
+// SetRoleAuthorizer sets the authorizer UpdateUser asks for roles:assign
+// when a request names roles. Without one such requests are refused.
+func (s *IAMServer) SetRoleAuthorizer(authorizer GRPCValidatorAuthorizer) {
+	s.roleAuthorizer = authorizer
+}
+
+// requireRoleAssign demands roles:assign of the caller's bearer token, as
+// the legacy interceptor does for the same request (grpcRequestPermissions),
+// so a caller holding only users:update cannot grant itself roles on a
+// listener whose interceptor checks only the method annotation.
+//
+// The grant is bound to the call: it is decided in tenantID, and the
+// principal the bearer token resolves to must be the authenticated caller
+// already on ctx (the one requireCallerTenant checked) in that same tenant.
+// Otherwise a caller authenticated as one principal (for example by its
+// certificate) could borrow another principal's or another tenant's
+// roles:assign by attaching that principal's token. A call with no bearer
+// token, or no authenticated caller on ctx, is refused.
+func (s *IAMServer) requireRoleAssign(ctx context.Context, tenantID string) error {
+	return s.requireGrant(ctx, tenantID, "roles:assign", "role assignment")
+}
+
+// lifecyclePermission is the grant a lifecycle write needs: activating an
+// account is REST's approve (users:enable); any other state takes it out of
+// service, which is REST's reject (users:disable).
+func lifecyclePermission(lifecycle string) methodPermission {
+	if iam.Lifecycle(lifecycle) == iam.LifecycleActive {
+		return methodPermission{"users", "enable"}
+	}
+	return methodPermission{"users", "disable"}
+}
+
+// requireLifecycleGrant checks, in the handler, the grant a lifecycle write
+// needs (lifecyclePermission), bound to the caller and target tenant exactly
+// as requireRoleAssign binds roles:assign.
+func (s *IAMServer) requireLifecycleGrant(ctx context.Context, tenantID, lifecycle string) error {
+	p := lifecyclePermission(lifecycle)
+	return s.requireGrant(ctx, tenantID, p.resource+":"+p.action, "lifecycle change")
+}
+
+// requireGrant checks that the bearer token carries perm, that it belongs to
+// the authenticated caller, and that it is scoped to tenantID.
+func (s *IAMServer) requireGrant(ctx context.Context, tenantID, perm, what string) error {
+	if s.roleAuthorizer == nil {
+		return status.Errorf(codes.PermissionDenied, "%s requires %s and no authorizer is configured", what, perm)
+	}
+	token := bearerFromContext(ctx)
+	if token == "" {
+		return status.Errorf(codes.Unauthenticated, "%s requires a bearer token carrying %s", what, perm)
+	}
+	granted, err := s.roleAuthorizer.Authorize(ctx, token, perm, "", "", "")
+	if err != nil {
+		return validatorGRPCStatus(err)
+	}
+	caller, ok := auth.SubjectFromContext(ctx)
+	if !ok || !caller.Authenticated || caller.ID == "" || granted == nil {
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s", what, perm)
+	}
+	if !s.samePrincipal(ctx, tenantID, caller, granted) {
+		return status.Errorf(codes.PermissionDenied, "%s requires the authenticated caller to hold %s: the bearer token names another principal", what, perm)
+	}
+	if tenantID == "" || granted.TenantID != tenantID || (caller.TenantID != "" && caller.TenantID != tenantID) {
+		return status.Errorf(codes.PermissionDenied, "%s requires %s in the target tenant", what, perm)
+	}
+	return nil
+}
+
+// samePrincipal reports whether the bearer token's principal is the
+// authenticated caller. The immutable user ID decides it: the subject strings
+// differ for one account across authenticators (a certificate caller is named
+// by its username, a session token by its email, a generated token by its
+// decimal user ID). A certificate caller carries no user ID, so its username
+// is resolved to one in the target tenant. When no user ID is known for both
+// sides, only equal subject strings match.
+func (s *IAMServer) samePrincipal(ctx context.Context, tenantID string, caller interfaces.Subject, granted *platformtoken.AuthorizedContext) bool {
+	callerUserID := caller.UserID
+	if callerUserID == 0 && caller.IDKind == interfaces.SubjectIDUsername && tenantID != "" && s.iamService != nil {
+		if user, err := s.iamService.GetUserByUsername(ctx, tenantID, caller.ID); err == nil && user != nil {
+			callerUserID = user.ID
+		}
+	}
+	if granted.UserID != 0 && callerUserID != 0 {
+		return granted.UserID == callerUserID
+	}
+	return granted.Subject == caller.ID
 }
 
 // SetCallerAccounts sets the resolver that maps the authenticated caller to
@@ -486,6 +581,21 @@ func (s *IAMServer) UpdateUser(ctx context.Context, req *iampb.UpdateUserRequest
 	userID, err := parseUserID("user_id", req.UserId)
 	if err != nil {
 		return nil, err
+	}
+	// Attributes are authorization data: writing them needs roles:assign
+	// exactly as naming roles does, checked before any write.
+	if len(req.GetRoles()) > 0 || len(req.GetAttributes()) > 0 {
+		if err := s.requireRoleAssign(ctx, req.TenantId); err != nil {
+			return nil, err
+		}
+	}
+	// A lifecycle write activates or deactivates the account: it needs the
+	// grant ApproveUser (users:enable) or reject (users:disable) needs, not
+	// users:update alone.
+	if req.GetLifecycle() != "" {
+		if err := s.requireLifecycleGrant(ctx, req.TenantId, req.GetLifecycle()); err != nil {
+			return nil, err
+		}
 	}
 
 	user := &iam.User{

@@ -515,6 +515,13 @@ type Server struct {
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
 
+	// operatorListenerCert is set by initializeCA when the listener serves an
+	// operator-provided certificate.
+	operatorListenerCert bool
+	// operatorListenerCAFile is the CA file the operator configured for that
+	// certificate, empty when none.
+	operatorListenerCAFile string
+
 	// clientTrustAnchors is the operator's security.tls_ca_file set, loaded
 	// once by initializeCA. The handshake and the client-certificate
 	// authenticators share it; nil when no tls_ca_file is configured.
