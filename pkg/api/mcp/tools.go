@@ -1801,35 +1801,6 @@ func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface
 	return marshalEntityResult(resp)
 }
 
-// executeKVCompareAndSwap is the conditional form of executePut: it names the
-// entity the same way, so it compares the record qrdb_put wrote.
-func (r *ToolRegistry) executeKVCompareAndSwap(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	entityType := getStringAlt(args, "entityType", "entity_type")
-	shardID, err := parseDecimalArg(args, "shard_id", false)
-	if err != nil {
-		return nil, err
-	}
-	expect, err := decodeConditionalArg(args, "expected")
-	if err != nil {
-		return nil, err
-	}
-	next, err := decodeConditionalArg(args, "next")
-	if err != nil {
-		return nil, err
-	}
-	resp, err := r.service.CompareAndSwap(ctx, &service.CompareAndSwapRequest{
-		EntityType: entityType,
-		ID:         getIDOrHashKey(entityType, args),
-		Expect:     expect,
-		Set:        next,
-		ShardID:    shardID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"swapped": resp.Applied}, nil
-}
-
 // executeKVPutIfAbsent is the conditional form of executePut.
 func (r *ToolRegistry) executeKVPutIfAbsent(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	entityType := getStringAlt(args, "entityType", "entity_type")
@@ -1851,15 +1822,6 @@ func (r *ToolRegistry) executeKVPutIfAbsent(ctx context.Context, args map[string
 		return nil, err
 	}
 	return map[string]interface{}{"stored": resp.Applied}, nil
-}
-
-// decodeConditionalArg decodes a base64 argument of the KV conditional tools.
-func decodeConditionalArg(args map[string]interface{}, name string) ([]byte, error) {
-	data, err := base64.StdEncoding.DecodeString(getString(args, name))
-	if err != nil {
-		return nil, &UserToolInvalidArgumentError{Arg: name, Err: err}
-	}
-	return data, nil
 }
 
 // decodePutData decodes the data argument of the KV put tools (qrdb_put and
