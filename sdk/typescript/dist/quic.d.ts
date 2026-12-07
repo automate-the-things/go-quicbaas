@@ -64,7 +64,6 @@ export declare class QuicClient implements Client {
     readonly ceremony: CeremonyClient;
     readonly cluster: any;
     readonly backups: any;
-    readonly seal: any;
     readonly sshKeys: any;
     readonly ssh: any;
     constructor(endpoint: string, _config?: ClientConfig);
