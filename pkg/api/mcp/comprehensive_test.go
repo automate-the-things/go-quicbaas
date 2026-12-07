@@ -147,6 +147,10 @@ func (m *mockService) BatchDelete(ctx context.Context, req *service.BatchDeleteR
 	return nil, nil
 }
 
+func (m *mockService) BatchExecute(ctx context.Context, req *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+	return nil, nil
+}
+
 // Transaction Operations (not implemented).
 func (m *mockService) Transaction(ctx context.Context, req *service.TransactionRequest) (*service.TransactionResponse, error) {
 	return nil, nil
@@ -506,6 +510,8 @@ func (m *mockService) Attestation() service.AttestationService {
 func (m *mockService) Registry() service.RegistryService {
 	return m.registrySvc
 }
+
+func (m *mockService) TrustedCA() service.TrustedCAService { return nil }
 
 func (m *mockService) PIV() service.PIVService {
 	return m.pivSvc
