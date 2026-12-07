@@ -230,6 +230,30 @@ var grpcRequestPermissions = map[string]func(req interface{}) ([]methodPermissio
 		}
 		return nil, nil
 	},
+	// An update that names roles replaces the user's role set, which is a
+	// role assignment, so it also needs roles:assign. The handler refuses any
+	// tenant but the caller's (requireCallerTenant), so the table's tenant
+	// rule holds.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": func(req interface{}) ([]methodPermission, error) {
+		r, ok := req.(*iampb.UpdateUserRequest)
+		if !ok {
+			return nil, fmt.Errorf("unexpected request type %T for UpdateUser", req)
+		}
+		// Attributes carry authorization data (go-qrdb's
+		// AuthorizeRoleAssignmentWrite gates attribute writes on roles:assign
+		// too), so an attributes-only update needs it as well.
+		var perms []methodPermission
+		if len(r.GetRoles()) > 0 || len(r.GetAttributes()) > 0 {
+			perms = append(perms, methodPermission{"roles", "assign"})
+		}
+		// A lifecycle write activates or deactivates the account, which REST
+		// gates on users:enable (approve) and users:disable (reject); without
+		// this, users:update alone would reach the ApproveUser storage path.
+		if lc := r.GetLifecycle(); lc != "" {
+			perms = append(perms, lifecyclePermission(lc))
+		}
+		return perms, nil
+	},
 	// A provider that provisions users on first login, links a federated
 	// login to an existing account, or grants default roles to the users it
 	// provisions hands out role membership, so setting any of those also
@@ -394,8 +418,8 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// CancelDeletion and GetDeletionStatus stay unmapped as well: each handler
 	// looks its object up by ID with no tenant check, so a grant would let a
 	// caller reach another tenant's record.
-	// AssignRole, RevokeRole and UpdateUser stay unmapped too, pending a
-	// separate change that gates role assignment on each of them.
+	// AssignRole and RevokeRole stay unmapped pending the owner's ruling on
+	// their grant.
 	// Mirrors REST POST /api/v1/iam/users/{user_id}/approve (users:enable).
 	"/quicbaas.iam.v1.IAMService/ApproveUser": {"users", "enable"},
 	// Mirrors QRDBService CreateUser (users:create). A request naming roles
@@ -450,7 +474,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.iam.v1.IAMService/UpdateTenant": {"tenants", "create"},
 	"/quicbaas.iam.v1.IAMService/DeleteTenant": {"tenants", "delete"},
 
-	// ---- IAMService apps, policies, impersonation, gdpr ----
+	// ---- IAMService apps, policies, impersonation, gdpr, UpdateUser ----
 	//
 	// By owner ruling each takes exactly its REST route's grant
 	// (pkg/api/rest/routes_permissions_generated.go), nothing wider. Paths
@@ -498,6 +522,11 @@ var grpcMethodPermissions = map[string]methodPermission{
 
 	// Mirrors REST POST .../users/{user_id}/gdpr/deletion (tenants:create).
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+
+	// Mirrors REST PUT .../users/{user_id} (tenants:create). A request naming
+	// roles or attributes also takes roles:assign, a lifecycle write
+	// users:enable or users:disable (grpcRequestPermissions).
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.FederationService: providers and account links ----
 	//
