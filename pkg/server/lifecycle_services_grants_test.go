@@ -442,3 +442,45 @@ func TestServiceGrantCA_UnsupportedCAKeyIsRefusedAtConfiguration(t *testing.T) {
 		t.Fatalf("RetainServiceGrantCA: err = %v, want ServiceGrantCAKeyError", err)
 	}
 }
+
+func TestServiceGrantCA_UpdateCARefusesAnUnsupportedKey(t *testing.T) {
+	kv := kvstore.NewMemory()
+	guard := &rolloutGuard{kv: kv}
+	prior := xkmsca.New(t, "service grants prior "+t.Name())
+	srv := grantsRestartServer(t, prior, guard, kv)
+	mldsa := &unsupportedKeyCA{TrustedCA: xkmsca.New(t, "service grants mldsa "+t.Name())}
+	var keyErr *ServiceGrantCAKeyError
+	if err := srv.UpdateCA(mldsa); !errors.As(err, &keyErr) {
+		t.Fatalf("UpdateCA: err = %v, want ServiceGrantCAKeyError", err)
+	}
+	if got := srv.serviceGrantCA(); got != prior {
+		t.Fatalf("serviceGrantCA after a refused UpdateCA = %T; want the prior CA", got)
+	}
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	if err != nil {
+		t.Fatalf("secrets.NewManager: %v", err)
+	}
+	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
+	if _, err := id.Grant(context.Background(), serviceplanetest.Manifest("acme", "web"), ""); err != nil {
+		t.Fatalf("Grant after a refused UpdateCA: %v", err)
+	}
+	if mldsa.signs != 0 {
+		t.Fatalf("the refused CA signed %d CSRs", mldsa.signs)
+	}
+
+	// A node whose service grants were never built adopts any CA.
+	plain := grantsTestServer(t)
+	plain.xkmsCA = prior
+	adapter, err := newCAServiceAdapter(prior)
+	if err != nil {
+		t.Fatalf("newCAServiceAdapter: %v", err)
+	}
+	plain.caAdapter = adapter
+	plain.caWired.Store(true)
+	if err := plain.UpdateCA(mldsa); err != nil {
+		t.Fatalf("UpdateCA on a node without service grants: %v", err)
+	}
+	if got := plain.serviceGrantCA(); got != mldsa {
+		t.Fatalf("serviceGrantCA = %T; want the adopted CA", got)
+	}
+}
