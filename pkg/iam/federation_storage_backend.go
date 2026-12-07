@@ -709,7 +709,9 @@ func (s *BackendFederationStorage) DeleteOrphanLinkIndexes(ctx context.Context, 
 		} else if !dberrors.IsNotFound(err) {
 			return err
 		}
-		s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw)
+		if _, err := s.deleteExternalIndexIfOwned(ctx, entry.key, entry.raw); err != nil {
+			return err
+		}
 	}
 	return nil
 }
