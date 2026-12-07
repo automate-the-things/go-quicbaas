@@ -645,8 +645,13 @@ func (h *vectorHandler) handleGetIndexProgress(ctx context.Context, req interfac
 			"invalid request type, expected *vector.GetIndexProgressRequest")
 	}
 
-	reqURL := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/namespaces/" +
-		url.PathEscape(sdkReq.Namespace) + "/index/progress?operation_id=" + url.QueryEscape(sdkReq.OperationID)
+	// Either selector finds the job: the operation ID, the namespace for
+	// its latest rebuild, or both.
+	path := "/api/v1/vector/index/progress"
+	if sdkReq.Namespace != "" {
+		path = "/api/v1/vector/namespaces/" + url.PathEscape(sdkReq.Namespace) + "/index/progress"
+	}
+	reqURL := h.transport.baseURL + h.transport.basePath + path + progressQuery(sdkReq.OperationID, "")
 
 	resp, err := h.doRequest(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -657,7 +662,7 @@ func (h *vectorHandler) handleGetIndexProgress(ctx context.Context, req interfac
 
 	return &vector.GetIndexProgressResponse{
 		OperationID:          getString(respMap, "operation_id"),
-		Namespace:            sdkReq.Namespace,
+		Namespace:            getString(respMap, "namespace"),
 		Status:               getString(respMap, "status"),
 		PercentComplete:      vectorGetFloat32(respMap, "percent_complete"),
 		VectorsIndexed:       vectorGetInt64(respMap, "vectors_indexed"),
@@ -708,8 +713,8 @@ func (h *vectorHandler) handleGetCompactionProgress(ctx context.Context, req int
 			"invalid request type, expected *vector.GetCompactionProgressRequest")
 	}
 
-	reqURL := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/admin/compact/progress?operation_id=" +
-		url.QueryEscape(sdkReq.OperationID)
+	reqURL := h.transport.baseURL + h.transport.basePath + "/api/v1/vector/admin/compact/progress" +
+		progressQuery(sdkReq.OperationID, sdkReq.Namespace)
 
 	resp, err := h.doRequest(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
@@ -720,7 +725,7 @@ func (h *vectorHandler) handleGetCompactionProgress(ctx context.Context, req int
 
 	return &vector.GetCompactionProgressResponse{
 		OperationID:         getString(respMap, "operation_id"),
-		Namespace:           sdkReq.Namespace,
+		Namespace:           getString(respMap, "namespace"),
 		Status:              getString(respMap, "status"),
 		PercentComplete:     vectorGetFloat32(respMap, "percent_complete"),
 		BytesCompacted:      vectorGetInt64(respMap, "bytes_compacted"),
@@ -729,6 +734,22 @@ func (h *vectorHandler) handleGetCompactionProgress(ctx context.Context, req int
 		ElapsedTimeMs:       vectorGetInt64(respMap, "elapsed_time_ms"),
 		Timestamp:           vectorGetTime(respMap, "timestamp"),
 	}, nil
+}
+
+// progressQuery builds the query of a progress poll with each selector that
+// is set; it is empty when neither is.
+func progressQuery(operationID, namespace string) string {
+	q := url.Values{}
+	if operationID != "" {
+		q.Set("operation_id", operationID)
+	}
+	if namespace != "" {
+		q.Set("namespace", namespace)
+	}
+	if len(q) == 0 {
+		return ""
+	}
+	return "?" + q.Encode()
 }
 
 // handleListVectors handles List requests.
