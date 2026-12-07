@@ -535,8 +535,7 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update provider
-	// Written only over the provider the grants above were decided on.
-	if err := iam.UpdateProviderFrom(ctx, mgr, existing, &updated); err != nil {
+	if err := mgr.UpdateProvider(ctx, &updated); err != nil {
 		h.server.handleServiceError(w, r, err)
 		return
 	}
