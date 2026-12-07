@@ -99,7 +99,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), grantEnforcedRequest(method), info, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))
 			assert.NotEqual(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message(),
@@ -199,12 +199,12 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 	})
 
 	t.Run("link-enabled provider with allow_linking is passed on", func(t *testing.T) {
-		srv, mgr := newTestFederationServer(t)
-		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
-		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), issuerChange(true))
+		// allow_linking also takes roles:assign, and re-pointing a
+		// link-enabled provider takes it too.
+		saved, err := runProviderUpdate(t, stored(true), false,
+			[]string{"tenants:create", "federation_linking:manage", "roles:assign"}, issuerChange(true))
 		require.NoError(t, err)
-		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+		require.NotNil(t, saved, "the update must reach the manager")
 	})
 
 	t.Run("provider with linking off is updated", func(t *testing.T) {
@@ -217,13 +217,12 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 	})
 
 	t.Run("change outside the identity source is updated", func(t *testing.T) {
-		srv, mgr := newTestFederationServer(t)
-		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
-		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		_, err := srv.UpdateProvider(callerContext("t1"), &iampb.UpdateProviderRequest{
-			TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
-		})
+		saved, err := runProviderUpdate(t, stored(true), false,
+			[]string{"tenants:create", "roles:assign"}, &iampb.UpdateProviderRequest{
+				TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
+			})
 		require.NoError(t, err)
+		require.NotNil(t, saved, "the update must reach the manager")
 	})
 }
 
