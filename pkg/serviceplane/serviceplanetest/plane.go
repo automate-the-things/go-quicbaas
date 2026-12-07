@@ -301,13 +301,20 @@ func (g *guard) Delete(ctx context.Context, key string, held []byte) (bool, erro
 // builds one with the stand-in roller.
 func (r *Runtime) Plane(t testing.TB) *serviceplane.Plane {
 	t.Helper()
+	return r.PlaneOn(t, r.Launcher)
+}
+
+// PlaneOn builds a plane as Plane does, launching through launcher instead
+// of the stub, so a node's own launcher runs behind the real deploy path.
+func (r *Runtime) PlaneOn(t testing.TB, launcher serviceplane.Launcher) *serviceplane.Plane {
+	t.Helper()
 	kv := kvstore.NewMemory()
 	store, err := serviceplane.NewStore(&guard{kv: kv, land: r.landWrite}, kv)
 	if err != nil {
 		t.Fatal(err)
 	}
 	plane, err := serviceplane.NewPlane(serviceplane.Config{
-		Store: store, Verifier: r.Verifier, Launcher: r.Launcher, Grants: r.Grants,
+		Store: store, Verifier: r.Verifier, Launcher: launcher, Grants: r.Grants,
 		Now: r.Now,
 	})
 	if err != nil {
