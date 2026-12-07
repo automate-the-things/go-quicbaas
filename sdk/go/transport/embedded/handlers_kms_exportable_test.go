@@ -49,19 +49,18 @@ func TestEmbeddedKMS_ImportKey_CarriesExportable(t *testing.T) {
 	client, kms := newExportableClient(t)
 	for _, exportable := range []bool{true, false} {
 		resp, err := client.ImportKey(context.Background(), &kmsclient.ImportKeyRequest{
-			KeyMaterial:   []byte("material"),
-			WrappingKeyID: "kek",
-			Name:          "imported",
-			Algorithm:     kmsclient.AlgorithmAES256GCM,
-			Usage:         []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt},
-			Exportable:    exportable,
+			KeyMaterial: []byte("material"),
+			Name:        "imported",
+			Algorithm:   kmsclient.AlgorithmAES256GCM,
+			Usage:       []kmsclient.KeyUsage{kmsclient.KeyUsageEncrypt},
+			Exportable:  exportable,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "imported", resp.KeyID)
 		got := kms.imports[len(kms.imports)-1]
 		require.NotNil(t, got.KeyAttributes)
 		assert.Equal(t, exportable, got.KeyAttributes.Exportable)
-		assert.Equal(t, "kek", got.WrappingKeyID)
+		assert.Empty(t, got.WrappingKeyID)
 		assert.Equal(t, []service.KeyUsage{service.KeyUsageEncrypt}, got.Usage)
 	}
 }
