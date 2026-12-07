@@ -18,6 +18,8 @@ import (
 	"errors"
 	"testing"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -58,6 +60,26 @@ func TestSSHSealedBackend_NoBarrier(t *testing.T) {
 	assert.Nil(t, backend)
 	var notSealed *SSHStoreNotSealedError
 	require.ErrorAs(t, err, &notSealed)
+}
+
+func TestSSHStoresOver_RoundTrip(t *testing.T) {
+	ctx := context.Background()
+	sealed, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+
+	stores, err := sshStoresOver(sealed)
+	require.NoError(t, err)
+	client, err := xkmsssh.NewEmbedded(xkmsssh.EmbeddedOptions{Stores: stores})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	key, err := client.Keys().Generate(ctx, xkmsssh.GenerateRequest{
+		Scope: "user", Owner: "alice", Name: "fleet-deploy", Algorithm: "ed25519",
+	})
+	require.NoError(t, err)
+	got, err := client.Keys().Get(ctx, xkmsssh.GetKeyRequest{Scope: "user", Owner: "alice", Name: "fleet-deploy"})
+	require.NoError(t, err)
+	assert.Equal(t, key.PublicKey, got.PublicKey)
 }
 
 func TestResolveSSHKeyProvider_UnknownBackend(t *testing.T) {
