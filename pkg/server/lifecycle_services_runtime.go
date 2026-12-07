@@ -37,6 +37,9 @@ type serviceContainers interface {
 	Run(ctx context.Context, spec *orchestration.ContainerSpec) (string, error)
 	Stop(ctx context.Context, containerID string) error
 	Remove(ctx context.Context, containerID string) error
+	// IsRunning reports whether the container runs; a container that is
+	// gone answers orchestration.ErrContainerNotFound.
+	IsRunning(ctx context.Context, containerID string) (bool, error)
 }
 
 // newServiceContainers builds the engine the configured launcher runs
@@ -316,6 +319,12 @@ func (e *ServiceNodeUnreachableError) Error() string {
 	return fmt.Sprintf("service %s/%s: owning node agent %q is not reachable from node %q", e.Tenant, e.Name, e.Node, e.Local)
 }
 
+// Is matches serviceplane.ErrNodeUnreachable, so the plane's recovery
+// leaves a service another node owns to that node.
+func (e *ServiceNodeUnreachableError) Is(target error) bool {
+	return target == serviceplane.ErrNodeUnreachable
+}
+
 // owner answers the engine of the agent that owns svc, recording this
 // launcher's node on a service not yet placed when place is set.
 func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (serviceContainers, error) {
@@ -506,6 +515,23 @@ func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service)
 		return nil
 	}
 	return os.RemoveAll(l.credentialDir(svc))
+}
+
+// Running reports whether svc's active instance still runs on this
+// launcher's engine: a container that has exited, or is gone, answers
+// false. A service owned by another node agent, or by none, is refused
+// with ServiceNodeUnreachableError (matching
+// serviceplane.ErrNodeUnreachable), never reported exited.
+func (l *containerLauncher) Running(ctx context.Context, svc *serviceplane.Service) (bool, error) {
+	engine, err := l.owner(svc, false)
+	if err != nil {
+		return false, err
+	}
+	running, err := engine.IsRunning(ctx, serviceContainerName(svc))
+	if errors.Is(err, orchestration.ErrContainerNotFound) {
+		return false, nil
+	}
+	return running, err
 }
 
 func ignoreContainerNotFound(err error) error {

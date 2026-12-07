@@ -445,6 +445,11 @@ func (p *Plane) Recover(ctx context.Context) ([]*Service, error) {
 		}
 		out = append(out, got)
 	}
+	// A running record whose instance has exited is halted here, before
+	// RenewNames refreshes its name, so discovery stops advertising it.
+	halted, herrs := p.reconcileRunning(ctx, all)
+	out = append(out, halted...)
+	errs = append(errs, herrs...)
 	return out, errors.Join(errs...)
 }
 
@@ -511,6 +516,85 @@ var renewed = []GrantKind{GrantIdentity, GrantCertificate, GrantRBAC, GrantName}
 // credentials (the SVID, its key and the TLS leaf) to a running instance.
 type CredentialRefresher interface {
 	Refresh(ctx context.Context, svc *Service) error
+}
+
+// RunningChecker is an optional Launcher capability: Running reports
+// whether a running service's active instance is still running on its
+// owning node agent. Recover asks it for every running record and marks
+// the record halted when the instance has exited, so RenewNames stops
+// advertising it. An error is not an answer: a record whose instance
+// cannot be inspected (its owning agent unreachable) is never marked
+// halted. A launcher that is not the owning agent answers an error that
+// matches ErrNodeUnreachable; Recover leaves that record to its owner
+// without reporting it.
+type RunningChecker interface {
+	Running(ctx context.Context, svc *Service) (bool, error)
+}
+
+// ErrNodeUnreachable marks a launcher call for an instance whose owning
+// node agent this launcher cannot reach.
+var ErrNodeUnreachable = errors.New("serviceplane: owning node agent not reachable")
+
+// exitedReason is the halt reason Recover records for an instance found
+// exited on its owning agent.
+const exitedReason = "the instance exited on its node"
+
+// reconcileRunning marks halted each running record whose active instance
+// the launcher reports exited. It skips records the launcher cannot
+// inspect, and records that changed since they were listed.
+func (p *Plane) reconcileRunning(ctx context.Context, all []*Service) ([]*Service, []error) {
+	checker, ok := p.launcher.(RunningChecker)
+	if !ok {
+		return nil, nil
+	}
+	var out []*Service
+	var errs []error
+	for _, svc := range all {
+		if svc.State != StateRunning {
+			continue
+		}
+		running, err := checker.Running(ctx, svc)
+		if err != nil {
+			if !errors.Is(err, ErrNodeUnreachable) {
+				errs = append(errs, fmt.Errorf("check %s/%s: %w", svc.Tenant, svc.Name, err))
+			}
+			continue
+		}
+		if running {
+			continue
+		}
+		got, err := p.haltExited(ctx, svc)
+		if err != nil {
+			if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
+				continue
+			}
+			errs = append(errs, err)
+			continue
+		}
+		out = append(out, got)
+	}
+	return out, errs
+}
+
+// haltExited marks seen halted, provided the stored record is still the
+// running record Recover inspected: a verb that settled in between (a
+// restart, a switch) has launched another instance, which was not the one
+// found exited.
+func (p *Plane) haltExited(ctx context.Context, seen *Service) (*Service, error) {
+	cur, err := p.store.load(ctx, "halt", seen.Tenant, seen.Name)
+	if err != nil {
+		return nil, err
+	}
+	if cur.svc.State != StateRunning || !cur.svc.UpdatedAt.Equal(seen.UpdatedAt) || cur.svc.Slot != seen.Slot {
+		return nil, ErrConflict
+	}
+	next := *cur.svc
+	next.State, next.Verb, next.Reason, next.UpdatedAt = StateHalted, "", exitedReason, p.now()
+	st, err := p.store.swap(ctx, "halt", cur, &next)
+	if err != nil {
+		return nil, err
+	}
+	return st.svc, nil
 }
 
 // renew renews svc's held grants before they expire, delivers renewed

@@ -29,6 +29,11 @@ type fakeServiceContainers struct {
 	stopped []string
 	removed []string
 	missing bool
+	// exited makes IsRunning report the container stopped; inspectErr
+	// is its error.
+	exited     bool
+	inspectErr error
+	inspected  []string
 }
 
 func (f *fakeServiceContainers) notFound(id string) error {
@@ -56,6 +61,14 @@ func (f *fakeServiceContainers) Stop(_ context.Context, id string) error {
 func (f *fakeServiceContainers) Remove(_ context.Context, id string) error {
 	f.removed = append(f.removed, id)
 	return f.notFound(id)
+}
+
+func (f *fakeServiceContainers) IsRunning(_ context.Context, id string) (bool, error) {
+	f.inspected = append(f.inspected, id)
+	if err := f.notFound(id); err != nil {
+		return false, err
+	}
+	return !f.exited, f.inspectErr
 }
 
 func useFakeServiceContainers(t *testing.T) *fakeServiceContainers {
@@ -336,6 +349,49 @@ func TestContainerLauncher_OwningAgent(t *testing.T) {
 	}
 	if len(fake.stopped) != 0 || len(fake.runs) != 1 {
 		t.Fatalf("engine touched by a refused verb: runs %d stops %v", len(fake.runs), fake.stopped)
+	}
+}
+
+func TestContainerLauncher_RecoverRunningCheck(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{}
+	l := testLauncher(t, fake)
+	var _ serviceplane.RunningChecker = l
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Node: testServiceNode}
+
+	if running, err := l.Running(ctx, svc); err != nil || !running {
+		t.Fatalf("Running of a live container = %v, %v", running, err)
+	}
+	if len(fake.inspected) != 1 || fake.inspected[0] != serviceContainerName(svc) {
+		t.Fatalf("inspected %v, want the service's container", fake.inspected)
+	}
+	fake.exited = true
+	if running, err := l.Running(ctx, svc); err != nil || running {
+		t.Fatalf("Running of an exited container = %v, %v, want false", running, err)
+	}
+	fake.exited, fake.missing = false, true
+	if running, err := l.Running(ctx, svc); err != nil || running {
+		t.Fatalf("Running of a removed container = %v, %v, want false", running, err)
+	}
+	fake.missing, fake.inspectErr = false, errors.New("engine down")
+	if _, err := l.Running(ctx, svc); err == nil || errors.Is(err, serviceplane.ErrNodeUnreachable) {
+		t.Fatalf("Running with the engine down = %v, want its error", err)
+	}
+
+	// Another node's service, or an unplaced one, is never reported
+	// exited: the error matches the plane's unreachable sentinel.
+	fake.inspectErr, fake.inspected = nil, nil
+	for _, node := range []string{"node-b", ""} {
+		remote := *svc
+		remote.Node = node
+		running, err := l.Running(ctx, &remote)
+		var unreachable *ServiceNodeUnreachableError
+		if !errors.As(err, &unreachable) || !errors.Is(err, serviceplane.ErrNodeUnreachable) || running {
+			t.Fatalf("Running on node %q = %v, %v, want unreachable", node, running, err)
+		}
+	}
+	if len(fake.inspected) != 0 {
+		t.Fatalf("engine inspected %v for a service it does not own", fake.inspected)
 	}
 }
 
