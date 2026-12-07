@@ -51,10 +51,10 @@
  *  - Usage dialog:      aria-label="Account usage" + "Close"          (lines 892, 934)
  *
  * REST endpoints:
- *  GET    /api/v1/agent-accounts?tenant_id=system        → {accounts: [...]}
- *  DELETE /api/v1/agent-accounts/{id}?tenant_id=system
- *  POST   /api/v1/projects {tenant_id: system, name}       → 201 {project: {id}}
- *  DELETE /api/v1/projects/{id}?tenant_id=system
+ *  GET    /api/v1/agent-accounts?tenant_id=<factory tenant>        → {accounts: [...]}
+ *  DELETE /api/v1/agent-accounts/{id}?tenant_id=<factory tenant>
+ *  POST   /api/v1/projects {tenant_id: <factory tenant>, name}       → 201 {project: {id}}
+ *  DELETE /api/v1/projects/{id}?tenant_id=<factory tenant>
  *
  * Cleanup (afterAll) deletes both accounts, then the project.
  *
@@ -62,9 +62,13 @@
  */
 
 import { test, expect, type Page, type Locator } from '@playwright/test';
-import { SYSTEM_TENANT_ID, serverBase, authFetch } from './fixtures/_http.ts';
+import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
+import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
 
-test.use({ ignoreHTTPSErrors: true });
+// Agent accounts and projects are tenant-only: the system tenant is refused
+// them (403), so the spec acts as the factory tenant's admin global-setup
+// provisions, in that tenant.
+test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
 // ---------------------------------------------------------------------------
 // Navigation helper
@@ -84,7 +88,8 @@ async function gotoAccounts(page: Page, hash = '#/accounts'): Promise<void> {
 const TS = Date.now();
 const ACCOUNT_NAME = `e2e-acct-${TS}`;
 const PLACEHOLDER_TOKEN = 'e2e-placeholder-not-a-credential';
-const LIST_URL = `${serverBase()}/api/v1/agent-accounts?tenant_id=${SYSTEM_TENANT_ID}`;
+const listURL = (): string =>
+  `${serverBase()}/api/v1/agent-accounts?tenant_id=${encodeURIComponent(factoryTenantID())}`;
 // The second account; it must not contain ACCOUNT_NAME, so test 4's search
 // still matches exactly one card.
 const ALT_NAME = `e2e-acct-alt-${TS}`;
@@ -104,7 +109,7 @@ let refused = false;
 
 async function probeAccounts(): Promise<boolean> {
   if (gated !== null) return gated;
-  const resp = await authFetch(LIST_URL);
+  const resp = await factoryAuthFetch(listURL());
   if (resp.status === 503) {
     gated = true;
   } else if (resp.ok) {
@@ -182,10 +187,10 @@ test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete
 
   test.beforeAll(async () => {
     if (await probeAccounts()) return;
-    const resp = await authFetch(`${serverBase()}/api/v1/projects`, {
+    const resp = await factoryAuthFetch(`${serverBase()}/api/v1/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tenant_id: SYSTEM_TENANT_ID, name: PROJECT_NAME }),
+      body: JSON.stringify({ tenant_id: factoryTenantID(), name: PROJECT_NAME }),
     });
     const text = await resp.text();
     expect(resp.status, `POST /api/v1/projects: ${text}`).toBe(201);
@@ -196,13 +201,13 @@ test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete
 
   test.afterAll(async () => {
     try {
-      const resp = await authFetch(LIST_URL);
+      const resp = await factoryAuthFetch(listURL());
       if (resp.ok) {
         const body = (await resp.json()) as { accounts?: Array<{ id: string; display_name?: string }> };
         for (const acct of body.accounts ?? []) {
           if (acct.display_name !== ACCOUNT_NAME && acct.display_name !== ALT_NAME) continue;
-          const del = await authFetch(
-            `${serverBase()}/api/v1/agent-accounts/${encodeURIComponent(acct.id)}?tenant_id=${SYSTEM_TENANT_ID}`,
+          const del = await factoryAuthFetch(
+            `${serverBase()}/api/v1/agent-accounts/${encodeURIComponent(acct.id)}?tenant_id=${factoryTenantID()}`,
             { method: 'DELETE' },
           );
           if (!del.ok && del.status !== 404) {
@@ -215,8 +220,8 @@ test.describe.serial('Orchestrator > Accounts — create, narrow, revoke, delete
     }
     if (projectID === '') return;
     try {
-      const del = await authFetch(
-        `${serverBase()}/api/v1/projects/${encodeURIComponent(projectID)}?tenant_id=${SYSTEM_TENANT_ID}`,
+      const del = await factoryAuthFetch(
+        `${serverBase()}/api/v1/projects/${encodeURIComponent(projectID)}?tenant_id=${factoryTenantID()}`,
         { method: 'DELETE' },
       );
       if (!del.ok && del.status !== 404) {
