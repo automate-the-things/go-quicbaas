@@ -1309,8 +1309,8 @@ func TestEnsureHNSWIndex_ScanError(t *testing.T) {
 		return nil, errors.New("scan failed")
 	}
 	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
-	require.NoError(t, err)
-	assert.NotNil(t, index)
+	require.Error(t, err)
+	assert.Nil(t, index)
 }
 
 func TestEnsureHNSWIndex_InsertError(t *testing.T) {
@@ -1329,8 +1329,8 @@ func TestEnsureHNSWIndex_InsertError(t *testing.T) {
 	failIndex.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
 	svc.indexFactory = newVecMockVectorIndexFactory(failIndex)
 	index, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
-	require.NoError(t, err)
-	assert.NotNil(t, index)
+	require.Error(t, err)
+	assert.Nil(t, index)
 }
 
 func TestEnsureHNSWIndex_ConcurrentCreation(t *testing.T) {
@@ -1406,6 +1406,136 @@ func TestLoadNamespaces_FactoryCreateError(t *testing.T) {
 	svc, err := NewVectorService(storage, logger, WithVectorIndexFactory(factory))
 	require.NoError(t, err)
 	assert.Len(t, svc.(*vectorService).indexes, 1)
+}
+
+// TestLoadNamespaces_IndexUsesNamespaceMetric pins that an index built at
+// startup for a namespace returned by ListNamespaces uses that namespace's
+// stored metric, and that ensureIndex (the path SearchSimilar takes) returns
+// that startup index rather than building another one.
+func TestLoadNamespaces_IndexUsesNamespaceMetric(t *testing.T) {
+	storage := newVecMockStorage()
+	logger := newVecTestLogger()
+
+	storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+		return []interfaces.VectorNamespaceInfo{
+			{Name: "ns-cos", Dimension: 3, DistanceMetric: "COSINE"},
+			{Name: "ns-cos-lower", Dimension: 3, DistanceMetric: "cosine"},
+			{Name: "ns-dot", Dimension: 3, DistanceMetric: "DOT_PRODUCT"},
+			{Name: "ns-l2", Dimension: 3, DistanceMetric: "L2"},
+			{Name: "ns-empty", Dimension: 3, DistanceMetric: ""},
+		}, nil
+	}
+
+	metricOf := map[interfaces.VectorIndex]string{}
+	calls := 0
+	factory := &vecMockVectorIndexFactory{
+		createFn: func(config *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+			calls++
+			idx := newVecMockVectorIndex()
+			metricOf[idx] = config.DistanceMetric
+			return idx, nil
+		},
+	}
+
+	svc, err := NewVectorService(storage, logger, WithVectorIndexFactory(factory))
+	require.NoError(t, err)
+	vs := svc.(*vectorService)
+	require.Len(t, vs.indexes, 5)
+	require.Equal(t, 5, calls)
+
+	want := map[string]string{
+		"ns-cos":       "cosine",
+		"ns-cos-lower": "cosine",
+		"ns-dot":       "dot_product",
+		"ns-l2":        "l2",
+		"ns-empty":     "l2",
+	}
+	for ns, metric := range want {
+		t.Run(ns, func(t *testing.T) {
+			idx, ok := vs.indexes[ns]
+			require.True(t, ok, "no startup index for %s", ns)
+			assert.Equal(t, metric, metricOf[idx])
+		})
+	}
+
+	got, err := vs.ensureIndex(tenantctx.WithSystem(context.Background()), "ns-dot")
+	require.NoError(t, err)
+	assert.Same(t, vs.indexes["ns-dot"], got)
+	assert.Equal(t, "dot_product", metricOf[got])
+	assert.Equal(t, 5, calls, "ensureIndex must reuse the startup index")
+}
+
+func TestIndexDistanceMetric(t *testing.T) {
+	for _, tc := range []struct{ stored, want string }{
+		{"COSINE", "cosine"},
+		{"cosine", "cosine"},
+		{"DOT_PRODUCT", "dot_product"},
+		{"dot_product", "dot_product"},
+		{"MANHATTAN", "manhattan"},
+		{"manhattan", "manhattan"},
+		{"L2", "l2"},
+		{"l2", "l2"},
+		{"", "l2"},
+		{"unknown", "l2"},
+	} {
+		assert.Equal(t, tc.want, indexDistanceMetric(tc.stored), "stored %q", tc.stored)
+	}
+}
+
+func TestLoadNamespaces_PopulatesIndexFromStorage(t *testing.T) {
+	newStorage := func(scanErr error) (*vecMockStorage, *[]string) {
+		storage := newVecMockStorage()
+		storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+			return []interfaces.VectorNamespaceInfo{{Name: "ns-a", Dimension: 3, DistanceMetric: "COSINE"}}, nil
+		}
+		scanned := &[]string{}
+		storage.scanNamespaceFn = func(_ context.Context, namespace string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			*scanned = append(*scanned, namespace)
+			if scanErr != nil {
+				return nil, scanErr
+			}
+			return []*interfaces.VectorValue{
+				{ID: 1, Embedding: []float32{1, 0, 0}},
+				{ID: 2, Embedding: []float32{0, 1, 0}},
+			}, nil
+		}
+		return storage, scanned
+	}
+
+	t.Run("stored vectors are inserted", func(t *testing.T) {
+		storage, scanned := newStorage(nil)
+		mockIndex := newVecMockVectorIndex()
+		var inserted []uint64
+		mockIndex.insertFn = func(id uint64, _ []float32) error {
+			inserted = append(inserted, id)
+			return nil
+		}
+		svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorIndexFactory(newVecMockVectorIndexFactory(mockIndex)))
+		require.NoError(t, err)
+		vs := svc.(*vectorService)
+
+		assert.ElementsMatch(t, []uint64{1, 2}, inserted)
+		assert.Equal(t, []string{"ns-a"}, *scanned)
+
+		index, err := vs.ensureIndex(tenantctx.WithSystem(context.Background()), "ns-a")
+		require.NoError(t, err)
+		assert.Same(t, mockIndex, index)
+		assert.Equal(t, []string{"ns-a"}, *scanned, "a cached index is not scanned again")
+	})
+
+	t.Run("scan failure publishes no index", func(t *testing.T) {
+		storage, scanned := newStorage(errors.New("scan failed"))
+		mockIndex := newVecMockVectorIndex()
+		svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorIndexFactory(newVecMockVectorIndexFactory(mockIndex)))
+		require.NoError(t, err)
+		vs := svc.(*vectorService)
+
+		assert.Equal(t, []string{"ns-a"}, *scanned)
+		vs.indexMu.RLock()
+		_, ok := vs.indexes["ns-a"]
+		vs.indexMu.RUnlock()
+		assert.False(t, ok)
+	})
 }
 
 func TestCreateNamespace_SDKSuccess(t *testing.T) {
@@ -1754,13 +1884,38 @@ func TestSearchSimilar_SearchError_NonEmptyIndex(t *testing.T) {
 }
 
 func TestSearchSimilar_NoIndex_ReturnsEmpty(t *testing.T) {
+	// Without an index factory the index cannot be loaded: that is an
+	// internal failure, not an empty namespace.
 	svc, _, _, _ := newVecSvcWithSDK(t, "other-ns", 3)
 	svc.indexFactory = nil
-	resp, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
+	svc.indexMu.Lock()
+	delete(svc.indexes, "other-ns")
+	svc.indexMu.Unlock()
+	_, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
 		Namespace: "other-ns", QueryVector: []float32{1, 2, 3}, K: 5,
 	})
-	require.NoError(t, err)
-	assert.Empty(t, resp.Results)
+	require.Error(t, err)
+	var qbErr *qbErrors.QBError
+	require.True(t, errors.As(err, &qbErr))
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+}
+
+func TestSearchSimilar_IndexLoadFailureIsAnError(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	svc.indexMu.Lock()
+	delete(svc.indexes, "test-ns")
+	svc.indexMu.Unlock()
+	storage.scanNamespaceFn = func(_ context.Context, _ string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, errors.New("scan error")
+	}
+	resp, err := svc.SearchSimilar(tenantctx.WithSystem(context.Background()), &SearchSimilarRequest{
+		Namespace: "test-ns", QueryVector: []float32{1, 2, 3}, K: 5,
+	})
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var qbErr *qbErrors.QBError
+	require.True(t, errors.As(err, &qbErr))
+	assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
 }
 
 func TestSearchSimilar_GetVectorError(t *testing.T) {
@@ -1917,6 +2072,60 @@ func TestPerformIndexRebuild_ScanError(t *testing.T) {
 
 	err := svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "j6", "test-ns", nil)
 	require.Error(t, err)
+}
+
+func TestPerformIndexRebuild_RequestsEmbeddingsAndKeepsOldIndexOnFailure(t *testing.T) {
+	t.Run("scan requests embeddings", func(t *testing.T) {
+		svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+		var sawWithoutVectors bool
+		storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			if !opts.IncludeVectors {
+				sawWithoutVectors = true
+			}
+			if opts.Offset > 0 {
+				return nil, nil
+			}
+			return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}}, nil
+		}
+		job := &RebuildJobState{JobID: "j-emb", Namespace: "test-ns", InProgress: true, StartedAt: time.Now()}
+		svc.jobMu.Lock()
+		svc.rebuildJobs["j-emb"] = job
+		svc.jobMu.Unlock()
+
+		require.NoError(t, svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "j-emb", "test-ns", nil))
+		assert.False(t, sawWithoutVectors, "every rebuild scan must request embeddings")
+	})
+
+	t.Run("insert failure keeps the old index", func(t *testing.T) {
+		svc, storage, _, oldIndex := newVecSvcWithSDK(t, "test-ns", 3)
+		failing := newVecMockVectorIndex()
+		failing.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
+		svc.indexFactory = &vecMockVectorIndexFactory{
+			createFn: func(_ *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) { return failing, nil },
+		}
+		storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+			if opts.Offset > 0 {
+				return nil, nil
+			}
+			return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}}, nil
+		}
+		job := &RebuildJobState{JobID: "j-fail", Namespace: "test-ns", InProgress: true, StartedAt: time.Now()}
+		svc.jobMu.Lock()
+		svc.rebuildJobs["j-fail"] = job
+		svc.jobMu.Unlock()
+
+		err := svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "j-fail", "test-ns", nil)
+		require.Error(t, err)
+		var qbErr *qbErrors.QBError
+		require.True(t, errors.As(err, &qbErr))
+		assert.Equal(t, qbErrors.ErrInternal, qbErr.Code)
+		job.mu.RLock()
+		assert.NotNil(t, job.Error)
+		job.mu.RUnlock()
+		svc.indexMu.RLock()
+		assert.Same(t, interfaces.VectorIndex(oldIndex), svc.indexes["test-ns"])
+		svc.indexMu.RUnlock()
+	})
 }
 
 func TestRebuildIndex_Synchronous(t *testing.T) {
@@ -2413,4 +2622,143 @@ func TestLocalPointsToSDK_Multiple(t *testing.T) {
 	}
 	result := localPointsToSDK(points)
 	assert.Len(t, result, 2)
+}
+
+// countingIndexFactory builds mock indexes that count successful inserts and
+// records the distance metric each index was created with.
+type countingIndexFactory struct {
+	insertErr error
+	created   []*vecMockVectorIndex
+	inserted  map[*vecMockVectorIndex]int
+	metrics   []string
+}
+
+func (f *countingIndexFactory) factory() *vecMockVectorIndexFactory {
+	f.inserted = map[*vecMockVectorIndex]int{}
+	return &vecMockVectorIndexFactory{
+		createFn: func(config *interfaces.VectorIndexConfig) (interfaces.VectorIndex, error) {
+			idx := newVecMockVectorIndex()
+			idx.insertFn = func(uint64, []float32) error {
+				if f.insertErr != nil {
+					return f.insertErr
+				}
+				f.inserted[idx]++
+				return nil
+			}
+			f.created = append(f.created, idx)
+			f.metrics = append(f.metrics, config.DistanceMetric)
+			return idx, nil
+		},
+	}
+}
+
+// twoVectorScan returns two vectors on the first page and nothing after it.
+func twoVectorScan(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+	if opts != nil && opts.Offset > 0 {
+		return nil, nil
+	}
+	return []*interfaces.VectorValue{{ID: 1, Embedding: []float32{1, 2, 3}}, {ID: 2, Embedding: []float32{4, 5, 6}}}, nil
+}
+
+// requireRecoveredIndex asserts the namespace has no cached index, then that a
+// later ensureIndex against a healthy store builds and caches the full index.
+func requireRecoveredIndex(t *testing.T, svc *vectorService, storage *vecMockStorage, f *countingIndexFactory, ns string) {
+	t.Helper()
+	svc.indexMu.RLock()
+	_, cached := svc.indexes[ns]
+	svc.indexMu.RUnlock()
+	require.False(t, cached, "a failed load must publish no index for %s", ns)
+
+	f.insertErr = nil
+	storage.scanNamespaceFn = twoVectorScan
+	idx, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), ns)
+	require.NoError(t, err)
+	got, ok := idx.(*vecMockVectorIndex)
+	require.True(t, ok)
+	assert.Equal(t, 2, f.inserted[got], "the rebuilt index must hold every stored vector")
+	svc.indexMu.RLock()
+	assert.Same(t, idx, svc.indexes[ns])
+	svc.indexMu.RUnlock()
+}
+
+func TestEnsureIndex_ScanErrorPublishesNoIndex(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	svc.indexMu.Lock()
+	delete(svc.indexes, "test-ns")
+	svc.indexMu.Unlock()
+	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
+		return &interfaces.VectorNamespaceInfo{Name: "test-ns", Dimension: 3}, nil
+	}
+	f := &countingIndexFactory{}
+	svc.indexFactory = f.factory()
+	// The first page loads, the second page fails: a partial index.
+	storage.scanNamespaceFn = func(ctx context.Context, ns string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		if opts != nil && opts.Offset > 0 {
+			return nil, errors.New("scan failed")
+		}
+		page := make([]*interfaces.VectorValue, opts.Limit)
+		for i := range page {
+			page[i] = &interfaces.VectorValue{ID: uint64(i + 1), Embedding: []float32{1, 2, 3}}
+		}
+		return page, nil
+	}
+
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	require.Error(t, err)
+	requireRecoveredIndex(t, svc, storage, f, "test-ns")
+}
+
+func TestEnsureIndex_InsertErrorPublishesNoIndex(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	svc.indexMu.Lock()
+	delete(svc.indexes, "test-ns")
+	svc.indexMu.Unlock()
+	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
+		return &interfaces.VectorNamespaceInfo{Name: "test-ns", Dimension: 3}, nil
+	}
+	f := &countingIndexFactory{insertErr: errors.New("insert failed")}
+	svc.indexFactory = f.factory()
+	storage.scanNamespaceFn = twoVectorScan
+
+	_, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), "test-ns")
+	require.Error(t, err)
+	requireRecoveredIndex(t, svc, storage, f, "test-ns")
+}
+
+func TestLoadNamespaces_LoadErrorPublishesNoIndex(t *testing.T) {
+	storage := newVecMockStorage()
+	storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+		return []interfaces.VectorNamespaceInfo{{Name: "ns-a", Dimension: 3}}, nil
+	}
+	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
+		return &interfaces.VectorNamespaceInfo{Name: "ns-a", Dimension: 3}, nil
+	}
+	storage.scanNamespaceFn = func(context.Context, string, *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
+		return nil, errors.New("scan failed")
+	}
+	f := &countingIndexFactory{}
+
+	svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorIndexFactory(f.factory()))
+	require.NoError(t, err)
+	requireRecoveredIndex(t, svc.(*vectorService), storage, f, "ns-a")
+}
+
+func TestPerformIndexRebuild_UsesNamespaceMetric(t *testing.T) {
+	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
+		return &interfaces.VectorNamespaceInfo{Name: "test-ns", Dimension: 3, DistanceMetric: "COSINE"}, nil
+	}
+	storage.scanNamespaceFn = twoVectorScan
+	f := &countingIndexFactory{}
+	svc.indexFactory = f.factory()
+	job := &RebuildJobState{JobID: "jm", Namespace: "test-ns", InProgress: true, TotalVectors: 2, StartedAt: time.Now()}
+	svc.jobMu.Lock()
+	svc.rebuildJobs["jm"] = job
+	svc.jobMu.Unlock()
+
+	require.NoError(t, svc.performIndexRebuild(tenantctx.WithSystem(context.Background()), "jm", "test-ns", nil))
+	require.Equal(t, []string{"cosine"}, f.metrics)
+	svc.indexMu.RLock()
+	assert.Same(t, f.created[0], svc.indexes["test-ns"])
+	svc.indexMu.RUnlock()
 }
