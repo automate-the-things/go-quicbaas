@@ -332,7 +332,10 @@ func (m *xkmsLoginPlatformTokenModule) platformLogout(next http.HandlerFunc) htt
 			next(w, r)
 			return
 		}
-		identity, err := authn.authenticateAuthorization(r.Context(), r.Header.Get("Authorization"))
+		// The logout route is the module's own, not a qrdb-native one: a
+		// client certificate on the connection does not make the bearer
+		// any less the provider's to revoke.
+		identity, err := authn.authenticateBearer(r.Context(), r.Header.Get("Authorization"))
 		if err != nil || identity == nil {
 			next(w, r)
 			return
