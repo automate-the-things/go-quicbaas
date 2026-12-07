@@ -216,15 +216,22 @@ func buildTLSConfig() (*tls.Config, error) {
 		}
 	}
 
-	// No CA file and no client identity: the SDK verifies the server against the system roots.
-	if caFile == "" && (tlsCert == "" || tlsKey == "") {
+	clientPair := tlsCert != "" && tlsKey != ""
+
+	// Neither a CA cert nor a client identity - return nil to let the SDK
+	// use system defaults
+	if caFile == "" && !clientPair {
 		return nil, nil
 	}
 
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	// With no CA cert the server is verified against the system roots
+	// (RootCAs nil); a client identity is still presented.
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+	}
 
-	// Without a CA file RootCAs stays nil, which means the system roots.
 	if caFile != "" {
+		// Load CA certificate pool
 		caCert, err := os.ReadFile(caFile)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
@@ -240,7 +247,7 @@ func buildTLSConfig() (*tls.Config, error) {
 	}
 
 	// Load client certificate if both cert and key are provided (mTLS)
-	if tlsCert != "" && tlsKey != "" {
+	if clientPair {
 		cert, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
 		if err != nil {
 			return nil, errors.Wrapf(err, errors.ErrConfiguration, "buildTLSConfig",
