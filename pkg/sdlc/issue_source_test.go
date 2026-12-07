@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,6 +227,29 @@ func TestIssueSource_RedBaseAdoptsOnlyMainFix(t *testing.T) {
 	}
 	if got := issueSourceSpecRefs(specs); len(got) != 1 || got[0] != "acme/api#26" {
 		t.Fatalf("specs = %v, want only the main-fix issue on a red base", got)
+	}
+}
+
+// TestIssueSource_RedBaseFindsMainFixPastThePageLimit: more triggered non-fix
+// issues than one page, all numbered before the main-fix issue, must not hide
+// it, or the base stays red and intake stalls.
+func TestIssueSource_RedBaseFindsMainFixPastThePageLimit(t *testing.T) {
+	source, forge, _ := newIssueSourceRig(t)
+	n := source.pageLimit + 5
+	for i := 1; i <= n; i++ {
+		forge.putIssue(i, "Add a feature", "task:ready")
+	}
+	fix := n + 1
+	forge.putIssue(fix, "Fix main", "task:ready", "main-fix")
+	forge.checks[fakeForgeHeadSHA] = baseHeadCheck("failure")
+
+	specs, err := source.Poll(context.Background(), testOrchProject())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "acme/api#" + strconv.Itoa(fix)
+	if got := issueSourceSpecRefs(specs); len(got) != 1 || got[0] != want {
+		t.Fatalf("specs = %v, want only %s on a red base", got, want)
 	}
 }
 
