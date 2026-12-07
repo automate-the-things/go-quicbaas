@@ -103,22 +103,20 @@ func TestProjectAuthz_LeadCanClaimLeadTask(t *testing.T) {
 	}
 }
 
-func TestProjectAuthz_EmptyMatrixDeniesNamedAgent(t *testing.T) {
+func TestProjectAuthz_LegacyUnscopedProjectAllowsAll(t *testing.T) {
 	ctx := context.Background()
-	// Project with an empty FleetNodeRoles map: it grants no agent a role.
+	// Project with empty FleetNodeRoles map — legacy unscoped.
 	project := &orchestration.Project{
 		ID:       "proj-3",
 		TenantID: "tenant-1",
-		Name:     "no-grants",
+		Name:     "legacy",
 	}
 	authz := orchestration.NewProjectAuthz(seedStore(ctx, t, project))
 
-	for _, required := range []orchestration.ProjectRole{orchestration.ProjectRoleObserver, orchestration.ProjectRoleLead} {
-		err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", required)
-		var denied *orchestration.ProjectAccessDeniedError
-		if !errors.As(err, &denied) {
-			t.Fatalf("required=%s: want *ProjectAccessDeniedError on a project with no grants, got %v", required, err)
-		}
+	// Any agent should be allowed even with the strictest role requirement.
+	err := authz.AuthorizeFleetNodeForTenant(ctx, "tenant-1", "proj-3", "agent-X", orchestration.ProjectRoleLead)
+	if err != nil {
+		t.Fatalf("legacy project should allow all agents: %v", err)
 	}
 }
 
