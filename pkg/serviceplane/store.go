@@ -72,6 +72,11 @@ type Service struct {
 	// its manifest is then the service's Manifest. Nil for a service that
 	// runs the manifest it was deployed with.
 	Release *Release `json:"release,omitempty"`
+	// Node names the node agent that owns the service's container. The
+	// launcher records it at the first launch, and every later launch and
+	// halt goes to that agent only: a container is never taken for halted
+	// because some other host's engine does not know it.
+	Node string `json:"node,omitempty"`
 	// Slot is the A/B slot the service's running instance occupies; empty
 	// for the instance Deploy launched.
 	Slot string `json:"slot,omitempty"`

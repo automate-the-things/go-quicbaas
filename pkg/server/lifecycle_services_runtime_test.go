@@ -148,7 +148,7 @@ func TestConfiguredServicePlaneRuntime_EnabledAnswersServices(t *testing.T) {
 
 func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
-	l := &containerLauncher{engine: fake}
+	l := &containerLauncher{node: testServiceNode, engine: fake}
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "b"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Ports = []serviceplane.Port{{Name: "http", Port: 8080, Protocol: "tcp"}, {Name: "dns", Port: 53, Protocol: "UDP"}}
@@ -195,7 +195,7 @@ func TestContainerLauncher_MapsSpecAndToleratesNotFound(t *testing.T) {
 // carries both, with its CPU limit and a dropped capability set.
 func TestContainerLauncher_AppliesSignedIsolation(t *testing.T) {
 	fake := &fakeServiceContainers{missing: true}
-	l := &containerLauncher{engine: fake}
+	l := &containerLauncher{node: testServiceNode, engine: fake}
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "ro-root", Network: "egress-none"}
@@ -242,7 +242,7 @@ func TestContainerLauncher_RefusesUnenforceableConstraint(t *testing.T) {
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			fake := &fakeServiceContainers{missing: true}
-			l := &containerLauncher{engine: fake}
+			l := &containerLauncher{node: testServiceNode, engine: fake}
 			svc := base()
 			mutate(svc)
 			err := l.Launch(context.Background(), svc)
@@ -270,9 +270,55 @@ func TestServiceContainerName_HyphensDoNotCollide(t *testing.T) {
 }
 
 func TestContainerLauncher_HaltReportsOtherErrors(t *testing.T) {
-	l := &containerLauncher{engine: &failingStop{}}
-	if err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web"}); err == nil {
+	l := &containerLauncher{node: testServiceNode, engine: &failingStop{}}
+	if err := l.Halt(context.Background(), &serviceplane.Service{Tenant: "acme", Name: "web", Node: testServiceNode}); err == nil {
 		t.Fatal("Halt hid a stop failure")
+	}
+}
+
+const testServiceNode = "node-a"
+
+// A launch records its node as the owner; later verbs go to that owner
+// only, and a service another agent owns is refused, never run or halted
+// on this node's engine.
+func TestContainerLauncher_OwningAgent(t *testing.T) {
+	ctx := context.Background()
+	fake := &fakeServiceContainers{missing: true}
+	l := &containerLauncher{node: testServiceNode, engine: fake}
+	svc := &serviceplane.Service{Tenant: "acme", Name: "web"}
+	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
+	svc.Manifest.Policy = serviceplane.PolicyRefs{Sandbox: "default", Mount: "rw-root", Network: "egress-allow"}
+	svc.Manifest.Resources.MemoryBytes, svc.Manifest.Resources.MilliCPU = 64<<20, 250
+	if err := l.Launch(ctx, svc); err != nil {
+		t.Fatalf("Launch: %v", err)
+	}
+	if svc.Node != testServiceNode {
+		t.Fatalf("owner = %q, want %q", svc.Node, testServiceNode)
+	}
+
+	remote := *svc
+	remote.Node = "node-b"
+	var unreachable *ServiceNodeUnreachableError
+	if err := l.Launch(ctx, &remote); !errors.As(err, &unreachable) || unreachable.Node != "node-b" {
+		t.Fatalf("Launch of node-b's service: %v, want unreachable", err)
+	}
+	if err := l.Halt(ctx, &remote); !errors.As(err, &unreachable) {
+		t.Fatalf("Halt of node-b's service: %v, want unreachable, not halted", err)
+	}
+	if len(fake.runs) != 1 || len(fake.stopped) != 0 {
+		t.Fatalf("engine saw runs %d stops %v for a remote service", len(fake.runs), fake.stopped)
+	}
+
+	unplaced := serviceplane.Service{Tenant: "acme", Name: "api"}
+	if err := l.Halt(ctx, &unplaced); !errors.As(err, &unreachable) {
+		t.Fatalf("Halt with no owner: %v, want refused", err)
+	}
+	nameless := &containerLauncher{engine: fake}
+	if err := nameless.Launch(ctx, &serviceplane.Service{Tenant: "acme", Name: "api"}); !errors.As(err, &unreachable) {
+		t.Fatalf("Launch with no node name: %v, want refused", err)
+	}
+	if len(fake.stopped) != 0 || len(fake.runs) != 1 {
+		t.Fatalf("engine touched by a refused verb: runs %d stops %v", len(fake.runs), fake.stopped)
 	}
 }
 
@@ -288,7 +334,7 @@ func (f *rejectedImage) Run(_ context.Context, spec *orchestration.ContainerSpec
 
 func TestContainerLauncher_RemovesContainerWhenImageVerificationFails(t *testing.T) {
 	fake := &rejectedImage{}
-	l := &containerLauncher{engine: fake}
+	l := &containerLauncher{node: testServiceNode, engine: fake}
 	svc := &serviceplane.Service{Tenant: "acme", Name: "web", Slot: "a"}
 	svc.Manifest.Image = serviceplane.Image{Reference: "registry.example/web", Digest: "sha256:abcd"}
 	svc.Manifest.Resources.MemoryBytes = 64 << 20

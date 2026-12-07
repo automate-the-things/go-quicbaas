@@ -38,6 +38,15 @@ type serviceContainers interface {
 // newServiceContainers builds the engine the configured launcher runs
 // services on. Tests replace it with a fake; production detects docker or
 // podman.
+// serviceHostName names the node agent co-located with this server.
+var serviceHostName = func() (string, error) {
+	h, err := os.Hostname()
+	if err == nil && h == "" {
+		err = errors.New("empty hostname")
+	}
+	return h, err
+}
+
 var newServiceContainers = func(log interfaces.Logger) (serviceContainers, error) {
 	return orchestration.NewExecContainerRuntime(log)
 }
@@ -59,8 +68,15 @@ func (s *Server) configuredServicePlaneRuntime() (*service.ServicePlaneRuntime, 
 	if err != nil {
 		return nil, fmt.Errorf("%w: no container engine for services: %w", errServicesConfig, err)
 	}
+	// The co-located node agent registers under this host's name; the
+	// services this node launches are owned by it, and a service another
+	// node's agent owns is refused here rather than run or halted locally.
+	node, err := serviceHostName()
+	if err != nil {
+		return nil, fmt.Errorf("%w: no node name for the service owner: %w", errServicesConfig, err)
+	}
 	return &service.ServicePlaneRuntime{
-		Launcher: &containerLauncher{engine: engine},
+		Launcher: &containerLauncher{node: node, engine: engine},
 		Verifier: keyring,
 		Domain:   cfg.Domain,
 	}, nil
@@ -101,7 +117,41 @@ func readPublicKeyPEM(path string) (crypto.PublicKey, error) {
 // containerLauncher is a serviceplane.Launcher over a container engine: one
 // container per service instance, named from tenant, name and slot.
 type containerLauncher struct {
+	// node is the node agent whose engine this launcher reaches: the
+	// co-located agent, named as it registers (this host's name).
+	node   string
 	engine serviceContainers
+}
+
+// ServiceNodeUnreachableError is a launch or halt for a service owned by a
+// node agent this node cannot reach. The verb fails: the service is never
+// relaunched elsewhere nor recorded as halted while its container may run.
+type ServiceNodeUnreachableError struct {
+	Tenant, Name string
+	Node         string
+	Local        string
+}
+
+func (e *ServiceNodeUnreachableError) Error() string {
+	if e.Node == "" {
+		return fmt.Sprintf("service %s/%s: no owning node agent is recorded", e.Tenant, e.Name)
+	}
+	return fmt.Sprintf("service %s/%s: owning node agent %q is not reachable from node %q", e.Tenant, e.Name, e.Node, e.Local)
+}
+
+// owner answers the engine of the agent that owns svc, recording this
+// launcher's node on a service not yet placed when place is set.
+func (l *containerLauncher) owner(svc *serviceplane.Service, place bool) (serviceContainers, error) {
+	if l.node == "" {
+		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node}
+	}
+	if svc.Node == "" && place {
+		svc.Node = l.node
+	}
+	if svc.Node != l.node {
+		return nil, &ServiceNodeUnreachableError{Tenant: svc.Tenant, Name: svc.Name, Node: svc.Node, Local: l.node}
+	}
+	return l.engine, nil
 }
 
 // serviceContainerName names the container of one service instance. The
@@ -120,6 +170,10 @@ func serviceContainerName(svc *serviceplane.Service) string {
 // Launch pulls the manifest's image by digest and runs it. A container
 // left over under the same name is removed first, so a relaunch replaces it.
 func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Service) error {
+	engine, err := l.owner(svc, true)
+	if err != nil {
+		return err
+	}
 	m := svc.Manifest
 	name := serviceContainerName(svc)
 	ports := make([]string, 0, len(m.Ports))
@@ -151,24 +205,24 @@ func (l *containerLauncher) Launch(ctx context.Context, svc *serviceplane.Servic
 		return err
 	}
 	image := m.Image.Reference + "@" + m.Image.Digest
-	if err := l.engine.Pull(ctx, image); err != nil {
+	if err := engine.Pull(ctx, image); err != nil {
 		return err
 	}
-	if err := ignoreContainerNotFound(l.engine.Remove(ctx, name)); err != nil {
+	if err := ignoreContainerNotFound(engine.Remove(ctx, name)); err != nil {
 		return err
 	}
 	// Run can start a container and still fail: the engine verifies the
 	// pinned image after a detached start and reports the started ID with
 	// the error. That container is removed here, so a rejected image never
 	// keeps running while the plane records a failed launch.
-	id, err := l.engine.Run(ctx, spec)
+	id, err := engine.Run(ctx, spec)
 	if err == nil {
 		return nil
 	}
 	if id == "" {
 		id = name
 	}
-	return errors.Join(err, ignoreContainerNotFound(l.engine.Remove(ctx, id)))
+	return errors.Join(err, ignoreContainerNotFound(engine.Remove(ctx, id)))
 }
 
 // errServiceUnenforceable is returned when a service's signed manifest
@@ -234,11 +288,15 @@ func applyServiceIsolation(m *serviceplane.Manifest, spec *orchestration.Contain
 // Halt stops and removes the instance's container. A container that is
 // already gone is halted.
 func (l *containerLauncher) Halt(ctx context.Context, svc *serviceplane.Service) error {
-	name := serviceContainerName(svc)
-	if err := ignoreContainerNotFound(l.engine.Stop(ctx, name)); err != nil {
+	engine, err := l.owner(svc, false)
+	if err != nil {
 		return err
 	}
-	return ignoreContainerNotFound(l.engine.Remove(ctx, name))
+	name := serviceContainerName(svc)
+	if err := ignoreContainerNotFound(engine.Stop(ctx, name)); err != nil {
+		return err
+	}
+	return ignoreContainerNotFound(engine.Remove(ctx, name))
 }
 
 func ignoreContainerNotFound(err error) error {
