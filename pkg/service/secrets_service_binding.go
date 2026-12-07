@@ -79,9 +79,18 @@ func serviceBindingScope(tenantID, secretID string) (string, string) {
 
 // enforceServiceBinding refuses a verb on a secret under services/<name>/
 // unless the caller is the workload the service's binding names, or an
-// in-process system call. A prefix with no binding is the plane's alone. A
-// write of a key the plane manages (the binding, the SVID, the TLS
-// certificate) is refused to the workload too. secretID is
+// in-process system call. A write of a key the plane manages (the binding,
+// the SVID, the TLS certificate) is refused to the workload too.
+//
+// A prefix with no binding is ordinary tenant data: a tenant's own
+// services/<name>/... secret, made before the plane deployed that name or
+// left after an undeploy, stays readable and deletable under the normal
+// secrets RBAC and tenant checks, so the plane being off never locks it out
+// and a later deploy can find it vacant. Only the plane's own keys
+// (servicePlaneKeys) stay refused there, read or write: the plane writes
+// the binding before any credential and revokes it last, so an svid or tls
+// under an unbound prefix was never the plane's, and a tenant must not plant
+// one there for a later deploy or a workload to trust. secretID is
 // tenant-relative.
 func (s *secretsService) enforceServiceBinding(ctx context.Context, tenantID, secretID, operation string, write bool) error {
 	tenantID, secretID = serviceBindingScope(tenantID, secretID)
@@ -95,7 +104,11 @@ func (s *secretsService) enforceServiceBinding(ctx context.Context, tenantID, se
 		return err
 	}
 	if bound == "" {
-		return NewError(errors.ErrForbidden, op, "services/"+name+"/ is reserved for the service plane")
+		// rel is "" for the prefix itself (a listing): that is tenant data.
+		if key, _, _ := strings.Cut(rel, "/"); servicePlaneKeys[key] {
+			return NewError(errors.ErrForbidden, op, "services/"+name+"/"+key+" is reserved for the service plane")
+		}
+		return nil
 	}
 	if auth.PrincipalFromContext(ctx) != bound {
 		return NewError(errors.ErrForbidden, op, "services/"+name+"/ is bound to the service's own workload")

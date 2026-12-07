@@ -57,7 +57,8 @@ func TestSecretsService_ServiceBindingGuardsTheServicesCredentials(t *testing.T)
 	}
 	seed("services/web/binding", map[string]string{serviceBindingMeta: web})
 	seed("services/web/svid", nil)
-	seed("services/db/svid", nil) // no binding: the plane's alone
+	seed("services/db/svid", nil) // no binding: the plane's keys stay refused
+	seed("services/db/tls", nil)
 	seed("app/config", nil)
 
 	as := func(id string) context.Context {
@@ -76,7 +77,52 @@ func TestSecretsService_ServiceBindingGuardsTheServicesCredentials(t *testing.T)
 		_, err = svc.GetSecret(as("spiffe://example.org/tenant/acme/svc/db"), &GetSecretRequest{SecretID: "services/web/svid"})
 		requireBindingForbidden(t, err)
 		_, err = svc.GetSecret(as(web), &GetSecretRequest{SecretID: "services/db/svid"})
-		requireBindingForbidden(t, err, "a prefix with no binding is the plane's alone")
+		requireBindingForbidden(t, err, "a prefix with no binding keeps the plane's keys")
+	})
+
+	t.Run("an unbound prefix is the tenant's except the plane's keys", func(t *testing.T) {
+		_, err := svc.StoreSecret(as("mallory"), &StoreSecretRequest{SecretID: "services/db/app-config", Name: "app-config", Data: []byte("x")})
+		require.NoError(t, err, "a tenant writes ordinary data under an unbound prefix")
+		got, err := svc.GetSecret(as("mallory"), &GetSecretRequest{SecretID: "services/db/app-config"})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		listed, err := svc.GetSecretsByPrefix(as("mallory"), &GetSecretsByPrefixRequest{Prefix: "services/db/", IncludeData: true})
+		require.NoError(t, err)
+		var sawConfig bool
+		for path := range listed.Secrets {
+			if strings.HasSuffix(path, "services/db/app-config") {
+				sawConfig = true
+			}
+			require.False(t, strings.HasSuffix(path, "/svid") || strings.HasSuffix(path, "/tls"), "the listing showed the plane's key %s", path)
+		}
+		require.True(t, sawConfig, "the listing shows the tenant's own secret: %v", listed.Secrets)
+
+		for _, key := range []string{"svid", "tls", "binding"} {
+			_, err = svc.GetSecret(as("mallory"), &GetSecretRequest{SecretID: "services/db/" + key})
+			requireBindingForbidden(t, err, "read %s", key)
+			_, err = svc.StoreSecret(as("mallory"), &StoreSecretRequest{SecretID: "services/db/" + key, Name: key, Data: []byte("x")})
+			requireBindingForbidden(t, err, "write %s", key)
+			_, err = svc.DeleteSecret(as("mallory"), &DeleteSecretRequest{SecretID: "services/db/" + key})
+			requireBindingForbidden(t, err, "delete %s", key)
+		}
+		_, err = svc.GetSecret(as("mallory"), &GetSecretRequest{SecretID: "services/db/svid/extra"})
+		requireBindingForbidden(t, err, "a path below a plane key is the plane's too")
+
+		_, err = svc.DeleteSecret(as("mallory"), &DeleteSecretRequest{SecretID: "services/db/app-config"})
+		require.NoError(t, err, "a tenant deletes its own data under an unbound prefix")
+		_, err = svc.GetSecret(auth.NewSystemContext(base), &GetSecretRequest{SecretID: "services/db/app-config"})
+		require.Error(t, err, "the delete removed it")
+	})
+
+	t.Run("a bound prefix stays the workload's", func(t *testing.T) {
+		_, err := svc.StoreSecret(as(web), &StoreSecretRequest{SecretID: "services/web/app-token", Name: "app-token", Data: []byte("x")})
+		require.NoError(t, err)
+		_, err = svc.GetSecret(as("mallory"), &GetSecretRequest{SecretID: "services/web/app-token"})
+		requireBindingForbidden(t, err)
+		_, err = svc.StoreSecret(as("mallory"), &StoreSecretRequest{SecretID: "services/web/app-token", Name: "app-token", Data: []byte("y")})
+		requireBindingForbidden(t, err)
+		_, err = svc.DeleteSecret(as("mallory"), &DeleteSecretRequest{SecretID: "services/web/app-token"})
+		requireBindingForbidden(t, err)
 	})
 
 	t.Run("a prefix listing hides another service's credentials", func(t *testing.T) {
