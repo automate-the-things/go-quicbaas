@@ -185,6 +185,45 @@ func TestStreamPutObject_CarriesEveryFieldAndGetReturnsBytes(t *testing.T) {
 	assert.Equal(t, payload, read)
 }
 
+// TestStreamPutObject_CallerMayReuseItsBuffer asserts the stored object is
+// the bytes each Write carried, when the caller reuses one buffer across
+// Writes before the embedded handler has consumed the queued chunks.
+func TestStreamPutObject_CallerMayReuseItsBuffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+
+	store := newMemoryObjectStore()
+	client := objclient.NewClient(newObjectStreamTransport(t, store))
+	writer, err := client.StreamPutObject(ctx, objclient.StreamPutOptions{
+		Key:       "ns:stream/reuse",
+		TenantID:  "tenant-a",
+		ChunkSize: 4,
+	})
+	require.NoError(t, err)
+
+	var want []byte
+	buf := make([]byte, 4)
+	for i := 0; i < 64; i++ {
+		for j := range buf {
+			buf[j] = byte('a' + i%26)
+		}
+		want = append(want, buf...)
+		n, writeErr := writer.Write(buf)
+		require.NoError(t, writeErr)
+		require.Equal(t, len(buf), n)
+	}
+	// The writer owns nothing of buf once Write returns.
+	for j := range buf {
+		buf[j] = 'X'
+	}
+
+	_, err = writer.Close()
+	require.NoError(t, err)
+	puts := store.storedPuts()
+	require.Len(t, puts, 1)
+	assert.Equal(t, want, puts[0].Value, "the stored object must not alias the caller's buffer")
+}
+
 func TestStreamPutObject_RejectsAChunkOfTheWrongType(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	t.Cleanup(cancel)

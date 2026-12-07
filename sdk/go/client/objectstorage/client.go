@@ -14,6 +14,7 @@
 package objectstorage
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
 	"io"
@@ -821,8 +822,10 @@ func (w *streamPutWriter) Write(p []byte) (n int, err error) {
 		}
 		p = p[len(chunkData):]
 
+		// Send a copy: a transport may queue the chunk (the embedded one
+		// does), and io.Writer lets the caller reuse p once Write returns.
 		chunk := &streamPutChunk{
-			Data:       chunkData,
+			Data:       bytes.Clone(chunkData),
 			ChunkIndex: w.chunkIndex,
 			IsLast:     false,
 		}
