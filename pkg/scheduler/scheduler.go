@@ -32,6 +32,10 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 )
 
+// DueJobFilter reports whether this node may run a due job. A nil filter
+// accepts every due job.
+type DueJobFilter func(job *Job) bool
+
 // JobStorage defines the interface for job persistence.
 type JobStorage interface {
 	CreateJob(ctx context.Context, job *Job) error
@@ -40,10 +44,10 @@ type JobStorage interface {
 	DeleteJob(ctx context.Context, id uint64, tenantID string) error
 	ListJobs(ctx context.Context, query *JobQuery) ([]*Job, string, error)
 
-	// GetJobsDueForExecution returns up to limit jobs due before before. A
-	// DueJobFilter carried by ctx (DueJobFilterFrom) narrows the scan, and
-	// the limit counts only the jobs it accepts.
-	GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*Job, error)
+	// GetJobsDueForExecution returns up to limit jobs due before before that
+	// eligible accepts. The limit counts only accepted jobs, so jobs this
+	// node cannot run never crowd out ones it can.
+	GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, eligible DueJobFilter) ([]*Job, error)
 
 	SaveExecution(ctx context.Context, exec *JobExecution) error
 	GetExecutions(ctx context.Context, jobID uint64, tenantID string, limit int) ([]*JobExecution, error)
@@ -1201,9 +1205,8 @@ func (s *SchedulerEngine) processDueJobs(ctx context.Context) {
 	// another node, or cluster-wide jobs on a follower, cannot fill the
 	// page and starve the ones this node can run.
 	filter, leaderErr := s.sweepDueFilterReporting(storageCtx)
-	storageCtx = WithDueJobFilter(storageCtx, filter)
 
-	jobs, err := s.storage.GetJobsDueForExecution(storageCtx, now, s.config.MaxConcurrentJobs)
+	jobs, err := s.storage.GetJobsDueForExecution(storageCtx, now, s.config.MaxConcurrentJobs, filter)
 	// The filter refused the cluster-wide jobs a failed lookup left
 	// undecided, so they never reach shouldExecute: report it here, once
 	// per sweep, even when the scan itself also failed.

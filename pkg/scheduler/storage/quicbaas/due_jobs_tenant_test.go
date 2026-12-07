@@ -51,7 +51,7 @@ func TestGetJobsDueForExecution_IncludesTenantJobsSkipsNonJobRecords(t *testing.
 		t.Fatalf("Put data: %v", err)
 	}
 
-	due, err := storage.GetJobsDueForExecution(ctx, now, 100)
+	due, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
 	if err != nil {
 		t.Fatalf("GetJobsDueForExecution: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestGetJobsDueForExecution_TenantJobsShareLimit(t *testing.T) {
 		}
 	}
 
-	due, err := storage.GetJobsDueForExecution(ctx, now, 4)
+	due, err := storage.GetJobsDueForExecution(ctx, now, 4, nil)
 	if err != nil {
 		t.Fatalf("GetJobsDueForExecution: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestGetJobsDueForExecution_IneligibleJobsDoNotConsumeLimit(t *testing.T) {
 		t.Fatalf("CreateJob(zzz): %v", err)
 	}
 
-	due, err := storage.GetJobsDueForExecution(scheduler.WithDueJobFilter(ctx, func(j *scheduler.Job) bool { return j.NodeAffinity == "" }), now, 2)
+	due, err := storage.GetJobsDueForExecution(ctx, now, 2, func(j *scheduler.Job) bool { return j.NodeAffinity == "" })
 	if err != nil {
 		t.Fatalf("GetJobsDueForExecution: %v", err)
 	}

@@ -79,8 +79,8 @@ type unfilteredDueStorage struct {
 	*mockJobStorage
 }
 
-func (s unfilteredDueStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*Job, error) {
-	return s.mockJobStorage.GetJobsDueForExecution(WithDueJobFilter(ctx, nil), before, limit)
+func (s unfilteredDueStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, _ DueJobFilter) ([]*Job, error) {
+	return s.mockJobStorage.GetJobsDueForExecution(ctx, before, limit, nil)
 }
 
 func newSweepLoggingEngine(storage JobStorage) (*SchedulerEngine, *renderingLogger) {
@@ -194,18 +194,17 @@ type filterHonoringStorage struct {
 	*mockJobStorage
 }
 
-func (s filterHonoringStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*Job, error) {
-	jobs, err := s.mockJobStorage.GetJobsDueForExecution(ctx, before, limit)
+func (s filterHonoringStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, eligible DueJobFilter) ([]*Job, error) {
+	jobs, err := s.mockJobStorage.GetJobsDueForExecution(ctx, before, limit, eligible)
 	if err != nil {
 		return nil, err
 	}
-	filter := DueJobFilterFrom(ctx)
-	if filter == nil {
+	if eligible == nil {
 		return jobs, nil
 	}
 	kept := make([]*Job, 0, len(jobs))
 	for _, j := range jobs {
-		if filter(j) {
+		if eligible(j) {
 			kept = append(kept, j)
 		}
 	}

@@ -53,7 +53,7 @@ func TestGetJobsDueForExecution_MalformedTenantJobDoesNotBlockHealthyJobs(t *tes
 		}
 	}
 
-	due, err := storage.GetJobsDueForExecution(ctx, now, 100)
+	due, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
 	if err != nil {
 		t.Fatalf("due scan with a malformed tenant job: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestGetJobsDueForExecution_BusyTenantDoesNotStarveOthers(t *testing.T) {
 	const tenants = 2 + 1
 	for sweep := 0; sweep < tenants; sweep++ {
 		// acme's jobs stay due: nothing dispatches them between sweeps.
-		due, err := storage.GetJobsDueForExecution(ctx, now, limit)
+		due, err := storage.GetJobsDueForExecution(ctx, now, limit, nil)
 		if err != nil {
 			t.Fatalf("sweep %d: %v", sweep, err)
 		}
@@ -138,7 +138,7 @@ func TestGetJobsDueForExecution_DueSystemJobDoesNotStarveTenants(t *testing.T) {
 	seen := map[string]int{}
 	for sweep := 0; sweep < 2; sweep++ {
 		// Both jobs stay due: nothing dispatches them between sweeps.
-		due, err := storage.GetJobsDueForExecution(ctx, now, 1)
+		due, err := storage.GetJobsDueForExecution(ctx, now, 1, nil)
 		if err != nil {
 			t.Fatalf("sweep %d: %v", sweep, err)
 		}
@@ -179,7 +179,7 @@ func TestGetJobsDueForExecution_TenantJobsReadByScanNotPerJobGet(t *testing.T) {
 	}
 
 	kv.gets.Store(0)
-	due, err := storage.GetJobsDueForExecution(ctx, now, 100)
+	due, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
 	if err != nil {
 		t.Fatalf("due scan: %v", err)
 	}

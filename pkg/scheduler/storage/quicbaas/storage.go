@@ -514,7 +514,7 @@ func (s *Storage) ListJobs(ctx context.Context, query *scheduler.JobQuery) ([]*s
 }
 
 // GetJobsDueForExecution returns jobs that need to run.
-func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*scheduler.Job, error) {
+func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, eligible scheduler.DueJobFilter) ([]*scheduler.Job, error) {
 	if limit <= 0 {
 		limit = 100
 	}
@@ -522,12 +522,11 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 	// A job counts toward limit only when it is due and the caller can
 	// dispatch it: ineligible jobs are skipped and the scan continues, so
 	// they cannot fill the page and starve eligible ones behind them.
-	filter := scheduler.DueJobFilterFrom(ctx)
-	eligible := func(job *scheduler.Job) bool {
+	accepts := func(job *scheduler.Job) bool {
 		return job.Status == scheduler.JobStatusPending &&
 			!job.NextRun.IsZero() &&
 			job.NextRun.Before(before) &&
-			(filter == nil || filter(job))
+			(eligible == nil || eligible(job))
 	}
 
 	dueJobs := make([]*scheduler.Job, 0)
@@ -597,7 +596,7 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 					return nil
 				}
 
-				if eligible(&job) {
+				if accepts(&job) {
 					dueJobs = append(dueJobs, &job)
 					if len(dueJobs) >= limit {
 						return ErrLimitReached
@@ -630,7 +629,7 @@ func (s *Storage) GetJobsDueForExecution(ctx context.Context, before time.Time, 
 				// it cannot block other tenants' jobs.
 				return nil
 			}
-			if eligible(&job) {
+			if accepts(&job) {
 				dueJobs = append(dueJobs, &job)
 				if len(dueJobs) >= limit {
 					return ErrLimitReached

@@ -259,8 +259,7 @@ func (m *mockJobStorage) ListJobs(ctx context.Context, query *JobQuery) ([]*Job,
 	return result, "", nil
 }
 
-func (m *mockJobStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int) ([]*Job, error) {
-	eligible := DueJobFilterFrom(ctx)
+func (m *mockJobStorage) GetJobsDueForExecution(ctx context.Context, before time.Time, limit int, eligible DueJobFilter) ([]*Job, error) {
 	m.getJobsDueForExecutionCount.Add(1)
 	m.errMu.RLock()
 	getJobsDueForExecutionErr := m.getJobsDueForExecutionErr

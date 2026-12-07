@@ -27,7 +27,7 @@ func putUnindexedTenantJob(t *testing.T, kv *mockKVStore, job *scheduler.Job) {
 
 func dueJobNames(t *testing.T, storage *Storage, before time.Time) map[string]bool {
 	t.Helper()
-	due, err := storage.GetJobsDueForExecution(context.Background(), before, 100)
+	due, err := storage.GetJobsDueForExecution(context.Background(), before, 100, nil)
 	if err != nil {
 		t.Fatalf("GetJobsDueForExecution: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestGetJobsDueForExecution_ReconcileErrorDoesNotFailDueScan(t *testing.T) {
 		storage.lastReconcile = time.Now().Add(-storage.reconcileInterval)
 		storage.reconcileMu.Unlock()
 
-		due, err := storage.GetJobsDueForExecution(ctx, now, 100)
+		due, err := storage.GetJobsDueForExecution(ctx, now, 100, nil)
 		if err != nil {
 			t.Fatalf("sweep %d: GetJobsDueForExecution: %v, want nil", i, err)
 		}
