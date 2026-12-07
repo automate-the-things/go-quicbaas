@@ -76,6 +76,11 @@ func plainLinkDirectory(u *User, roles ...*Role) stubLinkDirectory {
 	d := stubLinkDirectory{users: map[string]*User{}, roles: map[string]*Role{}}
 	if u != nil {
 		cp := *u
+		// A stored account always has a state; one the test left unset is
+		// stored active, the only state a link target may be in.
+		if cp.Lifecycle == "" {
+			cp.Lifecycle = LifecycleActive
+		}
 		for _, r := range roles {
 			cp.Roles = append(cp.Roles, r.ID)
 			d.roles[r.ID] = r

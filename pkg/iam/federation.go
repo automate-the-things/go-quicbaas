@@ -1552,7 +1552,19 @@ func (m *DefaultFederationManager) processAuthentication(ctx context.Context, pr
 		Updated:       now,
 	}
 
-	if err := m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity); err != nil {
+	err = m.createLinkForCurrentProvider(ctx, state.TenantID, provider, "iam.federation.process", identity)
+	if err == nil {
+		// The link is written: the provisioned user leaves pending and may
+		// sign in. A failed transition is rolled back as a refused link is.
+		active := LifecycleActive
+		activated, actErr := m.identityStore.UpdateUser(ctx, state.TenantID, user.ID, UpdateUserOptions{Lifecycle: &active})
+		if actErr == nil {
+			user = activated
+		} else {
+			err = NewIAMError(ErrUserInvalid, "iam.federation.process", "failed to activate the provisioned user", actErr)
+		}
+	}
+	if err != nil {
 		// The user was provisioned for this link only; a refused link removes
 		// it while no other link names it, so a retry through the current
 		// provider can provision it again. A user a concurrent login has
@@ -1791,17 +1803,18 @@ func (m *DefaultFederationManager) provisionUser(ctx context.Context, provider *
 
 	// Prepare create options.
 	//
-	// State is stated rather than defaulted: this user has just been
-	// authenticated by their identity provider, so they are active. The
-	// default is LifecyclePending, which describes an account awaiting an
-	// invite — which a JIT-provisioned federated user never has.
+	// The user is created pending and made active only once its own link
+	// is written (processAuthentication). Until then no other login may
+	// link it by email (the link target guard refuses an account that is
+	// not active), so a refused link write can remove the user without
+	// removing it from under a link another login wrote.
 	enabled := true
 	opts := CreateUserOptions{
 		Email:     email,
 		Username:  username,
 		Name:      name,
 		Enabled:   &enabled,
-		Lifecycle: LifecycleActive,
+		Lifecycle: LifecyclePending,
 	}
 
 	// Create user
