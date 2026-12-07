@@ -35,12 +35,17 @@ type SigningKMSClient interface {
 }
 
 // manifestSigningPayload is the byte string a manifest signature covers:
-// the manifest JSON bound to ref, without the signature annotations and
-// without the storage timestamps, so a verifier can rebuild it from the
-// stored manifest.
+// the manifest JSON bound to the repository ref names, without the
+// signature annotations and without the storage timestamps, so a verifier
+// can rebuild it from the stored manifest. Only the repository is bound,
+// not the tag or digest ref was pushed or pulled by: a push by tag
+// publishes the same signed manifest under its digest, and a pull by
+// either reference must verify it. The manifest content (config, layers,
+// annotations) is in the payload itself, so the signature still binds it.
 func manifestSigningPayload(ref string, m *ImageManifest) ([]byte, error) {
+	repository, _ := splitPushRef(ref)
 	unsigned := *m
-	unsigned.Reference = ref
+	unsigned.Reference = repository
 	unsigned.Annotations = withoutSignatureAnnotations(m.Annotations)
 	unsigned.CreatedAt = time.Time{}
 	unsigned.UpdatedAt = time.Time{}
