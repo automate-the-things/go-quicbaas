@@ -1,0 +1,253 @@
+package sdlc
+
+import "slices"
+
+// MergeRefusalCode names one reason the factory merge gate refuses a pull
+// request.
+type MergeRefusalCode string
+
+const (
+	// MergeRefusedDraft is a pull request its author marked unfinished.
+	MergeRefusedDraft MergeRefusalCode = "draft"
+
+	// MergeRefusedNotMergeable is a pull request the forge cannot merge
+	// cleanly: a conflict with its base, or a mergeability it has not
+	// computed.
+	MergeRefusedNotMergeable MergeRefusalCode = "not_mergeable"
+
+	// MergeRefusedBaseNotMainTip is a head built on something other than
+	// the current tip of the protected branch, so what was verified is not
+	// what would land.
+	MergeRefusedBaseNotMainTip MergeRefusalCode = "base_not_main_tip"
+
+	// MergeRefusedNoRequiredChecks is a branch protection that names no
+	// required check, so nothing would verify the head.
+	MergeRefusedNoRequiredChecks MergeRefusalCode = "no_required_checks"
+
+	// MergeRefusedCheckMissing is a required check with no run on the head.
+	MergeRefusedCheckMissing MergeRefusalCode = "check_missing"
+
+	// MergeRefusedCheckPending is a required check still running on the
+	// head.
+	MergeRefusedCheckPending MergeRefusalCode = "check_pending"
+
+	// MergeRefusedCheckFailed is a required check that finished red on the
+	// head.
+	MergeRefusedCheckFailed MergeRefusalCode = "check_failed"
+
+	// MergeRefusedApprovalNotOnHead is a head without the approvals the
+	// review policy needs: none given, given to an earlier head, or given
+	// by a reviewer who is not independent of the author.
+	MergeRefusedApprovalNotOnHead MergeRefusalCode = "approval_not_on_head"
+
+	// MergeRefusedChangesRequested is a reviewer's standing request for
+	// changes on the head.
+	MergeRefusedChangesRequested MergeRefusalCode = "changes_requested"
+
+	// MergeRefusedReview is any other refusal of the review gate (a closed
+	// pull request, an unknown head, an errored review, an invalid policy,
+	// an unknown author); Gate carries which.
+	MergeRefusedReview MergeRefusalCode = "review"
+)
+
+// MergeRefusal is one reason a pull request may not merge.
+type MergeRefusal struct {
+	Code MergeRefusalCode
+
+	// Context is the required check context the refusal is about, for the
+	// check refusals.
+	Context string
+
+	// Gate is the review gate's reason, for the review refusals.
+	Gate GateBlockReason
+
+	Detail string
+}
+
+// MergeCandidate is everything the merge gate judges about one pull request.
+// It is plain data the caller reads from the forge and the delivery record;
+// the gate reads nothing itself.
+type MergeCandidate struct {
+	// PullRequest is the forge's view of the pull request. Its HeadSHA,
+	// Draft, State and Merged override the same facts in Review, so a
+	// verdict is always judged against the head the forge reports now.
+	PullRequest ForgePullRequest
+
+	// BaseSHA is the commit the pull request's head is built on.
+	BaseSHA string
+
+	// MainTipSHA is the tip of the protected branch when the gate runs.
+	MainTipSHA string
+
+	// Protection is the protected branch's rule; its RequiredContexts are
+	// the checks that must be green on the head.
+	Protection ForgeBranchProtection
+
+	// Review carries the review policy, the recorded verdicts and checks,
+	// the author's model families and the advisory reviewers.
+	Review GateInput
+
+	// ReverifyCost is what re-verifying this pull request would cost if an
+	// earlier merge moved the main tip under it. The caller supplies it;
+	// the gate and the order never compute it.
+	ReverifyCost int
+}
+
+// MergeGateResult is the merge gate's answer: Mergeable only when Reasons is
+// empty, and otherwise every reason the pull request may not merge.
+type MergeGateResult struct {
+	Mergeable bool
+	HeadSHA   string
+	Approvals int
+	Reasons   []MergeRefusal
+}
+
+// EvaluateMergeGate decides whether a pull request may merge, listing every
+// reason it may not rather than the first. It is pure: it reads only the
+// candidate and calls nothing.
+//
+// The review part is the review gate's (EvaluateReviewGate) on the forge's
+// current head; the check part is judged per required context of the branch
+// protection, because a required check that never reported is a refusal of
+// its own that a count of the checks present cannot see.
+func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
+	pr := c.PullRequest
+	result := MergeGateResult{HeadSHA: pr.HeadSHA}
+	refuse := func(r MergeRefusal) { result.Reasons = append(result.Reasons, r) }
+
+	if pr.Draft {
+		refuse(MergeRefusal{Code: MergeRefusedDraft, Detail: "the author marked this pull request a draft"})
+	}
+	if !pr.Mergeable {
+		refuse(MergeRefusal{Code: MergeRefusedNotMergeable,
+			Detail: "the forge reports the pull request cannot merge cleanly into " + pr.BaseRef})
+	}
+	switch {
+	case c.Protection.Branch != "" && pr.BaseRef != c.Protection.Branch:
+		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
+			Detail: "the pull request targets " + pr.BaseRef + ", not the protected branch " + c.Protection.Branch})
+	case c.MainTipSHA == "" || c.BaseSHA == "":
+		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
+			Detail: "the head's base or the main tip is not recorded"})
+	case c.BaseSHA != c.MainTipSHA:
+		refuse(MergeRefusal{Code: MergeRefusedBaseNotMainTip,
+			Detail: "the head is built on " + c.BaseSHA + ", the main tip is " + c.MainTipSHA})
+	}
+
+	for _, r := range requiredCheckRefusals(c.Protection, c.Review.Checks, pr.HeadSHA) {
+		refuse(r)
+	}
+
+	approvals, reviewRefusals := reviewRefusals(c.Review, pr)
+	result.Approvals = approvals
+	for _, r := range reviewRefusals {
+		refuse(r)
+	}
+
+	result.Mergeable = len(result.Reasons) == 0
+	return result
+}
+
+// reviewRefusals runs the review gate on the forge's current head and turns
+// its answer into merge refusals. The review gate stops at the first
+// request for changes, so each requesting reviewer is set aside and the gate
+// asked again, until it answers with something else: every standing
+// request is listed, and so is the approval count behind them.
+func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
+	in.HeadSHA = pr.HeadSHA
+	in.PullRequestState = PullRequestState(pr.State)
+	if pr.Merged {
+		in.PullRequestState = PullRequestMerged
+	}
+	// The draft and the checks are judged by the merge gate itself: the
+	// draft so it does not hide the review's own answer, the checks per
+	// required context.
+	in.Draft = false
+	in.Policy.RequireGreenChecks = false
+	in.Checks = nil
+
+	var refusals []MergeRefusal
+	reviews := in.Reviews
+	for range len(in.Reviews) + 1 {
+		in.Reviews = reviews
+		decision := EvaluateReviewGate(in)
+		switch decision.Reason {
+		case GateClear:
+			return decision.Approvals, refusals
+		case GateBlockedChangesRequested:
+			reviewer := changesRequestedBy(in)
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedChangesRequested,
+				Gate: decision.Reason, Detail: decision.Detail})
+			reviews = slices.DeleteFunc(slices.Clone(reviews), func(r ReviewRecord) bool {
+				return r.Reviewer == reviewer
+			})
+		case GateBlockedInsufficientApprovals, GateBlockedReviewerNotIndependent:
+			return decision.Approvals, append(refusals, MergeRefusal{Code: MergeRefusedApprovalNotOnHead,
+				Gate: decision.Reason, Detail: decision.Detail})
+		default:
+			return decision.Approvals, append(refusals, MergeRefusal{Code: MergeRefusedReview,
+				Gate: decision.Reason, Detail: decision.Detail})
+		}
+	}
+	// Unreachable: each round removes one reviewer. Fail closed regardless.
+	return 0, append(refusals, MergeRefusal{Code: MergeRefusedReview,
+		Gate: GateBlockedChangesRequested, Detail: "requests for changes could not be resolved"})
+}
+
+// changesRequestedBy names the reviewer whose request for changes the
+// review gate reported: the first, in the gate's own order, of the binding
+// verdicts on the head.
+func changesRequestedBy(in GateInput) string {
+	for _, review := range latestVerdictsForHead(in.Advisory.Binding(in.Reviews), in.HeadSHA) {
+		if review.Verdict == VerdictRequestChanges {
+			return review.Reviewer
+		}
+	}
+	return ""
+}
+
+// requiredCheckRefusals judges each required context of the protection on
+// the head: missing when no run of it covers the head (a skipped run
+// verified nothing), pending when a run has not finished, failed when the
+// newest finished run is not a success.
+func requiredCheckRefusals(p ForgeBranchProtection, checks []CheckRecord, headSHA string) []MergeRefusal {
+	if !p.RequireStatusChecks || len(p.RequiredContexts) == 0 {
+		return []MergeRefusal{{Code: MergeRefusedNoRequiredChecks,
+			Detail: "the branch protection requires no status check, so nothing verifies the head"}}
+	}
+	var refusals []MergeRefusal
+	for _, context := range p.RequiredContexts {
+		var newest *CheckRecord
+		pending := false
+		for i := range checks {
+			check := &checks[i]
+			if check.Name != context || check.HeadSHA != headSHA || headSHA == "" {
+				continue
+			}
+			if !check.Status.Finished() {
+				pending = true
+				continue
+			}
+			if check.Status == CheckSkipped {
+				continue
+			}
+			// Newest finished run wins; on a tie the non-success wins.
+			if newest == nil || check.FinishedAt.After(newest.FinishedAt) ||
+				(check.FinishedAt.Equal(newest.FinishedAt) && check.Status != CheckSuccess) {
+				newest = check
+			}
+		}
+		switch {
+		case pending:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckPending, Context: context,
+				Detail: context + " has not finished on the head"})
+		case newest == nil:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckMissing, Context: context,
+				Detail: context + " is required and did not run on the head"})
+		case newest.Status != CheckSuccess:
+			refusals = append(refusals, MergeRefusal{Code: MergeRefusedCheckFailed, Context: context,
+				Detail: context + " finished " + newest.Status.String() + " on the head"})
+		}
+	}
+	return refusals
+}
