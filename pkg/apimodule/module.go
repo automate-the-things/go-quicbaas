@@ -338,7 +338,8 @@ type RequestFieldAuthorizer func() qrdbsdk.Authorizer
 // request-field permissions with (federation_linking:manage on a provider
 // create or update that sets allow_linking, roles:assign on a CreateUser
 // naming roles). Without it, a request whose fields demand a permission is
-// refused.
+// refused. It also decides the caller grants the federation handlers
+// require (roles:assign for settings that bind accounts).
 func WithRequestFieldAuthorizer(resolve RequestFieldAuthorizer) Option {
 	return func(m *Module) { m.resolveFieldAuthz = resolve }
 }
@@ -594,7 +595,7 @@ func (m *Module) PublicGRPCMethods() []string {
 // never a nil dereference.
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	for _, entry := range grpcRegistrations {
-		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields)
+		desc := lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant)
 		if entry.unixOnly {
 			desc = unixPeerOnly(desc)
 		}
@@ -612,7 +613,7 @@ func (m *Module) RegisterQUIC(reg grpc.ServiceRegistrar) {
 		if entry.grpcOnly || entry.unixOnly {
 			continue
 		}
-		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields), nil)
+		reg.RegisterService(lazyServiceDesc(entry.desc, m.server(entry), m.trustDomain, m.authorizeRequestFields, m.bindCallerGrant), nil)
 	}
 }
 
@@ -903,7 +904,7 @@ func (m *Module) bind() (*grpcServers, error) {
 // the REST and MCP surfaces do, so services read their caller the same way
 // on every transport. When that chain bound no tenant, the tenant of a
 // verified client certificate is bound under trustDomain (peerTenantContext).
-func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, gate func(ctx context.Context, fullMethod string, req any) error) *grpc.ServiceDesc {
+func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomain string, gate func(ctx context.Context, fullMethod string, req any) error, bind func(context.Context) context.Context) *grpc.ServiceDesc {
 	desc := &grpc.ServiceDesc{
 		ServiceName: src.ServiceName,
 		HandlerType: src.HandlerType,
@@ -922,6 +923,9 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 				svc, err := impl()
 				if err != nil {
 					return nil, err
+				}
+				if bind != nil {
+					ctx = bind(ctx)
 				}
 				return handler(svc, ctx, dec, projectingInterceptor(interceptor, trustDomain, fullMethod, gate))
 			},
@@ -947,6 +951,34 @@ func lazyServiceDesc(src *grpc.ServiceDesc, impl func() (any, error), trustDomai
 		})
 	}
 	return desc
+}
+
+// bindCallerGrant binds the module's caller-grant decider to a unary call's
+// context, so a handler that requires a further grant of its caller (the
+// federation handlers' roles:assign) has it decided by the node authorizer
+// against the identity the qrdb chain binds.
+func (m *Module) bindCallerGrant(ctx context.Context) context.Context {
+	return grpcapi.ContextWithCallerGrantDecider(ctx, m.decideCallerGrant)
+}
+
+// decideCallerGrant decides resource:action for the caller identity bound to
+// ctx with the request-field authorizer. No identity or no authorizer refuses.
+func (m *Module) decideCallerGrant(ctx context.Context, resource, action string) error {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return status.Error(codes.PermissionDenied, "permission denied")
+	}
+	var authz qrdbsdk.Authorizer
+	if m.resolveFieldAuthz != nil {
+		authz = m.resolveFieldAuthz()
+	}
+	if authz == nil {
+		return status.Error(codes.Unavailable, "caller grants cannot be decided: no authorizer yet")
+	}
+	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
+		return status.Error(codes.PermissionDenied, "permission denied: "+resource+":"+action)
+	}
+	return nil
 }
 
 // projectingInterceptor runs the server's unary chain, if any, and projects
