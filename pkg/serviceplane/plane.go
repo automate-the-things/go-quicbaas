@@ -532,6 +532,9 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 		if svc.State != StateRunning {
 			continue
 		}
+		if !p.ownerRuns(ctx, svc, &errs) {
+			continue
+		}
 		next, err := p.renew(ctx, svc)
 		if err != nil {
 			errs = append(errs, err)
@@ -542,6 +545,44 @@ func (p *Plane) RenewNames(ctx context.Context) ([]*Service, error) {
 	}
 	return out, errors.Join(errs...)
 }
+
+// ownerRuns reports whether RenewNames may renew svc: with a launcher that
+// is a RunningChecker, only when the instance's owning node agent answers
+// that it runs. An owner this launcher cannot reach (dead, or another node's
+// agent, which renews its own) is not renewed, so the name of an instance
+// whose owner died lapses at its lease's TTL instead of being advertised by
+// a surviving node; an exited instance waits for Recover to halt it. An
+// inspect error other than ErrNodeUnreachable is reported in errs. A
+// launcher without the capability renews every running record.
+func (p *Plane) ownerRuns(ctx context.Context, svc *Service, errs *[]error) bool {
+	checker, ok := p.launcher.(RunningChecker)
+	if !ok {
+		return true
+	}
+	running, err := checker.Running(ctx, svc)
+	if err != nil {
+		if !errors.Is(err, ErrNodeUnreachable) {
+			*errs = append(*errs, &OwnerCheckError{Tenant: svc.Tenant, Name: svc.Name, Err: err})
+		}
+		return false
+	}
+	return running
+}
+
+// OwnerCheckError reports a running service whose owning node agent could
+// not be asked whether its instance runs; RenewNames does not renew it.
+type OwnerCheckError struct {
+	Tenant, Name string
+	Err          error
+}
+
+// Error implements error.
+func (e *OwnerCheckError) Error() string {
+	return "serviceplane: renew " + e.Tenant + "/" + e.Name + ": check its instance runs: " + e.Err.Error()
+}
+
+// Unwrap returns the launcher's error.
+func (e *OwnerCheckError) Unwrap() error { return e.Err }
 
 // renewed are the grants the recovery tick renews on a running service, in
 // grant order: the SVID first, then the TLS leaf, then the role's
@@ -692,12 +733,36 @@ func (p *Plane) renew(ctx context.Context, scanned *Service) (*Service, error) {
 	gctx := WithEndpoint(WithSlot(ctx, svc.Slot), svc.Endpoint)
 	refs := make(map[GrantKind]string, len(renewed))
 	var errs []error
+	// refresh renews the claim before each grant's work, and each grant runs
+	// under half the stale-claim window, so the claim is never older than
+	// the window while this renewal works: no other renewer takes it over
+	// mid-renewal. A refresh that loses the record ends the renewal; what
+	// it already renewed is delivered and settled below.
+	refresh := func() error {
+		next := *cur.svc
+		at := p.now()
+		next.RenewClaim = &at
+		st, err := p.store.swap(ctx, "renew", cur, &next)
+		if err != nil {
+			return err
+		}
+		cur = st
+		return nil
+	}
 	for _, k := range renewed {
 		g, prior := p.grants[k], svc.Grants[k]
 		if g == nil || prior == "" {
 			continue
 		}
-		ref, err := g.Grant(gctx, m, prior)
+		if err := refresh(); err != nil {
+			if !errors.Is(err, ErrConflict) {
+				errs = append(errs, err)
+			}
+			break
+		}
+		wctx, cancel := context.WithTimeout(gctx, p.staleClaim/2)
+		ref, err := g.Grant(wctx, m, prior)
+		cancel()
 		if err != nil {
 			// A failed renewal keeps the held grant in force; the others
 			// still renew.
