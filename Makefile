@@ -1938,7 +1938,7 @@ integration-test-orchestration-gpu: ## Run GPU-accelerated orchestration integra
 INTEGRATION_FEATURES := account agent agents api attestation auth backup batch \
 	cache-redis cli cluster containerruntime dataplane dek durability embedded \
 	fleet-enrollment fleet-runtime forge-gitea iam init kms lifecycle login mcp merge-result messaging \
-	observability orchestration orchestration-gpu orchestrator parameter_store \
+	multiprotocol observability orchestration orchestration-gpu orchestrator parameter_store \
 	placement project quicbaasd raft rag registry routing scheduler sdk-go sdk-js seal \
 	seal-hardware secrets secrets-resolver server session-attach signalbridge \
 	standalone storage storage-file tenantbarrier timeseries transactions transport vector \
@@ -1970,6 +1970,7 @@ FEATURE_PATHS_login             := test/integration/login/
 FEATURE_PATHS_mcp               := test/integration/mcp/
 FEATURE_PATHS_merge-result      := pkg/sdlc/merge_result_snapshot_integration_test.go
 FEATURE_PATHS_messaging         := test/integration/messaging/
+FEATURE_PATHS_multiprotocol     := test/integration/multiprotocol/
 FEATURE_PATHS_observability     := test/integration/observability/
 FEATURE_PATHS_orchestration     := test/integration/orchestration/
 FEATURE_PATHS_orchestration-gpu := test/integration/orchestration_gpu/
@@ -2312,6 +2313,11 @@ integration-test-session-attach: build-daemon ## Run session attach integration 
 		kill -9 $$(cat /tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-itest.pid 2>/dev/null) 2>/dev/null || true; \
 		$(MAKE) stop-local >/dev/null 2>&1 || true; \
 		exit $$TEST_RESULT
+
+.PHONY: integration-test-multiprotocol
+integration-test-multiprotocol: build-daemon build-cli ## Run multiprotocol integration tests (the package starts its own daemon: REST, gRPC, QUIC, MCP, Unix)
+	@echo "$(BLUE)Running multiprotocol integration tests...$(NC)"
+	$(GOTEST) -v -tags integration -timeout=15m ./test/integration/multiprotocol/...
 
 .PHONY: integration-test-gui
 integration-test-gui: test-e2e ## Run GUI Playwright tests — alias for test-e2e
@@ -5226,7 +5232,8 @@ integration-test-fleet-runtime: ## Run fleet node daemon integration tests in Do
 	echo "$(GREEN)Environment ready$(NC)"; \
 	echo "$(BLUE)Running tests...$(NC)"; \
 	$(DOCKER_COMPOSE) -p $$COMPOSE_PROJECT_NAME -f $$COMPOSE_FILE run --rm -T \
-		-e QUICBAAS_URL=http://central:8080 \
+		-e QUICBAAS_URL=https://central:8080 \
+		-e QUICBAAS_CA_FILE=/central-data/certs/ca-chain.crt \
 		-e OLLAMA_URL=http://ollama:11434 \
 		-e OLLAMA_MODEL=qwen3:1.7b \
 		-e QUICBAAS_TEST_FILTER="$(QUICBAAS_TEST_FILTER)" \

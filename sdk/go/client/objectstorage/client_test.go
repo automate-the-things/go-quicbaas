@@ -2995,6 +2995,311 @@ func TestStreamGetReader_RejectsUnexpectedMessages(t *testing.T) {
 	}
 }
 
+// errStreamBroken is a mid-stream transport failure that is not io.EOF.
+var errStreamBroken = stderrors.New("stream broken")
+
+// chunkStream returns a mock stream that delivers chunks in order and then
+// returns endErr from every further Recv.
+func chunkStream(endErr error, chunks ...*ObjectChunk) *mockStream {
+	next := 0
+	return &mockStream{
+		recvFn: func() (interface{}, error) {
+			if next >= len(chunks) {
+				return nil, endErr
+			}
+			chunk := chunks[next]
+			next++
+			return chunk, nil
+		},
+	}
+}
+
+func newChunkReader(stream transport.Stream) *streamGetReader {
+	return &streamGetReader{
+		stream: stream,
+		req:    &GetObjectRequest{Key: "test:key"},
+	}
+}
+
+func TestStreamGetReader_ReadAll_LastChunkWithoutData(t *testing.T) {
+	stream := chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+		&ObjectChunk{Data: []byte("world"), Offset: 6},
+		&ObjectChunk{IsLast: true},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if err != nil {
+		t.Fatalf("io.ReadAll: unexpected error: %v", err)
+	}
+	if string(got) != "hello world" {
+		t.Errorf("expected %q, got %q", "hello world", string(got))
+	}
+}
+
+func TestStreamGetReader_ReadAll_LastChunkWithData(t *testing.T) {
+	stream := chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+		&ObjectChunk{Data: []byte("world"), Offset: 6, IsLast: true},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if err != nil {
+		t.Fatalf("io.ReadAll: unexpected error: %v", err)
+	}
+	if string(got) != "hello world" {
+		t.Errorf("expected %q, got %q", "hello world", string(got))
+	}
+}
+
+func TestStreamGetReader_ReadAll_RecvEOF(t *testing.T) {
+	stream := chunkStream(io.EOF,
+		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+		&ObjectChunk{Data: []byte("world"), Offset: 6},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if err != nil {
+		t.Fatalf("io.ReadAll: unexpected error: %v", err)
+	}
+	if string(got) != "hello world" {
+		t.Errorf("expected %q, got %q", "hello world", string(got))
+	}
+}
+
+// TestStreamGetReader_ReadAll_RecvEOFBeforeTotalSize covers a transport
+// io.EOF that arrives before the advertised object size: the download is
+// truncated and must fail with io.ErrUnexpectedEOF, never a clean EOF.
+func TestStreamGetReader_ReadAll_RecvEOFBeforeTotalSize(t *testing.T) {
+	stream := chunkStream(io.EOF,
+		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hello " {
+		t.Errorf("expected the %q received before EOF, got %q", "hello ", string(got))
+	}
+}
+
+// TestStreamGetReader_ReadAll_EmptyLastChunkBeforeTotalSize covers an empty
+// last chunk that arrives before the advertised object size: the download is
+// truncated and must fail with io.ErrUnexpectedEOF, never a clean EOF.
+func TestStreamGetReader_ReadAll_EmptyLastChunkBeforeTotalSize(t *testing.T) {
+	stream := chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello"), TotalSize: 11},
+		&ObjectChunk{IsLast: true},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("expected the %q received before the last chunk, got %q", "hello", string(got))
+	}
+}
+
+// TestStreamGetReader_ReadAll_DataLastChunkBeforeTotalSize covers a
+// data-bearing last chunk that ends short of the advertised object size, read
+// whole and through a 1-byte buffer that drains the chunk before the check.
+func TestStreamGetReader_ReadAll_DataLastChunkBeforeTotalSize(t *testing.T) {
+	newStream := func() StreamGetReader {
+		return newChunkReader(chunkStream(errStreamBroken,
+			&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+			&ObjectChunk{Data: []byte("wor"), Offset: 6, IsLast: true},
+		))
+	}
+	tests := []struct {
+		name string
+		read func(r StreamGetReader) ([]byte, error)
+	}{
+		{name: "ReadAll", read: func(r StreamGetReader) ([]byte, error) {
+			return io.ReadAll(r)
+		}},
+		{name: "OneByteBuffer", read: func(r StreamGetReader) ([]byte, error) {
+			var got []byte
+			buf := make([]byte, 1)
+			for {
+				n, err := r.Read(buf)
+				got = append(got, buf[:n]...)
+				if err != nil {
+					return got, err
+				}
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.read(newStream())
+			if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("expected io.ErrUnexpectedEOF, got %v", err)
+			}
+			if string(got) != "hello wor" {
+				t.Errorf("expected %q, got %q", "hello wor", string(got))
+			}
+		})
+	}
+}
+
+// TestStreamGetReader_ReadMetadata_RecvEOFBeforeTotalSize covers the same
+// truncation when the size was advertised by the chunk ReadMetadata consumed.
+func TestStreamGetReader_ReadMetadata_RecvEOFBeforeTotalSize(t *testing.T) {
+	reader := newChunkReader(chunkStream(io.EOF,
+		&ObjectChunk{Data: []byte("hello"), TotalSize: 11},
+	))
+	if _, err := reader.ReadMetadata(); err != nil {
+		t.Fatalf("ReadMetadata: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("expected %q, got %q", "hello", string(got))
+	}
+}
+
+// TestStreamGetReader_ReadMetadata_SizeInEmptyLastChunk covers a stream where
+// ReadMetadata consumed a size-less first chunk and the size arrives only in
+// an empty last chunk: a stream short of it fails with io.ErrUnexpectedEOF.
+func TestStreamGetReader_ReadMetadata_SizeInEmptyLastChunk(t *testing.T) {
+	reader := newChunkReader(chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello")},
+		&ObjectChunk{IsLast: true, TotalSize: 11},
+	))
+	if _, err := reader.ReadMetadata(); err != nil {
+		t.Fatalf("ReadMetadata: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("expected %q, got %q", "hello", string(got))
+	}
+	if reader.TotalSize() != 11 {
+		t.Errorf("expected TotalSize 11, got %d", reader.TotalSize())
+	}
+}
+
+// TestStreamGetReader_ReadMetadata_SizeInDataLastChunk covers the same
+// truncation when the last chunk carrying the size also carries data.
+func TestStreamGetReader_ReadMetadata_SizeInDataLastChunk(t *testing.T) {
+	reader := newChunkReader(chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello")},
+		&ObjectChunk{Data: []byte("wor"), Offset: 5, IsLast: true, TotalSize: 11},
+	))
+	if _, err := reader.ReadMetadata(); err != nil {
+		t.Fatalf("ReadMetadata: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hellowor" {
+		t.Errorf("expected %q, got %q", "hellowor", string(got))
+	}
+}
+
+// TestStreamGetReader_ReadMetadata_SizeInLastChunkComplete covers a complete
+// download whose size arrives only in the last chunk: it ends cleanly and the
+// metadata picks up the size.
+func TestStreamGetReader_ReadMetadata_SizeInLastChunkComplete(t *testing.T) {
+	reader := newChunkReader(chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello ")},
+		&ObjectChunk{Data: []byte("world"), Offset: 6, IsLast: true, TotalSize: 11},
+	))
+	if _, err := reader.ReadMetadata(); err != nil {
+		t.Fatalf("ReadMetadata: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("io.ReadAll: %v", err)
+	}
+	if string(got) != "hello world" {
+		t.Errorf("expected %q, got %q", "hello world", string(got))
+	}
+	if size := reader.Metadata().Size; size != 11 {
+		t.Errorf("expected metadata Size 11, got %d", size)
+	}
+}
+
+// TestStreamGetReader_ReadAll_SizeOnlyInLastChunk covers a stream read without
+// ReadMetadata: the size in the last chunk alone is honoured.
+func TestStreamGetReader_ReadAll_SizeOnlyInLastChunk(t *testing.T) {
+	reader := newChunkReader(chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello")},
+		&ObjectChunk{IsLast: true, TotalSize: 11},
+	))
+
+	got, err := io.ReadAll(reader)
+	if !stderrors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("io.ReadAll: expected io.ErrUnexpectedEOF, got %v", err)
+	}
+	if string(got) != "hello" {
+		t.Errorf("expected %q, got %q", "hello", string(got))
+	}
+}
+
+func TestStreamGetReader_ReadAll_RecvFailure(t *testing.T) {
+	stream := chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
+	)
+
+	got, err := io.ReadAll(newChunkReader(stream))
+	if err == nil {
+		t.Fatal("io.ReadAll: expected an error for a mid-stream failure")
+	}
+	if stderrors.Is(err, io.EOF) {
+		t.Errorf("a mid-stream failure must not be io.EOF: %v", err)
+	}
+	if !stderrors.Is(err, errStreamBroken) {
+		t.Errorf("expected the transport error to be wrapped, got %v", err)
+	}
+	var qbErr *errors.QBError
+	if !stderrors.As(err, &qbErr) || qbErr.Code != errors.CodeConnection {
+		t.Errorf("expected a CodeConnection QBError, got %v", err)
+	}
+	if string(got) != "hello " {
+		t.Errorf("expected %q before the failure, got %q", "hello ", string(got))
+	}
+}
+
+func TestStreamGetReader_ReadAfterEOF_BufferedLastChunk(t *testing.T) {
+	stream := chunkStream(errStreamBroken,
+		&ObjectChunk{Data: []byte("hi"), TotalSize: 2, IsLast: true},
+	)
+	reader := newChunkReader(stream)
+
+	buf := make([]byte, 1)
+	for _, want := range []string{"h", "i"} {
+		n, err := reader.Read(buf)
+		if err != nil {
+			t.Fatalf("Read: unexpected error: %v", err)
+		}
+		if string(buf[:n]) != want {
+			t.Fatalf("expected %q, got %q", want, string(buf[:n]))
+		}
+	}
+
+	for i := 0; i < 2; i++ {
+		n, err := reader.Read(buf)
+		if n != 0 || err != io.EOF {
+			t.Errorf("Read %d after end: expected 0, io.EOF; got %d, %v", i+1, n, err)
+		}
+	}
+	if stream.recvIndex != 1 {
+		t.Errorf("expected no Recv after the last chunk, got %d receives", stream.recvIndex)
+	}
+}
+
 // =============================================================================
 // Invalid Response Type Tests
 // =============================================================================
