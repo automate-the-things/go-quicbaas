@@ -168,8 +168,10 @@ func NewDynamicSecretsHandler(ctx context.Context, config *DynamicSecretsConfig)
 	}
 
 	// Minted material a crash or a failed revoke left without a lease is
-	// retried now. A failure here must not stop the server: the record stays
-	// and the next boot retries it.
+	// retried now. This boot pass has no tenant, so it covers the system
+	// store only; a tenant's records are retried by RetryTenantMintCleanups
+	// on the server's per-tenant reaper tick (and once when it starts). A
+	// failure here must not stop the server: the record stays for that tick.
 	if n, err := svc.RetryMintCleanups(ctx); err != nil {
 		svc.logger.WithError(err).Warn("Some minted credentials awaiting cleanup could not be revoked")
 	} else if n > 0 {
@@ -900,7 +902,9 @@ type mintCleanup struct {
 // could not be created. With no lease, nothing else would ever revisit the
 // material, so a cleanup record is written to the caller's store FIRST and
 // deleted only once the generator has revoked the material: a revoke that
-// fails (or a crash) leaves the record for RetryMintCleanups. The work runs
+// fails (or a crash) leaves the record for RetryMintCleanups, which runs at
+// boot (system store) and, per tenant through RetryTenantMintCleanups, on the
+// server's tenant reaper tick. The work runs
 // on a bounded context.WithoutCancel context, so a caller that gave up does
 // not abandon the cleanup.
 func (s *dynamicSecretsHandler) cleanupMinted(ctx context.Context, generator credentials.CredentialGenerator, generatorType string, credential *credentials.Credential) {
@@ -1029,6 +1033,38 @@ func ReapTenantLeases(ctx context.Context, lm lease.LeaseManager, tenants []stri
 		}
 	}
 	return revoked, stderrors.Join(errs...)
+}
+
+// MintCleanupRetrier retries the minted-credential cleanup records in ctx's
+// store; the dynamic secrets handler implements it.
+type MintCleanupRetrier interface {
+	RetryMintCleanups(ctx context.Context) (int, error)
+}
+
+var _ MintCleanupRetrier = (*dynamicSecretsHandler)(nil)
+
+// RetryTenantMintCleanups runs r.RetryMintCleanups once per tenant. A cleanup
+// record lives in the store of the tenant whose caller minted the material,
+// so a tenant-less pass sees only the system store: each tenant's records are
+// retried under that tenant's own context, never another's. The empty tenant
+// runs under ctx unchanged (the system store). Every tenant is visited even
+// after a failure; failures are joined with the tenant named, and the settled
+// counts are summed.
+func RetryTenantMintCleanups(ctx context.Context, r MintCleanupRetrier, tenants []string) (int, error) {
+	settled := 0
+	var errs []error
+	for _, tenantID := range tenants {
+		tctx := ctx
+		if tenantID != "" {
+			tctx = tenantctx.WithTenant(ctx, tenantID)
+		}
+		n, err := r.RetryMintCleanups(tctx)
+		settled += n
+		if err != nil {
+			errs = append(errs, fmt.Errorf("tenant %q: %w", tenantID, err))
+		}
+	}
+	return settled, stderrors.Join(errs...)
 }
 
 // loadCredential reads one generated credential record, reporting a nil
