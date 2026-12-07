@@ -1443,6 +1443,8 @@ func (t *Transport) statusCodeToErrorCode(statusCode int) errors.ErrorCode {
 		return errors.CodeRateLimited
 	case http.StatusInternalServerError:
 		return errors.CodeInternal
+	case http.StatusNotImplemented:
+		return errors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return errors.CodeUnavailable
 	case http.StatusGatewayTimeout:

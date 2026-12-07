@@ -2334,7 +2334,7 @@ func TestKMSService_ClearKeySafety_EmptyKeyID(t *testing.T) {
 // Re-encryption Operations Tests
 // =============================================================================
 
-func TestKMSService_StartReencryption_Success(t *testing.T) {
+func TestKMSService_StartReencryption_NotImplemented(t *testing.T) {
 	mockMgr := newMockKMSManager()
 	logger := newMockLogger()
 
@@ -2349,11 +2349,11 @@ func TestKMSService_StartReencryption_Success(t *testing.T) {
 	}
 
 	resp, err := svc.StartReencryption(ctx, req)
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	assert.NotEmpty(t, resp.OperationID)
-	assert.False(t, resp.StartedAt.IsZero())
+	assert.Nil(t, resp)
+	require.Error(t, err)
+	var qbErr *quicbaasErrors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+	assert.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
 }
 
 func TestKMSService_GetReencryptionProgress_Success(t *testing.T) {
