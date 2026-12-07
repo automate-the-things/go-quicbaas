@@ -197,6 +197,9 @@ func rebindTarget(t *testing.T, rig *sdlcServiceRig) (*giteafake.Server, *sdlc.P
 	binding := rig.binding()
 	binding.Forge.BaseURL = other.APIURL()
 	binding.Forge.Repo = "web"
+	// The project repo must be the forge repository, so B's binding moves
+	// the project's repo URL to acme/web as well.
+	rig.projects.projects[sdlcTestProject].Git.RepoURL = "https://forge.test/acme/web.git"
 	return other, binding
 }
 
