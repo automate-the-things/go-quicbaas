@@ -3430,7 +3430,9 @@ test-e2e: build-ui build-daemon ## Run Playwright E2E tests — no ACP backend r
 	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
 	@# The config test/e2e/run-e2e.sh writes: the first-boot admin logs in over
 	@# PIV (mTLS); allow_unattested is test-only, never in a deployment.
-	@printf 'iam:\n  spiffe_trust_domain: quicbaas.example.test\n  piv_login:\n    enabled: true\n    ca_file: %s/certs/ca-chain.crt\n    allow_unattested: true\n' \
+	@# webauthn.assurance any (test-only) lets a non-admin invitee enroll the
+	@# specs' CDP virtual authenticator; administrators are still held to hardware.
+	@printf 'iam:\n  spiffe_trust_domain: quicbaas.example.test\n  piv_login:\n    enabled: true\n    ca_file: %s/certs/ca-chain.crt\n    allow_unattested: true\n  webauthn:\n    assurance: any\n' \
 		/tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data > /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data/e2e-config.yaml
 	@nohup ./bin/quicbaasd start --config /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data/e2e-config.yaml \
 		--http-port 18080 --grpc-port 0 \
