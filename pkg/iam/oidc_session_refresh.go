@@ -206,6 +206,29 @@ func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, er
 
 // RefreshSession redeems a refresh credential: it validates and rotates the
 // presented token and mints a renewed access token for the same session.
+// refreshTokenConsumer is the token storage capability a refresh redemption
+// needs: revoke the presented refresh credential only while it is still
+// live, reporting whether this call revoked it, so of concurrent redemptions
+// of one credential exactly one wins.
+type refreshTokenConsumer interface {
+	ConsumeRefreshToken(ctx context.Context, jti string) (bool, error)
+}
+
+// errRefreshConsumeUnsupported refuses a refresh on a token storage (or kv)
+// that cannot consume a credential atomically: a refresh fails closed rather
+// than letting two redemptions of one credential both succeed.
+var errRefreshConsumeUnsupported = errors.New("iam: token storage cannot consume a refresh credential atomically")
+
+// consumeRefreshToken consumes the refresh credential jti through storage,
+// refusing a storage without refreshTokenConsumer.
+func consumeRefreshToken(ctx context.Context, storage any, jti string) (bool, error) {
+	consumer, ok := storage.(refreshTokenConsumer)
+	if !ok {
+		return false, errRefreshConsumeUnsupported
+	}
+	return consumer.ConsumeRefreshToken(ctx, jti)
+}
+
 func (p *OIDCProvider) RefreshSession(ctx context.Context, req SessionRefreshRequest) (*SessionTokens, error) {
 	if req.RefreshToken == "" {
 		return nil, &SessionRefreshTokenRequiredError{}
