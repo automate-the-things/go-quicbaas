@@ -190,7 +190,7 @@ func TestLinkAccount_StaleIncarnationLinkOfUserDoesNotBlock(t *testing.T) {
 	provider.UserInfoURL = srv.URL
 	provider.ApplyDefaults()
 	loaded := persistTestProvider(t, providers, provider)
-	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-link", Email: "u@example.com", Username: "ulink"})
+	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{Lifecycle: LifecycleActive, ID: "user-link", Email: "u@example.com", Username: "ulink"})
 	require.NoError(t, err)
 
 	now := time.Now()

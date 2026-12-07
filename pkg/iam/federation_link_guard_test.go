@@ -437,9 +437,10 @@ func newLinkByEmailHarness(t *testing.T, guard LinkTargetGuard) (*callbackHarnes
 	mustUpdateProvider(t, h)
 	h.manager.linkGuard = guard
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -547,9 +548,10 @@ func newLinkAccountFixture(t *testing.T, claims string, domains []string) (*Defa
 		t.Fatalf("CreateProvider: %v", err)
 	}
 	user, err := identityStore.CreateUser(ctx, "tenant1", CreateUserOptions{
-		ID:       "user-guard",
-		Email:    "u@example.com",
-		Username: "uguard",
+		Lifecycle: LifecycleActive,
+		ID:        "user-guard",
+		Email:     "u@example.com",
+		Username:  "uguard",
 	})
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -1205,9 +1207,10 @@ func TestCallback_RoleSyncFailureRestoresRoles(t *testing.T) {
 	}
 	h.manager.linkGuard = accountLinkGuard{roles: []*Role{roleA}, mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -1243,9 +1246,10 @@ func TestLoginLink_RoleSyncCannotGrantAdministrativePermission(t *testing.T) {
 	}
 	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@acme.com",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@acme.com",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
@@ -1637,9 +1641,10 @@ func TestCallback_IDNALookupLinksPunycodeUser(t *testing.T) {
 	mustUpdateProvider(t, h)
 	h.manager.linkGuard = accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}
 	user, err := h.identityStore.CreateUser(h.ctx, h.provider.TenantID, CreateUserOptions{
-		ID:       "alice",
-		Email:    "alice@xn--bcher-kva.example",
-		Username: "alice",
+		Lifecycle: LifecycleActive,
+		ID:        "alice",
+		Email:     "alice@xn--bcher-kva.example",
+		Username:  "alice",
 	})
 	if err != nil {
 		t.Fatalf("create user: %v", err)
