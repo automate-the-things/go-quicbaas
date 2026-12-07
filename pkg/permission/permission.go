@@ -124,6 +124,16 @@ const (
 	// an event via RecordAuditEvent (api/proto/iam/iam.proto).
 	AuditRecord qrdbsdk.Permission = "audit_events:record"
 
+	// AuditDelete ("audit_events:delete") authorizes calling the audit
+	// delete endpoint (REST DELETE /api/v1/iam/audit, MCP
+	// quicbaas_iam_audit_delete, embedded quicbaas.IAM.Audit/Delete). The
+	// chain is append-only, so the call erases nothing; the verb still
+	// gates it apart from audit:query (#1752). It lives in the
+	// "audit_events" family for the same reason AuditRecord does: go-qrdb
+	// owns "audit" and TestAll_DoesNotShadowAQRDBPermission forbids adding
+	// an action to it.
+	AuditDelete qrdbsdk.Permission = "audit_events:delete"
+
 	// The SDLC module's verbs. A binding attaches a forge repository and
 	// its review policy to an orchestration Project; the module then holds
 	// forge credentials and drives autonomous work against that repository,
@@ -213,6 +223,17 @@ const (
 	// is its own family because go-qrdb owns the "orchestrator" family
 	// outright (TestAll_DoesNotShadowAQRDBPermission).
 	SpendPolicyWrite qrdbsdk.Permission = "spend_policy:write"
+
+	// FederationLinkingManage ("federation_linking:manage") authorizes
+	// turning on, or changing, a federation provider's account linking
+	// setting (AllowLinking). Linking lets a federated login attach to an
+	// existing local account, so it is administrative and held by Admin
+	// alone among the built-in roles. Creating and updating a provider
+	// otherwise stays on tenants:create; a request that sets or changes
+	// AllowLinking needs this permission as well, on every transport. It is
+	// its own family because go-qrdb owns the "tenants" family outright
+	// (TestAll_DoesNotShadowAQRDBPermission).
+	FederationLinkingManage qrdbsdk.Permission = "federation_linking:manage"
 
 	// SpendReportRead ("spend_report:read") authorizes READING a tenant's
 	// spend report: every project, task, job and session id under the
@@ -567,6 +588,21 @@ var contributions = []contribution{
 		// Security Officer's duties" classification.
 		duty: dutyOutsideSecurityOfficer,
 	},
+	{
+		// audit_events:delete is granted to Admin alone: calling the audit
+		// delete endpoint is an administrative act, never an operational or
+		// oversight one, so neither Operator nor Auditor holds it (the
+		// auditor must never act on the record it oversees). Self-scope:
+		// a caller reaches its own tenant's chain only, as the delete
+		// integration test pins (a super_admin is refused another tenant's
+		// chain on scope, not permission).
+		permission: AuditDelete,
+		scope:      scopeSelf,
+		roles:      []string{qrdbsdk.PermissionRoleAdmin},
+		// Not governance and no key material: the chain is append-only and
+		// the call erases nothing.
+		duty: dutyOutsideSecurityOfficer,
+	},
 	// SDLC bindings. Reads to Admin and Operator; bind and unbind to Admin
 	// alone — a change to a project that holds forge credentials and drives
 	// autonomous work is administrative, the same reasoning that keeps
@@ -726,6 +762,10 @@ var contributions = []contribution{
 	// administrative and Admin's alone among the built-ins, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: PlacementConsent, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	// Enabling federated account linking lets an external identity attach
+	// to an existing local account, so it is Admin's alone, like
+	// placement:manage. It touches no key material or module governance.
+	{permission: FederationLinkingManage, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 }
 
 // All returns every permission QuicBaaS contributes to qrdb's registry, in a
