@@ -41,7 +41,7 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 			httpReq.Header.Add(name, v)
 		}
 	}
-	resp, err := t.client.Do(httpReq)
+	resp, err := sameOriginClient(t.client).Do(httpReq)
 	if err != nil {
 		return nil, err
 	}
@@ -54,4 +54,31 @@ func (t *Transport) handleOCIRegistryRequest(ctx context.Context, method string,
 		return nil, fmt.Errorf("OCI registry exchange: response body exceeds %d bytes", images.ExchangeMaxBody)
 	}
 	return &images.ExchangeResponse{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
+}
+
+// sameOriginClient returns a copy of c that follows a redirect only to the
+// origin of the first request. A redirect to another origin is not followed:
+// its response goes back to the images client, which refuses it, so the
+// registry session, attestation evidence and authorization headers are never
+// sent to another host.
+func sameOriginClient(c *http.Client) *http.Client {
+	if c == nil {
+		c = http.DefaultClient
+	}
+	cp := *c
+	next := c.CheckRedirect
+	cp.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		first := via[0].URL
+		if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			return http.ErrUseLastResponse
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("OCI registry exchange: stopped after %d redirects", len(via))
+		}
+		return nil
+	}
+	return &cp
 }
