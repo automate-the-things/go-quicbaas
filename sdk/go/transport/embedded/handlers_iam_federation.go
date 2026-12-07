@@ -208,8 +208,9 @@ func handleIAMFederationDeleteProvider(ctx context.Context, svc service.QuicBaaS
 	}
 	// A call carrying an authenticated subject (one that reached the
 	// embedded dispatcher from a remote caller) takes the further grant a
-	// linked provider's delete needs from that subject's policy. Only the
-	// host's own call, with no subject bound, holds the grant in-process.
+	// linked provider's delete needs from that subject's policy. Any other
+	// call goes with its context as passed: a decider the host bound
+	// decides, and with none bound the delete holds no roles:assign.
 	if _, bound := auth.SubjectFromContext(ctx); bound {
 		decided := iam.WithCallerGrantDecider(ctx, func(ctx context.Context, resource, action string) error {
 			return requireAdminPermission(ctx, svc, "DeleteProvider", resource, action)
@@ -219,7 +220,7 @@ func handleIAMFederationDeleteProvider(ctx context.Context, svc service.QuicBaaS
 		}
 		return nil, nil
 	}
-	if err := mgr.DeleteProvider(iam.WithInProcessCaller(ctx), tenantID, providerID); err != nil {
+	if err := mgr.DeleteProvider(ctx, tenantID, providerID); err != nil {
 		return nil, err
 	}
 	return nil, nil

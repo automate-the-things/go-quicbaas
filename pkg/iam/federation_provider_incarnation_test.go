@@ -67,7 +67,7 @@ func newIncarnationTestManager(t *testing.T, providers ProviderStorage, links Fe
 // provider. A link made for the current provider, and a link made before
 // links recorded their provider, still resolve.
 func TestFederationManager_LinkForDeletedProviderIncarnationNeverResolves(t *testing.T) {
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	providers := NewMemoryProviderStorage()
 	links := &hookedLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -145,7 +145,7 @@ func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
 	kv := newRoutingTestKV()
 	kv.barrierTenant("acme")
 	links := NewBackendFederationStorage(kv)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	nowA := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	nowB := nowA.Add(time.Minute)
 	providers := NewMemoryProviderStorage()
@@ -172,7 +172,7 @@ func TestBackendLinkStore_StaleIncarnationLinkReplaced(t *testing.T) {
 // another tenant under the same provider and subject is left in place even
 // when its provider incarnation differs, and the login does not bind.
 func TestStaleIncarnationCleanup_LinkOfAnotherTenantSurvives(t *testing.T) {
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	providers := NewMemoryProviderStorage()
 	links := NewMemoryFederationStorage()

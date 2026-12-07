@@ -218,7 +218,7 @@ func TestDeleteProvider_RetryClearsOrphanExternalIndex(t *testing.T) {
 	providers := NewMemoryProviderStorage()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	mgr := newIncarnationTestManager(t, providers, links, now)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	granted := WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
 
 	require.NoError(t, mgr.RegisterProvider(ctx, linksTestProvider("acme", "p")))
@@ -255,7 +255,7 @@ func TestDeleteProvider_LinkRemovalFails_ClearsDeletePending(t *testing.T) {
 	providers := NewMemoryProviderStorage()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	mgr := newIncarnationTestManager(t, providers, links, now)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	granted := WithCallerGrantDecider(ctx, func(_ context.Context, resource, action string) error {
 		if resource == "roles" && action == "assign" {
 			return nil
@@ -287,7 +287,7 @@ func TestDeleteProvider_RecordDeleteFails_ClearsDeletePending(t *testing.T) {
 	providers := NewBackendProviderStorage(failing)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	mgr := newIncarnationTestManager(t, providers, NewMemoryFederationStorage(), now)
-	ctx := tenantctx.WithTenant(WithInProcessCaller(context.Background()), "acme")
+	ctx := tenantctx.WithTenant(withEveryGrant(context.Background()), "acme")
 	granted := WithCallerGrantDecider(ctx, func(_ context.Context, resource, action string) error {
 		if resource == "roles" && action == "assign" {
 			return nil

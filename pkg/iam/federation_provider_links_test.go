@@ -502,7 +502,7 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 func TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut(t *testing.T) {
 	manager, providers, _ := newLinksTestManager(t,
 		failingLinkStore{FederationStorage: NewMemoryFederationStorage(), lookupErr: errors.New("store unavailable")})
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
 
 	err := manager.DeleteProvider(ctx, "tenant1", "prov-1")
@@ -517,13 +517,18 @@ func TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-// TestDeleteProvider_InProcessCallerHoldsRolesAssign pins that a context
-// marked as an in-process caller deletes a linked provider without a grant
-// decision.
-func TestDeleteProvider_InProcessCallerHoldsRolesAssign(t *testing.T) {
+// withEveryGrant binds a decider that grants every permission, standing for
+// a host that decides its own calls.
+func withEveryGrant(ctx context.Context) context.Context {
+	return WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+}
+
+// TestDeleteProvider_GrantingDeciderHoldsRolesAssign pins that a context
+// whose bound decider grants roles:assign deletes a linked provider.
+func TestDeleteProvider_GrantingDeciderHoldsRolesAssign(t *testing.T) {
 	links := NewMemoryFederationStorage()
 	manager, providers, _ := newLinksTestManager(t, links)
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
 	require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 501, "link-1", "prov-1", "ext-1")))
 
@@ -550,7 +555,6 @@ func TestRequireCallerGrant(t *testing.T) {
 	err = RequireCallerGrant(WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return denied }), "roles", "assign")
 	assert.ErrorIs(t, err, denied)
 
-	assert.NoError(t, RequireCallerGrant(WithInProcessCaller(ctx), "roles", "assign"))
 }
 
 // memoryLinks returns a fresh in-memory link store.
