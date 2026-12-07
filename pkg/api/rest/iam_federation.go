@@ -508,7 +508,7 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		updated.UserInfoURL = *req.UserInfoURL
 	}
 	if req.JWKSURL != nil {
-		existing.JWKSURL = *req.JWKSURL
+		updated.JWKSURL = *req.JWKSURL
 	}
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
