@@ -23,10 +23,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/api/xkmsca"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -68,6 +71,14 @@ type ToolRegistry struct {
 	// TenantBarrierServiceUnavailableError.
 	tenantBarrierSvc service.TenantBarrierServicer
 
+	// caSvc backs the xkms.ca.* tools: the same xkmsca adapter around the
+	// embedded TrustedCA that the REST /api/v1/xkms/ca/* routes serve
+	// through (go-quicbaas#1631). nil until the CA is wired; the tools then
+	// return a service-unavailable error.
+	caSvc xkmsca.Servicer
+	// caMu guards caSvc: SetCAService may run while tools read it.
+	caMu sync.RWMutex
+
 	// tenantGovernance backs qrdb_tenant_update_quotas and
 	// qrdb_tenant_update_entitlements. Wired post-construction via
 	// SetTenantGovernance once the iam.DefaultTenantManager is online; nil
@@ -87,6 +98,12 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
+	// xkmsHandlers is this registry's xkms.* dispatch table. Each entry is
+	// a method value bound to this registry, so the table must never be
+	// shared between registries. xkmsHandlersOnce builds it on first use,
+	// which keeps registries made as struct literals working too.
+	xkmsHandlersOnce sync.Once
+	xkmsHandlers     map[string]XKMSToolHandler
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
@@ -942,6 +959,14 @@ func (r *ToolRegistry) SetTenantBarrierService(svc service.TenantBarrierServicer
 	r.tenantBarrierSvc = svc
 }
 
+// SetCAService wires the xkms CA servicer behind the xkms.ca.* tools.
+// Passing nil takes them offline (service-unavailable).
+func (r *ToolRegistry) SetCAService(svc xkmsca.Servicer) {
+	r.caMu.Lock()
+	defer r.caMu.Unlock()
+	r.caSvc = svc
+}
+
 // SetTenantGovernance installs the mcpTenantGovernancer used by the
 // qrdb_tenant_update_quotas and qrdb_tenant_update_entitlements tools.
 // Pass nil to take the surface offline; tools will then return
@@ -952,9 +977,16 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
+	// Log the argument names only: a value can be a secret (a spawn's env,
+	// a password, a key).
+	argKeys := make([]string, 0, len(args))
+	for key := range args {
+		argKeys = append(argKeys, key)
+	}
+	sort.Strings(argKeys)
 	r.logger.WithFields(map[string]interface{}{
-		"tool": name,
-		"args": args,
+		"tool":     name,
+		"arg_keys": argKeys,
 	}).Debug("Executing tool")
 
 	// Add timeout to context if not present

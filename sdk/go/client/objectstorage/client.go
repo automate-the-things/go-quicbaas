@@ -926,7 +926,9 @@ type streamGetReader struct {
 	bytesRead int64
 	totalSize int64
 	closed    bool
-	eof       bool // set once the stream has ended; later Reads return io.EOF
+	// ended is set once the stream has delivered its last chunk or
+	// reported io.EOF; Read returns io.EOF after the buffer drains.
+	ended bool
 }
 
 // Read reads data from the stream.
@@ -943,30 +945,37 @@ func (r *streamGetReader) Read(p []byte) (n int, err error) {
 		return n, nil
 	}
 
-	// The stream has ended; never call Recv on a finished stream.
-	if r.eof {
-		return 0, io.EOF
+	if r.ended {
+		return 0, r.endOfStream()
 	}
 
 	// Receive next chunk from stream.
 	chunk, err := r.recvChunk("streamGetReader.Read")
 	if err != nil {
 		if stderrors.Is(err, io.EOF) {
-			r.eof = true
-			return 0, io.EOF
+			// A transport EOF ends the stream; the end of stream is checked
+			// against the advertised object size, so a truncated download is
+			// not reported as a complete one.
+			r.ended = true
+			return 0, r.endOfStream()
 		}
 		return 0, err
 	}
 
-	// Update metadata from first chunk if not set.
-	if r.metadata == nil && chunk.TotalSize > 0 {
+	// A chunk may advertise the object size in the first or the last chunk;
+	// record it whenever it is present, also after ReadMetadata.
+	if chunk.TotalSize > 0 {
 		r.totalSize = chunk.TotalSize
+		if r.metadata != nil && r.metadata.Size == 0 {
+			r.metadata.Size = chunk.TotalSize
+		}
 	}
 
+	// The last chunk ends the stream; its data, if any, is still returned.
 	if chunk.IsLast {
-		r.eof = true
+		r.ended = true
 		if len(chunk.Data) == 0 {
-			return 0, io.EOF
+			return 0, r.endOfStream()
 		}
 	}
 
@@ -980,6 +989,16 @@ func (r *streamGetReader) Read(p []byte) (n int, err error) {
 
 	atomic.AddInt64(&r.bytesRead, int64(n))
 	return n, nil
+}
+
+// endOfStream is the result of a Read at the end of the stream: io.EOF
+// once the advertised object size has been delivered, io.ErrUnexpectedEOF
+// for a stream that ended short of it.
+func (r *streamGetReader) endOfStream() error {
+	if r.totalSize > 0 && atomic.LoadInt64(&r.bytesRead) < r.totalSize {
+		return io.ErrUnexpectedEOF
+	}
+	return io.EOF
 }
 
 // Close closes the stream.
@@ -1009,15 +1028,17 @@ func (r *streamGetReader) ReadMetadata() (*ObjectMetadata, error) {
 	}
 
 	// Store metadata.
+	if chunk.TotalSize > 0 {
+		r.totalSize = chunk.TotalSize
+	}
 	r.metadata = &ObjectMetadata{
 		Key:  r.req.Key,
-		Size: chunk.TotalSize,
+		Size: r.totalSize,
 	}
-	r.totalSize = chunk.TotalSize
 	// A single-chunk (or empty) object ends with this chunk: later Reads
-	// drain the buffer and then return io.EOF without calling Recv again.
+	// drain the buffer and then end the stream without calling Recv again.
 	if chunk.IsLast {
-		r.eof = true
+		r.ended = true
 	}
 
 	// Buffer the data from first chunk.
