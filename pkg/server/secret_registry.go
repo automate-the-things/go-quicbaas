@@ -15,13 +15,11 @@ package server
 
 import (
 	"context"
-	"log/slog"
 
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ErrKMSUnavailableError is returned by the lazy kms:// resolver when the
@@ -99,7 +97,9 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 // the service has been started.
 //
 // Registration order:
-//  1. credential:// — system-scoped credential store via the embedded qrdb node.
+//  1. credential:// — the embedded qrdb node's credential servicer, which
+//     routes each call to the caller's tenant store (system store for no
+//     tenant) and never falls back from a tenant to the system store.
 //     Usable immediately after node init. Returns ErrNilContext / ResolutionFailedError.
 //  2. kms:// — local KMS via a lazy SecretsClient that returns ErrKMSUnavailableError
 //     before startSecrets completes. After startSecrets the full KMS is available.
@@ -115,35 +115,19 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	reg := qrdbsecret.NewResolverRegistry()
 
-	// 1. credential:// — tenant-scoped when a BarrierRegistry is present;
-	// falls back to system-scoped when the node has no barrier registry
-	// (seal disabled, or sealed state before Unseal completes).
+	// 1. credential:// — backed by the node's credential servicer, which
+	// routes by tenant on its own (go-qrdb v0.58.7): a context with no tenant,
+	// or the system tenant, reads the node-wide store; any other tenant reads
+	// its own barrier-backed home store, or gets an error when it has no
+	// dedicated barrier or the barrier is sealed. It never falls back to the
+	// system store.
 	//
 	// Guard against a nil qrdbNode (test-stub / external-CA path where the
 	// node is not built): no credential resolver is registered in that case,
 	// so credential:// URIs fall through to the literal strategy.
 	if node := s.getQRDBNode(); node != nil {
 		if svcs := node.Services(); svcs != nil && svcs.Credential != nil {
-			br := node.BarrierRegistry()
-			if br != nil {
-				// Tenant-scoped: routes to the per-tenant barrier-backed
-				// CredentialService when the request context carries a tenant ID,
-				// falls back to the system-scoped Credential service otherwise.
-				// The tenant is go-qrdb's central binding (tenantctx.Lookup).
-				reg.Register(qrdbsecret.NewCredentialResolver(
-					qrdbsecret.NewTenantScopedCredentialRetrieve(
-						br,
-						svcs.Credential,
-						tenantctx.Lookup,
-						slog.Default(),
-					),
-				))
-			} else {
-				// System-scoped fallback: seal disabled or barrier registry not
-				// yet built (sealed state). Uses the system credential service
-				// directly, matching the pre-tenant-routing behaviour.
-				reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
-			}
+			reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
 		}
 	}
 

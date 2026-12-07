@@ -33,8 +33,12 @@ package server
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"testing"
 
+	qrdbcredentials "github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/kvstore"
+	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 	"github.com/stretchr/testify/assert"
@@ -103,64 +107,88 @@ func buildTestBarrierRegistry(t *testing.T) *qrdbsdk.BarrierRegistry {
 	return reg
 }
 
-// srTrackingRetriever records whether it was called and returns a fixed value.
-type srTrackingRetriever struct {
-	called bool
-	value  []byte
-	err    error
+// memTenantHomes is an in-memory tenant.HomeStoreSource: each tenant gets a
+// home store of its own, as the node's per-tenant Raft groups provide.
+type memTenantHomes struct {
+	mu    sync.Mutex
+	homes map[string]kvstore.KVStore
 }
 
-func (r *srTrackingRetriever) CredentialRetrieve(_ context.Context, _ string) ([]byte, error) {
-	r.called = true
-	return r.value, r.err
+func (h *memTenantHomes) EnsureHome(_ context.Context, tenantID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.homes == nil {
+		h.homes = make(map[string]kvstore.KVStore)
+	}
+	if _, ok := h.homes[tenantID]; !ok {
+		h.homes[tenantID] = qrdbsdk.NewMemoryKVStore()
+	}
+	return nil
 }
 
-// =============================================================================
-// Routing via NewTenantScopedCredentialRetrieve
-// =============================================================================
+func (h *memTenantHomes) HomeStore(ctx context.Context, tenantID string) (kvstore.KVStore, error) {
+	if err := h.EnsureHome(ctx, tenantID); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.homes[tenantID], nil
+}
 
-// TestTenantCredentialRouting_NoTenant_UsesSystemService verifies that when
-// the request context carries no tenant ID the retrieve func delegates to the
-// system-scoped credential service rather than consulting the BarrierRegistry.
+// newTenantRoutingServicer builds go-qrdb's credential servicer the way the
+// node does: a node-wide system store, the barrier registry for tenant
+// barriers, and tenant home stores attached after construction. It stores
+// "system-value" under name in the system store.
+func newTenantRoutingServicer(t *testing.T, reg *qrdbsdk.BarrierRegistry, name string) qrdbservice.CredentialServicer {
+	t.Helper()
+	sysStore, err := qrdbcredentials.NewKVStore(qrdbsdk.NewMemoryKVStore())
+	require.NoError(t, err)
+	core, err := qrdbcredentials.NewCredentialService(
+		&qrdbcredentials.Config{Strategy: qrdbcredentials.StrategyBarrier}, sysStore, slog.Default())
+	require.NoError(t, err)
+
+	svc := qrdbservice.NewCredentialService(core, qrdbservice.WithCredentialTenantBarriers(reg))
+	concrete, ok := svc.(*qrdbservice.CredentialService)
+	require.True(t, ok, "NewCredentialService must return *service.CredentialService")
+	concrete.SetTenantHomes(&memTenantHomes{})
+
+	require.NoError(t, svc.CredentialStore(context.Background(), name, []byte("system-value")))
+	return svc
+}
+
+// TestTenantCredentialRouting_NoTenant_UsesSystemService verifies that a
+// context with no tenant resolves credential:// from the system store.
 func TestTenantCredentialRouting_NoTenant_UsesSystemService(t *testing.T) {
 	reg := buildTestBarrierRegistry(t)
-	sysSvc := &srTrackingRetriever{value: []byte("system-value")}
+	svc := newTenantRoutingServicer(t, reg, "my-cred")
+	resolver := qrdbsecret.CredentialResolverFromServicer(svc)
 
-	retrieve := qrdbsecret.NewTenantScopedCredentialRetrieve(
-		reg, sysSvc, tenantIDAdapter, slog.Default(),
-	)
-
-	val, err := retrieve(context.Background(), "my-cred")
+	sv, err := resolver.Resolve(context.Background(), "credential://my-cred")
 	require.NoError(t, err)
-	assert.Equal(t, "system-value", string(val), "no-tenant context must return system-scoped value")
-	assert.True(t, sysSvc.called, "system retriever must be called when no tenant context is present")
+	defer sv.Clear()
+	assert.Equal(t, "system-value", sv.String(), "no-tenant context must return system-scoped value")
 }
 
-// TestTenantCredentialRouting_UnknownTenant_ConsultsRegistry verifies that
-// when the context carries a tenant ID, GetTenant is consulted on the
-// BarrierRegistry rather than falling through to the system service. The
-// registry returns an error because the tenant is not registered, confirming
-// the tenant path was taken.
+// TestTenantCredentialRouting_UnknownTenant_ConsultsRegistry verifies that a
+// tenant with no dedicated barrier gets an error and never the system value.
 func TestTenantCredentialRouting_UnknownTenant_ConsultsRegistry(t *testing.T) {
 	reg := buildTestBarrierRegistry(t)
-	sysSvc := &srTrackingRetriever{value: []byte("should-not-be-called")}
-
-	retrieve := qrdbsecret.NewTenantScopedCredentialRetrieve(
-		reg, sysSvc, tenantIDAdapter, slog.Default(),
-	)
+	svc := newTenantRoutingServicer(t, reg, "my-cred")
+	resolver := qrdbsecret.CredentialResolverFromServicer(svc)
 
 	ctx := tenantctx.WithTenant(context.Background(), "tenant-a")
-	_, err := retrieve(ctx, "my-cred")
+	sv, err := resolver.Resolve(ctx, "credential://my-cred")
 	require.Error(t, err,
-		"unknown tenant must return an error — GetTenant was consulted")
-	assert.False(t, sysSvc.called,
-		"system retriever must NOT be called when a tenant ID is present in context")
+		"unknown tenant must return an error — the barrier registry was consulted")
+	if sv != nil {
+		assert.NotEqual(t, "system-value", sv.String(),
+			"a tenant must never be served the system value")
+	}
 }
 
-// TestTenantCredentialRouting_TenantIsolation verifies that credentials stored
-// in tenant-A's barrier are returned when the context carries tenant-A, and
-// that the same lookup with a tenant-B context (tenant-B not registered) fails,
-// demonstrating barrier isolation between tenants.
+// TestTenantCredentialRouting_TenantIsolation verifies that a registered
+// tenant reads its own value, not the system one, and that another tenant
+// with no barrier fails rather than reading either.
 func TestTenantCredentialRouting_TenantIsolation(t *testing.T) {
 	ctx := context.Background()
 	reg := buildTestBarrierRegistry(t)
@@ -179,28 +207,30 @@ func TestTenantCredentialRouting_TenantIsolation(t *testing.T) {
 	defer tenantCreds.Secret.Destroy()
 	require.NoError(t, tb.Barrier().Initialize(ctx, tenantCreds))
 
-	// Pre-store a credential directly in tenant-a's barrier via Put so we
-	// can verify retrieval without a running CredentialService.
-	require.NoError(t, tb.Barrier().Put(ctx, "credentials/db-password", []byte("tenant-a-secret")))
-
-	sysSvc := &srTrackingRetriever{value: []byte("system-fallback")}
-	retrieve := qrdbsecret.NewTenantScopedCredentialRetrieve(
-		reg, sysSvc, tenantIDAdapter, slog.Default(),
-	)
-
-	// tenant-a context → resolved from tenant-a's barrier.
+	svc := newTenantRoutingServicer(t, reg, "db-password")
 	ctxA := tenantctx.WithTenant(ctx, "tenant-a")
-	val, err := retrieve(ctxA, "db-password")
-	require.NoError(t, err)
-	assert.Equal(t, "tenant-a-secret", string(val),
-		"tenant-a context must return the credential from tenant-a's barrier")
-	assert.False(t, sysSvc.called,
-		"system retriever must NOT be called when tenant context is present")
+	require.NoError(t, svc.CredentialStore(ctxA, "db-password", []byte("tenant-a-secret")))
 
-	// tenant-b context → fails because tenant-b is not registered (GetTenant
-	// consulted, not the system service).
+	resolver := qrdbsecret.CredentialResolverFromServicer(svc)
+
+	// tenant-a context → resolved from tenant-a's own store.
+	sv, err := resolver.Resolve(ctxA, "credential://db-password")
+	require.NoError(t, err)
+	defer sv.Clear()
+	assert.Equal(t, "tenant-a-secret", sv.String(),
+		"tenant-a context must return the credential from tenant-a's store")
+	assert.NotEqual(t, "system-value", sv.String(),
+		"tenant-a context must NOT return the system value")
+
+	// The system store still holds its own value.
+	sysSV, err := resolver.Resolve(ctx, "credential://db-password")
+	require.NoError(t, err)
+	defer sysSV.Clear()
+	assert.Equal(t, "system-value", sysSV.String())
+
+	// tenant-b context → fails because tenant-b is not registered.
 	ctxB := tenantctx.WithTenant(ctx, "tenant-b")
-	_, err = retrieve(ctxB, "db-password")
+	_, err = resolver.Resolve(ctxB, "credential://db-password")
 	require.Error(t, err,
 		"tenant-b context must fail — tenant-b has no registered barrier")
 }
