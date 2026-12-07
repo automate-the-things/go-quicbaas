@@ -695,6 +695,23 @@ func TestUndeploy_AFailedRevokeDropsTheRevokedGrants(t *testing.T) {
 	}
 }
 
+func TestUndeploy_ARevokeLeftToExpireSettlesAndFreesTheName(t *testing.T) {
+	f := newFixture(t)
+	f.deploy(t, "web")
+	// The identity's and the certificate's issuer is gone from this node.
+	f.grants[GrantIdentity].revoked = errors.Join(errors.New("issuer old"), ErrLeftToExpire)
+	f.grants[GrantCertificate].revoked = errors.Join(errors.New("issuer old"), ErrLeftToExpire)
+	if err := f.plane.Undeploy(ctx, "acme", "web"); err != nil {
+		t.Fatalf("undeploy with credentials left to expire: %v", err)
+	}
+	if _, err := f.plane.Get(ctx, "acme", "web"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after undeploy Get = %v, want ErrNotFound", err)
+	}
+	f.grants[GrantIdentity].revoked = nil
+	f.grants[GrantCertificate].revoked = nil
+	f.deploy(t, "web")
+}
+
 // An undeploy interrupted between revokes (a crash: every later write is
 // lost) leaves a record that stale recovery settles halted but never
 // launchable: resume and restart refuse it, redeploy grants it anew.

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math/big"
 	"testing"
+	"time"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -316,6 +317,58 @@ func TestServiceGrantCA_IssuerRecordSurvivesARestart(t *testing.T) {
 	}
 	if oldCA.revokes != 2 || newCA.revokes != 0 {
 		t.Fatalf("old CA got %d revokes, new CA %d; want 2, 0", oldCA.revokes, newCA.revokes)
+	}
+}
+
+// After UpdateCA and a restart over the same store, with the replaced CA
+// never handed back, the identity still renews and the undeploy revoke of
+// the old SVID settles to expiry; nothing is revoked at the new CA.
+func TestServiceGrantCA_RestartAfterUpdateCALeavesTheOldCredentialToExpire(t *testing.T) {
+	kv := kvstore.NewMemory()
+	guard := &rolloutGuard{kv: kv}
+	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
+	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
+	srv := grantsRestartServer(t, oldCA, guard, kv)
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	if err != nil {
+		t.Fatalf("secrets.NewManager: %v", err)
+	}
+	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+	prior, err := id.Grant(ctx, m, "")
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := srv.UpdateCA(newCA); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+
+	// Restart without RetainServiceGrantCA: the node holds only the new CA.
+	restarted := grantsRestartServer(t, newCA, guard, kv)
+	id.CA = restarted.serviceGrantsCA()
+	id.Now = func() time.Time { return time.Now().Add(100 * 365 * 24 * time.Hour) }
+
+	// Renewal: the successor is issued by the new CA, the prior left to expire.
+	renewed, err := id.Grant(ctx, m, prior)
+	if err != nil {
+		t.Fatalf("renewal after restart: %v", err)
+	}
+	if renewed == prior || renewed == "" {
+		t.Fatalf("renewal after restart = %q; want a successor of %q", renewed, prior)
+	}
+	// Undeploy of the grant made before the restart: its revoke is settled
+	// to expiry, which the plane drops from the record like a revoke.
+	err = id.Revoke(ctx, m, prior)
+	if !errors.Is(err, serviceplane.ErrLeftToExpire) {
+		t.Fatalf("revoke of the old SVID after restart = %v; want ErrLeftToExpire", err)
+	}
+	var offline *ServiceGrantIssuerOfflineError
+	if !errors.As(err, &offline) {
+		t.Fatalf("revoke of the old SVID after restart = %v; want ServiceGrantIssuerOfflineError", err)
+	}
+	if oldCA.revokes != 0 || newCA.revokes != 0 {
+		t.Fatalf("old CA got %d revokes, new CA %d; want 0, 0", oldCA.revokes, newCA.revokes)
 	}
 }
 
