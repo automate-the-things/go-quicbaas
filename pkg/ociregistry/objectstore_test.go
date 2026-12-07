@@ -138,6 +138,15 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	if got, err := reg.ListReferrers(ctx, "apps/web", subject, ""); err == nil {
 		t.Errorf("ListReferrers with an unreadable catalog entry = %+v, want an error", got)
 	}
+
+	// The strict policy is the registry client's context marker, not a
+	// request field: a plain listing skips the unreadable entry.
+	scoped := objectscope.WithRegistryScope(tenantctx.WithTenant(ctx, tenantctx.SystemTenantID))
+	listReq := &service.ListObjectsRequest{Prefix: objectKey(entityTypeManifest, storage.manifestKey("apps/web:"+sigDigest))}
+	_, err = objects.ListObjects(scoped, listReq)
+	require.NoError(t, err, "a listing without the strict marker skips an unreadable entry")
+	_, err = objects.ListObjects(objectscope.WithStrictCatalogReads(scoped), listReq)
+	require.Error(t, err, "a strict listing fails on an unreadable entry")
 }
 
 // bytesMissingObjectStore is the real object-storage service, except

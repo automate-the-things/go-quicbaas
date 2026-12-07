@@ -292,11 +292,10 @@ func (c *ObjectStoreClient) Delete(ctx context.Context, entityType, key string) 
 // listed key whose catalog record cannot be read fails the listing
 // rather than dropping out of it.
 func (c *ObjectStoreClient) List(ctx context.Context, entityType, prefix string, limit int, cursor string) ([]string, string, bool, error) {
-	resp, err := c.objects.ListObjects(c.ctx(ctx), &service.ListObjectsRequest{
+	resp, err := c.objects.ListObjects(objectscope.WithStrictCatalogReads(c.ctx(ctx)), &service.ListObjectsRequest{
 		Prefix: objectKey(entityType, prefix),
 		Limit:  limit,
 		Cursor: cursor,
-		Strict: true,
 	})
 	if err != nil {
 		return nil, "", false, err
