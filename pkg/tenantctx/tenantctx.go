@@ -73,6 +73,47 @@ func forbidden(op string, err error) error {
 	return &errors.QBError{Code: errors.ErrForbidden, Op: op, Err: err}
 }
 
+// CarrierMismatchError reports a request whose tenant carriers name different
+// tenants: the request carries a tenant twice and the two disagree, so no one
+// of them can be trusted as the caller's tenant. It is wrapped in an
+// errors.QBError carrying errors.ErrForbidden, so every transport maps it to
+// 403 / PermissionDenied.
+type CarrierMismatchError struct {
+	// Operation names the refused operation.
+	Operation string
+	// FirstTenant is the tenant the first carrier names.
+	FirstTenant string
+	// SecondTenant is the first tenant another carrier names that differs.
+	SecondTenant string
+}
+
+// Error implements the error interface.
+func (e *CarrierMismatchError) Error() string {
+	return "tenantctx: " + e.Operation + ": the request's tenant carriers disagree: tenant " +
+		e.FirstTenant + " and tenant " + e.SecondTenant
+}
+
+// Agree reports whether every non-empty tenant a request carries names the
+// same tenant. An empty entry is a carrier that is absent and is skipped. Two
+// that differ are refused with a CarrierMismatchError, so a caller cannot
+// pick which of its carriers a service reads.
+func Agree(op string, tenants ...string) error {
+	first := ""
+	for _, tenantID := range tenants {
+		if tenantID == "" {
+			continue
+		}
+		if first == "" {
+			first = tenantID
+			continue
+		}
+		if tenantID != first {
+			return forbidden(op, &CarrierMismatchError{Operation: op, FirstTenant: first, SecondTenant: tenantID})
+		}
+	}
+	return nil
+}
+
 // WithTenant binds tenantID as the request's tenant under go-qrdb's central
 // key. An empty tenantID binds nothing, so FromContext still refuses the
 // context: an unknown tenant must not be laundered into system reach.
