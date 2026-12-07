@@ -26,8 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var _ objectstore.Store = (*mockObjStore)(nil)
-
 // mockObjStore is a mock implementation of objectstore.Store for testing.
 type mockObjStore struct {
 	getFunc        func(key string) (io.ReadCloser, error)
@@ -341,6 +339,25 @@ func TestObjStoreAdapter_Exists_Error(t *testing.T) {
 	assert.Error(t, err)
 	assert.False(t, exists)
 	assert.Equal(t, expectedErr, err)
+}
+
+func TestObjStoreAdapter_Exists_MemoryStore(t *testing.T) {
+	ctx := context.Background()
+	store, err := objectstore.New("memory", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+
+	adapter := NewObjStoreAdapter(store)
+
+	exists, err := adapter.Exists(ctx, "missing-key")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	require.NoError(t, store.PutWithContext(ctx, "present-key", bytes.NewReader([]byte("value"))))
+
+	exists, err = adapter.Exists(ctx, "present-key")
+	require.NoError(t, err)
+	assert.True(t, exists)
 }
 
 func TestObjStoreAdapter_Close_WithCloser(t *testing.T) {
