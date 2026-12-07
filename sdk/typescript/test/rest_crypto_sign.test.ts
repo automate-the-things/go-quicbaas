@@ -9,7 +9,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
 
-function makeFetch(timestamp: number | string = 0): ReturnType<typeof vi.fn> {
+// makeFetch replies to the sign call; padding and pssSaltLength are the
+// confirmation fields of the reply (omitted when undefined, as a server that
+// predates them does).
+function makeFetch(
+  timestamp: number | string = 0,
+  padding?: string,
+  pssSaltLength?: number,
+): ReturnType<typeof vi.fn> {
   return vi.fn(async () =>
     new Response(
       JSON.stringify({
@@ -18,6 +25,8 @@ function makeFetch(timestamp: number | string = 0): ReturnType<typeof vi.fn> {
         signature: 'c2ln',
         hash_algorithm: 'SHA256',
         timestamp,
+        padding,
+        pss_salt_length: pssSaltLength,
       }),
       {
         status: 200,
@@ -47,7 +56,7 @@ describe('RestCryptoClient.sign', () => {
   });
 
   it('sends the RSA-PSS padding fields', async () => {
-    const fetchMock = makeFetch();
+    const fetchMock = makeFetch(0, 'PSS', 32);
     globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
     const client = new RestClient('https://example');
 
@@ -64,6 +73,68 @@ describe('RestCryptoClient.sign', () => {
     expect(body.padding).toBe('PSS');
     expect(body.pss_salt_length).toBe(32);
     expect(body.mgf1_hash).toBe('SHA256');
+  });
+
+  it('returns a PSS reply that confirms PSS and the salt', async () => {
+    globalThis.fetch = makeFetch(0, 'PSS', 32) as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({
+      key_name: 'k1',
+      message: 'bWVzc2FnZQ==',
+      padding: 'PSS',
+      pss_salt_length: 32,
+    });
+
+    expect(resp.signature).toBe('c2ln');
+    expect(resp.padding).toBe('PSS');
+    expect(resp.pss_salt_length).toBe(32);
+  });
+
+  it('accepts a confirmed PSS reply with the default salt', async () => {
+    globalThis.fetch = makeFetch(0, 'PSS', 0) as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==', padding: 'PSS' });
+
+    expect(resp.padding).toBe('PSS');
+  });
+
+  it('refuses a legacy reply (no padding) for a PSS request', async () => {
+    globalThis.fetch = makeFetch() as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    await expect(
+      client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==', padding: 'PSS', pss_salt_length: 32 }),
+    ).rejects.toThrow('server did not confirm RSA-PSS');
+  });
+
+  it('refuses a PKCS#1 v1.5 reply for a PSS request', async () => {
+    globalThis.fetch = makeFetch(0, 'PKCS1V15', 0) as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    await expect(
+      client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==', padding: 'PSS' }),
+    ).rejects.toThrow('server did not confirm RSA-PSS');
+  });
+
+  it('refuses a PSS reply with another salt', async () => {
+    globalThis.fetch = makeFetch(0, 'PSS', 20) as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    await expect(
+      client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==', padding: 'PSS', pss_salt_length: 32 }),
+    ).rejects.toThrow('server did not confirm RSA-PSS');
+  });
+
+  it('accepts a legacy reply for a non-PSS request', async () => {
+    globalThis.fetch = makeFetch() as unknown as typeof globalThis.fetch;
+    const client = new RestClient('https://example');
+
+    const resp = await client.crypto.sign({ key_name: 'k1', message: 'bWVzc2FnZQ==', padding: 'PKCS1V15' });
+
+    expect(resp.signature).toBe('c2ln');
+    expect(resp.padding).toBeUndefined();
   });
 
   it('omits padding when it is not set', async () => {
