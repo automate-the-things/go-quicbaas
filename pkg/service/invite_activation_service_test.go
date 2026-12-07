@@ -317,7 +317,7 @@ func TestInviteActivationServiceFIDO2FinishRedeemFailure(t *testing.T) {
 		redeemErr: errInviteTestFailure,
 	}
 
-	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); err != errInviteTestFailure {
+	if _, err := f.service().ActivateFIDO2Finish(context.Background(), "t1", "tok", map[string]interface{}{"id": "x"}); !errors.Is(err, errInviteTestFailure) || !iam.IsReplayUnsafe(err) {
 		t.Fatalf("err = %v, want the redeem failure", err)
 	}
 }
@@ -374,12 +374,20 @@ type consumingPIVActivator struct {
 	err   error
 }
 
-func (a *consumingPIVActivator) Activate(ctx context.Context, tenantID, token string, _ []byte) error {
+// ActivateUser resolves the invite, then consumes it, and returns the user ID
+// of the invite it resolved, as *iam.PIVActivator does.
+func (a *consumingPIVActivator) ActivateUser(ctx context.Context, tenantID, token string, _ []byte) (uint64, error) {
 	if a.err != nil {
-		return a.err
+		return 0, a.err
 	}
-	_, err := a.store.Redeem(ctx, tenantID, token)
-	return err
+	record, err := a.store.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := a.store.Redeem(ctx, tenantID, token); err != nil {
+		return 0, err
+	}
+	return record.UserID, nil
 }
 
 func newConsumablePIVService(t *testing.T) (*inviteActivationService, *consumableInviteStore) {
