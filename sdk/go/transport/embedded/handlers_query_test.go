@@ -18,8 +18,10 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/query"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,6 +56,29 @@ func TestEmbeddedQuery_Execute(t *testing.T) {
 	assert.Equal(t, &service.QueryRequest{EntityType: "user", IndexName: "email", Value: []byte("a@example.com")}, got)
 	assert.Equal(t, []query.QueryResult{{Key: "7", Value: []byte("alice")}, {Key: "9", Value: []byte("bob")}}, resp.Results)
 	assert.False(t, resp.HasMore)
+}
+
+// TestEmbeddedQuery_Execute_NonSystemTenant: a tenant-a embedded caller's
+// query reaches the service bound to tenant-a, not the system tenant.
+func TestEmbeddedQuery_Execute_NonSystemTenant(t *testing.T) {
+	var tenant string
+	var bound bool
+	c := newQueryExecuteClient(t, func(ctx context.Context, _ *service.QueryRequest, out chan<- *service.QueryResponse) error {
+		tenant, bound = tenantctx.Lookup(ctx)
+		close(out)
+		return nil
+	})
+
+	ctx := transport.ContextWithTenant(context.Background(), "tenant-a")
+	_, err := c.Execute(ctx, &query.QueryRequest{
+		EntityType: "user",
+		Index:      "email",
+		Value:      "a@example.com",
+		Operator:   query.OpEqual,
+	})
+	require.NoError(t, err)
+	assert.True(t, bound, "the service must run bound to a tenant")
+	assert.Equal(t, "tenant-a", tenant)
 }
 
 func TestEmbeddedQuery_Execute_Limit(t *testing.T) {

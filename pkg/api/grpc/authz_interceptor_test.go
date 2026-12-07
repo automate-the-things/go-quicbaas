@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 )
@@ -405,6 +406,8 @@ func TestStreamAuthorizationInterceptor_AllowAndDeny(t *testing.T) {
 type scopeSetAuthorizer struct {
 	token string
 	scp   map[string]bool
+	// tenant is the tenant of the authorized identity; "" keeps "t1".
+	tenant string
 }
 
 func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
@@ -414,7 +417,11 @@ func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _
 	if !a.scp[requiredPerm] {
 		return nil, &platformtoken.ScopeDeniedError{Required: requiredPerm}
 	}
-	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"}, nil
+	tenant := a.tenant
+	if tenant == "" {
+		tenant = "t1"
+	}
+	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: tenant}, nil
 }
 
 // TestAuthorizationInterceptor_IntegrationDataPlaneRole pins the integration
@@ -501,6 +508,46 @@ func TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute(t *testing.T) {
 	}})
 	_, err = without(ctxWithBearer("kv"), nil, info, handler)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a bearer without batch:execute must be refused")
+}
+
+// TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery: a
+// non-system tenant identity is admitted to BatchExecute with batch:execute
+// and to Query with kv:range, the handler runs bound to that tenant, and each
+// is refused without its permission.
+func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing.T) {
+	cases := []struct {
+		method, perm, other string
+	}{
+		{"/quicbaas.v1.QuicBaaS/BatchExecute", "batch:execute", "kv:range"},
+		{"/quicbaas.v1.QuicBaaS/Query", "kv:range", "batch:execute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			var seen string
+			var bound bool
+			handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
+				seen, bound = tenantctx.Lookup(ctx)
+				return "served", nil
+			}
+
+			allowed := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.perm: true}, tenant: "tenant-a",
+			})
+			resp, err := allowed(ctxWithBearer("tok"), nil, info, handler)
+			require.NoError(t, err, "%s must authorize %s for a tenant", tc.perm, tc.method)
+			assert.Equal(t, "served", resp)
+			assert.True(t, bound, "the handler must run bound to a tenant")
+			assert.Equal(t, "tenant-a", seen)
+
+			denied := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.other: true}, tenant: "tenant-a",
+			})
+			_, err = denied(ctxWithBearer("tok"), nil, info, handler)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err),
+				"a tenant bearer without %s must be refused %s", tc.perm, tc.method)
+		})
+	}
 }
 
 // TestGRPCPermissions_EveryMethodMapped is a descriptor-exhaustive guard that

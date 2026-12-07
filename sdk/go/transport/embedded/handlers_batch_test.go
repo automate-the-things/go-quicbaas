@@ -9,8 +9,10 @@ import (
 
 	pkgerrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/batch"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // TestBatchExecute_ThroughSDKClient drives SDK().Batch().Execute over the
@@ -45,6 +47,29 @@ func TestBatchExecute_ThroughSDKClient(t *testing.T) {
 	assert.Equal(t, &batch.BatchResponse{
 		Results: []batch.BatchResult{{Success: true}, {Success: true}},
 	}, resp)
+}
+
+// TestBatchExecute_NonSystemTenantReachesService: a tenant-a embedded caller's
+// batch reaches the service bound to tenant-a, not the system tenant.
+func TestBatchExecute_NonSystemTenantReachesService(t *testing.T) {
+	var tenant string
+	var bound bool
+	mock := &mockQuicBaaS{
+		batchExecuteFunc: func(ctx context.Context, _ *service.BatchExecuteRequest) (*service.BatchExecuteResponse, error) {
+			tenant, bound = tenantctx.Lookup(ctx)
+			return &service.BatchExecuteResponse{Results: []*service.BatchExecuteResult{{Succeeded: true}}}, nil
+		},
+	}
+	tr, err := New(mock)
+	require.NoError(t, err)
+
+	ctx := transport.ContextWithTenant(context.Background(), "tenant-a")
+	_, err = batch.NewClient(tr).Execute(ctx, &batch.BatchRequest{
+		Operations: []batch.BatchOperation{{Type: batch.OpPut, EntityType: "users", Key: "user-1", Value: []byte("Alice")}},
+	})
+	require.NoError(t, err)
+	assert.True(t, bound, "the service must run bound to a tenant")
+	assert.Equal(t, "tenant-a", tenant)
 }
 
 // TestBatchExecute_BadRequests checks that requests the handler cannot

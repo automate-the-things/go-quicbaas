@@ -45,6 +45,47 @@ func TestBatchService_BatchExecute_MixedOpsOneCommit(t *testing.T) {
 	}, calls[0])
 }
 
+// TestBatchService_BatchExecute_NonSystemTenantIsTenantScoped: a non-system
+// tenant's batch writes its own tenant's keys, never the system's or another
+// tenant's.
+func TestBatchService_BatchExecute_NonSystemTenantIsTenantScoped(t *testing.T) {
+	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
+	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
+	defer svc.Close()
+	resolver := svc.(*quicBaaS).keyspaceResolver
+
+	tenantA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	resp, err := svc.BatchExecute(tenantA, &BatchExecuteRequest{
+		Operations: []*BatchExecuteOperation{
+			{Type: BatchExecutePut, EntityType: "users", Key: "user-1", Value: []byte("Alice")},
+			{Type: BatchExecuteDelete, EntityType: "users", Key: "user-old"},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Results, 2)
+	for _, result := range resp.Results {
+		assert.True(t, result.Succeeded)
+	}
+
+	prefixOf := func(ctx context.Context) string {
+		p, perr := resolver.BuildPrefix(ctx, "users")
+		require.NoError(t, perr)
+		return string(p)
+	}
+	prefixA := prefixOf(tenantA)
+	prefixSystem := prefixOf(tenantctx.WithSystem(context.Background()))
+	prefixB := prefixOf(tenantctx.WithTenant(context.Background(), "tenant-b"))
+	require.NotEqual(t, prefixSystem, prefixA, "tenant-a must not share the system keyspace")
+	require.NotEqual(t, prefixB, prefixA, "tenant-a must not share tenant-b's keyspace")
+
+	calls := mockQRDB.capturedBatchCalls()
+	require.Len(t, calls, 1, "expected exactly one ExecuteBatch call")
+	assert.Equal(t, []qrdbtransport.Op{
+		{Type: qrdbtransport.OpPut, Key: []byte(prefixA + "user-1"), Value: []byte("Alice")},
+		{Type: qrdbtransport.OpDelete, Key: []byte(prefixA + "user-old")},
+	}, calls[0])
+}
+
 func TestBatchService_BatchExecute_InvalidatesCache(t *testing.T) {
 	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
 	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
