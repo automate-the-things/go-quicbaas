@@ -91,11 +91,15 @@ const (
 	// has not finished; Failed names the step. A resume runs the rollback
 	// only, never a step.
 	PhaseRollingBack Phase = "rolling_back"
+	// PhaseRetired is a rollout whose service was undeployed before it
+	// finished: no controller resumes it, and its slots are not the slots
+	// of a service deployed again under the name.
+	PhaseRetired Phase = "retired"
 )
 
 // Terminal reports whether no controller works the phase any more.
 func (p Phase) Terminal() bool {
-	return p == PhaseDone || p == PhaseRolledBack || p == PhaseFailed
+	return p == PhaseDone || p == PhaseRolledBack || p == PhaseFailed || p == PhaseRetired
 }
 
 // Rollout is one move of a service from its current release to a target.
@@ -122,6 +126,11 @@ type Rollout struct {
 	// Failed is the phase whose step failed, set once the rollout is
 	// rolling back: what the rollback undoes depends on it.
 	Failed Phase `json:"failed,omitempty"`
+	// Generation is the deployment generation of the service the rollout
+	// began for (serviceplane.Service.Generation). Its side effects are
+	// fenced to that generation, and a rollout whose service was since
+	// undeployed is retired, never resumed.
+	Generation string `json:"generation,omitempty"`
 }
 
 // Slots is a service's slot record.
@@ -169,11 +178,22 @@ type Fence struct {
 	Tenant  string
 	Service string
 	Epoch   uint64
+	// Generation is the deployment generation the effect is bound to;
+	// empty binds none.
+	Generation string
 }
 
 // Fence answers the claim the rollout's side effects are made under.
 func (r *Rollout) Fence() Fence {
-	return Fence{Tenant: r.Tenant, Service: r.Service, Epoch: r.Epoch}
+	return Fence{Tenant: r.Tenant, Service: r.Service, Epoch: r.Epoch, Generation: r.Generation}
+}
+
+// Generations answers the deployment generation of the service a strategy
+// deploys to, with deployed false when no service is deployed under the
+// name. A strategy that answers one through a Generations() method binds
+// each rollout to the generation it began under.
+type Generations interface {
+	Generation(ctx context.Context, tenant, service string) (gen string, deployed bool, err error)
 }
 
 // SlotRuntime fills and drains a service's slots. Each call is fenced by
@@ -258,10 +278,16 @@ type ABSwitch struct {
 	Slots     SlotRuntime
 	Appraiser Appraiser
 	Names     NameSwitch
+	// Services answers the deployment generation each rollout is bound
+	// to; nil binds none.
+	Services Generations
 }
 
 // Name answers "ab-switch".
 func (ABSwitch) Name() string { return "ab-switch" }
+
+// Generations answers the strategy's Services.
+func (s ABSwitch) Generations() Generations { return s.Services }
 
 // Plan targets the slot that is not active.
 func (s ABSwitch) Plan(slots *Slots, target *serviceplane.Release) (*Rollout, error) {
@@ -306,7 +332,9 @@ func (s ABSwitch) Step(ctx context.Context, r *Rollout) (Phase, error) {
 // once the name is known not to route to it: when the switch back fails,
 // Rollback answers that error and leaves the target running.
 func (s ABSwitch) Rollback(ctx context.Context, r *Rollout) error {
-	if r.Failed == PhaseSwitch && r.From != "" {
+	// A first rollout's From is the deployed instance (slot ""): the
+	// switch back to it restores the name at that instance's endpoint.
+	if r.Failed == PhaseSwitch {
 		if err := s.Names.Switch(ctx, r.Fence(), r.From); err != nil {
 			return fmt.Errorf("restore the route to slot %s: %w", r.From, err)
 		}

@@ -2,6 +2,8 @@ package serviceplane
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -168,6 +170,9 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	svc := &Service{
 		Tenant: m.Tenant, Name: m.Name, Signed: *sm, Manifest: *m,
 		State: StateTransitioning, Verb: VerbDeploy, Revision: 1, UpdatedAt: p.now(),
+	}
+	if svc.Generation, err = newGeneration(); err != nil {
+		return nil, p.fail(string(VerbDeploy), svc, ErrStore, err)
 	}
 	cur, err := p.store.create(ctx, svc)
 	if err != nil {
@@ -785,6 +790,33 @@ type endpointKey struct{}
 
 // WithEndpoint returns ctx carrying the routable host:port of the instance
 // a name grant registers.
+// newGeneration answers a fresh deployment generation: Deploy stamps one on
+// each record it creates, so a service deployed again after an undeploy
+// never shares a generation with the one it replaces.
+func newGeneration() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("deployment generation: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+type generationKey struct{}
+
+// WithGeneration binds the slot changes made under ctx to the deployment
+// generation gen: FillSlot, SwitchSlot and DrainSlot refuse, with
+// ErrFenced, a service record of any other generation, so a rollout begun
+// for a service that was since undeployed never touches the service
+// deployed in its place. An empty gen binds nothing.
+func WithGeneration(ctx context.Context, gen string) context.Context {
+	return context.WithValue(ctx, generationKey{}, gen)
+}
+
+func generationOf(ctx context.Context) string {
+	gen, _ := ctx.Value(generationKey{}).(string)
+	return gen
+}
+
 func WithEndpoint(ctx context.Context, endpoint string) context.Context {
 	return context.WithValue(ctx, endpointKey{}, endpoint)
 }

@@ -101,6 +101,12 @@ type Service struct {
 	// Epoch is the newest rollout claim a slot change was made under; a
 	// slot change under an older one is refused (ErrFenced).
 	Epoch uint64 `json:"epoch,omitempty"`
+	// Generation names the deployment: Deploy draws a fresh one for each
+	// record it creates and every later verb keeps it. A rollout is bound
+	// to the generation it began under, so one left unfinished by an
+	// undeploy is retired rather than resumed against a service deployed
+	// again under the same name.
+	Generation string `json:"generation,omitempty"`
 }
 
 // Guard arbitrates writes: Create writes only an absent key, Swap replaces

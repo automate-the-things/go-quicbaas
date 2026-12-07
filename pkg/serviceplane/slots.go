@@ -304,6 +304,9 @@ func (p *Plane) slotClaim(ctx context.Context, op, tenant, name string, epoch ui
 	if err != nil {
 		return nil, "", err
 	}
+	if gen := generationOf(ctx); gen != "" && gen != cur.svc.Generation {
+		return nil, "", p.fail(op, cur.svc, ErrFenced, fmt.Errorf("deployment generation %s, the service is generation %s", gen, cur.svc.Generation))
+	}
 	if epoch < cur.svc.Epoch {
 		return nil, "", p.fail(op, cur.svc, ErrFenced, fmt.Errorf("epoch %d, the newest is %d", epoch, cur.svc.Epoch))
 	}

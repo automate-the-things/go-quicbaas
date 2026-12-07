@@ -15,6 +15,7 @@ package rollout
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 )
@@ -36,12 +37,25 @@ type PlaneSlots struct {
 
 // Fill starts r in slot under f's epoch.
 func (s PlaneSlots) Fill(ctx context.Context, f Fence, slot Slot, r *serviceplane.Release) error {
-	return s.Plane.FillSlot(ctx, f.Epoch, string(slot), r)
+	return s.Plane.FillSlot(serviceplane.WithGeneration(ctx, f.Generation), f.Epoch, string(slot), r)
+}
+
+// Generation answers the deployment generation of the service the plane
+// holds under the name; deployed is false when it holds none.
+func (s PlaneSlots) Generation(ctx context.Context, tenant, service string) (string, bool, error) {
+	svc, err := s.Plane.Get(ctx, tenant, service)
+	if errors.Is(err, serviceplane.ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return svc.Generation, true, nil
 }
 
 // Drain stops what slot runs under f's epoch.
 func (s PlaneSlots) Drain(ctx context.Context, f Fence, slot Slot) error {
-	return s.Plane.DrainSlot(ctx, f.Epoch, f.Tenant, f.Service, string(slot))
+	return s.Plane.DrainSlot(serviceplane.WithGeneration(ctx, f.Generation), f.Epoch, f.Tenant, f.Service, string(slot))
 }
 
 // PlaneNames is the NameSwitch over Plane.SwitchSlot: the switch applies
@@ -53,7 +67,7 @@ type PlaneNames struct {
 
 // Switch makes slot the service's active instance under f's epoch.
 func (n PlaneNames) Switch(ctx context.Context, f Fence, slot Slot) error {
-	return n.Plane.SwitchSlot(ctx, f.Epoch, f.Tenant, f.Service, string(slot))
+	return n.Plane.SwitchSlot(serviceplane.WithGeneration(ctx, f.Generation), f.Epoch, f.Tenant, f.Service, string(slot))
 }
 
 // PlaneRoller is the plane's Roller: it rolls a signed release out through
@@ -83,5 +97,5 @@ func (p PlaneRoller) ResumeAll(ctx context.Context) ([]*Slots, error) {
 // NewPlaneStrategy answers the ABSwitch that rolls releases through plane's
 // slot verbs and appraises each filled slot with appraiser.
 func NewPlaneStrategy(plane *serviceplane.Plane, appraiser Appraiser) ABSwitch {
-	return ABSwitch{Slots: PlaneSlots{Plane: plane}, Appraiser: appraiser, Names: PlaneNames{Plane: plane}}
+	return ABSwitch{Slots: PlaneSlots{Plane: plane}, Appraiser: appraiser, Names: PlaneNames{Plane: plane}, Services: PlaneSlots{Plane: plane}}
 }
