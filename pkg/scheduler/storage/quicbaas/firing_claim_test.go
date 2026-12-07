@@ -599,7 +599,7 @@ func (r markDeleteFailReader) Delete(ctx context.Context, key string, opts ...tr
 
 func TestDeleteJob_ClaimMarkDeletionLeaderLossIsReplayUnsafe(t *testing.T) {
 	n := node(t)
-	storage, err := NewClusteredStorage(newMockKVStore(), n.Transaction,
+	storage, err := NewClusteredStorage(&swappingKV{mockKVStore: newMockKVStore()}, n.Transaction,
 		markDeleteFailReader{KVClient: n.KV, err: &transport.NotLeaderError{ShardID: 1}})
 	if err != nil {
 		t.Fatalf("NewClusteredStorage: %v", err)
