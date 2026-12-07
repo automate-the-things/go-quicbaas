@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
@@ -843,6 +844,8 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		limit = 1000
 	}
 
+	// A prefix listing resumes after the key named by the cursor.
+	cursorAt := func(key string) string { return key }
 	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
 		page, err := s.catalogMgr.ListByPrefix(ctx, req.Prefix, &catalog.ListOptions{Limit: n, Cursor: cursor})
 		if err != nil {
@@ -899,7 +902,7 @@ func (s *objectStorageService) ListObjects(ctx context.Context, req *ListObjects
 		objects = append(objects, summary)
 		return true, nil
 	}
-	nextCursor, hasMore, err := pageAuthorized(listPage, req.Cursor, limit, result, accept)
+	nextCursor, hasMore, err := pageAuthorized(listPage, cursorAt, limit, result, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -959,6 +962,7 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		return nil, api.NewStorageOperationError("objectstorage.ListByTag", "list objects by tag", err)
 	}
 
+	cursorAt := tagListCursor(req.TagName, req.TagValue)
 	listPage := func(cursor string, n int) (*catalog.ListResult, error) {
 		page, err := s.catalogMgr.ListByTag(ctx, req.TagName, req.TagValue, &catalog.ListOptions{Limit: n, Cursor: cursor})
 		if err != nil {
@@ -993,7 +997,7 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 		}
 		return true, nil
 	}
-	nextCursor, hasMore, err := pageAuthorized(listPage, req.Cursor, limit, result, accept)
+	nextCursor, hasMore, err := pageAuthorized(listPage, cursorAt, limit, result, accept)
 	if err != nil {
 		return nil, err
 	}
@@ -1009,26 +1013,28 @@ func (s *objectStorageService) ListByTag(ctx context.Context, req *ListByTagRequ
 
 // pageAuthorized collects one page of up to limit entries the caller may
 // access, walking raw catalog pages (first is the page already read from
-// cursor). accept(key, true) checks a key and records it; accept(key, false)
-// only checks it, to decide whether more accessible entries follow. The
-// returned cursor is the catalog position of the last RETURNED entry, or ""
+// the caller's cursor). accept(key, true) checks a key and records it;
+// accept(key, false) only checks it, to decide whether more accessible
+// entries follow. cursorAt maps a key to the catalog cursor that resumes
+// right after it. The returned cursor is cursorAt of the last RETURNED entry, or ""
 // when nothing accessible follows: a raw cursor that may name a key the
 // tenant filter hid is never handed back.
 func pageAuthorized(
 	list func(cursor string, n int) (*catalog.ListResult, error),
-	cursor string,
+	cursorAt func(key string) string,
 	limit int,
 	first *catalog.ListResult,
 	accept func(key string, keep bool) (bool, error),
 ) (string, bool, error) {
-	cur := cursor
-	lastCursor := ""
+	// lastKey is the last entry this page returns. The continuation cursor
+	// is that entry's own catalog cursor, derived from the key itself: a
+	// second listing could see concurrent writes and name a different
+	// (possibly filtered) entry.
+	lastKey := ""
 	kept := 0
 	page := first
 	for {
-		lastIdx := -1
-		more := false
-		for i, key := range page.Keys {
+		for _, key := range page.Keys {
 			ok, err := accept(key, kept < limit)
 			if err != nil {
 				return "", false, err
@@ -1037,44 +1043,39 @@ func pageAuthorized(
 				continue
 			}
 			if kept == limit {
-				more = true
-				break
+				next := ""
+				if lastKey != "" {
+					next = cursorAt(lastKey)
+				}
+				if next == "" {
+					return "", false, nil
+				}
+				return next, true, nil
 			}
 			kept++
-			lastIdx = i
-		}
-		if lastIdx >= 0 {
-			switch {
-			case lastIdx == len(page.Keys)-1 && page.HasMore:
-				lastCursor = page.NextCursor
-			case lastIdx == len(page.Keys)-1:
-				// The listing ends at the last returned entry.
-				lastCursor = ""
-			default:
-				// Re-read the page up to the last returned entry so the
-				// cursor is that entry's own position.
-				upto, err := list(cur, lastIdx+1)
-				if err != nil {
-					return "", false, err
-				}
-				lastCursor = upto.NextCursor
-			}
-		}
-		if more {
-			if lastCursor == "" {
-				return "", false, nil
-			}
-			return lastCursor, true, nil
+			lastKey = key
 		}
 		if !page.HasMore || page.NextCursor == "" {
 			return "", false, nil
 		}
-		cur = page.NextCursor
-		next, err := list(cur, limit+1)
+		next, err := list(page.NextCursor, limit+1)
 		if err != nil {
 			return "", false, err
 		}
 		page = next
+	}
+}
+
+// tagListCursor maps an object key to the tag-index cursor that resumes a
+// ListByTag(tag, value) listing right after that key: the catalog's tag
+// cursor is the base64 tag-index key of the last listed entry.
+func tagListCursor(tag, value string) func(key string) string {
+	return func(key string) string {
+		objKey, err := catalog.ParseKey(key)
+		if err != nil {
+			return ""
+		}
+		return base64.StdEncoding.EncodeToString(objKey.TagIndexKey(tag, value))
 	}
 }
 
