@@ -2,7 +2,13 @@ package server
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"testing"
@@ -10,9 +16,11 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
@@ -228,5 +236,156 @@ func TestServiceGrantCA_RevokeReachesTheIssuerAfterUpdateCA(t *testing.T) {
 	}
 	if oldCA.revokes != 1 || newCA.revokes != 0 {
 		t.Fatalf("an unknown issuer reached a CA: old %d, new %d revokes", oldCA.revokes, newCA.revokes)
+	}
+}
+
+// grantsRestartServer is a node holding ca as its current CA, its issuer
+// record attached to guard and kv: a node started over that store.
+func grantsRestartServer(t *testing.T, ca xkmssdk.TrustedCA, guard serviceplane.Guard, kv serviceplane.Reader) *Server {
+	t.Helper()
+	srv := grantsTestServer(t)
+	srv.xkmsCA = ca
+	adapter, err := newCAServiceAdapter(ca)
+	if err != nil {
+		t.Fatalf("newCAServiceAdapter: %v", err)
+	}
+	srv.caAdapter = adapter
+	srv.caWired.Store(true)
+	if err := srv.attachServiceGrantIssuerStore(context.Background(), guard, kv); err != nil {
+		t.Fatalf("attachServiceGrantIssuerStore: %v", err)
+	}
+	return srv
+}
+
+// A credential signed by a CA that UpdateCA replaced still names its issuer
+// after a restart (the issuer record is in the store), and once the replaced
+// CA is handed back its revoke reaches that CA, never the current one.
+func TestServiceGrantCA_IssuerRecordSurvivesARestart(t *testing.T) {
+	kv := kvstore.NewMemory()
+	guard := &rolloutGuard{kv: kv}
+	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
+	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
+	srv := grantsRestartServer(t, oldCA, guard, kv)
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	if err != nil {
+		t.Fatalf("secrets.NewManager: %v", err)
+	}
+	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+	ref, err := id.Grant(ctx, m, "")
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := srv.UpdateCA(newCA); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	oldID, err := serviceGrantIssuerID(oldCA)
+	if err != nil {
+		t.Fatalf("serviceGrantIssuerID: %v", err)
+	}
+	// A credential the old CA signed before it was replaced.
+	signed := grantsTestCert(t, oldCA)
+
+	// Restart: a new node over the same store holds only the new CA.
+	restarted := grantsRestartServer(t, newCA, guard, kv)
+	live := restarted.serviceGrantsCA()
+	got, err := live.IssuerOf(signed)
+	if err != nil || got != oldID {
+		t.Fatalf("IssuerOf after restart = %q, %v; want %q", got, err, oldID)
+	}
+	err = live.RevokeAt(ctx, oldID, signed.SerialNumber, 0)
+	var offline *ServiceGrantIssuerOfflineError
+	if !errors.As(err, &offline) || offline.Issuer != oldID {
+		t.Fatalf("RevokeAt before the old CA is handed back: err = %v, want ServiceGrantIssuerOfflineError", err)
+	}
+	if newCA.revokes != 0 {
+		t.Fatalf("a revoke of the old issuer reached the current CA")
+	}
+
+	if err := restarted.RetainServiceGrantCA(ctx, oldCA); err != nil {
+		t.Fatalf("RetainServiceGrantCA: %v", err)
+	}
+	if err := restarted.serviceGrantsCA().RevokeAt(ctx, oldID, signed.SerialNumber, 0); err != nil {
+		t.Fatalf("RevokeAt after the old CA is handed back: %v", err)
+	}
+	// Undeploy of the grant made before the restart completes at the old CA.
+	id.CA = restarted.serviceGrantsCA()
+	if err := id.Revoke(ctx, m, ref); err != nil {
+		t.Fatalf("Revoke after restart: %v", err)
+	}
+	if oldCA.revokes != 2 || newCA.revokes != 0 {
+		t.Fatalf("old CA got %d revokes, new CA %d; want 2, 0", oldCA.revokes, newCA.revokes)
+	}
+}
+
+// grantsTestCert is a leaf certificate ca signed.
+func grantsTestCert(t *testing.T, ca xkmssdk.TrustedCA) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "leaf.example.org"}, DNSNames: []string{"leaf.example.org"}}, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.SignCSR(context.Background(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}), nil)
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+	return cert
+}
+
+// A record whose key does not name its public key is refused at load.
+func TestServiceGrantCA_TamperedIssuerRecordIsRefused(t *testing.T) {
+	kv := kvstore.NewMemory()
+	guard := &rolloutGuard{kv: kv}
+	if _, err := guard.Create(context.Background(), serviceGrantIssuerPrefix+"00ff", []byte("not a key")); err != nil {
+		t.Fatal(err)
+	}
+	err := grantsTestServer(t).attachServiceGrantIssuerStore(context.Background(), guard, kv)
+	var rec *ServiceGrantIssuerRecordError
+	if !errors.As(err, &rec) || rec.Issuer != "00ff" {
+		t.Fatalf("err = %v, want ServiceGrantIssuerRecordError for 00ff", err)
+	}
+}
+
+// unsupportedKeyCA is a CA whose public key the grants cannot verify
+// against, as an ML-DSA CA's is.
+type unsupportedKeyCA struct {
+	xkmssdk.TrustedCA
+	signs int
+}
+
+type unsupportedPublicKey struct{}
+
+func (c *unsupportedKeyCA) Public() crypto.PublicKey { return unsupportedPublicKey{} }
+
+func (c *unsupportedKeyCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
+	c.signs++
+	return c.TrustedCA.SignCSR(ctx, csrPEM, opts)
+}
+
+// A CA key the grants cannot verify is refused when the grants are built
+// and before any grant signs, with ServiceGrantCAKeyError.
+func TestServiceGrantCA_UnsupportedCAKeyIsRefusedAtConfiguration(t *testing.T) {
+	srv := grantsTestServer(t)
+	ca := &unsupportedKeyCA{TrustedCA: xkmsca.New(t, "service grants mldsa "+t.Name())}
+	srv.xkmsCA = ca
+	_, err := srv.servicePlaneGrants(context.Background(), service.ServicePlaneRuntime{}, nil)
+	var keyErr *ServiceGrantCAKeyError
+	if !errors.As(err, &keyErr) {
+		t.Fatalf("servicePlaneGrants: err = %v, want ServiceGrantCAKeyError", err)
+	}
+	_, err = srv.serviceGrantsCA().SignCSR(context.Background(), []byte("csr"), nil)
+	if !errors.As(err, &keyErr) {
+		t.Fatalf("SignCSR: err = %v, want ServiceGrantCAKeyError", err)
+	}
+	if ca.signs != 0 {
+		t.Fatalf("the unsupported CA signed %d CSRs", ca.signs)
+	}
+	if err := srv.RetainServiceGrantCA(context.Background(), ca); !errors.As(err, &keyErr) {
+		t.Fatalf("RetainServiceGrantCA: err = %v, want ServiceGrantCAKeyError", err)
 	}
 }
