@@ -1381,7 +1381,31 @@ func isLeaderLoss(err error) bool {
 	return iam.IsLeaderLoss(err)
 }
 
+// schedulerErrorAs finds the first error in err's chain that is a T, whether
+// it was returned by value or by pointer. The scheduler's error types have
+// value receivers and the scheduler returns them by value (for example
+// InvalidJobError from job validation), so a plain `var x *scheduler.T`
+// target never matches them; a pointer is accepted too, dereferenced when
+// non-nil.
+func schedulerErrorAs[T error](err error) (T, bool) {
+	var value T
+	if stderrors.As(err, &value) {
+		return value, true
+	}
+	// *T implements error for every T here (value receivers), but the type
+	// checker cannot see that for a type parameter, so vet's errorsas check
+	// is given the target as an interface value.
+	var ptr *T
+	var target any = &ptr
+	if stderrors.As(err, target) && ptr != nil {
+		return *ptr, true
+	}
+	var zero T
+	return zero, false
+}
+
 // handleServiceError handles service errors and responds appropriately.
+// Scheduler errors are matched with schedulerErrorAs, by value or pointer.
 func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	// Transient Raft leadership transitions surface as a qrdb
 	// NotLeaderError (the embedded service's or the SDK transport's), often
@@ -1543,80 +1567,70 @@ func (s *Server) handleServiceError(w http.ResponseWriter, r *http.Request, err 
 	}
 
 	// Check scheduler-specific error types
-	var notFoundError *scheduler.JobNotFoundError
-	if stderrors.As(err, &notFoundError) {
+	if notFoundError, ok := schedulerErrorAs[scheduler.JobNotFoundError](err); ok {
 		RespondError(w, r, http.StatusNotFound, &NotFoundError{
 			Resource: notFoundError.Error(),
 		})
 		return
 	}
 
-	var alreadyExistsErr *scheduler.JobAlreadyExistsError
-	if stderrors.As(err, &alreadyExistsErr) {
+	if alreadyExistsErr, ok := schedulerErrorAs[scheduler.JobAlreadyExistsError](err); ok {
 		RespondError(w, r, http.StatusConflict, &ConflictError{
 			Message: alreadyExistsErr.Error(),
 		})
 		return
 	}
 
-	var invalidJobErr *scheduler.InvalidJobError
-	if stderrors.As(err, &invalidJobErr) {
+	if invalidJobErr, ok := schedulerErrorAs[scheduler.InvalidJobError](err); ok {
 		RespondError(w, r, http.StatusBadRequest, &ValidationError{
 			Message: invalidJobErr.Error(),
 		})
 		return
 	}
 
-	var invalidScheduleErr *scheduler.InvalidScheduleError
-	if stderrors.As(err, &invalidScheduleErr) {
+	if invalidScheduleErr, ok := schedulerErrorAs[scheduler.InvalidScheduleError](err); ok {
 		RespondError(w, r, http.StatusBadRequest, &ValidationError{
 			Message: invalidScheduleErr.Error(),
 		})
 		return
 	}
 
-	var handlerNotFoundErr *scheduler.HandlerNotFoundError
-	if stderrors.As(err, &handlerNotFoundErr) {
+	if handlerNotFoundErr, ok := schedulerErrorAs[scheduler.HandlerNotFoundError](err); ok {
 		RespondError(w, r, http.StatusNotFound, &NotFoundError{
 			Resource: handlerNotFoundErr.Error(),
 		})
 		return
 	}
 
-	var timeoutErr *scheduler.JobTimeoutError
-	if stderrors.As(err, &timeoutErr) {
+	if _, ok := schedulerErrorAs[scheduler.JobTimeoutError](err); ok {
 		RespondError(w, r, http.StatusGatewayTimeout, &RequestTimeoutError{
 			Timeout: 0,
 		})
 		return
 	}
 
-	var maxRetriesErr *scheduler.MaxRetriesExceededError
-	if stderrors.As(err, &maxRetriesErr) {
+	if maxRetriesErr, ok := schedulerErrorAs[scheduler.MaxRetriesExceededError](err); ok {
 		RespondError(w, r, http.StatusTooManyRequests, &InternalServerError{
 			Message: maxRetriesErr.Error(),
 		})
 		return
 	}
 
-	var stoppedErr *scheduler.SchedulerStoppedError
-	if stderrors.As(err, &stoppedErr) {
+	if stoppedErr, ok := schedulerErrorAs[scheduler.SchedulerStoppedError](err); ok {
 		RespondError(w, r, http.StatusServiceUnavailable, &ServiceUnavailableError{
 			Message: stoppedErr.Error(),
 		})
 		return
 	}
 
-	var unauthorizedErr *scheduler.UnauthorizedError
-	if stderrors.As(err, &unauthorizedErr) {
+	if unauthorizedErr, ok := schedulerErrorAs[scheduler.UnauthorizedError](err); ok {
 		RespondError(w, r, http.StatusForbidden, &ForbiddenError{
 			Reason: unauthorizedErr.Error(),
 		})
 		return
 	}
 
-	var storageErr *scheduler.ErrStorageError
-	if stderrors.As(err, &storageErr) {
+	if storageErr, ok := schedulerErrorAs[scheduler.ErrStorageError](err); ok {
 		RespondError(w, r, http.StatusInternalServerError, &InternalServerError{
 			Message: storageErr.Error(),
 		})
