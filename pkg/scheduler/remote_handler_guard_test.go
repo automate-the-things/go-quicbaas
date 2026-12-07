@@ -418,6 +418,50 @@ func TestPersistJobOutcome_KeepsHistoryAnotherRunLeftPending(t *testing.T) {
 	}
 }
 
+// TestCompleteRemoteRunGetJobErrorLeavesRunOpen: when the job record cannot
+// be read to apply a remote outcome, nothing is written over the run's
+// snapshot. The worker is told the result was not recorded, the run stays
+// open, and the worker's next report records the output once.
+func TestCompleteRemoteRunGetJobErrorLeavesRunOpen(t *testing.T) {
+	storage := newMockJobStorage()
+	engine := New(DefaultConfig(), storage)
+	job := seedRunningJob(t, storage, remoteJob(time.Minute))
+
+	done := fire(engine, job)
+	run := openRun(t, engine, job.ID)
+	updates, saves := storage.updateJobCount.Load(), storage.saveExecutionCount.Load()
+	storage.errMu.Lock()
+	storage.getJobErr = errors.New("store unavailable")
+	storage.errMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	result := &JobResult{Success: true, Message: "renewed", Output: []byte("certificate")}
+	err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil)
+	storage.errMu.Lock()
+	storage.getJobErr = nil
+	storage.errMu.Unlock()
+	var storageErr ErrStorageError
+	if !errors.As(err, &storageErr) {
+		t.Fatalf("a completion whose job read failed: err = %v, want an ErrStorageError", err)
+	}
+	if got := storage.updateJobCount.Load(); got != updates {
+		t.Fatalf("UpdateJob called %d times after the failed read, want none", got-updates)
+	}
+	if got := storage.saveExecutionCount.Load(); got != saves {
+		t.Fatalf("SaveExecution called %d times after the failed read, want none", got-saves)
+	}
+
+	if err := engine.CompleteRemoteRun(ctx, run.RemoteRunRef, result, nil); err != nil {
+		t.Fatalf("the resubmitted completion: %v, want it recorded", err)
+	}
+	waitDone(t, done)
+	executions := history(t, storage, job.ID)
+	if len(executions) != 1 || string(executions[0].Result) != string(result.Output) || executions[0].Output != "renewed" {
+		t.Fatalf("history after the retry = %+v, want one record of the worker's output", executions)
+	}
+}
+
 // moveSchedule changes a stored job's schedule as UpdateJob does while the job
 // runs: its next firing moves and its running transition stays.
 func moveSchedule(t *testing.T, storage *mockJobStorage, jobID uint64) {

@@ -1919,6 +1919,16 @@ func (s *SchedulerEngine) persistJobOutcome(ctx context.Context, job *Job, apply
 		}
 		job.Status = next.Status
 		write = &next
+	default:
+		s.storageErrors.Add(1)
+		if res := runResultOf(ctx); res != nil {
+			// A remote worker waits on this run: the record could not be
+			// read, so the outcome is not written over a snapshot that may
+			// lack an update or pending history. The run stays open and the
+			// worker reports the result again.
+			res.noteWriteError(ErrStorageError{Op: "GetJob", Cause: getErr})
+			return false
+		}
 	}
 
 	if err := s.storage.UpdateJob(ctx, write); err != nil {
