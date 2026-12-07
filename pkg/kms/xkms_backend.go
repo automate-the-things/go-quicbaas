@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +36,9 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/util/conv"
 	"github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
 
@@ -69,6 +72,61 @@ type XKMSBackend struct {
 	// deleteKey is a test seam for the delete that rolls back an unclaimed
 	// key; nil means xkms.DeleteKey.
 	deleteKey func(ctx context.Context, attrs *kctypes.KeyAttributes) error
+
+	// registry is the durable key registry (guarded by mu): owner records map
+	// a stored encoded name to the tenant key ID it was created for, and
+	// version records hold each key's highest rotated version. With no
+	// registry (unit tests), encoded names resolve by decoding alone and
+	// versions are inferred from the contiguous stored run keyID_v2..vN.
+	registry interfaces.KVStore
+
+	// legacyRotated names the keys (guarded by mu) the operator declared
+	// rotated before the registry existed: their stored run keyID_v2..vN is
+	// adopted as their versions. Every other key migrates at version 1, so
+	// an independent key named like a version is never taken over.
+	legacyRotated map[string]struct{}
+}
+
+// ErrLegacyVersionMigrationRequired reports a ciphertext under a rotated
+// version of a key that predates the version registry when the operator has
+// not named the key as rotated before the upgrade: keyID_v2 exists but may be
+// an independent key, so the version is not adopted until the operator names
+// keyID in SetLegacyRotatedKeys.
+var ErrLegacyVersionMigrationRequired = stderrors.New("key predates the version registry: name it as a legacy rotated key to adopt its stored versions")
+
+// SetKeyRegistry sets the durable key registry that records key owners and
+// rotated versions.
+func (kb *XKMSBackend) SetKeyRegistry(kv interfaces.KVStore) {
+	kb.mu.Lock()
+	kb.registry = kv
+	kb.mu.Unlock()
+}
+
+// SetLegacyRotatedKeys records the operator's migration decision: each named
+// key was rotated before the version registry existed, so its contiguous
+// stored run keyID_v2..vN is its versions, and the registry adopts them when
+// it first records the key's version (or upgrades a version-1 record that
+// migration wrote before the key was named). A key not named keeps version 1
+// and any keyID_v2 stays an independent key. The list replaces any earlier one.
+func (kb *XKMSBackend) SetLegacyRotatedKeys(keyIDs []string) {
+	named := make(map[string]struct{}, len(keyIDs))
+	for _, id := range keyIDs {
+		if id != "" {
+			named[id] = struct{}{}
+		}
+	}
+	kb.mu.Lock()
+	kb.legacyRotated = named
+	kb.mu.Unlock()
+}
+
+// isLegacyRotated reports whether the operator named keyID as rotated before
+// the version registry existed.
+func (kb *XKMSBackend) isLegacyRotated(keyID string) bool {
+	kb.mu.RLock()
+	defer kb.mu.RUnlock()
+	_, ok := kb.legacyRotated[keyID]
+	return ok
 }
 
 // XKMSBackendConfig configures the XKMSBackend.
@@ -232,10 +290,23 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 		return nil, err
 	}
 
-	// Ensure StoreType matches backend
-	if attrs.StoreType == "" {
-		attrs.StoreType = kctypes.StoreType(string(kb.backendType))
+	if err := kb.refuseVersionName(ctx, attrs.CN); err != nil {
+		return nil, fmt.Errorf("%w: key ID %q names a version of an existing key", ErrInvalidKeyID, attrs.CN)
 	}
+
+	if err := kb.refuseHidingName(ctx, attrs.CN); err != nil {
+		return nil, err
+	}
+
+	// The caller's attrs and the metadata keep the quicbaas key ID; go-xkms
+	// sees the encoded name (xattrs below), and main's ownership claim
+	// (claimXKMSKey) records who owns it.
+	keyID := attrs.CN
+	backendAttrs := *attrs
+	if backendAttrs.StoreType == "" {
+		backendAttrs.StoreType = kctypes.StoreType(string(kb.backendType))
+	}
+	attrs = &backendAttrs
 
 	// Determine if symmetric or asymmetric based on attrs
 	isSymmetric := attrs.SymmetricAlgorithm != ""
@@ -270,8 +341,8 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 	now := time.Now()
 	algorithm := kb.attrsToAlgorithmString(attrs)
 	meta := &KeyMetadata{
-		KeyID:      attrs.CN,
-		Name:       attrs.CN,
+		KeyID:      keyID,
+		Name:       keyID,
 		Algorithm:  algorithm,
 		State:      KeyStateEnabled,
 		Version:    1,
@@ -282,7 +353,7 @@ func (kb *XKMSBackend) CreateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 
 	// Cache metadata
 	kb.mu.Lock()
-	kb.metadata[attrs.CN] = meta
+	kb.metadata[keyID] = meta
 	kb.mu.Unlock()
 
 	return meta, nil
@@ -301,6 +372,14 @@ func (kb *XKMSBackend) ImportKey(ctx context.Context, keyID string, material []b
 		return nil, err
 	}
 	if err := checkXKMSKeyName(keyID); err != nil {
+		return nil, err
+	}
+
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
+		return nil, fmt.Errorf("%w: key ID %q names a version of an existing key", ErrInvalidKeyID, keyID)
+	}
+
+	if err := kb.refuseHidingName(ctx, keyID); err != nil {
 		return nil, err
 	}
 
@@ -442,6 +521,10 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 		return nil, err
 	}
 
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
+		return nil, err
+	}
+
 	// Check cache first. A cached entry is checked against the ownership
 	// record too: the material under its identity may have been replaced
 	// since it was cached.
@@ -544,12 +627,22 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 		}
 	}
 
+	// The current version is the one recorded at rotation (with a registry),
+	// else the last of the contiguous rotated versions keyID_v2, keyID_v3, ...
+	// that go-xkms stores: an ordinary key such as report_v2026 is not a
+	// version of report. A failed read leaves the version unknown, so nothing
+	// is cached and the caller sees the error.
+	version, err := kb.storedVersion(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+
 	// Key exists but we don't have metadata - create minimal metadata
 	meta = &KeyMetadata{
 		KeyID:     keyID,
 		Algorithm: foundAlgorithm,
 		State:     KeyStateEnabled,
-		Version:   1,
+		Version:   version,
 		Created:   time.Now(),
 		Updated:   time.Now(),
 	}
@@ -559,6 +652,39 @@ func (kb *XKMSBackend) GetKeyMetadata(ctx context.Context, keyID string) (*KeyMe
 	kb.mu.Unlock()
 
 	return meta, nil
+}
+
+// CurrentVersion returns keyID's current version as recorded in durable
+// storage (the key registry's version record, else the rotated versions
+// go-xkms stores), not this node's cached metadata, which another node's
+// rotation does not invalidate. The cached metadata is brought up to date
+// with it. A key that does not exist is ErrKeyNotFound.
+func (kb *XKMSBackend) CurrentVersion(ctx context.Context, keyID string) (int, error) {
+	if _, err := kb.GetKeyMetadata(ctx, keyID); err != nil {
+		return 0, err
+	}
+	version, err := kb.storedVersion(ctx, keyID)
+	if err != nil {
+		return 0, err
+	}
+	// A key's versions only grow. The durable read above ran without kb.mu,
+	// so a version lower than the cached one is a read taken before a
+	// rotation this backend has since recorded: it neither lowers the cache
+	// nor is returned, or the rotation would be rolled back.
+	kb.mu.Lock()
+	defer kb.mu.Unlock()
+	if meta, ok := kb.metadata[keyID]; ok {
+		if meta.Version > version {
+			return meta.Version, nil
+		}
+		if meta.Version < version {
+			refreshed := *meta
+			refreshed.Version = version
+			refreshed.Updated = time.Now()
+			kb.metadata[keyID] = &refreshed
+		}
+	}
+	return version, nil
 }
 
 // ListKeys lists keys matching the prefix.
@@ -572,7 +698,7 @@ func (kb *XKMSBackend) ListKeys(ctx context.Context, prefix string, limit int) (
 	var result []*KeyMetadata
 
 	// Get keys from go-xkms
-	keys, err := xkms.ListKeys(ctx, string(kb.backendType))
+	keys, err := listXKMSKeys(ctx, string(kb.backendType))
 	if err != nil {
 		// Log but don't fail - we'll try the cache
 		kb.logger.WithField("error", err.Error()).Warn("failed to list keys from xkms, using cache")
@@ -587,10 +713,30 @@ func (kb *XKMSBackend) ListKeys(ctx context.Context, prefix string, limit int) (
 		if err != nil {
 			return nil, "", err
 		}
+		keyID := keyIDFromXKMSName(attrs.CN)
+		// go-xkms may list several keys under one name (another writer's
+		// key beside this backend's); the key ID is listed once.
+		if seen[keyID] {
+			continue
+		}
+		// A listing may carry no algorithm (a freshly started node lists a
+		// symmetric key without one), so its identity is unknown: retry the
+		// ownership check for each identity the key can have, as
+		// GetKeyMetadata does after a restart.
+		if !owned {
+			for _, p := range kb.xkmsKeyProbes(ctx, keyID) {
+				owned, err = kb.ownsXKMSKey(ctx, attrs.CN, p.kid, p.symmetric)
+				if err != nil {
+					return nil, "", err
+				}
+				if owned {
+					break
+				}
+			}
+		}
 		if !owned {
 			continue
 		}
-		keyID := keyIDFromXKMSName(attrs.CN)
 		// Filter by prefix
 		if prefix != "" && !strings.HasPrefix(keyID, prefix) {
 			continue
@@ -671,6 +817,10 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 		return nil, err
 	}
 
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
+		return nil, err
+	}
+
 	// Get key metadata to retrieve the algorithm (with proper locking)
 	kb.mu.RLock()
 	meta, exists := kb.metadata[keyID]
@@ -688,6 +838,18 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	// Calculate new version
 	oldVersion := meta.Version
 	newVersion := oldVersion + 1
+
+	// A key already holding the new version's name, or the next one, would be
+	// overwritten or adopted into the rotated run: refuse the rotation.
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return nil, err
+	}
+	for _, taken := range []int{newVersion, newVersion + 1} {
+		if _, ok := stored[kb.buildVersionedKeyID(keyID, taken)]; ok {
+			return nil, ErrVersionNameTaken
+		}
+	}
 
 	// Build attributes for the new versioned key
 	versionedKeyID := kb.buildVersionedKeyID(keyID, newVersion)
@@ -714,6 +876,15 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 	}
 	if err := kb.claimXKMSKeyAs(ctx, attrs, keyID); err != nil {
 		return nil, kb.rollbackUnclaimedXKMSKey(ctx, attrs, err)
+	}
+
+	// Record the new version. An unrecorded version is not one of keyID's
+	// versions, so on failure it is removed and the rotation fails.
+	if reg := kb.keyRegistry(); reg != nil {
+		if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(newVersion))); err != nil {
+			_ = deleteXKMSKey(ctx, attrs)
+			return nil, fmt.Errorf("xkms key registry: record version %d of %q: %w", newVersion, keyID, err)
+		}
 	}
 
 	// Update cached metadata
@@ -746,6 +917,318 @@ func (kb *XKMSBackend) RotateKey(ctx context.Context, keyID string) (*KeyMetadat
 // alphanumeric characters plus - and _ in key names.
 func (kb *XKMSBackend) buildVersionedKeyID(keyID string, version int) string {
 	return fmt.Sprintf("%s_v%d", keyID, version)
+}
+
+// versionNameBase returns the base key ID of a name of the form
+// <base>_v<digits> (the name buildVersionedKeyID gives version N of key
+// <base>), and false for any other ID.
+func versionNameBase(keyID string) (string, bool) {
+	idx := strings.LastIndex(keyID, "_v")
+	if idx <= 0 {
+		return "", false
+	}
+	digits := keyID[idx+2:]
+	if digits == "" {
+		return "", false
+	}
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return "", false
+		}
+	}
+	base := keyID[:idx]
+	if strings.HasSuffix(base, "/") {
+		return "", false
+	}
+	return base, true
+}
+
+// refuseVersionName returns ErrKeyNotFound when keyID names a version of an
+// existing key (<base>_v<digits> with <base> a key in the same scope). A
+// version is stored by go-xkms under that name, but it is never a public key
+// ID: callers address the parent key, so policy is always checked against
+// the parent key ID. An ID of that form whose base does not exist is an
+// ordinary key.
+func (kb *XKMSBackend) refuseVersionName(ctx context.Context, keyID string) error {
+	base, ok := versionNameBase(keyID)
+	if !ok {
+		return nil
+	}
+	n, err := strconv.Atoi(keyID[len(base)+len("_v"):])
+	if err != nil || n < 2 || keyID != kb.buildVersionedKeyID(base, n) {
+		// Rotation writes no such name, so keyID is an ordinary key.
+		return nil
+	}
+	_, err = kb.GetKeyMetadata(ctx, base)
+	switch {
+	case err == nil:
+	case stderrors.Is(err, ErrKeyNotFound):
+		// The base is not a key, so keyID is an ordinary key.
+		return nil
+	default:
+		// Fail closed: the lookup could not tell whether base is a key.
+		return err
+	}
+	// Only base's versions base_v2..base_vk recorded at rotation (with a
+	// registry) or the contiguous stored run (without one) are rotation
+	// output; any other name is an ordinary key.
+	current, err := kb.storedVersion(ctx, base)
+	if err != nil {
+		return err
+	}
+	if n <= current {
+		return ErrKeyNotFound
+	}
+	return nil
+}
+
+// highestContiguousVersion returns the last version of keyID's contiguous
+// rotated run keyID_v2, keyID_v3, ... in stored, or 1 when keyID_v2 is not
+// stored. Walking up from 2 rather than taking the largest suffix keeps an
+// ordinary key such as report_v2026 out of report's versions.
+func (kb *XKMSBackend) highestContiguousVersion(stored map[string]struct{}, keyID string) int {
+	version := 1
+	for {
+		if _, ok := stored[kb.buildVersionedKeyID(keyID, version+1)]; !ok {
+			return version
+		}
+		version++
+	}
+}
+
+// keyRegistry returns the durable key registry, or nil when none is set.
+func (kb *XKMSBackend) keyRegistry() interfaces.KVStore {
+	kb.mu.RLock()
+	defer kb.mu.RUnlock()
+	return kb.registry
+}
+
+// ownerRecordKey is the registry key mapping a stored xkms name to the
+// quicbaas key ID it was created for.
+func (kb *XKMSBackend) ownerRecordKey(name string) string {
+	return fmt.Sprintf("kms:xkms:owner:%s:%s", kb.backendType, name)
+}
+
+// versionRecordKey is the registry key holding keyID's highest rotated
+// version, in decimal.
+func (kb *XKMSBackend) versionRecordKey(keyID string) string {
+	return fmt.Sprintf("kms:xkms:version:%s:%s", kb.backendType, keyID)
+}
+
+// readRegistryRecord reads a registry record; ok is false when it is absent.
+func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string) (string, bool, error) {
+	data, err := reg.Get(ctx, key)
+	if err != nil {
+		if qberrors.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("xkms key registry: read %q: %w", key, err)
+	}
+	if len(data) == 0 {
+		return "", false, nil
+	}
+	return string(data), true, nil
+}
+
+// refuseUnownedName fails with ErrKeyNotFound when, with a registry set,
+// keyID is stored under an encoded name whose owner record does not name
+// keyID: such a stored key (a system key that happens to carry the encoded
+// name) is not keyID's.
+// refuseCollidingName refuses, with a registry set, to create or import
+// keyID when its encoded name is already stored without an owner record for
+// keyID: the stored key belongs to someone else.
+// recordOwner writes, with a registry set, the owner record of keyID's
+// encoded name. A "/"-free ID is stored under its own name and has none.
+// storedVersion is keyID's highest version held in go-xkms. With a registry
+// it is the version recorded at rotation (1 when none is recorded), so a
+// stored name that only looks like a version is never adopted. Without one,
+// it is the contiguous stored run keyID_v2..vN.
+func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, error) {
+	if reg := kb.keyRegistry(); reg != nil {
+		n, ok, err := kb.readVersionRecord(ctx, reg, keyID)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return kb.migrateVersionRecord(ctx, reg, keyID)
+		}
+		if n == 1 && kb.isLegacyRotated(keyID) {
+			return kb.adoptLegacyVersions(ctx, reg, keyID)
+		}
+		return n, nil
+	}
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return 0, err
+	}
+	return kb.highestContiguousVersion(stored, keyID), nil
+}
+
+// adoptLegacyVersions upgrades the version-1 record of a key the operator
+// named as rotated before the registry existed (migration recorded 1 before
+// the key was named) to its contiguous stored run keyID_v2..vN. A version-1
+// key whose keyID_v2 exists cannot have rotated since (RotateKey refuses the
+// taken name), so the record still describes the pre-upgrade key.
+func (kb *XKMSBackend) adoptLegacyVersions(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
+	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return 0, err
+	}
+	version := kb.highestContiguousVersion(stored, keyID)
+	if version == 1 {
+		return 1, nil
+	}
+	if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(version))); err != nil {
+		return 0, fmt.Errorf("xkms key registry: record adopted version %d of %q: %w", version, keyID, err)
+	}
+	return version, nil
+}
+
+// migrateVersionRecord gives a stored key that has no version record one.
+//
+// Rotation records every version it writes, so a stored key without a record
+// was never rotated under the registry: it predates it. Its pre-registry
+// keyID_vN names cannot be told apart from independent keys created before
+// the registry under such a name, so none is adopted: the key records version
+// 1 and every such name stays an ordinary key. A rotation under the registry
+// then refuses with ErrVersionNameTaken while keyID_v2 exists, rather than
+// silently taking over an existing key. A key that is not stored reports
+// version 1 and no record is written for it.
+func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
+	stored, err := kb.listStoredKeyIDs(ctx, keyID)
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := stored[keyID]; !ok {
+		return 1, nil
+	}
+	// Only a key the operator named as rotated before the upgrade adopts its
+	// stored run keyID_v2..vN; for any other key keyID_v2 may be independent.
+	version := 1
+	if kb.isLegacyRotated(keyID) {
+		version = kb.highestContiguousVersion(stored, keyID)
+	}
+	recordKey := kb.versionRecordKey(keyID)
+	value := []byte(strconv.Itoa(version))
+	guarded, hasGuarded := reg.(interface {
+		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
+	})
+	// A rotation on another node may record a version between the listing
+	// above and this write: the migrated record never overwrites one. A
+	// store with a guarded insert makes the absence check and the write one
+	// step; a lost insert re-reads the record that won.
+	if hasGuarded {
+		stored, err := guarded.PutIfAbsent(ctx, recordKey, value)
+		if err != nil {
+			return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", version, keyID, err)
+		}
+		if stored {
+			return version, nil
+		}
+		n, found, err := kb.readVersionRecord(ctx, reg, keyID)
+		if err != nil {
+			return 0, err
+		}
+		if !found {
+			return 0, fmt.Errorf("xkms key registry: version record of %q vanished after a lost insert", keyID)
+		}
+		return n, nil
+	}
+	// A store without a guarded insert can only check for a record first.
+	n, found, err := kb.readVersionRecord(ctx, reg, keyID)
+	if err != nil {
+		return 0, err
+	}
+	if found {
+		return n, nil
+	}
+	if err := reg.Put(ctx, recordKey, value); err != nil {
+		return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", version, keyID, err)
+	}
+	return version, nil
+}
+
+// readVersionRecord reads keyID's durable version record, reporting whether
+// one exists. A record that is not a positive integer is an error.
+func (kb *XKMSBackend) readVersionRecord(ctx context.Context, reg interfaces.KVStore, keyID string) (int, bool, error) {
+	v, ok, err := readRegistryRecord(ctx, reg, kb.versionRecordKey(keyID))
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, false, fmt.Errorf("xkms key registry: version record of %q is not a positive integer: %q", keyID, v)
+	}
+	return n, true, nil
+}
+
+// refuseHidingName refuses to create keyID when an ordinary key already
+// exists whose name refuseVersionName would read as a version of keyID: once
+// keyID exists, that key would be unreachable. When keyID itself already
+// exists, the caller's own "already exists" result stands and nothing is
+// checked here.
+func (kb *XKMSBackend) refuseHidingName(ctx context.Context, keyID string) error {
+	if _, err := kb.GetKeyMetadata(ctx, keyID); err == nil {
+		return nil
+	}
+	id, err := kb.conflictingVersionKeys(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	if id != "" {
+		return fmt.Errorf("%w: key ID %q would hide existing key %q", ErrInvalidKeyID, keyID, id)
+	}
+	return nil
+}
+
+// conflictingVersionKeys returns the first existing key whose name reads as a
+// version of keyID (keyID_v<digits>), or "" when there is none. A list error
+// is returned, so the caller fails closed.
+func (kb *XKMSBackend) conflictingVersionKeys(ctx context.Context, keyID string) (string, error) {
+	// The stored listing, not ListKeys: ListKeys falls back to the cache when go-xkms cannot list, and a restarted node's cache misses keys that exist.
+	ids, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
+	if err != nil {
+		return "", err
+	}
+	conflicts := make([]string, 0, len(ids))
+	for id := range ids {
+		if base, ok := versionNameBase(id); ok && base == keyID {
+			conflicts = append(conflicts, id)
+		}
+	}
+	if len(conflicts) == 0 {
+		return "", nil
+	}
+	sort.Strings(conflicts)
+	return conflicts[0], nil
+}
+
+// listXKMSKeys is go-xkms's key listing; a package variable so tests can make it fail.
+var listXKMSKeys = xkms.ListKeys
+
+// deleteXKMSKey is go-xkms's key deletion; a package variable so tests can make it fail.
+var deleteXKMSKey = xkms.DeleteKey
+
+// listStoredKeyIDs returns the QuicBaaS key IDs go-xkms stores under this backend whose ID starts with prefix.
+// It never consults the metadata cache, and returns go-xkms's listing error unchanged.
+func (kb *XKMSBackend) listStoredKeyIDs(ctx context.Context, prefix string) (map[string]struct{}, error) {
+	keys, err := listXKMSKeys(ctx, string(kb.backendType))
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]struct{}, len(keys))
+	for _, attrs := range keys {
+		if attrs == nil {
+			continue
+		}
+		// Filter on the decoded ID: a tenant-scoped name is stored hex-encoded.
+		keyID := keyIDFromXKMSName(attrs.CN)
+		if prefix != "" && !strings.HasPrefix(keyID, prefix) {
+			continue
+		}
+		ids[keyID] = struct{}{}
+	}
+	return ids, nil
 }
 
 // checkOwnedXKMSKey refuses a standalone key identity, derived from keyID and
@@ -796,6 +1279,10 @@ func (kb *XKMSBackend) DisableKey(ctx context.Context, keyID string) error {
 		return err
 	}
 
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
+		return err
+	}
+
 	// Update cached metadata - go-xkms doesn't have native disable
 	kb.mu.Lock()
 	defer kb.mu.Unlock()
@@ -817,6 +1304,10 @@ func (kb *XKMSBackend) EnableKey(ctx context.Context, keyID string) error {
 		return ErrBackendNotReady
 	}
 	if err := refuseReservedKeyName("XKMSBackend.EnableKey", keyID); err != nil {
+		return err
+	}
+
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
 		return err
 	}
 
@@ -844,6 +1335,10 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		return err
 	}
 
+	if err := kb.refuseVersionName(ctx, keyID); err != nil {
+		return err
+	}
+
 	// First check if key exists in our metadata cache
 	kb.mu.RLock()
 	meta, exists := kb.metadata[keyID]
@@ -862,8 +1357,65 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 			}
 			// No owned key resolves. A record left by an earlier delete
 			// whose release failed is still dropped, so that delete's retry
-			// completes after a restart too.
-			return kb.releaseStaleXKMSKeyRecords(ctx, keyID)
+			// completes after a restart too, and so is the registry cleanup
+			// of an earlier deletion left undone.
+			return kb.finishInterruptedDelete(ctx, keyID)
+		}
+	}
+
+	name, err := xkmsKeyNameChecked(keyID)
+	if err != nil {
+		return err
+	}
+
+	// Delete every rotated version first. A version left behind would
+	// outlive its base and, once the base is gone, refuseVersionName would
+	// no longer hide it: it would read as an ordinary key without a policy.
+	// The versions are v2..vk, k recorded at rotation (with a registry) or
+	// else the contiguous run read from go-xkms's stored listing; the cached
+	// meta.Version is not used, since after a restart the uncached metadata
+	// may not know every version. A <keyID>_v<N> outside them (an independent key, or a version stranded by an
+	// out-of-band gap) is kept as an ordinary key. The run is deleted
+	// highest first, so a partial failure leaves a contiguous v2..vj that
+	// GetKeyMetadata's version walk and a retry still read.
+	algorithm := ""
+	if meta != nil {
+		algorithm = meta.Algorithm
+	}
+	current, err := kb.storedVersion(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	for n := current; n > 1; n-- {
+		versionedID := kb.buildVersionedKeyID(keyID, n)
+		var versionAttrs *kctypes.KeyAttributes
+		if algorithm != "" {
+			if err := checkXKMSKeyName(versionedID); err != nil {
+				return err
+			}
+			versionAttrs = kb.xkmsKeyAttributes(versionedID, algorithm)
+		} else {
+			versionName, err := xkmsKeyNameChecked(versionedID)
+			if err != nil {
+				return err
+			}
+			versionAttrs = &kctypes.KeyAttributes{
+				CN:                 versionName,
+				StoreType:          kctypes.StoreType(string(kb.backendType)),
+				KeyType:            kctypes.KeyTypeEncryption,
+				SymmetricAlgorithm: kctypes.SymmetricAES256GCM,
+			}
+		}
+		// As for the base key below: go-xkms resolves the backend from
+		// attrs.Backend, so delete from this backend.
+		versionAttrs.Backend = string(kb.backendType)
+		if err := deleteXKMSKey(ctx, versionAttrs); err != nil {
+			// The go-xkms backend reports a missing key with its own
+			// sentinel, which pkg/xkms passes through untranslated.
+			if stderrors.Is(err, xkms.ErrKeyNotFound) || stderrors.Is(err, kctypes.ErrBackendKeyNotFound) {
+				continue
+			}
+			return api.NewKeyDeletionError("XKMSBackend.DeleteKey", err)
 		}
 	}
 
@@ -943,11 +1495,35 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 		return err
 	}
 
-	// Remove from cache
+	kb.dropCachedMetadata(keyID)
+	return kb.deleteRegistryRecords(ctx, keyID, name)
+}
+
+// dropCachedMetadata removes keyID's cached metadata. Once its key material is
+// gone the cache must not outlive it, whether or not the registry cleanup that
+// follows succeeds: a key recreated under the ID starts from version 1.
+func (kb *XKMSBackend) dropCachedMetadata(keyID string) {
 	kb.mu.Lock()
 	delete(kb.metadata, keyID)
 	kb.mu.Unlock()
+}
 
+// deleteRegistryRecords drops a deleted key's registry records, version first,
+// so a failure leaves at worst an owner record for a missing key. A failure is
+// returned; a retried DeleteKey resumes it (resumeRegistryCleanup).
+func (kb *XKMSBackend) deleteRegistryRecords(ctx context.Context, keyID, name string) error {
+	reg := kb.keyRegistry()
+	if reg == nil {
+		return nil
+	}
+	if err := reg.Delete(ctx, kb.versionRecordKey(keyID)); err != nil && !qberrors.IsNotFound(err) {
+		return fmt.Errorf("xkms key registry: delete version record of %q: %w", keyID, err)
+	}
+	if name != keyID {
+		if err := reg.Delete(ctx, kb.ownerRecordKey(name)); err != nil && !qberrors.IsNotFound(err) {
+			return fmt.Errorf("xkms key registry: delete owner record of %q: %w", keyID, err)
+		}
+	}
 	return nil
 }
 
@@ -957,6 +1533,23 @@ func (kb *XKMSBackend) DeleteKey(ctx context.Context, keyID string) error {
 // absent; a record whose material is present stays, and a material read error
 // is returned. It returns ErrKeyNotFound when no record was released, and for
 // a literal name.
+// finishInterruptedDelete completes a DeleteKey whose key material is
+// already gone: it releases ownership records left by a delete whose release
+// failed (releaseStaleXKMSKeyRecords) and drops the registry records left by
+// a delete whose registry cleanup failed (resumeRegistryCleanup). It returns
+// ErrKeyNotFound only when neither left anything behind.
+func (kb *XKMSBackend) finishInterruptedDelete(ctx context.Context, keyID string) error {
+	relErr := kb.releaseStaleXKMSKeyRecords(ctx, keyID)
+	if relErr != nil && !stderrors.Is(relErr, ErrKeyNotFound) {
+		return relErr
+	}
+	regErr := kb.resumeRegistryCleanup(ctx, keyID)
+	if regErr == nil || (relErr == nil && stderrors.Is(regErr, ErrKeyNotFound)) {
+		return nil
+	}
+	return regErr
+}
+
 func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID string) error {
 	name := xkmsKeyName(keyID)
 	if _, ok := decodeXKMSKeyName(name); !ok {
@@ -987,12 +1580,56 @@ func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID str
 	return nil
 }
 
+// resumeRegistryCleanup completes the deletion of a key whose base key material
+// is already gone: an earlier DeleteKey deleted the material and then failed to
+// drop its registry records. With records left it drops the cache and the
+// records, and the deletion succeeds; with none the key does not exist.
+func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) error {
+	reg := kb.keyRegistry()
+	if reg == nil {
+		kb.dropCachedMetadata(keyID)
+		return ErrKeyNotFound
+	}
+	name, err := xkmsKeyNameChecked(keyID)
+	if err != nil {
+		return err
+	}
+	_, leftover, err := readRegistryRecord(ctx, reg, kb.versionRecordKey(keyID))
+	if err != nil {
+		return err
+	}
+	if !leftover && name != keyID {
+		_, leftover, err = readRegistryRecord(ctx, reg, kb.ownerRecordKey(name))
+		if err != nil {
+			return err
+		}
+	}
+	kb.dropCachedMetadata(keyID)
+	if !leftover {
+		return ErrKeyNotFound
+	}
+	return kb.deleteRegistryRecords(ctx, keyID, name)
+}
+
+// versionKeyDeleteAttributes builds the go-xkms attributes DeleteKey uses to
+// delete a rotated version key: the key's algorithm when it is known, the
+// default AES-256-GCM attributes otherwise.
 // formatKeyID returns the key ID as stored.
 // Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
 func (kb *XKMSBackend) formatKeyID(keyID string) string {
 	// Use keyID directly - it matches the attrs.CN used during key generation.
 	// Do NOT add any prefixes as that would cause key lookup to fail.
 	return keyID
+}
+
+// xkmsKeyNameChecked is xkmsKeyName for a key ID about to be stored or
+// resolved: it refuses an ID whose stored name go-xkms would refuse
+// (checkXKMSKeyName).
+func xkmsKeyNameChecked(keyID string) (string, error) {
+	if err := checkXKMSKeyName(keyID); err != nil {
+		return "", err
+	}
+	return xkmsKeyName(keyID), nil
 }
 
 // buildFullKeyID constructs the full key ID format expected by go-xkms for crypto operations.
@@ -1074,22 +1711,31 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
 	}
 
+	// GetKeyMetadata returns the shared cached pointer, which RotateKey
+	// mutates under kb.mu. Copy the version and algorithm once under the
+	// read lock so the key chosen and the version serialized into the blob
+	// always agree.
+	kb.mu.RLock()
+	version := meta.Version
+	algorithm := meta.Algorithm
+	kb.mu.RUnlock()
+
 	// Determine which key to use based on version
 	// Version 1 uses the base key (backward compatible)
 	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
 	var actualKeyID string
-	if meta.Version == 1 {
+	if version == 1 {
 		actualKeyID = keyID
 	} else {
-		actualKeyID = kb.buildVersionedKeyID(keyID, meta.Version)
-		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, meta.Version, meta.Algorithm); err != nil {
+		actualKeyID = kb.buildVersionedKeyID(keyID, version)
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
 		}
 	}
 
 	// Build the full key ID with algorithm info for go-xkms
 	// Format: "backend:type:algo:keyname"
-	kid := kb.buildFullKeyID(actualKeyID, meta.Algorithm)
+	kid := kb.buildFullKeyID(actualKeyID, algorithm)
 
 	// Use go-xkms encrypt
 	opts := &kctypes.EncryptOptions{
@@ -1105,7 +1751,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	if encrypted.Metadata == nil {
 		encrypted.Metadata = make(map[string][]byte)
 	}
-	encrypted.Metadata[keyVersionMetadataKey] = []byte(fmt.Sprintf("%d", meta.Version))
+	encrypted.Metadata[keyVersionMetadataKey] = []byte(fmt.Sprintf("%d", version))
 
 	// Serialize encrypted data for storage
 	return kb.serializeEncryptedData(encrypted)
@@ -1134,15 +1780,49 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 	}
 
-	// Read key version from encrypted data metadata
-	// If not present (legacy data), assume version 1
-	version := 1
-	if encrypted.Metadata != nil {
-		if versionBytes, ok := encrypted.Metadata[keyVersionMetadataKey]; ok {
-			if _, err := fmt.Sscanf(string(versionBytes), "%d", &version); err != nil {
-				// If we can't parse the version, fall back to version 1
-				version = 1
+	// Read key version from encrypted data metadata. A blob without one
+	// (legacy data) is version 1; one that is not a positive integer is refused,
+	// so no relabelled version can select a key outside keyID's versions.
+	parsedVersion, err := encryptedKeyVersion(encrypted)
+	if err != nil {
+		return nil, api.NewCiphertextDeserializationError("XKMSBackend.Decrypt", err)
+	}
+	version := conv.ClampUint64ToInt(parsedVersion)
+
+	// GetKeyMetadata returns the shared cached pointer, which RotateKey
+	// mutates under kb.mu: copy the version and algorithm once under the
+	// read lock, as Encrypt does.
+	kb.mu.RLock()
+	cachedVersion := meta.Version
+	algorithm := meta.Algorithm
+	kb.mu.RUnlock()
+
+	if version > cachedVersion {
+		// Above the cached version: accept it only inside keyID's stored
+		// versions (this node's cache may be stale), never an independent
+		// key that happens to be named keyID_v<N>.
+		current, err := kb.storedVersion(ctx, keyID)
+		if err != nil {
+			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+		}
+		if version > current {
+			// A key that predates the registry and whose keyID_v2 exists
+			// may have been rotated before the upgrade: the operator must
+			// name it before its stored versions are adopted.
+			if current == 1 && !kb.isLegacyRotated(keyID) {
+				stored, err := kb.listStoredKeyIDs(ctx, kb.buildVersionedKeyID(keyID, 2))
+				if err != nil {
+					return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
+				}
+				if _, ok := stored[kb.buildVersionedKeyID(keyID, 2)]; ok {
+					return nil, fmt.Errorf("XKMSBackend.Decrypt: version %d of %q: %w", version, keyID, ErrLegacyVersionMigrationRequired)
+				}
 			}
+			// keyID has no such version: the key that version names does
+			// not exist for keyID (ErrKeyNotFound, as main's ownership
+			// check reports a forged version).
+			return nil, api.NewCiphertextDeserializationError("XKMSBackend.Decrypt",
+				fmt.Errorf("%w: version %d of %q: %w", ErrInvalidCiphertextKeyVersion, version, keyID, ErrKeyNotFound))
 		}
 	}
 
@@ -1161,7 +1841,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 
 	// Build the full key ID with algorithm info for go-xkms
 	// Format: "backend:type:algo:keyname"
-	kid := kb.buildFullKeyID(actualKeyID, meta.Algorithm)
+	kid := kb.buildFullKeyID(actualKeyID, algorithm)
 
 	// Use go-xkms decrypt
 	opts := &kctypes.DecryptOptions{
