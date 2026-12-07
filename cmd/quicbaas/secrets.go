@@ -247,10 +247,10 @@ func runSecretsGetCommand(cmd *cobra.Command, args []string) error {
 }
 
 // secretsGetOutputFormat is the format `secrets get` prints in. An --output
-// the caller gave wins. Without one, a raw value (not a JSON object: what
-// `secrets put --from-file` or `--from-stdin` stored) prints verbatim, so
-// `secrets get` round-trips the bytes (#143); a key-value secret keeps the
-// flag's table default.
+// the caller gave wins. Without one, every secret prints raw, its stored bytes
+// verbatim, so `secrets get` round-trips what `secrets put --from-file` or
+// `--from-stdin` stored (#143); a key-value secret prints raw too, and
+// `-o table` or `-o json` gives the formatted output.
 func secretsGetOutputFormat(_ *service.GetSecretResponse, format string, explicit bool) string {
 	// Without --output, get prints the stored bytes as they are, whatever
 	// their shape: a file stored with --from-file (even a JSON object such

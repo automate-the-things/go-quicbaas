@@ -41,6 +41,11 @@ type SecretsRotationResult struct {
 	// Failed is the number of due secrets whose rotation failed. They stay
 	// due and are retried by the next scan.
 	Failed int
+	// Skipped is the number of due secrets a concurrent write (an update,
+	// disable or delete) moved before the rotation stored its version: as
+	// read they are no longer current, so they are not a failure, and the
+	// next scan re-reads them.
+	Skipped int
 	// Unreadable is the number of listed secrets the scan could not read
 	// (a storage or decryption failure, not a delete): whether they were
 	// due is unknown, and the next scan reads them again.
@@ -97,8 +102,8 @@ func (h *SecretsRotationHandler) Handle(ctx context.Context, job *scheduler.Job)
 	}
 	return &scheduler.JobResult{
 		Success: true,
-		Message: fmt.Sprintf("rotated %d of %d due secrets, %d failed, %d unreadable",
-			result.Rotated, result.Due, result.Failed, result.Unreadable),
+		Message: fmt.Sprintf("rotated %d of %d due secrets, %d failed, %d skipped, %d unreadable",
+			result.Rotated, result.Due, result.Failed, result.Skipped, result.Unreadable),
 	}, nil
 }
 

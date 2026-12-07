@@ -139,6 +139,18 @@ func (s *secretsService) RotateDueSecrets(ctx context.Context) (*schedulerhandle
 		}
 		result.Due++
 		if err := s.rotateDueSecret(secretsRotationWriteContext(sysCtx, path), path, data, metadata, now); err != nil {
+			// A concurrent update, disable or delete won the race: the
+			// secret as read is no longer current, so this is not a
+			// failure. The next scan re-reads it.
+			if stderrors.Is(err, secrets.ErrWriteConflict) {
+				result.Skipped++
+				if s.logger != nil {
+					s.logger.WithFields(map[string]interface{}{
+						"secret_id": path,
+					}).Info("Scheduled secret rotation skipped: a concurrent write moved the secret")
+				}
+				continue
+			}
 			result.Failed++
 			if s.logger != nil {
 				s.logger.WithFields(map[string]interface{}{
