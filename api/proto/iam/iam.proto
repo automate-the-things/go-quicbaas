@@ -284,7 +284,7 @@ service FederationService {
       option (qrdb.v1.permission) = "tenants:create";
   }
   rpc UnlinkAccount(UnlinkAccountRequest) returns (UnlinkAccountResponse) {
-      option (qrdb.v1.permission) = "tenants:create";
+      option (qrdb.v1.permission) = "tenants:delete";
   }
   rpc GetUserLinks(GetUserLinksRequest) returns (GetUserLinksResponse) {
       option (qrdb.v1.permission) = "users:read";
