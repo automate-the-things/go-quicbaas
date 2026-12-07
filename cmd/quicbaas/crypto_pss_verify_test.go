@@ -5,8 +5,6 @@ package main
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -98,91 +96,62 @@ func (m *pssDispatchTransport) Conn() interface{} { return nil }
 func (m *pssDispatchTransport) Close() error      { return nil }
 func (m *pssDispatchTransport) Healthy() bool     { return true }
 
-func TestVerifyPSSSignatureDER(t *testing.T) {
-	_, der := pssKey(t)
-	msg := []byte("message to sign")
-	digest := sha256.Sum256(msg)
-
-	t.Run("PSSMessage", func(t *testing.T) {
-		sig := pssSign(t, digest[:])
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, sig))
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, "", 0, sig))
-	})
-
-	t.Run("PSSPreHashed", func(t *testing.T) {
-		sig := pssSign(t, digest[:])
-		require.NoError(t, verifyPSSSignatureDER(der, digest[:], true, service.HashAlgSHA256, 0, sig))
-	})
-
-	t.Run("RefusesPKCS1v15", func(t *testing.T) {
-		sig := pkcs1Sign(t, digest[:])
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, sig))
-	})
-
-	t.Run("RefusesECDSAKey", func(t *testing.T) {
-		ek, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		require.NoError(t, err)
-		ecDER, err := x509.MarshalPKIXPublicKey(&ek.PublicKey)
-		require.NoError(t, err)
-		assert.Error(t, verifyPSSSignatureDER(ecDER, msg, false, service.HashAlgSHA256, 0, pssSign(t, digest[:])))
-	})
-
-	t.Run("EnforcesRequestedSaltLength", func(t *testing.T) {
-		k, _ := pssKey(t)
-		salt32, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: 32})
-		require.NoError(t, err)
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 20, salt32), "wire salt 20")
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 32, salt32))
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, service.PSSSaltLengthAuto, salt32))
-
-		salt20, err := rsa.SignPSS(rand.Reader, k, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: 20})
-		require.NoError(t, err)
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, salt20), "wire 0 is a salt equal to the hash")
-		require.NoError(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgSHA256, 0, pssSign(t, digest[:])))
-	})
-
-	t.Run("RefusesSHA3", func(t *testing.T) {
-		assert.Error(t, verifyPSSSignatureDER(der, msg, false, service.HashAlgorithm("SHA3-256"), 0, pssSign(t, digest[:])))
-	})
-}
-
 func TestMCPCryptoClient_KMSSign_ChecksPSSReply(t *testing.T) {
 	ctx := context.Background()
 	_, der := pssKey(t)
 	msg := []byte("message to sign")
 	digest := sha256.Sum256(msg)
 
-	reply := func(sig []byte) map[string]interface{} {
-		return map[string]interface{}{
+	// reply builds an MCP tool result; padding "" omits the confirmation,
+	// as a server that predates it does.
+	reply := func(sig []byte, padding string, salt int) map[string]interface{} {
+		m := map[string]interface{}{
 			"key_id":      "sign-key",
 			"key_version": float64(1),
 			"signature":   base64.StdEncoding.EncodeToString(sig),
 		}
+		if padding != "" {
+			m["padding"] = padding
+			m["pss_salt_length"] = float64(salt)
+		}
+		return m
 	}
 	pssReq := func() *service.SignRequest {
 		return &service.SignRequest{KeyID: "sign-key", Message: msg, HashAlgorithm: service.HashAlgSHA256, Padding: service.SignaturePaddingPSS}
 	}
+	lookupDenied := fmt.Errorf("permission denied: keys:get")
 
-	t.Run("RefusesPKCS1v15Reply", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:])), der: der}
+	t.Run("RefusesLegacyReply", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:]), "", 0), der: der}
+		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
+		resp, err := c.KMSSign(ctx, pssReq())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "did not confirm RSA-PSS")
+		assert.Nil(t, resp)
+		assert.Equal(t, 0, tr.pubCalls)
+	})
+
+	t.Run("RefusesOtherSalt", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:]), string(service.SignaturePaddingPSS), -1), der: der}
 		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		resp, err := c.KMSSign(ctx, pssReq())
 		require.Error(t, err)
 		assert.Nil(t, resp)
-		assert.Equal(t, 1, tr.pubCalls)
 	})
 
-	t.Run("AcceptsPSSReply", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:])), der: der}
+	t.Run("ConfirmedReplyNeedsNoPublicKeyLookup", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:]), string(service.SignaturePaddingPSS), 0), der: der, pubErr: lookupDenied}
 		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		resp, err := c.KMSSign(ctx, pssReq())
 		require.NoError(t, err)
 		require.NotNil(t, resp)
 		assert.Equal(t, "sign-key", resp.KeyID)
+		assert.Equal(t, service.SignaturePaddingPSS, resp.Padding)
+		assert.Equal(t, 0, tr.pubCalls)
 	})
 
-	t.Run("PKCS1v15RequestNoLookup", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:])), der: der}
+	t.Run("PKCS1v15RequestAcceptsLegacyReply", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:]), "", 0), der: der}
 		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		req := pssReq()
 		req.Padding = service.SignaturePaddingPKCS1v15
@@ -192,15 +161,6 @@ func TestMCPCryptoClient_KMSSign_ChecksPSSReply(t *testing.T) {
 		_, err = c.KMSSign(ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, 0, tr.pubCalls)
-	})
-
-	t.Run("LookupError", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:])), der: der, pubErr: fmt.Errorf("lookup down")}
-		c := &mcpCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
-		resp, err := c.KMSSign(ctx, pssReq())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "lookup down")
-		assert.Nil(t, resp)
 	})
 }
 
@@ -210,33 +170,46 @@ func TestSDKCryptoClient_KMSSign_ChecksPSSReply(t *testing.T) {
 	msg := []byte("message to sign")
 	digest := sha256.Sum256(msg)
 
-	reply := func(sig []byte) *service.SignResponse {
-		return &service.SignResponse{KeyID: "sign-key", KeyVersion: 1, Signature: sig}
+	// reply builds a sign reply; padding "" is a server that predates the
+	// confirmation.
+	reply := func(sig []byte, padding service.SignaturePadding, salt int) *service.SignResponse {
+		return &service.SignResponse{KeyID: "sign-key", KeyVersion: 1, Signature: sig, Padding: padding, PSSSaltLength: salt}
 	}
 	pssReq := func() *service.SignRequest {
 		return &service.SignRequest{KeyID: "sign-key", Message: msg, HashAlgorithm: service.HashAlgSHA256, Padding: service.SignaturePaddingPSS}
 	}
+	lookupDenied := fmt.Errorf("permission denied: keys:get")
 
-	t.Run("RefusesPKCS1v15Reply", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:])), der: der}
+	t.Run("RefusesLegacyReply", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:]), "", 0), der: der}
+		c := &sdkCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
+		resp, err := c.KMSSign(ctx, pssReq())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "did not confirm RSA-PSS")
+		assert.Nil(t, resp)
+		assert.Equal(t, 0, tr.pubCalls)
+	})
+
+	t.Run("RefusesOtherSalt", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:]), service.SignaturePaddingPSS, -1), der: der}
 		c := &sdkCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		resp, err := c.KMSSign(ctx, pssReq())
 		require.Error(t, err)
 		assert.Nil(t, resp)
-		assert.Equal(t, 1, tr.pubCalls)
 	})
 
-	t.Run("AcceptsPSSReply", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:])), der: der}
+	t.Run("ConfirmedReplyNeedsNoPublicKeyLookup", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:]), service.SignaturePaddingPSS, 0), der: der, pubErr: lookupDenied}
 		c := &sdkCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		resp, err := c.KMSSign(ctx, pssReq())
 		require.NoError(t, err)
 		require.NotNil(t, resp)
 		assert.Equal(t, "sign-key", resp.KeyID)
+		assert.Equal(t, 0, tr.pubCalls)
 	})
 
-	t.Run("PKCS1v15RequestNoLookup", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:])), der: der}
+	t.Run("PKCS1v15RequestAcceptsLegacyReply", func(t *testing.T) {
+		tr := &pssDispatchTransport{signResp: reply(pkcs1Sign(t, digest[:]), "", 0), der: der}
 		c := &sdkCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
 		req := pssReq()
 		req.Padding = service.SignaturePaddingPKCS1v15
@@ -246,14 +219,5 @@ func TestSDKCryptoClient_KMSSign_ChecksPSSReply(t *testing.T) {
 		_, err = c.KMSSign(ctx, req)
 		require.NoError(t, err)
 		assert.Equal(t, 0, tr.pubCalls)
-	})
-
-	t.Run("LookupError", func(t *testing.T) {
-		tr := &pssDispatchTransport{signResp: reply(pssSign(t, digest[:])), der: der, pubErr: fmt.Errorf("lookup down")}
-		c := &sdkCryptoClient{sdk: &sdkTestClient{mockTransport: tr}}
-		resp, err := c.KMSSign(ctx, pssReq())
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "lookup down")
-		assert.Nil(t, resp)
 	})
 }

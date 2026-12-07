@@ -105,7 +105,7 @@ func (c *mcpCryptoClient) KMSSign(ctx context.Context, req *service.SignRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPSSReply(ctx, c.sdk.Transport(), "mcpCryptoClient.KMSSign", req, resp); err != nil {
+	if err := checkPSSReply("mcpCryptoClient.KMSSign", req, resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -323,6 +323,8 @@ func parseCryptoSignResponse(result interface{}) (*service.SignResponse, error) 
 		KeyVersion:    uint64(getInt64(data, "key_version")),
 		Signature:     signatureBytes,
 		HashAlgorithm: service.HashAlgorithm(getString(data, "hash_algorithm")),
+		Padding:       service.SignaturePadding(getString(data, "padding")),
+		PSSSaltLength: int(getInt64(data, "pss_salt_length")),
 		Timestamp:     time.Now(),
 	}
 	return resp, nil
