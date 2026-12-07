@@ -43,9 +43,7 @@ func servicesServer(t *testing.T) (*httptest.Server, func() []servicesRoute) {
 		switch {
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/services":
-			_, _ = io.WriteString(w, `{"services":[{"tenant":"acme","name":"web","state":"running","revision":1}]}`)
-		case r.URL.Path == "/api/v1/services/missing":
+		case r.URL.Path == "/api/v1/services/missing/start":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":"not found","code":"NOT_FOUND"}`)
 		default:
@@ -104,8 +102,7 @@ func TestRESTServices_RoutesAndRecords(t *testing.T) {
 		{http.MethodPost, "/api/v1/services"}, {http.MethodPut, "/api/v1/services"},
 		{http.MethodPost, "/api/v1/services/web/start"}, {http.MethodPost, "/api/v1/services/web/stop"},
 		{http.MethodPost, "/api/v1/services/web/resume"}, {http.MethodPost, "/api/v1/services/web/restart"},
-		{http.MethodGet, "/api/v1/services/web"}, {http.MethodGet, "/api/v1/services"},
-		{http.MethodDelete, "/api/v1/services/web"}, {http.MethodGet, "/api/v1/services/missing"},
+		{http.MethodDelete, "/api/v1/services/web"}, {http.MethodPost, "/api/v1/services/missing/start"},
 	}
 	got := routes()
 	if len(got) != len(want) {

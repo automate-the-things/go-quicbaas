@@ -145,6 +145,13 @@ func TestServicesCLI_NamedVerbsAndList(t *testing.T) {
 			t.Fatalf("%s: %v", verb, err)
 		}
 	}
+	for _, sub := range newServicesCommand().Commands() {
+		for _, name := range append([]string{sub.Name()}, sub.Aliases...) {
+			if name == "get" || name == "list" {
+				t.Fatalf("services %s is still a subcommand", name)
+			}
+		}
+	}
 	for _, gone := range []string{"get", "list"} {
 		if _, err := runServicesCLI(t, gone, "web"); err == nil {
 			t.Fatalf("services %s is not a command and ran", gone)
