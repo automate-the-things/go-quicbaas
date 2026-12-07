@@ -16,6 +16,10 @@ package qrdbadapter
 import (
 	"context"
 	"errors"
+	"hash/maphash"
+	"slices"
+	"strconv"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -356,6 +360,52 @@ func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fie
 		return u, nil
 	}
 	return ToIAMUser(*updated), nil
+}
+
+// roleSwapLocks serialises SwapUserRoles per user. The qrdb UpdateUser request
+// carries no precondition, so the compare and the write are made atomic here:
+// the servicer is in-process (see UserServicerResolver), and every role-list
+// write that goes through SwapUserRoles in this process holds the user's
+// stripe for its read, compare and write. The locks are package-level so two
+// adapters over the same servicer share them; a fixed stripe count keeps the
+// memory bounded however many users are touched.
+var (
+	roleSwapSeed  = maphash.MakeSeed()
+	roleSwapLocks [64]sync.Mutex
+)
+
+func roleSwapLock(tenantID string, userID uint64) *sync.Mutex {
+	var h maphash.Hash
+	h.SetSeed(roleSwapSeed)
+	_, _ = h.WriteString(tenantID)
+	_ = h.WriteByte(0)
+	_, _ = h.WriteString(strconv.FormatUint(userID, 10))
+	return &roleSwapLocks[h.Sum64()%uint64(len(roleSwapLocks))]
+}
+
+// SwapUserRoles implements iam.UserRolesSwapper: it writes next as the user's
+// role list only when the stored list still equals prev, reading and writing
+// under the user's lock stripe so two swaps cannot both pass the compare.
+func (s *QRDBUserStorage) SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (bool, error) {
+	if userID == 0 {
+		return false, ErrInvalidUserID
+	}
+	mu := roleSwapLock(tenantID, userID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, err := s.GetUser(ctx, tenantID, userID)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Equal(cur.Roles, prev) {
+		return false, nil
+	}
+	cur.Roles = slices.Clone(next)
+	if _, err := s.UpdateUserFields(ctx, cur, iam.UserFieldRoles); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // MarkUserDeleting claims the record for deletion.

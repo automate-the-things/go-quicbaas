@@ -489,6 +489,17 @@ type PartialUserUpdater interface {
 	UpdateUserFields(ctx context.Context, user *User, fields UserFields) (*User, error)
 }
 
+// UserRolesSwapper is implemented by user stores that can write a user's role
+// list conditionally: SwapUserRoles replaces the stored list with next only
+// when the stored list still equals prev (same IDs, same order), and reports
+// whether it did. A false result with a nil error means another writer changed
+// the list since prev was read; the caller re-reads and decides again.
+// AssignRole and RevokeRole use it so a revoke racing an assign cannot write
+// back the role the revoke removed.
+type UserRolesSwapper interface {
+	SwapUserRoles(ctx context.Context, tenantID string, userID uint64, prev, next []string) (swapped bool, err error)
+}
+
 // CreateRoleOptions contains options for creating a role.
 type CreateRoleOptions struct {
 	// ID is an optional role ID. If empty, a UUID will be generated.
