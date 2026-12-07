@@ -33,11 +33,11 @@ const testModuleTenant = "system"
 // newBoundModuleStore returns a late-bound store whose factory is already
 // resolvable, wrapping xkms's real in-memory credential store, plus the pieces
 // a test asserts against.
-func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUserAuthFactorClient, *xkmswebauthn.MemoryUserStore, xkmssdk.WebAuthnCredentialStore) {
+func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUserAuthFactorClient, xkmswebauthn.UserStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
 	factors := &fakeUserAuthFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	waStores := webauthntest.NewStores(t)
+	users, inner := waStores.Users, waStores.Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
 		tenantID:                testModuleTenant,
@@ -54,7 +54,7 @@ func newBoundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, *fakeUser
 // and IAM initialisation.
 func newUnboundModuleStore(t *testing.T) (*lateBoundWebAuthnFactorStore, xkmssdk.WebAuthnCredentialStore) {
 	t.Helper()
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthntest.NewStores(t).Credentials
 	store := &lateBoundWebAuthnFactorStore{
 		WebAuthnCredentialStore: inner,
 		tenantID:                testModuleTenant,
@@ -327,7 +327,7 @@ func TestNewWebAuthnModuleCredentialStoreDecorator_Decorates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewWebAuthnModuleCredentialStoreDecorator: %v", err)
 	}
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthntest.NewStores(t).Credentials
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")
@@ -464,7 +464,7 @@ func TestDecorateCredentialStore_RejectsAnEmptyTenant(t *testing.T) {
 		t.Fatalf("NewWebAuthnServiceFactory: %v", err)
 	}
 
-	store, err := factory.DecorateCredentialStore(xkmswebauthn.NewMemoryCredentialStore(), "")
+	store, err := factory.DecorateCredentialStore(webauthntest.NewStores(t).Credentials, "")
 	var cfgErr *WebAuthnFactorStoreConfigError
 	if !errors.As(err, &cfgErr) {
 		t.Fatalf("error = %v, want *WebAuthnFactorStoreConfigError", err)

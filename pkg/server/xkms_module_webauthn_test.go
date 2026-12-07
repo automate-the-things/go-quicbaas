@@ -70,7 +70,7 @@ func TestXKMSModuleWebAuthnDecorator_RefusesUntilBound(t *testing.T) {
 		t.Fatalf("xkmsModuleWebAuthnCredentialStoreDecorator: %v", err)
 	}
 
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := webauthntest.NewStores(t).Credentials
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")
