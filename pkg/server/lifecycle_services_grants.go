@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -11,13 +12,16 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
+	"strings"
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/cas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -64,6 +68,13 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 	if s.xkmsCA == nil {
 		return nil, &ServicePlaneGrantsError{Missing: "certificate authority"}
 	}
+	// A CA whose key the grants cannot verify (ML-DSA) is refused here,
+	// before any grant is attempted.
+	if ca := s.serviceGrantCA(); ca != nil {
+		if err := serviceGrantKeySupported(ca.Public()); err != nil {
+			return nil, err
+		}
+	}
 	if s.secretsManager == nil {
 		return nil, &ServicePlaneGrantsError{Missing: "secrets manager"}
 	}
@@ -78,6 +89,19 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 	store := s.iamComponents.GetIdentityStore()
 	reg, err := servicePlaneRegistry(ctx, client)
 	if err != nil {
+		return nil, err
+	}
+	// The issuer record lives beside the service records, so a credential
+	// a replaced CA signed still names its issuer after a restart.
+	tx, err := s.sdlcTransactor(client)
+	if err != nil {
+		return nil, err
+	}
+	writer, err := cas.NewWriter(tx, client.KV(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.attachServiceGrantIssuerStore(ctx, writer, serviceplane.QRDBReader(client.KV())); err != nil {
 		return nil, err
 	}
 	trustDomain := s.config.IAM.SPIFFETrustDomain
@@ -201,31 +225,180 @@ var errServiceGrantNoCA = errors.New("service grants: node has no certificate au
 //
 // It keeps every CA it has seen by issuer ID (serviceGrantIssuerID), so a
 // credential signed before an UpdateCA is revoked at the CA that issued it
-// (grants.IssuerCA). The record is in memory: after a restart only the CA
-// the node then holds is kept, and a revoke at an issuer replaced before
-// the restart is refused (grants.UnknownIssuerError), never sent to the
-// current CA.
+// (grants.IssuerCA). Each issuer is also recorded in the platform shard
+// (serviceGrantIssuerPrefix): its ID and the PKIX DER of its public key, never
+// private key material. The record survives a restart: a credential signed
+// by a CA replaced before the restart still resolves its issuer (IssuerOf),
+// and RetainServiceGrantCA hands the replaced CA back so RevokeAt reaches it.
+// Until it is handed back, a revoke at that issuer is refused with
+// ServiceGrantIssuerOfflineError, never sent to the current CA; an issuer
+// neither kept nor recorded is refused with grants.UnknownIssuerError.
 type liveServiceGrantCA struct {
 	current func() xkmssdk.TrustedCA
 	issuers *serviceGrantIssuers
 }
 
-// serviceGrantIssuers is the issuer-ID-to-CA record liveServiceGrantCA keeps.
+// serviceGrantIssuers is the issuer-ID-to-CA record liveServiceGrantCA keeps:
+// the live CAs by issuer ID, and the recorded public keys of every issuer
+// seen, loaded from and written to store when the plane has one.
 type serviceGrantIssuers struct {
-	mu   sync.Mutex
-	byID map[string]xkmssdk.TrustedCA
+	mu       sync.Mutex
+	byID     map[string]xkmssdk.TrustedCA
+	recorded map[string]crypto.PublicKey
+	guard    serviceplane.Guard
+	kv       serviceplane.Reader
 }
+
+// serviceGrantIssuerPrefix is where the issuer record lives in go-qrdb's
+// reserved "__sys:" namespace, beside the service records; a key is the
+// prefix and the issuer ID, its value the PKIX DER of the issuer's public key.
+const serviceGrantIssuerPrefix = "__sys:serviceplane/issuers/"
 
 // serviceGrantsCA is the grants CA of the node's service plane. Every plane
 // the node builds shares its issuer record.
 func (s *Server) serviceGrantsCA() liveServiceGrantCA {
-	s.serviceGrantIssuersOnce.Do(func() {
-		s.serviceGrantIssuers = &serviceGrantIssuers{byID: map[string]xkmssdk.TrustedCA{}}
-	})
-	return liveServiceGrantCA{current: s.serviceGrantCA, issuers: s.serviceGrantIssuers}
+	return liveServiceGrantCA{current: s.serviceGrantCA, issuers: s.serviceGrantIssuerSet()}
 }
 
-// newLiveServiceGrantCA builds the grants CA over the node's current CA.
+// serviceGrantIssuerSet is the node's issuer record, built once.
+func (s *Server) serviceGrantIssuerSet() *serviceGrantIssuers {
+	s.serviceGrantIssuersOnce.Do(func() {
+		s.serviceGrantIssuers = &serviceGrantIssuers{
+			byID:     map[string]xkmssdk.TrustedCA{},
+			recorded: map[string]crypto.PublicKey{},
+		}
+	})
+	return s.serviceGrantIssuers
+}
+
+// ServiceGrantIssuerRecordError reports an issuer record the node cannot
+// read or write in the platform shard.
+type ServiceGrantIssuerRecordError struct {
+	Issuer string
+	Cause  error
+}
+
+// Error implements error.
+func (e *ServiceGrantIssuerRecordError) Error() string {
+	return "service grants: issuer record " + e.Issuer + ": " + e.Cause.Error()
+}
+
+// Unwrap returns the cause.
+func (e *ServiceGrantIssuerRecordError) Unwrap() error { return e.Cause }
+
+// ServiceGrantIssuerOfflineError reports a revoke at an issuer the node has
+// recorded but holds no CA for: the CA was replaced before a restart and has
+// not been handed back with RetainServiceGrantCA.
+type ServiceGrantIssuerOfflineError struct {
+	Issuer string
+}
+
+// Error implements error.
+func (e *ServiceGrantIssuerOfflineError) Error() string {
+	return "service grants: issuer " + e.Issuer + " is recorded but its CA is not held by this node; hand it back with RetainServiceGrantCA"
+}
+
+// attachServiceGrantIssuerStore loads the issuer record from kv and writes
+// every issuer seen from now on through guard. A record whose key does not
+// name the SHA-256 of its public key is refused.
+func (s *Server) attachServiceGrantIssuerStore(ctx context.Context, guard serviceplane.Guard, kv serviceplane.Reader) error {
+	set := s.serviceGrantIssuerSet()
+	loaded := map[string]crypto.PublicKey{}
+	err := kv.Scan(ctx, serviceGrantIssuerPrefix, func(key string, value []byte) error {
+		id := strings.TrimPrefix(key, serviceGrantIssuerPrefix)
+		sum := sha256.Sum256(value)
+		if hex.EncodeToString(sum[:]) != id {
+			return &ServiceGrantIssuerRecordError{Issuer: id, Cause: errors.New("the key does not name the recorded public key")}
+		}
+		pub, err := x509.ParsePKIXPublicKey(value)
+		if err != nil {
+			return &ServiceGrantIssuerRecordError{Issuer: id, Cause: err}
+		}
+		loaded[id] = pub
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	set.mu.Lock()
+	set.guard, set.kv = guard, kv
+	for id, pub := range loaded {
+		set.recorded[id] = pub
+	}
+	pending := map[string]crypto.PublicKey{}
+	for id, ca := range set.byID {
+		if _, ok := set.recorded[id]; !ok {
+			pending[id] = ca.Public()
+		}
+	}
+	set.mu.Unlock()
+	for id, pub := range pending {
+		if err := set.record(ctx, id, pub); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RetainServiceGrantCA hands the node a CA that issued service grants before
+// it was replaced (UpdateCA) and the node restarted, so a revoke of those
+// grants reaches it. The CA joins the issuer record; the current CA is
+// unchanged.
+func (s *Server) RetainServiceGrantCA(ctx context.Context, ca xkmssdk.TrustedCA) error {
+	if ca == nil {
+		return errServiceGrantNoCA
+	}
+	return s.serviceGrantIssuerSet().keep(ctx, ca)
+}
+
+// keep adds ca to the live CAs and records its issuer.
+func (set *serviceGrantIssuers) keep(ctx context.Context, ca xkmssdk.TrustedCA) error {
+	if err := serviceGrantKeySupported(ca.Public()); err != nil {
+		return err
+	}
+	id, err := serviceGrantIssuerID(ca)
+	if err != nil {
+		return err
+	}
+	set.mu.Lock()
+	set.byID[id] = ca
+	set.mu.Unlock()
+	return set.record(ctx, id, ca.Public())
+}
+
+// record writes the issuer's public key under its ID once a store is
+// attached; an issuer already recorded is left as it is.
+func (set *serviceGrantIssuers) record(ctx context.Context, id string, pub crypto.PublicKey) error {
+	set.mu.Lock()
+	_, done := set.recorded[id]
+	guard := set.guard
+	set.mu.Unlock()
+	if done || guard == nil {
+		return nil
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return &ServiceGrantIssuerError{Cause: err}
+	}
+	created, err := guard.Create(ctx, serviceGrantIssuerPrefix+id, der)
+	if err != nil {
+		return &ServiceGrantIssuerRecordError{Issuer: id, Cause: err}
+	}
+	if !created {
+		held, err := set.kv.Get(ctx, serviceGrantIssuerPrefix+id)
+		if err != nil {
+			return &ServiceGrantIssuerRecordError{Issuer: id, Cause: err}
+		}
+		if !bytes.Equal(held, der) {
+			return &ServiceGrantIssuerRecordError{Issuer: id, Cause: errors.New("a different public key is recorded under this issuer")}
+		}
+	}
+	set.mu.Lock()
+	set.recorded[id] = pub
+	set.mu.Unlock()
+	return nil
+}
+
 // ServiceGrantIssuerError reports a CA whose public key cannot name an issuer.
 type ServiceGrantIssuerError struct {
 	Cause error
@@ -250,66 +423,108 @@ func serviceGrantIssuerID(ca xkmssdk.TrustedCA) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// ca answers the node's current CA, kept under its issuer ID.
-func (c liveServiceGrantCA) ca() (xkmssdk.TrustedCA, error) {
+// ca answers the node's current CA, kept and recorded under its issuer ID.
+// A CA whose key type the grants cannot verify is refused
+// (ServiceGrantCAKeyError) before it signs anything.
+func (c liveServiceGrantCA) ca(ctx context.Context) (xkmssdk.TrustedCA, error) {
 	ca := c.current()
 	if ca == nil {
 		return nil, errServiceGrantNoCA
 	}
 	if c.issuers != nil {
-		if id, err := serviceGrantIssuerID(ca); err == nil {
-			c.issuers.mu.Lock()
-			c.issuers.byID[id] = ca
-			c.issuers.mu.Unlock()
+		if err := c.issuers.keep(ctx, ca); err != nil {
+			return nil, err
 		}
+	} else if err := serviceGrantKeySupported(ca.Public()); err != nil {
+		return nil, err
 	}
 	return ca, nil
 }
 
-// kept answers the CAs kept by issuer ID, the current one included.
-func (c liveServiceGrantCA) kept() (map[string]xkmssdk.TrustedCA, error) {
-	if _, err := c.ca(); err != nil {
-		return nil, err
+// kept answers the CAs kept by issuer ID, the current one included, and the
+// recorded public keys of issuers whose CA the node no longer holds.
+func (c liveServiceGrantCA) kept(ctx context.Context) (map[string]xkmssdk.TrustedCA, map[string]crypto.PublicKey, error) {
+	if _, err := c.ca(ctx); err != nil {
+		return nil, nil, err
 	}
-	out := map[string]xkmssdk.TrustedCA{}
+	live := map[string]xkmssdk.TrustedCA{}
+	offline := map[string]crypto.PublicKey{}
 	if c.issuers == nil {
-		return out, nil
+		return live, offline, nil
 	}
 	c.issuers.mu.Lock()
 	defer c.issuers.mu.Unlock()
 	for id, ca := range c.issuers.byID {
-		out[id] = ca
+		live[id] = ca
 	}
-	return out, nil
+	for id, pub := range c.issuers.recorded {
+		if _, ok := live[id]; !ok {
+			offline[id] = pub
+		}
+	}
+	return live, offline, nil
 }
 
-// IssuerOf answers the issuer ID of the kept CA whose key signed cert. A
-// certificate no kept CA signed is refused: its revoke could reach no CA.
+// IssuerOf answers the issuer ID of the kept or recorded CA whose key signed
+// cert. A certificate no such CA signed is refused: its revoke could reach no
+// CA.
 func (c liveServiceGrantCA) IssuerOf(cert *x509.Certificate) (string, error) {
-	kept, err := c.kept()
+	live, offline, err := c.kept(context.Background())
 	if err != nil {
 		return "", err
 	}
-	for id, ca := range kept {
+	for id, ca := range live {
 		if signedBy(cert, ca.Public()) {
+			return id, nil
+		}
+	}
+	for id, pub := range offline {
+		if signedBy(cert, pub) {
 			return id, nil
 		}
 	}
 	return "", &grants.UnknownIssuerError{Issuer: "of serial " + serialText(cert)}
 }
 
-// RevokeAt revokes serial at the kept CA issuer names; an issuer not kept
-// is refused.
+// RevokeAt revokes serial at the kept CA issuer names. An issuer recorded
+// but not held is refused (ServiceGrantIssuerOfflineError), an issuer
+// neither kept nor recorded too (grants.UnknownIssuerError); neither reaches
+// another CA.
 func (c liveServiceGrantCA) RevokeAt(ctx context.Context, issuer string, serial *big.Int, reason int) error {
-	kept, err := c.kept()
+	live, offline, err := c.kept(ctx)
 	if err != nil {
 		return err
 	}
-	ca, ok := kept[issuer]
-	if !ok {
-		return &grants.UnknownIssuerError{Issuer: issuer}
+	if ca, ok := live[issuer]; ok {
+		return ca.Revoke(ctx, serial, reason)
 	}
-	return ca.Revoke(ctx, serial, reason)
+	if _, ok := offline[issuer]; ok {
+		return &ServiceGrantIssuerOfflineError{Issuer: issuer}
+	}
+	return &grants.UnknownIssuerError{Issuer: issuer}
+}
+
+// ServiceGrantCAKeyError reports a CA whose public key type the service
+// grants cannot verify a credential against (only ECDSA, RSA and Ed25519
+// are; an ML-DSA CA is refused), so no grant can name its issuer or revoke
+// at it. The node refuses the grants when it builds them, and any grant
+// while such a CA is current, before anything is signed.
+type ServiceGrantCAKeyError struct {
+	KeyType string
+}
+
+// Error implements error.
+func (e *ServiceGrantCAKeyError) Error() string {
+	return "service grants: the CA's " + e.KeyType + " key is not supported (ECDSA, RSA or Ed25519 only)"
+}
+
+// serviceGrantKeySupported refuses a CA public key signedBy cannot verify.
+func serviceGrantKeySupported(pub crypto.PublicKey) error {
+	switch pub.(type) {
+	case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey:
+		return nil
+	}
+	return &ServiceGrantCAKeyError{KeyType: fmt.Sprintf("%T", pub)}
 }
 
 // signedBy reports whether pub's private key signed cert.
@@ -341,7 +556,7 @@ func serialText(cert *x509.Certificate) string {
 
 // SignCSR signs csrPEM with the node's current CA.
 func (c liveServiceGrantCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
-	ca, err := c.ca()
+	ca, err := c.ca(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +565,7 @@ func (c liveServiceGrantCA) SignCSR(ctx context.Context, csrPEM []byte, opts *xk
 
 // Revoke revokes serial with the node's current CA.
 func (c liveServiceGrantCA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
-	ca, err := c.ca()
+	ca, err := c.ca(ctx)
 	if err != nil {
 		return err
 	}
