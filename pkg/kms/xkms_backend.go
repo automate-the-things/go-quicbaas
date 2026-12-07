@@ -73,11 +73,13 @@ type XKMSBackend struct {
 	// key; nil means xkms.DeleteKey.
 	deleteKey func(ctx context.Context, attrs *kctypes.KeyAttributes) error
 
-	// registry is the durable key registry (guarded by mu): owner records map
-	// a stored encoded name to the tenant key ID it was created for, and
-	// version records hold each key's highest rotated version. With no
-	// registry (unit tests), encoded names resolve by decoding alone and
-	// versions are inferred from the contiguous stored run keyID_v2..vN.
+	// registry is the durable key registry (guarded by mu). This backend
+	// writes one kind of record to it: each key's version record, its
+	// highest rotated version. Ownership of encoded names is proved by the
+	// keyNames records, not by the registry; DeleteKey only removes a
+	// registry owner record (ownerRecordKey) that it finds. With no
+	// registry (unit tests), versions are inferred from the contiguous
+	// stored run keyID_v2..vN.
 	registry interfaces.KVStore
 
 	// legacyRotated names the keys (guarded by mu) the operator declared
@@ -89,13 +91,15 @@ type XKMSBackend struct {
 
 // ErrLegacyVersionMigrationRequired reports a ciphertext under a rotated
 // version of a key that predates the version registry when the operator has
-// not named the key as rotated before the upgrade: keyID_v2 exists but may be
-// an independent key, so the version is not adopted until the operator names
-// keyID in SetLegacyRotatedKeys.
+// not named the key as rotated before the upgrade, keyID_v2 exists, and the
+// stored version has no owner record naming keyID (a "/"-free name, which
+// carries none, or a name owned by another key): that version may be an
+// independent key, so it is not used until the operator names keyID in
+// SetLegacyRotatedKeys.
 var ErrLegacyVersionMigrationRequired = stderrors.New("key predates the version registry: name it as a legacy rotated key to adopt its stored versions")
 
-// SetKeyRegistry sets the durable key registry that records key owners and
-// rotated versions.
+// SetKeyRegistry sets the durable key registry that records each key's
+// rotated version.
 func (kb *XKMSBackend) SetKeyRegistry(kv interfaces.KVStore) {
 	kb.mu.Lock()
 	kb.registry = kv
@@ -1003,8 +1007,9 @@ func (kb *XKMSBackend) keyRegistry() interfaces.KVStore {
 	return kb.registry
 }
 
-// ownerRecordKey is the registry key mapping a stored xkms name to the
-// quicbaas key ID it was created for.
+// ownerRecordKey is the registry key of an owner record for a stored xkms
+// name. This backend writes no such record; DeleteKey removes one under a
+// deleted key's encoded name if it exists.
 func (kb *XKMSBackend) ownerRecordKey(name string) string {
 	return fmt.Sprintf("kms:xkms:owner:%s:%s", kb.backendType, name)
 }
@@ -1030,15 +1035,6 @@ func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string)
 	return string(data), true, nil
 }
 
-// refuseUnownedName fails with ErrKeyNotFound when, with a registry set,
-// keyID is stored under an encoded name whose owner record does not name
-// keyID: such a stored key (a system key that happens to carry the encoded
-// name) is not keyID's.
-// refuseCollidingName refuses, with a registry set, to create or import
-// keyID when its encoded name is already stored without an owner record for
-// keyID: the stored key belongs to someone else.
-// recordOwner writes, with a registry set, the owner record of keyID's
-// encoded name. A "/"-free ID is stored under its own name and has none.
 // storedVersion is keyID's highest version held in go-xkms. With a registry
 // it is the version recorded at rotation (1 when none is recorded), so a
 // stored name that only looks like a version is never adopted. Without one,
@@ -1522,8 +1518,8 @@ func (kb *XKMSBackend) dropCachedMetadata(keyID string) {
 	kb.mu.Unlock()
 }
 
-// deleteRegistryRecords drops a deleted key's registry records, version first,
-// so a failure leaves at worst an owner record for a missing key. A failure is
+// deleteRegistryRecords drops a deleted key's version record and then, for an
+// encoded name, any registry owner record stored under that name. A failure is
 // returned; a retried DeleteKey resumes it (resumeRegistryCleanup).
 func (kb *XKMSBackend) deleteRegistryRecords(ctx context.Context, keyID, name string) error {
 	reg := kb.keyRegistry()
@@ -1541,12 +1537,6 @@ func (kb *XKMSBackend) deleteRegistryRecords(ctx context.Context, keyID, name st
 	return nil
 }
 
-// releaseStaleXKMSKeyRecords drops the ownership records of keyID's encoded
-// name whose material is confirmed absent: the record of a delete whose
-// release failed. A record is released only after its material is confirmed
-// absent; a record whose material is present stays, and a material read error
-// is returned. It returns ErrKeyNotFound when no record was released, and for
-// a literal name.
 // finishInterruptedDelete completes a DeleteKey whose key material is
 // already gone: it releases ownership records left by a delete whose release
 // failed (releaseStaleXKMSKeyRecords) and drops the registry records left by
@@ -1564,6 +1554,12 @@ func (kb *XKMSBackend) finishInterruptedDelete(ctx context.Context, keyID string
 	return regErr
 }
 
+// releaseStaleXKMSKeyRecords drops the ownership records of keyID's encoded
+// name whose material is confirmed absent: the record of a delete whose
+// release failed. A record is released only after its material is confirmed
+// absent; a record whose material is present stays, and a material read error
+// is returned. It returns ErrKeyNotFound when no record was released, and for
+// a literal name.
 func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID string) error {
 	name := xkmsKeyName(keyID)
 	if _, ok := decodeXKMSKeyName(name); !ok {
@@ -1596,8 +1592,9 @@ func (kb *XKMSBackend) releaseStaleXKMSKeyRecords(ctx context.Context, keyID str
 
 // resumeRegistryCleanup completes the deletion of a key whose base key material
 // is already gone: an earlier DeleteKey deleted the material and then failed to
-// drop its registry records. With records left it drops the cache and the
-// records, and the deletion succeeds; with none the key does not exist.
+// drop its registry records. With a version record (or a registry owner
+// record under its encoded name) left, it drops the cache and the records, and
+// the deletion succeeds; with neither the key does not exist.
 func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) error {
 	reg := kb.keyRegistry()
 	if reg == nil {
@@ -1625,9 +1622,6 @@ func (kb *XKMSBackend) resumeRegistryCleanup(ctx context.Context, keyID string) 
 	return kb.deleteRegistryRecords(ctx, keyID, name)
 }
 
-// versionKeyDeleteAttributes builds the go-xkms attributes DeleteKey uses to
-// delete a rotated version key: the key's algorithm when it is known, the
-// default AES-256-GCM attributes otherwise.
 // formatKeyID returns the key ID as stored.
 // Keys are stored using attrs.CN during generation, so we should use the same ID for lookup.
 func (kb *XKMSBackend) formatKeyID(keyID string) string {
