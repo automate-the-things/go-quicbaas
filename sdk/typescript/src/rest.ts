@@ -28,6 +28,7 @@ import type {
   CeremonyClient,
   BootstrapClient,
   ClusterClient,
+  BackupClient,
   SealClient,
   SecretsClient,
   SSHKeysClient,
@@ -256,17 +257,6 @@ import type {
   XKMSListCertificatesResponse,
   XKMSCertificateResponse,
 } from './xkms.js';
-import type {
-  BackupsClient,
-  BackupCreateResponse,
-  BackupListOptions,
-  BackupListResponse,
-  BackupRestoreRequest,
-  BackupRestoreResponse,
-  BackupDeleteResponse,
-  BackupVerifyResponse,
-  BackupStatusResponse,
-} from './backups.js';
 import type {
   ClusterNodesClient,
   ListClusterNodesResponse,
@@ -587,6 +577,14 @@ import type {
   MigrationResponse,
   MigrationStatusResponse,
   CancelMigrationResponse,
+  BackupStatusResponse,
+  CreateBackupResponse,
+  DeleteBackupResponse,
+  ListBackupsOptions,
+  ListBackupsResponse,
+  RestoreBackupRequest,
+  RestoreBackupResponse,
+  VerifyBackupResponse,
   SecretEntry,
   SessionEventEnvelope,
   SessionInfo,
@@ -5895,72 +5893,6 @@ export class RestPIVClient implements PIVClient {
   }
 }
 
-// ---------------------------------------------------------------------------
-// RestBackupsClient
-// ---------------------------------------------------------------------------
-
-export class RestBackupsClient implements BackupsClient {
-  private readonly http: FetchHelper;
-
-  constructor(baseUrl: string, config: ClientConfig = {}) {
-    this.http = newFetchHelper(baseUrl, config);
-  }
-
-  // Maps to POST /api/v1/backups
-  async create(): Promise<BackupCreateResponse> {
-    return this.http.fetchJSON<BackupCreateResponse>('/api/v1/backups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-  }
-
-  // Maps to GET /api/v1/backups[?limit=][&offset=]
-  async list(opts: BackupListOptions = {}): Promise<BackupListResponse> {
-    const params: Record<string, string> = {};
-    if (opts.limit !== undefined) params.limit = String(opts.limit);
-    if (opts.offset !== undefined) params.offset = String(opts.offset);
-    const query = new URLSearchParams(params).toString();
-    const wire = await this.http.fetchJSON<BackupListResponse>(
-      `/api/v1/backups${query ? `?${query}` : ''}`,
-      { method: 'GET' },
-    );
-    return { ...wire, backups: wire?.backups ?? [], total_count: wire?.total_count ?? 0 };
-  }
-
-  // Maps to POST /api/v1/backups/{id}/restore
-  async restore(backupID: string, req: BackupRestoreRequest = {}): Promise<BackupRestoreResponse> {
-    return this.http.fetchJSON<BackupRestoreResponse>(
-      `/api/v1/backups/${encodeURIComponent(backupID)}/restore`,
-      { method: 'POST', body: JSON.stringify(req) },
-    );
-  }
-
-  // Maps to DELETE /api/v1/backups/{id}
-  async delete(backupID: string): Promise<BackupDeleteResponse> {
-    return this.http.fetchJSON<BackupDeleteResponse>(
-      `/api/v1/backups/${encodeURIComponent(backupID)}`,
-      { method: 'DELETE' },
-    );
-  }
-
-  // Maps to POST /api/v1/backups/{id}/verify
-  async verify(backupID: string): Promise<BackupVerifyResponse> {
-    return this.http.fetchJSON<BackupVerifyResponse>(
-      `/api/v1/backups/${encodeURIComponent(backupID)}/verify`,
-      { method: 'POST' },
-    );
-  }
-
-  // Maps to GET /api/v1/backups/{id}/status
-  async status(backupID: string): Promise<BackupStatusResponse> {
-    return this.http.fetchJSON<BackupStatusResponse>(
-      `/api/v1/backups/${encodeURIComponent(backupID)}/status`,
-      { method: 'GET' },
-    );
-  }
-}
-
 /**
  * RestClusterNodesClient manages cluster node membership over REST.
  * Distinct from RestClusterClient (client.cluster).
@@ -7099,6 +7031,66 @@ export class RestClusterClient implements ClusterClient {
   }
 }
 
+// RestBackupClient implements BackupClient against /api/v1/backups.
+export class RestBackupClient implements BackupClient {
+  private readonly http: FetchHelper;
+
+  constructor(baseUrl: string, config: ClientConfig = {}) {
+    this.http = newFetchHelper(baseUrl, config);
+  }
+
+  async list(opts: ListBackupsOptions = {}): Promise<ListBackupsResponse> {
+    const params = new URLSearchParams();
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    const qs = params.toString();
+    const resp = await this.http.fetchJSON<ListBackupsResponse>(
+      `/api/v1/backups${qs ? `?${qs}` : ''}`,
+      { method: 'GET' },
+    );
+    return { ...resp, backups: resp?.backups ?? [], total_count: resp?.total_count ?? 0 };
+  }
+
+  async create(): Promise<CreateBackupResponse> {
+    return this.http.fetchJSON<CreateBackupResponse>('/api/v1/backups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  }
+
+  async delete(id: string): Promise<DeleteBackupResponse> {
+    return this.http.fetchJSON<DeleteBackupResponse>(
+      `/api/v1/backups/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async restore(id: string, req?: RestoreBackupRequest): Promise<RestoreBackupResponse> {
+    return this.http.fetchJSON<RestoreBackupResponse>(
+      `/api/v1/backups/${encodeURIComponent(id)}/restore`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req ?? {}),
+      },
+    );
+  }
+
+  async status(id: string): Promise<BackupStatusResponse> {
+    return this.http.fetchJSON<BackupStatusResponse>(
+      `/api/v1/backups/${encodeURIComponent(id)}/status`,
+      { method: 'GET' },
+    );
+  }
+
+  async verify(id: string): Promise<VerifyBackupResponse> {
+    return this.http.fetchJSON<VerifyBackupResponse>(
+      `/api/v1/backups/${encodeURIComponent(id)}/verify`,
+      { method: 'POST' },
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // RestBootstrapClient — /api/v1/bootstrap surface.
 // ---------------------------------------------------------------------------
@@ -7630,7 +7622,6 @@ export class RestClient implements Client {
   readonly xkmsKeys: XKMSKeysClient;
   readonly piv: PIVClient;
   readonly xkms: XKMSClient;
-  readonly backups: BackupsClient;
   readonly clusterNodes: ClusterNodesClient;
   readonly entities: EntitiesClient;
   readonly kmsAdmin: KMSAdminClient;
@@ -7646,6 +7637,7 @@ export class RestClient implements Client {
   readonly ceremony: CeremonyClient;
   readonly bootstrap: BootstrapClient;
   readonly cluster: ClusterClient;
+  readonly backups: BackupClient;
   /** @deprecated Use barrier. The legacy seal accessor is kept for one release. */
   readonly seal!: SealClient;
   /**
@@ -7687,7 +7679,6 @@ export class RestClient implements Client {
     this.xkmsKeys = new RestXKMSKeysClient(baseUrl, config);
     this.piv = new RestPIVClient(baseUrl, config);
     this.xkms = new RestXKMSClient(baseUrl, config);
-    this.backups = new RestBackupsClient(baseUrl, config);
     this.clusterNodes = new RestClusterNodesClient(baseUrl, config);
     this.entities = new RestEntitiesClient(baseUrl, config);
     this.kmsAdmin = new RestKMSAdminClient(baseUrl, config);
@@ -7703,6 +7694,7 @@ export class RestClient implements Client {
     this.ceremony = new RestCeremonyClient(baseUrl, config);
     this.bootstrap = new RestBootstrapClient(baseUrl, config);
     this.cluster = new RestClusterClient(baseUrl, config);
+    this.backups = new RestBackupClient(baseUrl, config);
     // RestSealClient is a deprecated alias retained for one release. Construction
     // is lazy via a getter so apps that never touch `client.seal` (which is the
     // expected case after the unification) don't pay for the deprecation

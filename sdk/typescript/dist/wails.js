@@ -776,7 +776,6 @@ export class WailsClient {
     xkmsKeys = unsupportedClient('wails', 'xkmsKeys', wailsUnsupported);
     piv = unsupportedClient('wails', 'piv', wailsUnsupported);
     xkms = unsupportedClient('wails', 'xkms', wailsUnsupported);
-    backups = unsupportedClient('wails', 'backups', wailsUnsupported);
     clusterNodes = unsupportedClient('wails', 'clusterNodes', wailsUnsupported);
     kmsAdmin = unsupportedClient('wails', 'kmsAdmin', wailsUnsupported);
     objectStorageAdmin = unsupportedClient('wails', 'objectStorageAdmin', wailsUnsupported);
@@ -790,6 +789,7 @@ export class WailsClient {
     tenantBarrier = unsupportedClient('wails', 'tenantBarrier', wailsUnsupported);
     ceremony = unsupportedClient('wails', 'ceremony', wailsUnsupported);
     cluster = unsupportedClient('wails', 'cluster', wailsUnsupported);
+    backups = unsupportedClient('wails', 'backups', wailsUnsupported);
     seal = unsupportedClient('wails', 'seal', wailsUnsupported);
     /**
      * sshKeys is the legacy backward-compat accessor.

@@ -27,6 +27,7 @@ import type {
   BarrierClient,
   CeremonyClient,
   Client,
+  BackupClient,
   ClusterClient,
   ConnectionClient,
   DataClient,
@@ -1002,7 +1003,6 @@ export class WailsClient implements Client {
   readonly xkmsKeys = unsupportedClient<Client['xkmsKeys']>('wails', 'xkmsKeys', wailsUnsupported);
   readonly piv = unsupportedClient<Client['piv']>('wails', 'piv', wailsUnsupported);
   readonly xkms = unsupportedClient<Client['xkms']>('wails', 'xkms', wailsUnsupported);
-  readonly backups = unsupportedClient<Client['backups']>('wails', 'backups', wailsUnsupported);
   readonly clusterNodes = unsupportedClient<Client['clusterNodes']>('wails', 'clusterNodes', wailsUnsupported);
   readonly kmsAdmin = unsupportedClient<Client['kmsAdmin']>('wails', 'kmsAdmin', wailsUnsupported);
   readonly objectStorageAdmin = unsupportedClient<Client['objectStorageAdmin']>('wails', 'objectStorageAdmin', wailsUnsupported);
@@ -1016,6 +1016,7 @@ export class WailsClient implements Client {
   readonly tenantBarrier = unsupportedClient<TenantBarrierClient>('wails', 'tenantBarrier', wailsUnsupported);
   readonly ceremony = unsupportedClient<CeremonyClient>('wails', 'ceremony', wailsUnsupported);
   readonly cluster = unsupportedClient<ClusterClient>('wails', 'cluster', wailsUnsupported);
+  readonly backups = unsupportedClient<BackupClient>('wails', 'backups', wailsUnsupported);
   readonly seal = unsupportedClient<Client['seal']>('wails', 'seal', wailsUnsupported);
   /**
    * sshKeys is the legacy backward-compat accessor.

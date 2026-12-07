@@ -256,7 +256,6 @@ export class GrpcWebClient {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     xkms = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    backups = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     clusterNodes = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -283,6 +282,7 @@ export class GrpcWebClient {
     // cluster status/management is exposed over the REST transport; not wired here.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     cluster = null;
+    backups = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     seal = null;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

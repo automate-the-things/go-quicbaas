@@ -33,7 +33,6 @@ export declare class UnixClient implements Client {
     readonly xkmsKeys: any;
     readonly piv: any;
     readonly xkms: any;
-    readonly backups: any;
     readonly clusterNodes: any;
     readonly kmsAdmin: any;
     readonly objectStorageAdmin: any;
@@ -47,6 +46,7 @@ export declare class UnixClient implements Client {
     readonly tenantBarrier: any;
     readonly ceremony: any;
     readonly cluster: any;
+    readonly backups: any;
     readonly seal: any;
     readonly sshKeys: any;
     readonly ssh: any;

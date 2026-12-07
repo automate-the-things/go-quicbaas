@@ -25,10 +25,10 @@
   import type { Column } from '../../lib/dataTable.ts';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { showToast } from '../../stores/toast.svelte.ts';
-  import { backupOps, beginCreate, endCreate, beginRestore, endRestore } from '../../stores/backupOps.svelte.ts';
+  import { backupOps } from '../../stores/backupOps.svelte.ts';
   import { HardDrive } from 'lucide-svelte';
   import { formatDateTime } from '../../lib/time.ts';
-  import type { BackupInfo, BackupVerifyResponse } from '@quicbaas/sdk';
+  import type { BackupInfo, VerifyBackupResponse } from '@quicbaas/sdk';
   import type { Component } from 'svelte';
 
   /** The lucide-svelte icon typed as the component PageHeader takes. */
@@ -54,6 +54,8 @@
   let backups: BackupInfo[] = $state([]);
   let loading = $state(false);
   let error: string | null = $state(null);
+  // Generation of the newest list request; plain, not reactive.
+  let listGen = 0;
 
   /** PAGE is the server's default list limit. */
   const PAGE = 100;
@@ -63,62 +65,79 @@
 
 
   /** verifyResults holds the last verify outcome per backup id. */
-  let verifyResults: Record<string, BackupVerifyResponse> = $state({});
-  /** busyId is the backup a verify or delete is running on. */
-  let busyId: string | null = $state(null);
-  /** creating is true while a create request runs. */
-  const creating = $derived(backupOps.creating);
+  let verifyResults: Record<string, VerifyBackupResponse> = $state({});
+  /**
+   * busy holds every backup id a verify or delete is running on. Each action
+   * removes only its own id, so actions on other rows do not clear it.
+   */
+  let busy: Record<string, true> = $state({});
+
+  function setBusy(id: string, on: boolean): void {
+    const next = { ...busy };
+    if (on) next[id] = true; else delete next[id];
+    busy = next;
+  }
   /** restoreTarget is the backup the confirm dialog asks about, or null. */
   let restoreTarget: BackupInfo | null = $state(null);
-  /** restoringId is the backup a restore is running on, or null. */
-  const restoringId = $derived(backupOps.restoringId);
+  // A running create (backupOps.creating) and a running restore
+  // (backupOps.restoringId) live in the backupOps store, not here, so that
+  // they survive navigating away from this view and back.
 
   // ---------------------------------------------------------------------------
   // Data loading and actions
   // ---------------------------------------------------------------------------
 
   async function loadBackups(): Promise<void> {
+    // Only the newest list request writes the view's state: an older one
+    // that finishes later must not replace a newer result or its error.
+    const gen = ++listGen;
     loading = true;
     error = null;
     try {
       const client = await getSDKClient();
+      if (gen !== listGen) return;
       if (!client.backups) { backups = []; error = UNAVAILABLE; return; }
       // The server has no offset and applies the limit before it drops
       // unreadable records, so a short first page does not mean the list is
       // complete. Ask again with limit set to total_count whenever it exceeds
       // the first limit.
       let resp = await client.backups.list({ limit: PAGE });
+      if (gen !== listGen) return;
       if (resp.total_count > PAGE) {
         resp = await client.backups.list({ limit: resp.total_count });
+        if (gen !== listGen) return;
       }
       backups = resp.backups ?? [];
       totalCount = resp.total_count ?? backups.length;
     } catch (e) {
-      error = e instanceof Error ? e.message : 'Failed to load backups';
+      if (gen === listGen) error = e instanceof Error ? e.message : 'Failed to load backups';
     } finally {
-      loading = false;
+      if (gen === listGen) loading = false;
     }
   }
 
-  $effect(() => { void loadBackups(); });
+  // Reading listVersion makes every mounted view list again when a create
+  // finishes, even one that a since-destroyed view started.
+  $effect(() => { void backupOps.listVersion; void loadBackups(); });
 
   async function createBackup(): Promise<void> {
-    if (!beginCreate()) return;
+    if (backupOps.creating || backupOps.restoringId !== null) return;
+    backupOps.creating = true;
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       const r = await client.backups.create();
       showToast('success', `Backup "${r.backup_id}" created`);
-      await loadBackups();
+      backupOps.listVersion += 1;
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
     } finally {
-      endCreate();
+      backupOps.creating = false;
     }
   }
 
   async function verifyBackup(b: BackupInfo): Promise<void> {
-    busyId = b.backup_id;
+    setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -127,14 +146,14 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to verify backup');
     } finally {
-      busyId = null;
+      setBusy(b.backup_id, false);
     }
   }
 
   async function deleteBackup(b: BackupInfo): Promise<void> {
     const label = b.backup_id;
     if (!window.confirm(`Delete backup "${label}"? This cannot be undone.`)) return;
-    busyId = b.backup_id;
+    setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -144,7 +163,7 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to delete backup');
     } finally {
-      busyId = null;
+      setBusy(b.backup_id, false);
     }
   }
 
@@ -157,8 +176,9 @@
   async function confirmRestore(): Promise<void> {
     const b = restoreTarget;
     if (!b) return;
-    if (!beginRestore(b.backup_id)) return;
+    if (backupOps.creating || backupOps.restoringId !== null) return;
     restoreTarget = null;
+    backupOps.restoringId = b.backup_id;
     try {
       const client = await getSDKClient();
       if (!client.backups) { showToast('error', UNAVAILABLE); return; }
@@ -167,7 +187,7 @@
     } catch (e) {
       showToast('error', e instanceof Error ? e.message : 'Failed to restore backup');
     } finally {
-      endRestore();
+      backupOps.restoringId = null;
     }
   }
 
@@ -216,9 +236,9 @@
         <button
           class="btn btn-primary btn-sm"
           type="button"
-          disabled={creating || loading || !!error || restoringId !== null}
+          disabled={backupOps.creating || loading || !!error || backupOps.restoringId !== null}
           onclick={() => { void createBackup(); }}
-        >{#if creating}<span class="loading loading-spinner loading-xs"></span>{/if}Create</button>
+        >{#if backupOps.creating}<span class="loading loading-spinner loading-xs"></span>{/if}Create</button>
       </div>
     </div>
   </section>
@@ -261,18 +281,18 @@
             <div class="flex items-center gap-2">
               <button
                 class="btn btn-xs btn-ghost"
-                disabled={busyId === b.backup_id || restoringId === b.backup_id}
+                disabled={busy[b.backup_id] || backupOps.restoringId === b.backup_id}
                 onclick={() => { void verifyBackup(b); }}
               >Verify</button>
               <button
                 class="btn btn-xs btn-ghost text-warning"
-                disabled={creating || restoringId !== null || busyId === b.backup_id || !b.shards || b.shards.length === 0}
+                disabled={backupOps.creating || backupOps.restoringId !== null || busy[b.backup_id] || !b.shards || b.shards.length === 0}
                 title={!b.shards || b.shards.length === 0 ? 'This backup holds no shard data to restore' : undefined}
                 onclick={() => { restoreTarget = b; }}
-              >{#if restoringId === b.backup_id}<span class="loading loading-spinner loading-xs"></span>{/if}Restore</button>
+              >{#if backupOps.restoringId === b.backup_id}<span class="loading loading-spinner loading-xs"></span>{/if}Restore</button>
               <button
                 class="btn btn-xs btn-ghost text-error"
-                disabled={busyId === b.backup_id || restoringId === b.backup_id}
+                disabled={busy[b.backup_id] || backupOps.restoringId === b.backup_id}
                 onclick={() => { void deleteBackup(b); }}
               >Delete</button>
               {#if verifyResults[b.backup_id]}
@@ -301,7 +321,7 @@
         </p>
         <div class="modal-action">
           <button class="btn btn-ghost" onclick={() => { restoreTarget = null; }}>Cancel</button>
-          <button class="btn btn-warning" disabled={creating || restoringId !== null} onclick={() => { void confirmRestore(); }}>Restore backup</button>
+          <button class="btn btn-warning" disabled={backupOps.creating || backupOps.restoringId !== null} onclick={() => { void confirmRestore(); }}>Restore backup</button>
         </div>
       </div>
       <button type="button" class="modal-backdrop" tabindex="-1" aria-label="Close" onclick={() => { restoreTarget = null; }}></button>

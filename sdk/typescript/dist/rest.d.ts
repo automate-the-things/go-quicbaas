@@ -1,4 +1,4 @@
-import type { AuthClient, Client, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, BarrierClient, TenantBarrierClient, CeremonyClient, BootstrapClient, ClusterClient, SealClient, SecretsClient, SSHKeysClient, SSHKnownHostsClient, SSHAuthorizedKeysClient, SSHClient, TimeSeriesClient, VectorsClient, OrchestratorClient } from './interfaces.js';
+import type { AuthClient, Client, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, BarrierClient, TenantBarrierClient, CeremonyClient, BootstrapClient, ClusterClient, BackupClient, SealClient, SecretsClient, SSHKeysClient, SSHKnownHostsClient, SSHAuthorizedKeysClient, SSHClient, TimeSeriesClient, VectorsClient, OrchestratorClient } from './interfaces.js';
 import type { RAGClient } from './rag.js';
 import type { EmbeddingsClient } from './embedding_sdk.js';
 import type { MessagingClient } from './messaging_sdk.js';
@@ -13,7 +13,6 @@ import type { AttestationClient, Endorsement, EndorsementKind, ListEndorsementsR
 import type { XKMSKeysClient, XKMSKeyInfo, XKMSListKeysResponse, XKMSGenerateKeyRequest, XKMSGenerateKeyResponse, XKMSDeleteKeyResponse, XKMSRotateKeyResponse, XKMSEncryptRequest, XKMSEncryptResponse, XKMSDecryptRequest, XKMSDecryptResponse, XKMSSignRequest, XKMSSignResponse, XKMSVerifyRequest, XKMSVerifyResponse, XKMSListKeyVersionsResponse, XKMSBulkKeyVersionsResponse, XKMSKeyVersionStatusResponse } from './xkms_keys.js';
 import type { PIVClient, ListPIVSlotsResponse, GetPIVCertificateOptions, GetPIVCertificateResponse, StorePIVCertificateRequest, GeneratePIVKeyRequest, GeneratePIVKeyResponse, GeneratePIVCSRRequest, GeneratePIVCSRResponse } from './piv.js';
 import type { XKMSClient, XKMSBackendInfo, XKMSListBackendsResponse, XKMSHealthResponse, XKMSSealCapabilityResponse, XKMSSealRequest, XKMSSealResponse, XKMSUnsealRequest, XKMSUnsealResponse, XKMSListCertificatesResponse, XKMSCertificateResponse } from './xkms.js';
-import type { BackupsClient, BackupCreateResponse, BackupListOptions, BackupListResponse, BackupRestoreRequest, BackupRestoreResponse, BackupDeleteResponse, BackupVerifyResponse, BackupStatusResponse } from './backups.js';
 import type { ClusterNodesClient, ListClusterNodesResponse, AddNodeRequest, AddNodeResponse, RemoveNodeResponse, ReplaceNodeRequest, ReplaceNodeResponse } from './cluster_nodes.js';
 import type { EntitiesClient, EntityList, EntityListOptions, EntityGetOptions, EntityWriteOptions, EntityRecord, PutEntityResponse, DeleteEntityResponse } from './entities.js';
 import type { KMSAdminClient, KMSKeyMetadataResponse, UpdateKMSKeyMetadataRequest, GetKMSKeyPolicyResponse, KMSKeyPolicyInput, SetKMSKeyPolicyResponse, GetKMSRotationPolicyResponse, KMSRotationPolicyInput, SetKMSRotationPolicyResponse, DeleteKMSRotationPolicyResponse } from './kms_admin.js';
@@ -27,7 +26,7 @@ import type { DynamicSecretsClient, DynamicSecretRole, CreateRoleRequest as Dyna
 import type { AccountsClient, Account, CreateAccountRequest, CreateAccountResponse, GetAccountResponse, ListAccountsRequest, ListAccountsResponse, UpdateAccountRequest, UpdateAccountResponse, DeleteAccountResponse, RotateAccountCredentialRequest, RotateAccountCredentialResponse, RevokeAccountRequest, RevokeAccountResponse, SetDefaultAccountResponse, GetAccountUsageResponse } from './accounts.js';
 import type { EffectivePrompt, GetPromptRequest, ListPromptsRequest, ListPromptsResponse, PromptAddress, PromptDiff, PromptHistory, PromptRecord, PromptsClient, PutPromptRequest, ResetPromptRequest, RollbackPromptRequest } from './prompts.js';
 import type { AgentsClient } from './agents.js';
-import type { ClientConfig, BarrierStatusResponse, BarrierInitRequest, BarrierUnsealRequest, BarrierSealRequest, BarrierShamirInitRequest, BarrierShamirInitResponse, BarrierUnsealShareRequest, BarrierUnsealShareResponse, BarrierUnsealSharesRequest, BarrierRekeyRequest, BarrierRekeyResponse, BarrierGenerateRecoveryKeysRequest, BarrierRecoveryKeysResponse, BarrierRecoverWithKeysRequest, BarrierHasRecoveryKeysResponse, BarrierGenerateRootTokenRequest, BarrierEnableEncryptionRequest, BarrierEnableEncryptionResponse, BarrierRootTokenResponse, TenantBarrierInitRequest, TenantBarrierInitResponse, TenantBarrierUnsealShareResponse, TenantBarrierStatusResponse, CeremonyInitializeRequest, CeremonyInitializeResponse, CeremonyStatusResponse, CeremonyClaimCertBeginRequest, CeremonyClaimCertBeginResponse, CeremonyClaimCertCompleteRequest, CeremonyClaimCertCompleteResponse, CeremonyClaimShareBeginRequest, CeremonyClaimShareBeginResponse, CeremonyClaimShareCompleteRequest, CeremonyClaimShareCompleteResponse, CeremonySignCSRRequest, CeremonySignCSRResponse, CeremonyEnrollExternalOfficerRequest, CeremonyEnrollExternalOfficerResponse, BootstrapBundleRequest, BootstrapBundleResponse, ClusterStatusResponse, ClusterLeaderResponse, ShardLeaderResponse, RebalanceRequest, RebalanceResponse, RebalanceStatusResponse, RebalancePlanResponse, MigrationRequest, MigrationResponse, MigrationStatusResponse, CancelMigrationResponse, SessionInfo, SSHScope, SSHKey, SSHPublicKey, SignRequest, SignResponse, SSHAuthorizedEntry, CreateSSHKeyRequest, ImportSSHKeyRequest, ListSSHKeysQuery, ListSSHKeysResponse, AddSSHPinRequest, ListSSHPinsResponse, VerifySSHPinRequest, EmitAuthorizedRequest, EmitAuthorizedResponse, VerifyAuthorizedRequest, VerifyAuthorizedResponse, AddAuthorizedKeyRequest, ListAuthorizedKeysRequest } from './types.js';
+import type { ClientConfig, BarrierStatusResponse, BarrierInitRequest, BarrierUnsealRequest, BarrierSealRequest, BarrierShamirInitRequest, BarrierShamirInitResponse, BarrierUnsealShareRequest, BarrierUnsealShareResponse, BarrierUnsealSharesRequest, BarrierRekeyRequest, BarrierRekeyResponse, BarrierGenerateRecoveryKeysRequest, BarrierRecoveryKeysResponse, BarrierRecoverWithKeysRequest, BarrierHasRecoveryKeysResponse, BarrierGenerateRootTokenRequest, BarrierEnableEncryptionRequest, BarrierEnableEncryptionResponse, BarrierRootTokenResponse, TenantBarrierInitRequest, TenantBarrierInitResponse, TenantBarrierUnsealShareResponse, TenantBarrierStatusResponse, CeremonyInitializeRequest, CeremonyInitializeResponse, CeremonyStatusResponse, CeremonyClaimCertBeginRequest, CeremonyClaimCertBeginResponse, CeremonyClaimCertCompleteRequest, CeremonyClaimCertCompleteResponse, CeremonyClaimShareBeginRequest, CeremonyClaimShareBeginResponse, CeremonyClaimShareCompleteRequest, CeremonyClaimShareCompleteResponse, CeremonySignCSRRequest, CeremonySignCSRResponse, CeremonyEnrollExternalOfficerRequest, CeremonyEnrollExternalOfficerResponse, BootstrapBundleRequest, BootstrapBundleResponse, ClusterStatusResponse, ClusterLeaderResponse, ShardLeaderResponse, RebalanceRequest, RebalanceResponse, RebalanceStatusResponse, RebalancePlanResponse, MigrationRequest, MigrationResponse, MigrationStatusResponse, CancelMigrationResponse, BackupStatusResponse, CreateBackupResponse, DeleteBackupResponse, ListBackupsOptions, ListBackupsResponse, RestoreBackupRequest, RestoreBackupResponse, VerifyBackupResponse, SessionInfo, SSHScope, SSHKey, SSHPublicKey, SignRequest, SignResponse, SSHAuthorizedEntry, CreateSSHKeyRequest, ImportSSHKeyRequest, ListSSHKeysQuery, ListSSHKeysResponse, AddSSHPinRequest, ListSSHPinsResponse, VerifySSHPinRequest, EmitAuthorizedRequest, EmitAuthorizedResponse, VerifyAuthorizedRequest, VerifyAuthorizedResponse, AddAuthorizedKeyRequest, ListAuthorizedKeysRequest } from './types.js';
 import { type AccountPageParams, type PageResult, type ProjectPageParams } from './page.js';
 import { APIError, ConnectionError, NotConnectedError, SSHError, SSHNotFoundError, SSHDuplicateError, SSHInvalidError, SSHUnavailableError, SSHServerError, SSHHostMismatchError } from './errors.js';
 export declare function resolveToken(token: string | (() => Promise<string>) | undefined): Promise<string>;
@@ -230,16 +229,6 @@ export declare class RestPIVClient implements PIVClient {
     generateKey(slot: string, req: GeneratePIVKeyRequest): Promise<GeneratePIVKeyResponse>;
     generateCSR(slot: string, req: GeneratePIVCSRRequest): Promise<GeneratePIVCSRResponse>;
 }
-export declare class RestBackupsClient implements BackupsClient {
-    private readonly http;
-    constructor(baseUrl: string, config?: ClientConfig);
-    create(): Promise<BackupCreateResponse>;
-    list(opts?: BackupListOptions): Promise<BackupListResponse>;
-    restore(backupID: string, req?: BackupRestoreRequest): Promise<BackupRestoreResponse>;
-    delete(backupID: string): Promise<BackupDeleteResponse>;
-    verify(backupID: string): Promise<BackupVerifyResponse>;
-    status(backupID: string): Promise<BackupStatusResponse>;
-}
 /**
  * RestClusterNodesClient manages cluster node membership over REST.
  * Distinct from RestClusterClient (client.cluster).
@@ -408,6 +397,16 @@ export declare class RestClusterClient implements ClusterClient {
     cancelMigration(operationID: string): Promise<CancelMigrationResponse>;
     listNodes(): Promise<ListClusterNodesResponse>;
 }
+export declare class RestBackupClient implements BackupClient {
+    private readonly http;
+    constructor(baseUrl: string, config?: ClientConfig);
+    list(opts?: ListBackupsOptions): Promise<ListBackupsResponse>;
+    create(): Promise<CreateBackupResponse>;
+    delete(id: string): Promise<DeleteBackupResponse>;
+    restore(id: string, req?: RestoreBackupRequest): Promise<RestoreBackupResponse>;
+    status(id: string): Promise<BackupStatusResponse>;
+    verify(id: string): Promise<VerifyBackupResponse>;
+}
 export declare class RestBootstrapClient implements BootstrapClient {
     private readonly http;
     constructor(baseUrl: string, config?: ClientConfig);
@@ -486,7 +485,6 @@ export declare class RestClient implements Client {
     readonly xkmsKeys: XKMSKeysClient;
     readonly piv: PIVClient;
     readonly xkms: XKMSClient;
-    readonly backups: BackupsClient;
     readonly clusterNodes: ClusterNodesClient;
     readonly entities: EntitiesClient;
     readonly kmsAdmin: KMSAdminClient;
@@ -502,6 +500,7 @@ export declare class RestClient implements Client {
     readonly ceremony: CeremonyClient;
     readonly bootstrap: BootstrapClient;
     readonly cluster: ClusterClient;
+    readonly backups: BackupClient;
     /** @deprecated Use barrier. The legacy seal accessor is kept for one release. */
     readonly seal: SealClient;
     /**

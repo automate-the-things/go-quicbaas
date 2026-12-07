@@ -1,4 +1,4 @@
-import type { AuthClient, BarrierClient, CeremonyClient, Client, ClusterClient, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, OrchestratorClient, SecretsClient, SSHKeysClient, SSHClient, TenantBarrierClient, TimeSeriesClient, VectorsClient } from './interfaces.js';
+import type { AuthClient, BarrierClient, CeremonyClient, Client, BackupClient, ClusterClient, ConnectionClient, DataClient, IAMClient, KMSClient, ObjectsClient, OrchestratorClient, SecretsClient, SSHKeysClient, SSHClient, TenantBarrierClient, TimeSeriesClient, VectorsClient } from './interfaces.js';
 import type { AgentsClient } from './agents.js';
 import type { CAClient } from './ca.js';
 import type { CryptoClient } from './crypto.js';
@@ -43,7 +43,6 @@ export declare class WailsClient implements Client {
     readonly xkmsKeys: import("./xkms_keys.js").XKMSKeysClient;
     readonly piv: import("./piv.js").PIVClient;
     readonly xkms: import("./xkms.js").XKMSClient;
-    readonly backups: import("./backups.js").BackupsClient;
     readonly clusterNodes: import("./cluster_nodes.js").ClusterNodesClient;
     readonly kmsAdmin: import("./kms_admin.js").KMSAdminClient;
     readonly objectStorageAdmin: import("./objectstorage_admin.js").ObjectStorageAdminClient;
@@ -57,6 +56,7 @@ export declare class WailsClient implements Client {
     readonly tenantBarrier: TenantBarrierClient;
     readonly ceremony: CeremonyClient;
     readonly cluster: ClusterClient;
+    readonly backups: BackupClient;
     readonly seal: import("./interfaces.js").SealClient;
     /**
      * sshKeys is the legacy backward-compat accessor.

@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent, within, cleanup } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/svelte';
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
   getSDKClient: vi.fn(),
@@ -25,7 +25,8 @@ import { getSDKClient } from '../src/stores/sdkClient.ts';
 import { showToast } from '../src/stores/toast.svelte.ts';
 import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
-import { resetBackupOps } from '../src/stores/backupOps.svelte.ts';
+import { resetBackupOps, backupOps } from '../src/stores/backupOps.svelte.ts';
+import { flushSync } from 'svelte';
 
 const mockList = vi.fn();
 const mockCreate = vi.fn();
@@ -307,6 +308,140 @@ describe('BackupView', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled());
   });
 
+  it('keeps Create and Restore off after navigating away during a restore', async () => {
+    let resolve!: (v: unknown) => void;
+    mockRestore.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Restore' })[0]);
+    await fireEvent.click(within(restoreDialog()).getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
+    resolve({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
+  });
+
+  it('keeps Restore off after navigating away during a create', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^create$/i })).toBeDisabled();
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+    });
+  });
+
+  it("keeps a running delete's buttons off while another backup verifies", async () => {
+    mockList.mockResolvedValue({ backups: rows(3), total_count: 3 });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let resolveDelete!: (v: unknown) => void;
+    let resolveVerify!: (v: unknown) => void;
+    mockDelete.mockReturnValueOnce(new Promise((r) => { resolveDelete = r; }));
+    mockVerify.mockReturnValueOnce(new Promise((r) => { resolveVerify = r; }));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-0')).toBeInTheDocument());
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0]);
+    await waitFor(() => expect(mockDelete).toHaveBeenCalledWith('backup-0'));
+    await fireEvent.click(screen.getAllByRole('button', { name: 'Verify' })[1]);
+    await waitFor(() => expect(mockVerify).toHaveBeenCalledWith('backup-1'));
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeDisabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeDisabled();
+      expect(screen.getAllByRole('button', { name: 'Verify' })[1]).toBeDisabled();
+    });
+    resolveVerify({ valid: true, checksum_match: true });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Verify' })[1]).toBeEnabled());
+    expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeDisabled();
+    expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeDisabled();
+    resolveDelete({ success: true });
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Delete' })[0]).toBeEnabled();
+      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
+    });
+  });
+
+  it('a create that finishes after navigation lists the new backup in the mounted view', async () => {
+    let resolve!: (v: unknown) => void;
+    mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const first = render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    first.unmount();
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    mockList.mockResolvedValue({
+      backups: [...BACKUPS, { ...BACKUPS[0], backup_id: 'backup-3' }],
+      total_count: 3,
+    });
+    resolve({ backup_id: 'backup-3', timestamp: 1, size: 0, status: 'completed' });
+    await waitFor(() => {
+      expect(screen.getByText('backup-3')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^create$/i })).toBeEnabled();
+    });
+  });
+
+  function deferredLists() {
+    const settle: { resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = [];
+    const next = () => new Promise((resolve, reject) => { settle.push({ resolve, reject }); });
+    mockList.mockImplementationOnce(next).mockImplementationOnce(next);
+    return settle;
+  }
+
+  const WITH_THIRD = {
+    backups: [...BACKUPS, { ...BACKUPS[0], backup_id: 'backup-3' }],
+    total_count: 3,
+  };
+
+  it('an older list response does not overwrite a newer one', async () => {
+    const lists = deferredLists();
+    render(BackupView);
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
+    backupOps.listVersion += 1;
+    flushSync();
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+    lists[1].resolve(WITH_THIRD);
+    await waitFor(() => expect(screen.getByText('backup-3')).toBeInTheDocument());
+    lists[0].resolve({ backups: BACKUPS, total_count: 2 });
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen.getByText('backup-3')).toBeInTheDocument();
+    expect(screen.getByText(/3 backups/)).toBeInTheDocument();
+  });
+
+  it('an older list failure does not replace a newer result', async () => {
+    const lists = deferredLists();
+    render(BackupView);
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(1));
+    backupOps.listVersion += 1;
+    flushSync();
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+    lists[1].resolve(WITH_THIRD);
+    await waitFor(() => expect(screen.getByText('backup-3')).toBeInTheDocument());
+    lists[0].reject(new Error('stale failure'));
+    await new Promise((r) => setTimeout(r, 0));
+    flushSync();
+    expect(screen.queryByText(/stale failure/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('backup-3')).toBeInTheDocument();
+  });
+
   it('does not restore from an open dialog while a create runs', async () => {
     let resolve!: (v: unknown) => void;
     mockCreate.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
@@ -333,30 +468,6 @@ describe('BackupView', () => {
     expect(second).toBeDisabled();
     expect(second.getAttribute('title')).toContain('no shard data');
     expect(first).toBeEnabled();
-  });
-
-  it('keeps Create and every Restore disabled across a remount while a restore runs', async () => {
-    let resolve!: (v: unknown) => void;
-    mockRestore.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
-    render(BackupView);
-    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
-    await fireEvent.click(screen.getAllByRole('button', { name: 'Restore' })[0]);
-    await fireEvent.click(within(restoreDialog()).getByRole('button', { name: 'Restore backup' }));
-    await waitFor(() => expect(mockRestore).toHaveBeenCalledTimes(1));
-    cleanup();
-
-    render(BackupView);
-    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
-    for (const b of screen.getAllByRole('button', { name: 'Restore' })) expect(b).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
-    await fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-    expect(mockCreate).not.toHaveBeenCalled();
-
-    resolve({ job_id: 'restore-backup-1', status: 'completed', progress: 100 });
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Create' })).toBeEnabled();
-      expect(screen.getAllByRole('button', { name: 'Restore' })[0]).toBeEnabled();
-    });
   });
 });
 

@@ -36,6 +36,7 @@ export type {
   CeremonyClient,
   BootstrapClient,
   ClusterClient,
+  BackupClient,
   /** @deprecated Use BarrierClient. */
   SealClient,
   SecretsClient,
@@ -402,19 +403,6 @@ export type {
   GetReencryptionProgressResponse,
 } from './dek.js';
 
-// Backups
-export type {
-  BackupsClient,
-  BackupInfo,
-  BackupCreateResponse,
-  BackupListOptions,
-  BackupListResponse,
-  BackupRestoreRequest,
-  BackupRestoreResponse,
-  BackupDeleteResponse,
-  BackupVerifyResponse,
-  BackupStatusResponse,
-} from './backups.js';
 export type {
   AttestationClient,
   Endorsement,
@@ -710,6 +698,7 @@ export {
   RestCeremonyClient,
   RestBootstrapClient,
   RestClusterClient,
+  RestBackupClient,
 } from './rest.js';
 
 // Certificate authority / trust / crypto REST clients — exported so callers

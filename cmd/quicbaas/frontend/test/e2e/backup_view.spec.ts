@@ -5,13 +5,16 @@
  *
  * Flows (run serially; state builds across tests):
  *  1. The view renders: heading, the Backups table and an enabled Create.
- *  2. Create takes a full backup of the live keyspace: exactly one new backup
- *     id appears through REST, and its row shows status "completed".
+ *  2. Create takes a full backup of the live keyspace: first a unique key
+ *     (seedKey) is written through REST with the value "before"; then exactly
+ *     one new backup id appears through REST, and its row shows "completed".
  *  3. Verify on that row shows "Valid" or the issues the server found.
  *  4. Restore on that row opens an in-page confirm dialog naming the backup;
- *     Cancel closes it without a request, and "Restore backup" sends exactly
+ *     Cancel closes it without a request. The seeded key is then overwritten
+ *     with "after" (a GET reads "after"), and "Restore backup" sends exactly
  *     one POST .../restore. A 200 shows the success toast and Restore turns
- *     back on; any other answer fails the test.
+ *     back on, and a GET of the seeded key reads "before" again: the restore
+ *     brought the backed-up data back. Any other answer fails the test.
  *  5. Delete on that row, after the confirm dialog, removes the row.
  *  6. The sidebar Backup entry is not marked soon.
  *
@@ -31,6 +34,8 @@
  *  - Create:      role="button" name "Create"                        (lines 217-223)
  *  - List error:  div role="alert" with a Retry button               (lines 228-231)
  *  - Table:       DataTable ariaLabel="Backups"                      (line 250)
+ *  - Search:      DataTable role="textbox" name "Search table", backup_id
+ *                 searchable (components/core/DataTable.svelte searchLabel)
  *  - Row Verify:  role="button" name "Verify"                        (line 267)
  *  - Row Restore: role="button" name "Restore"                       (lines 268-273)
  *  - Restore:     div role="dialog" name "Restore backup confirmation" (line 297),
@@ -45,6 +50,11 @@
  *  POST   /api/v1/backups/{id}/verify      verify
  *  POST   /api/v1/backups/{id}/restore     restore (writes the live keyspace), 200
  *  DELETE /api/v1/backups/{id}             delete
+ *
+ * REST routes (pkg/api/rest/handlers_kv.go), for the seeded key:
+ *  PUT    /api/v1/kv/default/{key}         body {"value": ...}, 2xx
+ *  GET    /api/v1/kv/default/{key}         answers {"value": ...}
+ *  DELETE /api/v1/kv/default/{key}         cleanup in afterAll; 404 tolerated
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -66,6 +76,30 @@ let createdId: string | null = null;
 
 const BACKUPS = (): string => `${serverBase()}/api/v1/backups`;
 
+/** seedKey is the KV key test 2 writes before the backup and test 4 restores. */
+const seedKey = `backup-e2e-${Date.now()}`;
+const SEED_URL = (): string => `${serverBase()}/api/v1/kv/default/${encodeURIComponent(seedKey)}`;
+
+/** putSeed writes value under seedKey through REST and asserts a 2xx. */
+async function putSeed(value: string): Promise<void> {
+  const resp = await authFetch(SEED_URL(), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  const body = resp.ok ? '' : await resp.text();
+  expect(resp.status, `PUT /api/v1/kv/default/${seedKey}: ${body}`).toBeGreaterThanOrEqual(200);
+  expect(resp.status, `PUT /api/v1/kv/default/${seedKey}: ${body}`).toBeLessThan(300);
+}
+
+/** getSeed reads the value stored under seedKey through REST. */
+async function getSeed(): Promise<unknown> {
+  const resp = await authFetch(SEED_URL());
+  const body = resp.ok ? '' : await resp.text();
+  expect(resp.status, `GET /api/v1/kv/default/${seedKey}: ${body}`).toBe(200);
+  return ((await resp.json()) as { value: unknown }).value;
+}
+
 /** listIds returns every backup id the daemon stores, through REST. */
 async function listIds(): Promise<string[]> {
   const first = await authFetch(`${BACKUPS()}?limit=1`);
@@ -76,31 +110,6 @@ async function listIds(): Promise<string[]> {
   expect(resp.ok, `GET /api/v1/backups?limit=${limit}: ${resp.status}`).toBe(true);
   const body = (await resp.json()) as { backups: { backup_id: string }[] | null };
   return (body.backups ?? []).map((b) => b.backup_id);
-}
-
-/**
- * The live key the backup round trip checks: written with VALUE_A before the
- * backup, changed to VALUE_B after it, and expected back at VALUE_A after the
- * restore.
- */
-const KV_URL = (): string => `${serverBase()}/api/v1/kv/default/${encodeURIComponent(KV_KEY)}`;
-const KV_KEY = `backup-e2e-${Date.now()}`;
-const VALUE_A = `before-backup-${Date.now()}`;
-const VALUE_B = `after-backup-${Date.now()}`;
-
-async function kvPut(value: string): Promise<void> {
-  const resp = await authFetch(KV_URL(), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ value }),
-  });
-  expect(resp.ok, `PUT ${KV_KEY}: ${resp.status} ${resp.ok ? '' : await resp.text()}`).toBe(true);
-}
-
-async function kvGet(): Promise<unknown> {
-  const resp = await authFetch(KV_URL());
-  expect(resp.ok, `GET ${KV_KEY}: ${resp.status} ${resp.ok ? '' : await resp.text()}`).toBe(true);
-  return ((await resp.json()) as { value?: unknown }).value;
 }
 
 async function gotoBackup(page: Page): Promise<void> {
@@ -119,6 +128,14 @@ async function expectGated(page: Page): Promise<void> {
 
 const backupRow = (page: Page, id: string) => page.getByRole('row').filter({ hasText: id });
 
+// findRow searches the table for id, so the row is found whichever page the
+// server's ordering puts it on. The search is debounced; callers rely on
+// Playwright's auto-wait on the returned row.
+async function findRow(page: Page, id: string) {
+  await page.getByRole('textbox', { name: 'Search table' }).fill(id);
+  return backupRow(page, id);
+}
+
 test.describe('Cluster > Backup', () => {
   test.beforeAll(async () => {
     const resp = await authFetch(`${BACKUPS()}?limit=1`);
@@ -133,8 +150,10 @@ test.describe('Cluster > Backup', () => {
 
   test.afterAll(async () => {
     if (!gated) {
-      const kv = await authFetch(KV_URL(), { method: 'DELETE' });
-      if (!kv.ok && kv.status !== 404) console.warn(`cleanup DELETE ${KV_KEY}: ${kv.status}`);
+      const kv = await authFetch(SEED_URL(), { method: 'DELETE' });
+      if (!kv.ok && kv.status !== 404) {
+        console.warn(`cleanup DELETE kv ${seedKey}: ${kv.status} ${await kv.text()}`);
+      }
     }
     if (!createdId) return;
     const resp = await authFetch(`${BACKUPS()}/${encodeURIComponent(createdId)}`, { method: 'DELETE' });
@@ -159,8 +178,8 @@ test.describe('Cluster > Backup', () => {
     await gotoBackup(page);
     if (gated) { await expectGated(page); return; }
 
-    await kvPut(VALUE_A);
-    expect(await kvGet(), 'the seeded live key').toBe(VALUE_A);
+    await putSeed('before');
+    expect(await getSeed(), `GET ${seedKey} before the backup`).toBe('before');
 
     const before = await listIds();
     await expect(createButton(page)).toBeEnabled();
@@ -182,13 +201,9 @@ test.describe('Cluster > Backup', () => {
     expect(added, `new backup ids: ${added.join(', ')}`).toHaveLength(1);
     createdId = added[0];
 
-    const row = backupRow(page, createdId);
+    const row = await findRow(page, createdId);
     await expect(row).toBeVisible();
     await expect(row).toContainText('completed');
-
-    // Change the live key after the backup; the restore must bring VALUE_A back.
-    await kvPut(VALUE_B);
-    expect(await kvGet(), 'the live key after the backup').toBe(VALUE_B);
   });
 
   test('verifies the new backup', async ({ page }) => {
@@ -197,7 +212,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     await row.getByRole('button', { name: 'Verify' }).click();
 
@@ -214,7 +229,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     const restoreButton = row.getByRole('button', { name: 'Restore', exact: true });
     const dialog = page.getByRole('dialog', { name: 'Restore backup confirmation' });
@@ -231,6 +246,11 @@ test.describe('Cluster > Backup', () => {
     await expect(dialog).toHaveCount(0);
     expect(restorePosts, 'restore POSTs after Cancel').toBe(0);
 
+    // Change the seeded key after the backup, so the restore has to bring
+    // the backed-up value back.
+    await putSeed('after');
+    expect(await getSeed(), `GET ${seedKey} before the restore`).toBe('after');
+
     await restoreButton.click();
     await expect(dialog).toBeVisible();
     const posted = page.waitForResponse(
@@ -245,8 +265,8 @@ test.describe('Cluster > Backup', () => {
     expect(post.status(), `POST .../restore: ${body}`).toBe(200);
     await expect(page.locator('div[role="alert"].alert-success', { hasText: id })).toBeVisible();
     expect(((await post.json()) as { status: string }).status).toBe('completed');
-    expect(await kvGet(), 'the live key after the restore holds its backed-up value').toBe(VALUE_A);
     await expect(restoreButton).toBeEnabled({ timeout: 60_000 });
+    expect(await getSeed(), `GET ${seedKey} after the restore`).toBe('before');
     test.info().annotations.push({ type: 'restore', description: 'completed' });
     expect(restorePosts, 'restore POSTs in total').toBe(1);
   });
@@ -257,7 +277,7 @@ test.describe('Cluster > Backup', () => {
     expect(createdId, 'the create test made a backup').not.toBeNull();
     const id = createdId!;
 
-    const row = backupRow(page, id);
+    const row = await findRow(page, id);
     await expect(row).toBeVisible();
     page.once('dialog', (d) => { void d.accept(); });
     await row.getByRole('button', { name: 'Delete' }).click();
