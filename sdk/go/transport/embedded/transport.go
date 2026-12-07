@@ -344,25 +344,25 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.PIV/ExportPIVCertificate": handlePIVExportCertificate,
 	"quicbaas.PIV/GeneratePIVCSR":       handlePIVGenerateCSR,
 
-	// TPMPolicy: Security().TPMPolicy(). The embedded node has no
-	// TPM-policy service, so every verb answers a typed Unimplemented.
-	"quicbaas.TPMPolicy/TPMPolicyCreate":          tpmPolicyRefusal("TPMPolicyCreate"),
-	"quicbaas.TPMPolicy/TPMPolicyGet":             tpmPolicyRefusal("TPMPolicyGet"),
-	"quicbaas.TPMPolicy/TPMPolicyList":            tpmPolicyRefusal("TPMPolicyList"),
-	"quicbaas.TPMPolicy/TPMPolicyUpdate":          tpmPolicyRefusal("TPMPolicyUpdate"),
-	"quicbaas.TPMPolicy/TPMPolicyRevoke":          tpmPolicyRefusal("TPMPolicyRevoke"),
-	"quicbaas.TPMPolicy/TPMPolicyVerify":          tpmPolicyRefusal("TPMPolicyVerify"),
-	"quicbaas.TPMPolicy/TPMPolicyDelete":          tpmPolicyRefusal("TPMPolicyDelete"),
-	"quicbaas.TPMPolicy/TPMPolicyObjects":         tpmPolicyRefusal("TPMPolicyObjects"),
-	"quicbaas.TPMPolicy/TPMPolicySetAutoUnseal":   tpmPolicyRefusal("TPMPolicySetAutoUnseal"),
-	"quicbaas.TPMPolicy/TPMPolicySetDescription":  tpmPolicyRefusal("TPMPolicySetDescription"),
-	"quicbaas.TPMPolicy/TPMObjectPolicy":          tpmPolicyRefusal("TPMObjectPolicy"),
-	"quicbaas.TPMPolicy/TPMPolicyRotateAuthority": tpmPolicyRefusal("TPMPolicyRotateAuthority"),
-	"quicbaas.TPMPolicy/GetTenantTPMMode":         tpmPolicyRefusal("GetTenantTPMMode"),
-	"quicbaas.TPMPolicy/SetTenantTPMMode":         tpmPolicyRefusal("SetTenantTPMMode"),
-	"quicbaas.TPMPolicy/TenantVTPMStatus":         tpmPolicyRefusal("TenantVTPMStatus"),
-	"quicbaas.TPMPolicy/TenantVTPMStart":          tpmPolicyRefusal("TenantVTPMStart"),
-	"quicbaas.TPMPolicy/TenantVTPMStop":           tpmPolicyRefusal("TenantVTPMStop"),
+	// TPMPolicy: Security().TPMPolicy(), answered by the go-xkms
+	// TPMPolicyService the node composes.
+	"quicbaas.TPMPolicy/TPMPolicyCreate":          tpmPolicyHandler("TPMPolicyCreate"),
+	"quicbaas.TPMPolicy/TPMPolicyGet":             tpmPolicyHandler("TPMPolicyGet"),
+	"quicbaas.TPMPolicy/TPMPolicyList":            tpmPolicyHandler("TPMPolicyList"),
+	"quicbaas.TPMPolicy/TPMPolicyUpdate":          tpmPolicyHandler("TPMPolicyUpdate"),
+	"quicbaas.TPMPolicy/TPMPolicyRevoke":          tpmPolicyHandler("TPMPolicyRevoke"),
+	"quicbaas.TPMPolicy/TPMPolicyVerify":          tpmPolicyHandler("TPMPolicyVerify"),
+	"quicbaas.TPMPolicy/TPMPolicyDelete":          tpmPolicyHandler("TPMPolicyDelete"),
+	"quicbaas.TPMPolicy/TPMPolicyObjects":         tpmPolicyHandler("TPMPolicyObjects"),
+	"quicbaas.TPMPolicy/TPMPolicySetAutoUnseal":   tpmPolicyHandler("TPMPolicySetAutoUnseal"),
+	"quicbaas.TPMPolicy/TPMPolicySetDescription":  tpmPolicyHandler("TPMPolicySetDescription"),
+	"quicbaas.TPMPolicy/TPMObjectPolicy":          tpmPolicyHandler("TPMObjectPolicy"),
+	"quicbaas.TPMPolicy/TPMPolicyRotateAuthority": tpmPolicyHandler("TPMPolicyRotateAuthority"),
+	"quicbaas.TPMPolicy/GetTenantTPMMode":         tpmPolicyHandler("GetTenantTPMMode"),
+	"quicbaas.TPMPolicy/SetTenantTPMMode":         tpmPolicyHandler("SetTenantTPMMode"),
+	"quicbaas.TPMPolicy/TenantVTPMStatus":         tpmPolicyHandler("TenantVTPMStatus"),
+	"quicbaas.TPMPolicy/TenantVTPMStart":          tpmPolicyHandler("TenantVTPMStart"),
+	"quicbaas.TPMPolicy/TenantVTPMStop":           tpmPolicyHandler("TenantVTPMStop"),
 
 	// FIDO2: the tenant-scoped WebAuthn ceremony surface
 	// (Security().Auth().FIDO2()), xkms wire types verbatim; the tenant
