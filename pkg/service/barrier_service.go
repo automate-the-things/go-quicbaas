@@ -65,35 +65,17 @@ type BarrierServicer interface {
 
 	// BarrierInitializeShamir initialises the barrier with Shamir secret
 	// sharing and returns the generated shares.
-	BarrierInitializeShamir(ctx context.Context, secret []byte, threshold, total int) (*ShamirInitInfo, error)
-
-	// BarrierUnsealWithShare submits a single Shamir share toward the unseal
-	// quorum.
-	BarrierUnsealWithShare(ctx context.Context, share string) (*UnsealShareProgress, error)
-
-	// BarrierUnsealWithShares unseals the barrier using a complete set of
-	// Shamir shares in a single call.
-	BarrierUnsealWithShares(ctx context.Context, shares []string) error
-
-	// BarrierRekey generates new Shamir shares for the existing root key.
-	BarrierRekey(ctx context.Context, threshold, total int) (*ShamirInitInfo, error)
+	BarrierInitializeShamir(ctx context.Context, threshold, total int) (*ShamirInitInfo, error)
 
 	// BarrierGenerateRecoveryKeys generates recovery shares for disaster
 	// recovery.
-	BarrierGenerateRecoveryKeys(ctx context.Context, threshold, total int) (*RecoveryKeysInfo, error)
-
-	// BarrierRecoverWithKeys unseals the barrier using recovery shares.
-	BarrierRecoverWithKeys(ctx context.Context, keys []string) error
+	BarrierGenerateRecoveryKeys(ctx context.Context, threshold int) (*RecoveryKeysInfo, error)
 
 	// BarrierDeleteRecoveryKeys removes recovery key metadata.
 	BarrierDeleteRecoveryKeys(ctx context.Context) error
 
 	// BarrierHasRecoveryKeys reports whether recovery key metadata exists.
 	BarrierHasRecoveryKeys(ctx context.Context) (bool, error)
-
-	// BarrierGenerateRootToken creates a new root token by proving knowledge
-	// of the master key through Shamir shares.
-	BarrierGenerateRootToken(ctx context.Context, shares []string) (*RootTokenInfo, error)
 
 	// EnableEncryption migrates a barrier from none-strategy to a keyed
 	// strategy in place. An empty tenantID targets the system barrier;
@@ -135,18 +117,6 @@ type ShamirInitInfo struct {
 	ShareCount int
 }
 
-// UnsealShareProgress reports the current state of quorum-based unsealing.
-type UnsealShareProgress struct {
-	// Required is the minimum number of shares needed to unseal.
-	Required int
-
-	// Submitted is the number of shares provided so far.
-	Submitted int
-
-	// Complete is true when the quorum threshold has been met.
-	Complete bool
-}
-
 // RecoveryKeysInfo contains the output of recovery key generation. Recovery
 // share material is never present here; recovery officers retrieve their
 // shares via the qrdb recovery share-claim flow.
@@ -159,15 +129,6 @@ type RecoveryKeysInfo struct {
 
 	// ShareCount is the number of recovery shares successfully sealed to officer enclaves.
 	ShareCount int
-}
-
-// RootTokenInfo represents a generated root token.
-type RootTokenInfo struct {
-	// Token is the hex-encoded root token value.
-	Token string
-
-	// CreatedAt records when the token was generated.
-	CreatedAt time.Time
 }
 
 // BarrierServiceMissingError signals that the barrier facade was constructed
@@ -340,12 +301,11 @@ func VerifyBarrierSealSOPIN(backend qrdbsdk.PINBackend, soPIN []byte) error {
 }
 
 // BarrierInitializeShamir initialises the barrier with Shamir secret sharing.
-func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, secret []byte, threshold, total int) (*ShamirInitInfo, error) {
+func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, threshold, total int) (*ShamirInitInfo, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
 	resp, err := s.client.BarrierInitializeShamir(ctx, &transport.BarrierInitializeShamirRequest{
-		Secret:      secret,
 		Threshold:   threshold,
 		TotalShares: total,
 	})
@@ -359,57 +319,13 @@ func (s *BarrierService) BarrierInitializeShamir(ctx context.Context, secret []b
 	}, nil
 }
 
-// BarrierUnsealWithShare submits a single Shamir share.
-func (s *BarrierService) BarrierUnsealWithShare(ctx context.Context, share string) (*UnsealShareProgress, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierUnsealWithShare(ctx, &transport.BarrierUnsealShareRequest{Share: share})
-	if err != nil {
-		return nil, err
-	}
-	return &UnsealShareProgress{
-		Required:  resp.Required,
-		Submitted: resp.Submitted,
-		Complete:  resp.Complete,
-	}, nil
-}
-
-// BarrierUnsealWithShares unseals the barrier using a complete set of shares.
-func (s *BarrierService) BarrierUnsealWithShares(ctx context.Context, shares []string) error {
-	if s.client == nil {
-		return &BarrierServiceMissingError{}
-	}
-	return s.client.BarrierUnsealWithShares(ctx, &transport.BarrierUnsealSharesRequest{Shares: shares})
-}
-
-// BarrierRekey generates new Shamir shares for the existing root key.
-func (s *BarrierService) BarrierRekey(ctx context.Context, threshold, total int) (*ShamirInitInfo, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierRekey(ctx, &transport.BarrierRekeyRequest{
-		Threshold: threshold,
-		Total:     total,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &ShamirInitInfo{
-		Threshold:   resp.Threshold,
-		TotalShares: resp.TotalShares,
-		ShareCount:  resp.ShareCount,
-	}, nil
-}
-
 // BarrierGenerateRecoveryKeys generates recovery shares.
-func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, threshold, total int) (*RecoveryKeysInfo, error) {
+func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, threshold int) (*RecoveryKeysInfo, error) {
 	if s.client == nil {
 		return nil, &BarrierServiceMissingError{}
 	}
 	resp, err := s.client.BarrierGenerateRecoveryKeys(ctx, &transport.BarrierGenerateRecoveryKeysRequest{
 		Threshold: threshold,
-		Total:     total,
 	})
 	if err != nil {
 		return nil, err
@@ -419,14 +335,6 @@ func (s *BarrierService) BarrierGenerateRecoveryKeys(ctx context.Context, thresh
 		Total:      resp.Total,
 		ShareCount: resp.ShareCount,
 	}, nil
-}
-
-// BarrierRecoverWithKeys unseals the barrier using recovery shares.
-func (s *BarrierService) BarrierRecoverWithKeys(ctx context.Context, keys []string) error {
-	if s.client == nil {
-		return &BarrierServiceMissingError{}
-	}
-	return s.client.BarrierRecoverWithKeys(ctx, &transport.BarrierRecoverWithKeysRequest{Keys: keys})
 }
 
 // BarrierDeleteRecoveryKeys removes recovery key metadata.
@@ -447,24 +355,6 @@ func (s *BarrierService) BarrierHasRecoveryKeys(ctx context.Context) (bool, erro
 		return false, err
 	}
 	return resp.HasKeys, nil
-}
-
-// BarrierGenerateRootToken creates a new root token from Shamir shares.
-func (s *BarrierService) BarrierGenerateRootToken(ctx context.Context, shares []string) (*RootTokenInfo, error) {
-	if s.client == nil {
-		return nil, &BarrierServiceMissingError{}
-	}
-	resp, err := s.client.BarrierGenerateRootToken(ctx, &transport.BarrierGenerateRootTokenRequest{Shares: shares})
-	if err != nil {
-		return nil, err
-	}
-	info := &RootTokenInfo{Token: resp.Token}
-	if resp.CreatedAt != "" {
-		if t, parseErr := time.Parse(time.RFC3339, resp.CreatedAt); parseErr == nil {
-			info.CreatedAt = t
-		}
-	}
-	return info, nil
 }
 
 // SetMigrator installs the EncryptionMigrator used by EnableEncryption.
