@@ -142,6 +142,61 @@ func TestJITRefusedLink_KeepsUserLinkedByConcurrentLogin(t *testing.T) {
 	assert.Equal(t, user.ID, winner.UserID)
 }
 
+// A JIT-provisioned user stays pending until its own link is written, and a
+// pending user is no link target, so no other login can link a user the JIT
+// login may still remove.
+func TestJITProvisioning_PendingUntilLinked(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("pending user is refused as a link target", func(t *testing.T) {
+		pending := User{ID: 42, TenantID: "acme", Email: "alice@acme.com", Lifecycle: LifecyclePending}
+		err := testLinkGuard(plainLinkDirectory(&pending), NewMemoryMFAStorage(), stubLinkLister{}).CheckLinkTarget(ctx, "acme", &pending)
+		var refusal *linkTargetRefusalError
+		require.ErrorAs(t, err, &refusal)
+		assert.Equal(t, linkRefusalUnresolvable, refusal.Reason)
+
+		active := pending
+		active.Lifecycle = LifecycleActive
+		require.NoError(t, testLinkGuard(plainLinkDirectory(&active), NewMemoryMFAStorage(), stubLinkLister{}).CheckLinkTarget(ctx, "acme", &active))
+	})
+
+	t.Run("completed JIT login leaves the user active", func(t *testing.T) {
+		providers := NewMemoryProviderStorage()
+		links := &hookedLinkStore{MemoryFederationStorage: NewMemoryFederationStorage()}
+		manager, identityStore, _ := newKeyTestManager(t, providers, links)
+
+		provider := createTestProvider("tenant1", "okta")
+		provider.ApplyDefaults()
+		provider.ID = "provider-jit"
+		provider.AutoProvision = true
+		provider.AllowLinking = false
+		loaded := persistTestProvider(t, providers, provider)
+
+		var atLinkWrite Lifecycle
+		var hookErr error
+		links.beforeCreate = func() {
+			user, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+			if err != nil {
+				hookErr = err
+				return
+			}
+			atLinkWrite = user.Lifecycle
+		}
+
+		claims := map[string]interface{}{"sub": "jit-user", "email": "jit@example.com", "email_verified": true}
+		state := &FederationCallbackState{Nonce: "n", ProviderID: loaded.ID, TenantID: "tenant1"}
+		res, err := manager.processAuthentication(ctx, loaded, claims, state)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.NoError(t, hookErr)
+		assert.Equal(t, LifecyclePending, atLinkWrite, "the user is pending while its link is written")
+
+		user, err := identityStore.GetUserByEmail(ctx, "tenant1", "jit@example.com")
+		require.NoError(t, err)
+		assert.Equal(t, LifecycleActive, user.Lifecycle, "the linked user is active")
+	})
+}
+
 // TestJITUserIndexWriteFails_RollbackLeavesNoLinkAndRetrySucceeds pins that a
 // JIT login whose link write fails at its last step (the user index, after
 // the record and the external index are written) leaves neither the user nor
