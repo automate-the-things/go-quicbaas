@@ -57,6 +57,15 @@ func (f *fakeRBACClient) ListPermissions(ctx context.Context, identity *qrdbtran
 	return out, nil
 }
 
+// ListOwnPermissions resolves the caller from the request, which this fake
+// does not model; no test in this package reaches it.
+func (f *fakeRBACClient) ListOwnPermissions(context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return nil, nil
+}
+
 // fakePermissionResolver hands a fixed RBAC client (or nil) to the token
 // service, mirroring the late-bound serverPermissionResolver seam.
 type fakePermissionResolver struct {

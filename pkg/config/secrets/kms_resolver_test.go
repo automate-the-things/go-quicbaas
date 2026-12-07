@@ -110,7 +110,7 @@ func TestLocalKMSResolver_WipesPlaintextBuffer(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Resolve: %v", err)
 				}
-				if err := sv.WithBytes(func(b []byte) error {
+				if err := sv.WithBytes(context.Background(), func(b []byte) error {
 					if string(b) != plaintext {
 						t.Errorf("sealed value = %q, want the secret", b)
 					}
