@@ -50,7 +50,7 @@ func newUnlinkFixture(t *testing.T, deny bool) (*crossUserFixture, *unlinkRecord
 
 // asUnlinkTenantAdmin authenticates req as a tenant-admin service token (no
 // bound user, so never the account the URL names) whose authorizer grants
-// tenants:create, so a handler test reaches the code behind UnlinkAccount's
+// tenants:delete, so a handler test reaches the code behind UnlinkAccount's
 // cross-user gate without a caller-account lookup.
 func asUnlinkTenantAdmin(h *IAMHandler, req *http.Request) *http.Request {
 	req = asTenantAdmin(h, req)
@@ -71,17 +71,17 @@ func unlinkRequest(f *crossUserFixture, userID string) *http.Request {
 	return req
 }
 
-func TestUnlinkAccount_CrossUserWithoutTenantsCreateIsForbidden(t *testing.T) {
+func TestUnlinkAccount_CrossUserWithoutTenantsDeleteIsForbidden(t *testing.T) {
 	f, fed := newUnlinkFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.UnlinkAccount(w, unlinkRequest(f, crossUserTargetID))
 
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
 	assert.Zero(t, fed.unlinked, "UnlinkAccount must not run for a refused caller")
-	requireDecision(t, f, "tenants", "create")
+	requireDecision(t, f, "tenants", "delete")
 }
 
-func TestUnlinkAccount_CrossUserWithTenantsCreatePasses(t *testing.T) {
+func TestUnlinkAccount_CrossUserWithTenantsDeletePasses(t *testing.T) {
 	f, fed := newUnlinkFixture(t, false)
 	w := httptest.NewRecorder()
 	f.handler.UnlinkAccount(w, unlinkRequest(f, crossUserTargetID))
@@ -90,7 +90,7 @@ func TestUnlinkAccount_CrossUserWithTenantsCreatePasses(t *testing.T) {
 	assert.Equal(t, 1, fed.unlinked)
 }
 
-func TestUnlinkAccount_SelfPassesWithoutTenantsCreate(t *testing.T) {
+func TestUnlinkAccount_SelfPassesWithoutTenantsDelete(t *testing.T) {
 	f, fed := newUnlinkFixture(t, true)
 	w := httptest.NewRecorder()
 	f.handler.UnlinkAccount(w, unlinkRequest(f, selfUserID()))
