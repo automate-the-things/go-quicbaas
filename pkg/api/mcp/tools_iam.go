@@ -1649,13 +1649,14 @@ func (r *ToolRegistry) executeIAMUserUpdate(ctx context.Context, args map[string
 //   - authorization attributes are a role assignment (roles:assign);
 //   - a lifecycle change to active enables the user (users:enable), and any
 //     other lifecycle state disables it (users:disable);
-//   - an email or auth_methods change, even an empty auth_methods list,
-//     rebinds how the user signs in, a credential change that asks the
-//     tenant-admin grant (tenants:create). MCP has no verified-self
-//     exemption, as gRPC has none: the tool names the user by a
-//     caller-supplied ID.
+//   - an email, username or auth_methods change, even an empty auth_methods
+//     list, rebinds how the user signs in (the username is the
+//     password-login handle and a caller-resolution key), a credential
+//     change that asks the tenant-admin grant (tenants:create). MCP has no
+//     verified-self exemption, as gRPC has none: the tool names the user by
+//     a caller-supplied ID.
 func (r *ToolRegistry) authorizeUserUpdateArguments(ctx context.Context, req *service.IAMUpdateUserRequest) error {
-	if req.Email != nil || req.AuthMethods != nil {
+	if req.Email != nil || req.Username != nil || req.AuthMethods != nil {
 		if err := r.authorizeUserWrite(ctx, req.TenantID, "tenants", "create"); err != nil {
 			return err
 		}
