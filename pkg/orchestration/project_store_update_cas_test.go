@@ -305,6 +305,181 @@ func TestProjectStore_ConcurrentRenameToOneNameKeepsTheWinnersReservation(t *tes
 	}
 }
 
+// renameBeforeSwapKV runs another node's rename of the same project to the
+// same name after this node has reserved the name and before its record swap:
+// the reverse order of renameBeforeReserveKV.
+type renameBeforeSwapKV struct {
+	qrdbsdk.AtomicKVStore
+
+	t         *testing.T
+	newName   string
+	recordKey string
+	other     *projectStore
+	projectID string
+
+	mu        sync.Mutex
+	renamed   bool
+	otherErr  error
+	otherRead bool
+}
+
+func (k *renameBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.mu.Lock()
+	first := key == k.recordKey && !k.renamed
+	k.renamed = k.renamed || first
+	k.mu.Unlock()
+	if first {
+		read, err := k.other.Get(ctx, settleTenant, k.projectID)
+		if err != nil {
+			k.t.Errorf("second node Get: %v", err)
+		} else {
+			k.otherRead = true
+			read.Name = k.newName
+			k.otherErr = k.other.Update(ctx, read)
+		}
+	}
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// Two nodes rename one project to the same new name, and the second node's
+// rename runs after the first has reserved the name but before its swap. The
+// second finds the first call's pending hold and refuses without swapping, so
+// it can neither land a rename nor delete the first call's reservation; the
+// first lands and commits the name.
+func TestProjectStore_RenameRacingTheSameRenameAfterItsReservationKeepsTheNameHeld(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	other, project := newSettleProjectStore(t, inner)
+	recordKey, err := projectRecordKey(settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("projectRecordKey: %v", err)
+	}
+	const newName = "renamed-by-both-nodes"
+	nameKey, err := projectNameIndexKey(settleTenant, newName)
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+	racing := &renameBeforeSwapKV{
+		AtomicKVStore: inner,
+		t:             t,
+		newName:       newName,
+		recordKey:     recordKey,
+		other:         other,
+		projectID:     project.ID,
+	}
+	store, ok := NewProjectStore(racing).(*projectStore)
+	if !ok {
+		t.Fatal("NewProjectStore returned an unexpected type")
+	}
+
+	read, err := store.Get(ctx, settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	renamed := *read
+	renamed.Name = newName
+	if err := store.Update(ctx, &renamed); err != nil {
+		t.Fatalf("rename racing the same rename on another node: %v", err)
+	}
+	if !racing.otherRead {
+		t.Fatal("the second node never attempted the rename")
+	}
+	var storeErr *ProjectStoreError
+	if !errors.As(racing.otherErr, &storeErr) {
+		t.Fatalf("second node rename = %v, want ProjectStoreError", racing.otherErr)
+	}
+
+	held, err := inner.Get(ctx, nameKey)
+	if err != nil || string(held) != project.ID {
+		t.Fatalf("name index for %q = %q (err %v), want it held by %q", newName, held, err, project.ID)
+	}
+	byName, err := other.GetByName(ctx, settleTenant, newName)
+	if err != nil {
+		t.Fatalf("GetByName(%q): %v", newName, err)
+	}
+	if byName.ID != project.ID {
+		t.Fatalf("GetByName(%q) = %q, want %q", newName, byName.ID, project.ID)
+	}
+	intruder := newTestProject("proj-intruder", settleTenant, newName)
+	err = other.Create(ctx, intruder)
+	var exists *ProjectAlreadyExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("Create of a second project named %q = %v, want ProjectAlreadyExistsError", newName, err)
+	}
+}
+
+// A rename that crashed after its record swap landed leaves its pending hold
+// at the new name. The record carries the name, so GetByName answers it, and
+// the next rename releases the hold like a committed entry.
+func TestProjectStore_PendingNameHoldOfALandedRenameIsResolvedAndReleased(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	store, project := newSettleProjectStore(t, inner)
+	recordKey, err := projectRecordKey(settleTenant, project.ID)
+	if err != nil {
+		t.Fatalf("projectRecordKey: %v", err)
+	}
+	const crashedName, nextName = "crashed-rename", "after-crash"
+	crashedKey, err := projectNameIndexKey(settleTenant, crashedName)
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+
+	landed := *project
+	landed.Name = crashedName
+	data, perr := marshalProject(&landed)
+	if perr != nil {
+		t.Fatalf("marshalProject: %v", perr)
+	}
+	if err := inner.Put(ctx, recordKey, data); err != nil {
+		t.Fatalf("write landed record: %v", err)
+	}
+	if err := inner.Put(ctx, crashedKey, []byte(pendingNameHold(project.ID, "crashed"))); err != nil {
+		t.Fatalf("write pending hold: %v", err)
+	}
+
+	byName, err := store.GetByName(ctx, settleTenant, crashedName)
+	if err != nil {
+		t.Fatalf("GetByName(%q): %v", crashedName, err)
+	}
+	if byName.ID != project.ID {
+		t.Fatalf("GetByName(%q) = %q, want %q", crashedName, byName.ID, project.ID)
+	}
+
+	next := *byName
+	next.Name = nextName
+	if err := store.Update(ctx, &next); err != nil {
+		t.Fatalf("rename away from a pending hold: %v", err)
+	}
+	if held, err := inner.Get(ctx, crashedKey); err == nil && held != nil {
+		t.Fatalf("name index for %q = %q after the rename, want it released", crashedName, held)
+	}
+	if err := store.Create(ctx, newTestProject("proj-reuse", settleTenant, crashedName)); err != nil {
+		t.Fatalf("Create of a project named %q after release: %v", crashedName, err)
+	}
+}
+
+// A pending hold whose project does not carry the name is a rename that has
+// not landed (or never will): GetByName does not answer it.
+func TestProjectStore_PendingNameHoldOfAnUnlandedRenameIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	inner := guardedMemoryKV(t)
+	store, project := newSettleProjectStore(t, inner)
+	const pendingName = "not-landed"
+	pendingKey, err := projectNameIndexKey(settleTenant, pendingName)
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+	if err := inner.Put(ctx, pendingKey, []byte(pendingNameHold(project.ID, "in-flight"))); err != nil {
+		t.Fatalf("write pending hold: %v", err)
+	}
+	_, err = store.GetByName(ctx, settleTenant, pendingName)
+	var notFound *ProjectStoreNotFoundError
+	if !errors.As(err, &notFound) {
+		t.Fatalf("GetByName(%q) = %v, want ProjectStoreNotFoundError", pendingName, err)
+	}
+}
+
 // noSwapProjectKV guards a create and a delete but has no CompareAndSwap, so a
 // project store over it can create projects and decide names, yet cannot
 // guard an update's record write.
