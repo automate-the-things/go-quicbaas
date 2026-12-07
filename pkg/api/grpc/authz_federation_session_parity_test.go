@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -129,16 +130,24 @@ func federationSessionRequest(method string) interface{} {
 func TestFederationProviderGRPCLinkingNeedsPermission(t *testing.T) {
 	assert.Equal(t, string(permission.FederationLinkingManage),
 		federationLinkingPermission.resource+":"+federationLinkingPermission.action)
-	cases := map[string]interface{}{
-		"/quicbaas.iam.v1.FederationService/CreateProvider": &iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true},
-		"/quicbaas.iam.v1.FederationService/UpdateProvider": &iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true},
+	// Each method's own grant comes from pkg/authzmap, so the only check
+	// left to refuse a linking request is federation_linking:manage.
+	cases := map[string]struct {
+		req interface{}
+		op  authzmap.Operation
+	}{
+		"/quicbaas.iam.v1.FederationService/CreateProvider": {&iampb.CreateProviderRequest{TenantId: "t1", AllowLinking: true}, authzmap.ProviderCreate},
+		"/quicbaas.iam.v1.FederationService/UpdateProvider": {&iampb.UpdateProviderRequest{TenantId: "t1", AllowLinking: true}, authzmap.ProviderUpdate},
 	}
-	for method, req := range cases {
+	for method, tc := range cases {
 		info := &grpc.UnaryServerInfo{FullMethod: method}
+		req := tc.req
+		methodGrant, ok := authzmap.For(tc.op)
+		require.True(t, ok, "authzmap has no permission for %s", tc.op)
 		t.Run(method+"/method_grant_only", func(t *testing.T) {
 			authorizer := &fakeValidatorAuthorizer{
 				token:       "good",
-				grantedPerm: "tenants:create",
+				grantedPerm: methodGrant.String(),
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"},
 			}
 			called := false
