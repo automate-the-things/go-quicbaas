@@ -23,7 +23,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 
 	"crypto/sha256"
 	"errors"
@@ -311,48 +311,19 @@ func newBytesReadCloser(data []byte) io.ReadCloser {
 	return &bytesReadCloser{Reader: bytes.NewReader(data)}
 }
 
-// mockStorage implements common.Storage for testing.
+// mockStorage implements objectstore.Store for testing.
 type mockStorage struct {
-	mu       sync.Mutex
-	data     map[string][]byte
-	policies []common.LifecyclePolicy
+	mu   sync.Mutex
+	data map[string][]byte
 }
 
 func newMockStorage() *mockStorage {
 	return &mockStorage{
-		data:     make(map[string][]byte),
-		policies: make([]common.LifecyclePolicy, 0),
+		data: make(map[string][]byte),
 	}
 }
 
 // LifecycleManager methods
-func (s *mockStorage) AddPolicy(policy common.LifecyclePolicy) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.policies = append(s.policies, policy)
-	return nil
-}
-
-func (s *mockStorage) RemovePolicy(id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, p := range s.policies {
-		if p.ID == id {
-			s.policies = append(s.policies[:i], s.policies[i+1:]...)
-			return nil
-		}
-	}
-	return nil
-}
-
-func (s *mockStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	result := make([]common.LifecyclePolicy, len(s.policies))
-	copy(result, s.policies)
-	return result, nil
-}
-
 // Configure sets up the backend with the necessary credentials and settings.
 func (s *mockStorage) Configure(settings map[string]string) error {
 	return nil
@@ -373,10 +344,6 @@ func (s *mockStorage) PutWithContext(ctx context.Context, key string, data io.Re
 	return s.Put(key, data)
 }
 
-func (s *mockStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return s.Put(key, data)
-}
-
 func (s *mockStorage) Get(key string) (io.ReadCloser, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -389,24 +356,6 @@ func (s *mockStorage) Get(key string) (io.ReadCloser, error) {
 
 func (s *mockStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	return s.Get(key)
-}
-
-func (s *mockStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.data[key]; !ok {
-		return nil, NewEntryNotFoundError(key)
-	}
-	return &common.Metadata{}, nil
-}
-
-func (s *mockStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, ok := s.data[key]; !ok {
-		return NewEntryNotFoundError(key)
-	}
-	return nil
 }
 
 func (s *mockStorage) Delete(key string) error {
@@ -441,26 +390,6 @@ func (s *mockStorage) ListWithContext(ctx context.Context, prefix string) ([]str
 	return s.List(prefix)
 }
 
-func (s *mockStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	_, err := s.List("")
-	if err != nil {
-		return nil, err
-	}
-	return &common.ListResult{
-		Objects: make([]*common.ObjectInfo, 0),
-	}, nil
-}
-
-func (s *mockStorage) Archive(key string, destination common.Archiver) error {
-	s.mu.Lock()
-	val, ok := s.data[key]
-	s.mu.Unlock()
-	if !ok {
-		return NewEntryNotFoundError(key)
-	}
-	return destination.Put(key, bytes.NewReader(val))
-}
-
 // putRaw is a helper to directly set byte data (for test setup).
 func (s *mockStorage) putRaw(key string, data []byte) {
 	s.mu.Lock()
@@ -471,17 +400,17 @@ func (s *mockStorage) putRaw(key string, data []byte) {
 // mockBackendManager implements BackendManager for testing.
 type mockBackendManager struct {
 	mu       sync.Mutex
-	backends map[string]common.Storage
+	backends map[string]objectstore.Store
 	closed   bool
 }
 
 func newMockBackendManager() *mockBackendManager {
 	return &mockBackendManager{
-		backends: make(map[string]common.Storage),
+		backends: make(map[string]objectstore.Store),
 	}
 }
 
-func (m *mockBackendManager) GetBackend(name string) (common.Storage, error) {
+func (m *mockBackendManager) GetBackend(name string) (objectstore.Store, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -522,7 +451,7 @@ func (m *mockBackendManager) UnregisterBackend(name string) error {
 	return nil
 }
 
-func (m *mockBackendManager) SelectBackend(criteria *SelectionCriteria) (string, common.Storage, error) {
+func (m *mockBackendManager) SelectBackend(criteria *SelectionCriteria) (string, objectstore.Store, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for name, backend := range m.backends {
@@ -546,7 +475,7 @@ func (m *mockBackendManager) Close() error {
 	return nil
 }
 
-func (m *mockBackendManager) addBackend(name string, storage common.Storage) {
+func (m *mockBackendManager) addBackend(name string, storage objectstore.Store) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.backends[name] = storage
@@ -2959,7 +2888,7 @@ type mockBackendManagerWithError struct {
 	getBackendErr error
 }
 
-func (m *mockBackendManagerWithError) GetBackend(name string) (common.Storage, error) {
+func (m *mockBackendManagerWithError) GetBackend(name string) (objectstore.Store, error) {
 	if m.getBackendErr != nil {
 		return nil, m.getBackendErr
 	}
@@ -3606,7 +3535,7 @@ func (s *mismatchStorage) PutWithContext(ctx context.Context, key string, reader
 	return nil
 }
 
-// Stub implementations for common.Storage interface
+// Stub implementations for objectstore.Store interface
 func (s *mismatchStorage) Get(key string) (io.ReadCloser, error) {
 	return s.GetWithContext(context.Background(), key)
 }
@@ -3625,22 +3554,7 @@ func (s *mismatchStorage) SizeWithContext(ctx context.Context, key string) (int6
 	return 0, nil
 }
 func (s *mismatchStorage) Configure(settings map[string]string) error { return nil }
-func (s *mismatchStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	return s.PutWithContext(ctx, key, data)
-}
-func (s *mismatchStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	return nil, nil
-}
-func (s *mismatchStorage) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return nil
-}
-func (s *mismatchStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	return nil, nil
-}
-func (s *mismatchStorage) Archive(key string, destination common.Archiver) error { return nil }
-func (s *mismatchStorage) AddPolicy(policy common.LifecyclePolicy) error         { return nil }
-func (s *mismatchStorage) RemovePolicy(id string) error                          { return nil }
-func (s *mismatchStorage) GetPolicies() ([]common.LifecyclePolicy, error)        { return nil, nil }
+func (s *mismatchStorage) RemovePolicy(id string) error               { return nil }
 
 // TestReencryptLocation_BackendNotFound tests reencryptLocation when backend is not found.
 func TestReencryptLocation_BackendNotFound(t *testing.T) {
