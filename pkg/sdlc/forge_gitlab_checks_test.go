@@ -554,6 +554,10 @@ func gitlabGateDecision(t *testing.T, backend *GitLabBackend, policy ReviewPolic
 		PullRequestState: PullRequestOpen,
 		HeadSHA:          gitlabHeadSHA,
 		Checks:           checkRecordsFor(runs, gitlabHeadSHA, time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)),
+		// The agent opened the merge request, as the fake forge reports for
+		// a seeded pull request: the gate counts no approval for an opener
+		// it does not know.
+		AuthorLogin: "quicbaas-agent",
 	}
 	for _, review := range reviews {
 		if record, ok := reviewRecordFor(review, policy, 1); ok {
