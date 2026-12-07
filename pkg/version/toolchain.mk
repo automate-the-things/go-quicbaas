@@ -3,36 +3,49 @@
 # The Go toolchain the projects this factory builds pin in their go.mod.
 GO_VERSION := 1.27.4
 
-# golangci-lint pin.
+# golangci-lint pin. Held at v2.14.0: v2.15.0's errcheck reports discarded
+# error-channel receives the tree has not been swept for; bump with that sweep.
 GOLANGCI_VERSION := v2.14.0
+GOLANGCI_HELD_RELEASE := v2.15.0
 # gosec pin; an unpinned gosec changes findings without a commit.
+# Held at v2.29.0: v2.30.0 loads a package as its absolute file paths, and
+# golang.org/x/tools/go/packages splits a pattern list over 16383 bytes into
+# chunks it type-checks apart, so pkg/orchestration (236 files) fails with
+# "undefined" errors and `make gosec` exits 2. Bump past the release that fixes it;
+# the currency check accepts the pin only while v2.30.0 is gosec's latest release.
 GOSEC_VERSION := v2.29.0
+GOSEC_HELD_RELEASE := v2.30.0
 # Pins the tool; govulncheck fetches its database at run time.
-GOVULNCHECK_VERSION := v1.8.0
+GOVULNCHECK_VERSION := v1.10.0
 # Serena, the semantic code-retrieval MCP server, and gopls, the Go language server it drives.
-SERENA_VERSION := v1.7.0
-GOPLS_VERSION := v0.23.0
+SERENA_VERSION := v2.1.0
+GOPLS_VERSION := v0.24.0
 # Dependency floors for the Go tools the worker image ships, so `trivy image` finds no fixable CVE in them.
-GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.41.0 golang.org/x/net@v0.62.0 golang.org/x/text@v0.43.0 golang.org/x/tools@v0.51.0 google.golang.org/grpc@v1.84.0
+GO_TOOL_DEPENDENCY_FLOORS := golang.org/x/mod@v0.43.0 golang.org/x/net@v0.63.0 golang.org/x/text@v0.44.0 golang.org/x/tools@v0.53.0 google.golang.org/grpc@v1.85.0
 # trivy, which `make security` ends with.
-TRIVY_VERSION := v0.76.2
-TRIVY_SHA256_X86_64 := bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
-TRIVY_SHA256_AARCH64 := ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+TRIVY_VERSION := v0.77.0
+TRIVY_SHA256_X86_64 := c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_AARCH64 := fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 # The devcontainer base image by multi-arch index digest; change it with GO_VERSION.
 GO_IMAGE_DIGEST := sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
 # Workflow linting: actionlint skips every SC rule without shellcheck; the shellcheck SHA-256s change with its version.
 ACTIONLINT_VERSION := v1.7.12
+# Held at v0.11.0: v0.12.0 adds SC2337 (grep -q in a pipe under pipefail), which
+# it reports in the CI-template run blocks of ci.yml and automerge.yml; bump with
+# the template release that fixes them. The currency check accepts the pin only
+# while v0.12.0 is shellcheck's latest release.
 SHELLCHECK_VERSION := v0.11.0
 SHELLCHECK_SHA256_X86_64 := 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_AARCH64 := 12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
+SHELLCHECK_HELD_RELEASE := v0.12.0
 # opencode, the ACP agent CLI the worker image carries; the SHA-256s of its release tarballs change with its version.
-OPENCODE_VERSION := v1.18.35
-OPENCODE_SHA256_X86_64 := c8f888b451f5494a18f858fffb0e0b68f4e4baa9c241761c5f206884f0fa640d
-OPENCODE_SHA256_AARCH64 := f7f2ba59ee8aa94d388f9696575a32d20e71c2ee48def9f80fc693a60fec6c72
+OPENCODE_VERSION := v2.4.4
+OPENCODE_SHA256_X86_64 := c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
+OPENCODE_SHA256_AARCH64 := dabc62db332545a43a8fa176fefd99294527ddf44d882772a6a9b527430a2e9a
 # gh, the GitHub CLI the worker image carries.
-GH_VERSION := v2.105.0
-GH_SHA256_X86_64 := 79e7ab5db738c48777b696e374f8b428f0647debfb424f44d2f426370407fe2f
-GH_SHA256_AARCH64 := b1278c75107423d818f1937fd92cafc9e5e9b606631568f68d7fb816f5885a02
+GH_VERSION := v2.106.1
+GH_SHA256_X86_64 := 1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+GH_SHA256_AARCH64 := b661012cb007e5bb27ddc95946c1a4280d266f93af0c99cae7623b7480b72024
 # protoc, so a project with .proto files regenerates code inside the worker image.
 PROTOC_VERSION := 36.2
 PROTOC_SHA256_X86_64 := 121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278
@@ -41,32 +54,32 @@ PROTOC_SHA256_AARCH64 := 8b8f18bd2b30346efbc698dd5a73dd7c805f3ef8380f6dfc95c768f
 PROTOC_GEN_GO_VERSION := v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
 # Dependency floors for Serena's Python tool environment, applied through `uv tool install --overrides`.
-SERENA_DEPENDENCY_FLOORS := urllib3>=2.8.0 filelock>=4.2.1 mcp>=1.30.0,<2
+SERENA_DEPENDENCY_FLOORS := filelock>=4.2.1
 
 # Node.js, for the claude and codex CLIs, the npm-built language servers and frontend builds.
-NODE_VERSION := v26.10.0
-NODE_SHA256_X86_64 := ca70e9e349de048b9522abb3adc05b3bd6f43c5ffd3ec57916c7da292f59f022
-NODE_SHA256_AARCH64 := 7a6353f63eb3d04765004b4adf172616243e4522434635cb1d26288658b04ab5
+NODE_VERSION := v26.14.0
+NODE_SHA256_X86_64 := 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+NODE_SHA256_AARCH64 := 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b
 NPM_VERSION := 12.2.3
 # Optional floors for packages npm bundles; empty when absent.
-UV_VERSION := 0.12.23
-UV_SHA256_X86_64 := 9167d72b3319674b6303c4cbe071854bba13ebdf3d76b1a7cbdc175471fb66d6
-UV_SHA256_AARCH64 := 6524bd338177ed50d035d39354e12545e993bbeba2ecbddf0480c5b3a81d313f
+UV_VERSION := 0.13.13
+UV_SHA256_X86_64 := f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+UV_SHA256_AARCH64 := 0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e
 
 # The language servers Serena drives, baked into the image.
 PYRIGHT_VERSION := 1.1.414
 TYPESCRIPT_VERSION := 6.0.3
-TYPESCRIPT_LANGUAGE_SERVER_VERSION := 6.0.1
+TYPESCRIPT_LANGUAGE_SERVER_VERSION := 6.1.0
 BASH_LANGUAGE_SERVER_VERSION := 5.8.1
-YAML_LANGUAGE_SERVER_VERSION := 1.24.0
+YAML_LANGUAGE_SERVER_VERSION := 2.0.0
 # Ruby's server, a gem installed against Debian's ruby.
 RUBY_LSP_VERSION := 0.26.11
 # Release binaries with each architecture's SHA-256; clangd has no aarch64 Linux build, so aarch64 uses Debian's clangd.
 CLANGD_VERSION := 23.1.0
 CLANGD_SHA256_X86_64 := e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd
-RUST_ANALYZER_VERSION := 2026-10-05
-RUST_ANALYZER_SHA256_X86_64 := 28070188df63b6f217768040781decc8db43bc9d29b126847acb365575b09bc9
-RUST_ANALYZER_SHA256_AARCH64 := 3974c863acbbd96ef2cc02a7aaa79123935b05f27ffe4fd393fc229522f75cb9
+RUST_ANALYZER_VERSION := 2026-11-30
+RUST_ANALYZER_SHA256_X86_64 := 15adb90cfe2abc96b96806de31f644e3230cc47e632c3da9af1912d0f53f1ba7
+RUST_ANALYZER_SHA256_AARCH64 := 963b8bbe50952e433ac93d9158050605b6453953aa8ad729d1b6d2930f644fc7
 MARKSMAN_VERSION := 2026-02-08
 MARKSMAN_SHA256_X86_64 := be5098e8213219269c47fc0d916a66fa31ce0602ec967475c722260aabf26087
 MARKSMAN_SHA256_AARCH64 := db8e124527f7f8048e3e6c91821b9c52ef173d92c01e47d221bf1337afd962fb

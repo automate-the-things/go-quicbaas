@@ -16,6 +16,7 @@ package prompts
 import (
 	"context"
 	"errors"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
@@ -92,25 +93,84 @@ func (s *Seeder) seedTenant(ctx context.Context, tenantID string) (*SeedReport, 
 	if tenantID == "" || tenantID == qrdbsdk.SystemTenantID {
 		return report, nil
 	}
-	for _, ref := range s.refs(tenantID) {
-		content, err := s.systemBody(ctx, ref)
-		if err == nil {
-			_, err = s.store.Save(ctx, ref, Change{
-				Stamp:        Stamp{Author: SeedAuthor, Note: seedNote},
-				Content:      content,
-				FollowParent: true,
-			})
+	refs := s.refs(tenantID)
+	// Seeding one prompt is several sequential store round trips (the system
+	// body, the conditional write, its audit event), so the prompts are seeded
+	// a few at a time: provisioning a tenant must not take the prompt count
+	// times the store latency.
+	created := make([]bool, len(refs))
+	failures := make([]error, len(refs))
+	var (
+		mu     sync.Mutex
+		failed bool
+		next   int
+		wg     sync.WaitGroup
+	)
+	take := func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failed || next >= len(refs) {
+			return 0, false
 		}
-		if errors.Is(err, ErrVersionConflict) {
-			// The tenant already holds this prompt.
-			continue
+		i := next
+		next++
+		return i, true
+	}
+	workers := min(seedConcurrency, len(refs))
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i, ok := take()
+				if !ok {
+					return
+				}
+				switch err := s.seedOne(ctx, refs[i]); {
+				case errors.Is(err, ErrVersionConflict):
+					// The tenant already holds this prompt.
+				case err != nil:
+					failures[i] = err
+					mu.Lock()
+					failed = true
+					mu.Unlock()
+				default:
+					created[i] = true
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for i, ref := range refs {
+		if created[i] {
+			report.Created = append(report.Created, ref)
 		}
+	}
+	for i, err := range failures {
 		if err != nil {
+			ref := refs[i]
 			return nil, s.undo(ctx, report.Created, &SeedError{TenantID: tenantID, Set: ref.Set, Prompt: ref.Name, Cause: err})
 		}
-		report.Created = append(report.Created, ref)
 	}
 	return report, nil
+}
+
+// seedConcurrency bounds how many prompts a tenant seed writes at once.
+const seedConcurrency = 8
+
+// seedOne writes one prompt's system body into the tenant, following its
+// parent.
+func (s *Seeder) seedOne(ctx context.Context, ref Ref) error {
+	content, err := s.systemBody(ctx, ref)
+	if err != nil {
+		return err
+	}
+	_, err = s.store.Save(ctx, ref, Change{
+		Stamp:        Stamp{Author: SeedAuthor, Note: seedNote},
+		Content:      content,
+		FollowParent: true,
+	})
+	return err
 }
 
 // systemBody is the body a tenant's copy starts from: the system record's,

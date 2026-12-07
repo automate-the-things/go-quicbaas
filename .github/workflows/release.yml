@@ -248,7 +248,7 @@ jobs:
             -e DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             -e GOARCH="${{ matrix.arch }}" \
             -e WITH_FIPS="${{ matrix.fips }}" \
-            golang:1.27-bookworm \
+            golang:${{ env.GO_VERSION }}-bookworm \
             bash /src/build.sh)
           docker cp . "$CID":/src
           docker start -a "$CID"
