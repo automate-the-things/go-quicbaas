@@ -19,29 +19,13 @@ import (
 // signed manifest, whose verified payload names the service; the other verbs
 // address one of the caller tenant's services by name.
 //
-//	GET    /api/v1/services                 list           services:read
 //	POST   /api/v1/services                 deploy         services:deploy
 //	PUT    /api/v1/services                 redeploy       services:deploy
-//	GET    /api/v1/services/{name}          get            services:read
 //	DELETE /api/v1/services/{name}          undeploy       services:deploy
 //	POST   /api/v1/services/{name}/start    start          services:control
 //	POST   /api/v1/services/{name}/stop     stop           services:control
 //	POST   /api/v1/services/{name}/resume   resume         services:control
 //	POST   /api/v1/services/{name}/restart  restart        services:control
-
-// HandleServicesList lists the caller tenant's services.
-func (s *Server) HandleServicesList(w http.ResponseWriter, r *http.Request) {
-	svc, ok := s.servicesService(w, r)
-	if !ok {
-		return
-	}
-	resp, err := svc.List(r.Context())
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-	RespondJSON(w, r, http.StatusOK, resp)
-}
 
 // HandleServicesDeploy deploys a signed manifest.
 func (s *Server) HandleServicesDeploy(w http.ResponseWriter, r *http.Request) {
@@ -86,11 +70,6 @@ func (s *Server) handleServicesManifest(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	RespondJSON(w, r, code, rec)
-}
-
-// HandleServicesGet reads one of the caller tenant's services.
-func (s *Server) HandleServicesGet(w http.ResponseWriter, r *http.Request) {
-	s.handleServicesName(w, r, func(svc service.ServicesService) servicesNameVerb { return svc.Get })
 }
 
 // HandleServicesUndeploy undeploys a settled service.

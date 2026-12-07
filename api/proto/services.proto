@@ -21,8 +21,8 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
-// ServicesService serves the service plane's seven lifecycle verbs and its
-// two reads (docs/service-plane/architecture.md). A service is a signed
+// ServicesService serves the service plane's seven lifecycle verbs
+// (docs/service-plane/architecture.md). A service is a signed
 // manifest; every call acts in the authenticated caller's tenant.
 service ServicesService {
   // Deploy verifies a signed manifest, grants the service its identity,
@@ -61,16 +61,6 @@ service ServicesService {
   rpc Restart(ServiceNameRequest) returns (ServiceRecord) {
       option (qrdb.v1.permission) = "services:control";
   }
-
-  // Get reads one of the caller tenant's services.
-  rpc Get(ServiceNameRequest) returns (ServiceRecord) {
-      option (qrdb.v1.permission) = "services:read";
-  }
-
-  // List lists the caller tenant's services by name.
-  rpc List(ListServicesRequest) returns (ListServicesResponse) {
-      option (qrdb.v1.permission) = "services:read";
-  }
 }
 
 // SignedServiceManifest is a manifest as its signer produced it: the JSON
@@ -107,8 +97,6 @@ message ServiceNameRequest {
 
 message UndeployServiceResponse {}
 
-message ListServicesRequest {}
-
 // ServiceRecord is a service's lifecycle state and the manifest it runs.
 message ServiceRecord {
   string tenant = 1;
@@ -137,8 +125,4 @@ message ServiceRecord {
 
   // ManifestJson is the verified manifest, JSON-encoded.
   bytes manifest_json = 11;
-}
-
-message ListServicesResponse {
-  repeated ServiceRecord services = 1;
 }

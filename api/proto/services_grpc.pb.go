@@ -41,16 +41,14 @@ const (
 	ServicesService_Stop_FullMethodName     = "/quicbaas.services.v1.ServicesService/Stop"
 	ServicesService_Resume_FullMethodName   = "/quicbaas.services.v1.ServicesService/Resume"
 	ServicesService_Restart_FullMethodName  = "/quicbaas.services.v1.ServicesService/Restart"
-	ServicesService_Get_FullMethodName      = "/quicbaas.services.v1.ServicesService/Get"
-	ServicesService_List_FullMethodName     = "/quicbaas.services.v1.ServicesService/List"
 )
 
 // ServicesServiceClient is the client API for ServicesService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ServicesService serves the service plane's seven lifecycle verbs and its
-// two reads (docs/service-plane/architecture.md). A service is a signed
+// ServicesService serves the service plane's seven lifecycle verbs
+// (docs/service-plane/architecture.md). A service is a signed
 // manifest; every call acts in the authenticated caller's tenant.
 type ServicesServiceClient interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
@@ -69,10 +67,6 @@ type ServicesServiceClient interface {
 	Resume(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
 	// Restart halts and launches a running or halted service.
 	Restart(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
-	// Get reads one of the caller tenant's services.
-	Get(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error)
-	// List lists the caller tenant's services by name.
-	List(ctx context.Context, in *ListServicesRequest, opts ...grpc.CallOption) (*ListServicesResponse, error)
 }
 
 type servicesServiceClient struct {
@@ -153,32 +147,12 @@ func (c *servicesServiceClient) Restart(ctx context.Context, in *ServiceNameRequ
 	return out, nil
 }
 
-func (c *servicesServiceClient) Get(ctx context.Context, in *ServiceNameRequest, opts ...grpc.CallOption) (*ServiceRecord, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ServiceRecord)
-	err := c.cc.Invoke(ctx, ServicesService_Get_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *servicesServiceClient) List(ctx context.Context, in *ListServicesRequest, opts ...grpc.CallOption) (*ListServicesResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListServicesResponse)
-	err := c.cc.Invoke(ctx, ServicesService_List_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 // ServicesServiceServer is the server API for ServicesService service.
 // All implementations should embed UnimplementedServicesServiceServer
 // for forward compatibility.
 //
-// ServicesService serves the service plane's seven lifecycle verbs and its
-// two reads (docs/service-plane/architecture.md). A service is a signed
+// ServicesService serves the service plane's seven lifecycle verbs
+// (docs/service-plane/architecture.md). A service is a signed
 // manifest; every call acts in the authenticated caller's tenant.
 type ServicesServiceServer interface {
 	// Deploy verifies a signed manifest, grants the service its identity,
@@ -197,10 +171,6 @@ type ServicesServiceServer interface {
 	Resume(context.Context, *ServiceNameRequest) (*ServiceRecord, error)
 	// Restart halts and launches a running or halted service.
 	Restart(context.Context, *ServiceNameRequest) (*ServiceRecord, error)
-	// Get reads one of the caller tenant's services.
-	Get(context.Context, *ServiceNameRequest) (*ServiceRecord, error)
-	// List lists the caller tenant's services by name.
-	List(context.Context, *ListServicesRequest) (*ListServicesResponse, error)
 }
 
 // UnimplementedServicesServiceServer should be embedded to have
@@ -230,12 +200,6 @@ func (UnimplementedServicesServiceServer) Resume(context.Context, *ServiceNameRe
 }
 func (UnimplementedServicesServiceServer) Restart(context.Context, *ServiceNameRequest) (*ServiceRecord, error) {
 	return nil, status.Error(codes.Unimplemented, "method Restart not implemented")
-}
-func (UnimplementedServicesServiceServer) Get(context.Context, *ServiceNameRequest) (*ServiceRecord, error) {
-	return nil, status.Error(codes.Unimplemented, "method Get not implemented")
-}
-func (UnimplementedServicesServiceServer) List(context.Context, *ListServicesRequest) (*ListServicesResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method List not implemented")
 }
 func (UnimplementedServicesServiceServer) testEmbeddedByValue() {}
 
@@ -383,42 +347,6 @@ func _ServicesService_Restart_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ServicesService_Get_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ServiceNameRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ServicesServiceServer).Get(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ServicesService_Get_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ServicesServiceServer).Get(ctx, req.(*ServiceNameRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _ServicesService_List_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListServicesRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(ServicesServiceServer).List(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: ServicesService_List_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ServicesServiceServer).List(ctx, req.(*ListServicesRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 // ServicesService_ServiceDesc is the grpc.ServiceDesc for ServicesService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -453,14 +381,6 @@ var ServicesService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Restart",
 			Handler:    _ServicesService_Restart_Handler,
-		},
-		{
-			MethodName: "Get",
-			Handler:    _ServicesService_Get_Handler,
-		},
-		{
-			MethodName: "List",
-			Handler:    _ServicesService_List_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
