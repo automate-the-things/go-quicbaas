@@ -117,6 +117,38 @@ func TestRegistryOrigin_SameHostLocationCarriesCredential(t *testing.T) {
 	}
 }
 
+// A relative Location without a leading slash resolves under the upload URL
+// the client POSTed to, and the PUT there carries the registry credential.
+func TestRegistryOrigin_RelativeLocationResolvesUnderUploadURL(t *testing.T) {
+	fake := provenancetest.NewRegistry()
+	image := fake.AddImage("app")
+	rec := &recorder{next: uploadLocation(fake, func(*http.Request) string { return "up-1" })}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+	reg, err := NewRegistry(srv.URL, credentialClient(srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Push(context.Background(), "team/app", image, signedFor(t, image)); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	puts := rec.blobPuts()
+	if len(puts) == 0 {
+		t.Fatal("the registry recorded no blob PUT")
+	}
+	for _, p := range puts {
+		if p.path != "/v2/team/app/blobs/uploads/up-1" {
+			t.Fatalf("blob PUT went to %s, want /v2/team/app/blobs/uploads/up-1", p.path)
+		}
+		if !strings.HasPrefix(p.query, "digest=") {
+			t.Fatalf("blob PUT %s had query %q, want digest=...", p.path, p.query)
+		}
+		if p.auth != registrySecret {
+			t.Fatalf("blob PUT %s carried Authorization %q, want the registry credential", p.path, p.auth)
+		}
+	}
+}
+
 func TestRegistryOrigin_CrossHostLocationRefused(t *testing.T) {
 	other := &recorder{}
 	otherSrv := httptest.NewServer(other)
