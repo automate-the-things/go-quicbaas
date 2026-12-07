@@ -594,6 +594,8 @@ func TestCovPush_StartBackupManager_AESEncryption_InvalidKeySize(t *testing.T) {
 }
 
 func TestCovPush_StartBackupManager_AESEncryption_NoKey(t *testing.T) {
+	// The unnamed local default target falls back to unencrypted with a
+	// warning, so default configs still boot.
 	cfg := createFTConfig(t)
 	cfg.Backup.Enabled = true
 	cfg.Backup.DefaultCompression = "none"
@@ -607,7 +609,32 @@ func TestCovPush_StartBackupManager_AESEncryption_NoKey(t *testing.T) {
 	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
 
 	err = srv.startBackupManager()
-	require.Error(t, err, "aes-256-gcm without a key must refuse to start")
+	require.NoError(t, err)
+	require.NotNil(t, srv.backupManager)
+
+	if srv.backupManager != nil {
+		_ = srv.backupManager.Close()
+	}
+}
+
+func TestCovPush_StartBackupManager_AESEncryption_NoKey_NonLocalRefuses(t *testing.T) {
+	// A non-local backend must never receive backups the operator asked
+	// to encrypt in plaintext.
+	cfg := createFTConfig(t)
+	cfg.Backup.Enabled = true
+	cfg.Backup.DefaultCompression = "none"
+	cfg.Backup.DefaultEncryption = "aes-256-gcm"
+	cfg.Backup.EncryptionKey = ""
+	cfg.Backup.StorageBackend = "s3"
+	cfg.Backup.WorkDir = filepath.Join(t.TempDir(), "backup-work")
+	cfg.Storage.DataDir = t.TempDir()
+
+	srv, err := NewServer(cfg)
+	require.NoError(t, err)
+	srv.raftNode = newStandaloneRaftNode(1, "127.0.0.1:0")
+
+	err = srv.startBackupManager()
+	require.Error(t, err, "aes-256-gcm without a key must refuse a non-local target")
 	assert.Contains(t, err.Error(), "backup.encryption_key")
 	assert.Nil(t, srv.backupManager)
 }
