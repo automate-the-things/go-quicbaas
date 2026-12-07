@@ -38,6 +38,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 - **security-hardening** — the scoped FIPS gate runs on push; webhook fixtures use FIPS-strength HMAC keys — DC: [#769](../../issues/769), [#524](../../issues/524) — blocked: see issue
 - **release-readiness** — no private host, path or lab value in the published tree; docs meet the handbook rules; CI mounts no host Docker socket — DC: [#1130](../../issues/1130), [#1258](../../issues/1258), [#1168](../../issues/1168) — open
 - **maintenance** — the standing maintenance row: dependency updates and CI configuration, never gating a release date (owner ruling 1234) — [#2713](../../issues/2713) — standing
+- **mcp-kv-expected-version** — compare-and-set put and conditional delete on the MCP key-value tools (owner ruling 1234) — [#2715](../../issues/2715)
 
 ## Next
 - **attestation** — no firmware module in the dependency graph — PDC: [#1185](../../issues/1185) — blocked: see issue
@@ -78,7 +79,7 @@ Layer 4 of the stack, one product in layers: the application-layer framework and
 ## Future
 - **identity-refactor** — the identity surface layered over go-qrdb's primitives; authentication on UI routes — [docs/SPEC.md](docs/SPEC.md) — open
 - **websocket** — the WebSocket server mounted on a listener — [docs/websocket/api.md](docs/websocket/api.md) — open
-- **tenant-agent** — a QuicBaaS tenant agent replaces the Company Agent; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 33](../../milestone/33) — open
+- **tenant-agent** — a Tenant Agent: a tenant-level agent that works as the coordinator for its tenant; configuring a tenant creates its default Tenant Agent on its provider's default account — [milestone 33](../../milestone/33) — open
 - **provider-accounts** — one default model-provider account per frontier provider (Anthropic and OpenAI now, more later), its credential set at first login and never shown again — [#2470](../../issues/2470) — open
 - **agents** — users create their own agents, any name, each with its account and model — [#2471](../../issues/2471) — open
 - **project-agents** — a new software-factory project chooses its agents and accounts, reusing an existing agent or creating a project-specific one — [#2472](../../issues/2472) — open
