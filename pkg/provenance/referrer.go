@@ -31,7 +31,12 @@ type Registry struct {
 
 // NewRegistry returns a client for the registry at baseURL
 // ("https://registry.example.com"). client carries the transport and the
-// registry credentials; nil is http.DefaultClient.
+// registry credentials; nil is http.DefaultClient. Because the transport adds
+// the credentials to every request the client sends, the Registry uses a
+// shallow copy of client whose CheckRedirect refuses (with ErrLeavesRegistry)
+// any redirect to another host:port or scheme than baseURL's, then defers to
+// client's own CheckRedirect (nil is net/http's default of 10 hops). client
+// itself is never modified.
 func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	base, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
 	if err != nil || base.Scheme == "" || base.Host == "" {
@@ -40,7 +45,42 @@ func NewRegistry(baseURL string, client *http.Client) (*Registry, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Registry{base: base, client: client}, nil
+	r := &Registry{base: base}
+	c := *client
+	previous := client.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := r.sameOrigin(req.URL); err != nil {
+			return err
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	r.client = &c
+	return r, nil
+}
+
+// ErrLeavesRegistry is the error of a request, redirect or server-given URL
+// that would leave the registry origin: the registry client refuses a URL on
+// another host or with a scheme other than the registry's, so the registry
+// credentials the client's transport adds never leave the registry origin.
+var ErrLeavesRegistry = errors.New("provenance: the registry client refuses a URL on another host or with a scheme other than the registry's, so credentials never leave the registry origin")
+
+// sameOrigin returns nil when u has the registry's scheme and host:port, and
+// an error wrapping ErrLeavesRegistry otherwise.
+func (r *Registry) sameOrigin(u *url.URL) error {
+	if u != nil && u.Scheme == r.base.Scheme && u.Host == r.base.Host {
+		return nil
+	}
+	shown := "<nil>"
+	if u != nil {
+		shown = u.Redacted()
+	}
+	return fmt.Errorf("%w: %s", ErrLeavesRegistry, shown)
 }
 
 // RegistryError is a registry response the client could not use.
@@ -206,6 +246,11 @@ func (r *Registry) head(ctx context.Context, repository, imageDigest string) (oc
 	return ocispec.Descriptor{MediaType: resp.Header.Get("Content-Type"), Digest: d, Size: resp.ContentLength}, nil
 }
 
+// putBlob uploads data as blob d of repository with a monolithic upload: a
+// POST to start the upload, then a PUT to the Location the registry
+// answered, resolved against the POST's request URL. A Location that is
+// empty or leaves the registry origin (another host:port or scheme) is
+// refused before any request is sent to it.
 func (r *Registry) putBlob(ctx context.Context, repository string, d digest.Digest, data []byte) error {
 	resp, err := r.do(ctx, http.MethodPost, r.path(repository, "blobs", "uploads")+"/", "", nil, "")
 	if err != nil {
@@ -215,8 +260,19 @@ func (r *Registry) putBlob(ctx context.Context, repository string, d digest.Dige
 	if resp.StatusCode != http.StatusAccepted {
 		return &RegistryError{Op: "start upload", Status: resp.StatusCode}
 	}
-	loc, err := r.base.Parse(resp.Header.Get("Location"))
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return errors.New("provenance: upload location: the registry sent no Location")
+	}
+	reqURL := r.base
+	if resp.Request != nil && resp.Request.URL != nil {
+		reqURL = resp.Request.URL
+	}
+	loc, err := reqURL.Parse(location)
 	if err != nil {
+		return fmt.Errorf("provenance: upload location: %w", err)
+	}
+	if err := r.sameOrigin(loc); err != nil {
 		return fmt.Errorf("provenance: upload location: %w", err)
 	}
 	q := loc.Query()
@@ -307,8 +363,8 @@ func (r *Registry) nextPage(header http.Header) (string, error) {
 				return "", fmt.Errorf("provenance: referrers next link: %w", err)
 			}
 			resolved := r.base.ResolveReference(u)
-			if resolved.Scheme != r.base.Scheme || resolved.Host != r.base.Host {
-				return "", fmt.Errorf("provenance: referrers next link leaves the registry host %s", r.base.Host)
+			if err := r.sameOrigin(resolved); err != nil {
+				return "", fmt.Errorf("provenance: referrers next link leaves the registry host %s: %w", r.base.Host, err)
 			}
 			return resolved.String(), nil
 		}
