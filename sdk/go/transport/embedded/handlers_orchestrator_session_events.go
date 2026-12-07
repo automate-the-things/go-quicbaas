@@ -190,7 +190,9 @@ func handleOrchestratorSubscribeSessionEventsStream(ctx context.Context, svc ser
 	}
 	defer unsubscribe()
 
-	delivered := uint64(0)
+	// delivered starts just below the requested start, so a live event below
+	// FromSequence is dropped even when the replay delivered nothing.
+	delivered := firstSessionSequence(r.FromSequence) - 1
 	send := func(ev *orchestration.SessionEvent, fromReplay bool) error {
 		env, encErr := sessionEventEnvelope(ev, fromReplay)
 		if encErr != nil {

@@ -222,6 +222,50 @@ func TestEmbeddedSubscribeSessionEvents_ReplaysThenTails(t *testing.T) {
 	}
 }
 
+// TestEmbeddedSubscribeSessionEvents_FollowHonoursFromSequence asserts a
+// following subscriber whose FromSequence lies beyond the logged history (the
+// replay is empty) receives no live event below FromSequence.
+func TestEmbeddedSubscribeSessionEvents_FollowHonoursFromSequence(t *testing.T) {
+	f := newSessionEventsFixture(t)
+	ctx, cancel := context.WithTimeout(tenantContext(sessionFixtureTenant), 10*time.Second)
+	defer cancel()
+
+	events, err := orchestratorSDK.NewClient(f.tr).SubscribeSessionEvents(ctx,
+		&orchestratorSDK.SubscribeSessionEventsRequest{SessionID: sessionFixtureSession, FromSequence: 10, Follow: true})
+	require.NoError(t, err)
+	// Give the handler time to subscribe, so the appends below arrive live
+	// rather than through the replay.
+	time.Sleep(100 * time.Millisecond)
+
+	appendOne := func() {
+		t.Helper()
+		require.NoError(t, orchestration.AppendNextSessionEvent(ctx, f.log, &orchestration.SessionEvent{
+			SessionID: sessionFixtureSession, TenantID: sessionFixtureTenant,
+			Kind:   orchestration.KindPromptSubmitted,
+			Prompt: &orchestration.PromptSubmittedPayload{Prompt: "more"},
+		}))
+	}
+	next := func() *orchestratorSDK.SessionEventEnvelope {
+		t.Helper()
+		select {
+		case env, open := <-events:
+			require.True(t, open, "the stream closed before the expected event")
+			return env
+		case <-ctx.Done():
+			require.FailNow(t, "no event before the deadline")
+			return nil
+		}
+	}
+
+	// The fixture's log ends at sequence 2; append 3..10.
+	for i := 3; i <= 10; i++ {
+		appendOne()
+	}
+	assert.Equal(t, uint64(10), next().Sequence, "no event below FromSequence is delivered")
+	appendOne()
+	assert.Equal(t, uint64(11), next().Sequence)
+}
+
 // TestEmbeddedSubscribeSessionEvents_UnknownSessionNotFound proves a
 // subscription to a session with no metadata and no logged event ends its
 // stream with a typed not-found error and no event.
