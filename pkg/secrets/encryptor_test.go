@@ -16,7 +16,9 @@ package secrets
 import (
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
@@ -481,6 +483,27 @@ func TestAlgorithmAES128GCM(t *testing.T) {
 }
 
 // TestAlgorithmChaCha20Poly1305 tests CHACHA20-POLY1305 algorithm.
+// requireChaChaFIPSRefusal asserts that a ChaCha20-Poly1305 operation was
+// refused because the process runs in FIPS 140-only mode, where
+// ChaCha20-Poly1305 is not an approved algorithm.
+func requireChaChaFIPSRefusal(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.ErrorContains(t, err, "not allowed in FIPS 140-only mode")
+}
+
+// requireChaChaDecryptFIPSRefusal asserts that decryptAEAD refuses
+// ChaCha20-Poly1305 in FIPS 140-only mode before any tag check: the
+// nonce, ciphertext and tag are fixed bytes that would fail authentication.
+func requireChaChaDecryptFIPSRefusal(t *testing.T, key []byte) {
+	t.Helper()
+	nonce := make([]byte, 12)
+	ciphertext := make([]byte, 16)
+	tag := make([]byte, 16)
+	_, err := decryptAEAD(key, nonce, ciphertext, tag, []byte("aad"), interfaces.AlgorithmChaCha20Poly1305)
+	requireChaChaFIPSRefusal(t, err)
+}
+
 func TestAlgorithmChaCha20Poly1305(t *testing.T) {
 	dek := newEncryptorMockSecretsDEK()
 	kms := newEncryptorMockKMSManager()
@@ -498,6 +521,11 @@ func TestAlgorithmChaCha20Poly1305(t *testing.T) {
 	}
 
 	blob, err := encryptor.Encrypt(context.Background(), "dek:global", plaintext, opts)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err)
 	assert.Equal(t, interfaces.AlgorithmChaCha20Poly1305, blob.Algorithm)
 
@@ -1005,6 +1033,11 @@ func TestSecretsEncryptor_EncryptAEAD_AllAlgorithms(t *testing.T) {
 
 			// Encrypt
 			blob, err := encryptor.Encrypt(context.Background(), dekID, plaintext, opts)
+			if fips140.Enforced() && tt.algorithm == interfaces.AlgorithmChaCha20Poly1305 {
+				requireChaChaFIPSRefusal(t, err)
+				requireChaChaDecryptFIPSRefusal(t, key)
+				return
+			}
 			require.NoError(t, err, "Encryption should succeed for %s", tt.name)
 			assert.Equal(t, tt.algorithm, blob.Algorithm)
 			assert.NotEmpty(t, blob.Nonce)
@@ -1138,6 +1171,11 @@ func TestEncryptAEAD_ChaCha20Poly1305_DirectCall(t *testing.T) {
 
 	// Test encryption
 	nonce, ciphertext, tag, err := encryptAEAD(key, plaintext, aad, interfaces.AlgorithmChaCha20Poly1305)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err, "encryptAEAD should succeed for CHACHA20-POLY1305")
 	assert.Equal(t, 12, len(nonce), "CHACHA20-POLY1305 should use 12-byte nonce")
 	assert.Equal(t, 16, len(tag), "CHACHA20-POLY1305 should use 16-byte tag")
@@ -1214,6 +1252,11 @@ func TestDecryptAEAD_ChaCha20Poly1305_InvalidTag(t *testing.T) {
 
 	// Encrypt with valid data
 	nonce, ciphertext, tag, err := encryptAEAD(key, plaintext, aad, interfaces.AlgorithmChaCha20Poly1305)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err)
 
 	// Corrupt the tag
@@ -1237,6 +1280,11 @@ func TestDecryptAEAD_ChaCha20Poly1305_InvalidAAD(t *testing.T) {
 
 	// Encrypt with correct AAD
 	nonce, ciphertext, tag, err := encryptAEAD(key, plaintext, correctAAD, interfaces.AlgorithmChaCha20Poly1305)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err)
 
 	// Decryption should fail with wrong AAD
@@ -1321,6 +1369,11 @@ func TestEncryptAEAD_LargePlaintext(t *testing.T) {
 
 	// Test with CHACHA20-POLY1305
 	nonce2, ciphertext2, tag2, err := encryptAEAD(key, plaintext, aad, interfaces.AlgorithmChaCha20Poly1305)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err, "CHACHA20-POLY1305 should handle large plaintext")
 	assert.Equal(t, len(plaintext), len(ciphertext2))
 
@@ -1352,6 +1405,11 @@ func TestEncryptAEAD_EmptyPlaintext(t *testing.T) {
 
 	// Test with CHACHA20-POLY1305
 	nonce2, ciphertext2, tag2, err := encryptAEAD(key, plaintext, aad, interfaces.AlgorithmChaCha20Poly1305)
+	if fips140.Enforced() {
+		requireChaChaFIPSRefusal(t, err)
+		requireChaChaDecryptFIPSRefusal(t, key)
+		return
+	}
 	require.NoError(t, err, "CHACHA20-POLY1305 should handle empty plaintext")
 	assert.Empty(t, ciphertext2, "Ciphertext should be empty for empty plaintext")
 	assert.Equal(t, 16, len(tag2), "Tag should be 16 bytes")
@@ -1404,6 +1462,23 @@ func TestDecryptAES128GCMAEAD_BadKeySize(t *testing.T) {
 	badKey := make([]byte, 7)
 	_, err := decryptAES128GCMAEAD(badKey, make([]byte, 12), []byte("ct"), make([]byte, 16), nil)
 	require.Error(t, err)
+}
+
+// TestDecryptAES128GCMAEADReadsPreFIPSCiphertext pins that ciphertext written
+// by the caller-supplied-nonce construction before FIPS 140-only support
+// still decrypts (the same vector as pkg/storage/encryption).
+func TestDecryptAES128GCMAEADReadsPreFIPSCiphertext(t *testing.T) {
+	sealed, err := hex.DecodeString("0102030405060708090a0b0c" +
+		"a8f54aa34f29b380e7acdb1289ffc5a1bc2a3882f87ae6f2a7ca09ebbe9e")
+	require.NoError(t, err)
+
+	nonce := sealed[:12]
+	ciphertext := sealed[12 : len(sealed)-16]
+	tag := sealed[len(sealed)-16:]
+
+	plaintext, err := decryptAES128GCMAEAD([]byte("0123456789abcdef"), nonce, ciphertext, tag, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "hello envelope", string(plaintext))
 }
 
 // TestDecryptAES128GCMAEAD_InvalidTag covers the GCM Open authentication
