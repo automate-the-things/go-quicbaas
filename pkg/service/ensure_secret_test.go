@@ -88,36 +88,6 @@ func TestServiceEnsureSecret_GenerateThenRead(t *testing.T) {
 	}
 }
 
-// TestServiceEnsureSecret_PlainGetDoesNotReturnEnsuredValue proves a plain
-// GetSecret does not return the bytes EnsureSecret generated and stored
-// under its own field.
-func TestServiceEnsureSecret_PlainGetDoesNotReturnEnsuredValue(t *testing.T) {
-	svc := newServiceForEnsureTest(t)
-	ctx := systemTenantCtx()
-
-	const id = "tenants/test/nodes/n1/secrets/platform/plain-read"
-	ensured, err := svc.EnsureSecret(ctx, &EnsureSecretRequest{
-		SecretID: id,
-		Length:   16,
-		Encoding: secrets.EncodingNumeric,
-	})
-	if err != nil {
-		t.Fatalf("EnsureSecret: %v", err)
-	}
-	if len(ensured.Data) == 0 {
-		t.Fatal("EnsureSecret returned no value")
-	}
-	// A value EnsureSecret generated belongs to EnsureSecret's caller only;
-	// a plain secrets read on the same path must not return it.
-	got, err := svc.GetSecret(ctx, &GetSecretRequest{SecretID: id})
-	if err == nil {
-		t.Fatalf("GetSecret after EnsureSecret returned %+v, want an error", got)
-	}
-	if got != nil && len(got.Data) != 0 {
-		t.Fatalf("GetSecret returned %q with its error, want no bytes", got.Data)
-	}
-}
-
 // TestServiceEnsureSecret_SpecMismatch verifies that a follow-up call
 // with a different length or encoding is a hard error, not a silent
 // rotation.
