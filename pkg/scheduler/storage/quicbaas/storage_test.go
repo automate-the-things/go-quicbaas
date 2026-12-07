@@ -676,6 +676,122 @@ func TestListJobs_Pagination(t *testing.T) {
 	}
 }
 
+// TestListJobs_CursorPagesEveryJobOnce pages a tenant's jobs with the cursor
+// each page returns: every job comes back exactly once, and the last page
+// carries no cursor.
+func TestListJobs_CursorPagesEveryJobOnce(t *testing.T) {
+	ctx := context.Background()
+	storage := NewStorage(newMockKVStore())
+
+	const total = 250
+	created := make(map[uint64]struct{}, total)
+	for i := 0; i < total; i++ {
+		job := createTestJob("job", scheduler.OwnerTypeTenant, "tenant-a")
+		if err := storage.CreateJob(ctx, job); err != nil {
+			t.Fatalf("create job %d: %v", i, err)
+		}
+		created[job.ID] = struct{}{}
+	}
+	if len(created) != total {
+		t.Fatalf("expected %d distinct job IDs, got %d", total, len(created))
+	}
+
+	seen := make(map[uint64]int, total)
+	query := &scheduler.JobQuery{OwnerID: "tenant-a", Limit: 100}
+	pages := 0
+	for {
+		pages++
+		if pages > 10 {
+			t.Fatal("paging did not end")
+		}
+		jobs, cursor, err := storage.ListJobs(ctx, query)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		for _, job := range jobs {
+			seen[job.ID]++
+		}
+		if cursor == "" {
+			break
+		}
+		if cursor == query.Cursor {
+			t.Fatalf("page %d repeated cursor %q", pages, cursor)
+		}
+		query.Cursor = cursor
+	}
+
+	if len(seen) != total {
+		t.Fatalf("expected %d jobs across pages, got %d", total, len(seen))
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("job %d returned %d times", id, n)
+		}
+		if _, ok := created[id]; !ok {
+			t.Errorf("job %d was never created", id)
+		}
+	}
+}
+
+// TestListJobs_CursorSurvivesDeletedCursorJob: deleting the last job of a
+// page before the next page is read hides none of the remaining jobs.
+func TestListJobs_CursorSurvivesDeletedCursorJob(t *testing.T) {
+	ctx := context.Background()
+	storage := NewStorage(newMockKVStore())
+
+	const total = 250
+	for i := 0; i < total; i++ {
+		job := createTestJob("job", scheduler.OwnerTypeTenant, "tenant-a")
+		if err := storage.CreateJob(ctx, job); err != nil {
+			t.Fatalf("create job %d: %v", i, err)
+		}
+	}
+
+	query := &scheduler.JobQuery{OwnerID: "tenant-a", Limit: 100}
+	first, cursor, err := storage.ListJobs(ctx, query)
+	if err != nil {
+		t.Fatalf("page 1: %v", err)
+	}
+	if len(first) != 100 || cursor == "" {
+		t.Fatalf("page 1: %d jobs, cursor %q", len(first), cursor)
+	}
+	seen := make(map[uint64]int, total)
+	for _, job := range first {
+		seen[job.ID]++
+	}
+	if err := storage.DeleteJob(ctx, first[len(first)-1].ID, "tenant-a"); err != nil {
+		t.Fatalf("delete cursor job: %v", err)
+	}
+
+	rest := 0
+	query.Cursor = cursor
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("paging did not end")
+		}
+		jobs, next, err := storage.ListJobs(ctx, query)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages+2, err)
+		}
+		for _, job := range jobs {
+			seen[job.ID]++
+			rest++
+		}
+		if next == "" {
+			break
+		}
+		query.Cursor = next
+	}
+	if rest != total-100 {
+		t.Fatalf("expected %d jobs after the deleted cursor job, got %d", total-100, rest)
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Errorf("job %d returned %d times", id, n)
+		}
+	}
+}
+
 func TestListJobs_TenantJobs(t *testing.T) {
 	ctx := context.Background()
 	kv := newMockKVStore()
