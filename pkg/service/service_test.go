@@ -18,7 +18,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	stderrors "errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"math/big"
 	"sort"
 	"sync/atomic"
@@ -40,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/shards"
 	"github.com/jeremyhahn/go-quicbaas/pkg/storage"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 type mockLoggerForAdapter struct {
