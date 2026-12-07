@@ -1370,10 +1370,11 @@ func TestLoadNamespaces_WithFactory(t *testing.T) {
 
 	storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
 		return []interfaces.VectorNamespaceInfo{
-			{Name: "ns-1", Dimension: 128, VectorCount: 100},
-			{Name: "ns-2", Dimension: 64, VectorCount: 200},
+			{Name: "ns-1", Dimension: 128},
+			{Name: "ns-2", Dimension: 64},
 		}, nil
 	}
+	namespaceInfoFromList(storage)
 
 	svc, err := NewVectorService(storage, logger, WithVectorIndexFactory(factory))
 	require.NoError(t, err)
@@ -1391,6 +1392,7 @@ func TestLoadNamespaces_FactoryCreateError(t *testing.T) {
 			{Name: "ns-ok", Dimension: 64},
 		}, nil
 	}
+	namespaceInfoFromList(storage)
 
 	callCount := 0
 	factory := &vecMockVectorIndexFactory{
@@ -1425,6 +1427,7 @@ func TestLoadNamespaces_IndexUsesNamespaceMetric(t *testing.T) {
 			{Name: "ns-empty", Dimension: 3, DistanceMetric: ""},
 		}, nil
 	}
+	namespaceInfoFromList(storage)
 
 	metricOf := map[interfaces.VectorIndex]string{}
 	calls := 0
@@ -1486,8 +1489,9 @@ func TestLoadNamespaces_PopulatesIndexFromStorage(t *testing.T) {
 	newStorage := func(scanErr error) (*vecMockStorage, *[]string) {
 		storage := newVecMockStorage()
 		storage.listNamespacesFn = func(_ context.Context) ([]interfaces.VectorNamespaceInfo, error) {
-			return []interfaces.VectorNamespaceInfo{{Name: "ns-a", Dimension: 3, DistanceMetric: "COSINE"}}, nil
+			return []interfaces.VectorNamespaceInfo{{Name: "ns-a", Dimension: 3, DistanceMetric: "COSINE", VectorCount: 2}}, nil
 		}
+		namespaceInfoFromList(storage)
 		scanned := &[]string{}
 		storage.scanNamespaceFn = func(_ context.Context, namespace string, _ *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 			*scanned = append(*scanned, namespace)
@@ -2009,7 +2013,7 @@ func TestPerformIndexRebuild_FactoryError(t *testing.T) {
 }
 
 func TestPerformIndexRebuild_Success(t *testing.T) {
-	svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+	svc, storage, _, _ := newVecSvcWithStoredCount(t, "test-ns", 3, 2)
 	storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 		if opts.Offset > 0 {
 			return nil, nil
@@ -2076,7 +2080,7 @@ func TestPerformIndexRebuild_ScanError(t *testing.T) {
 
 func TestPerformIndexRebuild_RequestsEmbeddingsAndKeepsOldIndexOnFailure(t *testing.T) {
 	t.Run("scan requests embeddings", func(t *testing.T) {
-		svc, storage, _, _ := newVecSvcWithSDK(t, "test-ns", 3)
+		svc, storage, _, _ := newVecSvcWithStoredCount(t, "test-ns", 3, 1)
 		var sawWithoutVectors bool
 		storage.scanNamespaceFn = func(_ context.Context, _ string, opts *interfaces.VectorScanOptions) ([]*interfaces.VectorValue, error) {
 			if !opts.IncludeVectors {
@@ -2097,7 +2101,7 @@ func TestPerformIndexRebuild_RequestsEmbeddingsAndKeepsOldIndexOnFailure(t *test
 	})
 
 	t.Run("insert failure keeps the old index", func(t *testing.T) {
-		svc, storage, _, oldIndex := newVecSvcWithSDK(t, "test-ns", 3)
+		svc, storage, _, oldIndex := newVecSvcWithStoredCount(t, "test-ns", 3, 1)
 		failing := newVecMockVectorIndex()
 		failing.insertFn = func(_ uint64, _ []float32) error { return errors.New("insert failed") }
 		svc.indexFactory = &vecMockVectorIndexFactory{
@@ -2671,6 +2675,7 @@ func requireRecoveredIndex(t *testing.T, svc *vectorService, storage *vecMockSto
 
 	f.insertErr = nil
 	storage.scanNamespaceFn = twoVectorScan
+	setStoredVectorCount(storage, ns, 3, 2)
 	idx, err := svc.ensureIndex(tenantctx.WithSystem(context.Background()), ns)
 	require.NoError(t, err)
 	got, ok := idx.(*vecMockVectorIndex)
@@ -2686,9 +2691,8 @@ func TestEnsureIndex_ScanErrorPublishesNoIndex(t *testing.T) {
 	svc.indexMu.Lock()
 	delete(svc.indexes, "test-ns")
 	svc.indexMu.Unlock()
-	storage.getNamespaceInfoFn = func(_ context.Context, _ string) (*interfaces.VectorNamespaceInfo, error) {
-		return &interfaces.VectorNamespaceInfo{Name: "test-ns", Dimension: 3}, nil
-	}
+	// The namespace holds more than one page, so the load reads a second.
+	setStoredVectorCount(storage, "test-ns", 3, 2*indexPassPageSize)
 	f := &countingIndexFactory{}
 	svc.indexFactory = f.factory()
 	// The first page loads, the second page fails: a partial index.
