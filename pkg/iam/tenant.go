@@ -466,6 +466,7 @@ func (s *BackendStorage) swapSelfRegistration(ctx context.Context, tenantID stri
 		return nil, &SelfRegistrationClaimError{TenantID: tenantID, Reason: SelfRegistrationClaimUnsupported}
 	}
 	key := tenantKey(tenantID)
+	ctx = tenantCatalogContext(ctx)
 	for range selfRegistrationClaimAttempts {
 		raw, err := s.get(ctx, key)
 		if err != nil {

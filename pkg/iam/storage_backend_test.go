@@ -47,6 +47,16 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 	return valueCopy, nil
 }
 
+// CompareAndSwap replaces key's value only while it still holds expected.
+func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || string(cur) != string(expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
+	return true, nil
+}
+
 func (m *mockKVStore) Delete(_ context.Context, key string) error {
 	delete(m.data, key)
 	return nil
@@ -1392,6 +1402,16 @@ func (m *mockKVStore91) Get(_ context.Context, key string) ([]byte, error) {
 	valueCopy := make([]byte, len(value))
 	copy(valueCopy, value)
 	return valueCopy, nil
+}
+
+// CompareAndSwap replaces key's value only while it still holds expected.
+func (m *mockKVStore91) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	cur, ok := m.data[key]
+	if !ok || string(cur) != string(expected) {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), next...)
+	return true, nil
 }
 
 func (m *mockKVStore91) Delete(_ context.Context, key string) error {

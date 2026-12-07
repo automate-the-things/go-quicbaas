@@ -129,3 +129,63 @@ func TestSelfRegistrationCommittedDiscardRefusesFinish(t *testing.T) {
 		t.Fatalf("takeover wrote %+v", next.SelfRegistration)
 	}
 }
+
+// An UpdateTenant that runs between a claim and its finish keeps the claim:
+// it writes the stored SelfRegistration, not one it read before the claim.
+func TestSelfRegistrationUpdateTenantBetweenClaimAndFinish(t *testing.T) {
+	forEachClaimStore(t, func(t *testing.T, s selfRegistrationClaimTestStorage) {
+		ctx := context.Background()
+		seedSelfRegTenant(t, s, true)
+		mgr := NewDefaultTenantManager(s)
+
+		fence := claimAt(t, mgr, SelfRegistrationFinishing, "finisher-a", time.Now())
+		name := "renamed"
+		if _, err := mgr.UpdateTenant(ctx, selfRegClaimTenant, UpdateTenantOptions{Name: &name}); err != nil {
+			t.Fatalf("UpdateTenant: %v", err)
+		}
+		if _, err := mgr.FinishSelfRegistration(ctx, selfRegClaimTenant, fence); err != nil {
+			t.Fatalf("finish after update: %v", err)
+		}
+		stored, err := s.GetTenant(ctx, selfRegClaimTenant)
+		if err != nil {
+			t.Fatalf("GetTenant: %v", err)
+		}
+		if stored.SelfRegistration != nil {
+			t.Fatalf("finished tenant still holds %+v", stored.SelfRegistration)
+		}
+		if stored.Name != name {
+			t.Fatalf("name %q, want %q", stored.Name, name)
+		}
+	})
+}
+
+// A storage UpdateTenant with a copy read before the finish cannot write the
+// pending registration back: the finish stays committed.
+func TestSelfRegistrationStaleUpdateTenantKeepsFinish(t *testing.T) {
+	forEachClaimStore(t, func(t *testing.T, s selfRegistrationClaimTestStorage) {
+		ctx := context.Background()
+		seedSelfRegTenant(t, s, true)
+		mgr := NewDefaultTenantManager(s)
+
+		fence := claimAt(t, mgr, SelfRegistrationFinishing, "finisher-a", time.Now())
+		stale, err := s.GetTenant(ctx, selfRegClaimTenant)
+		if err != nil {
+			t.Fatalf("GetTenant: %v", err)
+		}
+		if _, err := mgr.FinishSelfRegistration(ctx, selfRegClaimTenant, fence); err != nil {
+			t.Fatalf("finish: %v", err)
+		}
+		if err := s.UpdateTenant(ctx, stale); err != nil {
+			t.Fatalf("stale UpdateTenant: %v", err)
+		}
+		stored, err := s.GetTenant(ctx, selfRegClaimTenant)
+		if err != nil {
+			t.Fatalf("GetTenant: %v", err)
+		}
+		if stored.SelfRegistration != nil {
+			t.Fatalf("stale update restored %+v", stored.SelfRegistration)
+		}
+		_, err = s.ClaimSelfRegistration(ctx, selfRegClaimTenant, SelfRegistrationClaim{State: SelfRegistrationDiscarding, Holder: "discard-b", Lease: time.Minute, Now: time.Now()})
+		requireClaimReason(t, err, SelfRegistrationClaimFinished)
+	})
+}
