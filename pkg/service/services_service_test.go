@@ -126,23 +126,41 @@ func (h *servicesHarness) release(t *testing.T, tenant, name string) *RedeploySe
 	return &RedeployServiceRequest{Release: sr}
 }
 
-// useReplacingRoller stands in for the rollout controller: it verifies the
-// release and replaces the service with the release's manifest.
-func (h *servicesHarness) useReplacingRoller(t *testing.T) {
+// useSlotRoller stands in for the rollout controller: it verifies the
+// release and drives FillSlot, SwitchSlot and DrainSlot (A/B) as the
+// controller does.
+func (h *servicesHarness) useSlotRoller(t *testing.T) {
 	h.plane.SetRoller(serviceplane.RollerFunc(func(ctx context.Context, tenant string, sr *serviceplane.SignedRelease) (string, error) {
 		rel, err := h.keyring.VerifyRelease(sr)
 		if err != nil {
 			return "", &serviceplane.ServiceError{Op: "redeploy", Tenant: tenant, Sentinel: serviceplane.ErrSignature, Cause: err}
 		}
-		sm, err := serviceplane.Sign(&rel.Manifest, "k1", h.key)
-		if err != nil {
-			return "", err
+		if rel.Manifest.Tenant != tenant {
+			return "", &serviceplane.ServiceError{Op: "redeploy", Tenant: tenant, Sentinel: serviceplane.ErrSignature,
+				Cause: stderrors.New("the release is another tenant's")}
 		}
-		svc, err := h.plane.Replace(ctx, tenant, sm)
+		name := rel.Manifest.Name
+		svc, err := h.plane.Get(ctx, tenant, name)
 		if err != nil {
-			return "", err
+			return name, err
 		}
-		return svc.Name, nil
+		from, to := svc.Slot, "a"
+		if from == "a" {
+			to = "b"
+		}
+		epoch := svc.Epoch + 1
+		if err := h.plane.FillSlot(ctx, epoch, to, rel); err != nil {
+			return name, err
+		}
+		if err := h.plane.SwitchSlot(ctx, epoch, tenant, name, to); err != nil {
+			return name, err
+		}
+		if from != "" {
+			if err := h.plane.DrainSlot(ctx, epoch, tenant, name, from); err != nil {
+				return name, err
+			}
+		}
+		return name, nil
 	}))
 }
 
@@ -236,7 +254,7 @@ func TestServicesService_TheSevenVerbsInTheCallersTenant(t *testing.T) {
 			t.Fatalf("verb -> %+v, %v, want %s", rec, err, step.state)
 		}
 	}
-	h.useReplacingRoller(t)
+	h.useSlotRoller(t)
 	if rec, err = h.svc.Redeploy(ctx, h.release(t, "acme", "web")); err != nil || rec.Revision != 2 {
 		t.Fatalf("redeploy = %+v, %v", rec, err)
 	}
@@ -292,7 +310,7 @@ func TestServicesService_CodesThePlanesRefusals(t *testing.T) {
 	wantCode(t, err, errors.ErrAlreadyExists)
 	_, err = h.svc.Start(ctx, &ServiceNameRequest{Name: "web"})
 	wantCode(t, err, errors.ErrPreconditionFailed)
-	h.useReplacingRoller(t)
+	h.useSlotRoller(t)
 	rel := h.release(t, "acme", "web").Release
 	tampered := *rel
 	tampered.Signature = append([]byte{}, rel.Signature...)

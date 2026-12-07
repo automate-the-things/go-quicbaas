@@ -119,8 +119,8 @@ func (p *Plane) FillSlot(ctx context.Context, epoch uint64, slot string, rel *Re
 // the slot's release. Switching to the active slot changes nothing. The
 // instance Deploy launched holds no slot, so the first switch halts it; a
 // slot instance that was active stays up for the next rollout to fill. A
-// failed grant leaves the previous instance active, its grants restored as
-// Replace restores them; the deployed instance a failed first switch halted
+// failed grant leaves the previous instance active with its grants restored
+// to the prior set; the deployed instance a failed first switch halted
 // is relaunched, and only if that relaunch fails is the service settled
 // halted.
 func (p *Plane) SwitchSlot(ctx context.Context, epoch uint64, tenant, name, slot string) error {

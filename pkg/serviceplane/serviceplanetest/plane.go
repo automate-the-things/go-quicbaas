@@ -328,17 +328,7 @@ func (r *Runtime) PlaneOn(t testing.TB, launcher serviceplane.Launcher) *service
 // runtime's key.
 func (r *Runtime) SignRelease(t testing.TB, tenant, name string) *serviceplane.SignedRelease {
 	t.Helper()
-	sr, err := serviceplane.SignRelease(&serviceplane.Release{
-		Kind:         serviceplane.ReleaseService,
-		Version:      "v2",
-		Manifest:     *Manifest(tenant, name),
-		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
-		Provenance:   "slsa://registry.example.internal/" + name,
-	}, KeyID, r.Key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return sr
+	return r.ReleaseOf(t, Manifest(tenant, name))
 }
 
 // roller stands in for the rollout controller (which this package cannot
@@ -386,7 +376,32 @@ func (r *Runtime) roller(plane *serviceplane.Plane) serviceplane.Roller {
 // service.ServicePlaneResolver. Unlike Plane, the plane it builds carries
 // the runtime's stand-in roller, so a served Redeploy rolls the release.
 func (r *Runtime) Resolver(t testing.TB) func(context.Context) (*serviceplane.Plane, error) {
+	plane := r.RollingPlane(t)
+	return func(context.Context) (*serviceplane.Plane, error) { return plane, nil }
+}
+
+// RollingPlane returns a plane whose Redeploy rolls a signed release out
+// through the stand-in roller: it verifies the release and drives the slot
+// verbs as the rollout controller does.
+func (r *Runtime) RollingPlane(t testing.TB) *serviceplane.Plane {
+	t.Helper()
 	plane := r.Plane(t)
 	plane.SetRoller(r.roller(plane))
-	return func(context.Context) (*serviceplane.Plane, error) { return plane, nil }
+	return plane
+}
+
+// ReleaseOf signs a service release of m with the runtime's key.
+func (r *Runtime) ReleaseOf(t testing.TB, m *serviceplane.Manifest) *serviceplane.SignedRelease {
+	t.Helper()
+	sr, err := serviceplane.SignRelease(&serviceplane.Release{
+		Kind:         serviceplane.ReleaseService,
+		Version:      "v2",
+		Manifest:     *m,
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.example.internal/" + m.Name,
+	}, KeyID, r.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sr
 }
