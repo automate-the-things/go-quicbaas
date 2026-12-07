@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,9 +341,11 @@ func (r *Runtime) SignRelease(t testing.TB, tenant, name string) *serviceplane.S
 	return sr
 }
 
-// roller stands in for the rollout controller: it verifies the release
-// against the runtime's keyring and replaces the service with the
-// release's manifest, with no appraisal and no second slot.
+// roller stands in for the rollout controller (which this package cannot
+// import: the rollout tests import it): it verifies the release against
+// the runtime's keyring and drives the plane's slot verbs as the
+// controller's A/B switch does, filling the inactive slot, switching to it
+// and draining the slot it left, with an appraisal that always passes.
 func (r *Runtime) roller(plane *serviceplane.Plane) serviceplane.Roller {
 	return serviceplane.RollerFunc(func(ctx context.Context, tenant string, sr *serviceplane.SignedRelease) (string, error) {
 		rel, err := r.Verifier.VerifyRelease(sr)
@@ -350,15 +353,32 @@ func (r *Runtime) roller(plane *serviceplane.Plane) serviceplane.Roller {
 			return "", &serviceplane.ServiceError{Op: string(serviceplane.VerbRedeploy), Tenant: tenant,
 				Sentinel: serviceplane.ErrSignature, Cause: err}
 		}
-		sm, err := serviceplane.Sign(&rel.Manifest, KeyID, r.Key)
-		if err != nil {
-			return "", err
+		if rel.Manifest.Tenant != tenant {
+			return "", &serviceplane.ServiceError{Op: string(serviceplane.VerbRedeploy), Tenant: tenant,
+				Sentinel: serviceplane.ErrSignature, Cause: errors.New("the release is another tenant's")}
 		}
-		svc, err := plane.Replace(ctx, tenant, sm)
+		name := rel.Manifest.Name
+		svc, err := plane.Get(ctx, tenant, name)
 		if err != nil {
-			return "", err
+			return name, err
 		}
-		return svc.Name, nil
+		from, to := svc.Slot, "a"
+		if from == "a" {
+			to = "b"
+		}
+		epoch := svc.Epoch + 1
+		if err := plane.FillSlot(ctx, epoch, to, rel); err != nil {
+			return name, err
+		}
+		if err := plane.SwitchSlot(ctx, epoch, tenant, name, to); err != nil {
+			return name, err
+		}
+		if from != "" {
+			if err := plane.DrainSlot(ctx, epoch, tenant, name, from); err != nil {
+				return name, err
+			}
+		}
+		return name, nil
 	})
 }
 
