@@ -171,6 +171,29 @@ func TestBackendDeletionStorage_SealedFailsClosed(t *testing.T) {
 	}
 }
 
+// The tenant catalog does not list the system tenant; the deletion worker
+// sweeps it as well, once.
+func TestBackendDeletionStorage_DeletionTenantsIncludeSystemTenant(t *testing.T) {
+	ctx := context.Background()
+	for name, ids := range map[string][]string{
+		"catalog without system": {"acme"},
+		"catalog with system":    {"acme", SystemTenantID},
+	} {
+		store := NewBackendDeletionStorage(newRoutingTestKV(), staticTenantLister{ids: ids})
+		got, err := store.DeletionTenants(ctx)
+		if err != nil {
+			t.Fatalf("%s: DeletionTenants: %v", name, err)
+		}
+		seen := map[string]int{}
+		for _, id := range got {
+			seen[id]++
+		}
+		if len(got) != 2 || seen["acme"] != 1 || seen[SystemTenantID] != 1 {
+			t.Fatalf("%s: DeletionTenants = %v; want acme and %s, each once", name, got, SystemTenantID)
+		}
+	}
+}
+
 // ListConsents with a tenant filter routes directly to that tenant.
 func TestBackendConsentStorage_ListByTenantFilter(t *testing.T) {
 	kv := newRoutingTestKV()

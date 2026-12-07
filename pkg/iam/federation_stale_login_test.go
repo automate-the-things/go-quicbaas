@@ -31,7 +31,7 @@ func replaceProvider(t *testing.T, ctx context.Context, providers ProviderStorag
 // it is refused with a conflict, before or after its own link write.
 func TestCreateLink_StaleLoginKeepsReplacementLink(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 
 	t.Run("replacement link of the same subject stays", func(t *testing.T) {
 		providers := NewMemoryProviderStorage()
@@ -47,7 +47,7 @@ func TestCreateLink_StaleLoginKeepsReplacementLink(t *testing.T) {
 			ProviderCreated: current.Created, Created: now, Updated: now,
 		}))
 
-		err = mgr.removeStaleIncarnationLink(ctx, stale, "ext-1", "test")
+		err = mgr.removeStaleIncarnationLink(ctx, "tenant1", stale, "ext-1", "test")
 		requireErrorCode(t, err, dberrors.ErrConflict)
 		var changed *ProviderChangedError
 		require.ErrorAs(t, err, &changed)

@@ -51,7 +51,7 @@ func newRBACWireClient(t *testing.T) (rbac.Client, *iam.IdentityStore) {
 	// Bind the tenant go-qrdb's AuthMiddleware binds for an authenticated
 	// caller; the tenant-scoped IAM routes refuse a foreign tenant.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server.router.ServeHTTP(w, r.WithContext(tenantctx.WithTenant(r.Context(), rbacWireTenant)))
+		server.router.ServeHTTP(w, withRoleAssignCaller(server, r.WithContext(tenantctx.WithTenant(r.Context(), rbacWireTenant))))
 	}))
 	t.Cleanup(srv.Close)
 	tr, err := resttransport.New(&sdktransport.Config{Address: srv.URL},

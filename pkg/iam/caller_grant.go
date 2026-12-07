@@ -38,18 +38,6 @@ func WithCallerGrantDecider(ctx context.Context, decide CallerGrantDecider) cont
 	return context.WithValue(ctx, callerGrantDeciderKey{}, decide)
 }
 
-// WithInProcessCaller marks ctx as a call made by the host process itself
-// through the embedded SDK transport, which is not an authorization
-// boundary: every further grant a manager operation asks for is held. Only
-// that transport binds it. A network transport binds WithCallerGrantDecider
-// instead, and a context with neither is refused.
-func WithInProcessCaller(ctx context.Context) context.Context {
-	return context.WithValue(ctx, callerGrantDeciderKey{}, CallerGrantDecider(holdsEveryGrant))
-}
-
-// holdsEveryGrant is the decider of an in-process caller.
-func holdsEveryGrant(context.Context, string, string) error { return nil }
-
 // CallerGrantUndecidableError reports that a further permission was needed
 // for the caller but the context carries no decider for it.
 type CallerGrantUndecidableError struct {

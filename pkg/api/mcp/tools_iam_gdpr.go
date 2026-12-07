@@ -585,8 +585,9 @@ func (r *ToolRegistry) executeIAMGDPRExportGenerate(ctx context.Context, args ma
 
 // deletionGracePeriodDaysArg reads grace_period_days for a deletion request
 // as the gRPC handler does: a negative value is refused as invalid input,
-// and an omitted or explicit 0 takes iam.DefaultGracePeriodDays, so a
-// request never schedules the erasure to run at once.
+// and an omitted or explicit 0 is returned as 0, so the GDPR manager applies
+// its configured default grace period and a request never schedules the
+// erasure to run at once.
 func deletionGracePeriodDaysArg(args map[string]interface{}) (int, error) {
 	switch v := args["grace_period_days"].(type) {
 	case float64:
@@ -607,14 +608,15 @@ func deletionGracePeriodDaysArg(args map[string]interface{}) (int, error) {
 	if err := ints.Err(); err != nil {
 		return 0, err
 	}
-	if days == 0 {
-		days = iam.DefaultGracePeriodDays
+	if days < 0 {
+		return 0, api.NewInvalidInputError("grace_period_days must not be negative")
 	}
 	return days, nil
 }
 
 // executeIAMGDPRDeletionRequest files a deletion request. grace_period_days
-// is read by deletionGracePeriodDaysArg, and the GDPR manager refuses a
+// is read by deletionGracePeriodDaysArg (0 takes the GDPR manager's
+// configured default), and the GDPR manager refuses a
 // value above iam.MaxGracePeriodDays. requested_by is still parsed, but the
 // request is always recorded under the authenticated caller's own account.
 func (r *ToolRegistry) executeIAMGDPRDeletionRequest(ctx context.Context, args map[string]interface{}) (interface{}, error) {
@@ -660,6 +662,13 @@ func (r *ToolRegistry) executeIAMGDPRDeletionRequest(ctx context.Context, args m
 	requestedBy, err := r.gdprCallerAccountID(ctx, "mcp.iam.gdpr.deletion_request")
 	if err != nil {
 		return nil, err
+	}
+	// Erasing another user's account takes what deleting that user takes;
+	// a request for one's own account needs nothing more.
+	if requestedBy != userID {
+		if err := r.tenantGrantDecider(getString(args, "tenant_id"))(ctx, "tenants", "delete"); err != nil {
+			return nil, err
+		}
 	}
 	deletionReq, err := gdprMgr.RequestDeletion(ctx,
 		getString(args, "tenant_id"),

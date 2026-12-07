@@ -16,10 +16,15 @@
 package rest
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
@@ -546,6 +551,71 @@ func TestRequestDeletion(t *testing.T) {
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "GDPR manager not available")
+	})
+}
+
+// deleteGrantAuthorizer decides every permission one way and records each one
+// asked.
+type deleteGrantAuthorizer struct {
+	mu    sync.Mutex
+	allow bool
+	asked []string
+}
+
+func (a *deleteGrantAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asked = append(a.asked, resource+":"+action)
+	if a.allow {
+		return nil
+	}
+	return errors.New(resource + ":" + action + " denied")
+}
+
+func (a *deleteGrantAuthorizer) made() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.asked...)
+}
+
+// A deletion request filed for another user takes the permission DeleteUser
+// takes (tenants:delete); a request for one's own account needs no more.
+func TestRequestDeletion_OtherUserNeedsDeletePermission(t *testing.T) {
+	userParams := map[string]string{"tenant_id": gdprTenant, "user_id": gdprUser}
+	body := map[string]interface{}{"reason": "user request"}
+
+	t.Run("other user, denied", func(t *testing.T) {
+		handler, cleanup := setupGDPRHandler(t)
+		defer cleanup()
+		authz := &deleteGrantAuthorizer{}
+		handler.server.SetBarrierScopeAuthorizer(authz)
+
+		w := httptest.NewRecorder()
+		handler.RequestDeletion(w, gdprCallerRequest(t, http.MethodPost, body, userParams, gdprCallerID))
+		assert.Equal(t, http.StatusForbidden, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"tenants:delete"}, authz.made())
+	})
+	t.Run("other user, allowed", func(t *testing.T) {
+		handler, cleanup := setupGDPRHandler(t)
+		defer cleanup()
+		authz := &deleteGrantAuthorizer{allow: true}
+		handler.server.SetBarrierScopeAuthorizer(authz)
+
+		w := httptest.NewRecorder()
+		handler.RequestDeletion(w, gdprCallerRequest(t, http.MethodPost, body, userParams, gdprCallerID))
+		assert.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
+		assert.Equal(t, []string{"tenants:delete"}, authz.made())
+	})
+	t.Run("self, nothing more asked", func(t *testing.T) {
+		handler, cleanup := setupGDPRHandler(t)
+		defer cleanup()
+		authz := &deleteGrantAuthorizer{}
+		handler.server.SetBarrierScopeAuthorizer(authz)
+
+		w := httptest.NewRecorder()
+		handler.RequestDeletion(w, gdprCallerRequest(t, http.MethodPost, body, userParams, 71))
+		assert.Equal(t, http.StatusAccepted, w.Code, "body: %s", w.Body.String())
+		assert.Empty(t, authz.made())
 	})
 }
 

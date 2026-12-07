@@ -89,7 +89,7 @@ func TestFederationSessionGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), federationSessionRequest(method), info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), grantEnforcedRequest(method), info, handler)
 			require.NoError(t, err)
 			assert.True(t, called, "a caller holding %s must reach the handler", grant)
 			assert.Equal(t, grant, authorizer.lastPerm)

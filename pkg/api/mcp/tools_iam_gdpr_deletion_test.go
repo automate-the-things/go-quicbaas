@@ -17,9 +17,13 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"math"
+	"sync"
 	"testing"
 	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +37,33 @@ import (
 func newGDPRDeletionRegistry(t *testing.T) (*ToolRegistry, *gdprMockQuicBaaS) {
 	t.Helper()
 	svc := newGDPRMockWithManager(t)
-	return &ToolRegistry{service: svc, logger: newTestLogger(t)}, svc
+	// The caller holds every permission it is asked for; tests of a denial
+	// bind their own authorizer.
+	return &ToolRegistry{service: svc, logger: newTestLogger(t), grantAuthorizer: &deletionGrantAuthorizer{allow: true}}, svc
+}
+
+// deletionGrantAuthorizer decides every permission one way and records each
+// one asked.
+type deletionGrantAuthorizer struct {
+	mu    sync.Mutex
+	allow bool
+	asked []string
+}
+
+func (a *deletionGrantAuthorizer) Authorize(_ context.Context, _ *qrdbsdk.Identity, resource, action string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.asked = append(a.asked, resource+":"+action)
+	if a.allow {
+		return nil
+	}
+	return errors.New(resource + ":" + action + " denied")
+}
+
+func (a *deletionGrantAuthorizer) made() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.asked...)
 }
 
 func gdprDeletionArgs(extra map[string]interface{}) map[string]interface{} {
@@ -151,6 +181,42 @@ func TestExecuteIAMGDPRDeletionRequest_RequestedByIsTheCaller(t *testing.T) {
 			require.NoError(t, err, "a refused call must file nothing")
 		})
 	}
+}
+
+// A deletion request filed for another user takes the permission the user
+// delete tool takes (tenants:delete); one's own erasure needs no more.
+func TestExecuteIAMGDPRDeletionRequest_OtherUserNeedsDeletePermission(t *testing.T) {
+	t.Run("other user, denied", func(t *testing.T) {
+		reg, _ := newGDPRDeletionRegistry(t)
+		authz := &deletionGrantAuthorizer{}
+		reg.grantAuthorizer = authz
+
+		_, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50200), gdprDeletionArgs(nil))
+		require.Error(t, err)
+		assert.Equal(t, mcptransport.MCPPermissionDenied, toolErrorCode(err))
+		assert.Equal(t, []string{"tenants:delete"}, authz.made())
+
+		// Nothing was filed: the user's own request is still accepted.
+		reg.grantAuthorizer = nil
+		_, err = reg.executeIAMGDPRDeletionRequest(gdprCallerContext(30001), gdprDeletionArgs(nil))
+		require.NoError(t, err, "a refused call must file nothing")
+	})
+	t.Run("other user, allowed", func(t *testing.T) {
+		reg, _ := newGDPRDeletionRegistry(t)
+		authz := &deletionGrantAuthorizer{allow: true}
+		reg.grantAuthorizer = authz
+
+		_, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(50200), gdprDeletionArgs(nil))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tenants:delete"}, authz.made())
+	})
+	t.Run("self, no authorizer", func(t *testing.T) {
+		reg, _ := newGDPRDeletionRegistry(t)
+		reg.grantAuthorizer = nil
+
+		_, err := reg.executeIAMGDPRDeletionRequest(gdprCallerContext(30001), gdprDeletionArgs(nil))
+		require.NoError(t, err)
+	})
 }
 
 // TestExecuteIAMGDPRDeletionCancel_CancelledByIsTheCaller pins cancelled_by

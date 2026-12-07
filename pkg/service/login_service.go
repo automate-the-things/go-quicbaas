@@ -57,16 +57,15 @@ import (
 //
 //	Network transports MUST populate the verified peer certificate into the
 //	context from their already-verified TLS chain before calling the facade.
-//	If an mtls request arrives with no verified peer cert AND the context is
-//	not marked embedded-trusted, the facade FAILS CLOSED with
-//	MTLSPeerCertRequiredError. This makes a missing cert on a network
-//	transport unconditionally fatal — it can never fall through to trusting
-//	a client claim.
+//	If an mtls request arrives with no verified peer cert, the facade FAILS
+//	CLOSED with MTLSPeerCertRequiredError on every transport, embedded
+//	included. A missing cert is unconditionally fatal — it can never fall
+//	through to trusting a client claim.
 //
-//	The in-process embedded transport sets the embedded-trusted marker
-//	(WithEmbeddedTrustedContext). For embedded callers the request-supplied
-//	LookupKey is trusted (in-process trust boundary): there is no network
-//	peer and the caller already runs inside the daemon's address space.
+//	The in-process embedded transport marks its contexts
+//	(WithEmbeddedTrustedContext), but the marker grants no mtls exemption.
+//	The embedded transport has no TLS peer, so an mtls login is refused there;
+//	an embedded caller logs in with PIV or fido2.
 //
 //	PIV and WebAuthn (fido2) factors carry their own cryptographic proof
 //	(signature / assertion) which the node's FactorVerifiers validate; no
@@ -111,21 +110,12 @@ func VerifiedPeerCertFromContext(ctx context.Context) *x509.Certificate {
 	return cert
 }
 
-// WithEmbeddedTrustedContext marks a context as in-process embedded-trusted.
-// ONLY the embedded transport calls this. It is the single, explicit switch
-// that lets an mtls request proceed without a verified peer certificate; a
-// network transport must never call it.
+// WithEmbeddedTrustedContext marks a context as an in-process (embedded)
+// call. It grants no mtls exemption: an embedded mtls login needs a verified
+// peer certificate like any other, and the embedded transport has none, so it
+// is refused there. A network transport must never call it.
 func WithEmbeddedTrustedContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, embeddedTrustedContextKey, true)
-}
-
-// isEmbeddedTrusted reports whether the context was marked embedded-trusted.
-func isEmbeddedTrusted(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	trusted, _ := ctx.Value(embeddedTrustedContextKey).(bool)
-	return trusted
 }
 
 // mtlsLookupKey returns the legacy login lookup key for an mtls factor:
@@ -329,12 +319,9 @@ func (s *LoginService) finishCeremony(ctx context.Context, req *qrdbtransport.Fi
 			out.LookupKey = mtlsSPKILookupKey(cert)
 			out.AltLookupKeys = [][]byte{mtlsLookupKey(cert)}
 			return s.client.FinishLogin(ctx, out)
-		case isEmbeddedTrusted(ctx):
-			// In-process trust: the caller runs inside the daemon. The
-			// request-supplied LookupKey is accepted as-is.
-			return s.client.FinishLogin(ctx, *req)
 		default:
-			// Network transport with no verified peer cert: fail closed.
+			// No verified peer cert on any transport, embedded included:
+			// fail closed.
 			return nil, &MTLSPeerCertRequiredError{}
 		}
 	}

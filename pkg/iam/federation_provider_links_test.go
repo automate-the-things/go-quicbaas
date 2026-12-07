@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -302,6 +303,31 @@ func TestBackendFederationStorage_HasLinksForProvider_CountsOnlyResolvingLinks(t
 	assert.True(t, linked)
 }
 
+// A link record of another tenant that a provider's index entry points at is
+// not the caller's: the cascade leaves it and its entries in place.
+func TestBackendDeleteLinksForProvider_SkipsIndexedLinkOfAnotherTenant(t *testing.T) {
+	kv := newRoutingTestKV()
+	kv.barrierTenant("acme")
+	store := NewBackendFederationStorage(kv)
+	ctx := tenantctx.WithTenant(context.Background(), "acme")
+
+	require.NoError(t, store.CreateLink(ctx, testLink("acme", 40004, "l4", "p1", "ext-4")))
+	value, err := kv.Get(ctx, linkExternalIdxKey("p1", "ext-4"))
+	require.NoError(t, err)
+	_, fullID := decodeTenantID(string(value))
+	data, err := json.Marshal(testLink("globex", 40004, "l4", "p1", "ext-4"))
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, linkRecKey(fullID), data))
+
+	removed, err := store.DeleteLinksForProvider(ctx, "acme", "p1", time.Time{})
+	require.NoError(t, err)
+	assert.Empty(t, removed)
+	_, err = kv.Get(ctx, linkRecKey(fullID))
+	require.NoError(t, err, "the other tenant's link record stays")
+	_, err = kv.Get(ctx, linkExternalIdxKey("p1", "ext-4"))
+	require.NoError(t, err, "its index entry stays")
+}
+
 // TestDeleteProvider_RefusedWhenLinksCannotBeRemoved pins that a delete is
 // refused, and the provider kept, when the link store cannot remove the
 // provider's links or the removal fails, even for a caller holding
@@ -404,10 +430,10 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 		name    string
 		links   func() FederationStorage
 		linked  bool
-		closed  bool // the provider allows neither linking nor auto-provisioning
 		decider *grantRecorder
 		allowed bool
 		asked   []string
+		closed  bool // the provider allows neither linking nor auto-provisioning
 	}{
 		{
 			name: "linked, roles:assign held", links: memoryLinks, linked: true,
@@ -485,6 +511,33 @@ func TestDeleteProvider_LinkedTakesRolesAssign(t *testing.T) {
 	}
 }
 
+// TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut pins that a delete is
+// refused when the link lookup fails, whatever the caller holds, and that the
+// failure is not echoed.
+func TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut(t *testing.T) {
+	manager, providers, _ := newLinksTestManager(t,
+		failingLinkStore{FederationStorage: NewMemoryFederationStorage(), lookupErr: errors.New("store unavailable")})
+	ctx := withEveryGrant(context.Background())
+	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
+
+	err := manager.DeleteProvider(ctx, "tenant1", "prov-1")
+	require.Error(t, err)
+	var grantErr *ProviderDeleteGrantError
+	require.ErrorAs(t, err, &grantErr)
+	assert.True(t, grantErr.Undecided)
+	assert.NotContains(t, err.Error(), "store unavailable")
+	requireErrorCode(t, err, dberrors.ErrForbidden)
+
+	_, err = providers.GetProvider(ctx, "tenant1", "prov-1")
+	assert.NoError(t, err)
+}
+
+// withEveryGrant binds a decider that grants every permission, standing for
+// a host that decides its own calls.
+func withEveryGrant(ctx context.Context) context.Context {
+	return WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return nil })
+}
+
 // TestDeleteProvider_ProviderThatCanGainLinksTakesRolesAssign pins that a
 // provider able to gain links takes roles:assign even with none seen: another
 // manager sharing the stores can write a link between the link check and the
@@ -531,34 +584,12 @@ func TestDeleteProvider_ProviderThatCanGainLinksTakesRolesAssign(t *testing.T) {
 	})
 }
 
-// TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut pins that a delete is
-// refused when the link lookup fails, whatever the caller holds, and that the
-// failure is not echoed.
-func TestDeleteProvider_RefusedWhenLinksCannotBeRuledOut(t *testing.T) {
-	manager, providers, _ := newLinksTestManager(t,
-		failingLinkStore{FederationStorage: NewMemoryFederationStorage(), lookupErr: errors.New("store unavailable")})
-	ctx := WithInProcessCaller(context.Background())
-	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
-
-	err := manager.DeleteProvider(ctx, "tenant1", "prov-1")
-	require.Error(t, err)
-	var grantErr *ProviderDeleteGrantError
-	require.ErrorAs(t, err, &grantErr)
-	assert.True(t, grantErr.Undecided)
-	assert.NotContains(t, err.Error(), "store unavailable")
-	requireErrorCode(t, err, dberrors.ErrForbidden)
-
-	_, err = providers.GetProvider(ctx, "tenant1", "prov-1")
-	assert.NoError(t, err)
-}
-
-// TestDeleteProvider_InProcessCallerHoldsRolesAssign pins that a context
-// marked as an in-process caller deletes a linked provider without a grant
-// decision.
-func TestDeleteProvider_InProcessCallerHoldsRolesAssign(t *testing.T) {
+// TestDeleteProvider_GrantingDeciderHoldsRolesAssign pins that a context
+// whose bound decider grants roles:assign deletes a linked provider.
+func TestDeleteProvider_GrantingDeciderHoldsRolesAssign(t *testing.T) {
 	links := NewMemoryFederationStorage()
 	manager, providers, _ := newLinksTestManager(t, links)
-	ctx := WithInProcessCaller(context.Background())
+	ctx := withEveryGrant(context.Background())
 	require.NoError(t, providers.CreateProvider(ctx, linksTestProvider("tenant1", "prov-1")))
 	require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 501, "link-1", "prov-1", "ext-1")))
 
@@ -584,12 +615,146 @@ func TestRequireCallerGrant(t *testing.T) {
 	denied := errors.New("denied")
 	err = RequireCallerGrant(WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return denied }), "roles", "assign")
 	assert.ErrorIs(t, err, denied)
-
-	assert.NoError(t, RequireCallerGrant(WithInProcessCaller(ctx), "roles", "assign"))
 }
 
 // memoryLinks returns a fresh in-memory link store.
 func memoryLinks() FederationStorage { return NewMemoryFederationStorage() }
+
+// storeLegacyProvider writes p into the in-memory provider store as stored
+// data, without validating it, as a provider stored before a later rule.
+func storeLegacyProvider(providers *MemoryProviderStorage, p *ExternalProvider) {
+	providers.mu.Lock()
+	defer providers.mu.Unlock()
+	stored := *p
+	providers.providers[makeKey(p.TenantID, p.ID)] = &stored
+	providers.providersByName[makeKey(p.TenantID, p.Name)] = &stored
+}
+
+// TestDeleteProvider_LegacyProviderIsDeleted pins that a stored provider
+// which no longer passes validation (linking allowed with no email domain
+// allowlist) can still be deleted, and that a refused delete clears its
+// deletion marker.
+func TestDeleteProvider_LegacyProviderIsDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		granted bool
+	}{
+		{name: "granted", granted: true},
+		{name: "refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			links := NewMemoryFederationStorage()
+			manager, providers, _ := newLinksTestManager(t, links)
+			ctx := context.Background()
+			legacy := linksTestProvider("tenant1", "prov-legacy")
+			legacy.AllowLinking = true
+			legacy.AllowedEmailDomains = nil
+			require.Error(t, legacy.Validate(), "the stored provider no longer validates")
+			storeLegacyProvider(providers, legacy)
+			require.NoError(t, links.CreateLink(ctx, testLink("tenant1", 701, "link-legacy", "prov-legacy", "ext-legacy")))
+			if tc.granted {
+				ctx = withRolesAssign(ctx)
+			}
+
+			err := manager.DeleteProvider(ctx, "tenant1", "prov-legacy")
+
+			stored, getErr := providers.GetProvider(ctx, "tenant1", "prov-legacy")
+			if tc.granted {
+				require.NoError(t, err)
+				assert.Error(t, getErr, "a granted delete removes the legacy provider")
+				return
+			}
+			require.Error(t, err)
+			var grantErr *ProviderDeleteGrantError
+			require.ErrorAs(t, err, &grantErr, "the delete is refused for the grant, not for the stored data")
+			require.NoError(t, getErr, "a refused delete keeps the provider")
+			assert.False(t, stored.DeletePending, "a refused delete clears its marker")
+		})
+	}
+}
+
+// blockingCreateLinkStore holds each CreateLink until release is closed,
+// after signalling entered.
+type blockingCreateLinkStore struct {
+	FederationStorage
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCreateLinkStore) CreateLink(ctx context.Context, link *FederatedIdentity) error {
+	close(b.entered)
+	<-b.release
+	return b.FederationStorage.CreateLink(ctx, link)
+}
+
+// countingRemovalLinkStore counts provider-wide link removals.
+type countingRemovalLinkStore struct {
+	*MemoryFederationStorage
+	removals atomic.Int32
+}
+
+func (c *countingRemovalLinkStore) DeleteLinksForProvider(ctx context.Context, tenantID, providerID string, created time.Time) ([]*FederatedIdentity, error) {
+	c.removals.Add(1)
+	return c.MemoryFederationStorage.DeleteLinksForProvider(ctx, tenantID, providerID, created)
+}
+
+// TestDeleteProvider_LinkWrittenAfterCheckIsNotRemovedWithoutGrant pins
+// that a delete without roles:assign removes no account links: a link
+// writer on another server that passed its provider check before the
+// deletion marker and commits after the delete's link check keeps its link
+// (stamped with the deleted incarnation, it never resolves), and the
+// ungranted caller never removes it.
+func TestDeleteProvider_LinkWrittenAfterCheckIsNotRemovedWithoutGrant(t *testing.T) {
+	shared := NewMemoryFederationStorage()
+	providers := NewMemoryProviderStorage()
+	newManager := func(links FederationStorage) *DefaultFederationManager {
+		manager, err := NewFederationManager(
+			WithProviderStorage(providers),
+			WithLinkStorage(links),
+			WithStateStorage(NewMemoryStateStorage()),
+			WithFederationIdentityStore(NewIdentityStore(IdentityStoreOptions{
+				UserStorage: newMockUserStorage(),
+				RoleStorage: newMockRoleStorage(),
+			})),
+			WithFederationAuditLogger(newFederationTestAuditLogger()),
+		)
+		require.NoError(t, err)
+		return manager
+	}
+	blocking := &blockingCreateLinkStore{FederationStorage: shared, entered: make(chan struct{}), release: make(chan struct{})}
+	counting := &countingRemovalLinkStore{MemoryFederationStorage: shared}
+	writer := newManager(blocking)
+	deleter := newManager(counting)
+
+	ctx := context.Background()
+	// A provider that can gain links takes roles:assign on every delete;
+	// this one cannot, so the delete runs ungranted while a writer that
+	// passed its provider check commits a link.
+	race := linksTestProvider("tenant1", "prov-race")
+	race.AllowLinking, race.AutoProvision = false, false
+	require.NoError(t, providers.CreateProvider(ctx, race))
+	provider, err := providers.GetProvider(ctx, "tenant1", "prov-race")
+	require.NoError(t, err)
+
+	link := testLink("tenant1", 801, "link-race", "prov-race", "ext-race")
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- writer.createLinkForCurrentProvider(ctx, "tenant1", provider, "iam.federation.link", link)
+	}()
+	<-blocking.entered
+
+	require.NoError(t, deleter.DeleteProvider(ctx, "tenant1", "prov-race"),
+		"no link is stored when the ungranted delete checks")
+
+	close(blocking.release)
+	// The writer's own recheck after its write (#2882) finds the provider
+	// gone, refuses the login and withdraws its link itself.
+	requireLinkRefusedProviderChanged(t, <-writeDone)
+
+	assert.Zero(t, counting.removals.Load(), "an ungranted delete removes no links")
+	_, err = shared.GetLink(ctx, "link-race")
+	assert.ErrorIs(t, err, ErrLinkNotFound, "the refused writer leaves no link behind")
+}
 
 // crossTenantProviderStorage answers a fixed provider record for every
 // GetProvider, whichever tenant the caller asked for.

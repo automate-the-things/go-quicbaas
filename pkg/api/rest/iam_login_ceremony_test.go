@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -48,6 +49,7 @@ type ceremonyFakeLoginClient struct {
 	finishResp    *qrdbtransport.FinishLoginResponse
 	finishErr     error
 	finishInvoked bool
+	finishTLS     *tls.ConnectionState
 }
 
 func (f *ceremonyFakeLoginClient) ResolveIdentity(_ context.Context, _ string) (*qrdbtransport.Identity, error) {
@@ -58,9 +60,10 @@ func (f *ceremonyFakeLoginClient) BeginLogin(_ context.Context, _ qrdbtransport.
 	return &qrdbtransport.BeginLoginResponse{SessionID: "s1", ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
 
-func (f *ceremonyFakeLoginClient) FinishLogin(_ context.Context, req qrdbtransport.FinishLoginRequest) (*qrdbtransport.FinishLoginResponse, error) {
+func (f *ceremonyFakeLoginClient) FinishLogin(ctx context.Context, req qrdbtransport.FinishLoginRequest) (*qrdbtransport.FinishLoginResponse, error) {
 	f.finishInvoked = true
 	f.finishReq = req
+	f.finishTLS = qrdbauth.TLSStateFromContext(ctx)
 	if f.finishErr != nil {
 		return nil, f.finishErr
 	}
@@ -149,6 +152,64 @@ func TestCeremonyFinishLogin_MTLS_PeerCertWins(t *testing.T) {
 	assert.Equal(t, wantKey[:], fake.finishReq.LookupKey, "peer cert must determine lookup key")
 	require.Len(t, fake.finishReq.AltLookupKeys, 1)
 	assert.Equal(t, wantAlt[:], fake.finishReq.AltLookupKeys[0], "legacy cert.Raw key must ride in AltLookupKeys")
+}
+
+// TestCeremonyFinishLogin_MTLS_BindsVerifiedTLSState asserts the REST handler
+// binds the verified TLS connection state into the context the login client
+// sees, so the node can check the handshake itself.
+func TestCeremonyFinishLogin_MTLS_BindsVerifiedTLSState(t *testing.T) {
+	cert := ceremonyTestCert(t)
+
+	fake := &ceremonyFakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{
+		Bearer:    "ok",
+		Identity:  &qrdbtransport.Identity{Subject: "rest-user", TenantID: "t1"},
+		ExpiresAt: time.Now().Add(time.Minute),
+	}}
+	handler, cleanup := setupCeremonyLoginHandler(t, fake)
+	defer cleanup()
+
+	body, _ := json.Marshal(ceremonyFinishLoginRequest{
+		Type: string(qrdbtransport.FactorTypeMTLS),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/finish", bytes.NewReader(body))
+	req.TLS = &tls.ConnectionState{
+		VerifiedChains: [][]*x509.Certificate{{cert}},
+	}
+	w := httptest.NewRecorder()
+	handler.CeremonyFinishLogin(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.True(t, fake.finishInvoked)
+	require.NotNil(t, fake.finishTLS, "verified TLS state must be bound for an mtls login")
+	require.NotEmpty(t, fake.finishTLS.VerifiedChains)
+	require.NotEmpty(t, fake.finishTLS.VerifiedChains[0])
+	assert.Same(t, cert, fake.finishTLS.VerifiedChains[0][0])
+}
+
+// TestCeremonyFinishLogin_MTLS_UnverifiedPeerNotBound asserts a peer
+// certificate without a verified chain is neither trusted nor bound: the
+// login is refused and the login client is never reached.
+func TestCeremonyFinishLogin_MTLS_UnverifiedPeerNotBound(t *testing.T) {
+	cert := ceremonyTestCert(t)
+
+	fake := &ceremonyFakeLoginClient{finishResp: &qrdbtransport.FinishLoginResponse{Bearer: "x"}}
+	handler, cleanup := setupCeremonyLoginHandler(t, fake)
+	defer cleanup()
+
+	body, _ := json.Marshal(ceremonyFinishLoginRequest{
+		Type:      string(qrdbtransport.FactorTypeMTLS),
+		LookupKey: []byte("claimed-key"),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login/finish", bytes.NewReader(body))
+	req.TLS = &tls.ConnectionState{
+		PeerCertificates: []*x509.Certificate{cert},
+	}
+	w := httptest.NewRecorder()
+	handler.CeremonyFinishLogin(w, req)
+
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.False(t, fake.finishInvoked, "login client must not be reached without a verified chain")
+	assert.Nil(t, fake.finishTLS)
 }
 
 // TestCeremonyFinishLogin_PIV_ForwardsUnchanged asserts a PIV request forwards

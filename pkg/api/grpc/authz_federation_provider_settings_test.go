@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -147,4 +148,48 @@ func TestFederationProviderSettingsRequireRolesAssign(t *testing.T) {
 			assert.False(t, called)
 		})
 	}
+}
+
+// TestFederationServer_ProviderSettingsGrantsAtHandler calls the handlers
+// directly, with no interceptor, as a server that does not run the method
+// table would: the further grants a provider setting takes are still decided.
+func TestFederationServer_ProviderSettingsGrantsAtHandler(t *testing.T) {
+	create := &iampb.CreateProviderRequest{TenantId: "t1", Name: "corp", ClientId: "c1", AutoProvision: true}
+	update := &iampb.UpdateProviderRequest{TenantId: "t1", ProviderId: "p1", Name: "corp", DefaultRoles: []string{"admin"}}
+
+	t.Run("no checker bound", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		_, err := srv.CreateProvider(callerContext("t1"), create)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		_, err = srv.UpdateProvider(callerContext("t1"), update)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		mgr.AssertNotCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+		mgr.AssertNotCalled(t, "GetProvider", mock.Anything, mock.Anything, mock.Anything)
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+	t.Run("roles:assign denied", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		var asked []string
+		_, err := srv.CreateProvider(grantingCallerContext(&asked), create)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		_, err = srv.UpdateProvider(grantingCallerContext(&asked), update)
+		assert.Equal(t, codes.PermissionDenied, status.Code(err))
+		assert.Equal(t, []string{"roles:assign", "roles:assign"}, asked)
+		mgr.AssertNotCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+		mgr.AssertNotCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
+	t.Run("roles:assign allowed", func(t *testing.T) {
+		srv, mgr := newTestFederationServer(t)
+		mgr.On("RegisterProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
+		stored := storedLinkingProvider([]string{"example.com"})
+		stored.AllowLinking = false
+		expectProviderUpdate(mgr, stored)
+		var asked []string
+		_, err := srv.CreateProvider(grantingCallerContext(&asked, "roles:assign"), create)
+		require.NoError(t, err)
+		_, err = srv.UpdateProvider(grantingCallerContext(&asked, "roles:assign"), update)
+		require.NoError(t, err)
+		mgr.AssertCalled(t, "RegisterProvider", mock.Anything, mock.Anything)
+		mgr.AssertCalled(t, "UpdateProvider", mock.Anything, mock.Anything)
+	})
 }

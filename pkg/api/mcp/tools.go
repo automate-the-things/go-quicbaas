@@ -922,6 +922,13 @@ func (r *ToolRegistry) SetTenantGovernance(g mcpTenantGovernancer) {
 	r.tenantGovernance = g
 }
 
+// SetCallerGrantAuthorizer wires the authorizer that decides a further grant
+// an IAM operation asks of the MCP caller. Pass nil to refuse every such
+// grant.
+func (r *ToolRegistry) SetCallerGrantAuthorizer(a qrdbsdk.Authorizer) {
+	r.grantAuthorizer = a
+}
+
 // ExecuteTool executes a tool by name with the given arguments.
 func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[string]interface{}) (interface{}, error) {
 	r.logger.WithFields(map[string]interface{}{

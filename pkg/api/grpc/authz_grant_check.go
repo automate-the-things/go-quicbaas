@@ -81,3 +81,14 @@ func requireCallerGrant(ctx context.Context, resource, action string) error {
 	}
 	return check(ctx, resource, action)
 }
+
+// requireCallerGrants decides each of perms in order with requireCallerGrant
+// and returns the first refusal.
+func requireCallerGrants(ctx context.Context, perms []methodPermission) error {
+	for _, p := range perms {
+		if err := requireCallerGrant(ctx, p.resource, p.action); err != nil {
+			return err
+		}
+	}
+	return nil
+}

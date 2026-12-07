@@ -25,7 +25,7 @@ import (
 )
 
 // iamRESTParityGrants is the grant REST requires for the route each of these
-// IAMService RPCs mirrors (pkg/api/rest/routes_permissions_generated.go). By
+// RPCs (IAMService ones, and QRDBService DeleteUser) mirrors (pkg/api/rest/routes_permissions_generated.go). By
 // owner ruling gRPC takes exactly that grant, nothing wider. Paths under
 // .../ are /api/v1/tenants/{tenant_id}/.
 var iamRESTParityGrants = map[string]methodPermission{
@@ -71,6 +71,11 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+	// DELETE .../users/{user_id}
+	"/quicbaas.iam.v1.IAMService/DeleteUser": {"tenants", "delete"},
+	// QRDBService DeleteUser takes the grant of the same REST user-delete
+	// route, so no transport deletes a user on a wider grant.
+	"/qrdb.v1.QRDBService/DeleteUser": {"tenants", "delete"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {

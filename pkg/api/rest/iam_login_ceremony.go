@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"time"
 
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
@@ -213,6 +214,9 @@ func (h *IAMHandler) CeremonyFinishLogin(w http.ResponseWriter, r *http.Request)
 	ctx := r.Context()
 	if cert := verifiedPeerCertFromRequest(r); cert != nil {
 		ctx = service.WithVerifiedPeerCert(ctx, cert)
+		// Bind the verified TLS state so the node can check the handshake
+		// for an mtls login. Only a verified chain is ever bound.
+		ctx = qrdbauth.WithTLSState(ctx, r.TLS)
 	}
 
 	// RFC 9449 DPoP: a proof presented on the login-finish request

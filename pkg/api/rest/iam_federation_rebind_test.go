@@ -64,6 +64,7 @@ func rebindUpdateRequest(t *testing.T, body UpdateProviderOptions) *http.Request
 // TestUpdateProvider_RebindRequiresRolesAssign pins that a REST update
 // changing what a role-granting or linked provider binds to takes
 // roles:assign, and that a display-name change does not.
+// A link-enabled provider's identity source cannot change over REST at all.
 func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 	issuer := "https://other.example.com"
 	newName := "renamed"
@@ -112,6 +113,9 @@ func TestUpdateProvider_RebindRequiresRolesAssign(t *testing.T) {
 				assert.Same(t, tc.stored, saved, "a refused update must not be saved")
 				assert.Equal(t, "https://idp.example.com", saved.IssuerURL)
 				assert.Contains(t, authz.made(), roleAssignDecision{resource: "roles", action: "assign", tenant: "tenant123"})
+				if tc.grant {
+					assert.Contains(t, rec.Body.String(), "requires the federation linking permission", "REST refuses a link-enabled provider's identity-source change even with roles:assign")
+				}
 				return
 			}
 			if tc.body.Name != nil {

@@ -105,6 +105,7 @@ func TestIAMConditionPredicatesMatchTheirOwnSentinel(t *testing.T) {
 		{"invite expired", ErrInviteExpired, IsInviteUnusable},
 		{"invite spent", ErrInviteUsed, IsInviteUnusable},
 		{"user not pending", ErrUserNotPending, IsUserNotPending},
+		{"grace period active", ErrGracePeriodActive, IsGracePeriodActive},
 		{"PIV certificate rejected", ErrPIVCertRejected, IsPIVCertRejected},
 		{"role name taken", ErrRoleAlreadyExists, IsRoleAlreadyExists},
 		{"role id taken", ErrRoleIDAlreadyExists, IsRoleIDAlreadyExists},
@@ -162,6 +163,13 @@ func TestRoleSentinelPredicatesRefuseSiblings(t *testing.T) {
 			wantCode: dberrors.ErrInvalidInput,
 			siblings: []error{ErrInvalidCheckRequest},
 		},
+		{
+			name:     "grace period active",
+			sentinel: ErrGracePeriodActive,
+			narrow:   IsGracePeriodActive,
+			wantCode: dberrors.ErrForbidden,
+			siblings: []error{ErrDeletionCancelled, ErrInviteExpired},
+		},
 	}
 
 	for _, tc := range tests {
@@ -208,6 +216,7 @@ func TestIAMSentinelMessagesAreUnchanged(t *testing.T) {
 		{ErrInviteExpired, "iam.invite: forbidden: invite has expired"},
 		{ErrInviteUsed, "iam.invite: forbidden: invite has already been used"},
 		{ErrUserNotPending, "iam.invite.activate: conflict: user is not in pending state"},
+		{ErrGracePeriodActive, "iam.gdpr.deletion: forbidden: grace period still active"},
 		{ErrPIVCertRejected, "iam.invite.activate.piv: forbidden: PIV certificate rejected"},
 		{ErrRoleAlreadyExists, "iam.role: already_exists: role already exists"},
 		{ErrRoleIDAlreadyExists, "iam.role: already_exists: role id already exists"},

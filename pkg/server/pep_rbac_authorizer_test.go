@@ -51,6 +51,10 @@ func TestQRDBPEPRBACAuthorizer_Authorize_NoNode(t *testing.T) {
 	assert.Equal(t, "pep: qrdb node client is not yet available (server still composing)", err.Error())
 }
 
+func TestQRDBPEPRBACAuthorizer_ConstructorLeavesNoHook(t *testing.T) {
+	assert.Nil(t, newQRDBPEPRBACAuthorizer(&Server{}).afterDecision)
+}
+
 // TestQRDBPEPRBACAuthorizer_Authorize_DelegatesToQRDB proves the decision is
 // qrdb's: the node's composed authorizer grants alice through a reloaded
 // allow policy, and denies everyone it does not grant.
@@ -109,9 +113,8 @@ func TestQRDBPEPRBACAuthorizer_AuthorizeAttributed_SyncWaitsForDecision(t *testi
 		tenant: {abacTestPolicy("grant-v2", tenant, "alice", "kv/**", iam.EffectAllow)},
 	}
 	syncDone := make(chan error, 1)
-	t.Cleanup(func() { pepAfterDecisionHook = nil })
-	pepAfterDecisionHook = func() {
-		pepAfterDecisionHook = nil
+	pep.afterDecision = func() {
+		pep.afterDecision = nil
 		go func() { syncDone <- abacSync.Sync(context.Background()) }()
 		for {
 			select {
