@@ -33,7 +33,7 @@ func TestOCIDistBackend_ListReferrers(t *testing.T) {
 
 	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `",` +
 		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	subject, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", manifestV1, image)
 	if err != nil {
 		t.Fatalf("PutManifest image: %v", err)
 	}
@@ -43,12 +43,12 @@ func TestOCIDistBackend_ListReferrers(t *testing.T) {
 		`"annotations":{"org.example":"sig"},` + subjectJSON + `}`)
 	sbom := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `",` +
 		`"config":{"mediaType":"application/vnd.example.sbom","digest":"sha256:` + repeat64("d") + `","size":2},"layers":[],` + subjectJSON + `}`)
-	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	sigDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
 	if err != nil {
 		t.Fatalf("PutManifest sig: %v", err)
 	}
 	// Tagged as well as pushed by digest: still listed once.
-	sbomDigest, err := reg.PutManifest(ctx, "apps/web", "sbom", manifestV1, sbom)
+	sbomDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "sbom", manifestV1, sbom)
 	if err != nil {
 		t.Fatalf("PutManifest sbom: %v", err)
 	}
@@ -112,14 +112,14 @@ func TestOCIDistBackend_ListReferrersReadFailure(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 
 	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	subject, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", manifestV1, image)
 	if err != nil {
 		t.Fatalf("PutManifest image: %v", err)
 	}
 	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
 		`"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},` +
 		`"layers":[],"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":` + strconv.Itoa(len(image)) + `}}`)
-	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	sigDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
 	if err != nil {
 		t.Fatalf("PutManifest sig: %v", err)
 	}

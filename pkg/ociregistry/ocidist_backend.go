@@ -166,6 +166,17 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 			return "", InvalidManifestError{Reference: ref, Reason: "signature annotations are set only by the registry"}
 		}
 	}
+	// Every blob a pull of this manifest reads must already be in this
+	// repository: a manifest cannot reach another repository's blobs.
+	for _, d := range manifestBlobDigests(manifest) {
+		linked, err := r.storage.BlobLinked(ctx, name, d)
+		if err != nil {
+			return "", err
+		}
+		if !linked {
+			return "", InvalidManifestError{Reference: ref, Reason: "blob " + d + " is not in repository " + name}
+		}
+	}
 	manifest.Reference = ref
 	return r.publishManifest(ctx, name, reference, manifest, content)
 }

@@ -76,7 +76,7 @@ func TestRegistry_BlobAndManifestScopedToRepo(t *testing.T) {
 	}
 
 	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	md, err := reg.PutManifest(ctx, "a/x", "v1", "application/vnd.oci.image.manifest.v1+json", manifest)
+	md, err := withLinkedBlobs(reg).PutManifest(ctx, "a/x", "v1", "application/vnd.oci.image.manifest.v1+json", manifest)
 	if err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -89,6 +89,59 @@ func TestRegistry_BlobAndManifestScopedToRepo(t *testing.T) {
 	}
 	if string(got) != string(manifest) {
 		t.Errorf("GetBlob = %q, want %q", got, manifest)
+	}
+}
+
+// A manifest in one repository cannot reach another repository's blobs:
+// a /v2 PUT naming them is refused, and Pull of a manifest record that
+// names them does not return their content.
+func TestRegistry_ManifestCannotReachAnotherRepositorysBlobs(t *testing.T) {
+	reg := newTestRegistry(t)
+	ctx := context.Background()
+	const mt = "application/vnd.oci.image.manifest.v1+json"
+
+	cfg, layer := []byte("cfg!"), []byte("repo A's private layer")
+	cfgDigest, layerDigest := sha256Digest(cfg), sha256Digest(layer)
+	for _, b := range []struct {
+		d string
+		c []byte
+	}{{cfgDigest, cfg}, {layerDigest, layer}} {
+		if err := reg.PutBlob(ctx, "a/x", b.d, b.c); err != nil {
+			t.Fatalf("PutBlob: %v", err)
+		}
+	}
+	body := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `",` +
+		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + cfgDigest + `","size":4},` +
+		`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"` + layerDigest + `","size":` + fmt.Sprint(len(layer)) + `}]}`)
+
+	if _, err := reg.PutManifest(ctx, "a/x", "v1", mt, body); err != nil {
+		t.Fatalf("PutManifest in the blobs' own repository: %v", err)
+	}
+	if _, err := reg.Pull(ctx, "a/x:v1", PullOptions{}); err != nil {
+		t.Fatalf("Pull in the blobs' own repository: %v", err)
+	}
+
+	_, err := reg.PutManifest(ctx, "b/y", "v1", mt, body)
+	if !errors.As(err, &InvalidManifestError{}) {
+		t.Fatalf("PutManifest in another repository = %v, want InvalidManifestError", err)
+	}
+	if _, _, err := reg.GetManifest(ctx, "b/y", "v1"); err == nil {
+		t.Fatal("the refused PUT stored a manifest")
+	}
+
+	// A record written past the PUT check (an earlier build, a copy)
+	// still does not serve repository A's blobs.
+	m, err := reg.storage.GetManifest(ctx, "a/x:v1")
+	if err != nil {
+		t.Fatalf("GetManifest: %v", err)
+	}
+	m.Reference = "b/y:v1"
+	if err := reg.storage.StoreManifest(ctx, m.Reference, m); err != nil {
+		t.Fatalf("StoreManifest: %v", err)
+	}
+	img, err := reg.Pull(ctx, "b/y:v1", PullOptions{})
+	if !errors.As(err, &BlobNotFoundError{}) {
+		t.Fatalf("Pull in another repository = %v (image %v), want BlobNotFoundError", err, img != nil)
 	}
 }
 
@@ -109,7 +162,7 @@ func TestOCIDistBackend_ManifestRoundTrip(t *testing.T) {
 		},
 		"layers": []
 	}`)
-	digest, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest)
+	digest, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest)
 	if err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -147,13 +200,13 @@ func TestOCIDistBackend_ReferenceAliasingRefused(t *testing.T) {
 	manifestA := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("a") + `","size":1},"layers":[]}`)
 	manifestB := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("b") + `","size":1},"layers":[]}`)
 
-	digestA, err := reg.PutManifest(ctx, "repo", "v1", mt, manifestA)
+	digestA, err := withLinkedBlobs(reg).PutManifest(ctx, "repo", "v1", mt, manifestA)
 	if err != nil {
 		t.Fatalf("PutManifest A: %v", err)
 	}
 	hexA := strings.TrimPrefix(digestA, "sha256:")
 
-	_, err = reg.PutManifest(ctx, "repo:sha256", hexA, mt, manifestB)
+	_, err = withLinkedBlobs(reg).PutManifest(ctx, "repo:sha256", hexA, mt, manifestB)
 	var invalid InvalidRepositoryNameError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("PutManifest to an aliasing name: want InvalidRepositoryNameError, got %v", err)
@@ -219,7 +272,7 @@ func TestOCIDistBackend_PutManifestDigestReferenceMismatch(t *testing.T) {
 	sumA := sha256.Sum256(manifestA)
 	digestA := "sha256:" + hex.EncodeToString(sumA[:])
 
-	got, err := reg.PutManifest(ctx, "alpine", digestA, mt, manifestA)
+	got, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", digestA, mt, manifestA)
 	if err != nil {
 		t.Fatalf("PutManifest A by its digest: %v", err)
 	}
@@ -231,7 +284,7 @@ func TestOCIDistBackend_PutManifestDigestReferenceMismatch(t *testing.T) {
 		t.Fatalf("GetManifest A: %v", err)
 	}
 
-	_, err = reg.PutManifest(ctx, "alpine", digestA, mt, manifestB)
+	_, err = withLinkedBlobs(reg).PutManifest(ctx, "alpine", digestA, mt, manifestB)
 	var mismatch DigestMismatchError
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("PUT of B at A's digest: want DigestMismatchError, got %v", err)
@@ -244,14 +297,14 @@ func TestOCIDistBackend_PutManifestDigestReferenceMismatch(t *testing.T) {
 		t.Errorf("content behind A's digest changed:\n%s\nwant\n%s", after, before)
 	}
 
-	_, err = reg.PutManifest(ctx, "alpine", "sha512:"+repeat64("a"), mt, manifestB)
+	_, err = withLinkedBlobs(reg).PutManifest(ctx, "alpine", "sha512:"+repeat64("a"), mt, manifestB)
 	var invalid InvalidDigestError
 	if !errors.As(err, &invalid) {
 		t.Errorf("non-sha256 digest reference: want InvalidDigestError, got %v", err)
 	}
 
 	sumB := sha256.Sum256(manifestB)
-	if _, err := reg.PutManifest(ctx, "alpine", "sha256:"+hex.EncodeToString(sumB[:]), mt, manifestB); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "sha256:"+hex.EncodeToString(sumB[:]), mt, manifestB); err != nil {
 		t.Errorf("PUT of B by its own digest: %v", err)
 	}
 }
@@ -280,7 +333,7 @@ func TestOCIDistBackend_PutManifestRefusesBodyMediaType(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tag := "bad" + string(rune('a'+i))
-			_, err := reg.PutManifest(ctx, "alpine", tag, tc.header, body(tc.bodyType))
+			_, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", tag, tc.header, body(tc.bodyType))
 			var invalid InvalidManifestError
 			if !errors.As(err, &invalid) {
 				t.Fatalf("PutManifest: want InvalidManifestError, got %v", err)
@@ -293,7 +346,7 @@ func TestOCIDistBackend_PutManifestRefusesBodyMediaType(t *testing.T) {
 
 	// An agreeing body type, with parameters on the header, is accepted
 	// and served under the body's type.
-	if _, err := reg.PutManifest(ctx, "alpine", "good", ociManifest+"; charset=utf-8", body(ociManifest)); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "good", ociManifest+"; charset=utf-8", body(ociManifest)); err != nil {
 		t.Fatalf("PutManifest agreeing type: %v", err)
 	}
 	mt, _, err := reg.GetManifest(ctx, "alpine", "good")
@@ -313,7 +366,7 @@ func TestOCIDistBackend_GetManifestServesOnlyManifestTypes(t *testing.T) {
 	ctx := context.Background()
 	const ociManifest = "application/vnd.oci.image.manifest.v1+json"
 	content := []byte(`{"schemaVersion":2,"mediaType":"` + ociManifest + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	if _, err := reg.PutManifest(ctx, "alpine", "v1", ociManifest, content); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "v1", ociManifest, content); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	m, err := reg.storage.GetManifest(ctx, "alpine:v1")
@@ -348,7 +401,7 @@ func TestOCIDistBackend_ListReposAndTags(t *testing.T) {
 		{"alpine", "3.21"},
 		{"distroless/static", "latest"},
 	} {
-		if _, err := reg.PutManifest(ctx, ref.name, ref.tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
+		if _, err := withLinkedBlobs(reg).PutManifest(ctx, ref.name, ref.tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
 			t.Fatalf("PutManifest %s:%s: %v", ref.name, ref.tag, err)
 		}
 	}
@@ -384,10 +437,10 @@ func TestOCIDistBackend_ListRepositoriesDigestOnly(t *testing.T) {
 	body := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
 	tagged := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[],"annotations":{"k":"v"}}`)
 
-	if _, err := reg.PutManifest(ctx, "digestonly", sha256Digest(body), mediaType, body); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "digestonly", sha256Digest(body), mediaType, body); err != nil {
 		t.Fatalf("PutManifest by digest: %v", err)
 	}
-	digest, err := reg.PutManifest(ctx, "tagged", "v1", mediaType, tagged)
+	digest, err := withLinkedBlobs(reg).PutManifest(ctx, "tagged", "v1", mediaType, tagged)
 	if err != nil {
 		t.Fatalf("PutManifest by tag: %v", err)
 	}
@@ -430,12 +483,12 @@ func TestOCIDistBackend_ListTagsBeyondFirstPage(t *testing.T) {
 	const fillers = 520
 	for i := 0; i < fillers; i++ {
 		tag := fmt.Sprintf("t%04d", i)
-		if _, err := reg.PutManifest(ctx, "aaa/filler", tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
+		if _, err := withLinkedBlobs(reg).PutManifest(ctx, "aaa/filler", tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
 			t.Fatalf("PutManifest aaa/filler:%s: %v", tag, err)
 		}
 	}
 	for _, tag := range []string{"3.20", "3.21"} {
-		if _, err := reg.PutManifest(ctx, "alpine", tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
+		if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", tag, "application/vnd.oci.image.manifest.v1+json", m); err != nil {
 			t.Fatalf("PutManifest alpine:%s: %v", tag, err)
 		}
 	}
@@ -555,7 +608,7 @@ func TestOCIDistBackend_ManifestBytesRoundTrip(t *testing.T) {
 	body := []byte("{\n   \"layers\" : [ ],\n\t\"mediaType\":\"" + mediaType + "\",  \"schemaVersion\": 2,\n" +
 		"  \"config\": {\"size\": 4, \"digest\": \"sha256:" + repeat64("c") + "\", \"mediaType\": \"application/vnd.oci.image.config.v1+json\"}\n}\n")
 
-	digest, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, body)
+	digest, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", mediaType, body)
 	if err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -588,7 +641,7 @@ func TestOCIDistBackend_IndexRoundTrip(t *testing.T) {
 		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"` + childA + `","size":10,"platform":{"architecture":"amd64","os":"linux"}},` +
 		`{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"` + childB + `","size":11,"platform":{"architecture":"arm64","os":"linux"}}]}`)
 
-	digest, err := reg.PutManifest(ctx, "alpine", "multi", mediaType, body)
+	digest, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "multi", mediaType, body)
 	if err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
@@ -624,14 +677,14 @@ func TestOCIDistBackend_DeleteByDigestRemovesTags(t *testing.T) {
 
 	var digest string
 	for _, tag := range []string{"a", "b"} {
-		d, err := reg.PutManifest(ctx, "alpine", tag, mediaType, body)
+		d, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", tag, mediaType, body)
 		if err != nil {
 			t.Fatalf("PutManifest %s: %v", tag, err)
 		}
 		digest = d
 	}
 	// A tag naming other content survives.
-	if _, err := reg.PutManifest(ctx, "alpine", "c", mediaType, other); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "c", mediaType, other); err != nil {
 		t.Fatalf("PutManifest c: %v", err)
 	}
 
@@ -695,12 +748,12 @@ func TestOCIDistBackend_DeleteByDigestKeepsRetaggedTag(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reg.Close() })
 
-	digest, err := reg.PutManifest(ctx, "alpine", "v1", mediaType, body)
+	digest, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "v1", mediaType, body)
 	if err != nil {
 		t.Fatalf("PutManifest v1: %v", err)
 	}
 	client.afterList = func() {
-		if _, err := reg.PutManifest(ctx, "alpine", "v1", mediaType, other); err != nil {
+		if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "v1", mediaType, other); err != nil {
 			t.Errorf("retag v1: %v", err)
 		}
 	}
@@ -744,7 +797,7 @@ func TestOCIDistBackend_PutManifestRefusesNonManifestJSON(t *testing.T) {
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tag := fmt.Sprintf("bad%d", i)
-			_, err := reg.PutManifest(ctx, "alpine", tag, tc.mediaType, []byte(tc.body))
+			_, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", tag, tc.mediaType, []byte(tc.body))
 			var invalid InvalidManifestError
 			if !errors.As(err, &invalid) {
 				t.Fatalf("PutManifest: want InvalidManifestError, got %v", err)
