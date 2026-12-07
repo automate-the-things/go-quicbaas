@@ -554,7 +554,6 @@ func TestRequireCallerGrant(t *testing.T) {
 	denied := errors.New("denied")
 	err = RequireCallerGrant(WithCallerGrantDecider(ctx, func(context.Context, string, string) error { return denied }), "roles", "assign")
 	assert.ErrorIs(t, err, denied)
-
 }
 
 // memoryLinks returns a fresh in-memory link store.
