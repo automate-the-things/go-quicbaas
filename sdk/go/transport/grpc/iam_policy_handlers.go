@@ -716,12 +716,22 @@ func parseRulesFromSpecYAML(specYAML []byte) []iam.Rule {
 		if strings.EqualFold(r.Effect, "allow") {
 			effect = iam.EffectAllow
 		}
-		rules = append(rules, iam.Rule{
+		rule := iam.Rule{
 			Name:        r.Name,
 			Description: r.Description,
 			Effect:      effect,
 			Priority:    r.Priority,
-		})
+		}
+		// The stored YAML carries actions and resources as plain pattern
+		// strings; each becomes one matcher so a policy read over gRPC keeps
+		// what it matches.
+		for _, a := range r.Actions {
+			rule.Actions = append(rule.Actions, iam.ActionMatcher{Pattern: a})
+		}
+		for _, res := range r.Resources {
+			rule.Resources = append(rule.Resources, iam.ResourceMatcher{Pattern: res})
+		}
+		rules = append(rules, rule)
 	}
 
 	return rules
