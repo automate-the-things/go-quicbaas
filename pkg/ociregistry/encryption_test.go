@@ -16,6 +16,7 @@ package ociregistry
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"sync"
 	"testing"
@@ -132,6 +133,23 @@ func (m *mockKMSClient) Decrypt(ctx context.Context, keyID string, ciphertext, a
 		plaintext[i] = b ^ keyMaterial[i%len(keyMaterial)]
 	}
 	return plaintext, nil
+}
+
+// GenerateDataKey mirrors the platform DEK service: a fresh key wrapped
+// under the KEK with no additional authenticated data.
+func (m *mockKMSClient) GenerateDataKey(ctx context.Context, keyID string) ([]byte, []byte, error) {
+	if m.encErr != nil {
+		return nil, nil, m.encErr
+	}
+	dek := make([]byte, DEKSize)
+	if _, err := rand.Read(dek); err != nil {
+		return nil, nil, err
+	}
+	wrapped, _, err := m.Encrypt(ctx, keyID, dek, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dek, wrapped, nil
 }
 
 // Helper to create test image.

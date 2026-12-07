@@ -95,3 +95,17 @@ func (k *fakeKMS) Decrypt(_ context.Context, keyID string, ciphertext, aad []byt
 	n := gcm.NonceSize()
 	return gcm.Open(nil, ciphertext[:n], ciphertext[n:], aad)
 }
+
+// GenerateDataKey mirrors the platform DEK service: a fresh key wrapped
+// under the KEK with no additional authenticated data.
+func (k *fakeKMS) GenerateDataKey(ctx context.Context, keyID string) ([]byte, []byte, error) {
+	dek := make([]byte, ociregistry.DEKSize)
+	if _, err := rand.Read(dek); err != nil {
+		return nil, nil, err
+	}
+	wrapped, _, err := k.Encrypt(ctx, keyID, dek, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dek, wrapped, nil
+}
