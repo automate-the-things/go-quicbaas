@@ -10,13 +10,17 @@
  *      and tags that are not a JSON object.
  *   4. Writing a point (value 42.5, tags {"e2e":"<ts>"}) shows
  *      "Data point written.", closes the dialog and lists the metric (or the
- *      server's refusal in the dialog).
- *   5. The daemon returns the 42.5 point with its tags for a window covering
- *      the write (bounded polling); "Query <metric>" then shows it, and an
- *      unmatched search shows "No points match the search.".
- *   5b. Querying a metric that was never written shows
+ *      server's refusal in the dialog). The refusal counts only when the
+ *      daemon answered POST /api/v1/timeseries/write 501 "timeseries support
+ *      not compiled - build with -tags timeseries" or 500 "timeseries service
+ *      not available" and the dialog shows that message (fixtures/refusal.ts); success needs a 2xx.
+ *   5. The query card, with Start/End five minutes either side of the write,
+ *      is re-run (bounded, 15 s) until the results show the 42.5 point with
+ *      its e2e tag; "No data points found" fails. Each query must answer
+ *      2xx. An unmatched search shows "No points match the search.".
+ *   6. A query for a metric that was never written answers 2xx and shows
  *      "No data points found for the given criteria.".
- *   6. Delete asks for confirmation, shows the deleted toast and removes the row.
+ *   7. Delete asks for confirmation, shows the deleted toast and removes the row.
  *
  * Verified selectors (src/views/data/TimeSeriesView.svelte):
  *   - PageHeader title "Time-Series" (203); header button "Write Point" (205-213).
@@ -38,11 +42,14 @@
  *   - Toasts: "Data point written." (168), 'Series "<metric>" deleted.' (191).
  *
  * REST (sdk/typescript/src/rest.ts):
- *   - GET    /api/v1/timeseries/metrics                (probe; 1730-1734)
- *   - DELETE /api/v1/timeseries/series?metric=<metric> (afterAll cleanup; 1736-1740)
+ *   - GET    /api/v1/timeseries/metrics                (probe; 1736-1739)
+ *   - POST   /api/v1/timeseries/query                  (start_time/end_time, RFC 3339; 1715-1733)
+ *   - DELETE /api/v1/timeseries/series with body {"metric": <metric>} (afterAll cleanup; 1742-1746)
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Response } from '@playwright/test';
 import { serverBase, authFetch } from './fixtures/_http.ts';
+import { cleanupSeriesIfWritten } from './fixtures/timeseries_cleanup.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, TIMESERIES_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true });
 
@@ -71,6 +78,36 @@ const SERIES_URL = `${serverBase()}/api/v1/timeseries/series`;
 let gated: boolean | null = null;
 // true once the server refused the write; the dependent tests return early.
 let refused = false;
+// Epoch milliseconds of the write in test 4; test 5 queries a window around it.
+let writtenAt = 0;
+// Set just before test 4 clicks Write: only that click can create the series.
+// While it stays false (every test gated, or test 4 never reached the click)
+// the teardown skips the DELETE, which a daemon without time-series would
+// answer 501.
+let mayHaveWritten = false;
+const UNWRITTEN_METRIC = `e2e-ts-unwritten-${TS}`;
+
+// localMinute formats a time as the `YYYY-MM-DDTHH:mm` value a
+// datetime-local input takes, in the browser's (the runner's) local zone.
+function localMinute(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// queryWindow fills the query card's metric, Start and End (a window of
+// five minutes either side of `aroundMs`), clicks Query and returns the
+// daemon's answer to the query request.
+async function queryWindow(page: Page, metric: string, aroundMs: number): Promise<Response> {
+  const card = queryCard(page);
+  await card.getByPlaceholder('cpu.usage').fill(metric);
+  const range = card.locator('input[type="datetime-local"]');
+  await range.nth(0).fill(localMinute(aroundMs - 5 * 60_000));
+  await range.nth(1).fill(localMinute(aroundMs + 5 * 60_000));
+  const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/query'));
+  await card.getByRole('button', { name: 'Query', exact: true }).click();
+  return await answer;
+}
 
 async function probeMetrics(): Promise<boolean> {
   if (gated !== null) return gated;
@@ -114,14 +151,7 @@ async function openWriteDialog(page: Page) {
 }
 
 async function cleanupSeries(): Promise<void> {
-  try {
-    const del = await authFetch(`${SERIES_URL}?metric=${encodeURIComponent(METRIC)}`, { method: 'DELETE' });
-    if (!del.ok && del.status !== 404) {
-      console.warn(`afterAll: delete series ${METRIC} answered ${del.status}`);
-    }
-  } catch (err) {
-    console.warn(`afterAll: series cleanup failed: ${String(err)}`);
-  }
+  await cleanupSeriesIfWritten(mayHaveWritten, SERIES_URL, METRIC, authFetch);
 }
 
 // ---------------------------------------------------------------------------
@@ -187,48 +217,48 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await dialog.getByPlaceholder('cpu.usage').fill(METRIC);
     await dialog.getByPlaceholder('42.5').fill('42.5');
     await dialog.getByPlaceholder('e.g. {"host":"web-01"}').fill(TAGS);
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/timeseries/write'));
+    writtenAt = Date.now();
+    mayHaveWritten = true;
     await dialog.getByRole('button', { name: 'Write', exact: true }).click();
+    const resp = await answer;
 
     const failure = dialog.locator('.alert.alert-error');
     const written = page.getByText('Data point written.', { exact: true });
     await expect(failure.or(written).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure, TIMESERIES_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the write: ${await failure.innerText()}`,
+        description: `The server refused the write: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     await expect(metricRow(page)).toBeVisible();
   });
 
-  test('5. Querying the metric returns the written point and shows the search no-match text', async ({ page }) => {
+  test('5. Querying the metric over a window around the write shows the 42.5 point with its tag and the search no-match text', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     if (refused) return;
-
-    // Test 4 wrote 42.5 with TAGS; the daemon must return that point for a
-    // window covering the write. Bounded polling absorbs the write's latency.
-    const start = new Date(TS - 10 * 60_000).toISOString();
-    const end = new Date(Date.now() + 10 * 60_000).toISOString();
-    await expect.poll(async () => {
-      const resp = await authFetch(`${serverBase()}/api/v1/timeseries/query`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ metric: METRIC, start_time: start, end_time: end }),
-      });
-      if (!resp.ok) return `POST timeseries/query: ${resp.status}`;
-      const body = (await resp.json()) as { points?: { value: number; tags?: Record<string, string> }[] | null };
-      return (body.points ?? []).some((p) => p.value === 42.5 && p.tags?.e2e === String(TS));
-    }, { timeout: 15_000, message: `the daemon returns the 42.5 point of ${METRIC} with tags ${TAGS}` }).toBe(true);
-
+    expect(writtenAt, 'test 4 recorded the write time').toBeGreaterThan(0);
     await gotoTimeSeries(page);
-    await page.getByRole('button', { name: `Query ${METRIC}`, exact: true }).click();
 
     const heading = page.locator('h2', { hasText: `Results for "${METRIC}"` });
-    await expect(heading).toBeVisible();
-    await expect(page.getByRole('cell', { name: TAGS, exact: true }).first()).toBeVisible();
+    const noData = queryCard(page).locator('.alert.alert-error', { hasText: 'No data points found for the given criteria.' });
+    const point = page.locator('tr')
+      .filter({ has: page.getByRole('cell', { name: '42.5', exact: true }) })
+      .filter({ hasText: `"e2e":"${TS}"` });
+    // The point may take a moment to become readable: re-run the query until
+    // it shows, bounded. "No data" never satisfies the check.
+    await expect(async () => {
+      expectDaemonSuccess(await queryWindow(page, METRIC, writtenAt));
+      await expect(heading).toBeVisible({ timeout: 3_000 });
+      await expect(point.first()).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 15_000 });
+    await expect(noData).toHaveCount(0);
     await expect(heading).toContainText('points');
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
     test.info().annotations.push({ type: 'query', description: `The query answered: ${await heading.innerText()}` });
@@ -241,18 +271,16 @@ test.describe.serial('Data > Time-Series — write, query and delete a series', 
     await expect(page.getByRole('cell', { name: '42.5', exact: true }).first()).toBeVisible();
   });
 
-  test('5b. Querying a metric that was never written shows no data', async ({ page }) => {
+  test('6. Querying a metric that was never written shows "No data points found for the given criteria."', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     await gotoTimeSeries(page);
-    const card = queryCard(page);
-    await card.getByPlaceholder('cpu.usage').fill(`e2e_ts_unwritten_${TS}`);
-    await card.getByRole('button', { name: 'Query', exact: true }).click();
-    await expect(
-      card.locator('.alert.alert-error', { hasText: 'No data points found for the given criteria.' }),
-    ).toBeVisible();
+    expectDaemonSuccess(await queryWindow(page, UNWRITTEN_METRIC, Date.now()));
+    await expect(queryCard(page).locator('.alert.alert-error'))
+      .toHaveText('No data points found for the given criteria.');
+    await expect(page.locator('h2', { hasText: `Results for "${UNWRITTEN_METRIC}"` })).toHaveCount(0);
   });
 
-  test('6. Delete asks for confirmation, shows the deleted toast and removes the row', async ({ page }) => {
+  test('7. Delete asks for confirmation, shows the deleted toast and removes the row', async ({ page }) => {
     if (await probeMetrics()) { await assertGatedState(page); return; }
     if (refused) return;
     await gotoTimeSeries(page);

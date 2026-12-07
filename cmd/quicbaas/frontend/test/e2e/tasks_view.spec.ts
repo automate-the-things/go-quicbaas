@@ -20,6 +20,10 @@
  *     "No tasks match the current filter.".
  *  5. Claim — "Task claimed" and the Complete button appears, or
  *     "Claim failed:" (annotated `refused`).
+ *     Both refusals count only when the daemon answered the request the
+ *     click sent (POST /api/v1/orchestrator/tasks, POST
+ *     /api/v1/orchestrator/tasks/{id}/claim) 503 "orchestrator service not
+ *     available" and the view shows that message (fixtures/refusal.ts); success needs a 2xx answer.
  *  6. Complete — "Task marked complete".
  *  7. Kanban — the card shows under "Kanban layout"; back to "Table layout".
  *  8. Open — clicking the row routes to #/tasks/<id> with the "Task" heading.
@@ -56,6 +60,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
 import { FACTORY_STORAGE_STATE, factoryTenantID } from './fixtures/auth.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, ORCHESTRATOR_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
@@ -176,19 +181,23 @@ test.describe.serial('Orchestrator > Tasks — create, search, claim, complete a
     await dialog.locator('#ct-subject').fill(SUBJECT);
     await dialog.locator('#ct-team').fill('e2e');
     await dialog.locator('#ct-desc').fill(DESCRIPTION);
+    const answer = page.waitForResponse(respondsTo('POST', '/api/v1/orchestrator/tasks'));
     await dialog.getByRole('button', { name: 'Create Task', exact: true }).click();
+    const resp = await answer;
 
     const created = page.getByText(`Task "${SUBJECT}" created`);
     const failure = dialog.locator('.alert.alert-error', { hasText: 'Failed to create task:' });
     await expect(created.or(failure).first()).toBeVisible();
     if (await failure.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failure, ORCHESTRATOR_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the create: ${await failure.innerText()}`,
+        description: `The server refused the create: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     await expect(created).toBeVisible();
   });
@@ -211,19 +220,23 @@ test.describe.serial('Orchestrator > Tasks — create, search, claim, complete a
     if (refused) return;
     await gotoTasks(page);
     await page.getByTestId('data-table-search').fill(SUBJECT);
+    const answer = page.waitForResponse(respondsTo('POST', /^\/api\/v1\/orchestrator\/tasks\/[^/]+\/claim$/));
     await page.getByRole('button', { name: `Claim task ${SUBJECT}`, exact: true }).click();
+    const resp = await answer;
 
     const claimed = page.getByText('Task claimed', { exact: true });
     const failed = page.getByText(/^Claim failed:/);
     await expect(claimed.or(failed).first()).toBeVisible();
     if (await failed.isVisible()) {
+      const message = await expectDaemonRefusal(resp, failed, ORCHESTRATOR_UNAVAILABLE);
       claimRefused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the claim: ${await failed.innerText()}`,
+        description: `The server refused the claim: ${message}`,
       });
       return;
     }
+    expectDaemonSuccess(resp);
     await expect(page.getByRole('button', { name: `Complete task ${SUBJECT}`, exact: true })).toBeVisible();
   });
 

@@ -15,8 +15,11 @@
  *  2. Upload error states — the dialog's "Upload" is disabled with no file;
  *     with a file chosen and the key cleared, "Object key is required.".
  *  3. Upload — key `e2e-obj-<ts>/hello.txt`; the uploaded toast and the row.
- *     A server error shown in the dialog is annotated `refused`; the row
- *     tests return.
+ *     The PUT /api/v1/objects/{key} the click sends must be answered 2xx. A
+ *     refusal counts only when the daemon answered it 503 "object storage
+ *     service not available" and the dialog shows that message (fixtures/refusal.ts); it is annotated
+ *     `refused` and the row tests return. An error alert after a 2xx answer,
+ *     or no request at all, fails.
  *  4. Prefix filter — the test prefix keeps the row; an unknown prefix shows
  *     `No objects with prefix "<prefix>"`.
  *  5. Download — the browser receives a download with a non-empty name.
@@ -48,23 +51,10 @@
  *  DELETE /api/v1/objects/{key}    (cleanup, key URL-encoded)
  */
 
-import { test, expect, type Page, type Response } from '@playwright/test';
-
-/**
- * refusalText is the error text the daemon sent with a refused upload: the
- * JSON body's `error` or `message`, else the status text. The SDK shows the
- * same text, so the dialog must contain it.
- */
-async function refusalText(resp: Response): Promise<string> {
-  try {
-    const body = (await resp.json()) as { error?: string; message?: string };
-    return body.error ?? body.message ?? resp.statusText();
-  } catch {
-    return resp.statusText();
-  }
-}
+import { test, expect, type Page } from '@playwright/test';
 import { serverBase, factoryAuthFetch } from './fixtures/_http.ts';
 import { FACTORY_STORAGE_STATE } from './fixtures/auth.ts';
+import { respondsTo, expectDaemonRefusal, expectDaemonSuccess, OBJECTS_UNAVAILABLE } from './fixtures/refusal.ts';
 
 test.use({ ignoreHTTPSErrors: true, storageState: FACTORY_STORAGE_STATE });
 
@@ -192,15 +182,9 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const dialog = await openUploadDialog(page);
     await dialog.locator('input[type="file"]').setInputFiles(FILE);
     await dialog.getByPlaceholder('path/to/file.txt').fill(KEY);
-    // Observe the upload itself: an error is a refusal only when the daemon
-    // answered the PUT with a failure. A client exception (no PUT sent) or an
-    // error after a successful PUT fails the test.
-    const put = page.waitForResponse(
-      (r) => r.request().method() === 'PUT'
-        && r.url().includes(`/api/v1/objects/${encodeURIComponent(KEY)}`),
-      { timeout: 15_000 },
-    ).catch(() => null);
+    const answer = page.waitForResponse(respondsTo('PUT', `/api/v1/objects/${encodeURIComponent(KEY)}`));
     await dialog.getByRole('button', { name: 'Upload', exact: true }).click();
+    const resp = await answer;
 
     const uploaded = page.getByText(`Object "${KEY}" uploaded.`);
     const failure = dialog.locator('.alert.alert-error');
@@ -208,19 +192,15 @@ test.describe.serial('Data > Objects — upload, filter, download and delete an 
     const resp = await put;
     expect(resp, 'the upload sent PUT /api/v1/objects/{key} to the daemon').not.toBeNull();
     if (await failure.isVisible()) {
-      expect(
-        resp!.ok(),
-        `the daemon accepted the upload (${resp!.status()}) but the dialog shows: ${await failure.innerText()}`,
-      ).toBe(false);
-      await expect(failure).toContainText(await refusalText(resp!));
+      const message = await expectDaemonRefusal(resp, failure, OBJECTS_UNAVAILABLE);
       refused = true;
       test.info().annotations.push({
         type: 'refused',
-        description: `The server refused the upload: ${await failure.innerText()}`,
+        description: `The server refused the upload: ${message}`,
       });
       return;
     }
-    expect(resp!.ok(), `PUT /api/v1/objects/{key}: ${resp!.status()}`).toBe(true);
+    expectDaemonSuccess(resp);
     await expect(dialog).toBeHidden();
     await expect(objectRow(page)).toBeVisible();
   });
