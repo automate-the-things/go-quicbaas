@@ -101,7 +101,7 @@ func newOnboardRigFrom(t *testing.T, publicURL string, edit func(*sdlc.ProjectBi
 	template := rig.binding()
 	edit(template)
 	template.Forge.BaseURL = rig.web.APIURL()
-	if err := rig.store.PutBinding(context.Background(), sdlcTestTenant, template); err != nil {
+	if _, err := rig.store.PutBinding(context.Background(), sdlcTestTenant, template); err != nil {
 		t.Fatal(err)
 	}
 	rig.sshKeys.keys[onboardTestSigningKey] = true
