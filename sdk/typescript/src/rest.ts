@@ -37,6 +37,9 @@ import type {
   SSHClient,
   TSPoint,
   TSQueryResponse,
+  TSQueryRequest,
+  TSGroupedResult,
+  TSDeleteSeriesOptions,
   TimeSeriesClient,
   VectorNamespace,
   NamespaceInfo,
@@ -2012,29 +2015,25 @@ class RestTimeSeriesClient implements TimeSeriesClient {
     });
   }
 
-  // query maps to POST /api/v1/timeseries/query
-  async query(req: {
-    metric: string;
-    start?: string;
-    end?: string;
-    tags?: Record<string, string>;
-    limit?: number;
-  }): Promise<TSQueryResponse> {
-    const raw = await this.fetchJSON<{ points?: TSPoint[]; count?: number }>(
-      '/api/v1/timeseries/query',
-      // The server's TSQueryRequest names the range start_time and end_time.
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          metric: req.metric,
-          start_time: req.start,
-          end_time: req.end,
-          tags: req.tags,
-          limit: req.limit,
-        }),
-      },
-    );
-    return { points: raw.points ?? [], count: raw.count ?? 0 };
+  // query maps to POST /api/v1/timeseries/query. The body carries only the
+  // defined fields of TSQueryRequest (start_time/end_time are RFC 3339).
+  async query(req: TSQueryRequest): Promise<TSQueryResponse> {
+    const body: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(req)) {
+      if (v !== undefined) body[k] = v;
+    }
+    const raw = await this.fetchJSON<{
+      points?: TSPoint[];
+      aggregated_value?: number;
+      grouped_results?: TSGroupedResult[];
+    }>('/api/v1/timeseries/query', { method: 'POST', body: JSON.stringify(body) });
+    const points = raw?.points ?? [];
+    const out: TSQueryResponse = { points, count: points.length };
+    if (raw?.aggregated_value !== undefined && raw.aggregated_value !== null) {
+      out.aggregated_value = raw.aggregated_value;
+    }
+    if (raw?.grouped_results) out.grouped_results = raw.grouped_results;
+    return out;
   }
 
   // listMetrics maps to GET /api/v1/timeseries/metrics
@@ -2043,10 +2042,33 @@ class RestTimeSeriesClient implements TimeSeriesClient {
     return raw.metrics ?? [];
   }
 
-  // deleteSeries maps to DELETE /api/v1/timeseries/series
-  async deleteSeries(metric: string): Promise<void> {
-    await this.fetchJSON<void>(`/api/v1/timeseries/series?metric=${encodeURIComponent(metric)}`, {
+  // deleteSeries maps to DELETE /api/v1/timeseries/series with a JSON body
+  // {metric, tags?, start_time?, end_time?}.
+  async deleteSeries(metric: string, opts?: TSDeleteSeriesOptions): Promise<void> {
+    const body: Record<string, unknown> = { metric };
+    for (const [k, v] of Object.entries(opts ?? {})) {
+      if (v !== undefined) body[k] = v;
+    }
+    await this.fetchJSON<void>('/api/v1/timeseries/series', {
       method: 'DELETE',
+      body: JSON.stringify(body),
+    });
+  }
+
+  // getRetention maps to GET /api/v1/timeseries/retention/{metric}
+  async getRetention(metric: string): Promise<TSRetentionPolicy | null> {
+    const raw = await this.fetchJSON<{ policy?: TSRetentionPolicy | null }>(
+      `/api/v1/timeseries/retention/${encodeURIComponent(metric)}`,
+    );
+    return raw?.policy ?? null;
+  }
+
+  // setRetention maps to PUT /api/v1/timeseries/retention/{metric}; the
+  // handler requires the policy wrapped as {"policy": {...}}.
+  async setRetention(metric: string, policy: TSRetentionPolicy): Promise<void> {
+    await this.fetchJSON<void>(`/api/v1/timeseries/retention/${encodeURIComponent(metric)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ policy }),
     });
   }
 

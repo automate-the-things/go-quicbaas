@@ -1,7 +1,7 @@
 // RestTimeSeriesClient.query: client.timeseries.query over POST /api/v1/timeseries/query.
 //
 // The server's TSQueryRequest names the range start_time and end_time; the
-// SDK keeps its public start/end names and maps them on the wire.
+// SDK's TSQueryRequest uses the same names and sends them as given.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RestClient } from '../src/rest.js';
@@ -36,12 +36,12 @@ describe('RestTimeSeriesClient.query', () => {
     return new RestClient('https://example').timeseries;
   }
 
-  it('sends start and end as start_time and end_time', async () => {
+  it('sends start_time and end_time on the wire', async () => {
     const f = makeFetch({ points: [], count: 0 });
     const resp = await client(f).query({
       metric: 'cpu',
-      start: '2026-01-01T00:00:00Z',
-      end: '2026-01-02T00:00:00Z',
+      start_time: '2026-01-01T00:00:00Z',
+      end_time: '2026-01-02T00:00:00Z',
       tags: { host: 'a' },
       limit: 5,
     });

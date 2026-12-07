@@ -619,202 +619,131 @@ documents/report-backup.txt will be permanently removed.
 
 ### Purpose
 
-The Time-Series view ingests, queries, and manages time-series metrics when the time-series subsystem is enabled. Use this view to collect performance metrics, sensor data, or historical trends, then visualize and analyze them with flexible time-range queries and retention policies.
+The Time-Series view writes, queries, charts and manages time-series metrics when the time-series subsystem is enabled. Use it to record performance metrics or sensor data, query a metric over a time range with optional aggregation, plot the answer, download it as CSV, and set how long each metric is kept.
+
+The view talks to the REST API. In the desktop app's embedded mode the time-series client reports the subsystem as unsupported.
 
 ### Layout
 
-The page is structured as a tabbed interface:
+The page is a single screen: the **Metrics** list on the left, and the **Query** and **Retention** cards on the right, with the chart and the results table below. **Write Point** in the page header opens the write dialog.
 
-**Tabs** — "Ingest", "Query", "Visualize", "Settings"
+**Metrics list** — every known metric name. Click a name to select it as the query metric (this also loads its retention policy); the chart icon queries it at once, and the trash icon deletes its series after a confirmation.
 
-**Tab: Ingest**
-
-```
-Metric Name:    [cpu_usage________]
-Timestamp:      [2026-04-25 14:35:00]  (defaults to now)
-Tags:           [host: prod-01, region: us-west]
-Value:          [75.5]  (numeric value)
-Attributes:     [{"unit":"percent"}]  (optional JSON)
-
-                [Clear] [Ingest]
-```
-
-- **Metric Name** — e.g., `cpu_usage`, `memory_free`, `request_latency`
-- **Timestamp** — when the metric was recorded (defaults to current time)
-- **Tags** — key-value metadata for filtering (e.g., host, region, env)
-- **Value** — numeric metric value
-- **Attributes** — optional JSON for additional metadata
-
-**Tab: Query**
+**Query card**
 
 ```
-Metric Name:    [cpu_usage________]
-Time Range:     [2026-04-25 00:00 ▼] to [2026-04-25 23:59 ▼]
-                Preset: [Last Hour] [Last 24h] [Last 7d]
-Tags Filter:    [host=prod-01, region=us-west]  (optional)
-Aggregation:    [Average ▼]  (or Sum, Min, Max, P95, P99)
-Interval:       [1m ▼]  (bucket size: 1m, 5m, 1h, 1d)
+Metric:       [cpu.usage________]
+Range:        [1h] [24h] [7d]
+Start:        [2026-04-25 13:35]  (local time)
+End:          [2026-04-25 14:35]  (local time)
+Tag filter:   [host=web-01,region=eu]  (optional)
+Aggregation:  [none ▼]  Interval: [none ▼]
+Percentile:   [95]  (shown only for the percentile aggregation)
 
-                [Query]
-
-Results:
-
-Time             Value       Count
-───────────────────────────────────
-2026-04-25 14:00  72.3       60
-2026-04-25 14:01  73.1       60
-2026-04-25 14:02  75.5       60
+              [Query]
 ```
 
-- **Metric Name** — which metric to query
-- **Time Range** — start and end timestamps (with presets)
-- **Tags Filter** — optional constraint (e.g., only prod servers)
-- **Aggregation** — how to combine values in each interval (average, sum, max, etc.)
-- **Interval** — bucket size (1 minute, 5 minutes, etc.)
-- **Results** — table of time-bucketed values
+- **Range presets** — **1h**, **24h** and **7d** set the start to that long before now and the end to now. The range defaults to the last hour.
+- **Start / End** — local date and time; the view sends them as RFC 3339 UTC `start_time` / `end_time`.
+- **Tag filter** — `key=value` pairs separated by commas; only points carrying every listed tag match.
+- **Aggregation** — none, avg, sum, min, max, count or percentile. Percentile takes a value from 0 to 100 (default 95).
+- **Interval** — none, 1m, 5m, 1h or 1d buckets (`interval_seconds` 60, 300, 3600, 86400).
+- An aggregation without an interval answers a single value, which the view shows as a stat instead of a table.
 
-**Tab: Visualize**
+**Chart and results** — when the query answers points (or grouped results), a line chart plots value against time above the results table (timestamp, value, tags). **Download CSV** beside the results heading saves `<metric>-<start>.csv` with the columns `timestamp,metric,value,tags` (tags as `k=v;k2=v2`, RFC 4180 quoting).
 
-```
-Metric Name:    [cpu_usage________]
-Time Range:     [Last 7 days ▼]
-Chart Type:     [Line Chart ▼]  (or Bar, Heatmap, Scatter)
-
-[Line chart showing cpu_usage over 7 days with Y-axis: %, X-axis: Date/Time]
-
-Legend:
-  Average (line)
-  Max (shaded area)
-  Min (shaded area)
-
-[Download as CSV] [Download as PNG]
-```
-
-- Renders charts with optional legend
-- Export options for CSV and PNG
-
-**Tab: Settings**
+**Retention card** — for the selected metric, shows its policy (for example "keep 7 days") or "No policy set", and edits it:
 
 ```
-Time-Series Subsystem Status: ✓ Enabled
+Duration:                [30] [days ▼]  (hours or days)
+Resolution (seconds):    [60]  (optional)
+Downsample aggregation:  [none ▼]  (avg, sum, min, max, count)
 
-Retention Policy:     30 days
-Default Interval:     1 minute
-Storage Backend:      PebbleDB
-Compression:          ✓ Enabled
-Query Timeout:        30s
-
-[Save Settings]
+                         [Save]
 ```
 
-- Shows subsystem configuration
-- Retention policy controls how long metrics are kept
+**Save** stores the policy with `PUT /api/v1/timeseries/retention/{metric}`; the card loads it with `GET /api/v1/timeseries/retention/{metric}`. The card is disabled while the subsystem is disabled.
+
+**Write dialog** — metric name, timestamp, numeric value and optional tags (a JSON object such as `{"host":"web-01"}`).
+
+**Not provided by the view:** PNG export, chart types other than a line chart, a `group_by` control, and the subsystem's static settings (storage backend, compression, query timeout), which are daemon configuration.
 
 ### Lifecycle actions
 
 | Action | Icon | What it does | Backend endpoint |
 |--------|------|-------------|-----------------|
-| Ingest Metric | Upload | Records a single metric data point | `POST /api/v1/timeseries/ingest` |
-| Query Metrics | Search | Retrieves and aggregates metrics over a time range | `POST /api/v1/timeseries/query` |
-| Visualize Metrics | Chart | Renders a chart for visual analysis | — (client-side rendering; uses Query endpoint) |
-| Download Results | Download | Exports results as CSV or PNG | — (client-side export) |
+| Write Point | Plus | Records a single data point | `POST /api/v1/timeseries/write` |
+| List Metrics | — | Fills the Metrics list | `GET /api/v1/timeseries/metrics` |
+| Query | Search | Retrieves points, or aggregates them, over a time range | `POST /api/v1/timeseries/query` |
+| Delete Series | Trash | Deletes all data for a metric | `DELETE /api/v1/timeseries/series` (JSON body `{"metric": "..."}`) |
+| Load Retention | — | Shows the selected metric's retention policy | `GET /api/v1/timeseries/retention/{metric}` |
+| Save Retention | — | Sets the metric's retention policy | `PUT /api/v1/timeseries/retention/{metric}` (body `{"policy": {...}}`) |
+| Chart | — | Plots the query answer | — (client-side rendering of the query answer) |
+| Download CSV | Download | Exports the results as CSV | — (client-side export) |
 
 ### Walkthrough
 
-#### Ingest and query your first metric
+#### Write and query your first metric
 
-1. Open the Time-Series view (`#/data/timeseries`).
-2. Check the **Settings** tab to ensure the Time-Series subsystem is **Enabled**. If disabled:
+1. Open the Time-Series view (`#/timeseries`).
+2. If the subsystem is disabled, an info alert says so and the buttons are disabled:
 
 ```
-Time-Series subsystem is not enabled.
-Enable it in the daemon configuration:
-  [Enable] [View Docs]
+Time series storage is not enabled on this node. Start the daemon with
+QUICBAAS_TIMESERIES_ENABLED=true or set timeseries.enabled: true in the config file.
 ```
 
-3. Click the **Ingest** tab.
-4. In **Metric Name**, enter `cpu_usage`.
+3. Click **Write Point**.
+4. In **Metric Name**, enter `cpu.usage`.
 5. **Timestamp** defaults to now; leave it.
-6. In **Tags**, enter:
-
-```
-host: server-01
-region: us-west
-env: prod
-```
-
-7. In **Value**, enter `75.5`.
-8. Leave **Attributes** empty (optional).
-9. Click **Ingest**.
+6. In **Value**, enter `75.5`.
+7. In **Tags**, enter `{"host":"web-01"}`.
+8. Click **Write**.
 
 **Expected outcome:**
 
 ```
-✓ Tab resets
-✓ Success toast: "Metric ingested: cpu_usage"
+✓ The dialog closes
+✓ Success toast: "Data point written."
+✓ cpu.usage appears in the Metrics list
 ```
 
-10. Ingest a few more metrics to create a time series:
-    - Click **Ingest**, enter cpu_usage with Value 76.2 (timestamp ~1 minute later)
-    - Click **Ingest**, enter cpu_usage with Value 74.8 (timestamp ~2 minutes later)
-
-11. Click the **Query** tab.
-12. **Metric Name** defaults to "cpu_usage" (if you just ingested it).
-13. **Time Range** defaults to "Last 24 hours". Leave it.
-14. Leave **Tags Filter** empty (or enter `host=server-01` to filter).
-15. **Aggregation** defaults to "Average".
-16. **Interval** defaults to "1m" (one-minute buckets).
-17. Click **Query**.
+9. Write a few more points for `cpu.usage` with other values.
+10. Click `cpu.usage` in the Metrics list. The **Query** card's metric is set and the **Retention** card loads its policy.
+11. The range is the last hour; click **24h** for a wider one if needed.
+12. Optionally enter `host=web-01` in **Tag filter**, choose **avg** and **5m**.
+13. Click **Query**.
 
 **Expected outcome:**
 
 ```
-✓ Results table appears with bucketed data:
-  Time              Value       Count
-  ────────────────────────────────────
-  2026-04-25 14:35  75.5        1
-  2026-04-25 14:36  76.2        1
-  2026-04-25 14:37  74.8        1
+✓ A line chart of cpu.usage over the range appears
+✓ The results table lists each point (or 5-minute bucket) with its value and tags
 ```
 
-#### Visualize metrics
+#### Download and keep the data
 
-18. Click the **Visualize** tab.
-19. **Metric Name** is "cpu_usage" (persists from previous query).
-20. **Time Range** defaults to "Last 7 days".
-21. **Chart Type** defaults to "Line Chart".
-22. Click the chart area (or a refresh button if present) to render the visualization.
+14. Click **Download CSV**. The browser saves `cpu.usage-<start>.csv`.
+15. In the **Retention** card, enter `30`, choose **days**, and click **Save**.
 
 **Expected outcome:**
 
 ```
-✓ A line chart appears showing cpu_usage over the selected time range
-✓ Y-axis is labeled with the metric unit (%)
-✓ X-axis shows dates/times
-✓ Legend shows: Average (line), Max (shaded), Min (shaded)
-```
-
-23. Try changing **Chart Type** to "Bar" or "Heatmap" and observe the visualization update.
-24. Click **Download as CSV** to export the underlying data.
-
-**Expected outcome:**
-
-```
-✓ Browser downloads a file: timeseries-cpu_usage-2026-04-18-to-2026-04-25.csv
-✓ CSV contains columns: Time, Value, Count
+✓ Success toast: Retention for "cpu.usage" saved.
+✓ The card shows: cpu.usage: keep 30 days
 ```
 
 ### Troubleshooting
 
 | Error | Cause | Fix |
 |-------|-------|-----|
-| "Time-Series subsystem is not enabled" message | Feature is disabled in daemon config | Enable time-series: `quicbaas config set timeseries.enabled true` |
-| Ingest button is disabled | Required fields (Metric Name, Value) are empty | Fill in all required fields |
-| Query returns "No data found" | No metrics with that name in the time range | Ingest at least one metric first; check time range |
+| "Time series storage is not enabled" alert | Feature is disabled in daemon config | Start the daemon with `QUICBAAS_TIMESERIES_ENABLED=true` or set `timeseries.enabled: true` |
+| Write fails with "Tags must be valid JSON object" | The write dialog's tags are not a JSON object | Enter tags as `{"key":"value"}` |
+| Query returns "No data points found for the given criteria." | No points for that metric, tags and range | Write a point first; widen the range with a preset |
+| "Tag filter ... must be key=value." | A tag filter entry has no `=` | Use `key=value,key2=value2` |
 | Chart does not render | Visualization library failed to load | Refresh the page; check browser console for errors |
-| Export as PNG shows blank image | Browser could not capture the chart | Try export as CSV instead; take a screenshot manually |
-| Tags filter returns no results | Tag values do not match exactly | Check tag case-sensitivity; verify the tag exists in the data |
-| Query is slow for large time ranges | Too many data points to aggregate | Increase the **Interval** (e.g., 1h instead of 1m); reduce the time range |
+| Tag filter returns no results | Tag values do not match exactly | Check tag case-sensitivity; verify the tag exists in the data |
+| Query is slow for large time ranges | Too many data points | Choose an **Interval** (e.g., 1h) and an aggregation; reduce the time range |
 
 ### See also
 

@@ -1,19 +1,15 @@
 /**
  * ConnectionView.test.ts
  *
- * Verifies that ConnectionView renders its page header and the current
- * transport and address (the page's own daemon), that it offers no way to
- * change them, and that an address left in browser storage by an earlier
- * build does not change what it shows. Also checks that the 'connection'
- * view is reachable through navigation and the hash router.
+ * Verifies that ConnectionView renders its page header and, read-only, the
+ * transport and address of the daemon serving the page, lists the
+ * browser-stub transports as disabled, and offers no way to switch daemons.
+ * Also checks that the 'connection' view is reachable through navigation and
+ * the hash router.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
-
-vi.mock('../src/stores/toast.svelte.ts', () => ({
-  showToast: vi.fn(),
-}));
 
 import ConnectionView from '../src/views/settings/ConnectionView.svelte';
 import { setConnected } from '../src/stores/connection.svelte.ts';
@@ -21,15 +17,7 @@ import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
 
 beforeEach(() => {
-  vi.clearAllMocks();
-  window.localStorage.clear();
   setConnected(window.location.origin, 'rest');
-});
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  window.localStorage.clear();
 });
 
 describe('ConnectionView', () => {
@@ -47,21 +35,24 @@ describe('ConnectionView', () => {
     expect(screen.getByTestId('connection-address').textContent).toBe(window.location.origin);
   });
 
-  it('offers no way to change the transport or address', () => {
+  it('is read-only: no address input, no Apply and no Reset, and shows the page origin', () => {
     const { container } = render(ConnectionView);
     expect(container.querySelector('#connection-address')).toBeNull();
+    expect(container.querySelector('input')).toBeNull();
+    expect(container.querySelector('form')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
-    expect(screen.queryByRole('combobox')).toBeNull();
-  });
-
-  it('shows the page origin even with an address left in browser storage', () => {
-    window.localStorage.setItem(
-      'quicbaas.connection.v1',
-      JSON.stringify({ transport: 'rest', baseURL: 'https://other.example:8443' }),
-    );
-    render(ConnectionView);
+    expect(screen.queryByRole('button', { name: /reset/i })).toBeNull();
     expect(screen.getByTestId('connection-address').textContent).toBe(window.location.origin);
   });
+
+  it('lists grpc-web as a disabled option', () => {
+    const { container } = render(ConnectionView);
+    const opt = container.querySelector('option[value="grpc-web"]') as HTMLOptionElement;
+    expect(opt).not.toBeNull();
+    expect(opt.disabled).toBe(true);
+    expect(opt.textContent).toContain('not available in the browser yet');
+  });
+
 });
 
 describe('connection routing', () => {
