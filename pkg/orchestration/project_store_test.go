@@ -71,6 +71,12 @@ func (k *projectCountingKV) CompareAndDelete(ctx context.Context, key string, ex
 	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
 }
 
+// CompareAndSwap counts as a put: a guarded update IS the write.
+func (k *projectCountingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.puts.Add(1)
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
+}
+
 func (k *projectCountingKV) Get(ctx context.Context, key string) ([]byte, error) {
 	k.gets.Add(1)
 	return k.KVStore.Get(ctx, key)
@@ -161,6 +167,15 @@ func (k *projectFailingKV) CompareAndDelete(ctx context.Context, key string, exp
 		return false, errProjectKVFailure
 	}
 	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+}
+
+// CompareAndSwap honours an injected put failure: it is the record write an
+// update makes, so a test that fails puts on a record key still fails it.
+func (k *projectFailingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if k.shouldFail(projectVerbPut, key) {
+		return false, errProjectKVFailure
+	}
+	return forwardCompareAndSwap(ctx, k.KVStore, key, expected, next)
 }
 
 func (k *projectFailingKV) Put(ctx context.Context, key string, value []byte) error {

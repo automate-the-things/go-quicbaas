@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // markBeforeSwapKV stands in for a second node: the first time the node
@@ -300,6 +302,90 @@ func TestProjectStore_ConcurrentRenameToOneNameKeepsTheWinnersReservation(t *tes
 	var exists *ProjectAlreadyExistsError
 	if !errors.As(err, &exists) {
 		t.Fatalf("Create of a second project named %q = %v, want ProjectAlreadyExistsError", newName, err)
+	}
+}
+
+// noSwapProjectKV guards a create and a delete but has no CompareAndSwap, so a
+// project store over it can create projects and decide names, yet cannot
+// guard an update's record write.
+type noSwapProjectKV struct {
+	interfaces.KVStore
+}
+
+func (k *noSwapProjectKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return forwardPutIfAbsent(ctx, k.KVStore, key, value)
+}
+
+func (k *noSwapProjectKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	return forwardCompareAndDelete(ctx, k.KVStore, key, expected)
+}
+
+// Update over a store that cannot guard the record write is refused, never
+// written unconditionally: a blind write would overwrite whatever another
+// node changed after the read. A refused rename leaves no reservation for the
+// name it asked for.
+func TestProjectStore_UpdateRefusesAStoreWithNoGuardedSwap(t *testing.T) {
+	ctx := context.Background()
+	inner := NewMemoryTaskKV()
+	kv := &noSwapProjectKV{KVStore: inner}
+	store := NewProjectStore(kv)
+	if _, ok := store.(*projectStore); !ok {
+		t.Fatal("NewProjectStore returned an unexpected type")
+	}
+	if store.(*projectStore).swapper != nil {
+		t.Fatal("the wrapper was supposed to offer no guarded swap")
+	}
+	project := newTestProject("proj-noswap", "tenant-noswap", "kept-name")
+	if err := store.Create(ctx, project); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	recordKey, err := projectRecordKey(project.TenantID, project.ID)
+	if err != nil {
+		t.Fatalf("projectRecordKey: %v", err)
+	}
+	before, err := inner.Get(ctx, recordKey)
+	if err != nil {
+		t.Fatalf("Get record: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(p *Project)
+	}{
+		{name: "same-name update", mutate: func(p *Project) { p.Description = "a blind write" }},
+		{name: "rename", mutate: func(p *Project) { p.Name = "refused-name" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read, err := store.Get(ctx, project.TenantID, project.ID)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			changed := *read
+			tc.mutate(&changed)
+			err = store.Update(ctx, &changed)
+			var storeErr *ProjectStoreError
+			if !errors.As(err, &storeErr) {
+				t.Fatalf("Update = %v, want a ProjectStoreError", err)
+			}
+			after, err := inner.Get(ctx, recordKey)
+			if err != nil {
+				t.Fatalf("Get record: %v", err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("the refused update changed the stored record")
+			}
+		})
+	}
+
+	refusedKey, err := projectNameIndexKey(project.TenantID, "refused-name")
+	if err != nil {
+		t.Fatalf("projectNameIndexKey: %v", err)
+	}
+	if held, err := inner.Get(ctx, refusedKey); err == nil && held != nil {
+		t.Fatalf("the refused rename left %q reserved for %q", "refused-name", held)
+	}
+	if _, err := store.GetByName(ctx, project.TenantID, project.Name); err != nil {
+		t.Fatalf("GetByName(%q) after the refusals: %v", project.Name, err)
 	}
 }
 
