@@ -15,8 +15,9 @@ package server
 
 import (
 	"context"
-	"log/slog"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsecret "github.com/jeremyhahn/go-qrdb/sdk/go/secret"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config/secrets"
@@ -115,9 +116,9 @@ func (c *lazyKMSSecretsClient) EnsureSecret(ctx context.Context, secretID string
 func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	reg := qrdbsecret.NewResolverRegistry()
 
-	// 1. credential:// — tenant-scoped when a BarrierRegistry is present;
-	// falls back to system-scoped when the node has no barrier registry
-	// (seal disabled, or sealed state before Unseal completes).
+	// 1. credential:// — tenant-scoped when the node exposes its barrier
+	// registry, its tenant home stores and its concrete system credential
+	// service; otherwise the servicer-backed resolver.
 	//
 	// Guard against a nil qrdbNode (test-stub / external-CA path where the
 	// node is not built): no credential resolver is registered in that case,
@@ -125,23 +126,30 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	if node := s.getQRDBNode(); node != nil {
 		if svcs := node.Services(); svcs != nil && svcs.Credential != nil {
 			br := node.BarrierRegistry()
-			if br != nil {
-				// Tenant-scoped: routes to the per-tenant barrier-backed
-				// CredentialService when the request context carries a tenant ID,
-				// falls back to the system-scoped Credential service otherwise.
-				// The tenant is go-qrdb's central binding (tenantctx.Lookup).
+			homes := qrdbTenantHomes(node)
+			system := qrdbSystemCredentialService(svcs.Credential)
+			if br != nil && homes != nil && system != nil {
+				// Tenant-scoped: a request carrying a tenant reads that
+				// tenant's home store under its barrier and fails closed
+				// (ErrTenantCredentialStoreUnavailable) when the tenant has
+				// no barrier or it is sealed; it never falls back to the
+				// system store. A request without a tenant reads the system
+				// service. The tenant is go-qrdb's central binding
+				// (tenantctx.Lookup).
 				reg.Register(qrdbsecret.NewCredentialResolver(
 					qrdbsecret.NewTenantScopedCredentialRetrieve(
 						br,
-						svcs.Credential,
+						homes,
+						system,
 						tenantctx.Lookup,
-						slog.Default(),
 					),
 				))
 			} else {
-				// System-scoped fallback: seal disabled or barrier registry not
-				// yet built (sealed state). Uses the system credential service
-				// directly, matching the pre-tenant-routing behaviour.
+				// Seal disabled, barrier registry not yet built (sealed
+				// state), or the node exposes no home-store source or
+				// concrete system credential service: use the node's
+				// credential servicer, which resolves each verb's store from
+				// the caller's tenant itself.
 				reg.Register(qrdbsecret.CredentialResolverFromServicer(svcs.Credential))
 			}
 		}
@@ -158,6 +166,43 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 	reg.Register(secrets.NewRemoteKMSResolver(nil))
 
 	return reg
+}
+
+// qrdbTenantHomesSource is the node accessor for the tenant home-store
+// source. go-qrdb v0.58.7-alpha's node exposes none (lifecycle.Node has no
+// HomeStoreSource field and node.Node no accessor), so the check is a type
+// assertion: until the pinned go-qrdb carries it, qrdbTenantHomes returns nil
+// and buildSecretRegistry keeps the servicer-backed resolver.
+type qrdbTenantHomesSource interface {
+	TenantHomes() tenant.HomeStoreSource
+}
+
+// qrdbSystemCredentialSource is the accessor for the concrete system
+// credentials.CredentialService behind the node's CredentialServicer. In
+// go-qrdb v0.58.7-alpha service.CredentialService keeps it unexported, so
+// qrdbSystemCredentialService returns nil until go-qrdb exposes it.
+type qrdbSystemCredentialSource interface {
+	SystemCredentialService() *credentials.CredentialService
+}
+
+// qrdbTenantHomes returns the node's tenant home-store source, or nil when the
+// node does not expose one.
+func qrdbTenantHomes(node any) tenant.HomeStoreSource {
+	src, ok := node.(qrdbTenantHomesSource)
+	if !ok {
+		return nil
+	}
+	return src.TenantHomes()
+}
+
+// qrdbSystemCredentialService returns the concrete system credential service
+// behind svc, or nil when svc does not expose one.
+func qrdbSystemCredentialService(svc any) *credentials.CredentialService {
+	src, ok := svc.(qrdbSystemCredentialSource)
+	if !ok {
+		return nil
+	}
+	return src.SystemCredentialService()
 }
 
 // GetSecretRegistry returns the unified secret resolver registry. It is nil

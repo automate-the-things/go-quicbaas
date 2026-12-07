@@ -80,4 +80,13 @@ type (
 var (
 	ErrNilContext          = qrdbsecret.ErrNilContext
 	ErrUnresolvedSecretURI = qrdbsecret.ErrUnresolvedSecretURI
+
+	// ErrTenantCredentialStoreUnavailable is returned by the retrieve func
+	// NewTenantScopedCredentialRetrieve builds when the request's tenant has
+	// no barrier, a sealed one, or no reachable home store (or the registry
+	// or home-store source is nil); it never falls back to the system store.
+	ErrTenantCredentialStoreUnavailable = qrdbsecret.ErrTenantCredentialStoreUnavailable
+	// ErrNilSystemCredentialService is returned when
+	// NewTenantScopedCredentialRetrieve was given a nil system service.
+	ErrNilSystemCredentialService = qrdbsecret.ErrNilSystemCredentialService
 )
