@@ -81,22 +81,7 @@ type XKMSBackend struct {
 	// registry (unit tests), versions are inferred from the contiguous
 	// stored run keyID_v2..vN.
 	registry interfaces.KVStore
-
-	// legacyRotated names the keys (guarded by mu) the operator declared
-	// rotated before the registry existed: their stored run keyID_v2..vN is
-	// adopted as their versions. Every other key migrates at version 1, so
-	// an independent key named like a version is never taken over.
-	legacyRotated map[string]struct{}
 }
-
-// ErrLegacyVersionMigrationRequired reports a ciphertext under a rotated
-// version of a key that predates the version registry when the operator has
-// not named the key as rotated before the upgrade, keyID_v2 exists, and the
-// stored version has no owner record naming keyID (a "/"-free name, which
-// carries none, or a name owned by another key): that version may be an
-// independent key, so it is not used until the operator names keyID in
-// SetLegacyRotatedKeys.
-var ErrLegacyVersionMigrationRequired = stderrors.New("key predates the version registry: name it as a legacy rotated key to adopt its stored versions")
 
 // SetKeyRegistry sets the durable key registry that records each key's
 // rotated version.
@@ -104,33 +89,6 @@ func (kb *XKMSBackend) SetKeyRegistry(kv interfaces.KVStore) {
 	kb.mu.Lock()
 	kb.registry = kv
 	kb.mu.Unlock()
-}
-
-// SetLegacyRotatedKeys records the operator's migration decision: each named
-// key was rotated before the version registry existed, so its contiguous
-// stored run keyID_v2..vN is its versions, and the registry adopts them when
-// it first records the key's version (or upgrades a version-1 record that
-// migration wrote before the key was named). A key not named keeps version 1
-// and any keyID_v2 stays an independent key. The list replaces any earlier one.
-func (kb *XKMSBackend) SetLegacyRotatedKeys(keyIDs []string) {
-	named := make(map[string]struct{}, len(keyIDs))
-	for _, id := range keyIDs {
-		if id != "" {
-			named[id] = struct{}{}
-		}
-	}
-	kb.mu.Lock()
-	kb.legacyRotated = named
-	kb.mu.Unlock()
-}
-
-// isLegacyRotated reports whether the operator named keyID as rotated before
-// the version registry existed.
-func (kb *XKMSBackend) isLegacyRotated(keyID string) bool {
-	kb.mu.RLock()
-	defer kb.mu.RUnlock()
-	_, ok := kb.legacyRotated[keyID]
-	return ok
 }
 
 // XKMSBackendConfig configures the XKMSBackend.
@@ -1048,9 +1006,6 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 		if !ok {
 			return kb.migrateVersionRecord(ctx, reg, keyID)
 		}
-		if n == 1 && kb.isLegacyRotated(keyID) {
-			return kb.adoptLegacyVersions(ctx, reg, keyID)
-		}
 		return n, nil
 	}
 	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
@@ -1060,36 +1015,14 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 	return kb.highestContiguousVersion(stored, keyID), nil
 }
 
-// adoptLegacyVersions upgrades the version-1 record of a key the operator
-// named as rotated before the registry existed (migration recorded 1 before
-// the key was named) to its contiguous stored run keyID_v2..vN. A version-1
-// key whose keyID_v2 exists cannot have rotated since (RotateKey refuses the
-// taken name), so the record still describes the pre-upgrade key.
-func (kb *XKMSBackend) adoptLegacyVersions(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
-	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
-	if err != nil {
-		return 0, err
-	}
-	version := kb.highestContiguousVersion(stored, keyID)
-	if version == 1 {
-		return 1, nil
-	}
-	if err := reg.Put(ctx, kb.versionRecordKey(keyID), []byte(strconv.Itoa(version))); err != nil {
-		return 0, fmt.Errorf("xkms key registry: record adopted version %d of %q: %w", version, keyID, err)
-	}
-	return version, nil
-}
-
 // migrateVersionRecord gives a stored key that has no version record one.
 //
-// Rotation records every version it writes, so a stored key without a record
-// was never rotated under the registry: it predates it. Its pre-registry
-// keyID_vN names cannot be told apart from independent keys created before
-// the registry under such a name, so none is adopted: the key records version
-// 1 and every such name stays an ordinary key. A rotation under the registry
-// then refuses with ErrVersionNameTaken while keyID_v2 exists, rather than
-// silently taking over an existing key. A key that is not stored reports
-// version 1 and no record is written for it.
+// The registry starts clean: a stored key without a record has version 1,
+// and a stored keyID_vN that only looks like a version is never adopted; it
+// stays an ordinary key. CreateKey writes no record, so this is how every key
+// gets its first one. A rotation then refuses with ErrVersionNameTaken while
+// keyID_v2 exists, rather than taking over an existing key. A key that is
+// not stored reports version 1 and no record is written for it.
 func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
 	stored, err := kb.listStoredKeyIDs(ctx, keyID)
 	if err != nil {
@@ -1098,12 +1031,7 @@ func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.
 	if _, ok := stored[keyID]; !ok {
 		return 1, nil
 	}
-	// Only a key the operator named as rotated before the upgrade adopts its
-	// stored run keyID_v2..vN; for any other key keyID_v2 may be independent.
 	version := 1
-	if kb.isLegacyRotated(keyID) {
-		version = kb.highestContiguousVersion(stored, keyID)
-	}
 	recordKey := kb.versionRecordKey(keyID)
 	value := []byte(strconv.Itoa(version))
 	guarded, hasGuarded := reg.(interface {
@@ -1264,77 +1192,6 @@ func (kb *XKMSBackend) checkOwnedXKMSKeyVersion(ctx context.Context, keyID strin
 		return ErrKeyNotFound
 	}
 	return nil
-}
-
-// legacyVersionOwned reports whether the stored keyID_v<version> of a key that
-// predates the version registry is keyID's own rotated version: its stored
-// name is encoded (a tenant key) and its owner record names keyID as the
-// parent it was rotated for. A "/"-free name carries no owner record, so an
-// independent key stored under it cannot be told apart from a version and is
-// never reported as owned. It only reads: the registry is not written.
-func (kb *XKMSBackend) legacyVersionOwned(ctx context.Context, keyID string, version int, algorithm string) (bool, error) {
-	versioned := kb.buildVersionedKeyID(keyID, version)
-	attrs := kb.xkmsKeyAttributes(versioned, algorithm)
-	if _, ok := decodeXKMSKeyName(attrs.CN); ok {
-		// A tenant-encoded version name: its owner record must name keyID.
-		return kb.ownsXKMSKeyAs(ctx, attrs.CN, kb.xkmsKeyIdentity(attrs), kb.isSymmetricAlgorithm(algorithm), keyID)
-	}
-	// A literal version name carries no owner record. It is keyID's own only
-	// when keyID is literal too (the same tenant: a tenant-encoded key never
-	// owns a literal name), the key migrated under a registry, and every
-	// version name keyID_v2..keyID_v<version> is stored (the run a rotation
-	// leaves) and none is recorded in the registry as a key of its own (an
-	// independent key named keyID_v<N>).
-	reg := kb.keyRegistry()
-	if reg == nil {
-		return false, nil
-	}
-	if _, encoded := decodeXKMSKeyName(kb.xkmsKeyAttributes(keyID, algorithm).CN); encoded {
-		return false, nil
-	}
-	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
-	if err != nil {
-		return false, err
-	}
-	for v := 2; v <= version; v++ {
-		name := kb.buildVersionedKeyID(keyID, v)
-		if _, ok := stored[name]; !ok {
-			return false, nil
-		}
-		_, independent, err := kb.readVersionRecord(ctx, reg, name)
-		if err != nil {
-			return false, err
-		}
-		if independent {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// legacyCurrentVersion is the highest version N of a key that predates the
-// registry such that keyID_v2..keyID_vN are all stored and each is keyID's
-// own (legacyVersionOwned); 1 when there is none. It only reads: the
-// registry is neither written nor adopted, so rotation still refuses.
-func (kb *XKMSBackend) legacyCurrentVersion(ctx context.Context, keyID, algorithm string) (int, error) {
-	stored, err := kb.listStoredKeyIDs(ctx, keyID+"_v")
-	if err != nil {
-		return 0, err
-	}
-	version := 1
-	for {
-		if _, ok := stored[kb.buildVersionedKeyID(keyID, version+1)]; !ok {
-			return version, nil
-		}
-		owned, err := kb.legacyVersionOwned(ctx, keyID, version+1, algorithm)
-		if err != nil {
-			return 0, err
-		}
-		if !owned {
-			return version, nil
-		}
-		version++
-	}
 }
 
 // DisableKey temporarily disables a key.
@@ -1785,22 +1642,6 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	algorithm := meta.Algorithm
 	kb.mu.RUnlock()
 
-	// A key that predates the registry migrated at version 1, but it may
-	// have been rotated before the upgrade: encrypt under its highest stored
-	// own version, so no new ciphertext is written under a retired version.
-	// The registry is not written and the version not adopted here.
-	ownerChecked := false
-	if version == 1 && kb.keyRegistry() != nil && !kb.isLegacyRotated(keyID) {
-		current, err := kb.legacyCurrentVersion(ctx, keyID, algorithm)
-		if err != nil {
-			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
-		}
-		if current > 1 {
-			version = current
-			ownerChecked = true
-		}
-	}
-
 	// Determine which key to use based on version
 	// Version 1 uses the base key (backward compatible)
 	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
@@ -1809,10 +1650,8 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if !ownerChecked {
-			if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
-				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
-			}
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Encrypt", err)
 		}
 	}
 
@@ -1880,9 +1719,6 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 	algorithm := meta.Algorithm
 	kb.mu.RUnlock()
 
-	// ownerChecked is set when the legacy read below has already proved that
-	// the stored version is keyID's own.
-	ownerChecked := false
 	if version > cachedVersion {
 		// Above the cached version: accept it only inside keyID's stored
 		// versions (this node's cache may be stale), never an independent
@@ -1891,30 +1727,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		if err != nil {
 			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
-		if version > current && current == 1 && !kb.isLegacyRotated(keyID) {
-			// A key that predates the registry migrated at version 1, but
-			// it may have been rotated before the upgrade. A stored
-			// keyID_v<version> whose owner record names keyID is that
-			// rotation's version: it decrypts, without the registry being
-			// written or the version adopted, so rotation still refuses.
-			owned, err := kb.legacyVersionOwned(ctx, keyID, version, algorithm)
-			if err != nil {
-				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
-			}
-			ownerChecked = owned
-		}
-		if version > current && !ownerChecked {
-			// Without that proof, the operator must name the key before
-			// its stored versions are adopted.
-			if current == 1 && !kb.isLegacyRotated(keyID) {
-				stored, err := kb.listStoredKeyIDs(ctx, kb.buildVersionedKeyID(keyID, 2))
-				if err != nil {
-					return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
-				}
-				if _, ok := stored[kb.buildVersionedKeyID(keyID, 2)]; ok {
-					return nil, fmt.Errorf("XKMSBackend.Decrypt: version %d of %q: %w", version, keyID, ErrLegacyVersionMigrationRequired)
-				}
-			}
+		if version > current {
 			// keyID has no such version: the key that version names does
 			// not exist for keyID (ErrKeyNotFound, as main's ownership
 			// check reports a forged version).
@@ -1931,10 +1744,8 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		actualKeyID = keyID
 	} else {
 		actualKeyID = kb.buildVersionedKeyID(keyID, version)
-		if !ownerChecked {
-			if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
-				return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
-			}
+		if err := kb.checkOwnedXKMSKeyVersion(ctx, keyID, version, meta.Algorithm); err != nil {
+			return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 		}
 	}
 
