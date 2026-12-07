@@ -104,6 +104,8 @@ github.com/alicebob/gopher-json v0.0.0-20230218143504-906a9b012302 h1:uvdUDbHQHO
 github.com/alicebob/gopher-json v0.0.0-20230218143504-906a9b012302/go.mod h1:SGnFV6hVsYE877CKEZ6tDNTjaSXYUk6QqoIK6PrAtcc=
 github.com/alicebob/miniredis/v2 v2.34.0 h1:mBFWMaJSNL9RwdGRyEDoAAv8OQc5UlEhLDQggTglU/0=
 github.com/alicebob/miniredis/v2 v2.34.0/go.mod h1:kWShP4b58T1CW0Y5dViCd5ztzrDqRWqM3nksiyXk5s8=
+github.com/anatol/devmapper.go v0.0.0-20260315162726-c47dfb6cf674 h1:hf8WYEOEPibugzpWxH5S/wue4U9fsVBTYZLz77x9cSc=
+github.com/anatol/devmapper.go v0.0.0-20260315162726-c47dfb6cf674/go.mod h1:IdTkstjXP4hR8GyVyk0+i5uHpGMPidNq78ghwCyF4zg=
 github.com/aperturerobotics/protobuf-go-lite v0.14.0 h1:6YhovtoUZtXgXLHZ2VV2GCYUzFfi8UN6172Vl2flNlE=
 github.com/aperturerobotics/protobuf-go-lite v0.14.0/go.mod h1:lGH3s5ArCTXKI4wJdlNpaybUtwSjfAG0vdWjxOfMcF8=
 github.com/awnumar/memcall v0.5.0 h1:31zYqzH08fM1UBzr53ywXFvqVP4grhAIFFd1Pfd7Gtk=
@@ -409,6 +411,8 @@ github.com/jeremyhahn/go-auth v0.5.3-alpha h1:FWEbydSAmshokAh0DUNgpJB2fB/JHEAh2g
 github.com/jeremyhahn/go-auth v0.5.3-alpha/go.mod h1:OrNNtryGk1yR315JsshGVaIkw/e1KbMPkeZAp37wWw4=
 github.com/jeremyhahn/go-blockstore v0.4.0-alpha h1:wU0HufbvCxspJ6nK1yEWI/aCZMJil/ci5JemIT202Ks=
 github.com/jeremyhahn/go-blockstore v0.4.0-alpha/go.mod h1:lwyIw/msQc0Yslm2XfsMNKFEvloAgPvCS16Xo3sa8Hw=
+github.com/jeremyhahn/go-blockstore v0.6.0-alpha h1:eQvtV4BVSgqsZMnf3jdQX/830x53PakGKSTGRNGHp9I=
+github.com/jeremyhahn/go-blockstore v0.6.0-alpha/go.mod h1:bUspHnvxukvnxFNR1htnKHDhXvwWbcLUz2tnRR/+6OI=
 github.com/jeremyhahn/go-codec v1.5.1-alpha h1:XglYDVdpXbZmdOQbchouptw5vlPKaBD/ZlrH3tH8qDs=
 github.com/jeremyhahn/go-codec v1.5.1-alpha/go.mod h1:hIVpkPvrNnxTlnw8wBf56A6h+TOYTLuT7ItJc1UaG8o=
 github.com/jeremyhahn/go-enclave v0.12.0-alpha h1:8ImzEqtD8W3zrLEwkDrF/VoW6F9CSn7UZjYZG+l4iCk=
