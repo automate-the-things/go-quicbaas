@@ -47,8 +47,10 @@
   let poolActionError = $state('');
   let busyRow = $state('');
 
-  let agentDialog = $state<{ mode: 'create' | 'edit'; stored: Agent | null } | null>(null);
-  let poolDialog = $state<{ mode: 'create' | 'edit'; stored: AgentPool | null } | null>(null);
+  // Each dialog records the tenant it opened under: it saves to that tenant
+  // only, and a tenant change closes it.
+  let agentDialog = $state<{ mode: 'create' | 'edit'; stored: Agent | null; tenantID: string } | null>(null);
+  let poolDialog = $state<{ mode: 'create' | 'edit'; stored: AgentPool | null; tenantID: string } | null>(null);
   let usage = $state<{ kind: Kind; id: string; rows: AgentUsage[] } | null>(null);
   let deleteTarget = $state<{ kind: Kind; id: string } | null>(null);
   let deleting = $state(false);
@@ -94,8 +96,16 @@
 
   $effect(() => {
     const tenantID = orchestratorStore.activeTenantID;
+    // A dialog opened under the tenant the operator has left is closed.
+    agentDialog = null;
+    poolDialog = null;
     void fetchAll(tenantID);
   });
+
+  /** staleTenant is the refusal a dialog's save gives once its tenant is no longer active. */
+  function staleTenant(tenantID: string): Error {
+    return new Error(`the active tenant changed from ${tenantID}; reopen the dialog`);
+  }
 
   function reload(): Promise<void> {
     return fetchAll(orchestratorStore.activeTenantID);
@@ -113,12 +123,15 @@
   async function openEditAgent(id: string): Promise<void> {
     agentActionError = '';
     busyRow = `agent:${id}`;
+    const tenantID = orchestratorStore.activeTenantID;
     try {
       const api = await catalog();
-      if (!api) return;
-      const stored = await api.getAgent(id, orchestratorStore.activeTenantID);
-      agentDialog = { mode: 'edit', stored };
+      if (!api || tenantID !== orchestratorStore.activeTenantID) return;
+      const stored = await api.getAgent(id, tenantID);
+      if (tenantID !== orchestratorStore.activeTenantID) return;
+      agentDialog = { mode: 'edit', stored, tenantID };
     } catch (err: unknown) {
+      if (tenantID !== orchestratorStore.activeTenantID) return;
       agentActionError = `Edit agent ${id} failed: ${message(err)}`;
     } finally {
       busyRow = '';
@@ -128,7 +141,8 @@
   async function saveAgent(fields: Agent): Promise<void> {
     const api = await catalog();
     if (!api || !agentDialog) return;
-    const tenant = orchestratorStore.activeTenantID;
+    const tenant = agentDialog.tenantID;
+    if (tenant !== orchestratorStore.activeTenantID) throw staleTenant(tenant);
     if (agentDialog.mode === 'create') {
       await api.createAgent(fields, tenant);
       showToast('success', `Agent ${fields.id} created`);
@@ -148,12 +162,15 @@
   async function openEditPool(id: string): Promise<void> {
     poolActionError = '';
     busyRow = `pool:${id}`;
+    const tenantID = orchestratorStore.activeTenantID;
     try {
       const api = await catalog();
-      if (!api) return;
-      const stored = await api.getPool(id, orchestratorStore.activeTenantID);
-      poolDialog = { mode: 'edit', stored };
+      if (!api || tenantID !== orchestratorStore.activeTenantID) return;
+      const stored = await api.getPool(id, tenantID);
+      if (tenantID !== orchestratorStore.activeTenantID) return;
+      poolDialog = { mode: 'edit', stored, tenantID };
     } catch (err: unknown) {
+      if (tenantID !== orchestratorStore.activeTenantID) return;
       poolActionError = `Edit pool ${id} failed: ${message(err)}`;
     } finally {
       busyRow = '';
@@ -163,7 +180,8 @@
   async function savePool(fields: AgentPool): Promise<void> {
     const api = await catalog();
     if (!api || !poolDialog) return;
-    const tenant = orchestratorStore.activeTenantID;
+    const tenant = poolDialog.tenantID;
+    if (tenant !== orchestratorStore.activeTenantID) throw staleTenant(tenant);
     if (poolDialog.mode === 'create') {
       await api.createPool(fields, tenant);
       showToast('success', `Pool ${fields.id} created`);
@@ -342,7 +360,7 @@
     <section class="space-y-2">
       <div class="flex items-center justify-between">
         <h2 class="font-semibold">Agents</h2>
-        <button class="btn btn-sm btn-primary gap-1" onclick={() => { agentDialog = { mode: 'create', stored: null }; }} aria-label="New agent">
+        <button class="btn btn-sm btn-primary gap-1" onclick={() => { agentDialog = { mode: 'create', stored: null, tenantID: orchestratorStore.activeTenantID }; }} aria-label="New agent">
           <Plus class="h-4 w-4" />
           New agent
         </button>
@@ -391,7 +409,7 @@
     <section class="space-y-2 mt-6">
       <div class="flex items-center justify-between">
         <h2 class="font-semibold">Agent pools</h2>
-        <button class="btn btn-sm btn-primary gap-1" onclick={() => { poolDialog = { mode: 'create', stored: null }; }} aria-label="New pool">
+        <button class="btn btn-sm btn-primary gap-1" onclick={() => { poolDialog = { mode: 'create', stored: null, tenantID: orchestratorStore.activeTenantID }; }} aria-label="New pool">
           <Plus class="h-4 w-4" />
           New pool
         </button>
