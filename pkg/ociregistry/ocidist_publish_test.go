@@ -22,6 +22,22 @@ func validOCIManifestBody(seed string) []byte {
 		testOCIManifestType, cfg, layer))
 }
 
+// blobLinkingRegistry is a Registry whose PutManifest first links every
+// blob the manifest names to the repository, as a client's blob uploads
+// would, for tests whose subject is the manifest and not its blobs.
+type blobLinkingRegistry struct{ *Registry }
+
+func withLinkedBlobs(r *Registry) blobLinkingRegistry { return blobLinkingRegistry{r} }
+
+func (b blobLinkingRegistry) PutManifest(ctx context.Context, name, reference, mediaType string, content []byte) (string, error) {
+	if m, err := decodeOCIManifest(content, mediaType); err == nil && b.storage != nil && ValidRepositoryName(name) {
+		for _, d := range manifestBlobDigests(m) {
+			_ = b.storage.LinkBlob(ctx, name, d)
+		}
+	}
+	return b.Registry.PutManifest(ctx, name, reference, mediaType, content)
+}
+
 // failDigestRecordClient fails writes of manifest records under a digest
 // reference while fail is set.
 type failDigestRecordClient struct {
@@ -58,12 +74,12 @@ func TestPutManifest_FailedDigestRecordKeepsOldTag(t *testing.T) {
 	client := &failDigestRecordClient{QuicBaaSStorageClient: newMockStorageClient()}
 	reg := newRegistryOver(t, client)
 
-	old, err := reg.PutManifest(ctx, "repo", "v1", testOCIManifestType, validOCIManifestBody("a"))
+	old, err := withLinkedBlobs(reg).PutManifest(ctx, "repo", "v1", testOCIManifestType, validOCIManifestBody("a"))
 	if err != nil {
 		t.Fatalf("PutManifest(a) error = %v", err)
 	}
 	client.fail.Store(true)
-	if _, err := reg.PutManifest(ctx, "repo", "v1", testOCIManifestType, validOCIManifestBody("b")); err == nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "repo", "v1", testOCIManifestType, validOCIManifestBody("b")); err == nil {
 		t.Fatal("PutManifest(b) succeeded with the digest-record write failing")
 	}
 	client.fail.Store(false)
@@ -83,14 +99,14 @@ func TestDeleteManifest_ConcurrentPutManifestNeverDangles(t *testing.T) {
 	reg := newTestRegistry(t)
 	body := validOCIManifestBody("c")
 	for round := 0; round < 50; round++ {
-		digest, err := reg.PutManifest(ctx, "repo", "base", testOCIManifestType, body)
+		digest, err := withLinkedBlobs(reg).PutManifest(ctx, "repo", "base", testOCIManifestType, body)
 		if err != nil {
 			t.Fatalf("round %d: PutManifest(base) error = %v", round, err)
 		}
 		tag := fmt.Sprintf("t%d", round)
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); _, _ = reg.PutManifest(ctx, "repo", tag, testOCIManifestType, body) }()
+		go func() { defer wg.Done(); _, _ = withLinkedBlobs(reg).PutManifest(ctx, "repo", tag, testOCIManifestType, body) }()
 		go func() { defer wg.Done(); _ = reg.DeleteManifest(ctx, "repo", digest) }()
 		wg.Wait()
 

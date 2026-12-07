@@ -75,7 +75,7 @@ func TestOCIDistBackend964_RefusesWithoutStorage(t *testing.T) {
 		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, "alpine", digest); return err },
 		"BlobExists": func() error { _, err := reg.BlobExists(ctx, "alpine", digest); return err },
 		"PutManifest": func() error {
-			_, err := reg.PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
+			_, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
 			return err
 		},
 		"GetManifest":      func() error { _, _, err := reg.GetManifest(ctx, "alpine", "3.20"); return err },
@@ -109,7 +109,7 @@ func TestOCIDistBackend964_RefusesWhenClosed(t *testing.T) {
 		"GetBlob":    func() error { _, err := reg.GetBlob(ctx, "alpine", digest); return err },
 		"BlobExists": func() error { _, err := reg.BlobExists(ctx, "alpine", digest); return err },
 		"PutManifest": func() error {
-			_, err := reg.PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
+			_, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "", ociTestManifest())
 			return err
 		},
 		"GetManifest":    func() error { _, _, err := reg.GetManifest(ctx, "alpine", "3.20"); return err },
@@ -127,7 +127,7 @@ func TestOCIDistBackend964_RefusesWhenClosed(t *testing.T) {
 func TestOCIDistBackend964_DeleteManifestRemovesTheTag(t *testing.T) {
 	reg := newTestRegistry(t)
 	ctx := context.Background()
-	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
+	if _, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", ociTestManifest()); err != nil {
 		t.Fatalf("PutManifest: %v", err)
 	}
 	if err := reg.DeleteManifest(ctx, "alpine", "3.20"); err != nil {
@@ -142,13 +142,13 @@ func TestOCIDistBackend964_PutManifestRefusesABadBody(t *testing.T) {
 	reg := newTestRegistry(t)
 	ctx := context.Background()
 
-	_, err := reg.PutManifest(ctx, "alpine", "3.20", "", nil)
+	_, err := withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "", nil)
 	var ime InvalidManifestError
 	if !errors.As(err, &ime) {
 		t.Fatalf("empty body error = %v, want InvalidManifestError", err)
 	}
 
-	_, err = reg.PutManifest(ctx, "alpine", "3.20", "", []byte("{not json"))
+	_, err = withLinkedBlobs(reg).PutManifest(ctx, "alpine", "3.20", "", []byte("{not json"))
 	var bad InvalidManifestError
 	if !errors.As(err, &bad) {
 		t.Fatalf("bad JSON error = %v, want InvalidManifestError", err)

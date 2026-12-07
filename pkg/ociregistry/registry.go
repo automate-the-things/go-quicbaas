@@ -585,6 +585,38 @@ func (r *Registry) storeLinkedBlob(ctx context.Context, name, digest string, blo
 	return r.storage.LinkBlob(ctx, name, digest)
 }
 
+// linkedBlob reads the blob at digest only when it is linked to
+// repository name; a blob held only by another repository is not found.
+func (r *Registry) linkedBlob(ctx context.Context, name, digest string) ([]byte, error) {
+	linked, err := r.storage.BlobLinked(ctx, name, digest)
+	if err != nil {
+		return nil, err
+	}
+	if !linked {
+		return nil, BlobNotFoundError{Digest: digest}
+	}
+	return r.storage.GetBlob(ctx, digest)
+}
+
+// manifestBlobDigests lists the blobs a pull of m reads: its config and,
+// for each layer, the layer blob or, in an encrypted manifest, the
+// envelope its descriptor names.
+func manifestBlobDigests(m *ImageManifest) []string {
+	var out []string
+	if m.Config.Digest != "" {
+		out = append(out, m.Config.Digest)
+	}
+	encrypted := m.Annotations[ManifestAnnotationEncrypted] == "true"
+	for _, d := range m.Layers {
+		if env := d.Annotations[LayerAnnotationEncryptedBlob]; encrypted && env != "" {
+			out = append(out, env)
+			continue
+		}
+		out = append(out, d.Digest)
+	}
+	return out
+}
+
 // splitPushRef splits a Push reference into its repository name and the
 // tag reference to publish, which is empty for a reference pinned by digest.
 func splitPushRef(ref string) (name, tagRef string) {
@@ -778,9 +810,13 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 	}
 
 	img := &Image{Manifest: manifest}
+	// Every blob is read through the repository the reference names: a
+	// manifest naming a blob only another repository holds does not
+	// return that repository's content.
+	name, _ := splitPushRef(ref)
 
 	if manifest.Config.Digest != "" {
-		data, err := r.storage.GetBlob(ctx, manifest.Config.Digest)
+		data, err := r.linkedBlob(ctx, name, manifest.Config.Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -804,7 +840,7 @@ func (r *Registry) Pull(ctx context.Context, ref string, opts PullOptions) (*Ima
 				return nil, InvalidManifestError{Reference: ref, Reason: "encrypted layer " + d.Digest + " names no envelope blob"}
 			}
 		}
-		data, err := r.storage.GetBlob(ctx, blobDigest)
+		data, err := r.linkedBlob(ctx, name, blobDigest)
 		if err != nil {
 			return nil, err
 		}

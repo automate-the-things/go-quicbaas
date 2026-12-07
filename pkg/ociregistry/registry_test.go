@@ -561,7 +561,7 @@ func TestRegistryPushNoOverwriteIsAtomic(t *testing.T) {
 	const ociManifest = "application/vnd.oci.image.manifest.v1+json"
 	errPut := make(chan error, 1)
 	go func() {
-		_, err := reg.PutManifest(ctx, "myrepo/race", "v1", ociManifest,
+		_, err := withLinkedBlobs(reg).PutManifest(ctx, "myrepo/race", "v1", ociManifest,
 			[]byte(`{"schemaVersion":2,"mediaType":"`+ociManifest+`","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:`+repeat64("c")+`","size":4},"layers":[]}`))
 		errPut <- err
 	}()
@@ -818,6 +818,9 @@ func TestRegistryPull_DecryptedLayerMustMatchItsDigest(t *testing.T) {
 	forgedDigest := sha256Digest(forgedData)
 	if err := storage.StoreBlob(ctx, forgedDigest, forgedData); err != nil {
 		t.Fatalf("StoreBlob forged envelope: %v", err)
+	}
+	if err := storage.LinkBlob(ctx, "encrypted/swap", forgedDigest); err != nil {
+		t.Fatalf("LinkBlob forged envelope: %v", err)
 	}
 	manifest.Layers[0].Annotations[LayerAnnotationEncryptedBlob] = forgedDigest
 	if err := storage.StoreManifest(ctx, ref, manifest); err != nil {
@@ -1178,7 +1181,7 @@ func TestPutManifestByTag_ListsTagOnceAndFindsReferrer(t *testing.T) {
 	const mt = "application/vnd.oci.image.manifest.v1+json"
 	const cfg = `"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2}`
 	subject := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `",` + cfg + `,"layers":[]}`)
-	subjectDigest, err := reg.PutManifest(ctx, "apps/web", "v1", mt, subject)
+	subjectDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", mt, subject)
 	require.NoError(t, err)
 
 	tags, err := reg.ListTags(ctx, "apps/web")
@@ -1187,7 +1190,7 @@ func TestPutManifestByTag_ListsTagOnceAndFindsReferrer(t *testing.T) {
 
 	referrer := []byte(`{"schemaVersion":2,"mediaType":"` + mt + `",` + cfg + `,"layers":[],` +
 		`"subject":{"mediaType":"` + mt + `","digest":"` + subjectDigest + `","size":` + strconv.Itoa(len(subject)) + `}}`)
-	referrerDigest, err := reg.PutManifest(ctx, "apps/web", "sig", mt, referrer)
+	referrerDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "sig", mt, referrer)
 	require.NoError(t, err)
 
 	refs, err := reg.ListReferrers(ctx, "apps/web", subjectDigest, "")

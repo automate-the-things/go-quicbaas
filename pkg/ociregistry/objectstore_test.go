@@ -96,12 +96,12 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 
 	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	subject, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", manifestV1, image)
 	require.NoError(t, err)
 	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
 		`"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},` +
 		`"layers":[],"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":` + strconv.Itoa(len(image)) + `}}`)
-	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	sigDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
 	require.NoError(t, err)
 	got, err := reg.ListReferrers(ctx, "apps/web", subject, "")
 	require.NoError(t, err)
@@ -169,12 +169,12 @@ func TestObjectStorage_ListReferrersBytesMissing(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 
 	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	subject, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", manifestV1, image)
 	require.NoError(t, err)
 	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
 		`"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},` +
 		`"layers":[],"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":` + strconv.Itoa(len(image)) + `}}`)
-	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	sigDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
 	require.NoError(t, err)
 	got, err := reg.ListReferrers(ctx, "apps/web", subject, "")
 	require.NoError(t, err)
@@ -319,14 +319,14 @@ func TestObjectStorage_RegistryRoundTrip(t *testing.T) {
 	image := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `",` +
 		`"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + emptyDigest + `","size":0},` +
 		`"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"` + layerDigest + `","size":11}]}`)
-	subject, err := reg.PutManifest(ctx, "apps/web", "v1", manifestV1, image)
+	subject, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v1", manifestV1, image)
 	require.NoError(t, err)
-	_, err = reg.PutManifest(ctx, "apps/web", "v2", manifestV1, image)
+	_, err = withLinkedBlobs(reg).PutManifest(ctx, "apps/web", "v2", manifestV1, image)
 	require.NoError(t, err)
 	sig := []byte(`{"schemaVersion":2,"mediaType":"` + manifestV1 + `","artifactType":"application/vnd.example.signature",` +
 		`"config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"` + emptyDigest + `","size":0},"layers":[],` +
 		`"subject":{"mediaType":"` + manifestV1 + `","digest":"` + subject + `","size":1}}`)
-	sigDigest, err := reg.PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
+	sigDigest, err := withLinkedBlobs(reg).PutManifest(ctx, "apps/web", sha256Digest(sig), manifestV1, sig)
 	require.NoError(t, err)
 
 	for _, ref := range []string{"v1", subject} {
