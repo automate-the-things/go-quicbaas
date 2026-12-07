@@ -13,6 +13,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/grants"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/xkmsca"
 )
@@ -138,7 +139,7 @@ func TestServiceGrantCA_FollowsTheCAUpdateCASwapsIn(t *testing.T) {
 	srv.caWired.Store(true)
 
 	// The plane holds this CA from build time on, as grants.Config.CA.
-	ca := liveServiceGrantCA{current: srv.serviceGrantCA}
+	ca := srv.serviceGrantsCA()
 	ctx := context.Background()
 	if _, err := ca.SignCSR(ctx, nil, nil); err != nil {
 		t.Fatalf("SignCSR before the swap: %v", err)
@@ -162,11 +163,70 @@ func TestServiceGrantCA_FollowsTheCAUpdateCASwapsIn(t *testing.T) {
 
 func TestServiceGrantCA_NoCAFailsWithoutPanic(t *testing.T) {
 	srv := grantsTestServer(t)
-	ca := liveServiceGrantCA{current: srv.serviceGrantCA}
+	ca := srv.serviceGrantsCA()
 	if _, err := ca.SignCSR(context.Background(), nil, nil); !errors.Is(err, errServiceGrantNoCA) {
 		t.Fatalf("SignCSR with no CA: err = %v, want errServiceGrantNoCA", err)
 	}
 	if err := ca.Revoke(context.Background(), big.NewInt(1), 0); !errors.Is(err, errServiceGrantNoCA) {
 		t.Fatalf("Revoke with no CA: err = %v, want errServiceGrantNoCA", err)
+	}
+}
+
+// revokeCountingCA is a real test CA that counts the revokes it receives.
+type revokeCountingCA struct {
+	xkmssdk.TrustedCA
+	revokes int
+}
+
+func (c *revokeCountingCA) Revoke(ctx context.Context, serial *big.Int, reason int) error {
+	c.revokes++
+	return c.TrustedCA.Revoke(ctx, serial, reason)
+}
+
+// F12: an SVID issued before UpdateCA is revoked at the CA that issued it,
+// not at the CA UpdateCA swapped in; an issuer the node does not keep is
+// refused.
+func TestServiceGrantCA_RevokeReachesTheIssuerAfterUpdateCA(t *testing.T) {
+	srv := grantsTestServer(t)
+	oldCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
+	newCA := &revokeCountingCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
+	srv.xkmsCA = oldCA
+	adapter, err := newCAServiceAdapter(oldCA)
+	if err != nil {
+		t.Fatalf("newCAServiceAdapter: %v", err)
+	}
+	srv.caAdapter = adapter
+	srv.caWired.Store(true)
+	mgr, err := secrets.NewManager(&secrets.ManagerOptions{Backend: secrets.NewMemoryBackend()})
+	if err != nil {
+		t.Fatalf("secrets.NewManager: %v", err)
+	}
+	id := &grants.Identity{CA: srv.serviceGrantsCA(), Secrets: mgr, TrustDomain: "example.org"}
+	m := serviceplanetest.Manifest("acme", "web")
+	ctx := context.Background()
+
+	ref, err := id.Grant(ctx, m, "")
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	if err := srv.UpdateCA(newCA); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	// The plane is built again after the swap: it shares the issuer record.
+	id.CA = srv.serviceGrantsCA()
+	if err := id.Revoke(ctx, m, ref); err != nil {
+		t.Fatalf("Revoke after UpdateCA: %v", err)
+	}
+	if oldCA.revokes != 1 || newCA.revokes != 0 {
+		t.Fatalf("old CA got %d revokes, new CA %d; want 1, 0", oldCA.revokes, newCA.revokes)
+	}
+
+	err = srv.serviceGrantsCA().RevokeAt(ctx, "00ff", big.NewInt(7), 0)
+	var unknown *grants.UnknownIssuerError
+	if !errors.As(err, &unknown) || unknown.Issuer != "00ff" {
+		t.Fatalf("RevokeAt an unknown issuer: err = %v, want UnknownIssuerError for 00ff", err)
+	}
+	if oldCA.revokes != 1 || newCA.revokes != 0 {
+		t.Fatalf("an unknown issuer reached a CA: old %d, new %d revokes", oldCA.revokes, newCA.revokes)
 	}
 }
