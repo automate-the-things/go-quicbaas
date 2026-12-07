@@ -295,7 +295,13 @@ type ServiceGrantIssuerOfflineError struct {
 
 // Error implements error.
 func (e *ServiceGrantIssuerOfflineError) Error() string {
-	return "service grants: issuer " + e.Issuer + " is recorded but its CA is not held by this node; hand it back with RetainServiceGrantCA"
+	return "service grants: issuer " + e.Issuer + " is recorded but its CA is not held by this node; hand it back with RetainServiceGrantCA; until then the credential is left to expire"
+}
+
+// Is matches serviceplane.ErrLeftToExpire: the credential is not revoked
+// anywhere, and Undeploy and a renewal settle it to expiry.
+func (e *ServiceGrantIssuerOfflineError) Is(target error) bool {
+	return target == serviceplane.ErrLeftToExpire
 }
 
 // attachServiceGrantIssuerStore loads the issuer record from kv and writes
