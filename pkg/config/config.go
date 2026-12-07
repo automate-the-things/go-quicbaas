@@ -1251,6 +1251,11 @@ type SDLCForgeTokenGrant struct {
 	// Tenant is the tenant ID. Required.
 	Tenant string `mapstructure:"tenant"`
 
+	// BaseURL is the forge API origin the grant holds on; it must be one
+	// of the command's allowed_base_urls. The same owner/repo on another
+	// origin is not granted. Required.
+	BaseURL string `mapstructure:"base_url"`
+
 	// Repositories are "owner/repo" names, or "owner/*" for every
 	// repository of one owner. Required.
 	Repositories []string `mapstructure:"repositories"`

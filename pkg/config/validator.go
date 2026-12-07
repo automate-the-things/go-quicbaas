@@ -1108,7 +1108,6 @@ func (v *Validator) validateSDLCForgeTokenCommand(key, forgeType string, cmd SDL
 	if cmd.Timeout < 0 {
 		v.addError(key+".timeout", "must not be negative; zero takes 30s")
 	}
-	v.validateSDLCForgeTokenGrants(key+".grants", cmd.Grants)
 	if len(cmd.AllowedBaseURLs) == 0 {
 		v.addError(key+".allowed_base_urls", "must name the forge API origins the command may be run for")
 	}
@@ -1120,12 +1119,37 @@ func (v *Validator) validateSDLCForgeTokenCommand(key, forgeType string, cmd SDL
 			return
 		}
 	}
+	v.validateSDLCForgeTokenGrants(key+".grants", cmd.Grants, cmd.AllowedBaseURLs)
+}
+
+// normalizeSDLCForgeBaseURL is the form forge API origins are compared in,
+// the same as sdlc.normalizeForgeBaseURL: scheme and host lower-cased, no
+// trailing slash. ok is false for anything that is not an absolute http(s)
+// URL without credentials, query or fragment.
+func normalizeSDLCForgeBaseURL(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", false
+	}
+	return scheme + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/"), true
 }
 
 // validateSDLCForgeTokenGrants requires at least one grant, each naming a
-// tenant and at least one "owner/repo" or "owner/*" repository. The rule
-// matches sdlc.ValidForgeTokenGrantRepo, which the service applies.
-func (v *Validator) validateSDLCForgeTokenGrants(key string, grants []SDLCForgeTokenGrant) {
+// tenant, a base_url among the command's allowed_base_urls and at least
+// one "owner/repo" or "owner/*" repository. The repository rule matches
+// sdlc.ValidForgeTokenGrantRepo, which the service applies; the origin is
+// compared normalized, as sdlc.ForgeTokenGrants.AllowsAt compares it.
+func (v *Validator) validateSDLCForgeTokenGrants(key string, grants []SDLCForgeTokenGrant, allowedBaseURLs []string) {
+	allowed := make(map[string]bool, len(allowedBaseURLs))
+	for _, raw := range allowedBaseURLs {
+		if norm, ok := normalizeSDLCForgeBaseURL(raw); ok {
+			allowed[norm] = true
+		}
+	}
 	if len(grants) == 0 {
 		v.addError(key, "must name the tenants and repositories the node's forge token may serve")
 		return
@@ -1134,6 +1158,11 @@ func (v *Validator) validateSDLCForgeTokenGrants(key string, grants []SDLCForgeT
 		gkey := fmt.Sprintf("%s[%d]", key, i)
 		if strings.TrimSpace(grant.Tenant) == "" {
 			v.addError(gkey+".tenant", "must name a tenant")
+		}
+		if strings.TrimSpace(grant.BaseURL) == "" {
+			v.addError(gkey+".base_url", "must name the forge API origin the grant holds on")
+		} else if norm, ok := normalizeSDLCForgeBaseURL(grant.BaseURL); !ok || !allowed[norm] {
+			v.addError(gkey+".base_url", "must be one of the command's allowed_base_urls")
 		}
 		if len(grant.Repositories) == 0 {
 			v.addError(gkey+".repositories", "must name at least one owner/repo or owner/*")

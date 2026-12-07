@@ -341,7 +341,7 @@ func TestOnboardRepo_NodeTokenCommandNotGrantedIsAFinding(t *testing.T) {
 		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
 	}
 	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.binding().Forge.BaseURL, Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
 	}
 
 	report := rig.onboard(t, onboardRequest())
@@ -362,7 +362,7 @@ func TestOnboardRepo_NodeTokenCommandNeedsNoForgeTokenSecret(t *testing.T) {
 		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
 	}
 	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, Repositories: []string{rig.binding().Forge.Owner + "/" + onboardTestRepo}}},
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.binding().Forge.BaseURL, Repositories: []string{rig.binding().Forge.Owner + "/" + onboardTestRepo}}},
 	}
 
 	report := rig.onboard(t, onboardRequest())
@@ -404,7 +404,7 @@ func TestOnboardRepo_ManagedHTTPSCloneStillNeedsTheNodeGrant(t *testing.T) {
 		rig.binding().Forge.Type: &sdlcFakeTokenSource{token: "web-token"},
 	}
 	rig.svc.forgeGrants = map[sdlc.ForgeType]sdlc.ForgeTokenGrants{
-		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
+		rig.binding().Forge.Type: {{TenantID: sdlcTestTenant, BaseURL: rig.binding().Forge.BaseURL, Repositories: []string{rig.binding().Forge.Owner + "/other"}}},
 	}
 
 	report := rig.onboard(t, onboardRequest())

@@ -58,6 +58,7 @@ func TestSDLCForge_NegativeIsRefusedAndZeroIsNot(t *testing.T) {
 func TestSDLCForge_TokenCommandRefusalsNameTheirKey(t *testing.T) {
 	const argv = "/usr/local/bin/forge-token-helper"
 	const api = "https://api.github.com"
+	const ghes = "https://ghes.example.com/api/v3"
 	cases := map[string]map[string]SDLCForgeTokenCommand{
 		"sdlc.forge.token_commands.gitlab":                   {"gitlab": {Argv: []string{argv}}},
 		"sdlc.forge.token_commands.github.argv":              {"github": {}},
@@ -68,11 +69,18 @@ func TestSDLCForge_TokenCommandRefusalsNameTheirKey(t *testing.T) {
 		"sdlc.forge.token_commands.gitea.allowed_base_urls":  {"gitea": {Argv: []string{argv}, AllowedBaseURLs: []string{"https://user:pw@gitea.test"}}},
 		"sdlc.forge.token_commands.github.grants":            {"github": {Argv: []string{argv}, AllowedBaseURLs: []string{api}}},
 		"sdlc.forge.token_commands.github.grants[0].tenant": {"github": {Argv: []string{argv}, AllowedBaseURLs: []string{api},
-			Grants: []SDLCForgeTokenGrant{{Repositories: []string{"acme/web"}}}}},
+			Grants: []SDLCForgeTokenGrant{{BaseURL: api, Repositories: []string{"acme/web"}}}}},
 		"sdlc.forge.token_commands.github.grants[0].repositories": {"github": {Argv: []string{argv}, AllowedBaseURLs: []string{api},
-			Grants: []SDLCForgeTokenGrant{{Tenant: "acme"}}}},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: api}}}},
 		"sdlc.forge.token_commands.gitea.grants[1].repositories": {"gitea": {Argv: []string{argv}, AllowedBaseURLs: []string{api},
-			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", Repositories: []string{"acme/web"}}, {Tenant: "beta", Repositories: []string{"*/*"}}}}},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: api, Repositories: []string{"acme/web"}}, {Tenant: "beta", BaseURL: api, Repositories: []string{"*/*"}}}}},
+		// A grant names the API origin it holds on, one of allowed_base_urls.
+		"sdlc.forge.token_commands.github.grants[0].base_url": {"github": {Argv: []string{argv}, AllowedBaseURLs: []string{api, ghes},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", Repositories: []string{"acme/web"}}}}},
+		"sdlc.forge.token_commands.gitea.grants[1].base_url": {"gitea": {Argv: []string{argv}, AllowedBaseURLs: []string{api},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: api, Repositories: []string{"acme/web"}}, {Tenant: "acme", BaseURL: ghes, Repositories: []string{"acme/web"}}}}},
+		"sdlc.forge.token_commands.github.grants[1].base_url": {"github": {Argv: []string{argv}, AllowedBaseURLs: []string{api},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: api, Repositories: []string{"acme/web"}}, {Tenant: "acme", BaseURL: "not a url", Repositories: []string{"acme/web"}}}}},
 	}
 	for key, commands := range cases {
 		t.Run(key, func(t *testing.T) {
@@ -89,10 +97,14 @@ func TestSDLCForge_TokenCommandRefusalsNameTheirKey(t *testing.T) {
 
 	cfg := enabledSDLCSection()
 	cfg.Forge.TokenCommands = map[string]SDLCForgeTokenCommand{
-		"github": {Argv: []string{argv, "--app", "pilot"}, RefreshBefore: 5 * time.Minute, Timeout: 30 * time.Second, AllowedBaseURLs: []string{api},
-			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", Repositories: []string{"acme/web", "acme-tools/*"}}}},
+		"github": {Argv: []string{argv, "--app", "pilot"}, RefreshBefore: 5 * time.Minute, Timeout: 30 * time.Second, AllowedBaseURLs: []string{api, ghes},
+			Grants: []SDLCForgeTokenGrant{
+				{Tenant: "acme", BaseURL: api, Repositories: []string{"acme/web", "acme-tools/*"}},
+				// Compared normalized: case and a trailing slash do not matter.
+				{Tenant: "acme", BaseURL: "https://GHES.example.com/api/v3/", Repositories: []string{"acme/web"}},
+			}},
 		"gitea": {Argv: []string{argv}, AllowedBaseURLs: []string{"https://gitea.test/api/v1"},
-			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", Repositories: []string{"acme/web"}}}},
+			Grants: []SDLCForgeTokenGrant{{Tenant: "acme", BaseURL: "https://gitea.test/api/v1", Repositories: []string{"acme/web"}}}},
 	}
 	v := NewValidator()
 	v.validateSDLC(cfg)

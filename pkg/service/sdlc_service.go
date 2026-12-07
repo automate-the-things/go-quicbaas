@@ -1071,7 +1071,7 @@ func (s *SDLCService) ForgeToken(ctx context.Context, tenantID string, cfg sdlc.
 func (s *SDLCService) forgeToken(ctx context.Context, tenantID string, cfg sdlc.ForgeConfig) (string, error) {
 	if s.usesNodeForgeToken(cfg) {
 		source := s.forgeTokens[cfg.Type]
-		if !s.forgeGrants[cfg.Type].Allows(tenantID, cfg.Owner, cfg.Repo) {
+		if !s.forgeGrants[cfg.Type].AllowsAt(tenantID, cfg.BaseURL, cfg.Owner, cfg.Repo) {
 			return "", &sdlc.ForgeTokenGrantError{TenantID: tenantID, Owner: cfg.Owner, Repo: cfg.Repo}
 		}
 		return source.ForgeToken(ctx, cfg.BaseURL, cfg.Owner+"/"+cfg.Repo)
