@@ -235,9 +235,12 @@ func IssueTenantClientCert(ctx context.Context, tenantID string) (certPEM, keyPE
 }
 
 // tenantAdminPrincipal and tenantOperatorPrincipal are the name prefixes of
-// the PIV identities the helpers enrol: the certificate CommonName is
-// "<principal>@<tenant>", the email "<principal>-<tenant>@integration.test"
-// and the username "<principal>-<tenant>". A tenant operator enrolled in a
+// the PIV identities the helpers enrol: the tenant admin's certificate
+// CommonName is "tenant-admin@<tenant>"; any other principal's CommonName is
+// its username "<principal>-<tenant>", because qrdb resolves an mTLS caller's
+// account by CommonName == username. The email is
+// "<principal>-<tenant>@integration.test" and the username
+// "<principal>-<tenant>". A tenant operator enrolled in a
 // tenant that already has its tenant admin must not reuse the admin's names.
 const (
 	tenantAdminPrincipal    = "tenant-admin"
@@ -259,8 +262,13 @@ func issueTenantClientCertAs(ctx context.Context, tenantID, principal string) (c
 	}
 
 	sanitized := sanitizeTenantID(tenantID)
+	commonName := principal + "@" + tenantID
+	if principal != tenantAdminPrincipal {
+		// The username createTenantAdminUser gives this principal.
+		commonName = principal + "-" + sanitized
+	}
 	issued, err := authority.IssueClient(ctx, certfixture.ClientFixture{
-		CommonName:   principal + "@" + tenantID,
+		CommonName:   commonName,
 		Email:        fmt.Sprintf("%s-%s@integration.test", principal, sanitized),
 		TenantID:     sanitized,
 		ValidityDays: 1,
