@@ -50,6 +50,10 @@ func grantEnforcedRequest(method string) interface{} {
 		return &iampb.CreateUserRequest{}
 	case "/quicbaas.iam.v1.IAMService/UpdateUser":
 		return &iampb.UpdateUserRequest{}
+	case "/quicbaas.iam.v1.FederationService/CreateProvider":
+		return &iampb.CreateProviderRequest{}
+	case "/quicbaas.iam.v1.FederationService/UpdateProvider":
+		return &iampb.UpdateProviderRequest{}
 	}
 	return nil
 }
