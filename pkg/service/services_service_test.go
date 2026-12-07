@@ -4,6 +4,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -36,6 +37,23 @@ func (g *planeGuard) Swap(ctx context.Context, key string, held, next []byte) (b
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.kv.CompareAndSwap(ctx, key, held, next)
+}
+
+// Delete removes key only while it still holds held, as cas.Writer does.
+func (g *planeGuard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur, err := g.kv.Get(ctx, key)
+	if errors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 type planeLauncher struct{ err error }

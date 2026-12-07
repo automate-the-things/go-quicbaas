@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -36,6 +38,23 @@ func (g *rolloutGuard) Swap(ctx context.Context, key string, held, next []byte) 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.kv.CompareAndSwap(ctx, key, held, next)
+}
+
+// Delete removes key only while it still holds held, as cas.Writer does.
+func (g *rolloutGuard) Delete(ctx context.Context, key string, held []byte) (bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cur, err := g.kv.Get(ctx, key)
+	if qberrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, held) {
+		return false, nil
+	}
+	return true, g.kv.Delete(ctx, key)
 }
 
 // passAppraisal passes every slot.
