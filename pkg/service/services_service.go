@@ -248,7 +248,7 @@ func serviceRecord(svc *serviceplane.Service) *ServiceRecord {
 		Restarts:  svc.Restarts,
 		Reason:    svc.Reason,
 		UpdatedAt: svc.UpdatedAt,
-		KeyID:     svc.Signed.KeyID,
+		KeyID:     svc.KeyID(),
 		Manifest:  &m,
 	}
 	if len(svc.Grants) > 0 {

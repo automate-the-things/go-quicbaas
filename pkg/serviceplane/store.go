@@ -282,6 +282,15 @@ func decodeService(raw []byte) (*Service, error) {
 		return nil, err
 	}
 	if svc.Release != nil {
+		if sr := svc.Release.Signed; sr != nil {
+			// The active manifest is the signed release's, not a copy
+			// stored beside it.
+			var signed Release
+			if err := json.Unmarshal(sr.Payload, &signed); err != nil {
+				return nil, err
+			}
+			svc.Release.Manifest = signed.Manifest
+		}
 		svc.Manifest = svc.Release.Manifest
 		return &svc, nil
 	}
@@ -289,4 +298,13 @@ func decodeService(raw []byte) (*Service, error) {
 		return nil, err
 	}
 	return &svc, nil
+}
+
+// KeyID is the key that signed what the service runs: the release a
+// rollout switched it to, or else the manifest it was deployed with.
+func (s *Service) KeyID() string {
+	if s.Release != nil && s.Release.Signed != nil {
+		return s.Release.Signed.KeyID
+	}
+	return s.Signed.KeyID
 }

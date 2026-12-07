@@ -15,8 +15,11 @@ package rollout
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,6 +88,48 @@ func TestPlaneRoller_RollsAReleaseIntoTheInactiveSlot(t *testing.T) {
 	}
 	if slots.Rollout == nil || slots.Rollout.Phase != PhaseDone || slots.Active != SlotA {
 		t.Fatalf("slots = %+v, want the rollout done with slot a active", slots)
+	}
+}
+
+// A release signed by a key other than the deploy manifest's is reported
+// under its own key once a rollout switches the service to it, and the
+// record keeps the signed envelope through a reload.
+func TestPlaneRoller_ASwitchedReleaseReportsTheKeyThatSignedIt(t *testing.T) {
+	ctx := context.Background()
+	r := newPlaneRig(t, appraisal{})
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.w.rt.Verifier["release-2"] = pub
+	sr, err := serviceplane.SignRelease(&serviceplane.Release{
+		Kind:         serviceplane.ReleaseService,
+		Version:      "2.0.0",
+		Manifest:     *serviceplanetest.Manifest("acme", "web"),
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry/web/2.0.0",
+	}, "release-2", priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.plane.Redeploy(ctx, "acme", sr); err != nil {
+		t.Fatalf("Redeploy: %v", err)
+	}
+	svc, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Signed.KeyID != serviceplanetest.KeyID {
+		t.Fatalf("deploy manifest key = %q, want %q", svc.Signed.KeyID, serviceplanetest.KeyID)
+	}
+	if got := svc.KeyID(); got != "release-2" {
+		t.Fatalf("KeyID = %q, want the release's key release-2", got)
+	}
+	if svc.Release == nil || svc.Release.Signed == nil || string(svc.Release.Signed.Payload) != string(sr.Payload) {
+		t.Fatalf("release = %+v, want the signed envelope kept", svc.Release)
+	}
+	if held := svc.Slots[svc.Slot]; held.Signed == nil || held.Signed.KeyID != "release-2" {
+		t.Fatalf("slot %s = %+v, want the signed release", svc.Slot, held)
 	}
 }
 

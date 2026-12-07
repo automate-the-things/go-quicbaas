@@ -55,6 +55,11 @@ type Release struct {
 	ReferenceValues []string `json:"reference_values,omitempty"`
 	// Provenance is the reference to the release's SLSA provenance.
 	Provenance string `json:"provenance"`
+	// Signed is the envelope the release was verified from: VerifyRelease
+	// sets it, and it travels with the release through the rollout into
+	// the service record, which reports its key. A signed payload never
+	// carries it.
+	Signed *SignedRelease `json:"signed,omitempty"`
 }
 
 // ErrInvalidRelease marks a release that fails validation.
@@ -109,7 +114,9 @@ func SignRelease(r *Release, keyID string, signer crypto.Signer) (*SignedRelease
 	if err := r.Validate(); err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(r)
+	unsigned := *r
+	unsigned.Signed = nil
+	payload, err := json.Marshal(&unsigned)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +153,16 @@ func (k Keyring) VerifyRelease(sr *SignedRelease) (*Release, error) {
 	if !errors.Is(dec.Decode(&struct{}{}), io.EOF) {
 		return nil, &ReleaseError{Field: "release", Reason: "trailing data after the release"}
 	}
+	if r.Signed != nil {
+		return nil, &ReleaseError{Field: "signed", Reason: "a signed release does not carry an envelope"}
+	}
 	if err := r.Validate(); err != nil {
 		return nil, err
+	}
+	r.Signed = &SignedRelease{
+		Payload:   bytes.Clone(sr.Payload),
+		KeyID:     sr.KeyID,
+		Signature: bytes.Clone(sr.Signature),
 	}
 	return &r, nil
 }
