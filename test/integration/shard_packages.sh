@@ -64,7 +64,7 @@ cli_files() {
 			iam_invite_test.go kms_test.go rag_test.go registry_test.go
 		;;
 	cli-3)
-		echo barrier_test.go cluster_ops_test.go iam_mfa_test.go \
+		echo barrier_ports_test.go barrier_test.go cluster_ops_test.go iam_mfa_test.go \
 			iam_pep_test.go iam_policy_test.go iam_session_test.go \
 			messaging_test.go objectstorage_test.go \
 			orchestrator_inference_test.go orchestrator_test.go \
