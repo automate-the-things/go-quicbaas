@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1109,6 +1110,57 @@ func TestOCIDist_AppendAfterReleaseIsRefused(t *testing.T) {
 	writeBodyError(rec, err, "BLOB_UPLOAD_INVALID")
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), "BLOB_UPLOAD_UNKNOWN")
+}
+
+// TestOCIDist_EvictionNeverDropsAnAcknowledgedChunk races idle eviction
+// against a chunk append on a session that is idle when both start. The
+// clock is fixed, so an append that lands first makes the session active
+// (lastActive is now, not before the cutoff) and eviction must keep it;
+// an eviction that lands first must make the append fail. An append that
+// succeeds on a session eviction then releases is a 202 for a lost chunk.
+func TestOCIDist_EvictionNeverDropsAnAcknowledgedChunk(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 3000; i++ {
+		h := NewOCIDistHandlers(slog.Default(), newFakeOCIBackend(), OCIDistLimits{SessionIdle: time.Minute})
+		h.now = func() time.Time { return now }
+		id := fmt.Sprintf("upload-%d", i)
+		sess := &uploadSession{name: "apps/web", lastActive: now.Add(-2 * time.Minute)}
+		h.sessions.Add(1)
+		h.uploads.Store(id, sess)
+
+		var (
+			wg      sync.WaitGroup
+			start   = make(chan struct{})
+			evicted int
+			appErr  error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			evicted = h.evictIdle()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, appErr = h.appendChunk(id, sess, []byte("abcd"))
+		}()
+		close(start)
+		wg.Wait()
+
+		if appErr == nil {
+			require.Equal(t, 0, evicted, "round %d: an acknowledged chunk's session was evicted", i)
+			_, still := h.uploads.Load(id)
+			require.True(t, still, "round %d: an acknowledged chunk's session left the table", i)
+			require.Equal(t, []byte("abcd"), sess.buffer, "round %d", i)
+			require.Equal(t, int64(4), h.inFlight.Load(), "round %d", i)
+		} else {
+			var unknown *UploadUnknownError
+			require.True(t, errors.As(appErr, &unknown), "round %d: got %v", i, appErr)
+			require.Equal(t, 1, evicted, "round %d", i)
+			require.Equal(t, int64(0), h.inFlight.Load(), "round %d", i)
+		}
+	}
 }
 
 // A storage outage is a server error, not a missing blob or manifest, and
