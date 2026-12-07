@@ -1485,21 +1485,48 @@ func TestVerifyWebhook_NeverQuotesTheUnverifiedPayload(t *testing.T) {
 }
 
 // shortSecret is a 48-bit signing secret, below the 112-bit HMAC key floor.
-// shortSecretSignature is HMAC-SHA256 under shortSecret over
-// shortSecretPayload, precomputed so no test asks crypto/hmac for a key that
-// FIPS 140-only mode refuses.
+// shortSecretPayload is the delivery signed under it.
 const (
-	shortSecret          = "s3cret"
-	shortSecretPayload   = `{"action":"opened"}`
-	shortSecretSignature = "3ef76f8f67c2839504b3534592c6f42cabaa13dca21ed349ad19be2f2124b158"
+	shortSecret        = "s3cret"
+	shortSecretPayload = `{"action":"opened"}`
 )
+
+// rawHMACSHA256 is HMAC-SHA256 (RFC 2104) built on crypto/sha256 alone, so a
+// test can sign under a key that crypto/hmac refuses in FIPS 140-only mode.
+func rawHMACSHA256(payload, key []byte) string {
+	const block = sha256.BlockSize
+	if len(key) > block {
+		sum := sha256.Sum256(key)
+		key = sum[:]
+	}
+	ipad := make([]byte, block)
+	opad := make([]byte, block)
+	copy(ipad, key)
+	copy(opad, key)
+	for i := range block {
+		ipad[i] ^= 0x36
+		opad[i] ^= 0x5c
+	}
+	inner := sha256.Sum256(append(ipad, payload...))
+	outer := sha256.Sum256(append(opad, inner[:]...))
+	return hex.EncodeToString(outer[:])
+}
+
+func TestRawHMACSHA256_MatchesCryptoHMAC(t *testing.T) {
+	payload := []byte(shortSecretPayload)
+	secret := []byte(strings.Repeat("k", MinWebhookSecretBytes))
+	if got, want := rawHMACSHA256(payload, secret), signGitea(t, payload, secret); got != want {
+		t.Fatalf("rawHMACSHA256 = %s, want %s", got, want)
+	}
+}
 
 // A secret below the HMAC key floor is refused, not used: under fips140=only
 // crypto/hmac panics on it, and a delivery must fail closed in every mode.
 func TestVerifyWebhook_RefusesASecretShorterThan112Bits(t *testing.T) {
 	backend, _ := newGiteaFixture(t)
 
-	err := backend.VerifyWebhook([]byte(shortSecretPayload), shortSecretSignature, []byte(shortSecret))
+	payload, secret := []byte(shortSecretPayload), []byte(shortSecret)
+	err := backend.VerifyWebhook(payload, rawHMACSHA256(payload, secret), secret)
 	if !errors.Is(err, ErrWebhookUnverified) {
 		t.Fatalf("error = %v, want ErrWebhookUnverified", err)
 	}
