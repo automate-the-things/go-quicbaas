@@ -82,13 +82,12 @@ func TestEmbeddedKMS_ImportKey_ClientRequestReachesHandler(t *testing.T) {
 	material := []byte("key-material")
 
 	resp, err := client.ImportKey(context.Background(), &kmsclient.ImportKeyRequest{
-		KeyMaterial:   material,
-		WrappingKeyID: "wrap-1",
-		Name:          "imported",
-		Description:   "an imported key",
-		Algorithm:     kmsclient.AlgorithmECDSAP256,
-		Usage:         []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify},
-		Tags:          map[string]string{"team": "platform"},
+		KeyMaterial: material,
+		Name:        "imported",
+		Description: "an imported key",
+		Algorithm:   kmsclient.AlgorithmECDSAP256,
+		Usage:       []kmsclient.KeyUsage{kmsclient.KeyUsageSign, kmsclient.KeyUsageVerify},
+		Tags:        map[string]string{"team": "platform"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, &kmsclient.ImportKeyResponse{KeyID: "imported-1", Version: 1, Algorithm: kmsclient.AlgorithmECDSAP256}, resp)
@@ -96,7 +95,9 @@ func TestEmbeddedKMS_ImportKey_ClientRequestReachesHandler(t *testing.T) {
 	require.Len(t, kms.imports, 1)
 	got := kms.imports[0]
 	assert.Equal(t, material, got.KeyMaterial)
-	assert.Equal(t, "wrap-1", got.WrappingKeyID)
+	// Wrapped import is refused over the embedded transport (#2937,
+	// TestEmbeddedKMS_ImportKey_RefusesWrappingKey), so none is sent here.
+	assert.Empty(t, got.WrappingKeyID)
 	assert.Equal(t, "imported", got.Name)
 	assert.Equal(t, "an imported key", got.Description)
 	assert.Equal(t, []service.KeyUsage{service.KeyUsageSign, service.KeyUsageVerify}, got.Usage)
