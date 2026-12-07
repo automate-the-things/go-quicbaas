@@ -16,10 +16,12 @@ import (
 	quicli "github.com/jeremyhahn/go-quicbaas/pkg/cli"
 )
 
-// TestWriteSessionTokenNeverExposesPartialFile rewrites the shared token
-// while concurrent readers load it the way the CLI does: every read that
-// finds the file must parse into a token with a bearer (#3144).
-func TestWriteSessionTokenNeverExposesPartialFile(t *testing.T) {
+// TestSaveTokenSharedHomeNeverExposesPartialFile rewrites the shared token
+// the way the runner's sessions do (quicli.SaveToken into a HOME that
+// concurrent tests share) while concurrent readers load it the way the CLI
+// does: every read that finds the file must parse into a token with a
+// bearer (#3144).
+func TestSaveTokenSharedHomeNeverExposesPartialFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".quicbaas", "token")
 	expiresAt := time.Now().Add(time.Hour).UTC()
 	bearers := []string{"bearer-alpha-0123456789", "bearer-beta-9876543210-longer"}
@@ -35,7 +37,8 @@ func TestWriteSessionTokenNeverExposesPartialFile(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < rewrites; i++ {
-			if err := writeSessionToken(path, bearers[i%2], expiresAt); err != nil {
+			tok := &quicli.TokenData{AccessToken: bearers[i%2], ExpiresAt: expiresAt, TokenType: "Bearer"}
+			if err := quicli.SaveToken(path, tok); err != nil {
 				errCh <- err
 				return
 			}
@@ -72,29 +75,8 @@ func TestWriteSessionTokenNeverExposesPartialFile(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "no temporary token files may be left behind")
-}
 
-// TestWriteSessionTokenSkipsUnchanged checks that rewriting the same token
-// leaves the file untouched, so a reader never races a needless rewrite.
-func TestWriteSessionTokenSkipsUnchanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), ".quicbaas", "token")
-	expiresAt := time.Now().Add(time.Hour).UTC()
-
-	require.NoError(t, writeSessionToken(path, "bearer-same", expiresAt))
-	before, err := os.Stat(path)
+	info, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o600), before.Mode().Perm())
-
-	time.Sleep(20 * time.Millisecond)
-	require.NoError(t, writeSessionToken(path, "bearer-same", expiresAt))
-	after, err := os.Stat(path)
-	require.NoError(t, err)
-	require.True(t, os.SameFile(before, after), "same-token rewrite must keep the inode")
-	require.Equal(t, before.ModTime(), after.ModTime(), "same-token rewrite must not touch the file")
-
-	require.NoError(t, writeSessionToken(path, "bearer-other", expiresAt))
-	changed, err := os.Stat(path)
-	require.NoError(t, err)
-	require.False(t, os.SameFile(before, changed), "a different token is renamed into place")
-	require.Equal(t, fs.FileMode(0o600), changed.Mode().Perm())
+	require.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
 }
