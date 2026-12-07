@@ -66,8 +66,11 @@ func (s *Server) SetCertificateAuthority(ca xkmssdk.TrustedCA) {
 
 	// xkmsca.New wraps the TrustedCA so it satisfies go-xkms's transport
 	// CAService interface. go-xkms's CAHandlers then treats the adapter as a
-	// regular servicer. MCP uses the same adapter.
-	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain)
+	// regular servicer. MCP uses the same adapter. These routes are gated by
+	// certs:generate, which does not grant a workload identity, so the
+	// servicer refuses a service-kind SPIFFE leaf (docs/SPEC.md: service
+	// identities need the separate service-identity grant).
+	servicer := xkmsca.New(ca, s.config.SPIFFETrustDomain, xkmsca.RefuseServiceKind())
 
 	// nil logger → CAHandlers falls back to slog.Default(), which is
 	// already configured by the server process.
