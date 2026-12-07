@@ -1742,6 +1742,12 @@ func TestCLIUserRoleManagement(t *testing.T) {
 	}
 
 	t.Run("assign-role", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "role", "assign",
+			"--tenant", tenantID,
+			"--user", userID,
+			"--role", "admin") {
+			return
+		}
 		output, err := cli.run("iam", "user", "role", "assign",
 			"--tenant", tenantID,
 			"--user", userID,
@@ -1763,6 +1769,12 @@ func TestCLIUserRoleManagement(t *testing.T) {
 	})
 
 	t.Run("revoke-role", func(t *testing.T) {
+		if expectRoleRefusedOnGRPC(t, cli, "iam", "user", "role", "revoke",
+			"--tenant", tenantID,
+			"--user", userID,
+			"--role", "admin") {
+			return
+		}
 		output, err := cli.run("iam", "user", "role", "revoke",
 			"--tenant", tenantID,
 			"--user", userID,
