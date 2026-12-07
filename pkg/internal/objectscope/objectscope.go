@@ -28,6 +28,23 @@ func IsRegistryScope(ctx context.Context) bool {
 	return v
 }
 
+type strictKey struct{}
+
+// WithStrictCatalogReads marks ctx so that a listing fails when a listed
+// entry's catalog record cannot be read, instead of skipping it; an entry
+// deleted since the listing is skipped either way. Only the registry's
+// own storage client sets it: it is no caller-selectable API policy.
+func WithStrictCatalogReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, strictKey{}, true)
+}
+
+// IsStrictCatalogReads reports whether ctx was marked by
+// WithStrictCatalogReads.
+func IsStrictCatalogReads(ctx context.Context) bool {
+	v, _ := ctx.Value(strictKey{}).(bool)
+	return v
+}
+
 // registryKeyPrefixes are the object-key prefixes of the registry's entity
 // types (pkg/ociregistry pins them to its constants).
 var registryKeyPrefixes = []string{
