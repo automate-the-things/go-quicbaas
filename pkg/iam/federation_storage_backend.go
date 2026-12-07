@@ -37,9 +37,11 @@ const (
 	keyPrefixProviderNameIdx = KeyPrefixIAM + "fed/provider_name/"
 	keyPrefixLinkRec         = KeyPrefixIAM + "fed/link/"
 	keyPrefixLinkExternalIdx = KeyPrefixIAM + "fed/link_ext2/"
-	keyPrefixLinkExtLegacy   = KeyPrefixIAM + "fed/link_ext/"
-	keyPrefixLinkUserIdx     = KeyPrefixIAM + "fed/link_user/"
-	keyPrefixFedState        = KeyPrefixIAM + "fed/state/"
+	// keyPrefixLinkExtLegacy is still written for nodes on the old code
+	// during a rolling upgrade; see legacyLinkExternalIdxKey.
+	keyPrefixLinkExtLegacy = KeyPrefixIAM + "fed/link_ext/"
+	keyPrefixLinkUserIdx   = KeyPrefixIAM + "fed/link_user/"
+	keyPrefixFedState      = KeyPrefixIAM + "fed/state/"
 )
 
 func providerRecKey(id string) string       { return keyPrefixProviderRec + id }
@@ -61,8 +63,11 @@ func linkExternalIdxProviderPrefix(providerID string) string {
 
 // legacyLinkExternalIdxKey is the external-id index key written before the
 // length-prefixed encoding. It joins the parts with "/", so it does not
-// identify one pair; it is only read, and an entry under it counts only when
-// the record it names carries the pair asked for.
+// identify one pair: an entry under it counts only when the record it names
+// carries the pair asked for, and it never decides between concurrent
+// writers. Link writes still put it (if absent) beside the length-prefixed
+// entry, for nodes on the old code during a rolling upgrade, which read and
+// write only this key.
 func legacyLinkExternalIdxKey(providerID, externalID string) string {
 	return keyPrefixLinkExtLegacy + providerID + "/" + externalID
 }
@@ -434,6 +439,13 @@ func (s *BackendFederationStorage) CreateLink(ctx context.Context, link *Federat
 	if err := s.kv.Put(ctx, linkUserIdxKey(link.UserID, link.ID), []byte(link.ID)); err != nil {
 		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkRecKey(link.ID))
 	}
+	if err := s.writeLegacyExternalIndex(ctx, link); err != nil {
+		_, fullID := decodeTenantID(link.ID)
+		if legacyErr := s.deleteLegacyExternalIndex(ctx, link, fullID); legacyErr != nil {
+			err = errors.Join(err, legacyErr)
+		}
+		return s.undoLinkWrite(ctx, err, extKey, link.ID, linkUserIdxKey(link.UserID, link.ID), linkRecKey(link.ID))
+	}
 	return nil
 }
 
@@ -642,6 +654,16 @@ func (s *BackendFederationStorage) deleteLegacyExternalIndex(ctx context.Context
 	return s.deleteIfPresent(ctx, key)
 }
 
+// writeLegacyExternalIndex writes the legacy external-id index entry of link
+// for nodes still on the old code during a rolling upgrade: they read only
+// the legacy key, so without it they would not see the link and could bind
+// the subject a second time. An entry already present is left alone: every
+// reader verifies the record it names.
+func (s *BackendFederationStorage) writeLegacyExternalIndex(ctx context.Context, link *FederatedIdentity) error {
+	_, err := s.reserver.PutIfAbsent(ctx, legacyLinkExternalIdxKey(link.ProviderID, link.ExternalID), []byte(link.ID))
+	return err
+}
+
 // GetLinksByUser routes by the request's context tenant and returns every link
 // in the user index.
 func (s *BackendFederationStorage) GetLinksByUser(ctx context.Context, userID uint64) ([]*FederatedIdentity, error) {
@@ -712,15 +734,24 @@ func (s *BackendFederationStorage) UpdateLink(ctx context.Context, link *Federat
 			return refused
 		}
 	}
-	// undo releases the reserved destination after a later write failed.
+	// undo releases the reserved destination, and its legacy entry, after a
+	// later write failed.
 	undo := func(err error) error {
 		if !moved {
 			return err
 		}
 		if _, cleanupErr := s.deleteExternalIndexIfOwned(ctx, newExtKey, link.ID); cleanupErr != nil {
-			return errors.Join(err, cleanupErr)
+			err = errors.Join(err, cleanupErr)
+		}
+		if cleanupErr := s.deleteLegacyExternalIndex(ctx, link, fullID); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
 		}
 		return err
+	}
+	if moved {
+		if err := s.writeLegacyExternalIndex(ctx, link); err != nil {
+			return undo(err)
+		}
 	}
 	if existing.UserID != link.UserID {
 		_ = s.kv.Delete(ctx, linkUserIdxKey(existing.UserID, link.ID))
