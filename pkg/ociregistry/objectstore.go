@@ -229,6 +229,34 @@ func (c *ObjectStoreClient) Get(ctx context.Context, entityType, key string) ([]
 	return resp.Value, true, nil
 }
 
+// objectHeader is the optional metadata read of an ObjectStore.
+type objectHeader interface {
+	HeadObject(ctx context.Context, req *service.HeadObjectRequest) (*service.HeadObjectResponse, error)
+}
+
+// Size returns the stored size of the object under (entityType, key) from
+// its metadata, without reading its bytes. An object stored empty reports 0.
+func (c *ObjectStoreClient) Size(ctx context.Context, entityType, key string) (int64, bool, error) {
+	header, ok := c.objects.(objectHeader)
+	if !ok {
+		return 0, false, errBlobSizeUnavailable
+	}
+	resp, err := header.HeadObject(c.ctx(ctx), &service.HeadObjectRequest{Key: objectKey(entityType, key)})
+	if err != nil {
+		if isObjectNotFound(err) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if resp == nil || !resp.Exists {
+		return 0, false, nil
+	}
+	if resp.Tags[objectEmptyTag] == "true" {
+		return 0, true, nil
+	}
+	return resp.Size, true, nil
+}
+
 // Delete removes (entityType, key); removing what is not there is not
 // an error.
 func (c *ObjectStoreClient) Delete(ctx context.Context, entityType, key string) error {

@@ -63,6 +63,17 @@ func (m *mockStorageClient) Get(ctx context.Context, entityType, key string) ([]
 	return value, ok, nil
 }
 
+// Size is the metadata size read: the stored length, without a Get.
+func (m *mockStorageClient) Size(ctx context.Context, entityType, key string) (int64, bool, error) {
+	if m.getErr != nil {
+		return 0, false, m.getErr
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	value, ok := m.data[entityType+":"+key]
+	return int64(len(value)), ok, nil
+}
+
 func (m *mockStorageClient) Delete(ctx context.Context, entityType, key string) error {
 	if m.delErr != nil {
 		return m.delErr

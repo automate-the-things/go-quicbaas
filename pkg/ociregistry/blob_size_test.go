@@ -85,8 +85,8 @@ func TestBlobSize_LegacyBlobFallsBackAndBackfills(t *testing.T) {
 	if size != 4096 {
 		t.Fatalf("BlobSize (legacy) = %d, want 4096", size)
 	}
-	if n := client.getsOf(entityTypeBlob); n != 1 {
-		t.Fatalf("legacy BlobSize read the content %d times, want 1", n)
+	if n := client.getsOf(entityTypeBlob); n != 0 {
+		t.Fatalf("legacy BlobSize read the content %d times, want 0", n)
 	}
 
 	client.resetGets()
