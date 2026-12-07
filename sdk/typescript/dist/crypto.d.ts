@@ -77,6 +77,13 @@ export interface CryptoSignResponse {
     signature: string;
     hash_algorithm: HashAlgorithm;
     timestamp: string;
+    /**
+     * padding is the RSA padding the server applied. A server that predates
+     * this field leaves it unset; sign() refuses such a reply for a PSS request.
+     */
+    padding?: SignaturePadding;
+    /** pss_salt_length is the PSS salt rule the server applied (0 = hash length). */
+    pss_salt_length?: number;
 }
 /** CryptoVerifyRequest requests signature verification. */
 export interface CryptoVerifyRequest {

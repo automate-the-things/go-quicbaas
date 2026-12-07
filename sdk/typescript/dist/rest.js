@@ -3050,13 +3050,27 @@ export class RestCryptoClient {
                 mgf1_hash: req.mgf1_hash,
             }),
         });
-        return {
+        // A PSS signature is returned only when the reply confirms the server
+        // applied PSS with the requested salt rule; a server that predates the
+        // confirmation (or ignored the padding) signs PKCS#1 v1.5.
+        if (req.padding === 'PSS' &&
+            (wire.padding !== 'PSS' || wire.pss_salt_length !== (req.pss_salt_length ?? 0))) {
+            throw new Error('server did not confirm RSA-PSS');
+        }
+        const resp = {
             key_id: wire.key_id,
             key_version: wire.key_version,
             signature: wire.signature,
             hash_algorithm: wire.hash_algorithm,
             timestamp: signTimestampToISO(wire.timestamp),
         };
+        if (wire.padding === 'PSS' || wire.padding === 'PKCS1V15') {
+            resp.padding = wire.padding;
+        }
+        if (wire.pss_salt_length !== undefined) {
+            resp.pss_salt_length = wire.pss_salt_length;
+        }
+        return resp;
     }
     async verify(req) {
         const wire = await this.http.fetchJSON(`/api/v1/crypto/verify/${encodeURIComponent(req.key_name)}`, {
