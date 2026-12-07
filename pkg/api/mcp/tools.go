@@ -298,37 +298,6 @@ func (r *ToolRegistry) registerTools() {
 		},
 	})
 
-	r.addTool(ToolDefinition{
-		Name:        "quicbaas_kv_compare_and_swap",
-		Description: "Replace an entity's value only when it currently holds the expected value; answers {swapped: bool}",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"entityType": map[string]interface{}{"type": "string", "description": "Entity type"},
-				"id":         map[string]interface{}{"type": "string", "description": "Entity ID as a decimal string"},
-				"shard_id":   map[string]interface{}{"type": "string", "description": "Target shard ID as a decimal string (default 0: the service routes)"},
-				"expected":   map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) value the entity must hold"},
-				"next":       map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) value stored when it does"},
-			},
-			"required": []string{"entityType", "id", "expected", "next"},
-		},
-	})
-
-	r.addTool(ToolDefinition{
-		Name:        "quicbaas_kv_put_if_absent",
-		Description: "Store an entity's value only when the entity is absent; answers {stored: bool}",
-		InputSchema: map[string]interface{}{
-			"type": "object",
-			"properties": map[string]interface{}{
-				"entityType": map[string]interface{}{"type": "string", "description": "Entity type"},
-				"id":         map[string]interface{}{"type": "string", "description": "Entity ID as a decimal string"},
-				"shard_id":   map[string]interface{}{"type": "string", "description": "Target shard ID as a decimal string (default 0: the service routes)"},
-				"value":      map[string]interface{}{"type": "string", "description": "Base64-encoded (standard) value"},
-			},
-			"required": []string{"entityType", "id", "value"},
-		},
-	})
-
 	r.addKVEntityTool("get", ToolDefinition{
 		Description: "Retrieve a value by key from QuicBaaS",
 		InputSchema: map[string]interface{}{
@@ -1150,10 +1119,6 @@ func (r *ToolRegistry) ExecuteTool(ctx context.Context, name string, args map[st
 		return r.executeDelete(ctx, args)
 	case "qrdb_list", kvEntityToolPrefix + "list":
 		return r.executeList(ctx, args)
-	case "quicbaas_kv_compare_and_swap":
-		return r.executeKVCompareAndSwap(ctx, args)
-	case "quicbaas_kv_put_if_absent":
-		return r.executeKVPutIfAbsent(ctx, args)
 
 	// Batch Operations
 	case "quicbaas_batch_put":
@@ -1799,29 +1764,6 @@ func (r *ToolRegistry) executePut(ctx context.Context, args map[string]interface
 		return nil, err
 	}
 	return marshalEntityResult(resp)
-}
-
-// executeKVPutIfAbsent is the conditional form of executePut.
-func (r *ToolRegistry) executeKVPutIfAbsent(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	entityType := getStringAlt(args, "entityType", "entity_type")
-	shardID, err := parseDecimalArg(args, "shard_id", false)
-	if err != nil {
-		return nil, err
-	}
-	value, err := decodeConditionalArg(args, "value")
-	if err != nil {
-		return nil, err
-	}
-	resp, err := r.service.PutIfAbsent(ctx, &service.PutIfAbsentRequest{
-		EntityType: entityType,
-		ID:         getIDOrHashKey(entityType, args),
-		Data:       value,
-		ShardID:    shardID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]interface{}{"stored": resp.Applied}, nil
 }
 
 // decodePutData decodes the data argument of the KV put tools (qrdb_put and

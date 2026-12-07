@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -516,51 +515,6 @@ func (s *Server) HandlePut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RespondJSON(w, r, statusCode, resp)
-}
-
-// HandlePutIfAbsent handles POST /api/v1/kv/{type}/{key}/put-if-absent,
-// addressing and wrapping the record exactly as HandleKVPut does. A present
-// record is reported as applied=false.
-func (s *Server) HandlePutIfAbsent(w http.ResponseWriter, r *http.Request) {
-	entityType, key, entityID, ok := kvConditionalPathParams(w, r)
-	if !ok {
-		return
-	}
-
-	var req PutIfAbsentRequest
-	if !decodeConditionalPutBody(w, r, &req) {
-		return
-	}
-	data, err := wrapKVValue(key, req.Data)
-	if err != nil {
-		RespondError(w, r, http.StatusInternalServerError, &InternalServerError{Message: "failed to encode data"})
-		return
-	}
-
-	incRestShardRequest(s.shardRouter.Route(entityType, entityID), entityType, "put_if_absent")
-	resp, err := s.service.PutIfAbsent(r.Context(), &service.PutIfAbsentRequest{
-		EntityType: entityType,
-		ID:         entityID,
-		Data:       data,
-		ShardID:    req.ShardID,
-	})
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, ConditionalPutResponse{Applied: resp.Applied})
-}
-
-// wrapKVValue is the stored form of value under key: the kvDataWrapper a KV
-// put of the same value stores, its value the JSON (base64) form the SDK
-// sends, so a conditional write compares and stores what HandleKVPut does.
-func wrapKVValue(key string, value []byte) ([]byte, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(kvDataWrapper{Key: key, Value: raw})
 }
 
 // HandleGet handles GET requests to retrieve a single entity.

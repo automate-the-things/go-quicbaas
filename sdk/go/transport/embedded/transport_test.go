@@ -106,8 +106,6 @@ type mockQuicBaaS struct {
 	clusterStatusFunc     func(ctx context.Context, req *service.ClusterStatusRequest) (*service.ClusterStatusResponse, error)
 	writePointFunc        func(ctx context.Context, req *service.WritePointRequest) (*service.WritePointResponse, error)
 	putFunc               func(ctx context.Context, req *service.PutRequest) (*service.PutResponse, error)
-	compareAndSwapFunc    func(ctx context.Context, req *service.CompareAndSwapRequest) (*service.ConditionalPutResponse, error)
-	putIfAbsentFunc       func(ctx context.Context, req *service.PutIfAbsentRequest) (*service.ConditionalPutResponse, error)
 	getFunc               func(ctx context.Context, req *service.GetRequest) (*service.GetResponse, error)
 	deleteFunc            func(ctx context.Context, req *service.DeleteRequest) (*service.DeleteResponse, error)
 	listFunc              func(ctx context.Context, req *service.ListRequest, stream chan<- *service.ListResponse) error
