@@ -585,6 +585,9 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 		return nil, classifyServiceError(svcName, method, err)
 	}
 
+	if err := tenantCarrierConflict(ctx, "embedded."+svcName+"."+method); err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
@@ -622,6 +625,27 @@ func inProcessTenant(ctx context.Context) context.Context {
 		return tenantctx.WithTenant(ctx, identity.TenantID)
 	}
 	return tenantctx.WithSystem(ctx)
+}
+
+// tenantCarrierConflict refuses a call whose tenant carriers disagree. A call
+// may carry its tenant in a bound tenant key, transport.ContextWithTenant,
+// the go-quicbaas subject and the go-qrdb identity; inProcessTenant binds the
+// first it finds, so two that name different tenants would let the caller
+// pick which one the services read. Every carrier present must name the same
+// tenant (go-quicbaas#3107).
+func tenantCarrierConflict(ctx context.Context, op string) error {
+	var tenants []string
+	if tenantID, ok := tenantctx.Lookup(ctx); ok {
+		tenants = append(tenants, tenantID)
+	}
+	tenants = append(tenants, transport.TenantFromContext(ctx))
+	if subject, ok := auth.SubjectFromContext(ctx); ok {
+		tenants = append(tenants, subject.TenantID)
+	}
+	if identity := qrdbsdk.IdentityFromContext(ctx); identity != nil {
+		tenants = append(tenants, identity.TenantID)
+	}
+	return tenantctx.Agree(op, tenants...)
 }
 
 // inProcessPrincipalID names the trusted in-process caller to the services'
@@ -664,6 +688,9 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, NewStreamNotSupportedError(svcName, method)
 	}
 
+	if err := tenantCarrierConflict(ctx, "embedded."+svcName+"."+method); err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
 	s := newStream(ctx, 100)
 

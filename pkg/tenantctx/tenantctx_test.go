@@ -232,3 +232,35 @@ func TestErrorMessages_NameTheOperationAndTenants(t *testing.T) {
 	assert.Contains(t, msg, "acme")
 	assert.Contains(t, msg, "globex")
 }
+
+func TestAgree_RefusesCarriersThatNameDifferentTenants(t *testing.T) {
+	for name, tenants := range map[string][]string{
+		"two tenants":           {"acme", "globex"},
+		"tenant and system":     {"acme", SystemTenantID},
+		"mismatch after a gap":  {"", "acme", "", "globex"},
+		"mismatch after agrees": {"acme", "acme", "globex"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mismatch := requireForbidden[*CarrierMismatchError](t, Agree("orch", tenants...))
+			assert.Equal(t, "orch", mismatch.Operation)
+			assert.Equal(t, "acme", mismatch.FirstTenant)
+			assert.NotEqual(t, mismatch.FirstTenant, mismatch.SecondTenant)
+			assert.Contains(t, mismatch.Error(), mismatch.SecondTenant)
+		})
+	}
+}
+
+func TestAgree_AcceptsAgreeingSingleOrAbsentCarriers(t *testing.T) {
+	for name, tenants := range map[string][]string{
+		"none":         nil,
+		"all absent":   {"", ""},
+		"single":       {"acme"},
+		"single gap":   {"", "acme", ""},
+		"all agree":    {"acme", "acme", "acme"},
+		"system twice": {SystemTenantID, SystemTenantID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, Agree("orch", tenants...))
+		})
+	}
+}
