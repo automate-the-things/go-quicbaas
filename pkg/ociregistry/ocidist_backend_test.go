@@ -14,11 +14,13 @@
 package ociregistry
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -518,61 +520,13 @@ func TestOCIDistBackend_RefusesPlaintextWhenEncryptByDefault(t *testing.T) {
 	content := []byte("layer bytes")
 	digest := sha256Digest(content)
 
-	storage, err := NewQuicBaaSStorage(newMockStorageClient())
-	if err != nil {
-		t.Fatalf("NewQuicBaaSStorage: %v", err)
-	}
-	cfg := validTestConfig()
-	cfg.Encryption.EncryptByDefault = true
-	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage))
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	t.Cleanup(func() { _ = reg.Close() })
-
-	var refused DistributionEncryptionUnsupportedError
-	if err := reg.PutBlob(ctx, "alpine", digest, content); !errors.As(err, &refused) {
-		t.Fatalf("PutBlob error = %v, want DistributionEncryptionUnsupportedError", err)
-	}
-	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest); !errors.As(err, &refused) {
-		t.Fatalf("PutManifest error = %v, want DistributionEncryptionUnsupportedError", err)
-	}
-	exists, err := reg.BlobExists(ctx, "alpine", digest)
-	if err != nil {
-		t.Fatalf("BlobExists: %v", err)
-	}
-	if exists {
-		t.Fatal("a refused PutBlob stored the blob")
-	}
-	if _, _, err := reg.GetManifest(ctx, "alpine", "3.20"); err == nil {
-		t.Fatal("a refused PutManifest stored the manifest")
-	}
-
-	if err := newTestRegistry(t).PutBlob(ctx, "alpine", digest, content); err != nil {
-		t.Fatalf("PutBlob with encryption by default off: %v", err)
-	}
-}
-
-// TestOCIDistBackend_DefaultConfigStoresNoPlaintext checks that the default
-// configuration, which encrypts by default, refuses /v2 writes (the route has
-// no encryption path yet) and stores nothing, rather than storing plaintext.
-func TestOCIDistBackend_DefaultConfigStoresNoPlaintext(t *testing.T) {
-	ctx := context.Background()
-	content := []byte("layer bytes")
-	digest := sha256Digest(content)
-
 	client := newMockStorageClient()
 	storage, err := NewQuicBaaSStorage(client)
 	if err != nil {
 		t.Fatalf("NewQuicBaaSStorage: %v", err)
 	}
-	cfg := DefaultRegistryConfig()
-	cfg.TLS.Enabled = false
-	cfg.Storage.Encrypted = false
-	if !cfg.Encryption.EncryptByDefault {
-		t.Fatal("the default configuration must encrypt by default")
-	}
+	cfg := validTestConfig()
+	cfg.Encryption.EncryptByDefault = true
 	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage))
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
@@ -585,18 +539,126 @@ func TestOCIDistBackend_DefaultConfigStoresNoPlaintext(t *testing.T) {
 	}
 	before := stored()
 
-	var refused DistributionEncryptionUnsupportedError
+	var refused EncryptionNotConfiguredError
 	if err := reg.PutBlob(ctx, "alpine", digest, content); !errors.As(err, &refused) {
-		t.Fatalf("PutBlob with the default config = %v, want DistributionEncryptionUnsupportedError", err)
+		t.Fatalf("PutBlob error = %v, want EncryptionNotConfiguredError", err)
 	}
-	const mediaType = "application/vnd.oci.image.manifest.v1+json"
-	manifest := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
-	if _, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, manifest); !errors.As(err, &refused) {
-		t.Fatalf("PutManifest with the default config = %v, want DistributionEncryptionUnsupportedError", err)
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:` + repeat64("c") + `","size":4},"layers":[]}`)
+	if _, err := reg.PutManifest(ctx, "alpine", "3.20", "application/vnd.oci.image.manifest.v1+json", manifest); !errors.As(err, &refused) {
+		t.Fatalf("PutManifest error = %v, want EncryptionNotConfiguredError", err)
 	}
 	if after := stored(); after != before {
 		t.Fatalf("refused /v2 writes stored %d entries", after-before)
 	}
+	exists, err := reg.BlobExists(ctx, "alpine", digest)
+	if err != nil {
+		t.Fatalf("BlobExists: %v", err)
+	}
+	if exists {
+		t.Fatal("a refused PutBlob stored the blob")
+	}
+
+	if err := newTestRegistry(t).PutBlob(ctx, "alpine", digest, content); err != nil {
+		t.Fatalf("PutBlob with encryption by default off: %v", err)
+	}
+}
+
+// TestOCIDistBackend_DefaultConfigStoresNoPlaintext checks that the default
+// configuration, which encrypts by default, refuses /v2 writes (the route has
+// no encryption path yet) and stores nothing, rather than storing plaintext.
+func TestOCIDistBackend_DefaultConfigStoresNoPlaintext(t *testing.T) {
+	ctx := context.Background()
+	content := []byte("distribution layer bytes stored only encrypted")
+	digest := sha256Digest(content)
+	config := []byte(`{"architecture":"amd64","os":"linux","marker":"plain config text"}`)
+	configDigest := sha256Digest(config)
+
+	client := newMockStorageClient()
+	storage, err := NewQuicBaaSStorage(client)
+	if err != nil {
+		t.Fatalf("NewQuicBaaSStorage: %v", err)
+	}
+	cfg := DefaultRegistryConfig()
+	cfg.TLS.Enabled = false
+	cfg.Storage.Encrypted = false
+	if !cfg.Encryption.EncryptByDefault {
+		t.Fatal("the default configuration must encrypt by default")
+	}
+	kmsClient, _ := newTestSDKKMSClient(t)
+	reg, err := NewRegistry(cfg, testLogger(), WithStorage(storage), WithKMS(kmsClient))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	if err := reg.PutBlob(ctx, "alpine", digest, content); err != nil {
+		t.Fatalf("PutBlob with the default config: %v", err)
+	}
+	if err := reg.PutBlob(ctx, "alpine", configDigest, config); err != nil {
+		t.Fatalf("PutBlob(config) with the default config: %v", err)
+	}
+	const mediaType = "application/vnd.oci.image.manifest.v1+json"
+	manifest := []byte(`{"schemaVersion":2,"mediaType":"` + mediaType + `","config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"` + configDigest + `","size":` + strconv.Itoa(len(config)) + `},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"` + digest + `","size":` + strconv.Itoa(len(content)) + `}],"annotations":{"marker":"plain manifest text"}}`)
+	manifestDigest, err := reg.PutManifest(ctx, "alpine", "3.20", mediaType, manifest)
+	if err != nil {
+		t.Fatalf("PutManifest with the default config: %v", err)
+	}
+
+	// Nothing the client sent is stored in plain.
+	client.mu.RLock()
+	for key, value := range client.data {
+		for _, plain := range [][]byte{content, config, manifest} {
+			if bytes.Contains(value, plain) {
+				client.mu.RUnlock()
+				t.Fatalf("entry %s holds pushed bytes in plain", key)
+			}
+		}
+	}
+	client.mu.RUnlock()
+	if _, err := storage.GetBlob(ctx, digest); err == nil {
+		t.Fatal("the plaintext digest slot holds the blob")
+	}
+
+	// The distribution API returns the pushed bytes under their digests.
+	got, err := reg.GetBlob(ctx, "alpine", digest)
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("GetBlob = %q, %v; want the pushed layer", got, err)
+	}
+	if exists, err := reg.BlobExists(ctx, "alpine", digest); err != nil || !exists {
+		t.Fatalf("BlobExists = %v, %v; want true", exists, err)
+	}
+	if size, err := reg.BlobSize(ctx, "alpine", digest); err != nil || size != int64(len(content)) {
+		t.Fatalf("BlobSize = %d, %v; want %d", size, err, len(content))
+	}
+	for _, ref := range []string{"3.20", manifestDigest} {
+		gotType, body, err := reg.GetManifest(ctx, "alpine", ref)
+		if err != nil || gotType != mediaType || !bytes.Equal(body, manifest) {
+			t.Fatalf("GetManifest(%s) = %s, %q, %v; want the pushed manifest", ref, gotType, body, err)
+		}
+	}
+
+	// Deleting the blob removes its encrypted copy with it.
+	envDigest, sealed, err := storage.SealedBlob(ctx, digest)
+	if err != nil || !sealed {
+		t.Fatalf("SealedBlob = %s, %v, %v; want the envelope digest", envDigest, sealed, err)
+	}
+	if err := storage.DeleteBlob(ctx, digest); err != nil {
+		t.Fatalf("DeleteBlob: %v", err)
+	}
+	if exists, err := storage.BlobExists(ctx, envDigest); err != nil || exists {
+		t.Fatalf("envelope exists after DeleteBlob = %v, %v; want false", exists, err)
+	}
+	if exists, err := storage.BlobExists(ctx, digest); err != nil || exists {
+		t.Fatalf("BlobExists after DeleteBlob = %v, %v; want false", exists, err)
+	}
+	client.mu.RLock()
+	for key := range client.data {
+		if strings.Contains(key, entityTypeBlobSealed) && strings.Contains(key, strings.TrimPrefix(digest, "sha256:")) {
+			client.mu.RUnlock()
+			t.Fatalf("DeleteBlob left the sealed record %s", key)
+		}
+	}
+	client.mu.RUnlock()
 }
 
 // TestOCIDistBackend_ManifestBytesRoundTrip checks that a manifest GET

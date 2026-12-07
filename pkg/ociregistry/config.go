@@ -146,9 +146,9 @@ type EncryptionConfig struct {
 	// EncryptByDefault encrypts every image Registry.Push stores, under a key the
 	// registry obtains from its KMS (WithKMS or WithEncryptor). It is on by default
 	// and fails closed: with no KMS, or when the key cannot be obtained, Push is
-	// refused and nothing is stored. The OCI distribution (/v2) route has no
-	// encryption path yet and refuses writes while it is on
-	// (DistributionEncryptionUnsupportedError). Changing this default is the owner's call.
+	// refused and nothing is stored. The OCI distribution (/v2) route stores
+	// blobs and manifests encrypted under the same key while it is on, and
+	// refuses writes without a KMS. Changing this default is the owner's call.
 	EncryptByDefault bool `yaml:"encrypt_by_default" json:"encrypt_by_default"`
 
 	// KeyRotationInterval is how often to rotate encryption keys

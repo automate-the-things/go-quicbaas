@@ -48,13 +48,7 @@ func (r *Registry) PutBlob(ctx context.Context, name, digest string, content []b
 	if r.storage == nil {
 		return StorageNotConfiguredError{Op: "PutBlob"}
 	}
-	if r.config.Encryption.EncryptByDefault {
-		return DistributionEncryptionUnsupportedError{Op: "PutBlob"}
-	}
-	if err := r.storage.StoreBlob(ctx, digest, content); err != nil {
-		return err
-	}
-	return r.storage.LinkBlob(ctx, name, digest)
+	return r.storeBlobAtRest(ctx, name, digest, content)
 }
 
 // GetBlob returns the bytes at the supplied digest in repository name. A
@@ -77,7 +71,7 @@ func (r *Registry) GetBlob(ctx context.Context, name, digest string) ([]byte, er
 	if !linked {
 		return nil, BlobNotFoundError{Digest: digest}
 	}
-	return r.storage.GetBlob(ctx, digest)
+	return r.readBlob(ctx, digest)
 }
 
 // BlobSize returns the length of the blob at digest in repository name
@@ -135,8 +129,10 @@ func (r *Registry) PutManifest(ctx context.Context, name, reference, mediaType s
 	if r.storage == nil {
 		return "", StorageNotConfiguredError{Op: "PutManifest"}
 	}
-	if r.config.Encryption.EncryptByDefault {
-		return "", DistributionEncryptionUnsupportedError{Op: "PutManifest"}
+	// A registry that encrypts at rest and has no KMS refuses before it
+	// parses or stores anything.
+	if r.config.Encryption.EncryptByDefault && r.encryptor == nil {
+		return "", EncryptionNotConfiguredError{Reference: refJoin(name, reference)}
 	}
 	digest := sha256Digest(content)
 	// A digest reference names content: the body must hash to it, or a
@@ -205,10 +201,7 @@ func (r *Registry) publishManifest(ctx context.Context, name, reference string, 
 // digest ref's lock and, when tagRef is set, the tag ref's.
 func (r *Registry) publishManifestLocked(ctx context.Context, name, tagRef string, manifest *ImageManifest, body []byte) (string, error) {
 	digest := sha256Digest(body)
-	if err := r.storage.StoreBlob(ctx, digest, body); err != nil {
-		return "", err
-	}
-	if err := r.storage.LinkBlob(ctx, name, digest); err != nil {
+	if err := r.storeBlobAtRest(ctx, name, digest, body); err != nil {
 		return "", err
 	}
 	manifest.ContentDigest = digest
@@ -247,7 +240,7 @@ func (r *Registry) GetManifest(ctx context.Context, name, reference string) (str
 	if err != nil {
 		return "", nil, err
 	}
-	body, err := manifestBody(ctx, r.storage, manifest)
+	body, err := r.manifestBody(ctx, manifest)
 	if err != nil {
 		return "", nil, err
 	}
@@ -730,11 +723,11 @@ func encodeOCIManifest(m *ImageManifest) ([]byte, error) {
 // manifestBody returns the bytes to serve for m: the pushed bytes when
 // the distribution API stored them, checked against their digest, else
 // m encoded (a manifest written by Push).
-func manifestBody(ctx context.Context, storage *QuicBaaSStorage, m *ImageManifest) ([]byte, error) {
+func (r *Registry) manifestBody(ctx context.Context, m *ImageManifest) ([]byte, error) {
 	if m.ContentDigest == "" {
 		return encodeOCIManifest(m)
 	}
-	body, err := storage.GetBlob(ctx, m.ContentDigest)
+	body, err := r.readBlob(ctx, m.ContentDigest)
 	if err != nil {
 		return nil, err
 	}
