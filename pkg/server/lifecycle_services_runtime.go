@@ -255,6 +255,46 @@ func (l *containerLauncher) deliverIdentity(ctx context.Context, svc *servicepla
 	return nil
 }
 
+// Refresh hands a running instance the renewed SVID and TLS leaf: the
+// files in its read-only credential mount are replaced by rename, so the
+// workload reads either the prior or the renewed bundle, never a partial
+// one. Only the owning node delivers; another node's instance is refused.
+func (l *containerLauncher) Refresh(ctx context.Context, svc *serviceplane.Service) error {
+	if _, err := l.owner(svc, false); err != nil {
+		return err
+	}
+	var store grants.SecretStore
+	if l.credentials != nil {
+		store = l.credentials()
+	}
+	if store == nil || reflect.ValueOf(store).IsNil() || l.credentialRoot == "" {
+		return fmt.Errorf("%w: no credentials to refresh the service identity from", errServiceUnenforceable)
+	}
+	svid, tls, err := grants.WorkloadCredentials(ctx, store, &svc.Manifest)
+	if err != nil {
+		return fmt.Errorf("refresh the identity: %w", err)
+	}
+	dir := l.credentialDir(svc)
+	if _, err := os.Stat(dir); err != nil {
+		return fmt.Errorf("refresh the identity: the instance has no credential mount: %w", err)
+	}
+	for file, data := range map[string][]byte{"svid.pem": svid, "tls.pem": tls} {
+		tmp, err := os.CreateTemp(dir, "."+file+".*")
+		if err != nil {
+			return err
+		}
+		_, werr := tmp.Write(data)
+		cerr := tmp.Close()
+		if err := errors.Join(werr, cerr, os.Chmod(tmp.Name(), 0o400)); err != nil {
+			return errors.Join(err, os.Remove(tmp.Name()))
+		}
+		if err := os.Rename(tmp.Name(), filepath.Join(dir, file)); err != nil {
+			return errors.Join(err, os.Remove(tmp.Name()))
+		}
+	}
+	return nil
+}
+
 // credentialDir is the host directory svc's instance credentials live in.
 func (l *containerLauncher) credentialDir(svc *serviceplane.Service) string {
 	return filepath.Join(l.credentialRoot, serviceContainerName(svc))
