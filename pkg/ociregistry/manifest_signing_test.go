@@ -288,13 +288,27 @@ func TestManifestSigningPayload(t *testing.T) {
 		}
 	})
 
-	t.Run("binds the reference and the other annotations", func(t *testing.T) {
-		other, err := manifestSigningPayload("apps/web:v2", base())
-		if err != nil {
-			t.Fatalf("manifestSigningPayload: %v", err)
+	t.Run("the tag and digest of one repository sign alike", func(t *testing.T) {
+		for _, ref := range []string{"apps/web:v2", "apps/web@" + sha256Digest([]byte("x")), "apps/web:" + sha256Digest([]byte("x"))} {
+			got, err := manifestSigningPayload(ref, base())
+			if err != nil {
+				t.Fatalf("manifestSigningPayload(%q): %v", ref, err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Errorf("payload for %q differs from apps/web:v1's", ref)
+			}
 		}
-		if bytes.Equal(other, want) {
-			t.Error("payload does not bind the reference")
+	})
+
+	t.Run("binds the repository and the other annotations", func(t *testing.T) {
+		for _, ref := range []string{"apps/api:v1", "apps/api@" + sha256Digest([]byte("x")), "host:5000/apps/web:v1"} {
+			other, err := manifestSigningPayload(ref, base())
+			if err != nil {
+				t.Fatalf("manifestSigningPayload(%q): %v", ref, err)
+			}
+			if bytes.Equal(other, want) {
+				t.Errorf("payload for %q does not bind the repository", ref)
+			}
 		}
 		m := base()
 		m.Annotations["org.example.owner"] = "attacker"
@@ -437,6 +451,43 @@ func TestRegistryPull_RequiresTheExpectedSigningKey(t *testing.T) {
 	}
 	if _, err := reg.Pull(ctx, defaultRef, PullOptions{VerifySignature: true}); err != nil {
 		t.Fatalf("Pull of a default-key image with default options: %v", err)
+	}
+}
+
+// A manifest signed on a push by tag verifies when pulled by its digest,
+// and its signature does not verify once moved to another repository.
+func TestRegistryPull_SignedTagPushVerifiesByDigest(t *testing.T) {
+	ctx := context.Background()
+	reg, sdkKMS := newSigningTestRegistry(t)
+	WithVerifier(ecdsaTestVerifier{t: t, sdkKMS: sdkKMS})(reg)
+
+	if err := reg.Push(ctx, "apps/web:v1", signTestImage(nil, []byte("layer-one")), PushOptions{SignImage: true}); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	stored, err := reg.storage.GetManifest(ctx, "apps/web:v1")
+	if err != nil {
+		t.Fatalf("GetManifest: %v", err)
+	}
+	for _, ref := range []string{"apps/web:v1", "apps/web@" + stored.ContentDigest} {
+		img, err := reg.Pull(ctx, ref, PullOptions{VerifySignature: true})
+		if err != nil {
+			t.Fatalf("Pull(%q) with VerifySignature: %v", ref, err)
+		}
+		if !bytes.Equal(img.Layers[0].Content, []byte("layer-one")) {
+			t.Fatalf("Pull(%q) layer = %q", ref, img.Layers[0].Content)
+		}
+	}
+
+	// The same signed record published under another repository does
+	// not verify there.
+	moved := *stored
+	moved.Reference = "apps/other:v1"
+	if err := reg.storage.StoreManifest(ctx, moved.Reference, &moved); err != nil {
+		t.Fatalf("StoreManifest: %v", err)
+	}
+	_, err = reg.Pull(ctx, "apps/other:v1", PullOptions{VerifySignature: true})
+	if !errors.As(err, &SignatureVerificationFailedError{}) {
+		t.Fatalf("Pull of the moved manifest = %v, want SignatureVerificationFailedError", err)
 	}
 }
 
