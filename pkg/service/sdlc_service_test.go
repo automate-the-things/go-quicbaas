@@ -497,6 +497,67 @@ func TestSDLCService_BindRefusesWhatThePipelineCannotDeliver(t *testing.T) {
 	}
 }
 
+// TestBind_RefusesAProjectRepoOutsideTheForgeRepository: the binding's
+// issues, pulls and webhook are the forge's <owner>/<repo>, so the project's
+// repository must be that repository; anything else would have the pipeline
+// adopt work in one repository and push it to another.
+func TestBind_RefusesAProjectRepoOutsideTheForgeRepository(t *testing.T) {
+	refused := map[string]string{
+		"another repo":          "https://forge.test/acme/other.git",
+		"another owner":         "https://forge.test/evil/api.git",
+		"a deeper path":         "https://forge.test/acme/api/extra.git",
+		"an ssh repo elsewhere": "git@forge.test:evil/api.git",
+		"an ssh:// elsewhere":   "ssh://git@forge.test/acme/other.git",
+	}
+	for name, repoURL := range refused {
+		t.Run(name, func(t *testing.T) {
+			rig := newSDLCServiceRig(t)
+			binding := rig.binding()
+			rig.projects.projects[sdlcTestProject].Git.RepoURL = repoURL
+			_, err := rig.svc.Bind(context.Background(), sdlcTestTenant, binding, BindOptions{})
+			if !errors.Is(err, sdlc.ErrInvalidInput) {
+				t.Fatalf("err = %v, want ErrInvalidInput", err)
+			}
+			if !strings.Contains(err.Error(), "project.git.repo_url") {
+				t.Fatalf("err %q does not name project.git.repo_url", err.Error())
+			}
+			if _, err := rig.svc.Binding(context.Background(), sdlcTestTenant, binding.ProjectID); !errors.Is(err, sdlc.ErrNotFound) {
+				t.Fatalf("a refused bind left a record: %v", err)
+			}
+		})
+	}
+
+	accepted := map[string]string{
+		"with .git":    "https://forge.test/acme/api.git",
+		"without .git": "https://forge.test/acme/api",
+		"other case":   "https://Forge.test/Acme/API.git",
+	}
+	for name, repoURL := range accepted {
+		t.Run(name, func(t *testing.T) {
+			if err := checkProjectRepo(sdlc.ForgeConfig{BaseURL: "http://forge.test", Owner: "acme", Repo: "api"}, repoURL); err != nil {
+				t.Fatalf("the forge repository was refused: %v", err)
+			}
+		})
+	}
+
+	t.Run("github.com under the public API root", func(t *testing.T) {
+		forge := sdlc.ForgeConfig{Type: sdlc.ForgeGitHub, BaseURL: "https://api.github.com", Owner: "acme", Repo: "api"}
+		if err := checkProjectRepo(forge, "https://github.com/acme/api.git"); err != nil {
+			t.Fatalf("github.com refused: %v", err)
+		}
+		if err := checkProjectRepo(forge, "https://forge.test/acme/api.git"); err == nil {
+			t.Fatal("a GitHub binding accepted a repository off github.com")
+		}
+		ghe := sdlc.ForgeConfig{Type: sdlc.ForgeGitHub, BaseURL: "https://ghe.test/api/v3", Owner: "acme", Repo: "api"}
+		if err := checkProjectRepo(ghe, "https://ghe.test/acme/api.git"); err != nil {
+			t.Fatalf("the GitHub Enterprise host refused: %v", err)
+		}
+		if err := checkProjectRepo(forge, "https://gitlab.com/acme/api.git"); err == nil {
+			t.Fatal("a repository on another host was accepted")
+		}
+	})
+}
+
 // TestSDLCService_BindAcceptsASameForgeContextRepo proves the context-repo
 // check refuses only what the worker could not clone: an https context
 // repository on the project's own forge binds.

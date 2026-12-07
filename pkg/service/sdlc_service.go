@@ -16,7 +16,9 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -363,7 +365,7 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkProject(project); err != nil {
+	if err := s.checkProject(binding, project); err != nil {
 		return nil, err
 	}
 	if err := s.checkSecrets(ctx, tenantID, binding); err != nil {
@@ -862,8 +864,11 @@ func (s *SDLCService) project(ctx context.Context, tenantID, projectID string) (
 }
 
 // checkProject refuses a project the pipeline could not deliver.
-func (s *SDLCService) checkProject(project *orchestration.Project) error {
+func (s *SDLCService) checkProject(binding *sdlc.ProjectBinding, project *orchestration.Project) error {
 	if err := s.guard.CheckProject(project); err != nil {
+		return err
+	}
+	if err := checkProjectRepo(binding.Forge, project.Git.RepoURL); err != nil {
 		return err
 	}
 	if !project.Git.Signing.Enabled {
@@ -876,6 +881,72 @@ func (s *SDLCService) checkProject(project *orchestration.Project) error {
 		return err
 	}
 	return nil
+}
+
+// checkProjectRepo refuses a project whose repository is not the binding's
+// forge repository. The binding's issues, pulls and webhook are the forge's
+// <owner>/<repo>; a project cloning and pushing anywhere else would have the
+// pipeline adopt work in one repository and deliver it to another.
+//
+// Every URL must carry the path /<owner>/<repo>[.git]. A GitHub binding's
+// HTTPS URL must also be on GitHub's web host, which its API root fixes
+// (api.github.com serves github.com, https://host/api/v3 serves host). A
+// self-hosted forge's API root need not be its clone host, so there the
+// host is the RepoHostGuard allowlist's to pin, as is an SSH URL's, whose
+// key the binding pins.
+func checkProjectRepo(forge sdlc.ForgeConfig, repoURL string) error {
+	refuse := func(why string) error {
+		return &sdlc.InvalidInputError{
+			Field: "project.git.repo_url",
+			Message: fmt.Sprintf("the project's repository %q is not the forge repository %s/%s: %s",
+				repoURL, forge.Owner, forge.Repo, why),
+		}
+	}
+	var host, path string
+	switch {
+	case strings.HasPrefix(repoURL, "https://"), strings.HasPrefix(repoURL, "ssh://"):
+		u, err := url.Parse(repoURL)
+		if err != nil || u.Host == "" {
+			return refuse("the URL does not parse")
+		}
+		path = u.Path
+		if u.Scheme == "https" {
+			host = u.Host
+		}
+	default:
+		// scp-like SSH: [user@]host:owner/repo.git
+		_, after, ok := strings.Cut(repoURL, ":")
+		if !ok || strings.Contains(repoURL, "://") {
+			return refuse("only an HTTPS or SSH URL names a forge repository")
+		}
+		path = "/" + after
+	}
+	if host != "" && forge.Type == sdlc.ForgeGitHub {
+		want := forgeWebHost(forge.BaseURL)
+		if want == "" || !strings.EqualFold(host, want) {
+			return refuse(fmt.Sprintf("host %q is not the forge's host %q", host, want))
+		}
+	}
+	path = strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+	if !strings.EqualFold(path, "/"+forge.Owner+"/"+forge.Repo) {
+		return refuse(fmt.Sprintf("path %q is not /%s/%s", path, forge.Owner, forge.Repo))
+	}
+	return nil
+}
+
+// forgeWebHost is the host a forge serves its repositories on, derived from
+// its API root: github.com for GitHub's public api.github.com, the API
+// root's own host otherwise (GitHub Enterprise's https://host/api/v3, a
+// Gitea or GitLab root).
+func forgeWebHost(baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if strings.EqualFold(u.Host, "api.github.com") {
+		return "github.com"
+	}
+	return u.Host
 }
 
 // checkSecrets refuses a binding whose secrets do not resolve. A secret that
