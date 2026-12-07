@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"testing"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -101,5 +105,68 @@ func TestServicePlaneGrantsError_Message(t *testing.T) {
 	want := "service plane: the node cannot build the deploy grants: no secrets manager"
 	if err.Error() != want {
 		t.Fatalf("Error() = %q, want %q", err.Error(), want)
+	}
+}
+
+// countingGrantCA is a real test CA that counts the SignCSR and Revoke calls
+// the service grants send it.
+type countingGrantCA struct {
+	xkmssdk.TrustedCA
+	signs, revokes int
+}
+
+func (c *countingGrantCA) SignCSR(context.Context, []byte, *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error) {
+	c.signs++
+	return &x509.Certificate{}, nil
+}
+
+func (c *countingGrantCA) Revoke(context.Context, *big.Int, int) error {
+	c.revokes++
+	return nil
+}
+
+func TestServiceGrantCA_FollowsTheCAUpdateCASwapsIn(t *testing.T) {
+	srv := grantsTestServer(t)
+	oldCA := &countingGrantCA{TrustedCA: xkmsca.New(t, "service grants old "+t.Name())}
+	newCA := &countingGrantCA{TrustedCA: xkmsca.New(t, "service grants new "+t.Name())}
+	srv.xkmsCA = oldCA
+	adapter, err := newCAServiceAdapter(oldCA)
+	if err != nil {
+		t.Fatalf("newCAServiceAdapter: %v", err)
+	}
+	srv.caAdapter = adapter
+	srv.caWired.Store(true)
+
+	// The plane holds this CA from build time on, as grants.Config.CA.
+	ca := liveServiceGrantCA{current: srv.serviceGrantCA}
+	ctx := context.Background()
+	if _, err := ca.SignCSR(ctx, nil, nil); err != nil {
+		t.Fatalf("SignCSR before the swap: %v", err)
+	}
+	if err := srv.UpdateCA(newCA); err != nil {
+		t.Fatalf("UpdateCA: %v", err)
+	}
+	if _, err := ca.SignCSR(ctx, nil, nil); err != nil {
+		t.Fatalf("SignCSR after the swap: %v", err)
+	}
+	if err := ca.Revoke(ctx, big.NewInt(7), 0); err != nil {
+		t.Fatalf("Revoke after the swap: %v", err)
+	}
+	if oldCA.signs != 1 || oldCA.revokes != 0 {
+		t.Fatalf("old CA got %d signs, %d revokes; want 1, 0", oldCA.signs, oldCA.revokes)
+	}
+	if newCA.signs != 1 || newCA.revokes != 1 {
+		t.Fatalf("new CA got %d signs, %d revokes; want 1, 1", newCA.signs, newCA.revokes)
+	}
+}
+
+func TestServiceGrantCA_NoCAFailsWithoutPanic(t *testing.T) {
+	srv := grantsTestServer(t)
+	ca := liveServiceGrantCA{current: srv.serviceGrantCA}
+	if _, err := ca.SignCSR(context.Background(), nil, nil); !errors.Is(err, errServiceGrantNoCA) {
+		t.Fatalf("SignCSR with no CA: err = %v, want errServiceGrantNoCA", err)
+	}
+	if err := ca.Revoke(context.Background(), big.NewInt(1), 0); !errors.Is(err, errServiceGrantNoCA) {
+		t.Fatalf("Revoke with no CA: err = %v, want errServiceGrantNoCA", err)
 	}
 }
