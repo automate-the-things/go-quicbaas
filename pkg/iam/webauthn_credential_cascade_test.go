@@ -1188,8 +1188,11 @@ func TestGDPRErasure_ConflictOnlyWhereCredentialsCanExist(t *testing.T) {
 type flakyReadCredentialStore struct {
 	creds   map[string]*xkmswebauthn.Credential
 	readErr error
-	deletes int
-	saves   int
+	// snapshotOnly limits readErr to the reads before the first Save: the
+	// pre-write snapshot fails, the read-back after the write succeeds.
+	snapshotOnly bool
+	deletes      int
+	saves        int
 }
 
 func newFlakyReadCredentialStore() *flakyReadCredentialStore {
@@ -1207,7 +1210,7 @@ func (s *flakyReadCredentialStore) Save(_ context.Context, cred *xkmswebauthn.Cr
 }
 
 func (s *flakyReadCredentialStore) GetByCredentialID(_ context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
-	if s.readErr != nil {
+	if s.readErr != nil && !(s.snapshotOnly && s.saves > 0) {
 		return nil, s.readErr
 	}
 	cred, ok := s.creds[s.key(credID)]
@@ -1445,6 +1448,7 @@ func TestWriteThroughSave_SnapshotClassifiesBySentinelNotText(t *testing.T) {
 
 			credID := []byte{5, 5, 5}
 			inner.readErr = tc.readErr
+			inner.snapshotOnly = true
 			saveErr := wt.Save(ctx, testCredential(42, credID))
 			if saveErr == nil {
 				t.Fatal("the registration must fail: the factor enrollment was rigged to fail")

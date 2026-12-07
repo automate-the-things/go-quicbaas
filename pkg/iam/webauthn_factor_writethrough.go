@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -534,6 +535,12 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// "unattested" for a credential that just cleared the hardware bar.
 	recordAttestation(ctx, attestation)
 
+	// Reserve the credential ID before the snapshot: a concurrent
+	// registration of the same ID in this process waits until this one has
+	// enrolled or rolled back, and then reads this one's credential as prior.
+	release := webAuthnCredentialReservations.reserve(s.tenantID + "\x00" + lookupKey)
+	defer release()
+
 	// Snapshot before writing: only a credential WE created may be rolled
 	// back if the factor enrollment fails.
 	//
@@ -564,6 +571,17 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	if saveErr := s.CredentialStore.Save(ctx, cred); saveErr != nil {
 		return saveErr
 	}
+	// The write is a plain upsert, so a registration of the same ID in
+	// another process can land between the snapshot and here. Read it back:
+	// a stored credential that is not the one this call wrote belongs to that
+	// other registration, and this one refuses without touching it.
+	stored, readErr := s.GetByCredentialID(ctx, cred.ID)
+	if readErr != nil {
+		return &WebAuthnCredentialSnapshotError{CredentialID: lookupKey, Cause: readErr}
+	}
+	if !sameWebAuthnCredential(stored, cred) {
+		return &WebAuthnCredentialOwnedElsewhereError{CredentialID: lookupKey}
+	}
 
 	enrollErr := s.enrollFactor(ctx, userID, lookupKey, cred, attestation)
 	if enrollErr == nil {
@@ -581,14 +599,14 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 		}
 		return &WebAuthnCredentialOwnedElsewhereError{
 			CredentialID: lookupKey,
-			Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
+			Compensated:  s.compensateCredential(ctx, cred, lookupKey, prior),
 			Cause:        ownErr,
 		}
 	}
 
 	return &WebAuthnFactorEnrollError{
 		CredentialID: lookupKey,
-		Compensated:  s.compensateCredential(ctx, cred.ID, lookupKey, prior),
+		Compensated:  s.compensateCredential(ctx, cred, lookupKey, prior),
 		Cause:        enrollErr,
 	}
 }
@@ -615,7 +633,21 @@ func (s *webAuthnFactorWriteThrough) registrantHoldsFactor(ctx context.Context, 
 // compensateCredential rolls back the credential this Save wrote when the
 // registration it belongs to is refused, and reports whether it did. A
 // credential that pre-existed the call is left in place.
-func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, credID []byte, lookupKey string, prior *xkmswebauthn.Credential) bool {
+func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, saved *xkmswebauthn.Credential, lookupKey string, prior *xkmswebauthn.Credential) bool {
+	// Compensate only while the stored credential is still the one this call
+	// saved. A concurrent registration of the same credential ID (another
+	// process, past the in-process reservation) may have replaced it since:
+	// that record is the other registration's, and deleting or overwriting it
+	// would destroy the winner's passkey. A read that fails proves nothing,
+	// so it leaves the record in place too.
+	stored, getErr := s.GetByCredentialID(ctx, saved.ID)
+	if getErr != nil || !sameWebAuthnCredential(stored, saved) {
+		s.logger.Warn("webauthn registration: the stored credential is not the one this registration wrote; leaving it in place",
+			"tenant_id", s.tenantID,
+			"credential_id", lookupKey,
+			"error", getErr)
+		return false
+	}
 	if prior != nil {
 		// The credential pre-existed for this registrant: put back the record
 		// the ceremony read, so the refused registration leaves it as it was
@@ -632,7 +664,7 @@ func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, c
 	// The INNER delete: the enrollment we are compensating for is the
 	// thing that failed, so there is no factor to revoke, and routing
 	// through the decorator's Delete would only go looking for one.
-	if delErr := s.CredentialStore.Delete(ctx, credID); delErr != nil {
+	if delErr := s.CredentialStore.Delete(ctx, saved.ID); delErr != nil {
 		s.logger.Error("webauthn registration: failed to roll back the credential after a factor-enrollment failure",
 			"tenant_id", s.tenantID,
 			"credential_id", lookupKey,
@@ -640,6 +672,59 @@ func (s *webAuthnFactorWriteThrough) compensateCredential(ctx context.Context, c
 		return false
 	}
 	return true
+}
+
+// sameWebAuthnCredential reports whether stored is the credential want
+// describes: the same credential ID, owner and public key. Two registrations
+// that differ in any of them are different passkeys, whatever their ID.
+func sameWebAuthnCredential(stored, want *xkmswebauthn.Credential) bool {
+	if stored == nil || want == nil {
+		return false
+	}
+	return bytes.Equal(stored.ID, want.ID) &&
+		bytes.Equal(stored.UserID, want.UserID) &&
+		bytes.Equal(stored.PublicKey, want.PublicKey)
+}
+
+// webAuthnCredentialReservations serializes the registrations of one
+// credential ID in this process, from the ownership snapshot to the end of
+// the factor enrollment, so two concurrent ceremonies cannot both read the
+// ID as free and then overwrite or roll back each other's credential. A
+// registration in another process is caught by the read-back after the
+// write and by the conditional compensation instead.
+var webAuthnCredentialReservations = &credentialReservations{held: map[string]*credentialReservation{}}
+
+type credentialReservations struct {
+	mu   sync.Mutex
+	held map[string]*credentialReservation
+}
+
+type credentialReservation struct {
+	mu    sync.Mutex
+	users int
+}
+
+// reserve blocks until key is free, holds it, and returns the release.
+func (r *credentialReservations) reserve(key string) (release func()) {
+	r.mu.Lock()
+	res := r.held[key]
+	if res == nil {
+		res = &credentialReservation{}
+		r.held[key] = res
+	}
+	res.users++
+	r.mu.Unlock()
+
+	res.mu.Lock()
+	return func() {
+		res.mu.Unlock()
+		r.mu.Lock()
+		res.users--
+		if res.users == 0 {
+			delete(r.held, key)
+		}
+		r.mu.Unlock()
+	}
 }
 
 // registrantStanding reads the registrant's account and reports whether it
