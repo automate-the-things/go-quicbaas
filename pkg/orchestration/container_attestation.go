@@ -695,7 +695,7 @@ func (r *TPMAttestingRuntime) Attest(ctx context.Context, spec *ContainerSpec, c
 		// A binding names a container, not a launch: once that container
 		// has exited (an interactive one is removed on exit) the name can be
 		// reused, so a container that is not running is not attested.
-		if running, err := r.ContainerRuntime.IsRunning(ctx, containerID); err != nil || !running {
+		if running, err := r.IsRunning(ctx, containerID); err != nil || !running {
 			return nil, &AttestationUnavailableError{
 				TrustLevel: spec.TrustLevel,
 				Reason:     "the measured container is not running",
