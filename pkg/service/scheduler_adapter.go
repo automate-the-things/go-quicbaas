@@ -22,7 +22,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
-	schedulerhandlers "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/handlers"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
@@ -164,16 +163,14 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 	if err != nil {
 		return nil, err
 	}
+
 	// A job run by a reserved handler (a platform handler, or a KMS grace
 	// job) is written only by the service that owns the handler: its handler and payload are not
 	// user-editable, and no job is turned into one.
 	if err := schedulerRefuseReservedHandler("UpdateJob", req.Handler); err != nil {
 		return nil, err
 	}
-	// A service-managed job filed in the tenant's namespace (the KMS grace
-	// job) also keeps the run time the service gave it; the tenant may still
-	// edit its name, labels and the like.
-	if req.Handler != "" || req.Payload != nil || (tenantID != "" && !req.ExecuteAt.IsZero()) {
+	if req.Handler != "" || req.Payload != nil {
 		current, err := a.scheduler.GetJobWithTenant(ctx, req.JobID, tenantID)
 		if err != nil {
 			return nil, err
@@ -183,10 +180,6 @@ func (a *SchedulerAdapter) UpdateJob(ctx context.Context, req *UpdateSchedulerJo
 		}
 		if err := schedulerRefuseReservedHandler("UpdateJob", current.Handler); err != nil {
 			return nil, err
-		}
-		if tenantID != "" && !req.ExecuteAt.IsZero() && current.Handler == schedulerhandlers.HandlerKMSGracePeriod {
-			return nil, NewError(errors.ErrForbidden, "scheduler.UpdateJob",
-				"the handler, payload and run time of a service-managed job cannot be changed by a tenant")
 		}
 	}
 
@@ -327,13 +320,6 @@ func (a *SchedulerAdapter) TriggerJob(ctx context.Context, req *TriggerScheduler
 	// Enforce tenant access on the returned job
 	if err := schedulerTenantEnforceAccess(tenantID, job.TargetTenantID, "TriggerJob"); err != nil {
 		return nil, err
-	}
-
-	// The KMS service runs a grace job at the deadline it set; a tenant
-	// cannot run it early, as UpdateJob cannot change its run time.
-	if tenantID != "" && job.Handler == schedulerhandlers.HandlerKMSGracePeriod && time.Now().Before(job.ExecuteAt) {
-		return nil, NewError(errors.ErrForbidden, "scheduler.TriggerJob",
-			"a service-managed job cannot be triggered by a tenant before its run time")
 	}
 
 	if err := a.scheduler.TriggerJob(ctx, req.JobID, tenantID); err != nil {
