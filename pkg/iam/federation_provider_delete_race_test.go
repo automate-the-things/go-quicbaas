@@ -103,7 +103,7 @@ func newDeleteRaceFixture(t *testing.T) *deleteRaceFixture {
 func (f *deleteRaceFixture) link(t *testing.T, name string) (uint64, error) {
 	t.Helper()
 	ctx := context.Background()
-	user, err := f.users.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-" + name, Email: name + "@example.com", Username: "u" + name})
+	user, err := f.users.CreateUser(ctx, "tenant1", CreateUserOptions{ID: "user-" + name, Email: name + "@example.com", Username: "u" + name, Lifecycle: LifecycleActive})
 	require.NoError(t, err)
 	f.body.Store(`{"sub":"ext-` + name + `","email":"` + name + `@example.com","email_verified":true,"name":"U"}`)
 	return user.ID, f.b.LinkAccount(ctx, user.ID, "tenant1", f.provider.ID, "token-"+name)
@@ -165,7 +165,8 @@ func TestDeleteProvider_LinkWrittenAfterCheck_IsRefused(t *testing.T) {
 	var linkErr error
 	f.links.afterHas = func() { userID, linkErr = f.link(t, "late") }
 
-	require.NoError(t, f.a.DeleteProvider(withoutRolesAssign(context.Background()), "tenant1", f.provider.ID))
+	// A provider that can gain links takes roles:assign to delete (#2882).
+	require.NoError(t, f.a.DeleteProvider(withRolesAssign(context.Background()), "tenant1", f.provider.ID))
 	require.NotZero(t, userID, "the hook ran")
 	requireLinkRefusedProviderChanged(t, linkErr)
 	assert.Empty(t, f.providerLinks(t, userID), "the refused link is gone")
