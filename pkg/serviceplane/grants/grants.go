@@ -32,6 +32,7 @@ package grants
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -64,6 +65,14 @@ const reasonCessation = 5
 type CA interface {
 	SignCSR(ctx context.Context, csrPEM []byte, opts *xkmssdk.TrustedCASignOptions) (*x509.Certificate, error)
 	Revoke(ctx context.Context, serial *big.Int, reason int) error
+}
+
+// ACME is go-xkms's re-exported ACME order flow, the issuance step of
+// xkmsacme.WorkflowInterface: create the order for the domains, authorize
+// them, finalize with the CSR and download the chain. The certificate grant
+// orders its leaf through it; it never signs the leaf with the CA directly.
+type ACME interface {
+	RequestCertificate(ctx context.Context, req *xkmsacme.WorkflowCertRequest) (*xkmsacme.WorkflowCertResponse, error)
 }
 
 // SecretStore is the slice of the secrets manager the grants use.
@@ -193,12 +202,12 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 			return "", fmt.Errorf("identity %s: read the prior SVID: %w", id, err)
 		}
 	}
-	serial, err := issue(tenantCtx(ctx, m), g.CA, g.Secrets, svidPath(m), id, &xkmssdk.TrustedCASignOptions{
+	serial, err := issue(tenantCtx(ctx, m), g.CA, g.Secrets, svidPath(m), id, caSigner(g.CA, &xkmssdk.TrustedCASignOptions{
 		Profile:  xkmssdk.ProfileNameX509SVID,
 		Validity: g.Validity,
 		TenantID: m.Tenant,
 		SANS:     &xkmssdk.TrustedCASubjectAlternativeNames{URIs: []string{id}},
-	})
+	}))
 	if err != nil {
 		return "", fmt.Errorf("identity %s: %w", id, err)
 	}
@@ -227,12 +236,14 @@ func (g *Identity) Revoke(ctx context.Context, m *serviceplane.Manifest, ref str
 
 // Certificate grants a TLS certificate for the registered name.
 type Certificate struct {
+	// ACME issues the leaf through the ACME order flow; the ACME server
+	// sets its lifetime.
+	ACME ACME
+	// CA revokes the leaf ACME issued.
 	CA      CA
 	Secrets SecretStore
 	// Domain is the DNS zone service names live under: <name>.<tenant>.<Domain>.
 	Domain string
-	// Validity is the leaf lifetime; zero takes the profile's default.
-	Validity time.Duration
 	// Now is the clock renewal is judged by; nil is time.Now. A held leaf
 	// is renewed once two thirds of its lifetime have passed.
 	Now func() time.Time
@@ -251,6 +262,9 @@ func (g *Certificate) DNSName(m *serviceplane.Manifest) string {
 func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior string) (string, error) {
 	if g.Domain == "" {
 		return "", &ConfigError{Kind: serviceplane.GrantCertificate, Reason: "no domain"}
+	}
+	if g.ACME == nil {
+		return "", &ConfigError{Kind: serviceplane.GrantCertificate, Reason: "no ACME order flow"}
 	}
 	dns := g.DNSName(m)
 	tctx := tenantCtx(ctx, m)
@@ -276,12 +290,10 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 			return "", fmt.Errorf("certificate %s: read the prior leaf: %w", dns, err)
 		}
 	}
-	serial, err := issue(tctx, g.CA, g.Secrets, tlsPath(m), dns, &xkmssdk.TrustedCASignOptions{
-		Profile:  xkmssdk.ProfileNameACMELeaf,
-		Validity: g.Validity,
-		TenantID: m.Tenant,
-		SANS:     &xkmssdk.TrustedCASubjectAlternativeNames{DNS: []string{dns}},
-	})
+	// The leaf is ordered through the ACME flow (ProfileNameACMELeaf is
+	// the profile the go-xkms ACME server issues under); the CA only
+	// revokes it.
+	serial, err := issue(tctx, g.CA, g.Secrets, tlsPath(m), dns, acmeSigner(g.ACME, g.CA, dns))
 	if err != nil {
 		return "", fmt.Errorf("certificate %s: %w", dns, err)
 	}
@@ -304,7 +316,7 @@ func (g *Certificate) Revoke(ctx context.Context, m *serviceplane.Manifest, ref 
 // launcher holds the key, so it cannot stay in a go-xkms keystore), has
 // go-xkms build the CSR and the CA sign it, and keeps the certificate and
 // key at path. It answers the hex serial.
-func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, opts *xkmssdk.TrustedCASignOptions) (string, error) {
+func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, sign signer) (string, error) {
 	key, _, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
 	if err != nil {
 		return "", err
@@ -315,7 +327,7 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, opts 
 	if err != nil {
 		return "", err
 	}
-	cert, err := ca.SignCSR(ctx, csrPEM, opts)
+	cert, err := sign(ctx, csrPEM)
 	if err != nil {
 		return "", err
 	}
@@ -334,6 +346,78 @@ func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, opts 
 	}
 	return serial, nil
 }
+
+// signer turns a PEM CSR into its issued certificate.
+type signer func(ctx context.Context, csrPEM []byte) (*x509.Certificate, error)
+
+// caSigner signs the CSR with the CA directly, under opts: the workload
+// identity's x509-svid path.
+func caSigner(ca CA, opts *xkmssdk.TrustedCASignOptions) signer {
+	return func(ctx context.Context, csrPEM []byte) (*x509.Certificate, error) {
+		return ca.SignCSR(ctx, csrPEM, opts)
+	}
+}
+
+// acmeSigner orders the leaf for dns through the ACME flow. The chain's
+// first certificate must carry the CSR's key and be valid for dns; one that
+// is not is revoked and refused.
+func acmeSigner(acme ACME, ca CA, dns string) signer {
+	return func(ctx context.Context, csrPEM []byte) (*x509.Certificate, error) {
+		block, _ := pem.Decode(csrPEM)
+		if block == nil {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "the CSR is not PEM"}
+		}
+		csr, err := x509.ParseCertificateRequest(block.Bytes)
+		if err != nil {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "parse the CSR", Err: err}
+		}
+		resp, err := acme.RequestCertificate(ctx, &xkmsacme.WorkflowCertRequest{
+			Domains: []string{dns},
+			CSR:     block.Bytes,
+		})
+		if err != nil {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "order", Err: err}
+		}
+		if resp == nil {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "the order returned no certificate"}
+		}
+		leafBlock, _ := pem.Decode([]byte(resp.CertificateChain))
+		if leafBlock == nil || leafBlock.Type != "CERTIFICATE" {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "the order returned no certificate"}
+		}
+		leaf, err := x509.ParseCertificate(leafBlock.Bytes)
+		if err != nil {
+			return nil, &ACMEOrderError{DNSName: dns, Reason: "parse the issued leaf", Err: err}
+		}
+		key, ok := leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+		switch {
+		case !ok || !key.Equal(csr.PublicKey):
+			err = &ACMEOrderError{DNSName: dns, Reason: "the issued leaf does not carry the requested key"}
+		case leaf.VerifyHostname(dns) != nil:
+			err = &ACMEOrderError{DNSName: dns, Reason: "the issued leaf is not valid for the name"}
+		default:
+			return leaf, nil
+		}
+		return nil, errors.Join(err, ca.Revoke(ctx, leaf.SerialNumber, reasonCessation))
+	}
+}
+
+// ACMEOrderError is an ACME order for a service name that failed or
+// returned a leaf the grant cannot use.
+type ACMEOrderError struct {
+	DNSName string
+	Reason  string
+	Err     error
+}
+
+func (e *ACMEOrderError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("acme order for %s: %s: %v", e.DNSName, e.Reason, e.Err)
+	}
+	return fmt.Sprintf("acme order for %s: %s", e.DNSName, e.Reason)
+}
+
+func (e *ACMEOrderError) Unwrap() error { return e.Err }
 
 // withdraw revokes a serial and destroys the kept credential. A serial
 // already revoked and a credential already gone are done, so a partial
@@ -759,6 +843,8 @@ func (g *Secrets) Revoke(ctx context.Context, m *serviceplane.Manifest, _ string
 
 // Config is what All needs to build the five grants.
 type Config struct {
+	// ACME is the ACME order flow the certificate grant issues through.
+	ACME     ACME
 	CA       CA
 	Secrets  SecretStore
 	Registry NameRegistry
@@ -786,6 +872,8 @@ func All(c Config) ([]serviceplane.Grant, error) {
 	switch {
 	case c.CA == nil:
 		return nil, &ConfigError{Reason: "no CA"}
+	case c.ACME == nil:
+		return nil, &ConfigError{Reason: "no ACME order flow"}
 	case c.Secrets == nil:
 		return nil, &ConfigError{Reason: "no secret store"}
 	case c.Registry == nil:
@@ -806,7 +894,7 @@ func All(c Config) ([]serviceplane.Grant, error) {
 	return []serviceplane.Grant{
 		&Secrets{Secrets: c.Secrets, TrustDomain: td},
 		&Identity{CA: c.CA, Secrets: c.Secrets, TrustDomain: td, Validity: c.SVIDValidity},
-		&Certificate{CA: c.CA, Secrets: c.Secrets, Domain: c.Domain},
+		&Certificate{ACME: c.ACME, CA: c.CA, Secrets: c.Secrets, Domain: c.Domain},
 		&Name{Registry: c.Registry, TTL: nameTTL, Domain: c.Domain, TrustDomain: td},
 		&RBAC{Roles: c.Roles, Secrets: c.Secrets, TrustDomain: td},
 	}, nil
