@@ -24,8 +24,6 @@ import (
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
-
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 // =============================================================================
