@@ -88,6 +88,15 @@ func TestDynamicSecrets_TenantLeasesReapedPerTenant(t *testing.T) {
 	routed := newTenantRoutedDSStore()
 	f := newMaterialFixtureOver(t, routed)
 	tenantCtx := tenantctx.WithTenant(context.Background(), "tenant-a")
+	// Roles are tenant-scoped: the fixture's tenant-less role is not visible
+	// to tenant-a, so the role is created inside the tenant.
+	_, err := f.svc.CreateRole(tenantCtx, &CreateCredentialRoleRequest{
+		Name:          "app-token",
+		GeneratorType: credstore.GeneratorType,
+		DefaultTTL:    time.Hour,
+		MaxTTL:        2 * time.Hour,
+	})
+	require.NoError(t, err)
 	resp := f.generate(t, tenantCtx, time.Second)
 	name := credstore.ReferenceName(resp.Credential.CredentialID)
 	require.True(t, f.stores.has("tenant-a", name))
