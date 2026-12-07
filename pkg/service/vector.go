@@ -417,20 +417,28 @@ func (v *vectorService) ensureIndex(ctx context.Context, namespace string) (inte
 
 // loadIndexVectors reads every vector stored in namespace, inserts each
 // distinct vector into index once and returns how many it loaded. It returns
-// only once the vectors loaded cover the namespace's stored count; a scan or
-// insert failure, a cancelled ctx, or a load still short of the count after
-// indexPassMaxRounds walks (IndexPassIncompleteError) is returned, and the
-// caller must then not publish the index, which holds only part of the
-// namespace.
+// only once its walks have seen the stored ID set: a run of walks that found
+// no ID the load had not inserted and together listed at least the stored
+// count read after the last of them. IDs loaded earlier but missing from
+// that run are gone from the storage and are deleted from index. A scan, insert or delete failure, a
+// cancelled ctx, or no such walk within indexPassMaxRounds walks
+// (IndexPassIncompleteError) is returned, and the caller must then not
+// publish the index, which does not hold the namespace's set.
 func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, index interfaces.VectorIndex) (int, error) {
 	opts := &interfaces.VectorScanOptions{Limit: indexPassPageSize, IncludeVectors: true}
 	loaded := make(map[uint64]struct{})
+	var walk map[uint64]struct{}
+	grew := true
 	// The storage lists a namespace in no stable order (go-qrdb's list
 	// cursor is an offset into an unordered scan), so one walk of offset
-	// pages can skip a vector and repeat another. Each vector is inserted
-	// once, and walks repeat until the vectors loaded cover the count the
-	// storage reports after the walk; a load that cannot get there in
-	// indexPassMaxRounds walks fails, and its caller keeps the old index.
+	// pages can skip a vector and repeat another, and a count that matches
+	// does not mean the IDs match. Each vector is inserted once, and walks
+	// repeat until they see the stored set: walk holds the IDs listed by
+	// the walks since the last one that inserted a new ID, and the load ends
+	// once a walk inserted none and walk holds at least the count the
+	// storage reports after it. A load that
+	// cannot get there in indexPassMaxRounds walks fails, and its caller
+	// keeps the old index.
 	for round := 1; ; round++ {
 		info, err := v.storage.GetNamespaceInfo(ctx, namespace)
 		if err != nil {
@@ -440,12 +448,27 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 		if info != nil {
 			stored = info.VectorCount
 		}
-		if round > 1 && uint64(len(loaded)) >= stored {
-			return len(loaded), nil
+		if round > 1 && !grew && uint64(len(walk)) >= stored {
+			// The walks since the last new ID saw the stored set; an ID
+			// loaded earlier but absent from them has left the storage.
+			for id := range loaded {
+				if _, ok := walk[id]; ok {
+					continue
+				}
+				if err := index.Delete(id); err != nil {
+					return len(loaded), fmt.Errorf("delete vector %d from the index of namespace %q: %w", id, namespace, err)
+				}
+				delete(loaded, id)
+			}
+			return len(walk), nil
 		}
 		if round > indexPassMaxRounds {
 			return len(loaded), &IndexPassIncompleteError{Namespace: namespace, Loaded: len(loaded), Stored: stored, Walks: indexPassMaxRounds}
 		}
+		if grew {
+			walk = make(map[uint64]struct{})
+		}
+		grew = false
 		for offset := 0; ; {
 			if err := ctx.Err(); err != nil {
 				return len(loaded), err
@@ -456,6 +479,7 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 				return len(loaded), fmt.Errorf("scan vectors of namespace %q: %w", namespace, err)
 			}
 			for _, vec := range page {
+				walk[vec.ID] = struct{}{}
 				if _, seen := loaded[vec.ID]; seen {
 					continue
 				}
@@ -463,6 +487,7 @@ func (v *vectorService) loadIndexVectors(ctx context.Context, namespace string, 
 					return len(loaded), fmt.Errorf("insert vector %d into the index of namespace %q: %w", vec.ID, namespace, err)
 				}
 				loaded[vec.ID] = struct{}{}
+				grew = true
 			}
 			offset += len(page)
 			// A short page ends the walk; so does an offset past the count
