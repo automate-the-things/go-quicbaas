@@ -411,6 +411,11 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 	}
 	report.WebhookEnsured = ensured
 	report.WebhookURL = hookURL
+	if ensured {
+		// Recorded so Offboard deletes exactly this delivery and no other;
+		// the caller persists the binding.
+		binding.ProvisionedWebhookURL = hookURL
+	}
 
 	report.Conformance = o.Check(ctx, tenantID, binding)
 	return report, nil
@@ -426,30 +431,29 @@ func (o *Onboarder) Onboard(ctx context.Context, tenantID string, binding *Proje
 // node that no longer drives the project, which is a live wrong behaviour
 // rather than a stale display.
 //
-// A node with no public URL cannot rebuild the absolute URL it provisioned
-// before the URL was cleared, so it retires every delivery to this project's
-// ingress path on any host instead (go-quicbaas#2225).
-//
-// A poll-only binding (no webhook secret) never provisioned a delivery, so it
+// It deletes exactly the URL onboarding recorded on the binding
+// (ProvisionedWebhookURL), whatever the node's public URL is now, and nothing
+// when none is recorded: a poll-only binding, or one never provisioned,
 // offboards without touching the forge at all.
 func (o *Onboarder) Offboard(ctx context.Context, tenantID string, binding *ProjectBinding) error {
 	if err := o.checkArgs(tenantID, binding); err != nil {
 		return err
 	}
-	// A binding with no webhook secret never provisioned a delivery
-	// (ensureWebhook returns early for it), so there is nothing of its own to
-	// remove, and a path match could delete a hook of another deployment.
-	if strings.TrimSpace(binding.Forge.WebhookSecretRef) == "" {
+	// ONLY THE DELIVERY THIS BINDING RECORDED IS ITS OWN. A binding that
+	// recorded none provisioned none (a poll-only binding, or one whose
+	// onboarding never succeeded), and a hook that merely matches the
+	// project's path may be another deployment's: deleting it would cut that
+	// deployment off. The node's current public URL is not consulted either,
+	// so a node whose URL changed or was unset still retires what it made.
+	hookURL := strings.TrimSpace(binding.ProvisionedWebhookURL)
+	if hookURL == "" {
 		return nil
 	}
 	forge, err := o.forges.ForgeFor(ctx, tenantID, binding.Forge)
 	if err != nil {
 		return err
 	}
-	if o.hookBase == "" {
-		return retireProjectDeliveries(ctx, forge, binding)
-	}
-	return forge.DeleteWebhook(ctx, binding.Repo(), o.WebhookURL(binding.ProjectID))
+	return forge.DeleteWebhook(ctx, binding.Repo(), hookURL)
 }
 
 // Check reports whether the project is correctly onboarded. It changes
@@ -724,25 +728,6 @@ func isSDLCWebhookURL(hookURL, projectID string) bool {
 		return false
 	}
 	return strings.HasSuffix(strings.TrimRight(parsed.Path, "/"), WebhookPathPrefix+projectID)
-}
-
-// retireProjectDeliveries deletes every delivery on the binding's repository
-// that targets this project's SDLC ingress path, on whatever host. Deliveries
-// of other projects and hooks that are not SDLC deliveries are left alone.
-func retireProjectDeliveries(ctx context.Context, forge ForgeBackend, binding *ProjectBinding) error {
-	hooks, err := forge.Webhooks(ctx, binding.Repo())
-	if err != nil {
-		return err
-	}
-	for _, hook := range hooks {
-		if !isSDLCWebhookURL(hook.URL, binding.ProjectID) {
-			continue
-		}
-		if err := forge.DeleteWebhook(ctx, binding.Repo(), hook.URL); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // checkLabels reports every declared label the repository does not define.
