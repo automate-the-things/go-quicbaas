@@ -100,7 +100,7 @@ type Reader interface {
 	Delete(ctx context.Context, key string) error
 }
 
-// Store keeps service records in go-qrdb under serviceplane/services/.
+// Store keeps service records in go-qrdb under __sys:serviceplane/services/.
 type Store struct {
 	guard Guard
 	kv    Reader
@@ -114,7 +114,11 @@ func NewStore(guard Guard, kv Reader) (*Store, error) {
 	return &Store{guard: guard, kv: kv}, nil
 }
 
-const keyPrefix = "serviceplane/services/"
+// keyPrefix puts service records in go-qrdb's reserved "__sys:" namespace,
+// as the placement store does: the namespace is excluded from user-facing
+// scans and from MVCC restore, so a tenant's key listing never shows a
+// service record and a restore of user data never rewrites one.
+const keyPrefix = "__sys:serviceplane/services/"
 
 func serviceKey(tenant, name string) string { return keyPrefix + tenant + "/" + name }
 

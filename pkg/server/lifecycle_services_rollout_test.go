@@ -225,7 +225,7 @@ func (r *rolloutRig) strand(t *testing.T) {
 // slots reads acme/web's slot record.
 func (r *rolloutRig) slots(t *testing.T) *rollout.Slots {
 	t.Helper()
-	raw, err := r.kv.Get(context.Background(), "serviceplane/rollouts/acme/web")
+	raw, err := r.kv.Get(context.Background(), "__sys:serviceplane/rollouts/acme/web")
 	if err != nil {
 		t.Fatal(err)
 	}
