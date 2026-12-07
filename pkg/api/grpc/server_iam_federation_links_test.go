@@ -27,6 +27,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/authzmap"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -95,11 +96,12 @@ func runProviderDelete(t *testing.T, links iam.FederationStorage, linked bool, g
 
 // TestFederationGRPCDeleteProviderWithLinksRequiresRolesAssign pins that a
 // gRPC delete of a provider with linked accounts takes roles:assign on top of
-// tenants:delete, decided by the federation manager with the interceptor's
+// the method's grant, decided by the federation manager with the interceptor's
 // grant checker, and that a delete of a provider without links does not.
 func TestFederationGRPCDeleteProviderWithLinksRequiresRolesAssign(t *testing.T) {
-	deleteOnly := []string{"tenants:delete"}
-	withAssign := []string{"tenants:delete", "roles:assign"}
+	deleteGrant := federationOpGrant(t, authzmap.ProviderDelete)
+	deleteOnly := []string{deleteGrant}
+	withAssign := []string{deleteGrant, "roles:assign"}
 
 	cases := []struct {
 		name    string
@@ -131,7 +133,7 @@ func TestFederationGRPCDeleteProviderWithLinksRequiresRolesAssign(t *testing.T) 
 func TestFederationGRPCDeleteProviderFailsClosed(t *testing.T) {
 	t.Run("link lookup error", func(t *testing.T) {
 		deleted, err := runProviderDelete(t, failingProviderLinks{iam.NewMemoryFederationStorage()}, false,
-			[]string{"tenants:delete", "roles:assign"})
+			[]string{federationOpGrant(t, authzmap.ProviderDelete), "roles:assign"})
 		require.Error(t, err)
 		assert.Equal(t, codes.PermissionDenied, status.Code(err))
 		assert.NotContains(t, status.Convert(err).Message(), "store unavailable")
