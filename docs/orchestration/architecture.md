@@ -1750,10 +1750,12 @@ altered in the store lists nothing.
 An allow-unsigned grant admits an image without a signature, provenance or a
 cluster-manifest listing.
 
-PCR 16 (`MeasurementPCRDefault`) is the default target. It is the TCG PC Client
-"debug" register: resettable, not consumed by firmware or the bootloader, and
-the conventional home for application-supplied measurements, so extending it
-cannot disturb a platform's boot-integrity PCRs. `MeasurementBank` defaults to
+PCR 23 (`MeasurementPCRDefault`) is the default target. It is the TCG PC Client
+application-support register: resettable, not consumed by firmware or the
+bootloader, and left at its reset value by provisioning, so extending it
+cannot disturb a platform's boot-integrity PCRs. PCR 16 is not the default:
+provisioning extends it with the platform measurement, so a measured launch
+anchored on it would start from a nonzero register and be refused. `MeasurementBank` defaults to
 `sha256`, the mandatory bank on every TPM 2.0 PC Client platform. A spec that
 names `sha1` fails validation with an `InputValidationError` on
 `measurement_bank`: the Verifier does not parse a SHA-1 PCR selection, so a
@@ -1828,7 +1830,7 @@ command line it always did.
 | `TrustLevel` | — | Required tier; `default` defers to server policy. |
 | `TrustLabel` | 0+ | Operator-assigned workload identity; folded into the config digest. |
 | `ReferenceValues` | 1 | Name of the tenant's stored reference values (a signed CoRIM) the Verifier appraises the host quote against. Required at `attested` and above. |
-| `MeasurementPCR` | 2 | PCR extended at measured launch. Defaults to 16. |
+| `MeasurementPCR` | 2 | PCR extended at measured launch. Defaults to 23. |
 | `MeasurementBank` | 2 | `sha256` \| `sha384` \| `sha512`. Defaults to `sha256`. `sha1` is refused. |
 
 Validation is offline and deterministic: a spec requiring Tier 0 or above

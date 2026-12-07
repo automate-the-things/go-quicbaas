@@ -240,7 +240,7 @@ The raw-TPM evidence checks move to go-xkms, not here.
 **Measurement.** Before a container starts, the runtime builds its launch
 measurement with `LaunchMeasurement`, from the image digest, config hash and
 policy hash. It appends the measurement to the node measurement log and calls
-`HostTPM.ExtendPCR` on the application PCR, which is PCR 16 by default. If the
+`HostTPM.ExtendPCR` on the application PCR, which is PCR 23 by default. If the
 extend fails, the container does not start. The Verifier replays the log
 against the quoted PCR.
 

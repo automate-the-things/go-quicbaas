@@ -120,19 +120,21 @@ func TestMeasurementLogAcrossBoundary(t *testing.T) {
 	}
 
 	// A launch entry carries the fields its measurement is rebuilt from.
+	// Its PCR is the spec's launch PCR: the policy digest binds it.
+	pcr := spec.EffectiveMeasurementPCR()
 	log := measurementlogtest.ChainMeasurementLog([]sdkorch.MeasurementLogEntry{
-		{Kind: sdkorch.MeasurementLogAnchor, Base: make([]byte, 32), PCR: 16, Bank: "sha256"},
+		{Kind: sdkorch.MeasurementLogAnchor, Base: make([]byte, 32), PCR: pcr, Bank: "sha256"},
 		{Kind: sdkorch.MeasurementLogLaunch, Image: spec.Image, ImageDigest: testDigest, ConfigDigest: configDigest,
-			PolicyDigest: policy, TrustLabel: spec.TrustLabel, PCR: 16, Bank: "sha256", Measurement: measurement},
+			PolicyDigest: policy, TrustLabel: spec.TrustLabel, PCR: pcr, Bank: "sha256", Measurement: measurement},
 	})
 	if err := pkgorch.VerifyMeasurementLog(log); err != nil {
 		t.Fatalf("upstream rejected an SDK-chained log: %v", err)
 	}
-	viaSDK, err := sdkorch.ReplayMeasurementLog(log, 16, "sha256")
+	viaSDK, err := sdkorch.ReplayMeasurementLog(log, pcr, "sha256")
 	if err != nil {
 		t.Fatalf("ReplayMeasurementLog: %v", err)
 	}
-	viaPkg, err := pkgorch.ReplayMeasurementLog(log, 16, "sha256")
+	viaPkg, err := pkgorch.ReplayMeasurementLog(log, pcr, "sha256")
 	if err != nil || !bytes.Equal(viaSDK, viaPkg) {
 		t.Fatalf("replay diverged: sdk %x, pkg %x (%v)", viaSDK, viaPkg, err)
 	}

@@ -51,11 +51,13 @@ import (
 // here reimplements a TPM primitive.
 
 // MeasurementPCRDefault is the PCR index used for measured launch when a spec
-// does not name one. PCR 16 is the TCG PC Client "debug" register: it is
-// resettable, is not consumed by firmware or the bootloader, and is the
-// conventional home for application-supplied measurements, so extending it
-// cannot disturb a platform's boot-integrity PCRs.
-const MeasurementPCRDefault = 16
+// does not name one. PCR 23 is the TCG PC Client application-support
+// register: it is resettable, is not consumed by firmware or the bootloader,
+// and is left at its reset value by provisioning. PCR 16, the "debug"
+// register, carries the provisioned platform measurement, so a launch log
+// anchored on it would start from a nonzero register and be refused
+// (ErrMeasurementRegisterNotReset).
+const MeasurementPCRDefault = 23
 
 // attestationNonceBytes is the size of the qualifying-data nonce sent with a
 // quote. Twenty bytes matches the smallest TPM digest size and is ample to
