@@ -748,12 +748,14 @@ func TestLC_StartBackupManager_AES256GCMNoKey(t *testing.T) {
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
 	t.Cleanup(func() { _ = srv.stopQRDBNode() })
 
-	// aes-256-gcm without a key refuses to start rather than writing
-	// plaintext backups.
+	// The unnamed local default target falls back to unencrypted with a
+	// warning; named and non-local targets refuse (see
+	// TestServerBackup_NamedTargetRefusesMissingKey and
+	// TestCovPush_StartBackupManager_AESEncryption_NoKey_NonLocalRefuses).
 	err := srv.startBackupManager()
-	require.Error(t, err, "aes-256-gcm without a key must refuse to start")
-	assert.Contains(t, err.Error(), "backup.encryption_key")
-	assert.Nil(t, srv.backupManager)
+	require.NoError(t, err)
+	require.NotNil(t, srv.backupManager)
+	t.Cleanup(func() { _ = srv.stopBackupManager() })
 }
 
 func TestLC_StartBackupManager_CustomWorkDir(t *testing.T) {
