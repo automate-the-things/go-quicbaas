@@ -50,6 +50,10 @@
  * GATING: a 503 from the KMS probe means the KMS subsystem is unavailable in
  * this daemon profile; no key is seeded, each test records a "gated"
  * annotation and asserts that Encrypt shows the encrypt card's role="alert".
+ * The same gate applies when the KMS probe passes but POST /api/v1/crypto/hash
+ * answers 501: this daemon profile has no crypto service (KMS disabled, so no
+ * crypto manager is attached), and every crypto operation card answers with
+ * its alert.
  */
 
 import { test, expect, type Page } from '@playwright/test';
@@ -124,6 +128,21 @@ test.describe.serial('Security > Crypto Console — hash, random and encrypt/dec
     expect(
       probe.ok,
       `GET /api/v1/kms/keys expected 2xx or 503, got ${probe.status}: ${await probe.text()}`,
+    ).toBe(true);
+
+    const hash = await authFetch(`${serverBase()}/api/v1/crypto/hash`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: 'YWJj', algorithm: 'SHA256' }),
+    });
+    if (hash.status === 501) {
+      gated = true;
+      gatedReason = `POST /api/v1/crypto/hash returned 501: ${await hash.text()}`;
+      return;
+    }
+    expect(
+      hash.ok,
+      `POST /api/v1/crypto/hash expected 2xx or 501, got ${hash.status}: ${await hash.text()}`,
     ).toBe(true);
 
     const resp = await authFetch(`${serverBase()}/api/v1/kms/keys`, {
