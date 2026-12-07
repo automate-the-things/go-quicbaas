@@ -83,3 +83,32 @@ func TestOCIRegistryHandler_RefusesBadInput(t *testing.T) {
 	_, err = handleOCIRegistryRequest(context.Background(), conn, images.ExchangeMethod, "not a request")
 	require.Error(t, err)
 }
+
+// bigBodyOCIRegistryServer answers every Exchange with a body of size bytes.
+type bigBodyOCIRegistryServer struct {
+	pb.UnimplementedOCIRegistryServiceServer
+	size int
+}
+
+func (s *bigBodyOCIRegistryServer) Exchange(context.Context, *pb.OCIRegistryExchangeRequest) (*pb.OCIRegistryExchangeResponse, error) {
+	return &pb.OCIRegistryExchangeResponse{Status: http.StatusOK, Body: make([]byte, s.size)}, nil
+}
+
+// A download above gRPC's default 4 MiB receive limit but within the
+// exchange budget reaches the caller.
+func TestOCIRegistryHandler_ReceivesUpToExchangeLimit(t *testing.T) {
+	const size = 5 << 20
+	hs := newHandlerServer(t, func(s *grpc.Server) {
+		pb.RegisterOCIRegistryServiceServer(s, &bigBodyOCIRegistryServer{size: size})
+	})
+	conn := hs.dial(t)
+
+	out, err := handleOCIRegistryRequest(context.Background(), conn, images.ExchangeMethod, &images.ExchangeRequest{
+		Method: http.MethodGet,
+		Path:   "/v2/team/app/blobs/sha256:abc",
+	})
+	require.NoError(t, err)
+	resp, ok := out.(*images.ExchangeResponse)
+	require.True(t, ok, "%T", out)
+	require.Len(t, resp.Body, size)
+}
