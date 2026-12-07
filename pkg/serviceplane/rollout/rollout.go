@@ -281,6 +281,80 @@ type ABSwitch struct {
 	// Services answers the deployment generation each rollout is bound
 	// to; nil binds none.
 	Services Generations
+	// Log is the transparency log the deployment and slot-switch records
+	// are appended to before the name moves (docs/service-plane/
+	// architecture.md, "Transparency-log records"). Appends fail closed:
+	// a nil Log, a failed append or an empty receipt refuses the switch
+	// and the previous route stays active.
+	Log TransparencyLog
+}
+
+// ErrNoReceipt marks a slot switch refused because the transparency log
+// returned no append receipt.
+var ErrNoReceipt = errors.New("rollout: no transparency-log receipt")
+
+// RecordKind names a transparency-log record the rollout appends.
+type RecordKind string
+
+const (
+	// RecordDeployment records the release a service is moving to.
+	RecordDeployment RecordKind = "deployment"
+	// RecordSlotSwitch records the name moving to the target slot.
+	RecordSlotSwitch RecordKind = "slot_switch"
+)
+
+// Record is one transparency-log entry for a rollout.
+type Record struct {
+	Kind       RecordKind `json:"kind"`
+	Tenant     string     `json:"tenant"`
+	Service    string     `json:"service"`
+	Generation string     `json:"generation,omitempty"`
+	Epoch      uint64     `json:"epoch"`
+	From       Slot       `json:"from,omitempty"`
+	To         Slot       `json:"to"`
+	// Version, Image (the image digest) and KeyID identify the release
+	// the record is for.
+	Version string `json:"version"`
+	Image   string `json:"image"`
+	KeyID   string `json:"key_id,omitempty"`
+}
+
+// Receipt is the log's proof that it accepted an append.
+type Receipt struct {
+	// ID identifies the appended entry; an empty ID is no receipt.
+	ID string
+}
+
+// TransparencyLog appends records and answers a receipt for each.
+type TransparencyLog interface {
+	Append(ctx context.Context, rec Record) (Receipt, error)
+}
+
+// appendRecords appends the deployment and slot-switch records for r and
+// fails unless each append returns a receipt.
+func (s ABSwitch) appendRecords(ctx context.Context, r *Rollout) error {
+	if s.Log == nil {
+		return fmt.Errorf("%w: no transparency log is configured", ErrNoReceipt)
+	}
+	base := Record{
+		Tenant: r.Tenant, Service: r.Service, Generation: r.Generation, Epoch: r.Epoch,
+		From: r.From, To: r.To, Version: r.Target.Version, Image: r.Target.Manifest.Image.Digest,
+	}
+	if r.Target.Signed != nil {
+		base.KeyID = r.Target.Signed.KeyID
+	}
+	for _, kind := range []RecordKind{RecordDeployment, RecordSlotSwitch} {
+		rec := base
+		rec.Kind = kind
+		receipt, err := s.Log.Append(ctx, rec)
+		if err != nil {
+			return fmt.Errorf("%w: append %s record: %w", ErrNoReceipt, kind, err)
+		}
+		if receipt.ID == "" {
+			return fmt.Errorf("%w: append %s record returned an empty receipt", ErrNoReceipt, kind)
+		}
+	}
+	return nil
 }
 
 // Name answers "ab-switch".
@@ -317,7 +391,12 @@ func (s ABSwitch) Step(ctx context.Context, r *Rollout) (Phase, error) {
 	case PhaseAppraise:
 		err, next = s.Appraiser.Appraise(ctx, r.Tenant, r.Service, r.To, &r.Target), PhaseSwitch
 	case PhaseSwitch:
-		err, next = s.Names.Switch(ctx, r.Fence(), r.To), PhaseDone
+		// The records must be in the log, with receipts, before the name
+		// moves: without them the previous route stays active.
+		if err = s.appendRecords(ctx, r); err == nil {
+			err = s.Names.Switch(ctx, r.Fence(), r.To)
+		}
+		next = PhaseDone
 	default:
 		return r.Phase, &StepError{Phase: r.Phase, Cause: errors.New("no step for this phase")}
 	}

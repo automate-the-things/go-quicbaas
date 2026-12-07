@@ -60,6 +60,14 @@ func (g *rolloutGuard) Delete(ctx context.Context, key string, held []byte) (boo
 // passAppraisal passes every slot.
 type passAppraisal struct{}
 
+// receiptLog is a transparency log that answers a receipt for every
+// append, which a rollout's switch requires.
+type receiptLog struct{}
+
+func (receiptLog) Append(context.Context, rollout.Record) (rollout.Receipt, error) {
+	return rollout.Receipt{ID: "entry"}, nil
+}
+
 func (passAppraisal) Appraise(context.Context, string, string, rollout.Slot, *serviceplane.Release) error {
 	return nil
 }
@@ -93,7 +101,7 @@ func (r *rolloutRig) deploy(t *testing.T, leader scheduler.LeaderChecker) {
 	if _, err := r.plane.Deploy(context.Background(), "acme", r.rt.Sign(t, "acme", "web")); err != nil {
 		t.Fatal(err)
 	}
-	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}},
+	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{}},
 		r.plane, r.guard, r.kv, leader)
 	if rr == nil {
 		t.Fatal("servicePlaneRoller = nil, want a roller")
@@ -179,6 +187,37 @@ func TestServicePlaneRoller_RollsThroughThePlane(t *testing.T) {
 	}
 }
 
+// TestServicePlaneRoller_NoTransparencyLogRefusesTheSwitch pins that a node
+// whose runtime has no transparency log never switches a release: with no
+// append receipt the redeploy is refused and the deployed instance keeps
+// serving.
+func TestServicePlaneRoller_NoTransparencyLogRefusesTheSwitch(t *testing.T) {
+	ctx := context.Background()
+	r := newRolloutRig(t)
+	if _, err := r.plane.Deploy(ctx, "acme", r.rt.Sign(t, "acme", "web")); err != nil {
+		t.Fatal(err)
+	}
+	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}},
+		r.plane, r.guard, r.kv, nil)
+	if rr == nil {
+		t.Fatal("servicePlaneRoller = nil, want a roller")
+	}
+	r.plane.SetRoller(rr)
+	if _, err := r.plane.Redeploy(ctx, "acme", r.release(t, "2.0.0")); !errors.Is(err, rollout.ErrNoReceipt) {
+		t.Fatalf("Redeploy err = %v, want ErrNoReceipt", err)
+	}
+	if phase := r.slots(t).Rollout.Phase; phase != rollout.PhaseRolledBack {
+		t.Fatalf("phase = %s, want rolled back", phase)
+	}
+	svc, err := r.plane.Get(ctx, "acme", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc.Slot != "" || svc.Release != nil {
+		t.Fatalf("service = slot %q release %+v, want the deployed instance", svc.Slot, svc.Release)
+	}
+}
+
 func TestServicePlaneRoller_NotLeaderRefuses(t *testing.T) {
 	ctx := context.Background()
 	r := newRolloutRig(t)
@@ -243,7 +282,7 @@ func (r *rolloutRig) slots(t *testing.T) *rollout.Slots {
 // leads next builds it.
 func (r *rolloutRig) takeOver(t *testing.T, leader scheduler.LeaderChecker) {
 	t.Helper()
-	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}},
+	rr := r.srv.servicePlaneRoller(service.ServicePlaneRuntime{Verifier: r.rt.Verifier, Appraiser: passAppraisal{}, TransparencyLog: receiptLog{}},
 		r.plane, r.guard, r.kv, leader)
 	if rr == nil {
 		t.Fatal("servicePlaneRoller = nil, want a roller")

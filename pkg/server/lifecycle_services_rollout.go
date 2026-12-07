@@ -29,9 +29,11 @@ func (s *Server) servicePlaneRoller(rt service.ServicePlaneRuntime, plane *servi
 	if !ok || len(keyring) == 0 {
 		return nil
 	}
+	strategy := rollout.NewPlaneStrategy(plane, rt.Appraiser)
+	strategy.Log = rt.TransparencyLog
 	return rollout.PlaneRoller{Controller: &rollout.Controller{
 		ID: s.servicePlaneRollerID(), Guard: guard, KV: kv, Leader: leader, Verifier: keyring,
-		Strategy: rollout.NewPlaneStrategy(plane, rt.Appraiser),
+		Strategy: strategy,
 	}}
 }
 
