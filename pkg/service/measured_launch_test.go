@@ -184,6 +184,54 @@ func TestResolveContainerAttestor(t *testing.T) {
 	}
 }
 
+// TestQuicBaaS_MeasuredLaunchRuntime pins the accessor a co-located fleet
+// node launches through: nil without WithMeasuredLaunch, and with it the
+// one runtime the service's container attestor attests through, so the
+// launch bindings the node records are the ones AttestContainer reads.
+func TestQuicBaaS_MeasuredLaunchRuntime(t *testing.T) {
+	t.Run("NilWithoutMeasuredLaunch", func(t *testing.T) {
+		svc := createTestService(t)
+		provider, ok := svc.(MeasuredLaunchRuntimeProvider)
+		if !ok {
+			t.Fatalf("%T does not provide a measured-launch runtime", svc)
+		}
+		if rt := provider.MeasuredLaunchRuntime(); rt != nil {
+			t.Fatalf("without WithMeasuredLaunch the runtime must be nil, got %p", rt)
+		}
+	})
+
+	t.Run("TheAttestorsRuntimeWithMeasuredLaunch", func(t *testing.T) {
+		cfg := MeasuredLaunchConfig{TPM: untouchedTPM{t: t}, Runtime: unstartedRuntime{t: t}}
+		svc := createTestService(t, func(b *serviceBuilder) { b.measuredLaunch = &cfg })
+		provider, ok := svc.(MeasuredLaunchRuntimeProvider)
+		if !ok {
+			t.Fatalf("%T does not provide a measured-launch runtime", svc)
+		}
+		rt := provider.MeasuredLaunchRuntime()
+		if rt == nil {
+			t.Fatal("with WithMeasuredLaunch the service must expose the runtime it built")
+		}
+		if again := provider.MeasuredLaunchRuntime(); again != rt {
+			t.Fatal("every call must return the same instance, not a fresh wrapper")
+		}
+		qb, ok := svc.(*quicBaaS)
+		if !ok {
+			t.Fatalf("service is %T", svc)
+		}
+		as, ok := qb.attestationService.(*attestationService)
+		if !ok {
+			t.Fatalf("attestation service is %T", qb.attestationService)
+		}
+		ra, ok := as.attestor.(*runtimeContainerAttestor)
+		if !ok {
+			t.Fatalf("container attestor is %T", as.attestor)
+		}
+		if ra.rt != orchestration.ContainerRuntime(rt) {
+			t.Fatal("the container attestor must attest through the exposed runtime")
+		}
+	})
+}
+
 // evidenceRuntime attests with a fixed node measurement log.
 type evidenceRuntime struct {
 	orchestration.ContainerRuntime
