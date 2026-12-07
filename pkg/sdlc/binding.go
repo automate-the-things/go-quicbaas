@@ -447,6 +447,15 @@ type ProjectBinding struct {
 	// nothing about onboarding still onboards correctly.
 	Onboarding OnboardingConfig `json:"onboarding,omitempty"`
 
+	// ProvisionedWebhookURL is the exact delivery URL onboarding last
+	// provisioned on the forge for this binding, and the only one offboarding
+	// deletes. Empty means this binding provisioned nothing, so offboarding
+	// deletes nothing: a hook whose path merely names the project may belong
+	// to another deployment of the same project. Set by onboarding and kept by
+	// the service across a rebind to the same repository; a value sent in by
+	// a caller is ignored.
+	ProvisionedWebhookURL string `json:"provisioned_webhook_url,omitempty"`
+
 	// MergeTrain decides whether approved pull requests land through the
 	// project's merge train rather than one at a time. The zero value is ON
 	// with DefaultMergeTrainMaxSize; see MergeTrainPolicy and TrainEnabled.

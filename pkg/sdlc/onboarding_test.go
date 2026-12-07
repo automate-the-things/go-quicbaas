@@ -612,6 +612,47 @@ func TestOffboard_APollOnlyBindingLeavesEveryDelivery(t *testing.T) {
 	}
 }
 
+// TestOffboard_WithNoPublicURLLeavesAnotherDeploymentsDelivery: a binding
+// that recorded no provisioned delivery deletes nothing on offboarding, even
+// a hook on its own project's ingress path: that hook is another
+// deployment's. And a node whose public URL is gone still deletes exactly
+// the URL it recorded, and only that.
+func TestOffboard_WithNoPublicURLLeavesAnotherDeploymentsDelivery(t *testing.T) {
+	backend, gitea := newStatefulGitea(t)
+	binding := onboardTestBinding()
+	other := "https://other-deploy.test" + WebhookPathPrefix + binding.ProjectID
+	gitea.PutHook(other, true, "issues")
+
+	noPublicURL, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), "")
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard (nothing recorded): %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Fatalf("hooks = %v, want only %q; offboarding deleted another deployment's delivery", got, other)
+	}
+
+	provisioner, err := NewOnboarder(&giteaForges{backend: backend}, onboardingSecrets(), onboardingHookBase)
+	if err != nil {
+		t.Fatalf("NewOnboarder: %v", err)
+	}
+	if _, err := provisioner.Onboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Onboard: %v", err)
+	}
+	want := onboardingHookBase + WebhookPathPrefix + binding.ProjectID
+	if binding.ProvisionedWebhookURL != want {
+		t.Fatalf("ProvisionedWebhookURL = %q, want %q", binding.ProvisionedWebhookURL, want)
+	}
+	if err := noPublicURL.Offboard(context.Background(), testTenant, binding); err != nil {
+		t.Fatalf("Offboard (recorded): %v", err)
+	}
+	if got := gitea.HookURLs(); len(got) != 1 || got[0] != other {
+		t.Errorf("hooks = %v, want only %q; offboarding must delete exactly the recorded delivery", got, other)
+	}
+}
+
 // =============================================================================
 // Conformance
 // =============================================================================
@@ -1085,7 +1126,9 @@ func TestOffboard_SurfacesAnUnresolvableAdapter(t *testing.T) {
 		t.Fatalf("NewOnboarder: %v", err)
 	}
 
-	if err := onboarder.Offboard(context.Background(), testTenant, onboardTestBinding()); !errors.Is(err, ErrBackend) {
+	binding := onboardTestBinding()
+	binding.ProvisionedWebhookURL = onboardingHookBase + WebhookPathPrefix + binding.ProjectID
+	if err := onboarder.Offboard(context.Background(), testTenant, binding); !errors.Is(err, ErrBackend) {
 		t.Fatalf("error = %v, want ErrBackend", err)
 	}
 }

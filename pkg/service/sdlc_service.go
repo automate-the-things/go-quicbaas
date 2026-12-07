@@ -406,7 +406,7 @@ func (s *SDLCService) Bind(ctx context.Context, tenantID string, binding *sdlc.P
 	// exactly what is missing and Onboard puts it right, where the other
 	// order would leave a repository delivering to a node that has no record
 	// of it.
-	if _, err := s.onboarder.Onboard(ctx, tenantID, binding); err != nil {
+	if _, err := s.onboardAndRecord(ctx, tenantID, binding); err != nil {
 		return nil, err
 	}
 	return binding, nil
@@ -591,6 +591,9 @@ func (s *SDLCService) offboardBinding(ctx context.Context, tenantID string, bind
 // nothing: onboarding the replacement reconciles the existing webhook in
 // place.
 func (s *SDLCService) retirePriorDelivery(ctx context.Context, tenantID string, next *sdlc.ProjectBinding) error {
+	// The provisioned delivery is the node's record, never the caller's: a
+	// value sent in could aim a later offboarding at somebody else's hook.
+	next.ProvisionedWebhookURL = ""
 	prior, err := s.store.GetBinding(ctx, tenantID, next.ProjectID)
 	if err != nil {
 		if errors.Is(err, sdlc.ErrNotFound) {
@@ -599,9 +602,29 @@ func (s *SDLCService) retirePriorDelivery(ctx context.Context, tenantID string, 
 		return err
 	}
 	if !orphansDelivery(prior, next) {
+		// Same repository: the delivery the prior binding provisioned is
+		// still live there, so the new record keeps it for offboarding.
+		next.ProvisionedWebhookURL = prior.ProvisionedWebhookURL
 		return nil
 	}
 	return s.offboardBinding(ctx, tenantID, prior)
+}
+
+// onboardAndRecord provisions the binding and stores the delivery URL
+// onboarding recorded on it when that changed, so that Offboard later
+// deletes exactly that delivery.
+func (s *SDLCService) onboardAndRecord(ctx context.Context, tenantID string, binding *sdlc.ProjectBinding) (*sdlc.OnboardingReport, error) {
+	before := binding.ProvisionedWebhookURL
+	report, err := s.onboarder.Onboard(ctx, tenantID, binding)
+	if err != nil {
+		return nil, err
+	}
+	if binding.ProvisionedWebhookURL != before {
+		if err := s.store.PutBinding(ctx, tenantID, binding); err != nil {
+			return nil, err
+		}
+	}
+	return report, nil
 }
 
 // orphansDelivery reports whether replacing prior with next would leave
@@ -643,7 +666,7 @@ func (s *SDLCService) Onboard(ctx context.Context, tenantID, projectID string) (
 	if err := binding.CheckVerification(s.verification); err != nil {
 		return nil, err
 	}
-	return s.onboarder.Onboard(ctx, tenantID, binding)
+	return s.onboardAndRecord(ctx, tenantID, binding)
 }
 
 // Conformance reports whether the project is correctly onboarded. It changes
