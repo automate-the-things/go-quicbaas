@@ -29,6 +29,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // LocalStorage implements StorageBackend for local filesystem storage.
@@ -215,7 +216,7 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	engine, err := qrdbsdk.NewObjStoreStorage(backendType, settings)
+	store, err := objectstore.New(backendType, settings)
 	if err != nil {
 		var unsupported *qrdbsdk.ObjStoreUnsupportedProviderError
 		if errors.As(err, &unsupported) {
@@ -225,7 +226,7 @@ func NewStorageBackend(config *Config) (ObjectStore, error) {
 		return nil, api.NewOperationFailedError("create storage backend", err)
 	}
 
-	return &qrdbObjectStore{store: engine}, nil
+	return store, nil
 }
 
 // objstoreKeyAliases maps the snake_case keys QuicBaaS backup configs use
