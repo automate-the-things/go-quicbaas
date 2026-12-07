@@ -111,18 +111,21 @@ test.describe('Software Factory > Jobs list and job detail', () => {
     ).toBeVisible({ timeout: 10_000 });
   });
 
-  test('4. state filter select and search input are visible', async ({ page }) => {
+  test('4. state filter chips and search input are visible', async ({ page }) => {
     await gotoJobs(page);
 
-    // State filter — <select class="select select-bordered select-sm">
-    // Options: "All States" / "Active" / "Completed" / "Failed"
-    const stateFilter = page.locator('select.select', { hasText: 'All States' });
+    // State filter — DataTable renders the multi-select `state` field
+    // (jobFilters in src/lib/listFilters.ts) as a "Filter by State" group of
+    // chips, one per job state, each labelled with its count.
+    const stateFilter = page.getByRole('group', { name: 'Filter by State' });
     await expect(stateFilter).toBeVisible({ timeout: 10_000 });
 
-    // Verify all expected filter options exist.
-    await expect(stateFilter.locator('option', { hasText: 'Active' })).toHaveCount(1);
-    await expect(stateFilter.locator('option', { hasText: 'Completed' })).toHaveCount(1);
-    await expect(stateFilter.locator('option', { hasText: 'Failed' })).toHaveCount(1);
+    // Verify the leading job-state chips render, each with its count.
+    for (const state of ['initializing', 'scheduling', 'executing']) {
+      await expect(
+        stateFilter.getByRole('button', { name: new RegExp(`^${state} \\d+$`) }),
+      ).toHaveCount(1);
+    }
 
     // Search input — placeholder="Search jobs..."
     await expect(
@@ -176,9 +179,10 @@ test.describe('Software Factory > Jobs list and job detail', () => {
         page.getByText('No jobs yet — Start Job is how you begin.'),
       ).toBeVisible({ timeout: 5_000 });
 
-      // The EmptyState's action button also renders (mirrors the header button).
+      // The EmptyState's action button also renders (mirrors the header
+      // "Start new job" button).
       await expect(
-        page.getByRole('button', { name: /\+ start job/i }),
+        page.getByRole('button', { name: 'Start a job', exact: true }),
       ).toBeVisible();
     }
     // If rowCount > 0 the populated path is exercised by test 7 below.
