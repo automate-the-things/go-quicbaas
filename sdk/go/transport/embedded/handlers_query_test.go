@@ -57,19 +57,26 @@ func TestEmbeddedQuery_Execute(t *testing.T) {
 }
 
 func TestEmbeddedQuery_Execute_Limit(t *testing.T) {
+	called := false
 	c := newQueryExecuteClient(t, func(_ context.Context, _ *service.QueryRequest, out chan<- *service.QueryResponse) error {
+		called = true
 		out <- &service.QueryResponse{Entities: []*service.Entity{{ID: 1}, {ID: 2}, {ID: 3}}}
 		close(out)
 		return nil
 	})
 
+	// The node's query has no continuation, so a limit is refused rather
+	// than truncating the results with no way to read the rest.
 	resp, err := c.Execute(context.Background(), &query.QueryRequest{
 		EntityType: "user", Index: "email", Value: []byte("x"), Operator: query.OpEqual, Limit: 2,
 	})
 
-	require.NoError(t, err)
-	assert.Equal(t, []query.QueryResult{{Key: "1"}, {Key: "2"}}, resp.Results)
-	assert.True(t, resp.HasMore)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var fieldErr *UnsupportedQueryFieldError
+	require.ErrorAs(t, err, &fieldErr)
+	assert.Equal(t, "Limit", fieldErr.Field)
+	assert.False(t, called, "a refused query must not reach the service")
 }
 
 func TestEmbeddedQuery_Execute_ServiceError(t *testing.T) {
