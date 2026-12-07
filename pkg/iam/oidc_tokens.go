@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -471,6 +472,12 @@ func (s *TokenService) RevokeToken(ctx context.Context, tokenValue string) error
 
 	// Try as refresh token (look up by value)
 	storedToken, err := s.storage.GetTokenByValue(ctx, tokenValue)
+	if err != nil && !dberrors.IsNotFound(err) {
+		// A lookup that failed is not a token that does not exist: a
+		// storage outage must not let a caller treat a live refresh token
+		// as never issued.
+		return fmt.Errorf("iam.TokenService.RevokeToken: look up token: %w", err)
+	}
 	if err == nil && storedToken != nil {
 		return s.storage.RevokeToken(ctx, storedToken.JTI)
 	}
@@ -711,8 +718,6 @@ func (s *TokenService) IssueHardwareTokens(ctx context.Context, opts HardwareTok
 		Name:      opts.User.Name,
 		Scope:     scope,
 		ClientID:  opts.ClientID,
-		AMR:       opts.AMR,
-		ACR:       opts.ACR,
 		// Carried on the bearer and not only on the ID token: renewal replays
 		// it from the frozen session, so a bearer that omitted it would gain
 		// the claim at the first refresh and read as an UPGRADE in assurance
@@ -904,7 +909,9 @@ func (s *TokenService) IssueServiceAccountTokens(ctx context.Context, opts Servi
 		"auth_method":   "mtls",
 		"ptyp":          PrincipalTypeService,
 		"attest_method": opts.AttestMethod,
-		"amr":           opts.AMR,
+		// The acr/amr contract's one access-token exception: this grant
+		// issues no ID token (see IDTokenClaims.AMR).
+		"amr": opts.AMR,
 		"cnf": map[string]interface{}{
 			"x5t#S256": opts.CertThumbprintS256,
 		},

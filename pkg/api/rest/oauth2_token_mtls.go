@@ -144,6 +144,11 @@ func (h *IAMHandler) TokenMTLS(w http.ResponseWriter, r *http.Request) {
 		oauthErr := &iam.OAuthError{}
 		if errors.As(err, &oauthErr) {
 			statusCode := http.StatusBadRequest
+			if oauthErr.ErrorCode == ErrServerError {
+				// A client-store outage (clientAuthOAuthError): the server, not
+				// the request, failed, so answer 503 and let the client retry.
+				statusCode = http.StatusServiceUnavailable
+			}
 			if oauthErr.ErrorCode == iam.ErrOAuthInvalidClient {
 				statusCode = http.StatusUnauthorized
 			}
