@@ -194,30 +194,6 @@ type ForgeTokenGrant struct {
 // zero value grants nothing.
 type ForgeTokenGrants []ForgeTokenGrant
 
-// Allows reports whether a grant names tenantID and owner/repo on some
-// well-formed origin. It is the onboarding preflight's question, asked
-// before a binding exists; the token itself is minted only through
-// AllowsAt, which also matches the binding's API origin.
-func (g ForgeTokenGrants) Allows(tenantID, owner, repo string) bool {
-	if tenantID == "" || owner == "" || repo == "" {
-		return false
-	}
-	for _, grant := range g {
-		if grant.TenantID != tenantID {
-			continue
-		}
-		if _, ok := normalizeForgeBaseURL(grant.BaseURL); !ok {
-			continue
-		}
-		for _, pattern := range grant.Repositories {
-			if forgeTokenRepoMatches(pattern, owner, repo) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // AllowsAt reports whether a grant names tenantID, the forge API origin
 // baseURL and owner/repo. Both base URLs are compared normalized; an empty
 // or malformed origin on either side allows nothing, so a tenant granted
