@@ -175,7 +175,7 @@ test.describe.serial('Async > Scheduler — create, pause, run and delete a sche
     await expect(error).toContainText('Handler is required.');
 
     await dialog.getByPlaceholder('e.g. cleanup.run').fill(HANDLER);
-    await dialog.locator('select').selectOption('cron');
+    await dialog.locator('select').selectOption('recurring');
     await dialog.getByPlaceholder('0 0 * * *').fill('');
     await submit.click();
     await expect(error).toContainText('Cron schedule is required for cron jobs.');
@@ -191,7 +191,7 @@ test.describe.serial('Async > Scheduler — create, pause, run and delete a sche
     await gotoScheduler(page);
     const dialog = await openCreateDialog(page);
     await dialog.getByPlaceholder('e.g. nightly-cleanup').fill(NAME);
-    await dialog.locator('select').selectOption('cron');
+    await dialog.locator('select').selectOption('recurring');
     await dialog.getByPlaceholder('0 0 * * *').fill(SCHEDULE);
     await dialog.getByPlaceholder('e.g. cleanup.run').fill(HANDLER);
     await dialog.locator('textarea').fill('');
