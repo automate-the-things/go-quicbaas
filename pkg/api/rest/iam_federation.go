@@ -466,11 +466,6 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-<<<<<<< HEAD
-	// Apply updates to a copy, so the stored provider stays the baseline
-	// the further-grant decision below compares against.
-	updated := *existing
-=======
 	// Keep the stored provider as the baseline the further-grant decision and
 	// the identity-source check below compare against, and apply the update to
 	// a copy: the manager may return the provider it holds, and a refused
@@ -487,7 +482,6 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 	existing = &before
 
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 	if req.Name != nil {
 		updated.Name = *req.Name
 	}
@@ -515,10 +509,7 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	if req.Scopes != nil {
 		updated.Scopes = *req.Scopes
 	}
-<<<<<<< HEAD
 	updated.Updated = time.Now()
-=======
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 
 	// An update that rebinds a provider which grants roles or already has
 	// linked accounts also takes roles:assign. The decision fails closed: an
@@ -537,11 +528,7 @@ func (h *IAMHandler) UpdateProvider(w http.ResponseWriter, r *http.Request) {
 	// On a link-enabled provider the identity source decides which accounts
 	// can be linked. Changing it needs the federation linking permission,
 	// which REST does not carry, so REST always refuses it.
-<<<<<<< HEAD
-	if existing.AllowLinking && iam.IdentitySourceChanged(existing, &updated) {
-=======
 	if before.AllowLinking && iam.IdentitySourceChanged(&before, &updated) {
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		RespondIAMError(w, r, http.StatusForbidden,
 			NewIAMAPIError(ErrForbidden, "changing the identity source of a link-enabled provider requires the federation linking permission, which REST does not carry"))
 		return

@@ -77,15 +77,12 @@ type CallerGrantDeniedError struct {
 }
 
 // Error returns the error message.
-<<<<<<< HEAD
 // ErrorCode classifies the refusal as forbidden, so a tool call answers
 // permission denied rather than an internal error.
 func (e *CallerGrantDeniedError) ErrorCode() qberrors.ErrorCode {
 	return qberrors.ErrForbidden
 }
 
-=======
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 func (e *CallerGrantDeniedError) Error() string {
 	return fmt.Sprintf("%s:%s denied: %s", e.Resource, e.Action, e.Reason)
 }
@@ -109,8 +106,6 @@ func (r *ToolRegistry) tenantGrantDecider(tenantID string) iam.CallerGrantDecide
 	}
 }
 
-<<<<<<< HEAD
-=======
 // requireTenantGrant decides resource:action for the authenticated MCP
 // caller in tenantID with the same decider the provider delete binds.
 // It fails closed.
@@ -118,7 +113,6 @@ func (r *ToolRegistry) requireTenantGrant(ctx context.Context, tenantID, resourc
 	return iam.RequireCallerGrant(iam.WithCallerGrantDecider(ctx, r.tenantGrantDecider(tenantID)), resource, action)
 }
 
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 // getFederationManager retrieves the federation manager from the QuicBaaS service.
 func (r *ToolRegistry) getFederationManager(ctx context.Context) (iam.FederationManager, error) {
 	accessor, ok := r.service.(federationManagerAccessor)

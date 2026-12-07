@@ -196,21 +196,10 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 	})
 
 	t.Run("link-enabled provider with allow_linking is passed on", func(t *testing.T) {
-<<<<<<< HEAD
-		srv, mgr := newTestFederationServer(t)
-		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
-		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		// The fold's handler decides the linking permission itself, and a
-		// re-point of a link-enabled provider also needs roles:assign.
-		var asked []string
-		ctx := grantingCallerContext(&asked, "federation_linking:manage", "roles:assign")
-		_, err := srv.UpdateProvider(ctx, issuerChange(true))
-=======
 		// allow_linking also takes roles:assign, and re-pointing a
 		// link-enabled provider takes it too.
 		saved, err := runProviderUpdate(t, stored(true), false,
 			[]string{"tenants:create", "federation_linking:manage", "roles:assign"}, issuerChange(true))
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		require.NoError(t, err)
 		require.NotNil(t, saved, "the update must reach the manager")
 	})
@@ -225,22 +214,10 @@ func TestFederationProviderGRPCIdentitySourceNeedsLinking(t *testing.T) {
 	})
 
 	t.Run("change outside the identity source is updated", func(t *testing.T) {
-<<<<<<< HEAD
-		srv, mgr := newTestFederationServer(t)
-		mgr.On("GetProvider", mock.Anything, "t1", "p1").Return(stored(true), nil)
-		mgr.On("UpdateProvider", mock.Anything, mock.AnythingOfType("*iam.ExternalProvider")).Return(nil)
-		// Enabling a link-enabled provider needs roles:assign on the fold.
-		var asked []string
-		ctx := grantingCallerContext(&asked, "roles:assign")
-		_, err := srv.UpdateProvider(ctx, &iampb.UpdateProviderRequest{
-			TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
-		})
-=======
 		saved, err := runProviderUpdate(t, stored(true), false,
 			[]string{"tenants:create", "roles:assign"}, &iampb.UpdateProviderRequest{
 				TenantId: "t1", ProviderId: "p1", Name: "okta-renamed", Enabled: true,
 			})
->>>>>>> ed5e95757b75cdd73deef6191c85c478617e5cc5
 		require.NoError(t, err)
 		require.NotNil(t, saved, "the update must reach the manager")
 	})
