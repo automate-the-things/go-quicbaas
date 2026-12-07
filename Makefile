@@ -2296,7 +2296,8 @@ integration-test-session-attach: build-daemon ## Run session attach integration 
 	@$(MAKE) stop-local >/dev/null 2>&1 || true
 	@rm -rf /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data && mkdir -p /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data
 	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
-	@nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
+	@QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.example.test \
+		nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
 		--unix-socket /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock \
 		--data-dir /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data --log-level warn \
 		>/tmp/quicbaas-$(RUN_ID_SLUG)-quicbaasd-itest.log 2>&1 & \
@@ -3423,7 +3424,8 @@ test-e2e: build-ui build-daemon ## Run Playwright E2E tests â€” no ACP backend r
 	@$(MAKE) stop-local >/dev/null 2>&1 || true
 	@rm -rf /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data && mkdir -p /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data
 	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
-	@nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
+	@QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.example.test \
+		nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
 		--unix-socket /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock \
 		--data-dir /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data --log-level warn \
 		--embedded-fleet-node --embedded-fleet-node-backend ollama \
@@ -3461,7 +3463,8 @@ test-e2e-acp: build-ui build-daemon ## Run Playwright session lifecycle tests â€
 	@$(MAKE) stop-local >/dev/null 2>&1 || true
 	@rm -rf /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data && mkdir -p /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data
 	@rm -f /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock
-	@nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
+	@QUICBAAS_IAM_SPIFFE_TRUST_DOMAIN=quicbaas.example.test \
+		nohup ./bin/quicbaasd start --http-port 18080 --grpc-port 0 \
 		--unix-socket /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest.sock \
 		--data-dir /tmp/quicbaas-$(RUN_ID_SLUG)-chrometest-data --log-level info \
 		--embedded-fleet-node --embedded-fleet-node-backend claude \
