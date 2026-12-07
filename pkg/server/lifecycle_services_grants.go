@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/registry"
@@ -70,6 +72,11 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 	if s.iamComponents == nil || s.iamComponents.GetIdentityStore() == nil {
 		return nil, &ServicePlaneGrantsError{Missing: "IAM identity store"}
 	}
+	// The certificate grant orders its leaf through ACME; a node without
+	// the ACME service refuses it, and with it the grants.
+	if s.serviceACME() == nil {
+		return nil, &ServicePlaneGrantsError{Missing: "ACME service"}
+	}
 	store := s.iamComponents.GetIdentityStore()
 	reg, err := servicePlaneRegistry(ctx, client)
 	if err != nil {
@@ -84,6 +91,7 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 		// Resolved per call, so a CA that UpdateCA swaps in after the
 		// plane is built issues and revokes the next grant.
 		CA:          liveServiceGrantCA{current: s.serviceGrantCA},
+		ACME:        serviceGrantACME{current: s.serviceACME},
 		Secrets:     s.secretsManager,
 		Registry:    reg,
 		Roles:       &iam.WorkloadRoleBinder{Store: store},
@@ -92,6 +100,52 @@ func (s *Server) servicePlaneGrants(ctx context.Context, rt service.ServicePlane
 		// Renewed by RenewNames on every recovery tick.
 		NameTTL: grants.DefaultNameTTL,
 	})
+}
+
+// serviceGrantACME orders the certificate grant's leaf through the
+// server's in-process ACME order flow: NewOrder for the requested names,
+// then FinalizeOrder with the CSR. The servicer is resolved per order.
+type serviceGrantACME struct {
+	current func() service.ACMEServicer
+}
+
+// errServiceGrantNoACME is an order made while the node has no ACME
+// service; the certificate grant fails closed.
+var errServiceGrantNoACME = errors.New("service plane grants: no ACME service")
+
+func (a serviceGrantACME) RequestCertificate(ctx context.Context, req *xkmsacme.WorkflowCertRequest) (*xkmsacme.WorkflowCertResponse, error) {
+	svc := a.current()
+	if svc == nil {
+		return nil, errServiceGrantNoACME
+	}
+	ids := make([]service.ACMEOrderIdentifier, 0, len(req.Domains))
+	for _, d := range req.Domains {
+		ids = append(ids, service.ACMEOrderIdentifier{Type: "dns", Value: d})
+	}
+	order, err := svc.NewOrder(ctx, &service.ACMENewOrderRequest{Identifiers: ids})
+	if err != nil {
+		return nil, err
+	}
+	fin, err := svc.FinalizeOrder(ctx, &service.ACMEFinalizeOrderRequest{
+		OrderURL: order.Finalize,
+		CSRPEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: req.CSR}),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &xkmsacme.WorkflowCertResponse{
+		CertificateChain: string(fin.CertificatePEM) + string(fin.ChainPEM),
+		OrderURL:         order.URL,
+	}, nil
+}
+
+// serviceACME is the node's ACME servicer, or nil when it has none (the
+// server builds it only with REST enabled).
+func (s *Server) serviceACME() service.ACMEServicer {
+	if s.quicBaaSService == nil {
+		return nil
+	}
+	return s.quicBaaSService.ACME()
 }
 
 // servicePlaneRegistry returns the name registry the deploy grants register

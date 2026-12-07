@@ -202,7 +202,7 @@ func (g *Identity) Grant(ctx context.Context, m *serviceplane.Manifest, prior st
 			return "", fmt.Errorf("identity %s: read the prior SVID: %w", id, err)
 		}
 	}
-	serial, err := issue(tenantCtx(ctx, m), g.CA, g.Secrets, svidPath(m), id, caSigner(g.CA, &xkmssdk.TrustedCASignOptions{
+	serial, err := issue(tenantCtx(ctx, m), g.CA, g.Secrets, svidPath(m), id, nil, caSigner(g.CA, &xkmssdk.TrustedCASignOptions{
 		Profile:  xkmssdk.ProfileNameX509SVID,
 		Validity: g.Validity,
 		TenantID: m.Tenant,
@@ -293,7 +293,7 @@ func (g *Certificate) Grant(ctx context.Context, m *serviceplane.Manifest, prior
 	// The leaf is ordered through the ACME flow (ProfileNameACMELeaf is
 	// the profile the go-xkms ACME server issues under); the CA only
 	// revokes it.
-	serial, err := issue(tctx, g.CA, g.Secrets, tlsPath(m), dns, acmeSigner(g.ACME, g.CA, dns))
+	serial, err := issue(tctx, g.CA, g.Secrets, tlsPath(m), dns, []string{dns}, acmeSigner(g.ACME, g.CA, dns))
 	if err != nil {
 		return "", fmt.Errorf("certificate %s: %w", dns, err)
 	}
@@ -315,15 +315,19 @@ func (g *Certificate) Revoke(ctx context.Context, m *serviceplane.Manifest, ref 
 // issue makes a P-256 key with the audited requester-key generator (the
 // launcher holds the key, so it cannot stay in a go-xkms keystore), has
 // go-xkms build the CSR and the CA sign it, and keeps the certificate and
-// key at path. It answers the hex serial.
-func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, sign signer) (string, error) {
+// key at path. It answers the hex serial. The CSR names cn and, when
+// given, carries dns as its DNS SANs, so an ACME issuer that copies the
+// request's names issues a leaf valid for them.
+func issue(ctx context.Context, ca CA, store SecretStore, path, cn string, dns []string, sign signer) (string, error) {
 	key, _, err := dbxkms.GenerateRequesterKey(dbxkms.KeyAlgorithmECDSAP256)
 	if err != nil {
 		return "", err
 	}
-	csrPEM, err := xkmssdk.CreateCSRWithKey(&xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: cn},
-	}, key)
+	req := &xkmssdk.TrustedCACertificateRequest{Subject: xkmssdk.TrustedCASubject{CommonName: cn}}
+	if len(dns) > 0 {
+		req.SANS = &xkmssdk.TrustedCASubjectAlternativeNames{DNS: dns}
+	}
+	csrPEM, err := xkmssdk.CreateCSRWithKey(req, key)
 	if err != nil {
 		return "", err
 	}
