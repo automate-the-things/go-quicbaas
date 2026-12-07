@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -536,6 +537,52 @@ func TestOCIDist_BlobMonolithicUpload(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	rec = do(router, http.MethodHead, "/v2/apps/web/blobs/"+sha256Of([]byte("other")), nil, nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// TestOCIDist_BlobRangedGet: a single byte range is answered with 206 and
+// Content-Range, so a client can pull a blob larger than one exchange in
+// pieces; a range past the end is 416, and anything else reads the whole blob.
+func TestOCIDist_BlobRangedGet(t *testing.T) {
+	backend := newFakeOCIBackend()
+	router := newTestRouter(t, backend, openGates(), OCIDistLimits{})
+	blob := []byte("0123456789")
+	digest := sha256Of(blob)
+	rec := do(router, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+digest, blob, nil)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	path := "/v2/apps/web/blobs/" + digest
+
+	for _, tc := range []struct {
+		rng, want, contentRange string
+	}{
+		{"bytes=0-3", "0123", "bytes 0-3/10"},
+		{"bytes=4-9", "456789", "bytes 4-9/10"},
+		{"bytes=8-20", "89", "bytes 8-9/10"},
+		{"bytes=6-", "6789", "bytes 6-9/10"},
+	} {
+		rec = do(router, http.MethodGet, path, nil, map[string]string{"Range": tc.rng})
+		require.Equal(t, http.StatusPartialContent, rec.Code, tc.rng)
+		assert.Equal(t, tc.want, rec.Body.String(), tc.rng)
+		assert.Equal(t, tc.contentRange, rec.Header().Get("Content-Range"), tc.rng)
+		assert.Equal(t, strconv.Itoa(len(tc.want)), rec.Header().Get("Content-Length"), tc.rng)
+	}
+
+	rec = do(router, http.MethodGet, path, nil, map[string]string{"Range": "bytes=10-"})
+	assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code)
+	assert.Equal(t, "bytes */10", rec.Header().Get("Content-Range"))
+
+	for _, rng := range []string{"", "bytes=0-1,4-5", "bytes=-3", "bytes=5-2", "items=0-1"} {
+		rec = do(router, http.MethodGet, path, nil, map[string]string{"Range": rng})
+		require.Equal(t, http.StatusOK, rec.Code, rng)
+		assert.Equal(t, blob, rec.Body.Bytes(), rng)
+		assert.Equal(t, "bytes", rec.Header().Get("Accept-Ranges"), rng)
+	}
+
+	empty := sha256Of(nil)
+	rec = do(router, http.MethodPost, "/v2/apps/web/blobs/uploads/?digest="+empty, nil, nil)
+	require.Equal(t, http.StatusCreated, rec.Code)
+	rec = do(router, http.MethodGet, "/v2/apps/web/blobs/"+empty, nil, map[string]string{"Range": "bytes=0-8388607"})
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, rec.Body.Bytes())
 }
 
 func TestOCIDist_BlobMonolithicDigestMismatch(t *testing.T) {

@@ -570,8 +570,30 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Docker-Content-Digest", digest)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Accept-Ranges", "bytes")
+	// A single byte range (RFC 9110 § 14) serves that slice with 206, so a
+	// client bounded per request (the SDK's exchange) can read a large
+	// blob in parts. A Range this handler does not parse, or any Range on an
+	// empty blob, is ignored and the whole blob is served.
+	if start, end, ok := parseByteRange(r.Header.Get("Range")); ok && len(data) > 0 {
+		total := int64(len(data))
+		if start >= total {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			writeOCIError(w, http.StatusRequestedRangeNotSatisfiable, "BLOB_UNKNOWN", "requested range not satisfiable")
+			return
+		}
+		if end < 0 || end >= total {
+			end = total - 1
+		}
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", end-start+1))
+		w.WriteHeader(http.StatusPartialContent)
+		// #nosec G705 -- as below: an octet-stream slice of a digest-keyed blob.
+		_, _ = w.Write(data[start : end+1])
+		return
+	}
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- not an HTML sink. A blob is served as
 	// application/octet-stream with nosniff, and the path that reaches it is
@@ -877,6 +899,33 @@ func parseContentRange(v string) (chunkRange, error) {
 		return chunkRange{}, &MessageError{Msg: "malformed Content-Range " + strconv.Quote(v)}
 	}
 	return chunkRange{set: true, start: start, end: end}, nil
+}
+
+// parseByteRange parses a GET's Range header when it names one byte range,
+// "bytes=START-END" or "bytes=START-" (END is then -1). Any other value
+// (absent, a suffix range, several ranges, malformed) reports false and the
+// whole blob is served.
+func parseByteRange(v string) (start, end int64, ok bool) {
+	spec, found := strings.CutPrefix(strings.TrimSpace(v), "bytes=")
+	if !found || strings.Contains(spec, ",") {
+		return 0, 0, false
+	}
+	first, last, found := strings.Cut(spec, "-")
+	if !found || first == "" {
+		return 0, 0, false
+	}
+	start, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || start < 0 {
+		return 0, 0, false
+	}
+	if last == "" {
+		return start, -1, true
+	}
+	end, err = strconv.ParseInt(last, 10, 64)
+	if err != nil || end < start {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 // releaseSession removes the session from the table, returns its buffer
