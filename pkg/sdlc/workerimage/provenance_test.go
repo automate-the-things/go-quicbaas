@@ -111,6 +111,49 @@ func TestRefresh_PublishesTheFactoryProvenanceOfThePushedDigest(t *testing.T) {
 	}
 }
 
+// An image the pass did not build, a reused candidate or a held local image,
+// is published without factory provenance: the factory never observed it.
+func TestRefresh_NoProvenanceForAnImageThePassDidNotBuild(t *testing.T) {
+	t.Run("ReusedCandidate", func(t *testing.T) {
+		cfg := testConfig()
+		pub, _ := withProvenance(t, &cfg)
+		h := newHarness(t, cfg)
+		h.engine.hold(candidateTag, "sha256:earlier-build", labelsFor("2.1.280", "0.156.0"))
+
+		report := h.r.Refresh(t.Context(), TriggerManual)
+
+		if report.Outcome != OutcomePromoted {
+			t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+		}
+		if len(h.engine.builds) != 0 {
+			t.Fatalf("builds = %d, want the held candidate reused", len(h.engine.builds))
+		}
+		if len(pub.pushes) != 0 {
+			t.Fatalf("provenance referrers published = %d, want none for a reused candidate", len(pub.pushes))
+		}
+	})
+	t.Run("HeldLocalImage", func(t *testing.T) {
+		cfg := testConfig()
+		withRegistry(&cfg)
+		cfg.Credential = fakeCredential{}
+		pub, _ := withProvenance(t, &cfg)
+		h := newHarness(t, cfg)
+		currentLocal(h)
+
+		report := h.r.Refresh(t.Context(), TriggerSchedule)
+
+		if report.Outcome != OutcomePromoted {
+			t.Fatalf("outcome = %s (%s)", report.Outcome, report.Error)
+		}
+		if len(h.engine.builds) != 0 || len(h.engine.pushes) != 1 {
+			t.Fatalf("builds=%d pushes=%d, want the held image pushed as it is", len(h.engine.builds), len(h.engine.pushes))
+		}
+		if len(pub.pushes) != 0 {
+			t.Fatalf("provenance referrers published = %d, want none for a held local image", len(pub.pushes))
+		}
+	})
+}
+
 // TestRefresh_AFailedProvenancePublishPromotesNothing proves an image whose
 // provenance could not be published is not bound: a measured launch would
 // refuse it.
