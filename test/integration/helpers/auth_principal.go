@@ -64,9 +64,11 @@ type enrolledPrincipal struct {
 	tenantID string
 	certPEM  []byte
 	keyPEM   []byte
-	// tokens holds the principal's bearer per REST endpoint it logged in at:
-	// each node signs with its own key, so a bearer is good only at the node
-	// that issued it.
+	// tokens holds the principal's bearer per REST endpoint it logged in at.
+	// All nodes sign and verify with one replicated key
+	// (pkg/server/iam_init.go), so a bearer is good at every node of its
+	// cluster, not only at the node that issued it (TestClusterCrossNodeToken
+	// in test/integration/cluster covers it).
 	tokens map[string]pivCachedToken
 	// loginURL, when set, is where the principal logs in instead of at the
 	// registry key it is stored under.
