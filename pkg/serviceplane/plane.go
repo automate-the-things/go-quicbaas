@@ -240,14 +240,14 @@ func (p *Plane) Deploy(ctx context.Context, tenant string, sm *SignedManifest) (
 	return p.launch(ctx, VerbDeploy, cur, &next, false)
 }
 
-// Replace replaces a deployed service's manifest with sm in place: it
+// replace replaces a deployed service's manifest with sm in place: it
 // re-applies its grants for the new manifest, halts the service and
-// launches it, with no appraisal and no second slot. It is the library
-// form for an embedder that drives its own launches; the served redeploy
-// is Redeploy, which rolls a signed Release out through the rollout
-// controller. A service a release rollout switched to a slot is refused
-// with ErrTransition; it redeploys through Redeploy.
-func (p *Plane) Replace(ctx context.Context, tenant string, sm *SignedManifest) (*Service, error) {
+// launches it, with no appraisal and no second slot. It is not exported:
+// the only redeploy is Redeploy, which rolls a signed Release out through
+// the rollout controller and its appraisal; the package's own tests use
+// replace to drive the grant re-application directly. A service a release
+// rollout switched to a slot is refused with ErrTransition.
+func (p *Plane) replace(ctx context.Context, tenant string, sm *SignedManifest) (*Service, error) {
 	m, err := p.verify(VerbRedeploy, tenant, sm)
 	if err != nil {
 		return nil, err

@@ -74,7 +74,7 @@ func TestDeploy_RefusesAManifestForAnotherTenant(t *testing.T) {
 	for _, tenant := range []string{"", "acme2"} {
 		_, err := f.plane.Deploy(ctx, tenant, sm)
 		wantErr(t, err, ErrTenant)
-		_, err = f.plane.Replace(ctx, tenant, sm)
+		_, err = f.plane.replace(ctx, tenant, sm)
 		wantErr(t, err, ErrTenant)
 	}
 	if _, err := f.plane.Get(ctx, "acme", "web"); !errors.Is(err, ErrNotFound) {
@@ -370,7 +370,7 @@ func TestRedeploy_AFailedCheckpointRestoresAReplacedGrant(t *testing.T) {
 	// written; the RBAC one is lost. The name is registered only after
 	// the launch, so the failed redeploy never moved it.
 	f.guard.setLoseOnce(4)
-	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+	_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
 	want := "grant secrets prior=secrets:web:operator," +
 		"grant identity prior=identity:web:operator,grant certificate prior=certificate:web:operator," +
@@ -403,7 +403,7 @@ func TestRedeploy_AFailedRestoreKeepsTheReplacementForUndeploy(t *testing.T) {
 	// fails.
 	f.guard.setLoseOnce(4)
 	f.grants[GrantCertificate].failRole = "operator"
-	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+	_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrGrant)
 	svc, err := f.plane.Get(ctx, "acme", "web")
 	if err != nil || svc.State != StateHalted || !svc.Cleanup || svc.Grants[GrantCertificate] != "certificate:web:admin" ||
@@ -479,7 +479,7 @@ func TestRelaunch_RefusesARecordWithGrantsMissingOrPartlyRevoked(t *testing.T) {
 		f.deploy(t, "web")
 		f.grants[GrantIdentity].revoked = errors.New("CA unreachable")
 		wantErr(t, f.plane.Undeploy(ctx, "acme", "web"), ErrGrant)
-		svc, err := f.plane.Replace(ctx, "acme", f.sign(t, validManifest()))
+		svc, err := f.plane.replace(ctx, "acme", f.sign(t, validManifest()))
 		if err != nil || svc.State != StateRunning || svc.Cleanup {
 			t.Fatalf("redeploy = %+v, %v", svc, err)
 		}
@@ -536,7 +536,7 @@ func TestRedeploy_ReplacesTheManifestAndReappliesGrants(t *testing.T) {
 	m := validManifest()
 	m.Role = "user"
 	m.Image.Digest = "sha256:" + strings.Repeat("cd", 32)
-	svc, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+	svc, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestRedeploy_ReplacesTheManifestAndReappliesGrants(t *testing.T) {
 	}
 	other := validManifest()
 	other.Name = "api"
-	_, err = f.plane.Replace(ctx, "acme", f.sign(t, other))
+	_, err = f.plane.replace(ctx, "acme", f.sign(t, other))
 	wantErr(t, err, ErrNotFound)
 }
 
@@ -572,7 +572,7 @@ func TestRedeploy_RefusedAfterAReleaseRollout(t *testing.T) {
 
 	m := validManifest()
 	m.Image.Digest = "sha256:" + strings.Repeat("ef", 32)
-	_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+	_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 	wantErr(t, err, ErrTransition)
 
 	svc, err := f.plane.Get(ctx, "acme", "web")
@@ -685,7 +685,7 @@ func TestUndeploy_AFailedRevokeDropsTheRevokedGrants(t *testing.T) {
 	}
 	f.grants[GrantCertificate].revoked = nil
 	f.ledger.reset()
-	if _, err := f.plane.Replace(ctx, "acme", f.sign(t, validManifest())); err != nil {
+	if _, err := f.plane.replace(ctx, "acme", f.sign(t, validManifest())); err != nil {
 		t.Fatalf("redeploy: %v", err)
 	}
 	// The name is registered afresh after the relaunch.
@@ -729,7 +729,7 @@ func TestUndeploy_AnInterruptedRevocationIsNotLaunchedAfterRecovery(t *testing.T
 		t.Fatalf("a running service is untouched by recovery = %+v, %v", svc, err)
 	}
 	m := validManifest()
-	if svc, err := f.plane.Replace(ctx, "acme", f.sign(t, m)); err != nil || svc.State != StateRunning || svc.Cleanup {
+	if svc, err := f.plane.replace(ctx, "acme", f.sign(t, m)); err != nil || svc.State != StateRunning || svc.Cleanup {
 		t.Fatalf("redeploy after recovery = %+v, %v", svc, err)
 	}
 }
@@ -738,7 +738,7 @@ func TestVerbs_TheStateMachine(t *testing.T) {
 	verbs := map[Verb]func(f *fixture) error{
 		VerbUndeploy: func(f *fixture) error { return f.plane.Undeploy(ctx, "acme", "web") },
 		VerbRedeploy: func(f *fixture) error {
-			_, err := f.plane.Replace(ctx, "acme", f.sign(t, validManifest()))
+			_, err := f.plane.replace(ctx, "acme", f.sign(t, validManifest()))
 			return err
 		},
 		VerbStart:   func(f *fixture) error { _, err := f.plane.Start(ctx, "acme", "web"); return err },

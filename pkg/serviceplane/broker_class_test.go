@@ -46,7 +46,7 @@ func TestPlane_RefusesBrokerClassOutsideTheBrokerTenants(t *testing.T) {
 
 		m := validManifest()
 		m.Class = ClassBroker
-		_, err := f.plane.Replace(ctx, "acme", f.sign(t, m))
+		_, err := f.plane.replace(ctx, "acme", f.sign(t, m))
 		wantErr(t, err, ErrBrokerClass)
 
 		svc, err := f.plane.Get(ctx, "acme", "web")
