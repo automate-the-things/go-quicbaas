@@ -40,6 +40,21 @@ func TestLoad_RefusesTheQRDBBlock(t *testing.T) {
 	assert.Contains(t, err.Error(), "embedded only")
 }
 
+// A qrdb: block that names the embedded transport, the only one there
+// ever was under go-quicbaas, is refused by name too: the setting is gone,
+// not ignored.
+func TestLoad_RefusesTheEmbeddedQRDBBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("qrdb:\n  transport: embedded\n"), 0o600))
+
+	_, err := NewLoader().Load(path)
+	require.Error(t, err)
+	var removed *RemovedKeyError
+	require.True(t, errors.As(err, &removed), "%v", err)
+	assert.Equal(t, "qrdb", removed.Key)
+	assert.True(t, errors.Is(err, ErrRemovedKey))
+}
+
 // A configuration without the qrdb: block loads.
 func TestLoad_AcceptsAConfigWithoutTheQRDBBlock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
