@@ -1304,6 +1304,25 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		return nil, err
 	}
 
+	// The manager verifies with the key's current version, so that is the
+	// version reported, and an explicit version that differs is refused
+	// rather than echoed as if it had been checked.
+	keyVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
+	if err != nil {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "error").Inc()
+		t.metrics.errorsByType.With("verify_error").Inc()
+		if isKeyNotFound(err) {
+			return nil, keyOperationError(errors.ErrNotFound, "crypto.Verify", "get key version", err)
+		}
+		return nil, WrapError(err, errors.ErrUnavailable, "crypto.Verify", "key version unavailable")
+	}
+	if req.KeyVersion != 0 && req.KeyVersion != keyVersion {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, NewError(errors.ErrInvalidInput, "crypto.Verify",
+			fmt.Sprintf("key version %d does not match the key's current version %d", req.KeyVersion, keyVersion))
+	}
+
 	// Default to SHA-256 if not specified
 	hashAlg := string(req.HashAlgorithm)
 	if hashAlg == "" {
@@ -1320,7 +1339,7 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 
 	resp := &VerifyResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: req.KeyVersion,
+		KeyVersion: keyVersion,
 		Valid:      valid,
 		Timestamp:  time.Now(),
 	}
