@@ -161,9 +161,18 @@ import (
 // placement:read and placement:manage.
 // PLUS 2 for the fleet placement consents (GET /api/v1/fleet/placement-consents
 // and POST .../{id}/answer) under placement:read and placement:consent.
+// PLUS 1 for the batch execute verb (POST /api/v1/batch/execute,
+// handlers.go HandleBatchExecute) under batch:execute.
+// PLUS 2 for the scheduler's remote handlers (/api/v1/scheduler/remote-runs
+// and /remote-runs/complete, handlers_scheduler_remote.go, go-quicbaas#1955)
+// under scheduler:read and scheduler:trigger.
 // PLUS 1 for the capabilities report (GET /api/v1/server/capabilities,
 // handlers_capabilities.go), authenticated with no RBAC permission.
-const baseRouteTableSize = 685
+// PLUS 1 for the namespace-less vector index progress poll
+// (GET /api/v1/vector/index/progress) under vector:get_rebuild_progress.
+// PLUS 4 for the go-xkms TCG CA routes (/api/v1/xkms/ca/tcg/{ak,ek,enroll,
+// sign-csr}, #1330) under certs:generate.
+const baseRouteTableSize = 688
 
 // TestRoutes_SurfaceGuard asserts the table's structural invariants: exact
 // size, absolute patterns, no duplicate method+pattern, and a handler binder
