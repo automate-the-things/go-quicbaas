@@ -9,7 +9,8 @@ package tenantbarrier
 // TestDynamicSecretsCredentialRoleRefusedWithoutSeal). This node has the
 // credential service, so the end-to-end generate, store, revoke and
 // bad-config cases run here over REST as a tenant admin (dynamic_secrets:* is
-// tenant-only). No test logs a secret value.
+// tenant-only). The same cases run through the CLI on all five transports in
+// dynamic_secrets_cli_test.go. No test logs a secret value.
 
 import (
 	"context"
