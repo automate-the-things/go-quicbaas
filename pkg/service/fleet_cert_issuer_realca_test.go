@@ -93,7 +93,12 @@ func TestXKMSAgentCertIssuer_IssuesAVerifiableCertificate(t *testing.T) {
 
 	// The agent writes this key to disk and presents the certificate with it. A
 	// mismatch fails at the first handshake, a long way from here.
-	assertAgentKeyMatchesCertificate(t, issued.PrivateKey.Bytes(), leaf)
+	if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+		assertAgentKeyMatchesCertificate(t, key, leaf)
+		return nil
+	}); err != nil {
+		t.Fatalf("read issued private key: %v", err)
+	}
 
 	if leaf.Subject.CommonName != "agent-ses-7f3a91" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
@@ -222,7 +227,12 @@ func TestXKMSAgentCertIssuer_MintsADistinctKeyPerCall(t *testing.T) {
 		}
 		defer issued.PrivateKey.Destroy()
 		leaf := parseAgentLeaf(t, issued.CertPEM)
-		assertAgentKeyMatchesCertificate(t, issued.PrivateKey.Bytes(), leaf)
+		if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+			assertAgentKeyMatchesCertificate(t, key, leaf)
+			return nil
+		}); err != nil {
+			t.Fatalf("read issued private key: %v", err)
+		}
 		return leaf
 	}
 
@@ -431,13 +441,13 @@ func assertSPIFFETenant(t *testing.T, leaf *x509.Certificate, wantTenant string)
 	if !strings.HasPrefix(leaf.URIs[0].String(), "spiffe://"+testAgentTrustDomain) {
 		t.Fatalf("URI SAN %q is not under the requested trust domain", leaf.URIs[0])
 	}
-	identity, err := qrdbsdk.TenantFromCert(leaf, "")
+	tenantID, err := qrdbsdk.TenantFromCert(leaf, "")
 	if err != nil {
 		t.Fatalf("go-qrdb cannot derive a tenant from the issued certificate: %v", err)
 	}
-	if identity.TenantID != wantTenant {
+	if tenantID != wantTenant {
 		t.Fatalf("go-qrdb would authenticate this certificate into tenant %q, want %q",
-			identity.TenantID, wantTenant)
+			tenantID, wantTenant)
 	}
 }
 
