@@ -457,10 +457,9 @@ func TestBackendStorage_KeyPrefixes(t *testing.T) {
 	assert.Equal(t, "__iam:app:tenant-1:client-123", key)
 	assert.Equal(t, "__iam:app:client-123", legacyAppKey("client-123"))
 
-	// Test token key (tenant-scoped) + legacy variant
+	// Test token key (tenant-scoped; there is no global copy)
 	key = tokenKey("tenant-1", "jti-123")
 	assert.Equal(t, "__iam:token:tenant-1:jti-123", key)
-	assert.Equal(t, "__iam:token:jti-123", legacyTokenKey("jti-123"))
 
 	// Test session key
 	key = sessionKey("tenant-1", "session-123")
@@ -3279,6 +3278,68 @@ func TestBackendStorage_RevokeToken_NotFound(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for non-existent token")
 	}
+}
+
+// failPutKV is a mockKVStore whose Put fails for one key.
+type failPutKV struct {
+	*mockKVStore
+	failKey string
+	err     error
+}
+
+func (f *failPutKV) Put(ctx context.Context, key string, value []byte) error {
+	if key == f.failKey {
+		return f.err
+	}
+	return f.mockKVStore.Put(ctx, key, value)
+}
+
+// TestBackendStorage_StoreToken_WritesNoGlobalCopy pins that a token lives
+// only under its tenant-scoped key (no "__iam:token:<jti>" copy), and that
+// RevokeToken and ConsumeRefreshToken return the error of the scoped write
+// rather than dropping it.
+func TestBackendStorage_StoreToken_WritesNoGlobalCopy(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	newToken := func(jti, typ string) *Token {
+		return &Token{
+			JTI: jti, Subject: "user-1", TenantID: "acme", UserID: 1,
+			TokenType: typ, Issued: now, Expires: now.Add(time.Hour),
+		}
+	}
+
+	t.Run("no global copy", func(t *testing.T) {
+		kv := newMockKVStore().(*mockKVStore)
+		storage := NewBackendStorage(kv)
+		require.NoError(t, storage.StoreToken(withTokenTenant(ctx, "acme"), newToken("jti-store", TokenTypeAccess)))
+		assert.Contains(t, kv.data, tokenKey("acme", "jti-store"))
+		assert.NotContains(t, kv.data, KeyPrefixIAM+"token:jti-store")
+	})
+
+	t.Run("revoke returns the scoped write error", func(t *testing.T) {
+		errPut := fmt.Errorf("scoped put failed")
+		kv := &failPutKV{mockKVStore: newMockKVStore().(*mockKVStore), err: errPut}
+		storage := NewBackendStorage(kv)
+		tctx := withTokenTenant(ctx, "acme")
+		require.NoError(t, storage.StoreToken(tctx, newToken("jti-revoke", TokenTypeAccess)))
+		kv.failKey = tokenKey("acme", "jti-revoke")
+		require.ErrorIs(t, storage.RevokeToken(tctx, "jti-revoke"), errPut)
+	})
+
+	t.Run("consume returns the scoped write error", func(t *testing.T) {
+		errPut := fmt.Errorf("scoped put failed")
+		inner := newMockKVStore().(*mockKVStore)
+		kv := &failPutKV{mockKVStore: inner, failKey: tokenKey("acme", "jti-refresh"), err: errPut}
+		storage := NewBackendStorage(kv)
+		// The record sits under the context tenant's key ("") but names
+		// tenant acme, so after the swap its own scoped key is written too.
+		data, err := json.Marshal(newToken("jti-refresh", TokenTypeRefresh))
+		require.NoError(t, err)
+		inner.data[tokenKey("", "jti-refresh")] = data
+		consumed, err := storage.ConsumeRefreshToken(ctx, "jti-refresh")
+		require.ErrorIs(t, err, errPut)
+		assert.False(t, consumed)
+	})
 }
 
 // Test GetToken not found

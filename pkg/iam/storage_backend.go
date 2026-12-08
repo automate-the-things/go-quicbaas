@@ -210,11 +210,6 @@ func tokenKey(tenantID, jti string) string {
 	return KeyPrefixIAM + "token:" + tenantID + ":" + jti
 }
 
-// legacyTokenKey returns the pre-tenant-scoping global token key (dual-read).
-func legacyTokenKey(jti string) string {
-	return KeyPrefixIAM + "token:" + jti
-}
-
 // tokenValueKey returns the key for token lookup by value.
 func tokenValueKey(tokenValue string) string {
 	return KeyPrefixIAM + "tokenval:" + tokenValue
@@ -1274,8 +1269,6 @@ func (s *BackendStorage) StoreToken(ctx context.Context, token *Token) error {
 	if err := s.put(ctx, tokenKey(token.TenantID, token.JTI), data); err != nil {
 		return err
 	}
-	// Dual-write the legacy global token record during the migration window.
-	_ = s.put(ctx, legacyTokenKey(token.JTI), data)
 
 	// Create the token value index for opaque (refresh) tokens. The index is
 	// keyed by the SHA-256 of the token's VALUE — the secret the client
@@ -1311,15 +1304,11 @@ func (s *BackendStorage) GetToken(ctx context.Context, jti string) (*Token, erro
 	// Resolve via the tenant-scoped key (tenant from context, set by the
 	// handler from the JWT tenant_id claim) with a legacy global fallback.
 	tenantID := contextTenant(ctx)
-	// Always attempt the tenant-scoped key first (an empty tenant still has a
-	// distinct scoped key, e.g. "__iam:token::<jti>"), then fall back to the
-	// legacy un-scoped global key (dual-read shim).
+	// The token lives only under its tenant-scoped key (an empty tenant still
+	// has a distinct scoped key, e.g. "__iam:token::<jti>").
 	data, err := s.get(ctx, tokenKey(tenantID, jti))
 	if err != nil {
-		data, err = s.get(ctx, legacyTokenKey(jti))
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 
 	var token Token
@@ -1380,7 +1369,8 @@ func (s *BackendStorage) GetTokenByValue(ctx context.Context, tokenValue string)
 	return token, nil
 }
 
-// RevokeToken marks a token as revoked.
+// RevokeToken marks a token as revoked under its own tenant-scoped key, the
+// only copy of the record, and returns that write's error.
 func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 	token, err := s.GetToken(ctx, jti)
 	if err != nil {
@@ -1394,26 +1384,18 @@ func (s *BackendStorage) RevokeToken(ctx context.Context, jti string) error {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.token.revoke", Err: err}
 	}
 
-	// Persist under the token's own (authoritative) tenant-scoped key, and
-	// clear any legacy global entry so the revocation is observed regardless
-	// of which key a future read resolves.
-	if err := s.put(ctx, tokenKey(token.TenantID, jti), data); err != nil {
-		return err
-	}
-	// Keep the legacy global record in sync during the migration window so a
-	// legacy-path read observes the revocation too.
-	_ = s.put(ctx, legacyTokenKey(jti), data)
-	return nil
+	return s.put(ctx, tokenKey(token.TenantID, jti), data)
 }
 
 // ConsumeRefreshToken revokes the credential jti only if it is still live and
 // reports whether this call revoked it: a compare-and-swap from the record's
 // current unrevoked bytes to the same record marked revoked, on the key
-// GetToken resolves (tenant-scoped, else legacy). It returns false when the
+// tenant-scoped key of the context's tenant. It returns false when the
 // record is already revoked or the swap is lost, so of concurrent
 // redemptions of one refresh credential exactly one wins. A kv without
-// CompareAndSwap is refused, never written unconditionally. The other copy
-// of the record is then revoked best effort, as RevokeToken does.
+// CompareAndSwap is refused, never written unconditionally. When the token's
+// own tenant-scoped key differs from the one swapped, it is written revoked
+// too and that write's error is returned.
 func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (bool, error) {
 	const op = "iam.token.consume_refresh"
 	cas, ok := s.kv.(compareAndSwapKV)
@@ -1423,11 +1405,7 @@ func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (b
 	key := tokenKey(contextTenant(ctx), jti)
 	raw, err := s.get(ctx, key)
 	if err != nil {
-		key = legacyTokenKey(jti)
-		raw, err = s.get(ctx, key)
-		if err != nil {
-			return false, err
-		}
+		return false, err
 	}
 	var token Token
 	if err := json.Unmarshal(raw, &token); err != nil {
@@ -1446,10 +1424,9 @@ func (s *BackendStorage) ConsumeRefreshToken(ctx context.Context, jti string) (b
 		return false, err
 	}
 	if scoped := tokenKey(token.TenantID, jti); scoped != key {
-		_ = s.put(ctx, scoped, data)
-	}
-	if legacy := legacyTokenKey(jti); legacy != key {
-		_ = s.put(ctx, legacy, data)
+		if err := s.put(ctx, scoped, data); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
 }
@@ -1483,7 +1460,6 @@ func (s *BackendStorage) DeleteExpiredTokens(ctx context.Context) error {
 		}
 		if token.Expires.Before(now) {
 			_ = s.delete(ctx, tokenKey(token.TenantID, token.JTI))
-			_ = s.delete(ctx, legacyTokenKey(token.JTI))
 			// Also clean up the value index for refresh tokens. It is keyed by
 			// the token's ValueHash — deleting tokenValueKey(JTI), as this once
 			// did, matched nothing and leaked an entry per expired token. BOTH
@@ -1509,9 +1485,8 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 		return nil, err
 	}
 
-	// The migration shim dual-writes each token under both its tenant-scoped
-	// key and the legacy global key, so the prefix scan can return two copies
-	// of the same token. De-duplicate by JTI.
+	// The prefix scan spans every tenant's token keys; de-duplicate by JTI so
+	// a token is listed once.
 	tokens := make([]*Token, 0)
 	seen := make(map[string]struct{})
 	for _, data := range values {
