@@ -128,9 +128,10 @@ func TestQRDBCluster_GRPCAndUnix_SendPlatformBearer(t *testing.T) {
 			c := bearerClusterClient(t, lis, extra)
 			ctx := context.Background()
 
-			cc, err := c.QRDBCluster()
+			cl, err := c.QRDBCluster()
 			require.NoError(t, err)
-			require.NotNil(t, cc)
+			require.NotNil(t, cl)
+			cc := cl.Membership
 
 			members, err := cc.Members(ctx, 7)
 			require.NoError(t, err)
@@ -190,7 +191,7 @@ func TestQRDBClusterAccessors_TokenOverRESTQUICMCPIsRefused(t *testing.T) {
 		c := newClient(tt, "t-1649")
 
 		cc, err := c.QRDBCluster()
-		assert.True(t, sdkerrors.IsInvalidInput(err), "%v: QRDBCluster err = %v, want InvalidInput", tt, err)
+		assert.True(t, sdkerrors.IsUnimplemented(err), "%v: QRDBCluster err = %v, want Unimplemented", tt, err)
 		assert.Nil(t, cc, "%v: QRDBCluster client", tt)
 
 		mc, err := c.QRDBMembership()
@@ -227,7 +228,7 @@ func TestQRDBClusterAccessors_TokenRefusedBeforeConnect(t *testing.T) {
 		c.qrdb.once.Do(func() { c.qrdb.err = connectErr })
 
 		_, err := c.QRDBCluster()
-		assert.True(t, sdkerrors.IsInvalidInput(err), "%v: QRDBCluster err = %v, want InvalidInput", tt, err)
+		assert.True(t, sdkerrors.IsUnimplemented(err), "%v: QRDBCluster err = %v, want Unimplemented", tt, err)
 		assert.False(t, errors.Is(err, connectErr), "%v: QRDBCluster returned the connect error", tt)
 
 		_, err = c.QRDBMembership()
@@ -268,7 +269,7 @@ func TestQRDBClusterAccessors_MCPCredentialsAreRefused(t *testing.T) {
 		c := newClient(TransportMCP, opt)
 
 		cc, err := c.QRDBCluster()
-		assert.True(t, sdkerrors.IsInvalidInput(err), "%s: QRDBCluster err = %v, want InvalidInput", name, err)
+		assert.True(t, sdkerrors.IsUnimplemented(err), "%s: QRDBCluster err = %v, want Unimplemented", name, err)
 		assert.Nil(t, cc, "%s: QRDBCluster client", name)
 
 		mc, err := c.QRDBMembership()

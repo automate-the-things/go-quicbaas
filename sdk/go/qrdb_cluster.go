@@ -15,8 +15,9 @@ package quicbaas
 
 // Re-exports of go-qrdb's cluster, membership and rebalance services (SPEC
 // row `cluster`, #1649). go-qrdb owns cluster membership, leadership and
-// shard rebalancing; QuicBaaS consumers reach them through these aliases and
-// the Client accessors QRDBCluster, QRDBMembership and QRDBRebalance, over
+// shard rebalancing; QuicBaaS consumers reach them through these aliases,
+// ClusterMgmt().QRDBCluster() (package qrdbcluster) for membership and
+// leadership, and the Client accessors QRDBMembership and QRDBRebalance, over
 // the same lazily built qrdb sub-client as SealStore and TenantMgmt. No
 // QuicBaaS-side logic sits between the caller and go-qrdb.
 
@@ -111,19 +112,6 @@ type QRDBRebalanceResult = qrdbtransport.RebalanceResult
 
 // QRDBImbalanceReport is a re-export of the qrdb ImbalanceReport.
 type QRDBImbalanceReport = qrdbtransport.ImbalanceReport
-
-// QRDBCluster returns go-qrdb's ClusterClient for shard membership and
-// leadership. The qrdb sub-client is lazily initialized on first call. Over
-// gRPC and Unix, a WithAuthToken bearer rides each call as authorization
-// metadata. Over REST, QUIC and MCP a token is refused with InvalidInput,
-// since go-qrdb's transports there cannot carry it.
-func (c *client) QRDBCluster() (*QRDBClusterClient, error) {
-	qrdbClient, err := c.qrdbClusterSubClient("QRDBCluster")
-	if err != nil {
-		return nil, err
-	}
-	return qrdbClient.Cluster(), nil
-}
 
 // QRDBMembership returns go-qrdb's membership constructors bound to the qrdb
 // sub-client. The qrdb sub-client is lazily initialized on first call. Over

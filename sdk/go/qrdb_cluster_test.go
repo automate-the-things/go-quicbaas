@@ -197,7 +197,7 @@ func TestQRDBCluster_AfterClose(t *testing.T) {
 }
 
 // On the embedded transport Membership uses the Admin servicer, and Rebalance
-// is nil because QRDBEmbeddedServicers has no rebalance servicer.
+// is nil when QRDBEmbeddedServicers carries no Rebalance servicer.
 func TestQRDBCluster_EmbeddedHasNoRebalance(t *testing.T) {
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{
 		KV:    stubKVService{},
