@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,18 +79,27 @@ func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 	return mcpRunner, restRunner
 }
 
-// runDataGet runs `data get` and decodes its JSON answer.
-func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.GetResponse {
+// requireDataMiss runs `data get` and requires a miss in either form the
+// transports give it: a failed get whose stderr names NOT_FOUND (MCP), or a
+// JSON answer with found=false (REST).
+func requireDataMiss(t *testing.T, runner *TestRunner, entityType, id string) {
 	t.Helper()
-	stdout, stderr, err := runner.Run(crossTransportDataCommand("get", entityType, id))
+	cmd := crossTransportDataCommand("get", entityType, id)
+	cmd.ExpectSuccess = false
+	stdout, stderr, err := runner.Run(cmd)
 	if err != nil {
-		t.Fatalf("data get %s/%s: %v (stderr=%s)", entityType, id, err, stderr)
+		if !strings.Contains(stderr, "NOT_FOUND") {
+			t.Fatalf("data get %s/%s after delete: %v (stderr=%s), want a miss", entityType, id, err, stderr)
+		}
+		return
 	}
 	var got cli.GetResponse
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("data get %s/%s answered %q, not JSON: %v", entityType, id, stdout, err)
 	}
-	return got
+	if got.Found {
+		t.Fatalf("data get %s/%s after delete = found value %q, want a miss", entityType, id, got.Value)
+	}
 }
 
 // TestDataCrossTransport_MCPWriteRESTReadDelete writes an entity over MCP,
@@ -97,7 +107,8 @@ func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.Get
 // on the numeric entity route (GET and DELETE /api/v1/entities/{type}/{id}),
 // because the CLI's REST KV path addresses a string key while MCP's KV tools
 // address the numeric ID. Both reach the same KV service, so they agree on
-// the stored JSON and the delete is seen. The SystemTenant subcase runs as the
+// the stored JSON and the delete is seen: the MCP read after the delete is a
+// miss, which MCP answers as NOT_FOUND (REST as found=false). The SystemTenant subcase runs as the
 // system admin; the Tenant subcase as the data-plane principal.
 func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
 	cases := []struct {
@@ -140,10 +151,7 @@ func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
 
 			rest.delete(t, entityType, id)
 
-			miss := runDataGet(t, mcpRunner, entityType, id)
-			if miss.Found {
-				t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
-			}
+			requireDataMiss(t, mcpRunner, entityType, id)
 		})
 	}
 }
