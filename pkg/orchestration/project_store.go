@@ -871,9 +871,7 @@ func pendingNameHold(projectID, token string, expiresAt time.Time) string {
 // nameHolder reads a name-index value: the project ID it names, and whether
 // it is a rename's pending hold rather than a committed entry, and when the
 // hold expires. Only the exact pendingNameHold shape is a pending hold, with
-// the expiry it carries; the legacy projectID/renaming/token shape written
-// before holds carried an expiry is a pending hold with the zero time, so it
-// is already expired. Any other value is returned whole, so a corrupt value
+// the expiry it carries. Any other value is returned whole, so a corrupt value
 // still fails key validation where it is used.
 func nameHolder(value string) (projectID string, pending bool, expiresAt time.Time) {
 	parts := strings.Split(value, keySeparator)
@@ -884,8 +882,6 @@ func nameHolder(value string) (projectID string, pending bool, expiresAt time.Ti
 			return value, false, time.Time{}
 		}
 		return parts[0], true, time.Unix(0, nanos)
-	case len(parts) == 3 && parts[0] != "" && parts[1] == renameHoldMarker && parts[2] != "":
-		return parts[0], true, time.Time{}
 	}
 	return value, false, time.Time{}
 }
@@ -1107,7 +1103,13 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 			return true, &ProjectStoreError{Message: "renamed, but failed to commit the new name: " + err.Error()}
 		}
 		if !committed {
-			return true, &ProjectStoreError{Message: "renamed, but failed to commit the new name: the name reservation changed"}
+			// This call's hold is gone: it expired while the rename stalled
+			// between reserve and swap, and another writer cleared it and may
+			// have claimed the name. The store has no multi-key conditional
+			// write, so the swap could not check the hold in the same step;
+			// undo it instead, so the record never keeps a name it does not
+			// hold.
+			return false, s.undoRenameSwap(ctx, recordKey, expected, project)
 		}
 	}
 
@@ -1134,6 +1136,26 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 		return true, &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
 	}
 	return true, nil
+}
+
+// undoRenameSwap restores a renamed record to the bytes rename read, after the
+// rename lost its name hold between reserve and swap. The swap back is guarded
+// on the exact bytes rename wrote, so a later writer's change is never undone;
+// in that case the error says so. On success the rename answers
+// ProjectAlreadyExistsError: the name is no longer this project's to take.
+func (s *projectStore) undoRenameSwap(ctx context.Context, recordKey string, expected []byte, project *Project) error {
+	written, perr := marshalProject(project)
+	if perr != nil {
+		return perr
+	}
+	restored, err := s.swapper.CompareAndSwap(ctx, recordKey, written, expected)
+	if err != nil {
+		return &ProjectStoreError{Message: "the name reservation changed, and restoring the project record failed: " + err.Error()}
+	}
+	if !restored {
+		return &ProjectStoreError{Message: "the name reservation changed, and the project record changed again before it could be restored"}
+	}
+	return &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
 }
 
 // marshalProject encodes a project record.

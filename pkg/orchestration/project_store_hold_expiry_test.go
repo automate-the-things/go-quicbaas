@@ -122,20 +122,14 @@ func TestProjectStore_ExpiredPendingHoldOfACrashedRenameIsClearedByTheNextRename
 func TestProjectStore_ExpiredPendingHoldIsClearedByTheStartupPass(t *testing.T) {
 	f := newHoldExpiryFixture(t)
 	f.plantCrashedRename(t, "target")
-	legacyKey := f.nameKey(t, "legacy-target")
-	if err := f.inner.Put(f.ctx, legacyKey, []byte(f.p.ID+"/renaming/legacy")); err != nil {
-		t.Fatalf("plant legacy hold: %v", err)
-	}
 	f.expire()
 
 	cleared, err := f.store.ClearExpiredNameHolds(f.ctx)
-	if err != nil || cleared != 2 {
-		t.Fatalf("ClearExpiredNameHolds = %d, %v; want 2, nil", cleared, err)
+	if err != nil || cleared != 1 {
+		t.Fatalf("ClearExpiredNameHolds = %d, %v; want 1, nil", cleared, err)
 	}
-	for _, key := range []string{f.nameKey(t, "target"), legacyKey} {
-		if raw, err := f.inner.Get(f.ctx, key); err == nil && raw != nil {
-			t.Fatalf("name key %q still holds %q after the pass", key, raw)
-		}
+	if raw, err := f.inner.Get(f.ctx, f.nameKey(t, "target")); err == nil && raw != nil {
+		t.Fatalf("name key still holds %q after the pass", raw)
 	}
 	if err := f.store.Create(f.ctx, newTestProject("proj-new", settleTenant, "target")); err != nil {
 		t.Fatalf("Create a project named target after the pass: %v", err)
@@ -157,5 +151,73 @@ func TestProjectStore_ExpiredPendingHoldOfALandedRenameIsKept(t *testing.T) {
 	}
 	if got.ID != f.p.ID {
 		t.Fatalf("GetByName(%q) = %q, want %q", f.p.Name, got.ID, f.p.ID)
+	}
+}
+
+// stallingKV runs stall once, before the first guarded swap it is asked for:
+// for a rename that is the record swap, which runs after the name hold is
+// written. It stands for a node that stalls between reserve and swap.
+type stallingKV struct {
+	qrdbsdk.AtomicKVStore
+	stall func()
+}
+
+func (k *stallingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if stall := k.stall; stall != nil {
+		k.stall = nil
+		stall()
+	}
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func TestProjectStore_StalledRenameLosesAnExpiredHold(t *testing.T) {
+	f := newHoldExpiryFixture(t)
+	stalling := &stallingKV{AtomicKVStore: f.inner}
+	// The stalled node: its own store over the same keyspace, so its name
+	// lock does not serialize the other node's rename.
+	stalled, ok := NewProjectStore(stalling).(*projectStore)
+	if !ok {
+		t.Fatal("NewProjectStore returned an unexpected type")
+	}
+	stalled.now = func() time.Time { return f.clock }
+	stalling.stall = func() {
+		f.expire()
+		if err := f.renameTo(t, f.q.ID, "target"); err != nil {
+			t.Fatalf("rename q to target past p's expired hold: %v", err)
+		}
+	}
+
+	read, err := stalled.Get(f.ctx, settleTenant, f.p.ID)
+	if err != nil {
+		t.Fatalf("Get p: %v", err)
+	}
+	renamed := *read
+	renamed.Name = "target"
+	err = stalled.Update(f.ctx, &renamed)
+	var exists *ProjectAlreadyExistsError
+	if !errors.As(err, &exists) {
+		t.Fatalf("stalled rename = %v; want ProjectAlreadyExistsError", err)
+	}
+
+	owner, err := f.store.GetByName(f.ctx, settleTenant, "target")
+	if err != nil || owner.ID != f.q.ID {
+		t.Fatalf("GetByName(target) = %v, %v; want %s", owner, err, f.q.ID)
+	}
+	p, err := f.store.Get(f.ctx, settleTenant, f.p.ID)
+	if err != nil || p.Name != f.p.Name {
+		t.Fatalf("p after the stalled rename = %v, %v; want name %q", p, err, f.p.Name)
+	}
+	all, err := f.store.ListByTenant(f.ctx, settleTenant)
+	if err != nil {
+		t.Fatalf("ListByTenant: %v", err)
+	}
+	carriers := 0
+	for _, project := range all {
+		if project.Name == "target" {
+			carriers++
+		}
+	}
+	if carriers != 1 {
+		t.Fatalf("%d projects carry target; want exactly 1", carriers)
 	}
 }
