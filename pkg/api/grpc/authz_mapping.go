@@ -175,9 +175,8 @@ type methodPermission struct {
 // sealed-window allowlist governs them separately (share claims are
 // operationally a sealed-window activity).
 //
-// The ceremony share-claim verbs (the officer CeremonyBeginClaimShare /
-// CeremonyCompleteClaimShare handshake and the custodian
-// CeremonyClaimShareBegin / CeremonyClaimShareComplete pair) are NOT in this set
+// The custodian share-claim verbs (the CeremonyClaimShareBegin /
+// CeremonyClaimShareComplete pair) are NOT in this set
 // even though qrdb's transport maps also gate them with IdentityGated: qrdb
 // registers dedicated ceremony:claim_share_begin / ceremony:claim_share_complete
 // permissions, and quicbaas already maps the identical verbs on its own
@@ -792,25 +791,19 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.piv.v1.PIVService/GeneratePIVCSR":       {"piv", "use"},
 
 	// ---- quicbaas.barrier.v1.Barrier (system barrier lifecycle) ----
-	"/quicbaas.barrier.v1.Barrier/BarrierStatus":             {"tenant_barrier", "status"},
-	"/quicbaas.barrier.v1.Barrier/BarrierInitialize":         {"tenant_barrier", "init"},
-	"/quicbaas.barrier.v1.Barrier/BarrierUnseal":             {"tenant_barrier", "unseal"},
-	"/quicbaas.barrier.v1.Barrier/BarrierSeal":               {"tenant_barrier", "seal"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRekey":              {"seal", "rekey"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRootToken":          {"seal", "bootstrap"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus":     {"seal", "status"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate":   {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryRecover":    {"seal", "recover_with_keys"},
-	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":     {"seal", "generate_recovery"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize":   {"seal", "initialize_shamir"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShare":  {"barrier", "unseal-share"},
-	"/quicbaas.barrier.v1.Barrier/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
-	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption":   {"seal", "enable_encryption"},
+	"/quicbaas.barrier.v1.Barrier/BarrierStatus":           {"tenant_barrier", "status"},
+	"/quicbaas.barrier.v1.Barrier/BarrierInitialize":       {"tenant_barrier", "init"},
+	"/quicbaas.barrier.v1.Barrier/BarrierUnseal":           {"tenant_barrier", "unseal"},
+	"/quicbaas.barrier.v1.Barrier/BarrierSeal":             {"tenant_barrier", "seal"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryStatus":   {"seal", "status"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
+	"/quicbaas.barrier.v1.Barrier/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
+	"/quicbaas.barrier.v1.Barrier/BarrierShamirInitialize": {"seal", "initialize_shamir"},
+	"/quicbaas.barrier.v1.Barrier/BarrierEnableEncryption": {"seal", "enable_encryption"},
 
 	// ---- quicbaas.tenant.v1.TenantBarrier (per-tenant barrier lifecycle) ----
 	"/quicbaas.tenant.v1.TenantBarrier/Init":               {"tenant_barrier", "init"},
 	"/quicbaas.tenant.v1.TenantBarrier/Unseal":             {"tenant_barrier", "unseal"},
-	"/quicbaas.tenant.v1.TenantBarrier/UnsealShare":        {"tenant_barrier", "unseal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Seal":               {"tenant_barrier", "seal"},
 	"/quicbaas.tenant.v1.TenantBarrier/Status":             {"tenant_barrier", "status"},
 	"/quicbaas.tenant.v1.TenantBarrier/EnableEncryption":   {"tenant_barrier", "enable_encryption"},
@@ -818,15 +811,10 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/quicbaas.tenant.v1.TenantBarrier/UpdateEntitlements": {"tenants", "set_entitlements"},
 
 	// ---- quicbaas.ceremony.v1.Ceremony ----
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize":            {"ceremony", "initialize"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyStatus":                {"ceremony", "status"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer": {"ceremony", "enroll_custodian"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers":          {"ceremony", "status"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertBegin":        {"ceremony", "claim_cert"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyClaimCertComplete":     {"ceremony", "claim_cert"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyBeginClaimShare":       {"ceremony", "claim_share_begin"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonyCompleteClaimShare":    {"ceremony", "claim_share_complete"},
-	"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR":               {"ceremony", "sign_csr"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize":   {"ceremony", "initialize"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyStatus":       {"ceremony", "status"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonyListOfficers": {"ceremony", "status"},
+	"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR":      {"ceremony", "sign_csr"},
 
 	// ---- quicbaas.vector.v1.VectorDB ----
 	"/quicbaas.vector.v1.VectorDB/CreateNamespace":    {"vector", "namespace_create"},
@@ -1259,17 +1247,13 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
-	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
-	"/qrdb.v1.QRDBService/BarrierUnseal":            {"seal", "unseal"},
-	"/qrdb.v1.QRDBService/BarrierSeal":              {"seal", "seal"},
-	"/qrdb.v1.QRDBService/BarrierStatus":            {"seal", "status"},
-	"/qrdb.v1.QRDBService/BarrierShamirInitialize":  {"seal", "initialize_shamir"},
-	"/qrdb.v1.QRDBService/BarrierShamirUnsealShare": {"barrier", "unseal-share"},
+	"/qrdb.v1.QRDBService/BarrierInitialize":       {"seal", "bootstrap"},
+	"/qrdb.v1.QRDBService/BarrierUnseal":           {"seal", "unseal"},
+	"/qrdb.v1.QRDBService/BarrierSeal":             {"seal", "seal"},
+	"/qrdb.v1.QRDBService/BarrierStatus":           {"seal", "status"},
+	"/qrdb.v1.QRDBService/BarrierShamirInitialize": {"seal", "initialize_shamir"},
 	// UnsealShares (plural) submits a batch of shares toward the same quorum.
-	"/qrdb.v1.QRDBService/BarrierShamirUnsealShares": {"barrier", "unseal-share"},
-	"/qrdb.v1.QRDBService/BarrierRekey":              {"seal", "rekey"},
-	"/qrdb.v1.QRDBService/BarrierEnableEncryption":   {"seal", "enable_encryption"},
-	"/qrdb.v1.QRDBService/BarrierRootToken":          {"seal", "bootstrap"},
+	"/qrdb.v1.QRDBService/BarrierEnableEncryption": {"seal", "enable_encryption"},
 	// Security Officer registration / listing. The four share-claim methods
 	// (BarrierShareClaimBegin/Complete, BarrierRecoveryShareClaimBegin/
 	// Complete) are IdentityGated in qrdb and deliberately NOT mapped here —
@@ -1281,7 +1265,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister": {"seal", "officer_register"},
 	// Recovery key lifecycle.
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {"seal", "generate_recovery"},
-	"/qrdb.v1.QRDBService/BarrierRecoveryRecover":  {"seal", "recover_with_keys"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryDelete":   {"seal", "generate_recovery"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryStatus":   {"seal", "status"},
 
@@ -1293,17 +1276,12 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// the same (strictly narrower than qrdb) scope requirement: the token
 	// must carry the claim_share scope AND the handler still verifies the
 	// enrolled custodian's factor challenge.
-	"/qrdb.v1.QRDBService/CeremonyInitialize":            {"ceremony", "initialize"},
-	"/qrdb.v1.QRDBService/CeremonyStatus":                {"ceremony", "status"},
-	"/qrdb.v1.QRDBService/CeremonyClaimCertBegin":        {"ceremony", "claim_cert"},
-	"/qrdb.v1.QRDBService/CeremonyClaimCertComplete":     {"ceremony", "claim_cert"},
-	"/qrdb.v1.QRDBService/CeremonyBeginClaimShare":       {"ceremony", "claim_share_begin"},
-	"/qrdb.v1.QRDBService/CeremonyCompleteClaimShare":    {"ceremony", "claim_share_complete"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareBegin":       {"ceremony", "claim_share_begin"},
-	"/qrdb.v1.QRDBService/CeremonyClaimShareComplete":    {"ceremony", "claim_share_complete"},
-	"/qrdb.v1.QRDBService/CeremonySignCSR":               {"ceremony", "sign_csr"},
-	"/qrdb.v1.QRDBService/CeremonyEnrollExternalOfficer": {"ceremony", "enroll_custodian"},
-	"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare":     {"barrier", "unseal-share"},
+	"/qrdb.v1.QRDBService/CeremonyInitialize":         {"ceremony", "initialize"},
+	"/qrdb.v1.QRDBService/CeremonyStatus":             {"ceremony", "status"},
+	"/qrdb.v1.QRDBService/CeremonyClaimShareBegin":    {"ceremony", "claim_share_begin"},
+	"/qrdb.v1.QRDBService/CeremonyClaimShareComplete": {"ceremony", "claim_share_complete"},
+	"/qrdb.v1.QRDBService/CeremonySignCSR":            {"ceremony", "sign_csr"},
+	"/qrdb.v1.QRDBService/CeremonySubmitUnsealShare":  {"barrier", "unseal-share"},
 
 	// ---- qrdb.v1.QRDBService: versioned named-credential rotation ----
 	"/qrdb.v1.QRDBService/CredentialSubmit":          {"credentials", "submit"},
