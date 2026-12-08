@@ -159,6 +159,11 @@ type TestRunner struct {
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// dataPlaneHome, once ActAsDataPlane has run, is the session home of the
+	// data-plane principal every command that is not a system-admin command
+	// runs as. It takes precedence over tenantAdmin.
+	dataPlaneHome string
 }
 
 // NewTestRunner creates a new test runner.
@@ -316,6 +321,36 @@ func writeSessionToken(path, bearer string, expiresAt time.Time) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
+// ActAsDataPlane makes the runner act as the data-plane principal
+// (helpers.AuthDataPlane, role integration-data-plane), as suites that read
+// or write entities do (docs/testing/multiprotocol-test-guide.md). Every
+// command but a system-admin command (systemAdminCommands) then runs under
+// the principal's bearer and tenant on whichever transport the runner drives.
+// Only tests that opt in call it.
+func (r *TestRunner) ActAsDataPlane() {
+	r.t.Helper()
+	r.dataPlaneHome = r.t.TempDir()
+}
+
+// dataPlaneSession writes the data-plane principal's current bearer to the
+// runner's data-plane session home and returns the CLI arguments and the
+// environment a command runs under as that principal. The bearer is fetched
+// per command, so one the registry renewed is picked up.
+func (r *TestRunner) dataPlaneSession() (args, env []string) {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] data-plane principal: no REST endpoints configured", r.transport)
+	}
+	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
+	tenantID := helpers.DataPlaneTenantID(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
+	if err := writeSessionToken(tokenPath, bearer, time.Now().Add(5*time.Minute)); err != nil {
+		r.t.Fatalf("[%s] data-plane session token: %v", r.transport, err)
+	}
+	return []string{"--tenant", tenantID}, append(os.Environ(), "HOME="+r.dataPlaneHome)
+}
+
 // IsSkipped returns true if the command should be skipped for this transport.
 // Prefer using RunForTransports to exclude unsupported transports at the test
 // level rather than checking at runtime.
@@ -346,8 +381,9 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil {
+	actsAsDataPlane := r.dataPlaneHome != "" && !isSystemAdminCommand(cmd.Args)
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
+	if r.tenantAdmin != nil && r.dataPlaneHome == "" {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -357,7 +393,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// admin, the suite's interim principal (see Authenticate). A login that
 	// fails is fatal: the command must not go out with no credential.
 	var systemAdminEnv []string
-	if r.systemAdmin && !actsAsTenantAdmin {
+	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
 		env, err := systemAdminSessionEnv()
 		if err != nil {
 			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
@@ -381,13 +417,21 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// backing array is never mutated across table-driven invocations.
 	args := append([]string{}, r.baseArgs...)
 	args = append(args, "--timeout", timeout.String())
+	var dataPlaneEnv []string
+	if actsAsDataPlane {
+		var dataPlaneArgs []string
+		dataPlaneArgs, dataPlaneEnv = r.dataPlaneSession()
+		args = append(args, dataPlaneArgs...)
+	}
 	if actsAsTenantAdmin {
 		args = append(args, r.tenantAdmin.args()...)
 	}
 	args = append(args, cmd.Args...)
 
 	var env []string
-	if actsAsTenantAdmin {
+	if actsAsDataPlane {
+		env = dataPlaneEnv
+	} else if actsAsTenantAdmin {
 		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
 		env = systemAdminEnv

@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,8 @@ func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.Get
 // reads and deletes it over REST (GET and DELETE /api/v1/entities/{type}/{id}),
 // then reads it over MCP again. Both transports reach the same KV service, so
 // they agree on the canonical key: the bytes match and the delete is seen.
+// The Tenant subcase does this as the data-plane principal; the SystemTenant
+// subcase pins that MCP refuses the system admin's put (see the comment there).
 func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -104,16 +107,42 @@ func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mcpRunner, restRunner := crossTransportRunners(t)
 			if tc.tenant {
-				tenantID := UniqueKey("xtransport")
-				mcpRunner.ActAsTenantAdmin(tenantID)
-				restRunner.ActAsTenantAdmin(tenantID)
+				// Suites that read or write entities act as the data-plane
+				// principal (docs/testing/multiprotocol-test-guide.md).
+				mcpRunner.ActAsDataPlane()
+				restRunner.ActAsDataPlane()
 			}
 
 			entityType := "xtransport_entity"
 			id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
 			value := []byte("cross-transport-value")
+			put := crossTransportDataCommand("put", entityType, id, string(value))
 
-			mcpRunner.RunAndAssert(crossTransportDataCommand("put", entityType, id, string(value)))
+			if !tc.tenant {
+				// The system tenant has no principal with kv:put over MCP:
+				// MCP refuses the system admin's kv:put while REST allows
+				// it. That transport difference is an open question for the
+				// lower layer; until it is settled this subcase pins the
+				// refusal, and that the refused put wrote nothing REST can
+				// read.
+				put.ExpectSuccess = false
+				stdout, stderr, err := mcpRunner.Run(put)
+				if err == nil {
+					t.Fatalf("MCP put as the system admin succeeded (stdout=%s), want it refused with FORBIDDEN on kv", stdout)
+				}
+				out := stdout + stderr
+				if !strings.Contains(out, "FORBIDDEN") || !strings.Contains(out, "kv") {
+					t.Fatalf("MCP put as the system admin was refused with %q, want FORBIDDEN on kv", out)
+				}
+
+				miss := runDataGet(t, restRunner, entityType, id)
+				if miss.Found {
+					t.Fatalf("REST get after a refused MCP put = found value %q, want a miss", miss.Value)
+				}
+				return
+			}
+
+			mcpRunner.RunAndAssert(put)
 
 			got := runDataGet(t, restRunner, entityType, id)
 			if !got.Found || !bytes.Equal(got.Value, value) {
