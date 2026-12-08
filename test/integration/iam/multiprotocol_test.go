@@ -982,6 +982,10 @@ func (c *QUICClient) CreateUser(ctx context.Context, tenantID, email, name strin
 			"email":        email,
 			"display_name": name,
 			"username":     fmt.Sprintf("user_%d", time.Now().UnixNano()%1000000),
+			// QUIC is the REST transport over HTTP/3, so a create must name
+			// a role there too (#75). The SDK's create mapping forwards a
+			// []interface{} roles value only.
+			"roles": []interface{}{fixtureRoleID(tenantID)},
 		},
 	}
 
