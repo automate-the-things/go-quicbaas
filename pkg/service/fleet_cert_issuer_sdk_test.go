@@ -188,7 +188,12 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	if err := ca.VerifyAsClientCert(leaf); err != nil {
 		t.Fatalf("issued leaf does not verify as a client certificate: %v", err)
 	}
-	assertSDKKeyMatches(t, issued.PrivateKey.Bytes(), leaf)
+	if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+		assertSDKKeyMatches(t, key, leaf)
+		return nil
+	}); err != nil {
+		t.Fatalf("read issued private key: %v", err)
+	}
 
 	if leaf.Subject.CommonName != "agent-ses-4c1d20" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
@@ -296,7 +301,11 @@ func TestSDKAgentCertIssuer_MintsADistinctKeyPerCall(t *testing.T) {
 	}
 	defer second.PrivateKey.Destroy()
 
-	if string(first.PrivateKey.Bytes()) == string(second.PrivateKey.Bytes()) {
+	same, err := first.PrivateKey.Equal(second.PrivateKey)
+	if err != nil {
+		t.Fatalf("compare issued private keys: %v", err)
+	}
+	if same {
 		t.Fatal("two issuances returned the same private key")
 	}
 	if string(first.CertPEM) == string(second.CertPEM) {
