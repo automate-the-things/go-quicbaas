@@ -4471,6 +4471,14 @@ WORKER_IMAGE_REMOTE_REF = $(WORKER_IMAGE_REGISTRY):$(WORKER_IMAGE_TAG)
 
 .PHONY: push-worker-image
 push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY (host[:port]/owner/name); prints WORKER_IMAGE_REF=<ref>@<digest>
+	@if [ -z "$(WORKER_IMAGE_REGISTRY)" ]; then \
+		echo "$(RED)WORKER_IMAGE_REGISTRY is required, e.g. make push-worker-image WORKER_IMAGE_REGISTRY=registry.example.com/owner/software-factory-worker$(NC)" >&2; \
+		exit 1; \
+	fi
+	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
+		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
+		exit 1; \
+	fi
 	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
 	@# environment (as .github/workflows/worker-image.yml does before its build),
 	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
@@ -4500,14 +4508,6 @@ push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY 
 	done; \
 	if [ -n "$$bad" ]; then \
 		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
-		exit 1; \
-	fi
-	@if [ -z "$(WORKER_IMAGE_REGISTRY)" ]; then \
-		echo "$(RED)WORKER_IMAGE_REGISTRY is required, e.g. make push-worker-image WORKER_IMAGE_REGISTRY=registry.example.com/owner/software-factory-worker$(NC)" >&2; \
-		exit 1; \
-	fi
-	@if ! command -v $(firstword $(TRIVY)) >/dev/null 2>&1; then \
-		echo "$(RED)trivy not found ($(TRIVY)): the scan gates the push; install it with 'make install-trivy' or set TRIVY=<path>$(NC)" >&2; \
 		exit 1; \
 	fi
 	@echo "$(BLUE)Scanning $(WORKER_IMAGE_LOCAL_REF) before it is published...$(NC)"
