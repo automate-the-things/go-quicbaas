@@ -20,10 +20,11 @@ import (
 	"io"
 	"testing"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/api"
-	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/objectstore"
 )
 
 // mockObjStore is a mock implementation of objectstore.Store for testing.
