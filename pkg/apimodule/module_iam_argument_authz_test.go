@@ -2,6 +2,7 @@ package apimodule
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -12,14 +13,17 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 )
 
 // argumentIAM is a grpcapi.IAMService whose UpdateUser records that it ran;
@@ -36,6 +40,32 @@ func (s *argumentIAM) UpdateUser(_ context.Context, user *iam.User) (*iam.User, 
 
 func (s *argumentIAM) CreateUser(context.Context, *iam.User, time.Duration) (*iam.User, string, *iam.InviteRecord, error) {
 	panic("not used")
+}
+
+// GetUserByUsername finds no user, so the handler's role check matches the
+// username caller by subject; the nil embedded interface would panic.
+func (s *argumentIAM) GetUserByUsername(context.Context, string, string) (*iam.User, error) {
+	return nil, errors.New("not found")
+}
+
+// allowAllRoleAuthorizer stands in for the platform-token validator
+// production installs with SetRoleAuthorizer (pkg/server/iam_init.go): it
+// grants every permission to the authenticated caller on ctx, so what these
+// tests observe is the argument and request-field checks.
+type allowAllRoleAuthorizer struct{}
+
+func (allowAllRoleAuthorizer) Authorize(ctx context.Context, _, _, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
+	caller, _ := auth.SubjectFromContext(ctx)
+	return &platformtoken.AuthorizedContext{Subject: caller.ID, TenantID: caller.TenantID}, nil
+}
+
+// withModuleBearer adds the bearer token a production client sends in its
+// authorization metadata, which the handler's role check reads.
+func withModuleBearer(ctx context.Context) context.Context {
+	md, _ := metadata.FromIncomingContext(ctx)
+	md = md.Copy()
+	md.Set("authorization", "Bearer t")
+	return metadata.NewIncomingContext(ctx, md)
 }
 
 // grantAuthorizer is a go-qrdb authorizer that grants the permissions in its set.
@@ -98,6 +128,9 @@ func argumentModule(t *testing.T, fake *argumentIAM, grants grantAuthorizer) *Mo
 	t.Helper()
 	srv := grpcapi.NewIAMServer(fake, testLogger(t))
 	srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer { return grants })
+	// Production also installs the platform-token validator for the
+	// handler's own role check; this one passes every caller.
+	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
 	m, err := NewModule(func() service.QuicBaaS { return &mocks.MockQuicBaaS{} }, testLogger(t),
 		WithHostGRPCServers(func() (HostGRPCServers, error) {
 			return HostGRPCServers{IAM: srv}, nil
@@ -114,6 +147,7 @@ func startScopedModule(t *testing.T, m *Module, tenantID string, scopes ...strin
 	interceptor := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx = qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "alice", TenantID: tenantID, ScopePermissions: scopes})
 		ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
+		ctx = withModuleBearer(ctx)
 		return handler(ctx, req)
 	}
 	listener := bufconn.Listen(1024 * 1024)
