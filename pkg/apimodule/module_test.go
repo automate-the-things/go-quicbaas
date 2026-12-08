@@ -54,7 +54,7 @@ type stubKMSManager struct{}
 func (stubKMSManager) GenerateKey(context.Context, *xkmstypes.KeyAttributes) (interface{}, error) {
 	return nil, nil
 }
-func (stubKMSManager) ImportKey(context.Context, string, []byte, string) (interface{}, error) {
+func (stubKMSManager) ImportKey(context.Context, string, []byte, string, bool) (interface{}, error) {
 	return nil, nil
 }
 func (stubKMSManager) GetKey(context.Context, string) (interface{}, error)  { return nil, nil }
@@ -209,9 +209,10 @@ func TestModule_RegisterGRPC_RegistersFullGRPCSurface(t *testing.T) {
 		&pb.CertificateService_ServiceDesc,
 		&pb.TrustService_ServiceDesc,
 		&pb.PIVService_ServiceDesc,
+		&pb.TrustedCAService_ServiceDesc,
 	}
 	info := server.GetServiceInfo()
-	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the three Unix-only legacy xkms wrappers must be registered")
+	require.Len(t, info, len(generated), "exactly the thirty-one quicbaas-native and broker services and the four Unix-only legacy xkms wrappers must be registered")
 
 	for _, desc := range generated {
 		svcInfo, ok := info[desc.ServiceName]
@@ -262,7 +263,7 @@ func TestModule_RegisterGRPC_ExcludesProxyPlanes(t *testing.T) {
 }
 
 // TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly proves
-// CertificateService, TrustService, and PIVService are registered for the
+// CertificateService, TrustService, PIVService, and TrustedCAService are registered for the
 // Unix SDK's legacy wire names and are unixOnly: unixPeerOnly refuses any
 // non-Unix peer with Unimplemented, so TCP callers keep using go-xkms's
 // canonical xkms.v1 surface (see module.go's package doc). Crypto is a plain
@@ -290,6 +291,9 @@ func TestModule_RegisterGRPC_LegacyXKMSWrappersAreUnixOnly(t *testing.T) {
 		assert.True(t, unixOnly[name], "service %s must be unixOnly: TCP callers use go-xkms's canonical surface", name)
 	}
 	assert.False(t, unixOnly[pb.Crypto_ServiceDesc.ServiceName], "Crypto is served to every peer: go-xkms serves no quicbaas.kms.v1 name")
+	_, ok := info[pb.TrustedCAService_ServiceDesc.ServiceName]
+	assert.True(t, ok, "TrustedCAService must be registered")
+	assert.False(t, unixOnly[pb.TrustedCAService_ServiceDesc.ServiceName], "TrustedCAService is served over TCP too: the SDK routes tenant-scoped CA/TCG requests to it")
 }
 
 // startBufconnModule registers the module on a bufconn-backed gRPC server and

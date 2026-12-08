@@ -215,6 +215,31 @@ func TestOrchestratorHandlerSubscribeJobEvents(t *testing.T) {
 	}
 }
 
+// TestOrchestratorHandlerGetSessionHistoryReachesEventsRoute pins that
+// GetSessionHistory over REST reads the session-events route in its JSON
+// history mode (follow=false), the page the server serves.
+func TestOrchestratorHandlerGetSessionHistoryReachesEventsRoute(t *testing.T) {
+	var reached atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Store(r.Method + " " + r.URL.Path + " follow=" + r.URL.Query().Get("follow"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"events":[],"next_seq":0}`))
+	}))
+	defer server.Close()
+
+	tr := newTestTransport(t, server)
+	_, err := tr.Request(context.Background(), "Orchestrator", "GetSessionHistory",
+		&orchestrator.GetSessionHistoryRequest{TenantID: "t1", SessionID: "s1"})
+	if err != nil {
+		t.Fatalf("GetSessionHistory over REST: %v", err)
+	}
+	want := "GET /api/v1/orchestrator/sessions/s1/events follow=false"
+	if got, _ := reached.Load().(string); got != want {
+		t.Fatalf("GetSessionHistory over REST sent %q, want %q", got, want)
+	}
+}
+
 // TestOrchestratorHandlerUnknownMethodFallback verifies that an unrecognized
 // method falls through to the generic retry path.
 func TestOrchestratorHandlerUnknownMethodFallback(t *testing.T) {

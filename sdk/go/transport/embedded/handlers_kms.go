@@ -191,10 +191,12 @@ func handleKMSImportKey(ctx context.Context, svc service.QuicBaaS, req interface
 			return nil, errors.NewInvalidInput("embedded.kms.ImportKey", fmt.Sprintf("unknown key usage %d", int(u)))
 		}
 	}
+	attrs := sdkAlgToKeyAttributes(sdkReq.Algorithm)
+	attrs.Exportable = sdkReq.Exportable
 	return kms.ImportKey(ctx, &service.ImportKeyRequest{
 		KeyMaterial:   sdkReq.KeyMaterial,
 		WrappingKeyID: sdkReq.WrappingKeyID,
-		KeyAttributes: sdkAlgToKeyAttributes(sdkReq.Algorithm),
+		KeyAttributes: attrs,
 		Name:          sdkReq.Name,
 		Description:   sdkReq.Description,
 		Usage:         convertSDKUsagesToService(sdkReq.Usage),
@@ -594,6 +596,7 @@ func handleKMSUnwrapKey(ctx context.Context, svc service.QuicBaaS, req interface
 		Algorithm:         sdkReq.Algorithm.String(),
 		SourceKeyID:       sdkReq.SourceKeyID,
 		SourceVersion:     uint64(sdkReq.SourceVersion),
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: sdkReq.Exportable},
 		Name:              sdkReq.Name,
 	})
 }
