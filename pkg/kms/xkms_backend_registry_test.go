@@ -23,6 +23,31 @@ func newRegistryTestBackend(t *testing.T, registry interfaces.KVStore) *XKMSBack
 	return b
 }
 
+// newSharedKeyNameStore returns one in-memory key-name ownership store for
+// several test backends to share, as the nodes of a cluster share the
+// persistent store in production.
+func newSharedKeyNameStore(t *testing.T) xkmssdk.StorageBackend {
+	t.Helper()
+	store, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	return store
+}
+
+// newSharedRegistryTestBackend is newRegistryTestBackend over a key-name
+// store the caller shares between backends, so an owner record one node
+// writes (a rotated version naming its parent) is seen by the others.
+func newSharedRegistryTestBackend(t *testing.T, registry interfaces.KVStore, keyNames xkmssdk.StorageBackend) *XKMSBackend {
+	t.Helper()
+	b, err := NewXKMSBackend(&XKMSBackendConfig{
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       &mockLogger{},
+		KeyNameStore: keyNames,
+	})
+	require.NoError(t, err)
+	b.SetKeyRegistry(registry)
+	return b
+}
+
 // A system key stored under the literal name that a tenant key ID encodes to
 // is not that tenant's key: only a key whose owner record names the tenant key
 // ID resolves for it.
