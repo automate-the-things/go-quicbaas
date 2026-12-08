@@ -75,8 +75,7 @@ GOLINT = $(shell go env GOPATH)/bin/golangci-lint
 # SHELLCHECK_VERSION (with its tarball digests), SERENA_VERSION, GOPLS_VERSION,
 # GO_TOOL_DEPENDENCY_FLOORS (what gopls and gosec are built with),
 # SERENA_DEPENDENCY_FLOORS (what serena's own uv tool environment is built
-# with), NPM_BUNDLED_DEPENDENCY_FLOORS (what the image's npm bundles in place
-# of its own vulnerable copies), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
+# with), OPENCODE_VERSION (with its tarball digests) and PROTOC_VERSION /
 # PROTOC_GEN_GO_VERSION / PROTOC_GEN_GO_GRPC_VERSION (with protoc's tarball
 # digests) are included above from pkg/version/toolchain.mk, the repository's
 # only copy of them. `make install-tools` installs them, CI reads
@@ -4338,7 +4337,6 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg NODE_SHA256_X86_64=$(NODE_SHA256_X86_64) \
 		--build-arg NODE_SHA256_AARCH64=$(NODE_SHA256_AARCH64) \
 		--build-arg NPM_VERSION=$(NPM_VERSION) \
-		--build-arg NPM_BUNDLED_DEPENDENCY_FLOORS="$(NPM_BUNDLED_DEPENDENCY_FLOORS)" \
 		--build-arg UV_VERSION=$(UV_VERSION) \
 		--build-arg UV_SHA256_X86_64=$(UV_SHA256_X86_64) \
 		--build-arg UV_SHA256_AARCH64=$(UV_SHA256_AARCH64) \
