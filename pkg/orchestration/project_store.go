@@ -212,6 +212,11 @@ type projectStore struct {
 	// delete cannot be settled here.
 	swapper guardedSwapper
 
+	// transactor is kv's guarded multi-key commit, asserted once like the
+	// others. A rename commits its record and its name with it, fenced on
+	// its name hold; nil means a rename is refused.
+	transactor guardedTransactor
+
 	// recordMu serializes the read-modify-write sequence on one project
 	// record. Writes to different projects proceed in parallel.
 	recordMu keyedMutex
@@ -247,6 +252,9 @@ func NewProjectStore(kv interfaces.KVStore, opts ...StoreOption) ProjectStore {
 	}
 	if swapper, ok := kv.(guardedSwapper); ok {
 		store.swapper = swapper
+	}
+	if transactor, ok := kv.(guardedTransactor); ok {
+		store.transactor = transactor
 	}
 	return store
 }
@@ -1053,6 +1061,9 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	if err := s.guarded(); err != nil {
 		return false, err
 	}
+	if s.transactor == nil {
+		return false, &ProjectStoreError{Message: "renaming a project needs a store that commits the record and its name in one guarded transaction"}
+	}
 
 	token, err := newRenameToken()
 	if err != nil {
@@ -1070,47 +1081,59 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	if !reserved {
 		return false, &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
 	}
-	swapped, err := s.swapRecord(ctx, recordKey, expected, project)
-	if err != nil {
+	encoded, perr := marshalProject(project)
+	if perr != nil {
 		if !fresh {
-			return false, err
+			return false, perr
 		}
-		return false, s.releaseNameReservation(ctx, newNameKey, hold, err)
+		return false, s.releaseNameReservation(ctx, newNameKey, hold, perr)
 	}
-	if !swapped {
-		// Another writer changed the record after update read it. Release the
-		// new name only if THIS call reserved it, so the record still answers
-		// only to its stored name; the next round reloads and reserves again
-		// if the rename still applies. The delete names this call's own
-		// pending hold, so a committed entry another writer made — typically a
-		// concurrent rename to the same name whose swap is the one that landed
-		// — is never removed: deleting it would leave a record named newName
-		// with no name hold, free for another project to claim.
+
+	// ONE transaction commits the renamed record and the name, fenced on the
+	// name still holding what this call found there — its own pending hold,
+	// or the entry another writer already committed for this project — and on
+	// the record still holding the bytes update read. If the hold expired
+	// while the rename stalled and another writer cleared or took the name,
+	// the compare fails and nothing is written: the record never carries a
+	// name it does not hold.
+	nameGuard := []byte(project.ID)
+	if fresh {
+		nameGuard = []byte(hold)
+	}
+	committed, err := s.transactor.CommitIfCurrent(ctx,
+		map[string][]byte{newNameKey: nameGuard, recordKey: expected},
+		map[string][]byte{recordKey: encoded, newNameKey: []byte(project.ID)},
+	)
+	if err != nil {
+		cause := &ProjectStoreError{Message: "failed to write project: " + err.Error()}
 		if !fresh {
+			return false, cause
+		}
+		return false, s.releaseNameReservation(ctx, newNameKey, hold, cause)
+	}
+	if !committed {
+		if !fresh {
+			// The name was another writer's commit for this project; the
+			// next round reloads and decides again.
 			return false, nil
 		}
+		_, raw, err := s.nameOwner(ctx, newNameKey)
+		if err != nil {
+			return false, err
+		}
+		if raw != hold {
+			// This call's hold is gone: it expired and another writer
+			// cleared it and may have claimed the name.
+			return false, &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
+		}
+		// Another writer changed the record after update read it. Release
+		// the hold this call made — the delete names it exactly, so a
+		// committed entry another writer made is never removed — and let the
+		// next round reload and reserve again if the rename still applies.
 		if _, err := s.deleter.CompareAndDelete(ctx, newNameKey, []byte(hold)); err != nil {
 			return false, &ProjectStoreError{Message: "failed to release project name after a lost update: " + err.Error()}
 		}
 		return false, nil
-	}
-
-	// The record now carries the new name: commit this call's pending hold to
-	// the bare project ID. swapRecord has proved s.swapper is non-nil.
-	if fresh {
-		committed, err := s.swapper.CompareAndSwap(ctx, newNameKey, []byte(hold), []byte(project.ID))
-		if err != nil {
-			return true, &ProjectStoreError{Message: "renamed, but failed to commit the new name: " + err.Error()}
-		}
-		if !committed {
-			// This call's hold is gone: it expired while the rename stalled
-			// between reserve and swap, and another writer cleared it and may
-			// have claimed the name. The store has no multi-key conditional
-			// write, so the swap could not check the hold in the same step;
-			// undo it instead, so the record never keeps a name it does not
-			// hold.
-			return false, s.undoRenameSwap(ctx, recordKey, expected, project)
-		}
 	}
 
 	// The old reservation is only removed once the rename is durable, so a
@@ -1136,26 +1159,6 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 		return true, &ProjectStoreError{Message: "failed to release previous project name: " + err.Error()}
 	}
 	return true, nil
-}
-
-// undoRenameSwap restores a renamed record to the bytes rename read, after the
-// rename lost its name hold between reserve and swap. The swap back is guarded
-// on the exact bytes rename wrote, so a later writer's change is never undone;
-// in that case the error says so. On success the rename answers
-// ProjectAlreadyExistsError: the name is no longer this project's to take.
-func (s *projectStore) undoRenameSwap(ctx context.Context, recordKey string, expected []byte, project *Project) error {
-	written, perr := marshalProject(project)
-	if perr != nil {
-		return perr
-	}
-	restored, err := s.swapper.CompareAndSwap(ctx, recordKey, written, expected)
-	if err != nil {
-		return &ProjectStoreError{Message: "the name reservation changed, and restoring the project record failed: " + err.Error()}
-	}
-	if !restored {
-		return &ProjectStoreError{Message: "the name reservation changed, and the project record changed again before it could be restored"}
-	}
-	return &ProjectAlreadyExistsError{TenantID: project.TenantID, Name: project.Name}
 }
 
 // marshalProject encodes a project record.

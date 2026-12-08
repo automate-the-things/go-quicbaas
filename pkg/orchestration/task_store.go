@@ -534,7 +534,7 @@ func NewInMemoryTaskStore() TaskStore {
 // task store built over it refuses every create. Tests and embedded callers
 // that need a working in-memory task store take this instead.
 func NewMemoryTaskKV() interfaces.KVStore {
-	return qrdbsdk.NewMemoryKVStore()
+	return &memoryTaskKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
 }
 
 // NewInMemoryTaskStoreWithKV returns a store whose task records *and* artifact
