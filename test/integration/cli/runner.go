@@ -159,6 +159,45 @@ type TestRunner struct {
 	// tenantAdmin, once ActAsTenantAdmin has run, carries the tenant admin's
 	// credentials every tenant-scoped command runs under.
 	tenantAdmin *tenantAdminSession
+
+	// dataPlaneHome, once ActAsDataPlane has run, is the session home every
+	// command runs from, holding the data-plane principal's bearer
+	// (helpers.AuthDataPlane). It takes precedence over the tenant admin and
+	// the system admin.
+	dataPlaneHome string
+}
+
+// ActAsDataPlane makes every later command of the runner run as the
+// data-plane principal (helpers.AuthDataPlane; role integration-data-plane),
+// the principal suites that read or write entities act as
+// (docs/testing/multiprotocol-test-guide.md). It is opt-in: a runner that
+// never calls it keeps the system admin or the tenant admin. The principal
+// authenticates by bearer only, so a transport that presents the system
+// admin's client certificate cannot act as it.
+func (r *TestRunner) ActAsDataPlane() {
+	r.t.Helper()
+	if presentsAdminClientCert(r.transport) {
+		r.t.Fatalf("[%s] ActAsDataPlane: this transport presents the system admin's client certificate", r.transport)
+	}
+	r.dataPlaneHome = r.t.TempDir()
+}
+
+// dataPlaneSessionEnv writes the data-plane principal's current bearer to
+// the runner's session home and returns the environment pointing HOME at it.
+// The bearer is cached and renewed by helpers.AuthDataPlane, so it is
+// written again before each command.
+func (r *TestRunner) dataPlaneSessionEnv() []string {
+	r.t.Helper()
+	restEndpoints := helpers.GetRESTEndpoints()
+	if len(restEndpoints) == 0 {
+		r.t.Fatalf("[%s] data-plane session: no REST endpoints configured", r.transport)
+	}
+	bearer := helpers.AuthDataPlane(r.t, restEndpoints[0])
+	tokenPath := filepath.Join(r.dataPlaneHome, ".quicbaas", "token")
+	if err := writeSessionToken(tokenPath, bearer, time.Now().Add(5*time.Minute)); err != nil {
+		r.t.Fatalf("[%s] data-plane session: %v", r.transport, err)
+	}
+	return append(os.Environ(), "HOME="+r.dataPlaneHome)
 }
 
 // NewTestRunner creates a new test runner.
@@ -346,8 +385,9 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 		}
 	}
 
-	actsAsTenantAdmin := r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
-	if r.tenantAdmin != nil {
+	actsAsDataPlane := r.dataPlaneHome != ""
+	actsAsTenantAdmin := !actsAsDataPlane && r.tenantAdmin != nil && !isSystemAdminCommand(cmd.Args)
+	if !actsAsDataPlane && r.tenantAdmin != nil {
 		if err := r.tenantAdmin.prepare(r.t); err != nil {
 			r.t.Fatalf("[%s] %v", r.transport, err)
 		}
@@ -357,7 +397,7 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	// admin, the suite's interim principal (see Authenticate). A login that
 	// fails is fatal: the command must not go out with no credential.
 	var systemAdminEnv []string
-	if r.systemAdmin && !actsAsTenantAdmin {
+	if r.systemAdmin && !actsAsTenantAdmin && !actsAsDataPlane {
 		env, err := systemAdminSessionEnv()
 		if err != nil {
 			r.t.Fatalf("[%s] system admin session: %v", r.transport, err)
@@ -387,7 +427,9 @@ func (r *TestRunner) Run(cmd CommandDef) (stdout string, stderr string, err erro
 	args = append(args, cmd.Args...)
 
 	var env []string
-	if actsAsTenantAdmin {
+	if actsAsDataPlane {
+		env = r.dataPlaneSessionEnv()
+	} else if actsAsTenantAdmin {
 		env = r.tenantAdmin.env()
 	} else if systemAdminEnv != nil {
 		env = systemAdminEnv

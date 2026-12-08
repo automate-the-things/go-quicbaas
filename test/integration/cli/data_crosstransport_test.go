@@ -19,10 +19,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cli"
+	"github.com/jeremyhahn/go-quicbaas/test/integration/helpers"
 )
 
 // =============================================================================
@@ -61,6 +63,9 @@ func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 			}
 		case TransportREST:
 			restRunner = NewTestRunner(t, cfg.Transport, cfg.Address)
+			if err := restRunner.Authenticate(); err != nil {
+				t.Fatalf("REST authentication failed: %v", err)
+			}
 		}
 	}
 	if mcpRunner == nil || restRunner == nil {
@@ -87,40 +92,60 @@ func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.Get
 // reads and deletes it over REST (GET and DELETE /api/v1/entities/{type}/{id}),
 // then reads it over MCP again. Both transports reach the same KV service, so
 // they agree on the canonical key: the bytes match and the delete is seen.
+// The round trip runs as the data-plane principal; the SystemTenant subcase
+// pins that MCP refuses the system admin's kv:put.
 func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
-	cases := []struct {
-		name   string
-		tenant bool
-	}{
-		{name: "SystemTenant"},
-		{name: "Tenant", tenant: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			mcpRunner, restRunner := crossTransportRunners(t)
-			if tc.tenant {
-				tenantID := UniqueKey("xtransport")
-				mcpRunner.ActAsTenantAdmin(tenantID)
-				restRunner.ActAsTenantAdmin(tenantID)
-			}
+	entityType := "xtransport_entity"
+	value := []byte("cross-transport-value")
 
-			entityType := "xtransport_entity"
-			id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
-			value := []byte("cross-transport-value")
+	t.Run("SystemTenant", func(t *testing.T) {
+		mcpRunner, _ := crossTransportRunners(t)
+		id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
 
-			mcpRunner.RunAndAssert(crossTransportDataCommand("put", entityType, id, string(value)))
+		// MCP denies the system admin kv:put while REST allows it, so the
+		// MCP put as admin is refused (FORBIDDEN, naming kv) and writes
+		// nothing.
+		put := crossTransportDataCommand("put", entityType, id, string(value))
+		put.ExpectSuccess = false
+		stdout, stderr, err := mcpRunner.Run(put)
+		if err == nil {
+			t.Fatalf("MCP put as the system admin succeeded (stdout=%s), want FORBIDDEN", stdout)
+		}
+		out := stdout + stderr
+		if !strings.Contains(out, "FORBIDDEN") || !strings.Contains(out, "kv") {
+			t.Fatalf("MCP put as the system admin answered %q, want a FORBIDDEN kv refusal", out)
+		}
+	})
 
-			got := runDataGet(t, restRunner, entityType, id)
-			if !got.Found || !bytes.Equal(got.Value, value) {
-				t.Fatalf("REST get after MCP put = found %v value %q, want found %q", got.Found, got.Value, value)
-			}
-
-			restRunner.RunAndAssert(crossTransportDataCommand("delete", entityType, id, "--yes"))
-
-			miss := runDataGet(t, mcpRunner, entityType, id)
-			if miss.Found {
-				t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
+	t.Run("Tenant", func(t *testing.T) {
+		// Suites that read or write entities act as the data-plane
+		// principal (docs/testing/multiprotocol-test-guide.md), whose
+		// tenant is its own.
+		mcpRunner, restRunner := crossTransportRunners(t)
+		// The package has no TestMain, so the subtest deletes the
+		// principal's tenant itself.
+		t.Cleanup(func() {
+			if err := helpers.ReleaseDataPlaneTenants(); err != nil {
+				t.Errorf("release the data-plane tenant: %v", err)
 			}
 		})
-	}
+		mcpRunner.ActAsDataPlane()
+		restRunner.ActAsDataPlane()
+
+		id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
+
+		mcpRunner.RunAndAssert(crossTransportDataCommand("put", entityType, id, string(value)))
+
+		got := runDataGet(t, restRunner, entityType, id)
+		if !got.Found || !bytes.Equal(got.Value, value) {
+			t.Fatalf("REST get after MCP put = found %v value %q, want found %q", got.Found, got.Value, value)
+		}
+
+		restRunner.RunAndAssert(crossTransportDataCommand("delete", entityType, id, "--yes"))
+
+		miss := runDataGet(t, mcpRunner, entityType, id)
+		if miss.Found {
+			t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
+		}
+	})
 }
