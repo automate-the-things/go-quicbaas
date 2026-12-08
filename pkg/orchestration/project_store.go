@@ -1062,7 +1062,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 		return false, err
 	}
 	if s.transactor == nil {
-		return false, &ProjectStoreError{Message: "renaming a project needs a store that commits the record and its name in one guarded transaction"}
+		return false, ErrNoTransaction
 	}
 
 	token, err := newRenameToken()

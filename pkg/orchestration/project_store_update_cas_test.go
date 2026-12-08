@@ -44,6 +44,18 @@ type markBeforeSwapKV struct {
 }
 
 func (k *markBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.beforeRecordWrite(ctx, key)
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *markBeforeSwapKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	if _, ok := puts[k.recordKey]; ok {
+		k.beforeRecordWrite(ctx, k.recordKey)
+	}
+	return forwardCommitIfCurrent(ctx, k.AtomicKVStore, guards, puts)
+}
+
+func (k *markBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) {
 	k.mu.Lock()
 	first := key == k.recordKey && !k.marked
 	k.marked = k.marked || first
@@ -56,7 +68,6 @@ func (k *markBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, expec
 			k.t.Errorf("second node MarkDeleting: %v", err)
 		}
 	}
-	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
 func newUpdateRaceStores(t *testing.T) (*projectStore, *markBeforeSwapKV, *Project) {
@@ -232,6 +243,16 @@ func (k *renameBeforeReserveKV) CompareAndSwap(ctx context.Context, key string, 
 	return swapped, err
 }
 
+func (k *renameBeforeReserveKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	committed, err := forwardCommitIfCurrent(ctx, k.AtomicKVStore, guards, puts)
+	if _, ok := puts[k.recordKey]; ok && err == nil && !committed {
+		k.mu.Lock()
+		k.lostSwaps++
+		k.mu.Unlock()
+	}
+	return committed, err
+}
+
 // Two nodes rename one project to the same new name. The node whose swap
 // loses found the name already held by the project's ID — a reservation it
 // did not make — and must leave it: it is the winner's committed index entry.
@@ -325,6 +346,18 @@ type renameBeforeSwapKV struct {
 }
 
 func (k *renameBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.beforeRecordWrite(ctx, key)
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *renameBeforeSwapKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	if _, ok := puts[k.recordKey]; ok {
+		k.beforeRecordWrite(ctx, k.recordKey)
+	}
+	return forwardCommitIfCurrent(ctx, k.AtomicKVStore, guards, puts)
+}
+
+func (k *renameBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) {
 	k.mu.Lock()
 	first := key == k.recordKey && !k.renamed
 	k.renamed = k.renamed || first
@@ -339,7 +372,6 @@ func (k *renameBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, exp
 			k.otherErr = k.other.Update(ctx, read)
 		}
 	}
-	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
 // Two nodes rename one project to the same new name, and the second node's
@@ -502,7 +534,7 @@ func (k *noSwapProjectKV) CompareAndDelete(ctx context.Context, key string, expe
 // name it asked for.
 func TestProjectStore_UpdateRefusesAStoreWithNoGuardedSwap(t *testing.T) {
 	ctx := context.Background()
-	inner := NewMemoryTaskKV()
+	inner := newFakeTransactionKV()
 	kv := &noSwapProjectKV{KVStore: inner}
 	store := NewProjectStore(kv)
 	if _, ok := store.(*projectStore); !ok {
@@ -580,6 +612,18 @@ type changeBeforeSwapKV struct {
 }
 
 func (k *changeBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	k.beforeRecordWrite(ctx, key)
+	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+func (k *changeBeforeSwapKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
+	if _, ok := puts[k.recordKey]; ok {
+		k.beforeRecordWrite(ctx, k.recordKey)
+	}
+	return forwardCommitIfCurrent(ctx, k.AtomicKVStore, guards, puts)
+}
+
+func (k *changeBeforeSwapKV) beforeRecordWrite(ctx context.Context, key string) {
 	k.mu.Lock()
 	first := key == k.recordKey && !k.changed
 	k.changed = k.changed || first
@@ -595,5 +639,4 @@ func (k *changeBeforeSwapKV) CompareAndSwap(ctx context.Context, key string, exp
 			}
 		}
 	}
-	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 }
