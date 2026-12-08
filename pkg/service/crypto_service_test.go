@@ -1342,6 +1342,51 @@ func TestCryptoService_Verify_KeyVersion(t *testing.T) {
 	})
 }
 
+func TestCryptoService_VerifyHMAC_KeyVersion(t *testing.T) {
+	message := []byte("message to authenticate")
+	mac := append([]byte("mac:"), message...)
+	setup := func(t *testing.T) (*cryptoService, *int) {
+		cryptoMgr := newMockCryptoManager()
+		calls := 0
+		cryptoMgr.verifyHMACFn = func(_ context.Context, _ string, input, got []byte, _ string) (bool, error) {
+			calls++
+			return string(append([]byte("mac:"), input...)) == string(got), nil
+		}
+		kmsMgr := newMockKMSManager()
+		registerMockKey(t, kmsMgr, "test-hmac-key", 3)
+		return newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil), &calls
+	}
+
+	t.Run("version 0 reports the current version", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac})
+		require.NoError(t, err)
+		assert.True(t, resp.Valid)
+		assert.Equal(t, uint64(3), resp.KeyVersion)
+		assert.Equal(t, 1, *calls)
+	})
+
+	t.Run("the current version is accepted and reported", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: 3})
+		require.NoError(t, err)
+		assert.True(t, resp.Valid)
+		assert.Equal(t, uint64(3), resp.KeyVersion)
+		assert.Equal(t, 1, *calls)
+	})
+
+	t.Run("another version is refused before verifying", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: 2})
+		require.Error(t, err)
+		assert.Nil(t, resp)
+		var qbErr *quicbaasErrors.QBError
+		require.True(t, errors.As(err, &qbErr), "want QBError, got %v", err)
+		assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
+		assert.Zero(t, *calls, "the crypto manager must not be called")
+	})
+}
+
 func TestCryptoService_Verify_InvalidSignature(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
@@ -1555,6 +1600,7 @@ func TestCryptoService_GenerateHMAC_ManagerError(t *testing.T) {
 func TestCryptoService_VerifyHMAC_Success(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -1580,6 +1626,7 @@ func TestCryptoService_VerifyHMAC_Success(t *testing.T) {
 func TestCryptoService_VerifyHMAC_InvalidHMAC(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
@@ -2043,6 +2090,7 @@ func TestCryptoService_SignVerify_RoundTrip(t *testing.T) {
 func TestCryptoService_GenerateVerifyHMAC_RoundTrip(t *testing.T) {
 	cryptoMgr := newMockCryptoManager()
 	kmsMgr := newMockKMSManager()
+	registerMockKey(t, kmsMgr, "test-hmac-key", 1)
 	logger := newMockLogger()
 	svc := newCryptoService(cryptoMgr, kmsMgr, logger, nil)
 
