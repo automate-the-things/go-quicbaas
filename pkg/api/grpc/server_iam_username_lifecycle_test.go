@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -196,7 +197,11 @@ func TestGRPC_UpdateUserRefusesTheDeletingLifecycle(t *testing.T) {
 // user's roles as they were.
 func TestGRPC_UpdateUserKeepsRolesWhenAReplacementIsMissing(t *testing.T) {
 	srv, mem := newRealIAMGRPCStack(t)
-	ctx := authenticatedCallerContext("acme")
+	// The role writes need roles:assign from the handler's role check too,
+	// which reads a bearer token for the authenticated caller.
+	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
+	ctx := metadata.NewIncomingContext(authenticatedCallerContext("acme"),
+		metadata.New(map[string]string{"authorization": "Bearer t"}))
 
 	require.NoError(t, mem.CreateRole(ctx, &iam.Role{ID: "viewer", TenantID: "acme", Name: "viewer"}))
 	require.NoError(t, mem.CreateRole(ctx, &iam.Role{ID: "editor", TenantID: "acme", Name: "editor"}))

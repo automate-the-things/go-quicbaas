@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
@@ -37,6 +39,12 @@ func (s *argumentIAMService) CreateUser(_ context.Context, user *iam.User, _ tim
 func (s *argumentIAMService) UpdateUser(_ context.Context, user *iam.User) (*iam.User, error) {
 	s.updated = true
 	return &iam.User{ID: user.ID, TenantID: user.TenantID}, nil
+}
+
+// GetUserByUsername finds no user, so the handler's role check matches a
+// username caller by subject; the nil embedded interface would panic.
+func (s *argumentIAMService) GetUserByUsername(context.Context, string, string) (*iam.User, error) {
+	return nil, errors.New("not found")
 }
 
 // recordingAuthorizer is a go-qrdb authorizer that grants the permissions in
@@ -79,7 +87,7 @@ const argumentTenant = "tenant-a"
 func argumentAuthzContext() context.Context {
 	ctx := qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant),
 		&qrdbsdk.Identity{Subject: "alice", TenantID: argumentTenant, ScopePermissions: []string{"users:*", "roles:*"}})
-	return auth.ContextWithIdentitySubject(ctx)
+	return withArgumentBearer(auth.ContextWithIdentitySubject(ctx))
 }
 
 // TestIAMServer_UnifiedArgumentCheckHonoursTheTokenScope: on the unified path
@@ -109,7 +117,16 @@ func newArgumentIAMServer(t *testing.T, authz qrdbsdk.Authorizer) (*IAMServer, *
 	if authz != nil {
 		srv.SetArgumentAuthorizer(func() qrdbsdk.Authorizer { return authz })
 	}
+	// The handler's own role and lifecycle check passes every caller here, so
+	// what these tests observe is the argument check alone.
+	srv.SetRoleAuthorizer(allowAllRoleAuthorizer{})
 	return srv, svc
+}
+
+// withArgumentBearer attaches the bearer token the handler's role and
+// lifecycle check reads.
+func withArgumentBearer(ctx context.Context) context.Context {
+	return metadata.NewIncomingContext(ctx, metadata.New(map[string]string{"authorization": "Bearer t"}))
 }
 
 // allowArgumentWrites installs an allow-all argument authorizer, for a
@@ -261,7 +278,7 @@ func TestIAMServer_UnifiedCertificateIdentityIsDecidedByThePDP(t *testing.T) {
 			Metadata: map[string]string{"tenant_source": "ou"}}
 	}
 	ctxFor := func(id *qrdbsdk.Identity) context.Context {
-		return auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant), id))
+		return withArgumentBearer(auth.ContextWithIdentitySubject(qrdbsdk.WithIdentity(tenantctx.WithTenant(context.Background(), argumentTenant), id)))
 	}
 	newReq := func() *iampb.UpdateUserRequest {
 		return &iampb.UpdateUserRequest{
