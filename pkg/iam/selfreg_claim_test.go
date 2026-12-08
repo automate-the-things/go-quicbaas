@@ -188,6 +188,16 @@ type casLessKVStore struct {
 	qrdbsdk.KVStore
 }
 
+// PutIfAbsent forwards to the wrapped store, so the tenant record can be
+// created; only the compare-and-swap stays hidden.
+func (s casLessKVStore) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	creator, ok := s.KVStore.(tenantRecordCreator)
+	if !ok {
+		return false, errTenantCreateUnsupported
+	}
+	return creator.PutIfAbsent(ctx, key, value)
+}
+
 func TestClaimSelfRegistration_StoreWithoutCASRefuses(t *testing.T) {
 	ctx := context.Background()
 	inner := qrdbsdk.NewMemoryKVStore()
