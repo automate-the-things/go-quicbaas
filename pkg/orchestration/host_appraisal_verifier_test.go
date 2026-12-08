@@ -87,6 +87,16 @@ func (a tenantScopedAppraiser) ReferencePCRs(ctx context.Context, name string, b
 	return a.inner.ReferencePCRs(tenantctx.WithTenant(ctx, verifierTenant), name, bank)
 }
 
+// ApproveLaunch forwards the Verifier's launch approval under the same
+// tenant, so the runtime refuses an unapproved launch before the extend.
+func (a tenantScopedAppraiser) ApproveLaunch(ctx context.Context, name string, pcr int, bank crypto.Hash, measurement []byte) error {
+	approver, ok := a.inner.(orchestration.LaunchApprover)
+	if !ok {
+		return nil
+	}
+	return approver.ApproveLaunch(tenantctx.WithTenant(ctx, verifierTenant), name, pcr, bank, measurement)
+}
+
 func (a tenantScopedAppraiser) AppraiseHost(ctx context.Context, evidence *orchestration.HostEvidence) (*orchestration.HostAppraisal, error) {
 	return a.inner.AppraiseHost(tenantctx.WithTenant(ctx, verifierTenant), evidence)
 }
