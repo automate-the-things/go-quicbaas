@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	restapi "github.com/jeremyhahn/go-quicbaas/pkg/api/rest"
 )
@@ -50,7 +51,7 @@ const identityGatedPermission = qrdbsdk.PermissionIdentityGated
 // mounts matched the bare path by dispatching it as "/", and the unified
 // server's flat registrar needs the alias spelled out to preserve that
 // contract.
-func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	if m.resolveREST == nil {
 		return
 	}
@@ -100,7 +101,7 @@ func (m *Module) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
 // Compile-time proof the module implements qrdb's authentication fallback:
 // the unified server consults it when its own authenticators produce no
 // identity for a request on one of the module's non-public routes.
-var _ qrdbsdk.ModuleAuthFallback = (*Module)(nil)
+var _ qrdbserver.ModuleAuthFallback = (*Module)(nil)
 
 // AuthenticateHTTP authenticates a request with quicbaas's platform-token
 // (OIDC JWT/DPoP) session-vehicle chain (Server.AuthenticateHTTP,
