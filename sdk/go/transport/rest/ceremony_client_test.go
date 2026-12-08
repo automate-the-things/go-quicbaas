@@ -38,10 +38,6 @@ func TestCeremonyClient_MethodPathAndBearer(t *testing.T) {
 			_, err := c.CeremonySignCSR(ctx, &qrdbtransport.SignCSRInitRequest{})
 			return err
 		}},
-		{"CeremonyEnrollExternalOfficer", http.MethodPost, "/v1/init/enroll-external-officer", func(c *CeremonyClient) error {
-			_, err := c.CeremonyEnrollExternalOfficer(ctx, &qrdbtransport.EnrollExternalOfficerRequest{})
-			return err
-		}},
 	}
 
 	for _, tc := range tests {

@@ -88,13 +88,3 @@ func (c *CeremonyClient) CeremonySignCSR(ctx context.Context, req *qrdbtransport
 	}
 	return &resp, nil
 }
-
-// CeremonyEnrollExternalOfficer enrols an officer whose key material lives
-// outside go-qrdb. Maps to POST /v1/init/enroll-external-officer.
-func (c *CeremonyClient) CeremonyEnrollExternalOfficer(ctx context.Context, req *qrdbtransport.EnrollExternalOfficerRequest) (*qrdbtransport.EnrollExternalOfficerResponse, error) {
-	var resp qrdbtransport.EnrollExternalOfficerResponse
-	if err := c.doJSONResult(ctx, http.MethodPost, "/v1/init/enroll-external-officer", req, &resp); err != nil {
-		return nil, err
-	}
-	return &resp, nil
-}
