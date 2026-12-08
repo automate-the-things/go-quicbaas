@@ -4470,6 +4470,37 @@ WORKER_IMAGE_REMOTE_REF = $(WORKER_IMAGE_REGISTRY):$(WORKER_IMAGE_TAG)
 
 .PHONY: push-worker-image
 push-worker-image: ## Scan, then push the worker image to WORKER_IMAGE_REGISTRY (host[:port]/owner/name); prints WORKER_IMAGE_REF=<ref>@<digest>
+	@# A dev-cache build never ships: refuse any non-empty DEVCACHE_* in the
+	@# environment (as .github/workflows/worker-image.yml does before its build),
+	@# and an image whose history records a DEVCACHE_* or GO_BUILD_PROXY build
+	@# arg value (built through a cache before the caches became secrets). Only
+	@# the variable names are printed, never their values.
+	@set -f; \
+	bad=$$(env | while IFS== read -r n v; do \
+		case "$$n" in DEVCACHE_*) [ -z "$$v" ] || printf ' %s' "$$n" ;; esac; \
+	done); \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses a dev-cache build:$$bad set. Unset every DEVCACHE_* variable, rebuild with 'make build-worker-image' and push again.$(NC)" >&2; \
+		exit 1; \
+	fi; \
+	hist=$$($(DOCKER) history --no-trunc --format '{{.CreatedBy}}' $(WORKER_IMAGE_LOCAL_REF)) || { \
+		echo "$(RED)cannot read the history of $(WORKER_IMAGE_LOCAL_REF); build it with 'make build-worker-image'$(NC)" >&2; \
+		exit 1; \
+	}; \
+	args=; \
+	for w in $$hist; do \
+		case "$$w" in "|"[0-9]*) args=1; continue ;; esac; \
+		[ -n "$$args" ] || continue; \
+		case "$$w" in *=*) ;; *) args=; continue ;; esac; \
+		n=$${w%%=*}; \
+		case "$$n" in DEVCACHE_*|GO_BUILD_PROXY) ;; *) continue ;; esac; \
+		[ -n "$${w#*=}" ] || continue; \
+		case " $$bad " in *" $$n "*) ;; *) bad="$$bad $$n" ;; esac; \
+	done; \
+	if [ -n "$$bad" ]; then \
+		echo "$(RED)push-worker-image refuses $(WORKER_IMAGE_LOCAL_REF): its history records the build arg$$bad with a value (a dev-cache build). Rebuild it with 'make build-worker-image' and no DEVCACHE_* set.$(NC)" >&2; \
+		exit 1; \
+	fi
 	@if [ -z "$(WORKER_IMAGE_REGISTRY)" ]; then \
 		echo "$(RED)WORKER_IMAGE_REGISTRY is required, e.g. make push-worker-image WORKER_IMAGE_REGISTRY=registry.example.com/owner/software-factory-worker$(NC)" >&2; \
 		exit 1; \
