@@ -342,6 +342,169 @@ func TestKMSUpdateKeyStatus_FailedDisableWriteFailsClosed(t *testing.T) {
 	})
 }
 
+func requireStorageError(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var qbErr *errors.QBError
+	require.True(t, stderrors.As(err, &qbErr), "want QBError, got %v", err)
+	require.Equal(t, errors.ErrStorage, qbErr.Code)
+}
+
+func requireV1StatusDisabled(t *testing.T, f *versionedCryptoFixture) {
+	t.Helper()
+	status, err := f.kmsSvc.getVersionStatusChecked(systemTenantCtx(), f.scoped, 1)
+	require.NoError(t, err)
+	require.Equal(t, KeyStatusDisabled, status)
+}
+
+func TestKMSUpdateKeyStatus_FailedEnableWriteStaysDisabled(t *testing.T) {
+	f := newVersionedCryptoFixture(t)
+	store := newFailingPutKVStore(t, f.scoped)
+	store.putErr = nil
+	f.kmsSvc.SetKVStore(store)
+	v1 := f.encrypt(t, "sealed under v1")
+
+	disable := &UpdateKeyStatusRequest{KeyID: versionStatusKeyID, Version: 1, Status: KeyStatusDisabled}
+	_, err := f.kmsSvc.UpdateKeyStatus(systemTenantCtx(), disable)
+	require.NoError(t, err)
+	requireV1Refused(t, f, v1)
+
+	store.putErr = stderrors.New("raft: no leader")
+	enable := &UpdateKeyStatusRequest{KeyID: versionStatusKeyID, Version: 1, Status: KeyStatusEnabled}
+	_, err = f.kmsSvc.UpdateKeyStatus(systemTenantCtx(), enable)
+	requireStorageError(t, err)
+	requireV1StatusDisabled(t, f)
+	requireV1Refused(t, f, v1)
+
+	t.Run("enable over a pending disable", func(t *testing.T) {
+		g := newVersionedCryptoFixture(t)
+		g.kmsSvc.SetKVStore(newFailingPutKVStore(t, g.scoped))
+		gv1 := g.encrypt(t, "sealed under v1")
+
+		disable := &UpdateKeyStatusRequest{KeyID: versionStatusKeyID, Version: 1, Status: KeyStatusDisabled}
+		_, err := g.kmsSvc.UpdateKeyStatus(systemTenantCtx(), disable)
+		requireStorageError(t, err)
+		require.True(t, g.kmsSvc.versionDisablePending(g.scoped, 1))
+
+		enable := &UpdateKeyStatusRequest{KeyID: versionStatusKeyID, Version: 1, Status: KeyStatusEnabled}
+		_, err = g.kmsSvc.UpdateKeyStatus(systemTenantCtx(), enable)
+		requireStorageError(t, err)
+		require.True(t, g.kmsSvc.versionDisablePending(g.scoped, 1), "a failed enable leaves the disable pending")
+		requireV1StatusDisabled(t, g)
+		requireV1Refused(t, g, gv1)
+	})
+}
+
+// raceAfterDisableKey marks the context of a crypto call that started after
+// the racing disable returned.
+type raceAfterDisableKey struct{}
+
+func TestKMSUpdateKeyStatus_DisableRacingUseFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failPut bool
+	}{
+		{name: "working store", failPut: false},
+		{name: "failing store", failPut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVersionedCryptoFixture(t)
+			store := newFailingPutKVStore(t, f.scoped)
+			if !tc.failPut {
+				store.putErr = nil
+			}
+			f.kmsSvc.SetKVStore(store)
+			v1 := f.encrypt(t, "sealed under v1")
+
+			// Count the crypto calls whose operation started after the
+			// disable returned; the wrappers are set before any goroutine.
+			var reachedAfter atomic.Int64
+			var probed atomic.Bool
+			cm, ok := f.svc.cryptoManager.(*mockCryptoManager)
+			require.True(t, ok)
+			encryptFn, decryptFn, decryptBatchFn := cm.encryptFn, cm.decryptFn, cm.decryptBatchFn
+			mark := func(ctx context.Context) {
+				if v, _ := ctx.Value(raceAfterDisableKey{}).(string); v == "after" {
+					reachedAfter.Add(1)
+				} else if v == "probe" {
+					probed.Store(true)
+				}
+			}
+			cm.encryptFn = func(ctx context.Context, keyID string, plaintext, encContext []byte) ([]byte, error) {
+				mark(ctx)
+				return encryptFn(ctx, keyID, plaintext, encContext)
+			}
+			cm.decryptFn = func(ctx context.Context, keyID string, ciphertext, encContext []byte) ([]byte, error) {
+				mark(ctx)
+				return decryptFn(ctx, keyID, ciphertext, encContext)
+			}
+			cm.decryptBatchFn = func(ctx context.Context, keyID string, items [][]byte, encContext []byte) ([][]byte, error) {
+				mark(ctx)
+				return decryptBatchFn(ctx, keyID, items, encContext)
+			}
+
+			// The marker reaches the crypto manager, so the count below is not vacuous.
+			probeCtx := context.WithValue(systemTenantCtx(), raceAfterDisableKey{}, "probe")
+			_, err := f.svc.Decrypt(probeCtx, &DecryptRequest{KeyID: versionStatusKeyID, Ciphertext: v1})
+			require.NoError(t, err)
+			require.True(t, probed.Load(), "the call context reaches the crypto manager")
+
+			const workers = 4
+			const opsAfter = 50
+			var disabled atomic.Bool
+			var startedOps atomic.Int64
+			var violations atomic.Int64
+			done := make(chan struct{}, workers)
+			for w := 0; w < workers; w++ {
+				go func(w int) {
+					defer func() { done <- struct{}{} }()
+					after := 0
+					for i := 0; after < opsAfter; i++ {
+						ctx := systemTenantCtx()
+						isAfter := disabled.Load()
+						if isAfter {
+							ctx = context.WithValue(ctx, raceAfterDisableKey{}, "after")
+							after++
+						}
+						startedOps.Add(1)
+						var err error
+						if (w+i)%2 == 0 {
+							_, err = f.svc.Encrypt(ctx, &EncryptRequest{KeyID: versionStatusKeyID, Plaintext: []byte("racing use")})
+						} else {
+							_, err = f.svc.Decrypt(ctx, &DecryptRequest{KeyID: versionStatusKeyID, Ciphertext: v1})
+						}
+						if isAfter {
+							var disabledErr *api.KeyDisabledError
+							if !stderrors.As(err, &disabledErr) {
+								violations.Add(1)
+							}
+						}
+					}
+				}(w)
+			}
+
+			for startedOps.Load() < workers*10 {
+				time.Sleep(time.Millisecond)
+			}
+			req := &UpdateKeyStatusRequest{KeyID: versionStatusKeyID, Version: 1, Status: KeyStatusDisabled}
+			_, disableErr := f.kmsSvc.UpdateKeyStatus(systemTenantCtx(), req)
+			disabled.Store(true)
+			for w := 0; w < workers; w++ {
+				<-done
+			}
+
+			if tc.failPut {
+				requireStorageError(t, disableErr)
+			} else {
+				require.NoError(t, disableErr)
+			}
+			require.Zero(t, reachedAfter.Load(), "no use that starts after the disable returns reaches the crypto manager")
+			require.Zero(t, violations.Load(), "every use that starts after the disable returns is refused as disabled")
+			requireV1Refused(t, f, v1)
+		})
+	}
+}
+
 func TestCryptoService_Decrypt_VersionStatusUndecodableFailsClosed(t *testing.T) {
 	f := newVersionedCryptoFixture(t)
 	v1 := f.encrypt(t, "sealed under v1")
