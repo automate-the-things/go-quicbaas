@@ -13,7 +13,7 @@
 package proto
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	timestamppb "google.golang.org/protobuf/types/known/timestamppb"
@@ -2069,7 +2069,7 @@ var File_api_proto_certificate_proto protoreflect.FileDescriptor
 
 const file_api_proto_certificate_proto_rawDesc = "" +
 	"\n" +
-	"\x1bapi/proto/certificate.proto\x12\x17quicbaas.certificate.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xdc\x01\n" +
+	"\x1bapi/proto/certificate.proto\x12\x17quicbaas.certificate.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x18qrdb/v1/permission.proto\"\xdc\x01\n" +
 	"\x12CertificateSubject\x12\x1f\n" +
 	"\vcommon_name\x18\x01 \x01(\tR\n" +
 	"commonName\x12\"\n" +
