@@ -77,6 +77,11 @@ type Lease struct {
 	// RevokedAt is the timestamp when the lease was revoked (nil if not revoked).
 	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
+	// ExpiryClaimedAt is when a reaper, on any node, claimed this lapsed
+	// lease's expiry (nil if unclaimed). A claimed lease is being destroyed:
+	// it cannot be renewed, and only the claiming reaper revokes it.
+	ExpiryClaimedAt *time.Time `json:"expiry_claimed_at,omitempty"`
+
 	// Metadata contains additional key-value data about this lease.
 	Metadata map[string]string `json:"metadata,omitempty"`
 }

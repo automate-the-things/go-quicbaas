@@ -138,6 +138,75 @@ func TestRenewRefusedWhileExpiryClaimed(t *testing.T) {
 	assert.True(t, IsLeaseRevoked(err), "got %v", err)
 }
 
+// TestRenewExpireCrossNodeRace runs one node's renewal against another node's
+// reaper over ONE shared store: the nodes share no leaseMu and no reapClaims,
+// only the store's compare-and-swap and the durable expiry claim. Each lease
+// ends one way only: renewed and never torn down, or torn down once, revoked,
+// and its renewal refused.
+func TestRenewExpireCrossNodeRace(t *testing.T) {
+	ctx := context.Background()
+	store := kvstore.NewMemory()
+	nodeA := newTestManagerOn(t, store, time.Hour)
+	nodeB := newTestManagerOn(t, store, time.Hour)
+
+	var hookMu sync.Mutex
+	hookRuns := make(map[string]int)
+	nodeB.SetExpireHook(func(_ context.Context, l *Lease) error {
+		hookMu.Lock()
+		hookRuns[l.LeaseID]++
+		hookMu.Unlock()
+		return nil
+	})
+
+	const iterations = 200
+	for i := 0; i < iterations; i++ {
+		id := "lease_race_" + strconv.Itoa(i)
+		ttl := 3 * time.Millisecond
+		lease := &Lease{LeaseID: id, SecretPath: "race/" + id, IssuedAt: time.Now(),
+			ExpiresAt: time.Now().Add(ttl), TTL: ttl, Renewable: true}
+		require.NoError(t, nodeA.storeLease(ctx, "test", lease))
+
+		var renewErr error
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			time.Sleep(time.Duration(i%7) * 500 * time.Microsecond)
+			_, renewErr = nodeA.RenewLease(ctx, id, time.Minute)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			time.Sleep(ttl)
+			_, _, _ = nodeB.ReapExpired(ctx)
+		}()
+		close(start)
+		wg.Wait()
+
+		// Settle: a lease the renewal did not keep alive has lapsed by now,
+		// and this reap takes it if the racing one did not.
+		time.Sleep(time.Until(lease.ExpiresAt) + time.Millisecond)
+		_, _, err := nodeB.ReapExpired(ctx)
+		require.NoError(t, err)
+
+		stored, err := nodeB.loadLease(ctx, "test", id)
+		require.NoError(t, err)
+		hookMu.Lock()
+		runs := hookRuns[id]
+		hookMu.Unlock()
+
+		if renewErr == nil {
+			require.Zerof(t, runs, "iteration %d: a renewed lease's material was torn down", i)
+			require.Nilf(t, stored.RevokedAt, "iteration %d: a renewed lease was revoked", i)
+		} else {
+			require.Equalf(t, 1, runs, "iteration %d: a lease whose renewal failed is torn down once (renew error %v)", i, renewErr)
+			require.NotNilf(t, stored.RevokedAt, "iteration %d: the torn-down lease is revoked", i)
+		}
+	}
+}
+
 // TestRevokeClaimedSkipsChangedLease: the destroy re-checks the stored lease;
 // a lease whose version moved since the claim is not revoked.
 func TestRevokeClaimedSkipsChangedLease(t *testing.T) {

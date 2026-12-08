@@ -139,15 +139,38 @@ type Manager struct {
 	expireHook ExpireHook
 
 	// leaseMu serializes every read-modify-write of a stored lease (renew,
-	// revoke, the reaper's expiry claim), standing in for the compare-and-swap
-	// the KV store does not offer.
+	// revoke, the reaper's expiry claim) within this process: the in-process
+	// fast path. Across nodes, which share the store but not leaseMu, each
+	// write is a compare-and-swap from the bytes it loaded when the store
+	// offers one (casStore), so a write that lost a race to another node
+	// fails and is re-decided rather than overwriting it. The reaper's claim
+	// is durable (Lease.ExpiryClaimedAt), so another node's renewal sees it.
 	leaseMu sync.Mutex
-	// reapClaims, guarded by leaseMu, maps a lease ID to the version the
-	// reaper observed when it claimed the lease's expiry. A claimed lease
-	// cannot be renewed, and the reaper destroys it only while the stored
-	// lease still carries that version.
-	reapClaims map[string]leaseVersion
+	// reapClaims, guarded by leaseMu, maps a lease ID to the claim the reaper
+	// wrote when it claimed the lease's expiry. A claimed lease cannot be
+	// renewed, and the reaper destroys it only while the stored lease still
+	// holds that claim.
+	reapClaims map[string]reapClaim
 }
+
+// reapClaim is the reaper's record of an expiry claim it wrote: the claimed
+// lease's version and the exact bytes it stored, the expected value of the
+// compare-and-swap that revokes it or takes the claim back off.
+type reapClaim struct {
+	version leaseVersion
+	raw     []byte
+}
+
+// casStore is the compare-and-swap a lease store may offer (*kvstore.Store
+// does). A nil expected means "absent"; a swap reports false when the stored
+// value no longer equals expected.
+type casStore interface {
+	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+}
+
+// leaseWriteAttempts bounds how often RenewLease and revokeLocked reload and
+// re-decide after losing a compare-and-swap to another node.
+const leaseWriteAttempts = 8
 
 // leaseVersion identifies one written state of a lease. Every renewal moves
 // ExpiresAt and RenewCount and every revocation sets RevokedAt, so two reads
@@ -156,10 +179,15 @@ type leaseVersion struct {
 	expiresAt  int64 // UnixNano: comparable across JSON round trips
 	renewCount int
 	revoked    bool
+	claimedAt  int64 // UnixNano of ExpiryClaimedAt, 0 when unclaimed
 }
 
 func versionOf(l *Lease) leaseVersion {
-	return leaseVersion{expiresAt: l.ExpiresAt.UnixNano(), renewCount: l.RenewCount, revoked: l.RevokedAt != nil}
+	v := leaseVersion{expiresAt: l.ExpiresAt.UnixNano(), renewCount: l.RenewCount, revoked: l.RevokedAt != nil}
+	if l.ExpiryClaimedAt != nil {
+		v.claimedAt = l.ExpiryClaimedAt.UnixNano()
+	}
+	return v
 }
 
 // claimExpiry claims the expiry of the lease the reaper observed in its
@@ -170,7 +198,10 @@ func (m *Manager) claimExpiry(ctx context.Context, op string, observed *Lease) (
 	m.leaseMu.Lock()
 	defer m.leaseMu.Unlock()
 
-	current, err := m.loadLease(ctx, op, observed.LeaseID)
+	if _, held := m.reapClaims[observed.LeaseID]; held {
+		return false, nil
+	}
+	current, raw, err := m.loadLeaseRaw(ctx, op, observed.LeaseID)
 	if err != nil {
 		if IsLeaseNotFound(err) {
 			return false, nil
@@ -181,11 +212,54 @@ func (m *Manager) claimExpiry(ctx context.Context, op string, observed *Lease) (
 		versionOf(current) != versionOf(observed) {
 		return false, nil
 	}
-	if m.reapClaims == nil {
-		m.reapClaims = make(map[string]leaseVersion)
+	// Claimed by a reaper elsewhere: leave it, unless that claim is so old
+	// its node is presumed gone and the lease would otherwise never be reaped.
+	if current.ExpiryClaimedAt != nil && time.Since(*current.ExpiryClaimedAt) < expiryClaimStaleAfter {
+		return false, nil
 	}
-	m.reapClaims[observed.LeaseID] = versionOf(current)
+
+	now := time.Now()
+	current.ExpiryClaimedAt = &now
+	next, swapped, err := m.writeLease(ctx, op, raw, current)
+	if err != nil || !swapped {
+		// Lost the swap: renewed, revoked or claimed on another node.
+		return false, err
+	}
+	if m.reapClaims == nil {
+		m.reapClaims = make(map[string]reapClaim)
+	}
+	m.reapClaims[observed.LeaseID] = reapClaim{version: versionOf(current), raw: next}
 	return true, nil
+}
+
+// expiryClaimStaleAfter is how long another node's expiry claim stands before
+// a reaper may take it over: the claiming node is presumed gone.
+const expiryClaimStaleAfter = 5 * time.Minute
+
+// unclaimExpiry takes the reaper's durable claim back off the stored lease,
+// through a compare-and-swap from the claimed bytes, so a lease whose expire
+// hook failed can be renewed or reaped again.
+func (m *Manager) unclaimExpiry(ctx context.Context, op, leaseID string) error {
+	m.leaseMu.Lock()
+	defer m.leaseMu.Unlock()
+
+	claim, ok := m.reapClaims[leaseID]
+	if !ok {
+		return nil
+	}
+	current, raw, err := m.loadLeaseRaw(ctx, op, leaseID)
+	if err != nil {
+		if IsLeaseNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if versionOf(current) != claim.version {
+		return nil
+	}
+	current.ExpiryClaimedAt = nil
+	_, _, err = m.writeLease(ctx, op, raw, current)
+	return err
 }
 
 // releaseExpiryClaim drops the reaper's claim on a lease.
@@ -202,7 +276,7 @@ func (m *Manager) revokeClaimed(ctx context.Context, op, leaseID string) (bool, 
 	m.leaseMu.Lock()
 	defer m.leaseMu.Unlock()
 
-	claimed, ok := m.reapClaims[leaseID]
+	claim, ok := m.reapClaims[leaseID]
 	if !ok {
 		return false, nil
 	}
@@ -213,12 +287,22 @@ func (m *Manager) revokeClaimed(ctx context.Context, op, leaseID string) (bool, 
 		}
 		return false, err
 	}
-	if versionOf(current) != claimed || current.State() != LeaseStateExpired {
+	if versionOf(current) != claim.version || current.State() != LeaseStateExpired {
 		return false, nil
 	}
-	if err := m.revokeLocked(ctx, op, leaseID, "expired"); err != nil {
+	// The version matched, so raw is the claimed state; the swap expects the
+	// exact bytes the claim wrote, and loses to any write since.
+	now := time.Now()
+	current.RevokedAt = &now
+	_, swapped, err := m.writeLease(ctx, op, claim.raw, current)
+	if err != nil {
+		m.metrics.leasesRevoked.With("error").Inc()
 		return false, err
 	}
+	if !swapped {
+		return false, nil
+	}
+	m.noteRevoked(leaseID, "expired")
 	return true, nil
 }
 
@@ -249,6 +333,9 @@ func (m *Manager) reapExpiredLease(ctx context.Context, observed *Lease) bool {
 	if hook != nil {
 		if err := hook(ctx, observed); err != nil {
 			m.logger.WithFields(fields(err)).Warn("Expire hook failed; lease kept for retry")
+			if uerr := m.unclaimExpiry(ctx, op, observed.LeaseID); uerr != nil {
+				m.logger.WithFields(fields(uerr)).Warn("Failed to release expiry claim")
+			}
 			return false
 		}
 	}
@@ -488,64 +575,79 @@ func (m *Manager) RenewLease(ctx context.Context, leaseID string, increment time
 	}
 
 	// The load, the checks and the store run under leaseMu, so a renewal
-	// cannot interleave with the reaper's expiry claim or its destroy.
+	// cannot interleave with this process's reaper. Across nodes the store is
+	// a compare-and-swap from the loaded bytes: a renewal that lost to another
+	// node's write (a durable expiry claim, a revocation, a renewal) reloads
+	// and re-runs its checks.
 	m.leaseMu.Lock()
 	defer m.leaseMu.Unlock()
 
-	lease, err := m.loadLease(ctx, "Manager.RenewLease", leaseID)
-	if err != nil {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, err
+	for attempt := 0; attempt < leaseWriteAttempts; attempt++ {
+		lease, raw, err := m.loadLeaseRaw(ctx, "Manager.RenewLease", leaseID)
+		if err != nil {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, err
+		}
+
+		// A reaper, here or on another node, has claimed this lease's
+		// expiry: it is being destroyed, and a renewal must not resurrect it.
+		_, claimed := m.reapClaims[leaseID]
+		if (claimed || lease.ExpiryClaimedAt != nil) && lease.RevokedAt == nil {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
+		}
+
+		// A RENEWAL IS AN AUTHORIZATION DECISION, so it answers in the same
+		// vocabulary Validate does rather than with one undifferentiated
+		// refusal: a caller must be able to tell "revoked, stop asking" from
+		// "expired, ask for a new grant" from "this grant was never renewable".
+		if lease.RevokedAt != nil {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, NewLeaseRevokedError("Manager.RenewLease", leaseID, *lease.RevokedAt)
+		}
+		if lease.State() == LeaseStateExpired {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
+		}
+		if !lease.CanRenew() {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, errors.Newf(errors.ErrNotAllowed, "Manager.RenewLease",
+				"lease cannot be renewed (renewable: %v, renew_count: %d/%d)",
+				lease.Renewable, lease.RenewCount, lease.MaxRenewals)
+		}
+
+		// Use original TTL if increment is 0
+		step := increment
+		if step == 0 {
+			step = lease.TTL
+		}
+
+		lease.ExpiresAt = time.Now().Add(step)
+		lease.RenewCount++
+
+		_, swapped, err := m.writeLease(ctx, "Manager.RenewLease", raw, lease)
+		if err != nil {
+			m.metrics.leasesRenewed.With("error").Inc()
+			return nil, err
+		}
+		if !swapped {
+			// Another node wrote the lease since the load: re-decide.
+			continue
+		}
+
+		m.metrics.leasesRenewed.With("success").Inc()
+
+		m.logger.WithFields(map[string]interface{}{
+			"lease_id":    leaseID,
+			"renew_count": lease.RenewCount,
+			"expires_at":  lease.ExpiresAt,
+		}).Info("Lease renewed")
+
+		return lease, nil
 	}
-
-	// The reaper has claimed this lease's expiry: it is being destroyed, and
-	// a renewal must not resurrect it.
-	if _, claimed := m.reapClaims[leaseID]; claimed && lease.RevokedAt == nil {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
-	}
-
-	// A RENEWAL IS AN AUTHORIZATION DECISION, so it answers in the same
-	// vocabulary Validate does rather than with one undifferentiated refusal: a
-	// caller must be able to tell "revoked, stop asking" from "expired, ask for
-	// a new grant" from "this grant was never renewable".
-	if lease.RevokedAt != nil {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, NewLeaseRevokedError("Manager.RenewLease", leaseID, *lease.RevokedAt)
-	}
-	if lease.State() == LeaseStateExpired {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, NewLeaseExpiredError("Manager.RenewLease", leaseID, lease.ExpiresAt)
-	}
-	if !lease.CanRenew() {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, errors.Newf(errors.ErrNotAllowed, "Manager.RenewLease",
-			"lease cannot be renewed (renewable: %v, renew_count: %d/%d)",
-			lease.Renewable, lease.RenewCount, lease.MaxRenewals)
-	}
-
-	// Use original TTL if increment is 0
-	if increment == 0 {
-		increment = lease.TTL
-	}
-
-	lease.ExpiresAt = time.Now().Add(increment)
-	lease.RenewCount++
-
-	if err := m.storeLease(ctx, "Manager.RenewLease", lease); err != nil {
-		m.metrics.leasesRenewed.With("error").Inc()
-		return nil, err
-	}
-
-	m.metrics.leasesRenewed.With("success").Inc()
-
-	m.logger.WithFields(map[string]interface{}{
-		"lease_id":    leaseID,
-		"renew_count": lease.RenewCount,
-		"expires_at":  lease.ExpiresAt,
-	}).Info("Lease renewed")
-
-	return lease, nil
+	m.metrics.leasesRenewed.With("error").Inc()
+	return nil, errors.Newf(errors.ErrConflict, "Manager.RenewLease",
+		"lease %s changed on another node during renewal; retry", leaseID)
 }
 
 // GetLease retrieves a lease by its ID, in whatever state it is in.
@@ -656,29 +758,45 @@ func (m *Manager) revoke(ctx context.Context, op, leaseID, kind string) error {
 
 // revokeLocked is revoke with leaseMu already held.
 func (m *Manager) revokeLocked(ctx context.Context, op, leaseID, kind string) error {
-	lease, err := m.loadLease(ctx, op, leaseID)
-	if err != nil {
-		if IsLeaseNotFound(err) {
-			// Nothing left to take away. A conclusion retried after the
-			// tombstone was purged must not be told the revocation failed.
+	for attempt := 0; attempt < leaseWriteAttempts; attempt++ {
+		lease, raw, err := m.loadLeaseRaw(ctx, op, leaseID)
+		if err != nil {
+			if IsLeaseNotFound(err) {
+				// Nothing left to take away. A conclusion retried after the
+				// tombstone was purged must not be told the revocation failed.
+				return nil
+			}
+			m.metrics.leasesRevoked.With("error").Inc()
+			return err
+		}
+
+		if lease.RevokedAt != nil {
 			return nil
 		}
-		m.metrics.leasesRevoked.With("error").Inc()
-		return err
-	}
 
-	if lease.RevokedAt != nil {
+		now := time.Now()
+		lease.RevokedAt = &now
+
+		_, swapped, err := m.writeLease(ctx, op, raw, lease)
+		if err != nil {
+			m.metrics.leasesRevoked.With("error").Inc()
+			return err
+		}
+		if !swapped {
+			// Another node wrote the lease since the load: re-decide.
+			continue
+		}
+
+		m.noteRevoked(leaseID, kind)
 		return nil
 	}
+	m.metrics.leasesRevoked.With("error").Inc()
+	return errors.Newf(errors.ErrConflict, op,
+		"lease %s changed on another node during revocation; retry", leaseID)
+}
 
-	now := time.Now()
-	lease.RevokedAt = &now
-
-	if err := m.storeLease(ctx, op, lease); err != nil {
-		m.metrics.leasesRevoked.With("error").Inc()
-		return err
-	}
-
+// noteRevoked records a revocation this manager wrote.
+func (m *Manager) noteRevoked(leaseID, kind string) {
 	m.metrics.leasesRevoked.With(kind).Inc()
 	m.metrics.activeLeasesCount.Dec()
 
@@ -686,8 +804,6 @@ func (m *Manager) revokeLocked(ctx context.Context, op, leaseID, kind string) er
 		"lease_id": leaseID,
 		"kind":     kind,
 	}).Info("Lease revoked")
-
-	return nil
 }
 
 // RevokePrefix revokes all leases matching the specified path prefix.
@@ -934,23 +1050,67 @@ func (m *Manager) storeLease(ctx context.Context, op string, lease *Lease) error
 // loadLease retrieves a lease record, reporting a typed not-found for an absent
 // one so callers can branch on the distinction.
 func (m *Manager) loadLease(ctx context.Context, op, leaseID string) (*Lease, error) {
+	lease, _, err := m.loadLeaseRaw(ctx, op, leaseID)
+	return lease, err
+}
+
+// loadLeaseRaw is loadLease that also returns the stored bytes, the expected
+// value of a later compare-and-swap.
+func (m *Manager) loadLeaseRaw(ctx context.Context, op, leaseID string) (*Lease, []byte, error) {
 	data, err := m.store.Get(ctx, leaseKey(leaseID))
 	if err != nil {
 		if errors.IsNotFound(err) {
-			return nil, NewLeaseNotFoundError(op, leaseID)
+			return nil, nil, NewLeaseNotFoundError(op, leaseID)
 		}
-		return nil, NewLeaseStoreError(op, "get", leaseID, err)
+		return nil, nil, NewLeaseStoreError(op, "get", leaseID, err)
 	}
 	if len(data) == 0 {
-		return nil, NewLeaseNotFoundError(op, leaseID)
+		return nil, nil, NewLeaseNotFoundError(op, leaseID)
 	}
 
 	lease := &Lease{}
 	if err := json.Unmarshal(data, lease); err != nil {
-		return nil, NewLeaseCorruptError(op, leaseID, err)
+		return nil, nil, NewLeaseCorruptError(op, leaseID, err)
 	}
 
-	return lease, nil
+	return lease, data, nil
+}
+
+// writeLease writes next over a stored lease the caller loaded as
+// expectedRaw. When the store offers a compare-and-swap it writes through
+// swapLease, and reports false if another node wrote the lease since the
+// load; otherwise it writes through storeLease, leaseMu (held by the caller)
+// serializing it. It returns the bytes written.
+func (m *Manager) writeLease(ctx context.Context, op string, expectedRaw []byte, next *Lease) ([]byte, bool, error) {
+	if _, ok := m.store.(casStore); ok {
+		return m.swapLease(ctx, op, expectedRaw, next)
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return nil, false, errors.Wrapf(err, errors.ErrInternal, op, "failed to marshal lease")
+	}
+	if err := m.store.Put(ctx, leaseKey(next.LeaseID), data); err != nil {
+		return nil, false, NewLeaseStoreError(op, "put", next.LeaseID, err)
+	}
+	return data, true, nil
+}
+
+// swapLease replaces the stored lease with next only while the store still
+// holds expectedRaw, and reports whether it did. It returns the bytes written.
+func (m *Manager) swapLease(ctx context.Context, op string, expectedRaw []byte, next *Lease) ([]byte, bool, error) {
+	cas, ok := m.store.(casStore)
+	if !ok {
+		return nil, false, errors.Newf(errors.ErrInternal, op, "lease store offers no compare-and-swap")
+	}
+	data, err := json.Marshal(next)
+	if err != nil {
+		return nil, false, errors.Wrapf(err, errors.ErrInternal, op, "failed to marshal lease")
+	}
+	swapped, err := cas.CompareAndSwap(ctx, leaseKey(next.LeaseID), expectedRaw, data)
+	if err != nil {
+		return nil, false, NewLeaseStoreError(op, "compare-and-swap", next.LeaseID, err)
+	}
+	return data, swapped, nil
 }
 
 // purgeLease removes a lease record outright. Only the reaper calls it, and
