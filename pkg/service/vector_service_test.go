@@ -1519,12 +1519,12 @@ func TestLoadNamespaces_PopulatesIndexFromStorage(t *testing.T) {
 		vs := svc.(*vectorService)
 
 		assert.ElementsMatch(t, []uint64{1, 2}, inserted)
-		assert.Equal(t, []string{"ns-a"}, *scanned)
+		assert.Equal(t, []string{"ns-a", "ns-a"}, *scanned, "the load walks storage twice: one walk inserts, one confirms the stored ID set")
 
 		index, err := vs.ensureIndex(tenantctx.WithSystem(context.Background()), "ns-a")
 		require.NoError(t, err)
 		assert.Same(t, mockIndex, index)
-		assert.Equal(t, []string{"ns-a"}, *scanned, "a cached index is not scanned again")
+		assert.Equal(t, []string{"ns-a", "ns-a"}, *scanned, "a cached index is not scanned again after the load's two walks")
 	})
 
 	t.Run("scan failure publishes no index", func(t *testing.T) {
