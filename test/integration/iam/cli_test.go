@@ -224,16 +224,21 @@ func (c *iamCLITestContext) seedTenantAdminSession(own bool) string {
 	})
 	require.NoError(t, err)
 
-	client, err := helpers.PIVMTLSClient(c.certPath, c.keyPath, "")
-	require.NoError(t, err, "tenant admin mTLS client")
-
+	// The session record is written by the system admin: every tenant-nested
+	// IAM write requires tenants:create, a cross-scope permission only a
+	// system-tenant identity holds, re-authorized in the URL's tenant through
+	// the tenant lift (go-quicbaas#2342). The record itself is the tenant
+	// admin's: its user, its session id and its bearer's hash.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	systemBearer, err := helpers.AuthSystemAdminContext(ctx, getRESTEndpointForCLI())
+	require.NoError(t, err, "system admin login")
+	client := helpers.NewHTTPClient(30 * time.Second)
 	url := fmt.Sprintf("%s/api/v1/tenants/%s/users/%s/sessions", getRESTEndpointForCLI(), c.tenantID, userID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Authorization", "Bearer "+systemBearer)
 
 	resp, err := client.Do(req)
 	require.NoError(t, err, "POST %s", url)
