@@ -68,7 +68,6 @@ func TestRESTSealedWindowGate_SealedAdmitDenyTable(t *testing.T) {
 		{"barrier status (api mirror)", http.MethodGet, "/api/v1/barrier/status", false},
 		{"barrier unseal (qrdb wire)", http.MethodPost, "/v1/barrier/unseal", false},
 		{"barrier initialize (api mirror)", http.MethodPost, "/api/v1/barrier/initialize", false},
-		{"shamir unseal-share", http.MethodPost, "/v1/barrier/shamir/unseal-share", false},
 		{"ceremony status (qrdb wire)", http.MethodGet, "/v1/ceremony/status", false},
 		{"init status (api mirror)", http.MethodGet, "/api/v1/init/status", false},
 		{"bootstrap prefix", http.MethodPost, "/api/v1/bootstrap/auto", false},

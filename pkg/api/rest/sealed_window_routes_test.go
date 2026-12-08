@@ -24,7 +24,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -59,7 +59,7 @@ func newRealSealedWindowRESTServer(t *testing.T) (*Server, *reachedHandler) {
 		return &service.BarrierStatusInfo{Sealed: true, Strategy: "shamir"}, nil
 	}})
 	s.SetSealedWindowGate(probe, &restCeremonyStateProbe{}, sealedwindow.RESTAllowlist())
-	h := &reachedHandler{next: qrdbsdk.NewSealedWindowHandler(nil, nil, nil, qrdbsdk.NewSealedWindowListenerProbe(probe, nil))}
+	h := &reachedHandler{next: qrdbserver.NewSealedWindowHandler(nil, nil, nil, qrdbserver.NewSealedWindowListenerProbe(probe, nil))}
 	s.SetSealedWindowHandler(h)
 	return s, h
 }

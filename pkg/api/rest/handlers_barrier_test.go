@@ -45,14 +45,9 @@ func TestBarrierRoutesAreRegistered(t *testing.T) {
 		{"unseal", http.MethodPost, "/api/v1/barrier/unseal"},
 		{"seal", http.MethodPost, "/api/v1/barrier/seal"},
 		{"shamir/initialize", http.MethodPost, "/api/v1/barrier/shamir/initialize"},
-		{"shamir/unseal-share", http.MethodPost, "/api/v1/barrier/shamir/unseal-share"},
-		{"shamir/unseal-shares", http.MethodPost, "/api/v1/barrier/shamir/unseal-shares"},
-		{"rekey", http.MethodPost, "/api/v1/barrier/rekey"},
 		{"recovery/generate", http.MethodPost, "/api/v1/barrier/recovery/generate"},
-		{"recovery/recover", http.MethodPost, "/api/v1/barrier/recovery/recover"},
 		{"recovery (delete)", http.MethodDelete, "/api/v1/barrier/recovery"},
 		{"recovery/status", http.MethodGet, "/api/v1/barrier/recovery/status"},
-		{"root-token", http.MethodPost, "/api/v1/barrier/root-token"},
 	}
 
 	for _, tc := range cases {

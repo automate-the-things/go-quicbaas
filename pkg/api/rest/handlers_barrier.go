@@ -66,7 +66,7 @@ type (
 	barrierUnsealRequest = qrdbtransport.BarrierUnsealRequest
 
 	// barrierShamirInitializeRequest is the JSON payload for
-	// POST /api/v1/barrier/shamir/initialize. Secret is base64 on the wire.
+	// POST /api/v1/barrier/shamir/initialize.
 	barrierShamirInitializeRequest = qrdbtransport.BarrierInitializeShamirRequest
 
 	// barrierRecoveryGenerateRequest is the JSON payload for

@@ -59,18 +59,22 @@ type enableEncryptionCapture struct {
 func (c *enableEncryptionCapture) service(t *testing.T) *fakeBarrierService {
 	t.Helper()
 	return &fakeBarrierService{
-		enableEncryptionFn: func(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
+		enableEncryptionFn: func(ctx context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 			c.called = true
 			c.tenantID = tenantID
 			c.opts = opts
 			if opts.Credentials.Secret != nil {
-				plain, err := opts.Credentials.Secret.Open()
+				plain, err := opts.Credentials.Secret.Open(ctx)
 				if err != nil {
 					t.Errorf("open the forwarded credential: %v", err)
 					return nil
 				}
 				defer plain.Destroy()
-				c.passphraseIsWire = plain.EqualTo(wirePassphrase)
+				ok, eqErr := plain.EqualTo(wirePassphrase)
+				if eqErr != nil {
+					t.Errorf("compare the forwarded credential: %v", eqErr)
+				}
+				c.passphraseIsWire = ok
 			}
 			return nil
 		},
@@ -147,10 +151,15 @@ func doWireReq(t *testing.T, h http.Handler, body string) *httptest.ResponseReco
 func newQRDBRESTClientOver(t *testing.T, h http.Handler) *qrdbrest.Transport {
 	t.Helper()
 
-	srv := httptest.NewServer(h)
+	// The qrdb REST transport sends unseal keys, init secrets and passphrases
+	// only over TLS, so the harness serves TLS and trusts its own test cert.
+	srv := httptest.NewTLSServer(h)
 	t.Cleanup(srv.Close)
 
-	tr, err := qrdbrest.New(qrdbtransport.WithAddress(srv.URL))
+	tr, err := qrdbrest.New(
+		qrdbtransport.WithAddress(srv.URL),
+		qrdbtransport.WithTLSConfig(srv.Client().Transport.(*http.Transport).TLSClientConfig),
+	)
 	if err != nil {
 		t.Fatalf("qrdbrest.New: %v", err)
 	}
