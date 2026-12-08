@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	kmsclient "github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -206,6 +208,7 @@ func TestEmbeddedKMS_UnwrapKey_ClientRequestReachesHandler(t *testing.T) {
 		Algorithm:         string(service.KeyAlgECDSAP384),
 		SourceKeyID:       "key-1",
 		SourceVersion:     4,
+		KeyAttributes:     &xkmssdk.KeyAttributes{Exportable: false},
 		Name:              "unwrapped",
 	}, kms.unwraps[0])
 }
