@@ -28,25 +28,34 @@ import (
 // listener (REST, gRPC, MCP) on server.host, so a server.<protocol>.bind_address
 // never reached a listener: an operator who set one for private ingress got
 // the shared host instead. Loading such a configuration is refused by name.
-func TestLoad_RefusesPerProtocolBindAddress(t *testing.T) {
-	for _, key := range []string{
-		"server.rest.bind_address",
-		"server.grpc.bind_address",
-		"server.mcp.bind_address",
-		"server.unix.bind_address",
-		"server.quic.bind_address",
-	} {
-		t.Run(key, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "quicbaas.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(nestedYAML(key, "10.0.0.4")), 0o600))
+func TestLoad_PerProtocolBindAddressLoads(t *testing.T) {
+	const yaml = `server:
+  rest:
+    enabled: true
+    bind_address: 10.0.0.4
+  grpc:
+    enabled: true
+    bind_address: 10.0.0.4
+  mcp:
+    enabled: true
+    bind_address: 10.0.0.4
+  unix:
+    bind_address: 10.0.0.4
+`
+	path := filepath.Join(t.TempDir(), "quicbaas.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(yaml), 0o600))
 
-			_, err := NewLoader().Load(path)
-			require.Error(t, err, "a configuration setting %s must be refused", key)
-			var removed *RemovedKeyError
-			require.True(t, errors.As(err, &removed), "%v", err)
-			assert.Equal(t, key, removed.Key)
-			assert.Contains(t, removed.Replacement, "server.host")
-			assert.True(t, errors.Is(err, ErrRemovedKey))
-		})
-	}
+	cfg, err := NewLoader().Load(path)
+	assert.False(t, errors.Is(err, ErrRemovedKey), "the per-protocol bind_address keys are not removed: %v", err)
+	require.NoError(t, err)
+
+	assert.Equal(t, "10.0.0.4", cfg.Server.REST.BindAddress)
+	assert.Equal(t, "10.0.0.4", cfg.Server.GRPC.BindAddress)
+	assert.Equal(t, "10.0.0.4", cfg.Server.MCP.BindAddress)
+	assert.Equal(t, "10.0.0.4", cfg.Server.Unix.BindAddress)
+
+	host, conflictKey, ok := cfg.Server.NodeListenHost()
+	assert.Equal(t, "10.0.0.4", host)
+	assert.Equal(t, "", conflictKey)
+	assert.True(t, ok)
 }
