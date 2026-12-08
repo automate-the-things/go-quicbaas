@@ -102,6 +102,12 @@ func TestRegisterSelfFinish_RefusesWhenCeremonyVerifiedAnotherCredential(t *test
 	u, roles := storedRegistrant(t, store)
 	assert.Empty(t, roles, "no role granted")
 	assert.Equal(t, "Existing", u.Name, "account not adopted")
+	assert.NotEmpty(t, u.ID, "the refused adoption removed the account")
+	// The refusal leaves the account and the tenant as they were.
+	tenants, err := handler.getTenantManager(context.Background())
+	require.NoError(t, err)
+	_, err = tenants.GetTenant(context.Background(), adoptionTenant)
+	assert.NoError(t, err, "the refused adoption removed the tenant")
 }
 
 // A ceremony that reports no credential ID adopts nothing.
@@ -117,6 +123,12 @@ func TestRegisterSelfFinish_RefusesAdoptionWithoutCeremonyID(t *testing.T) {
 	u, roles := storedRegistrant(t, store)
 	assert.Empty(t, roles, "no role granted")
 	assert.Equal(t, "Existing", u.Name, "account not adopted")
+	assert.NotEmpty(t, u.ID, "the refused adoption removed the account")
+	// The refusal leaves the account and the tenant as they were.
+	tenants, err := handler.getTenantManager(context.Background())
+	require.NoError(t, err)
+	_, err = tenants.GetTenant(context.Background(), adoptionTenant)
+	assert.NoError(t, err, "the refused adoption removed the tenant")
 }
 
 // A finish whose role grant fails removes the tenant it created, so a retry
