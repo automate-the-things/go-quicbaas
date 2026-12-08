@@ -498,14 +498,14 @@ func TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/BatchExecute"}
 	handler := func(context.Context, interface{}) (interface{}, error) { return "served", nil }
 
-	only := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "batch", scp: map[string]bool{"batch:execute": true}})
+	only := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "batch", scp: map[string]bool{"batch:execute": true}}, WithRBACAuthorizer(allowRBAC{}))
 	resp, err := only(ctxWithBearer("batch"), nil, info, handler)
 	require.NoError(t, err, "batch:execute alone must authorize BatchExecute")
 	assert.Equal(t, "served", resp)
 
 	without := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "kv", scp: map[string]bool{
 		"kv:read": true, "kv:write": true, "kv:delete": true,
-	}})
+	}}, WithRBACAuthorizer(allowRBAC{}))
 	_, err = without(ctxWithBearer("kv"), nil, info, handler)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a bearer without batch:execute must be refused")
 }
@@ -533,7 +533,7 @@ func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing
 
 			allowed := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
 				token: "tok", scp: map[string]bool{tc.perm: true}, tenant: "tenant-a",
-			})
+			}, WithRBACAuthorizer(allowRBAC{}))
 			resp, err := allowed(ctxWithBearer("tok"), nil, info, handler)
 			require.NoError(t, err, "%s must authorize %s for a tenant", tc.perm, tc.method)
 			assert.Equal(t, "served", resp)
@@ -542,7 +542,7 @@ func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing
 
 			denied := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
 				token: "tok", scp: map[string]bool{tc.other: true}, tenant: "tenant-a",
-			})
+			}, WithRBACAuthorizer(allowRBAC{}))
 			_, err = denied(ctxWithBearer("tok"), nil, info, handler)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err),
 				"a tenant bearer without %s must be refused %s", tc.perm, tc.method)
