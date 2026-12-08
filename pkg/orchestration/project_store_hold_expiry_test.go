@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,52 @@ func TestProjectStore_ExpiredPendingHoldIsClearedByTheStartupPass(t *testing.T) 
 	}
 	if err := f.store.Create(f.ctx, newTestProject("proj-new", settleTenant, "target")); err != nil {
 		t.Fatalf("Create a project named target after the pass: %v", err)
+	}
+}
+
+// failingHoldDeleter is a guarded delete that always fails, so every clear the
+// start-up pass attempts fails.
+type failingHoldDeleter struct{ calls int }
+
+func (d *failingHoldDeleter) CompareAndDelete(context.Context, string, []byte) (bool, error) {
+	d.calls++
+	return false, errProjectKVFailure
+}
+
+func TestProjectStore_ClearExpiredNameHoldsReportsEveryFailure(t *testing.T) {
+	f := newHoldExpiryFixture(t)
+	f.plantCrashedRename(t, "target")
+	f.plantCrashedRename(t, "target-two")
+	f.expire()
+	deleter := &failingHoldDeleter{}
+	f.store.deleter = deleter
+
+	cleared, err := f.store.ClearExpiredNameHolds(f.ctx)
+	if err == nil {
+		t.Fatalf("ClearExpiredNameHolds = %d, nil; want the failures reported", cleared)
+	}
+	if cleared != 0 {
+		t.Errorf("cleared = %d, want 0", cleared)
+	}
+	if deleter.calls != 2 {
+		t.Errorf("CompareAndDelete called %d times, want 2: the pass must try every expired hold", deleter.calls)
+	}
+	if !strings.Contains(err.Error(), "2 of 2") {
+		t.Errorf("error %q does not say 2 of 2 holds failed", err)
+	}
+	joined, ok := errors.Unwrap(err).(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("error %T does not wrap the joined failures", errors.Unwrap(err))
+	}
+	failures := joined.Unwrap()
+	if len(failures) != 2 {
+		t.Fatalf("joined %d failures, want 2", len(failures))
+	}
+	for i, failure := range failures {
+		var storeErr *ProjectStoreError
+		if !errors.As(failure, &storeErr) || !strings.Contains(storeErr.Message, errProjectKVFailure.Error()) {
+			t.Errorf("failure %d = %v; want a ProjectStoreError carrying the delete's error", i, failure)
+		}
 	}
 }
 
