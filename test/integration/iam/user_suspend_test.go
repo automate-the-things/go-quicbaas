@@ -42,8 +42,10 @@ func TestCLIUserSuspendRefused(t *testing.T) {
 	iamCLITenantAdmin(t, tenantID)
 
 	type userState struct {
-		ID        string `json:"id"`
-		Status    string `json:"status"`
+		ID string `json:"id"`
+		// The CLI prints the SDK user, whose status is the numeric
+		// iam.UserStatus enum, not a string.
+		Status    int    `json:"status"`
 		Lifecycle string `json:"lifecycle"`
 	}
 
