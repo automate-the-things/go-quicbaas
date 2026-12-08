@@ -3681,7 +3681,7 @@ type sessionEventSubscription struct {
 // end — the server finished the stream, or the caller cancelled ctx — rather
 // than a failure the subscriber must see.
 func streamEnded(ctx context.Context, err error) bool {
-	return ctx.Err() != nil || stderrors.Is(err, io.EOF)
+	return ctx.Err() != nil || stderrors.Is(err, io.EOF) || stderrors.Is(err, transport.ErrStreamClosed)
 }
 
 // fail delivers err as the subscription's last value, unless ctx ends first.
