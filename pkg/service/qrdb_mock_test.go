@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -41,6 +42,9 @@ type svcBoostMockTransport struct {
 	shardStateErr    error
 	addMemberErr     error
 	removeMemberErr  error
+	// scanByPrefix makes Scan return only the scanResult keys under the
+	// requested prefix, like the real store. Off by default.
+	scanByPrefix bool
 
 	// Key capture fields for verifying key construction in tests.
 	mu            sync.Mutex
@@ -89,6 +93,15 @@ func (t *svcBoostMockTransport) Scan(_ context.Context, prefix string, _ ...tran
 	t.mu.Unlock()
 	if t.scanErr != nil {
 		return nil, t.scanErr
+	}
+	if t.scanByPrefix {
+		filtered := make(map[string][]byte)
+		for k, v := range t.scanResult {
+			if strings.HasPrefix(k, prefix) {
+				filtered[k] = v
+			}
+		}
+		return filtered, nil
 	}
 	return t.scanResult, nil
 }
@@ -311,8 +324,6 @@ func (p *svcBoostMockQRDBProvider) capturedShardCalls() []uint64 {
 func (p *svcBoostMockQRDBProvider) Close() error {
 	return p.client.Close()
 }
-
-func (p *svcBoostMockQRDBProvider) IsEmbedded() bool { return true }
 
 // capturedPutKey returns the last key passed to the Put method.
 func (p *svcBoostMockQRDBProvider) capturedPutKey() string {
