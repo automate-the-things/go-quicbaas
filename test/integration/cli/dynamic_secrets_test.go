@@ -33,8 +33,10 @@ import (
 // documented refusal on every transport. The mint, resolve and revoke path on
 // a seal-enabled node is covered by pkg/server
 // TestDynamicSecretCredentials_SealEnabledNodeRegistersAndResolves. The
-// end-to-end generate/store/revoke and bad-config cases run over REST on the
-// seal-enabled node in test/integration/tenantbarrier/dynamic_secrets_test.go.
+// end-to-end generate/store/revoke and bad-config cases run through the CLI
+// on all five transports, and over REST, on the seal-enabled node in
+// test/integration/tenantbarrier (dynamic_secrets_cli_test.go,
+// dynamic_secrets_test.go).
 //
 // No generated secret value is ever logged by this file: none can be minted
 // on this cluster, and no assertion message names one.
