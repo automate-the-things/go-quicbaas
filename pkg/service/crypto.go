@@ -1460,6 +1460,24 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 		return nil, err
 	}
 
+	// The crypto manager verifies with the key's current version, so report
+	// that version and refuse a request that names another one.
+	keyVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
+	if err != nil {
+		t.metrics.hmacOperationsTotal.With(req.KeyID, "error").Inc()
+		t.metrics.errorsByType.With("verify_hmac_error").Inc()
+		if isKeyNotFound(err) {
+			return nil, keyOperationError(errors.ErrNotFound, "crypto.VerifyHMAC", "get key version", err)
+		}
+		return nil, WrapError(err, errors.ErrUnavailable, "crypto.VerifyHMAC", "key version unavailable")
+	}
+	if req.KeyVersion != 0 && req.KeyVersion != keyVersion {
+		t.metrics.hmacOperationsTotal.With(req.KeyID, "invalid").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, NewError(errors.ErrInvalidInput, "crypto.VerifyHMAC",
+			fmt.Sprintf("key version %d does not match the key's current version %d", req.KeyVersion, keyVersion))
+	}
+
 	// Default to SHA-256 if not specified
 	hashAlg := string(req.HashAlgorithm)
 	if hashAlg == "" {
@@ -1476,7 +1494,7 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 
 	resp := &VerifyHMACResponse{
 		KeyID:      req.KeyID,
-		KeyVersion: req.KeyVersion,
+		KeyVersion: keyVersion,
 		Valid:      valid,
 		Timestamp:  time.Now(),
 	}
