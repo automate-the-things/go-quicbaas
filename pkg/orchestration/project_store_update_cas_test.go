@@ -18,6 +18,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -434,7 +435,7 @@ func TestProjectStore_PendingNameHoldOfALandedRenameIsResolvedAndReleased(t *tes
 	if err := inner.Put(ctx, recordKey, data); err != nil {
 		t.Fatalf("write landed record: %v", err)
 	}
-	if err := inner.Put(ctx, crashedKey, []byte(pendingNameHold(project.ID, "crashed"))); err != nil {
+	if err := inner.Put(ctx, crashedKey, []byte(pendingNameHold(project.ID, "crashed", time.Now().Add(time.Hour)))); err != nil {
 		t.Fatalf("write pending hold: %v", err)
 	}
 
@@ -470,7 +471,7 @@ func TestProjectStore_PendingNameHoldOfAnUnlandedRenameIsNotFound(t *testing.T) 
 	if err != nil {
 		t.Fatalf("projectNameIndexKey: %v", err)
 	}
-	if err := inner.Put(ctx, pendingKey, []byte(pendingNameHold(project.ID, "in-flight"))); err != nil {
+	if err := inner.Put(ctx, pendingKey, []byte(pendingNameHold(project.ID, "in-flight", time.Now().Add(time.Hour)))); err != nil {
 		t.Fatalf("write pending hold: %v", err)
 	}
 	_, err = store.GetByName(ctx, settleTenant, pendingName)

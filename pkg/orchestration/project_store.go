@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -220,6 +221,9 @@ type projectStore struct {
 	// acquired after recordMu and never held while acquiring recordMu, so the
 	// two locks cannot deadlock.
 	nameMu keyedMutex
+
+	// now is the store's clock; tests advance it to expire a rename hold.
+	now func() time.Time
 }
 
 // Compile-time interface satisfaction check.
@@ -232,7 +236,7 @@ var _ ProjectStore = (*projectStore)(nil)
 // one. There is no second implementation to keep in sync.
 func NewProjectStore(kv interfaces.KVStore, opts ...StoreOption) ProjectStore {
 	cfg := newStoreConfig(opts...)
-	store := &projectStore{kv: kv, auditor: cfg.auditor}
+	store := &projectStore{kv: kv, auditor: cfg.auditor, now: time.Now}
 	// Asserted once: the capabilities are static properties of the injected
 	// store, so probing them per call would ask the same question forever.
 	if creator, ok := kv.(guardedCreator); ok {
@@ -477,13 +481,10 @@ func (s *projectStore) guarded() error {
 // on that predicate would kill a live rename about half the time it fired.
 //
 // The residue is therefore a crashed rename squatting its old name until
-// something with independent LIVENESS EVIDENCE clears it. That is the same
-// deferral the scheduler's firing mark already makes ("no prune horizon closes
-// that without a liveness signal proving no contender is still in flight"), and
-// it belongs to WP10's run-is-authority reaper: A RESERVATION WHOSE PROJECT IS
-// LIVE UNDER A DIFFERENT NAME, WITH NO CREATE OR RENAME IN FLIGHT, IS AN
-// INVARIANT VIOLATION AND IS WP10'S TO REAP. Stated here so WP10's implementer
-// finds the case from the code rather than from the plan.
+// something with independent liveness evidence clears it: a reservation whose
+// project is live under a different name, with no create or rename in flight,
+// is an invariant violation. No pass that clears it exists yet; until one
+// does, an operator can delete the name-index entry by hand.
 //
 // The cost, stated because it is real: one name per crashed rename is refused
 // until reaped. Bounded, visible — the caller gets a typed conflict naming the
@@ -496,9 +497,11 @@ func (s *projectStore) guarded() error {
 // with a guarded swap only after its record swap lands. A crash between the
 // two leaves a pending hold. When the record already carries the name, the
 // hold resolves itself: GetByName answers it, and the next rename or delete
-// releases it. When the swap never landed, the pending hold squats the name —
-// refused to every other project and to further renames of this one — until
-// WP10's reaper clears it, the same bounded cost as the residue above.
+// releases it. When the swap never landed, the pending hold carries an expiry
+// (renameHoldTTL): until it passes, the hold refuses the name to every other
+// project and to further renames of this one; once it passes, the next rename
+// or create of the name clears it, and the start-up pass
+// ClearExpiredNameHolds clears it at boot.
 //
 // hold is the value to write: the bare project ID for create, a pending hold
 // for rename. It returns two answers. reserved reports that nameKey now names
@@ -525,6 +528,26 @@ func (s *projectStore) reserveName(ctx context.Context, nameKey string, project 
 	}
 	if holder == "" {
 		return false, false, nil
+	}
+	expired, err := s.expiredHold(ctx, project.TenantID, project.Name, raw)
+	if err != nil {
+		return false, false, err
+	}
+	if expired {
+		// A rename crashed before its swap landed and its hold has expired:
+		// clear exactly that hold and claim the name, both halves guarded.
+		removed, err := s.deleter.CompareAndDelete(ctx, nameKey, []byte(raw))
+		if err != nil {
+			return false, false, &ProjectStoreError{Message: "failed to clear an expired project name hold: " + err.Error()}
+		}
+		if !removed {
+			return false, false, nil
+		}
+		claimed, err = s.creator.PutIfAbsent(ctx, nameKey, []byte(hold))
+		if err != nil {
+			return false, false, &ProjectStoreError{Message: "failed to reserve project name: " + err.Error()}
+		}
+		return claimed, claimed, nil
 	}
 	if holder == project.ID {
 		if raw != project.ID {
@@ -579,6 +602,114 @@ func (s *projectStore) reservationAbandoned(ctx context.Context, tenantID, holde
 		return false, &ProjectStoreError{Message: "failed to probe a project name holder: " + err.Error()}
 	}
 	return !exists, nil
+}
+
+// expiredHold reports whether raw, the value at the name key of name in
+// tenantID, is a rename's pending hold that may be cleared: its expiry has
+// passed and its rename never landed, meaning the holder's record is gone or
+// does not carry the name. A hold whose record already carries the name is a
+// landed rename's residue and stays; resolving it is the rename's own commit.
+func (s *projectStore) expiredHold(ctx context.Context, tenantID, name, raw string) (bool, error) {
+	holderID, pending, expiresAt := nameHolder(raw)
+	if !pending || s.now().Before(expiresAt) {
+		return false, nil
+	}
+	recordKey, keyErr := projectRecordKey(tenantID, holderID)
+	if keyErr != nil {
+		// The hold names a value that is not even a legal key segment, so no
+		// record can carry the name for it.
+		return true, nil
+	}
+	holder, err := s.load(ctx, recordKey, tenantID, holderID)
+	if err != nil {
+		var notFound *ProjectStoreNotFoundError
+		if errors.As(err, &notFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	return holder.Name != name, nil
+}
+
+// ClearExpiredNameHolds is the start-up pass over the name index: it clears
+// every expired pending rename hold whose rename never landed, and returns how
+// many it removed. Each removal is a guarded delete of the exact hold it
+// re-read under the tenant's name lock, so it never removes a hold a live
+// rename has replaced, nor one whose expiry has not passed.
+func (s *projectStore) ClearExpiredNameHolds(ctx context.Context) (int, error) {
+	if s.deleter == nil {
+		return 0, &ProjectStoreError{Message: "clearing expired name holds requires a guarded delete"}
+	}
+
+	type candidate struct{ key, raw string }
+	var candidates []candidate
+	now := s.now()
+	err := s.kv.Scan(ctx, projectNameKeyspace, func(key string, value []byte) error {
+		raw := string(value)
+		if _, pending, expiresAt := nameHolder(raw); pending && !now.Before(expiresAt) {
+			candidates = append(candidates, candidate{key: key, raw: raw})
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, &ProjectStoreError{Message: "failed to scan the project name index: " + err.Error()}
+	}
+
+	cleared := 0
+	var firstErr error
+	for _, c := range candidates {
+		removed, err := s.clearExpiredNameHold(ctx, c.key, c.raw)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if removed {
+			cleared++
+		}
+	}
+	return cleared, firstErr
+}
+
+// clearExpiredNameHold clears one start-up pass candidate under its tenant's
+// name lock, provided the key still holds raw and raw is still an expired
+// hold of a rename that never landed.
+func (s *projectStore) clearExpiredNameHold(ctx context.Context, key, raw string) (bool, error) {
+	rest := strings.TrimPrefix(key, projectNameKeyspace)
+	sep := keySeparator + "name" + keySeparator
+	idx := strings.Index(rest, sep)
+	if idx <= 0 {
+		return false, nil
+	}
+	tenantID, name := rest[:idx], rest[idx+len(sep):]
+	if rebuilt, keyErr := projectNameIndexKey(tenantID, name); keyErr != nil || rebuilt != key {
+		return false, nil
+	}
+	scope, err := projectNameScope(tenantID)
+	if err != nil {
+		return false, nil
+	}
+
+	unlock := s.nameMu.lock(scope)
+	defer unlock()
+
+	_, current, err := s.nameOwner(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if current != raw {
+		return false, nil
+	}
+	expired, err := s.expiredHold(ctx, tenantID, name, raw)
+	if err != nil || !expired {
+		return false, err
+	}
+	removed, err := s.deleter.CompareAndDelete(ctx, key, []byte(raw))
+	if err != nil {
+		return false, &ProjectStoreError{Message: "failed to clear an expired project name hold: " + err.Error()}
+	}
+	return removed, nil
 }
 
 // releaseNameReservation gives back a reservation this caller made, and returns
@@ -712,33 +843,51 @@ func (s *projectStore) nameOwner(ctx context.Context, nameKey string) (holder, r
 		return "", "", &ProjectStoreError{Message: "failed to read project name index: " + err.Error()}
 	}
 	raw = string(data)
-	holder, _ = nameHolder(raw)
+	holder, _, _ = nameHolder(raw)
 	return holder, raw, nil
 }
 
 // renameHoldMarker marks a name-index value as a rename's pending hold.
 const renameHoldMarker = "renaming"
 
+// renameHoldTTL bounds a rename's pending hold. A rename's record swap is one
+// guarded write made right after the hold is taken, so a hold older than this
+// belongs to a rename that crashed before its swap landed.
+const renameHoldTTL = 2 * time.Minute
+
 // pendingNameHold is the name-index value a rename writes before its record
-// swap lands: projectID/renaming/token, unique to the call. A project ID can
+// swap lands: projectID/renaming/expiry/token, unique to the call. The hold
+// carries its own expiry (UnixNano, base 10); once it passes, the hold is a
+// crashed rename's and may be cleared (expiredHold). A project ID can
 // never contain keySeparator (validateKeySegment), so no committed entry is
 // ever equal to a pending hold, and a guarded delete of the hold can remove
 // only the entry this call wrote — never another writer's committed entry
 // for the same project.
-func pendingNameHold(projectID, token string) string {
-	return projectID + keySeparator + renameHoldMarker + keySeparator + token
+func pendingNameHold(projectID, token string, expiresAt time.Time) string {
+	return projectID + keySeparator + renameHoldMarker + keySeparator +
+		strconv.FormatInt(expiresAt.UnixNano(), 10) + keySeparator + token
 }
 
 // nameHolder reads a name-index value: the project ID it names, and whether
-// it is a rename's pending hold rather than a committed entry. Only the exact
-// pendingNameHold shape is a pending hold; any other value is returned whole,
-// so a corrupt value still fails key validation where it is used.
-func nameHolder(value string) (projectID string, pending bool) {
+// it is a rename's pending hold rather than a committed entry, and when the
+// hold expires. Only the exact pendingNameHold shape is a pending hold, with
+// the expiry it carries; the legacy projectID/renaming/token shape written
+// before holds carried an expiry is a pending hold with the zero time, so it
+// is already expired. Any other value is returned whole, so a corrupt value
+// still fails key validation where it is used.
+func nameHolder(value string) (projectID string, pending bool, expiresAt time.Time) {
 	parts := strings.Split(value, keySeparator)
-	if len(parts) == 3 && parts[0] != "" && parts[1] == renameHoldMarker && parts[2] != "" {
-		return parts[0], true
+	switch {
+	case len(parts) == 4 && parts[0] != "" && parts[1] == renameHoldMarker && parts[3] != "":
+		nanos, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil {
+			return value, false, time.Time{}
+		}
+		return parts[0], true, time.Unix(0, nanos)
+	case len(parts) == 3 && parts[0] != "" && parts[1] == renameHoldMarker && parts[2] != "":
+		return parts[0], true, time.Time{}
 	}
-	return value, false
+	return value, false, time.Time{}
 }
 
 // newRenameToken returns a random token that makes one rename's pending hold
@@ -913,7 +1062,7 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	if err != nil {
 		return false, &ProjectStoreError{Message: "failed to make a rename token: " + err.Error()}
 	}
-	hold := pendingNameHold(project.ID, token)
+	hold := pendingNameHold(project.ID, token, s.now().Add(renameHoldTTL))
 
 	unlockName := s.nameMu.lock(nameScope)
 	defer unlockName()
