@@ -39,6 +39,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	qrdbgrpc "github.com/jeremyhahn/go-qrdb/sdk/go/transport/grpc"
 	qrdbunix "github.com/jeremyhahn/go-qrdb/sdk/go/transport/unix"
@@ -118,7 +119,7 @@ func startSealServer(t *testing.T, backend qrdbsdk.PINBackend) (*sealRecorder, m
 		grpc.Creds(credentials.NewTLS(serverTLS)),
 		grpc.ChainUnaryInterceptor(UnaryBarrierSealSOPINInterceptor(backend)),
 	)
-	qrdbsdk.RegisterGRPCService(gs, nil, nil, qrdbsdk.WithRegisterBarrierService(recorder))
+	qrdbserver.RegisterGRPCService(gs, nil, nil, qrdbserver.WithRegisterBarrierService(recorder))
 
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -297,15 +298,15 @@ func TestUnaryBarrierSealSOPINInterceptor_Direct(t *testing.T) {
 	})
 }
 
-// BarrierRekey and BarrierRecoveryGenerate need the SO PIN as seal does:
+// BarrierRekeyStart and BarrierRecoveryGenerate need the SO PIN as seal does:
 // the qrdb.v1 registration has no PIN backend, so the interceptor is their
 // only gate on the gRPC and Unix transports (go-quicbaas #2488).
-func TestUnaryBarrierSealSOPINInterceptor_RekeyAndRecoveryGenerate(t *testing.T) {
+func TestUnaryBarrierSealSOPINInterceptor_RekeyStartAndRecoveryGenerate(t *testing.T) {
 	interceptor := UnaryBarrierSealSOPINInterceptor(sealPINBackend(t, testSealSOPIN))
 	missing := status.Code(ToGRPCError(&dberrors.QBError{Code: dberrors.ErrForbidden, Op: "barrier.Seal", Err: qrdbsdk.ErrSOPINRequired}))
 
 	for _, method := range []string{
-		"/qrdb.v1.QRDBService/BarrierRekey",
+		"/qrdb.v1.QRDBService/BarrierRekeyStart",
 		"/qrdb.v1.QRDBService/BarrierRecoveryGenerate",
 	} {
 		info := &grpc.UnaryServerInfo{FullMethod: method}

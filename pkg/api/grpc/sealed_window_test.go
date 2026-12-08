@@ -23,7 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
@@ -81,7 +81,7 @@ func newSealedAuthzChain(
 ) *sealedAuthzChain {
 	bypass := sealedwindow.NewAuthBypass(probe, operational, sink)
 	return &sealedAuthzChain{
-		sealed: qrdbsdk.SealedWindowUnaryInterceptor(probe, sealedwindow.GRPCFullMethodAllowlist()),
+		sealed: qrdbserver.SealedWindowUnaryInterceptor(probe, sealedwindow.GRPCFullMethodAllowlist()),
 		authz:  UnaryAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass)),
 	}
 }

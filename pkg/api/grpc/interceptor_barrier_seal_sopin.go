@@ -33,26 +33,26 @@ import (
 const qrdbBarrierSealMethod = "/qrdb.v1.QRDBService/BarrierSeal"
 
 // qrdbSOPINGuardedMethods are the qrdb.v1 barrier RPCs that need the
-// Security Officer PIN: seal, rekey and recovery-key generation, the same
-// operations the BarrierService facade gates on it.
+// Security Officer PIN: seal, the rekey round start (BarrierRekeyStart) and
+// recovery-key generation, the same operations the BarrierService facade gates on it.
 var qrdbSOPINGuardedMethods = map[string]struct{}{
 	qrdbBarrierSealMethod:                          {},
-	"/qrdb.v1.QRDBService/BarrierRekey":            {},
+	"/qrdb.v1.QRDBService/BarrierRekeyStart":       {},
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {},
 }
 
 // soPINRequest is satisfied by the qrdb.v1 BarrierSealRequest,
-// BarrierRekeyRequest and BarrierRecoveryGenerateRequest messages, which
+// BarrierRekeyStartRequest and BarrierRecoveryGenerateRequest messages, which
 // carry the SO PIN in their so_pin field.
 type soPINRequest interface {
 	GetSoPin() string
 }
 
 // UnaryBarrierSealSOPINInterceptor gates the canonical qrdb.v1 BarrierSeal,
-// BarrierRekey and BarrierRecoveryGenerate on the Security Officer PIN. The
-// qrdb.v1 registration takes no PIN backend through the qrdb SDK, so without
-// this guard gRPC and Unix callers could seal, rekey or generate recovery
-// keys without the PIN REST and MCP require.
+// BarrierRekeyStart (the rekey round start) and BarrierRecoveryGenerate on
+// the Security Officer PIN. The qrdb.v1 registration takes no PIN backend
+// through the qrdb SDK, so without this guard gRPC and Unix callers could
+// seal, start a rekey round or generate recovery keys without the PIN REST and MCP require.
 //
 // The PIN is read from the x-qrdb-so-pin metadata entry the SDK clients
 // send, falling back to the request's so_pin field, and is verified through

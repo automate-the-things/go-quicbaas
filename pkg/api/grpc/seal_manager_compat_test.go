@@ -50,32 +50,18 @@ func TestNoopSealManager_LifecycleOps(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, init)
 
-	unseal, err := mgr.Unseal(ctx, []byte("share"))
-	require.NoError(t, err)
-	um, ok := unseal.(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, true, um["sealed"])
-
 	require.NoError(t, mgr.Seal(ctx))
-
-	rekey, err := mgr.Rekey(ctx, 2, 3)
-	require.NoError(t, err)
-	assert.Nil(t, rekey)
 }
 
 func TestNoopSealManager_RecoveryAndRootToken(t *testing.T) {
 	mgr := &noopSealManager{}
 	ctx := context.Background()
 
-	keys, err := mgr.GenerateRecoveryKeys(ctx, 2, 3)
+	keys, err := mgr.GenerateRecoveryKeys(ctx, 2)
 	require.NoError(t, err)
 	assert.Nil(t, keys)
 
 	require.NoError(t, mgr.DeleteRecoveryKeys(ctx))
-
-	token, err := mgr.GenerateRootToken(ctx, "nonce", [][]byte{[]byte("k")})
-	require.NoError(t, err)
-	assert.Empty(t, token)
 
 	require.NoError(t, mgr.RotateRootKey(ctx))
 	require.NoError(t, mgr.Close())

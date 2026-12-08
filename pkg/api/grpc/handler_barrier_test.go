@@ -672,13 +672,16 @@ func TestBarrierEnableEncryption_NonUTF8PassphraseReachesServiceIntact(t *testin
 	var matched bool
 	mock := &mockBarrierService{
 		enableEncryptionFn: func(_ context.Context, _ string, opts qrdbsdk.MigrationOptions) error {
-			plain, err := opts.Credentials.Secret.Open()
+			plain, err := opts.Credentials.Secret.Open(context.Background())
 			if err != nil {
 				t.Errorf("open the forwarded credential: %v", err)
 				return nil
 			}
 			defer plain.Destroy()
-			matched = plain.EqualTo(nonUTF8Credential)
+			matched, err = plain.EqualTo(nonUTF8Credential)
+			if err != nil {
+				t.Errorf("compare the forwarded credential: %v", err)
+			}
 			return nil
 		},
 	}
