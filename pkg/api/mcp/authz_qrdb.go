@@ -355,6 +355,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_scheduler_job_history": {"scheduler", "history"},
 	"quicbaas_scheduler_status":      {"scheduler", "status"},
 
+	"quicbaas_scheduler_list_remote_runs":    {"scheduler", "read"},
+	"quicbaas_scheduler_complete_remote_run": {"scheduler", "trigger"},
+
 	// Workload placement carries its own "placement" family (qrdb owns
 	// "scheduler"), with the same read / place / manage split as the gRPC
 	// and REST tables.
@@ -738,10 +741,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_vector_rebuild_index":      {"vector", "rebuild_index"},
 
 	// Embedding -> embedding. qrdb registers embedding:embed (write) and
-	// embedding:list_models (read); the REST surface
-	// (pkg/api/rest/authz_pep_mapping.go "/api/v1/embedding") assigns exactly
-	// those two verbs, and provider inspection / default selection are reads of
-	// the provider inventory.
+	// embedding:list_models (read). The cache flush and default-provider tools
+	// change state every tenant shares, so they require admin:capabilities
+	// like their REST and gRPC siblings (#3104); the rest keep embed (generate,
+	// batch) or list_models (provider inspection, cache stats).
 	"quicbaas_embedding_generate":       {"embedding", "embed"},
 	"quicbaas_embedding_batch":          {"embedding", "embed"},
 	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
