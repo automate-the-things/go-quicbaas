@@ -6151,7 +6151,7 @@ DEVCONTAINER_COMPOSE = TOOLCHAIN_IMAGE='$(TOOLCHAIN_IMAGE)' \
 # the gomodauth secret (the included integration compose file's).
 DEVCONTAINER_DOCKER_BUILD = DOCKER_BUILDKIT=1 $(DOCKER) build -f $(DEVCONTAINER_DIR)/Dockerfile \
 	--build-arg GO_VERSION='$(GO_VERSION)' --build-arg GO_IMAGE_DIGEST='$(GO_IMAGE_DIGEST)' \
-	--build-arg GO_BUILD_PROXY="$${DEVCACHE_GOPROXY:-}" \
+	$${DEVCACHE_GOPROXY:+--secret id=gobuildproxy,env=DEVCACHE_GOPROXY} \
 	--secret id=gomodauth,src='$(GOMODAUTH_ENV)'
 # Builds the named compose services with the module credentials staged for the
 # build only, unless CI handed them over in MODULE_ENV_FILE. A docker without

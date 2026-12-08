@@ -7,8 +7,8 @@ ARG GO_IMAGE_DIGEST
 
 FROM golang:${GO_VERSION}-trixie@${GO_IMAGE_DIGEST} AS base
 
-# GO_BUILD_PROXY: the caller's module cache.
-ARG GO_BUILD_PROXY
+# The caller's module cache comes in as the BuildKit secret gobuildproxy,
+# never an ARG: an ARG value is recorded in the image history.
 
 ENV GOTOOLCHAIN=local \
     GOPATH=/opt/go \
@@ -32,17 +32,16 @@ COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum sdk/go/
 
 # Private modules resolve through the gomodauth secret from `make stage-gomodauth`; the token never reaches a layer.
-RUN --mount=type=secret,id=gomodauth \
+RUN --mount=type=secret,id=gomodauth --mount=type=secret,id=gobuildproxy \
     set -eu; \
     if [ -f /run/secrets/gomodauth ]; then set -a; . /run/secrets/gomodauth; set +a; fi; \
-    GOPROXY="${GO_BUILD_PROXY:+${GO_BUILD_PROXY%/}|}https://proxy.golang.org"; export GOPROXY; \
+    cache="$(cat /run/secrets/gobuildproxy 2>/dev/null || true)"; \
+    GOPROXY="${cache:+${cache%/}|}https://proxy.golang.org"; export GOPROXY; \
     go mod download; \
     (cd sdk/go && go mod download); \
     chmod -R a+rX /opt/go
 
 FROM base AS tools
-
-ARG GO_BUILD_PROXY
 
 # The tools build in their own module cache, apart from the project's.
 ENV GOMODCACHE=/tmp/tools-mod GOBIN=/opt/tools/bin GOFLAGS= CGO_ENABLED=0
@@ -56,11 +55,12 @@ RUN set -eux; \
 
 COPY pkg/version/toolchain.mk /tmp/toolchain.mk
 
-RUN set -eu; \
+RUN --mount=type=secret,id=gobuildproxy set -eu; \
     pin() { v="$(sed -n "s/^$1 := //p" /tmp/toolchain.mk)"; \
         [ -n "$v" ] || { echo "$1 missing from pkg/version/toolchain.mk" >&2; exit 1; }; \
         printf '%s' "$v"; }; \
-    GOPROXY="${GO_BUILD_PROXY:+${GO_BUILD_PROXY%/}|}https://proxy.golang.org"; export GOPROXY; \
+    cache="$(cat /run/secrets/gobuildproxy 2>/dev/null || true)"; \
+    GOPROXY="${cache:+${cache%/}|}https://proxy.golang.org"; export GOPROXY; \
     go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(pin GOLANGCI_VERSION)"; \
     go install "golang.org/x/vuln/cmd/govulncheck@$(pin GOVULNCHECK_VERSION)"; \
     go install "github.com/rhysd/actionlint/cmd/actionlint@$(pin ACTIONLINT_VERSION)"; \
