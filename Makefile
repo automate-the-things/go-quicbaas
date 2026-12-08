@@ -1534,6 +1534,7 @@ check-feature-map: ## Fail if an integration test belongs to no feature or a fea
 check-ci-image-cache: ## Prove ci-image-cache.sh v5's ghcr.io pull/publish and forge paths against stub make, docker and curl
 	@bash scripts/ci-image-cache_test.sh
 	@bash scripts/devcontainer-build_test.sh
+	@bash scripts/push-worker-image_test.sh
 	@bash scripts/reap-stale-ci-stacks_test.sh
 	@bash scripts/ci-buildx-builder_test.sh
 
