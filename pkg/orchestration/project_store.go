@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -663,21 +664,25 @@ func (s *projectStore) ClearExpiredNameHolds(ctx context.Context) (int, error) {
 		return 0, &ProjectStoreError{Message: "failed to scan the project name index: " + err.Error()}
 	}
 
+	// Every candidate is tried, and every failure is kept: one bad hold must
+	// neither stop the pass nor hide the others' failures.
 	cleared := 0
-	var firstErr error
+	var failures []error
 	for _, c := range candidates {
 		removed, err := s.clearExpiredNameHold(ctx, c.key, c.raw)
 		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
+			failures = append(failures, err)
 			continue
 		}
 		if removed {
 			cleared++
 		}
 	}
-	return cleared, firstErr
+	if len(failures) > 0 {
+		return cleared, fmt.Errorf("%d of %d expired project name holds could not be cleared: %w",
+			len(failures), len(candidates), errors.Join(failures...))
+	}
+	return cleared, nil
 }
 
 // clearExpiredNameHold clears one start-up pass candidate under its tenant's
@@ -696,7 +701,7 @@ func (s *projectStore) clearExpiredNameHold(ctx context.Context, key, raw string
 	}
 	scope, err := projectNameScope(tenantID)
 	if err != nil {
-		return false, nil
+		return false, &ProjectStoreError{Message: "failed to scope the expired project name hold " + key + ": " + err.Error()}
 	}
 
 	unlock := s.nameMu.lock(scope)
@@ -883,8 +888,7 @@ func pendingNameHold(projectID, token string, expiresAt time.Time) string {
 // still fails key validation where it is used.
 func nameHolder(value string) (projectID string, pending bool, expiresAt time.Time) {
 	parts := strings.Split(value, keySeparator)
-	switch {
-	case len(parts) == 4 && parts[0] != "" && parts[1] == renameHoldMarker && parts[3] != "":
+	if len(parts) == 4 && parts[0] != "" && parts[1] == renameHoldMarker && parts[3] != "" {
 		nanos, err := strconv.ParseInt(parts[2], 10, 64)
 		if err != nil {
 			return value, false, time.Time{}

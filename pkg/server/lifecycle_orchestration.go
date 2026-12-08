@@ -298,7 +298,9 @@ func (s *Server) startOrchestration() error {
 			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
 			cancelClear()
 			if clearErr != nil {
-				s.logger.Warn("Expired project name holds could not be cleared at startup; the next rename or create of each name clears it: " + clearErr.Error())
+				// The error names how many expired holds failed out of how many
+				// were found; every failure is joined into it.
+				s.logger.Warn("Cleared " + strconv.Itoa(cleared) + " expired project name holds at startup; the rest could not be cleared and the next rename or create of each name clears it: " + clearErr.Error())
 			} else if cleared > 0 {
 				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
 			}
