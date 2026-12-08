@@ -10,7 +10,7 @@ DELETE /api/v1/backups/{id} permission backup:delete
 DELETE /api/v1/barrier/recovery permission seal:generate_recovery
 DELETE /api/v1/cluster/migrate/ permission admin:drain
 DELETE /api/v1/cluster/nodes/{nodeId} permission admin:remove_member
-DELETE /api/v1/embedding/cache permission embedding:embed
+DELETE /api/v1/embedding/cache permission admin:capabilities
 DELETE /api/v1/entities/{type}/{id} permission kv:delete
 DELETE /api/v1/iam/audit permission audit_events:delete
 DELETE /api/v1/iam/sessions permission users:update
@@ -633,8 +633,8 @@ PUT /api/v1/attestation/endorsements/{name} permission attestation:provision
 PUT /api/v1/attestation/reference-values/{name} permission attestation:provision
 PUT /api/v1/cache/config permission admin:capabilities
 PUT /api/v1/cluster/nodes/{nodeId}/replace permission admin:add_member
-PUT /api/v1/embedding/providers/default permission embedding:list_models
-PUT /api/v1/embedding/providers/{name}/status permission embedding:list_models
+PUT /api/v1/embedding/providers/default permission admin:capabilities
+PUT /api/v1/embedding/providers/{name}/status permission admin:capabilities
 PUT /api/v1/entities/{type}/{id} permission kv:put
 PUT /api/v1/fleet/placements/{name} permission placement:manage
 PUT /api/v1/kms/deks/* permission keys:create
@@ -685,3 +685,5 @@ POST /api/v1/scheduler/placements permission placement:place
 GET /api/v1/scheduler/placements permission placement:read
 GET /api/v1/scheduler/placements/{id} permission placement:read
 DELETE /api/v1/scheduler/placements/{id} permission placement:place
+GET /api/v1/scheduler/remote-runs permission scheduler:read
+POST /api/v1/scheduler/remote-runs/complete permission scheduler:trigger

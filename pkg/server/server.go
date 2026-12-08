@@ -36,6 +36,7 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 	dane "github.com/jeremyhahn/go-xkms/sdk/go/dane"
+	xkmsspiffe "github.com/jeremyhahn/go-xkms/sdk/go/spiffe"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
 	grpcapi "github.com/jeremyhahn/go-quicbaas/pkg/api/grpc"
@@ -60,6 +61,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration/prompts"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/rag"
+	"github.com/jeremyhahn/go-quicbaas/pkg/sdlc/workerimage"
 	"github.com/jeremyhahn/go-quicbaas/pkg/secrets"
 	"github.com/jeremyhahn/go-quicbaas/pkg/server/devcluster"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -104,6 +106,11 @@ type serverOptions struct {
 	// attestation with continuous re-attestation and quarantine. When nil,
 	// AttestContainer returns a typed not-configured error.
 	containerAttestor service.ContainerAttestor
+	measuredLaunch    *service.MeasuredLaunchConfig
+
+	// factoryProvenance, when set, makes the worker-image refresher publish
+	// the factory's signed provenance of every image it pushes.
+	factoryProvenance *workerimage.Provenance
 
 	// servicePlane is the application-supplied launcher, grants and
 	// manifest keyring of the service plane (WithServicePlane). The node
@@ -122,6 +129,10 @@ type serverOptions struct {
 	// MCP under a single authorizer. See module_host.go.
 	hostModules []qrdbsdk.ServiceModule
 
+	// spiffeTrustDomain, when set by WithSPIFFETrustDomain, overrides
+	// iam.spiffe_trust_domain for this node.
+	spiffeTrustDomain *string
+
 	// beforeJobRecovery runs during Start, after every module's hooks and
 	// executing host are in place and immediately before interrupted jobs
 	// are recovered. See WithBeforeJobRecovery.
@@ -137,6 +148,19 @@ type ServerOption func(*serverOptions)
 // been initialized (Load or Init called) before being passed here.
 func WithCA(ca xkmssdk.TrustedCA) ServerOption {
 	return func(o *serverOptions) { o.externalCA = ca }
+}
+
+// WithSPIFFETrustDomain sets the SPIFFE trust domain this node issues and
+// accepts identities in, overriding iam.spiffe_trust_domain. NewServer
+// validates it with go-xkms's SPIFFE rules and refuses an invalid name; the
+// caller's config is not modified.
+func WithSPIFFETrustDomain(trustDomain string) ServerOption {
+	return func(o *serverOptions) { o.spiffeTrustDomain = &trustDomain }
+}
+
+// SPIFFETrustDomain reports the SPIFFE trust domain this node runs in.
+func (s *Server) SPIFFETrustDomain() string {
+	return s.config.IAM.SPIFFETrustDomain
 }
 
 // WithTLSCertificate returns a ServerOption that provides a pre-issued TLS
@@ -210,6 +234,33 @@ func WithContainerAttestor(attestor service.ContainerAttestor) ServerOption {
 // service.ErrServicePlaneNotConfigured on every transport.
 func WithServicePlane(rt service.ServicePlaneRuntime) ServerOption {
 	return func(o *serverOptions) { o.servicePlane = &rt }
+}
+
+// WithMeasuredLaunch returns a ServerOption that fills the container
+// attestor seam with QuicBaaS's measured-launch runtime
+// (service.NewMeasuredLaunchRuntime): each launch is measured into the node
+// measurement log and extended through cfg.TPM, the HostTPM the host
+// supplies (go-trusted-platform implements it), and is admitted only under
+// default deny — a verified image signature, verified provenance and a
+// listing in the signed cluster manifest, or an audited allow-unsigned
+// grant. The Verifier's appraisal, endorsements and cluster manifest are
+// read from the server's own attestation store. It and
+// WithContainerAttestor are exclusive: the server refuses to start with
+// both.
+func WithMeasuredLaunch(cfg service.MeasuredLaunchConfig) ServerOption {
+	return func(o *serverOptions) { o.measuredLaunch = &cfg }
+}
+
+// WithFactoryProvenance returns a ServerOption that makes the software
+// factory's worker-image refresher sign the SLSA provenance of every image
+// it pushes with p.Signer (the factory's go-xkms image-signing key) and
+// publish it through p.Publisher as a DSSE referrer of the pushed digest,
+// the provenance a measured launch (WithMeasuredLaunch) requires. It needs
+// sdlc.worker_image.registry: a refresher without a registry pushes
+// nothing, and the server refuses to start the refresh with this option
+// and no registry.
+func WithFactoryProvenance(p workerimage.Provenance) ServerOption {
+	return func(o *serverOptions) { o.factoryProvenance = &p }
 }
 
 // WithAttestationTrustAnchors returns a ServerOption that sets the root
@@ -518,6 +569,13 @@ type Server struct {
 	// tlsConfig holds the in-memory TLS configuration backed by OpaqueKeys.
 	// Created by initializeCA() and used by all transport layers.
 	tlsConfig *tls.Config
+
+	// operatorListenerCert is set by initializeCA when the listener serves an
+	// operator-provided certificate.
+	operatorListenerCert bool
+	// operatorListenerCAFile is the CA file the operator configured for that
+	// certificate, empty when none.
+	operatorListenerCAFile string
 
 	// Barrier management - uses the interfaces.BarrierManager abstraction
 	// backed by qrdb's StorageBarrier via the BarrierSealManager adapter.
@@ -877,6 +935,23 @@ func NewServer(cfg *config.Config, opts ...ServerOption) (*Server, error) {
 			Op:   "server.NewServer",
 			Err:  err,
 		}
+	}
+
+	// A trust domain set through the SDK (WithSPIFFETrustDomain) passes
+	// go-xkms's SPIFFE validation and lands on this node's own copy of the
+	// config, so the caller's config is left as it was.
+	if options.spiffeTrustDomain != nil {
+		td, err := xkmsspiffe.ParseTrustDomain(*options.spiffeTrustDomain)
+		if err != nil {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "server.NewServer",
+				Err:  fmt.Errorf("WithSPIFFETrustDomain(%q): %w", *options.spiffeTrustDomain, err),
+			}
+		}
+		own := *cfg
+		own.IAM.SPIFFETrustDomain = td.Name()
+		cfg = &own
 	}
 
 	// Initialize logger from config

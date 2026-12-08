@@ -1737,6 +1737,12 @@ type ServiceBuilder interface {
 	// unset, every Services() verb answers ErrServicePlaneNotConfigured.
 	WithServicePlane(resolve ServicePlaneResolver) ServiceBuilder
 
+	// WithMeasuredLaunch fills the container attestor seam with the
+	// measured-launch runtime (NewMeasuredLaunchRuntime) over the
+	// Verifier's own store, extending through the host's HostTPM. It and
+	// WithContainerAttestor are exclusive.
+	WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder
+
 	// WithAttestationTrustAnchors sets the root certificates every
 	// attestation verification is anchored against. When unset, only the
 	// per-request anchors supplied in the verify options apply.
@@ -1821,6 +1827,7 @@ type serviceBuilder struct {
 	danePublisher             DANEPublisher
 	containerAttestor         ContainerAttestor
 	servicePlane              ServicePlaneResolver
+	measuredLaunch            *MeasuredLaunchConfig
 	attestationTrustAnchors   []*x509.Certificate
 	acmeService               ACMEServicer
 	catalogManager            catalog.CatalogManager
@@ -1932,6 +1939,11 @@ func (b *serviceBuilder) WithServicePlane(resolve ServicePlaneResolver) ServiceB
 
 func (b *serviceBuilder) WithContainerAttestor(attestor ContainerAttestor) ServiceBuilder {
 	b.containerAttestor = attestor
+	return b
+}
+
+func (b *serviceBuilder) WithMeasuredLaunch(cfg MeasuredLaunchConfig) ServiceBuilder {
+	b.measuredLaunch = &cfg
 	return b
 }
 
