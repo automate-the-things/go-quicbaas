@@ -935,7 +935,7 @@ func TestBarrierClient_SOPINInBodyWire(t *testing.T) {
 				})
 			},
 			wantBody: map[string]any{
-				"threshold": float64(2),
+				"threshold":    float64(2),
 				"total_shares": float64(3), "so_pin": boundPIN, "user_pin": "user-pin",
 			},
 			wantResp: &qrdbtransport.BarrierInitializeShamirResponse{Threshold: 2, TotalShares: 3, ShareCount: 3},
