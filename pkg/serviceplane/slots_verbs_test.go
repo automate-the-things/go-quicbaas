@@ -2,8 +2,12 @@ package serviceplane
 
 import (
 	"context"
+	"crypto"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 )
 
@@ -479,4 +483,94 @@ func TestErrors_DescribeAndUnwrapToTheirSentinels(t *testing.T) {
 		}
 		wantErr(t, tc.err, tc.sentinel)
 	}
+}
+
+func TestDecodeService_TheActiveManifestAndTheSigningKey(t *testing.T) {
+	f := newFixture(t)
+	encode := func(svc *Service) []byte {
+		t.Helper()
+		raw, err := json.Marshal(svc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if _, err := decodeService([]byte("{")); err == nil {
+		t.Fatal("a record that is not JSON decoded")
+	}
+
+	sm := f.sign(t, validManifest())
+	got, err := decodeService(encode(&Service{Signed: *sm}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.Name != "web" || got.KeyID() != "k1" {
+		t.Fatalf("manifest %q key %q, want web and k1", got.Manifest.Name, got.KeyID())
+	}
+	if _, err := decodeService(encode(&Service{Signed: SignedManifest{Payload: []byte("x"), KeyID: "k1"}})); err == nil {
+		t.Fatal("a signed manifest whose payload is not JSON decoded")
+	}
+
+	m := validManifest()
+	m.Name = "api"
+	sr, err := SignRelease(&Release{
+		Kind: ReleaseService, Version: "v2", Manifest: *m,
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.acme.internal/api/provenance",
+	}, "k2", f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = decodeService(encode(&Service{Signed: *sm, Release: &Release{Signed: sr}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Manifest.Name != "api" || got.KeyID() != "k2" {
+		t.Fatalf("manifest %q key %q, want the signed release's api and k2", got.Manifest.Name, got.KeyID())
+	}
+	unsigned := &Release{Kind: ReleaseService, Version: "v3", Manifest: *m}
+	if got, err = decodeService(encode(&Service{Signed: *sm, Release: unsigned})); err != nil || got.Manifest.Name != "api" {
+		t.Fatalf("an unsigned release's manifest: %v", err)
+	}
+	bad := &Release{Signed: &SignedRelease{Payload: []byte("x"), KeyID: "k2"}}
+	if _, err := decodeService(encode(&Service{Signed: *sm, Release: bad})); err == nil {
+		t.Fatal("a signed release whose payload is not JSON decoded")
+	}
+}
+
+// brokenSigner answers pub and fails every signature.
+type brokenSigner struct{ pub crypto.PublicKey }
+
+func (s brokenSigner) Public() crypto.PublicKey { return s.pub }
+
+func (brokenSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("hsm unavailable")
+}
+
+func TestSign_Refusals(t *testing.T) {
+	f := newFixture(t)
+	pub := f.key.Public()
+	rel := &Release{
+		Kind: ReleaseService, Version: "v2", Manifest: *validManifest(),
+		PolicyDigest: "sha256:" + strings.Repeat("cd", 32),
+		Provenance:   "slsa://registry.acme.internal/web/provenance",
+	}
+
+	_, err := SignRelease(rel, "k1", nil)
+	wantErr(t, err, ErrConfig)
+	_, err = SignRelease(&Release{}, "k1", f.key)
+	if err == nil {
+		t.Fatal("an empty release was signed")
+	}
+	_, err = SignRelease(rel, "k1", brokenSigner{pub: "not a key"})
+	wantErr(t, err, ErrSignature)
+	_, err = SignRelease(rel, "k1", brokenSigner{pub: pub})
+	wantErr(t, err, ErrSignature)
+
+	_, err = Sign(validManifest(), "", f.key)
+	wantErr(t, err, ErrConfig)
+	_, err = Sign(validManifest(), "k1", brokenSigner{pub: "not a key"})
+	wantErr(t, err, ErrSignature)
+	_, err = Sign(validManifest(), "k1", brokenSigner{pub: pub})
+	wantErr(t, err, ErrSignature)
 }
