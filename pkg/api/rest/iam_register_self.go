@@ -622,7 +622,7 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// From here on this finish owns the tenant it just created. Any failure
 	// removes it again, so the name is not left taken by a tenant nobody
 	// administers and a retry of the same registration gets the same ID. Only
-	// the three successful responses below keep it.
+	// the three successful responses below and a failed provisioning keep it.
 	tenantKept := false
 	defer func() {
 		if !tenantKept {
@@ -663,6 +663,13 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		return lister.ListCredentials(ctx, sess.tenantID, sess.email)
 	}
 	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState, listCreds, attestation.CredentialID())
+	if err != nil {
+		// A failed provisioning keeps the tenant, as the refusal always has:
+		// provisionRegistrant may have found an account this finish did not
+		// create, and DeleteTenant would remove it with the tenant. The rollback
+		// only removes what this finish itself created.
+		tenantKept = true
+	}
 	if errors.Is(err, errRegistrationConflict) {
 		RespondIAMError(w, r, http.StatusConflict,
 			NewIAMAPIError(ErrRegistrationConflict, "the account is not this registration's"))
