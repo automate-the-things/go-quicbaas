@@ -95,13 +95,14 @@ func TestQRDBCluster_ReachesEmbeddedAdminServicer(t *testing.T) {
 	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: admin})
 	ctx := context.Background()
 
-	cc, err := c.QRDBCluster()
+	cl, err := c.QRDBCluster()
 	if err != nil {
 		t.Fatalf("QRDBCluster: %v", err)
 	}
-	if cc == nil {
-		t.Fatal("QRDBCluster returned a nil client without an error")
+	if cl == nil || cl.Membership == nil {
+		t.Fatal("QRDBCluster returned no membership client without an error")
 	}
+	cc := cl.Membership
 
 	if err := cc.AddReplica(ctx, 7, 3, "raft-3:7000", "node-3"); err != nil {
 		t.Fatalf("AddReplica: %v", err)
@@ -392,6 +393,29 @@ func TestQRDBRebalance_EmbeddedReachesRebalanceServicer(t *testing.T) {
 		t.Fatalf("QRDBRebalance: %v", err)
 	}
 	stats, err := rc.GetShardStats(context.Background(), 7)
+	if err != nil {
+		t.Fatalf("GetShardStats: %v", err)
+	}
+	if stats.ShardID != 7 || stats.KeyCount != 42 {
+		t.Errorf("GetShardStats = %+v, want shard 7 with 42 keys", stats)
+	}
+	if len(reb.asked) != 1 || reb.asked[0] != 7 {
+		t.Errorf("servicer GetShardStats calls = %v, want [7]", reb.asked)
+	}
+}
+
+func TestQRDBCluster_EmbeddedRebalanceServicerIsReached(t *testing.T) {
+	reb := &stubRebalanceService{}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: stubKVService{}, Admin: stubAdminService{}, Rebalance: reb})
+
+	cl, err := c.QRDBCluster()
+	if err != nil {
+		t.Fatalf("QRDBCluster: %v", err)
+	}
+	if cl.Rebalance == nil {
+		t.Fatal("QRDBCluster returned a nil Rebalance with a Rebalance servicer set")
+	}
+	stats, err := cl.Rebalance.GetShardStats(context.Background(), 7)
 	if err != nil {
 		t.Fatalf("GetShardStats: %v", err)
 	}

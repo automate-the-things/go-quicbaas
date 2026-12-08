@@ -159,9 +159,9 @@ type Client interface {
 	CustodianGroup() (QRDBCustodianGroupClient, error)
 	Share() (QRDBShareClient, error)
 
-	// go-qrdb's cluster, membership and rebalance services (SPEC row
-	// `cluster`, #1649), over the lazily built qrdb sub-client.
-	QRDBCluster() (*QRDBClusterClient, error)
+	// go-qrdb's membership constructors and rebalance service (SPEC row
+	// `cluster`, #1649), over the lazily built qrdb sub-client. Membership
+	// reads and replica changes: ClusterMgmt().QRDBCluster().
 	QRDBMembership() (QRDBMembershipClient, error)
 	QRDBRebalance() (QRDBRebalanceClient, error)
 

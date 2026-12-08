@@ -695,8 +695,8 @@ func (c *client) QRDBBackup() (QRDBBackupClient, error) {
 //     client configured with credentials gets Unimplemented instead of clients
 //     that would fail authentication. Without credentials the calls go out
 //     as go-qrdb makes them.
-//   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil,
-//     because QRDBEmbeddedServicers has no rebalance servicer.
+//   - Embedded: Membership uses the supplied Admin servicer. Rebalance is nil
+//     unless QRDBEmbeddedServicers.Rebalance is set.
 //
 // On any transport, Rebalance is nil when the transport has no rebalance
 // service.
@@ -722,10 +722,10 @@ func (c *client) QRDBCluster() (*qrdbcluster.Clients, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !network {
-		// The embedded transport implements RebalanceClient, but
-		// QRDBEmbeddedServicers has no rebalance servicer, so every call
-		// would fail with a nil-service error. Report it as absent.
+	if !network && c.opts.embeddedQRDB.Rebalance == nil {
+		// The embedded transport implements RebalanceClient, but without
+		// QRDBEmbeddedServicers.Rebalance every call would fail with a
+		// nil-service error. Report it as absent.
 		cl.Rebalance = nil
 	}
 	return cl, nil
