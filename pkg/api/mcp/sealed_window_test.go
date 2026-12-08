@@ -57,8 +57,6 @@ func TestSealedWindowDeniesTool_SealedAdmitDenyTable(t *testing.T) {
 		{"qrdb_barrier_status", false},
 		{"qrdb_barrier_initialize", false},
 		{"qrdb_barrier_unseal", false},
-		{"qrdb_barrier_shamir_unseal_share", false},
-		{"qrdb_barrier_root_token", false},
 		{"qrdb_ceremony_status", false},
 		{"quicbaas_ceremony_list_officers", false},
 

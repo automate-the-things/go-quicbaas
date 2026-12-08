@@ -161,14 +161,9 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"qrdb_barrier_unseal":                   {"tenant_barrier", "unseal"},
 	"qrdb_barrier_seal":                     {"tenant_barrier", "seal"},
 	"qrdb_barrier_shamir_initialize":        {"seal", "initialize_shamir"},
-	"qrdb_barrier_shamir_unseal_share":      {"barrier", "unseal-share"},
-	"qrdb_barrier_shamir_unseal_shares":     {"barrier", "unseal-share"},
-	"qrdb_barrier_rekey":                    {"seal", "rekey"},
 	"qrdb_barrier_recovery_generate":        {"seal", "generate_recovery"},
-	"qrdb_barrier_recovery_recover":         {"seal", "recover_with_keys"},
 	"qrdb_barrier_recovery_delete":          {"seal", "generate_recovery"},
 	"qrdb_barrier_recovery_status":          {"seal", "status"},
-	"qrdb_barrier_root_token":               {"seal", "bootstrap"},
 	"qrdb_barrier_enable_encryption":        {"seal", "enable_encryption"},
 	"qrdb_tenant_barrier_enable_encryption": {"tenant_barrier", "enable_encryption"},
 	"qrdb_tenant_update_quotas":             {"tenants", "set_quotas"},
@@ -525,18 +520,13 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// There is deliberately NO "qrdb_ceremony" prefix catch-all: it resolved the
 	// entire WRITE surface to the read-strength ceremony:status, which qrdb
 	// grants to the read-only Auditor role, while CeremonyInitialize /
-	// CeremonySignCSR / CeremonyEnrollExternalOfficer are Security-Officer
+	// CeremonySignCSR are Security-Officer
 	// exclusive. A reader could therefore mint the CA, sign arbitrary certs and
 	// subvert the Shamir quorum. A future ceremony tool must fail closed here,
 	// not inherit a read.
-	"qrdb_ceremony_initialize":              {"ceremony", "initialize"},
-	"qrdb_ceremony_status":                  {"ceremony", "status"},
-	"qrdb_ceremony_claim_cert_begin":        {"ceremony", "claim_cert"},
-	"qrdb_ceremony_claim_cert_complete":     {"ceremony", "claim_cert"},
-	"qrdb_ceremony_begin_claim_share":       {"ceremony", "claim_share_begin"},
-	"qrdb_ceremony_complete_claim_share":    {"ceremony", "claim_share_complete"},
-	"qrdb_ceremony_sign_csr":                {"ceremony", "sign_csr"},
-	"qrdb_ceremony_enroll_external_officer": {"ceremony", "enroll_custodian"},
+	"qrdb_ceremony_initialize": {"ceremony", "initialize"},
+	"qrdb_ceremony_status":     {"ceremony", "status"},
+	"qrdb_ceremony_sign_csr":   {"ceremony", "sign_csr"},
 	// Officer listing is a read (quicbaas.ceremony.v1.Ceremony/
 	// CeremonyListOfficers, and the GET /officers REST rule). It keeps the
 	// quicbaas_ prefix because it has no qrdb mirror.
@@ -982,18 +972,17 @@ var qrdbToolPrefixMapping = map[string]qrdbToolResource{
 	"qrdb_vector_batch_delete": {"vector", "batch_delete"},
 
 	// Per-tenant barrier -> tenant_barrier
-	"qrdb_tenant_barrier_init":         {"tenant_barrier", "init"},
-	"qrdb_tenant_barrier_unseal":       {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_unseal_share": {"tenant_barrier", "unseal"},
-	"qrdb_tenant_barrier_seal":         {"tenant_barrier", "seal"},
-	"qrdb_tenant_barrier_status":       {"tenant_barrier", "status"},
+	"qrdb_tenant_barrier_init":   {"tenant_barrier", "init"},
+	"qrdb_tenant_barrier_unseal": {"tenant_barrier", "unseal"},
+	"qrdb_tenant_barrier_seal":   {"tenant_barrier", "seal"},
+	"qrdb_tenant_barrier_status": {"tenant_barrier", "status"},
 }
 
 // getToolQRDBPermission returns the qrdb-canonical (resource, action) for the
 // tool and whether a mapping exists. Exact match is preferred over prefix match.
 // Among prefix matches the LONGEST matching prefix wins, so a specific tool
-// (e.g. "qrdb_tenant_barrier_unseal_share") resolves to its own entry rather
-// than a shorter surface prefix (e.g. "qrdb_tenant_barrier_unseal"). Map
+// (e.g. "qrdb_tenant_barrier_unseal") resolves to its own entry rather
+// than a shorter surface prefix (e.g. "qrdb_tenant_barrier"). Map
 // iteration order is otherwise non-deterministic, so longest-prefix selection is
 // required for a stable decision. An unmapped tool has ok=false: the
 // default-deny authz gate denies it under RequireAuthz.
