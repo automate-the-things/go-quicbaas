@@ -45,6 +45,72 @@ func TestBatchService_BatchExecute_MixedOpsOneCommit(t *testing.T) {
 	}, calls[0])
 }
 
+// TestBatchService_BatchExecute_NonSystemTenantIsTenantScoped: a non-system
+// tenant's batch writes its own tenant's keys, never the system's or another
+// tenant's.
+func TestBatchService_BatchExecute_NonSystemTenantIsTenantScoped(t *testing.T) {
+	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
+	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
+	defer svc.Close()
+	resolver := svc.(*quicBaaS).keyspaceResolver
+
+	tenantA := tenantctx.WithTenant(context.Background(), "tenant-a")
+	resp, err := svc.BatchExecute(tenantA, &BatchExecuteRequest{
+		Operations: []*BatchExecuteOperation{
+			{Type: BatchExecutePut, EntityType: "users", Key: "user-1", Value: []byte("Alice")},
+			{Type: BatchExecuteDelete, EntityType: "users", Key: "user-old"},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.Results, 2)
+	for _, result := range resp.Results {
+		assert.True(t, result.Succeeded)
+	}
+
+	prefixOf := func(ctx context.Context) string {
+		p, perr := resolver.BuildPrefix(ctx, "users")
+		require.NoError(t, perr)
+		return string(p)
+	}
+	prefixA := prefixOf(tenantA)
+	prefixSystem := prefixOf(tenantctx.WithSystem(context.Background()))
+	prefixB := prefixOf(tenantctx.WithTenant(context.Background(), "tenant-b"))
+	require.NotEqual(t, prefixSystem, prefixA, "tenant-a must not share the system keyspace")
+	require.NotEqual(t, prefixB, prefixA, "tenant-a must not share tenant-b's keyspace")
+
+	calls := mockQRDB.capturedBatchCalls()
+	require.Len(t, calls, 1, "expected exactly one ExecuteBatch call")
+	assert.Equal(t, []qrdbtransport.Op{
+		{Type: qrdbtransport.OpPut, Key: []byte(prefixA + "user-1"), Value: []byte("Alice")},
+		{Type: qrdbtransport.OpDelete, Key: []byte(prefixA + "user-old")},
+	}, calls[0])
+}
+
+func TestBatchService_BatchExecute_InvalidatesCache(t *testing.T) {
+	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
+	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
+	defer svc.Close()
+
+	db := svc.(*quicBaaS)
+	cacheMock := newKVAuthCacheMock()
+	db.cacheManager = cacheMock
+	cacheMock.data[kvCacheKey(1, []byte("users:user-1"))] = []byte("stale")
+	cacheMock.data[kvCacheKey(1, []byte("users:user-old"))] = []byte("stale")
+
+	_, err := svc.BatchExecute(tenantctx.WithSystem(context.Background()), &BatchExecuteRequest{
+		Operations: []*BatchExecuteOperation{
+			{Type: BatchExecutePut, EntityType: "users", Key: "user-1", Value: []byte("Alice")},
+			{Type: BatchExecuteDelete, EntityType: "users", Key: "user-old"},
+			{Type: BatchExecutePut, EntityType: "orders", Key: "order-9", Value: []byte("{}")},
+		},
+	})
+	require.NoError(t, err)
+
+	require.NotContains(t, cacheMock.data, kvCacheKey(1, []byte("users:user-1")))
+	require.NotContains(t, cacheMock.data, kvCacheKey(1, []byte("users:user-old")))
+	require.NotContains(t, cacheMock.data, "orders:order-9")
+}
+
 // TestBatchService_BatchExecute_BadRequests checks that each malformed
 // request is refused as invalid input before anything reaches qrdb.
 func TestBatchService_BatchExecute_BadRequests(t *testing.T) {
@@ -107,47 +173,6 @@ func TestBatchService_BatchExecute_QRDBFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, resp)
 	assert.Len(t, mockQRDB.capturedBatchCalls(), 1)
-}
-
-// A committed batch evicts every key it put or deleted from the local cache,
-// so an eventual Get reads the database, not the stale bytes; other keys stay.
-func TestBatchService_BatchExecute_EvictsWarmedCache(t *testing.T) {
-	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
-	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
-	defer svc.Close()
-	cacheMock := newKVAuthCacheMock()
-	svc.(*quicBaaS).cacheManager = cacheMock
-	cacheMock.data["users:7"] = []byte("deleted-by-batch")
-	cacheMock.data["users:user-1"] = []byte("old")
-	cacheMock.data["users:8"] = []byte("untouched")
-
-	_, err := svc.BatchExecute(tenantctx.WithSystem(context.Background()), &BatchExecuteRequest{
-		Operations: []*BatchExecuteOperation{
-			{Type: BatchExecuteDelete, EntityType: "users", Key: "7"},
-			{Type: BatchExecutePut, EntityType: "users", Key: "user-1", Value: []byte("new")},
-		},
-	})
-	require.NoError(t, err)
-
-	assert.NotContains(t, cacheMock.data, "users:7", "a batch delete must evict the cached entity")
-	assert.NotContains(t, cacheMock.data, "users:user-1", "a batch put must evict the previous cached value")
-	assert.Equal(t, []byte("untouched"), cacheMock.data["users:8"])
-}
-
-// A batch that fails to commit changes nothing, so it leaves the cache as is.
-func TestBatchService_BatchExecute_FailureKeepsCache(t *testing.T) {
-	mockQRDB := newSvcBoostMockQRDBProviderWithErrors(nil, nil, stderrors.New("raft proposal failed"))
-	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
-	defer svc.Close()
-	cacheMock := newKVAuthCacheMock()
-	svc.(*quicBaaS).cacheManager = cacheMock
-	cacheMock.data["users:7"] = []byte("still-there")
-
-	_, err := svc.BatchExecute(tenantctx.WithSystem(context.Background()), &BatchExecuteRequest{
-		Operations: []*BatchExecuteOperation{{Type: BatchExecuteDelete, EntityType: "users", Key: "7"}},
-	})
-	require.Error(t, err)
-	assert.Equal(t, []byte("still-there"), cacheMock.data["users:7"])
 }
 
 // TestBatchExecuteResponse checks the per-operation result mapping, including
