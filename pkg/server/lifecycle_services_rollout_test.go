@@ -9,6 +9,9 @@ import (
 	"sync"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
@@ -236,6 +239,28 @@ func TestServicePlaneRoller_NotLeaderRefuses(t *testing.T) {
 	if got := r.rt.Launcher.Launched(); len(got) != 1 {
 		t.Fatalf("launched = %v, want only the deployed instance", got)
 	}
+}
+
+// TestServicePlaneLeader_StandaloneNodeIsAlwaysLeader pins the rollout
+// controller's leadership on a single node: a standalone boot has no cluster
+// membership for go-qrdb to answer, so asking it would refuse every rollout
+// as "not the leader". It supplies no checker (nil), which the controller
+// reads as always leader, as the scheduler does on a standalone boot.
+func TestServicePlaneLeader_StandaloneNodeIsAlwaysLeader(t *testing.T) {
+	for _, mode := range []string{"", config.ServerModeStandalone} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			s := &Server{config: &config.Config{Server: config.ServerConfig{Mode: mode}}}
+			if got := s.servicePlaneLeader(&qrdbsdk.Client{}); got != nil {
+				t.Fatalf("a standalone node supplied leader checker %T; it must supply none", got)
+			}
+		})
+	}
+	t.Run("cluster without a shard", func(t *testing.T) {
+		s := &Server{config: &config.Config{Server: config.ServerConfig{Mode: config.ServerModeCluster}}}
+		if got := s.servicePlaneLeader(nil); got != nil {
+			t.Fatalf("a cluster node with no shard supplied leader checker %T; it must supply none", got)
+		}
+	})
 }
 
 // rolloutStepDown leads for its first check only.
