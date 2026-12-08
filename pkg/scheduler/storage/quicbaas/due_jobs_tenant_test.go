@@ -365,8 +365,8 @@ func TestTenantJobIndexBackfill_ARequeueDuringTheBackfillStaysDue(t *testing.T) 
 			t.Errorf("UpdateJob(requeue): %v", err)
 		}
 	}
-	if err := s.backfillTenantJobIndex(ctx); err != nil {
-		t.Fatalf("backfillTenantJobIndex: %v", err)
+	if err := s.reconcileTenantJobIndex(ctx); err != nil {
+		t.Fatalf("reconcileTenantJobIndex: %v", err)
 	}
 
 	if !dueJobNames(t, s, now)["requeued"] {
