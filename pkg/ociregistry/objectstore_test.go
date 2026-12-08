@@ -19,14 +19,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/cockroachdb/pebble"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -48,18 +46,15 @@ func newObjectStorageService(t *testing.T) service.ObjectStorageService {
 }
 
 // newObjectStorageServiceWithCatalog is newObjectStorageService that also
-// returns the service's Pebble catalog storage.
-func newObjectStorageServiceWithCatalog(t *testing.T) (service.ObjectStorageService, catalog.PebbleStorage) {
+// returns the service's catalog storage and the KV store beneath it.
+func newObjectStorageServiceWithCatalog(t *testing.T) (service.ObjectStorageService, *testCatalog) {
 	t.Helper()
 	log, err := logger.New(logger.LogConfig{Level: "warn", Format: "json", Output: "stdout", Component: "ociregistry-objstore"})
 	require.NoError(t, err)
 	logAdapter := logger.NewAdapter(log)
 
-	catalogStorage, err := catalog.NewPebbleStorage(&catalog.PebbleStorageConfig{
-		Path:       filepath.Join(t.TempDir(), "catalog"),
-		CacheSize:  8 * 1024 * 1024,
-		SyncWrites: true,
-	})
+	kv := catalog.NewMemoryKV()
+	catalogStorage, err := catalog.NewKVStorage(kv)
 	require.NoError(t, err)
 	catalogManager, err := catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: catalogStorage, Logger: logAdapter})
 	require.NoError(t, err)
@@ -81,7 +76,21 @@ func newObjectStorageServiceWithCatalog(t *testing.T) (service.ObjectStorageServ
 		assert.NoError(t, backendManager.Close())
 		assert.NoError(t, catalogManager.Close())
 	})
-	return objects, catalogStorage
+	return objects, &testCatalog{Storage: catalogStorage, kv: kv}
+}
+
+// testCatalog is the catalog storage of a test service with direct access
+// to its KV store, for tests that corrupt a stored record.
+type testCatalog struct {
+	catalog.Storage
+	kv catalog.KV
+}
+
+// registryCatalogKey is the catalog key under which the object service
+// stores a registry object key: main's tenant-scoped key in the registry
+// scope.
+func registryCatalogKey(key string) string {
+	return catalog.TenantNamespacePrefix + objectscope.RegistryScope + "/" + key
 }
 
 // TestObjectStorage_ListReferrersUnreadableCatalogEntry checks, on the
@@ -114,7 +123,7 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, resp.Objects, 1)
-	k, err := catalog.ParseKey(resp.Objects[0].Key)
+	k, err := catalog.ParseKey(registryCatalogKey(resp.Objects[0].Key))
 	require.NoError(t, err, "catalog key %q", resp.Objects[0].Key)
 	// The first ListReferrers read the signature through GetObject, which
 	// updates the record's access time in a background goroutine. Under
@@ -123,12 +132,13 @@ func TestObjectStorage_ListReferrersUnreadableCatalogEntry(t *testing.T) {
 	corrupt := []byte("not json{")
 	settled := false
 	for range 50 {
-		require.NoError(t, cat.DB().Set(k.CatalogKey(), corrupt, pebble.Sync))
+		batch := &catalog.KVBatch{}
+		batch.Set(k.CatalogKey(), corrupt)
+		require.NoError(t, cat.kv.Apply(ctx, batch))
 		time.Sleep(10 * time.Millisecond)
-		val, closer, err := cat.DB().Get(k.CatalogKey())
+		val, err := cat.kv.Get(ctx, k.CatalogKey())
 		require.NoError(t, err)
 		settled = bytes.Equal(val, corrupt)
-		require.NoError(t, closer.Close())
 		if settled {
 			break
 		}
@@ -401,7 +411,7 @@ func TestObjectStoreClient_WritesRegistryScope(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, client.Put(ctx, entityTypeBlob, "ns/blob", []byte("x"), 0))
 
-	entry, err := cat.GetEntry(ctx, objectKey(entityTypeBlob, "ns/blob"))
+	entry, err := cat.GetEntry(ctx, registryCatalogKey(objectKey(entityTypeBlob, "ns/blob")))
 	require.NoError(t, err)
 	assert.Equal(t, objectscope.RegistryScope, entry.TenantID)
 
