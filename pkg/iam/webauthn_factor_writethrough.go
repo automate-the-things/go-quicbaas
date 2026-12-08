@@ -499,8 +499,10 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 	// Hand the proven result back to the ceremony entry point, so a caller that
 	// mints a session for the credential it just enrolled (self-service
 	// registration) can describe it accurately instead of falling back to
-	// "unattested" for a credential that just cleared the hardware bar.
-	recordAttestation(ctx, attestation)
+	// "unattested" for a credential that just cleared the hardware bar. It also
+	// carries the credential ID the ceremony verified, so the caller binds the
+	// account to that credential and never to an ID the client sent.
+	recordAttestation(ctx, attestation.WithCredentialID(lookupKey))
 
 	// Snapshot before writing: only a credential WE created may be rolled
 	// back if the factor enrollment fails.
