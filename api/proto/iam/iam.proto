@@ -39,10 +39,13 @@ service IAMService {
   rpc GetUser(GetUserRequest) returns (User) {
       option (qrdb.v1.permission) = "users:read";
   }
-  rpc UpdateUser(UpdateUserRequest) returns (User);
-  // DeleteUser takes tenants:delete, the grant of REST's user-delete route.
+  // UpdateUser mirrors REST PUT /api/v1/tenants/{tenant_id}/users/{user_id} and takes its tenants:create grant. A request naming roles or attributes also takes roles:assign, and a lifecycle write users:enable or users:disable.
+  rpc UpdateUser(UpdateUserRequest) returns (User) {
+      option (qrdb.v1.permission) = "tenants:create";
+  }
+  // DeleteUser takes users:delete, the grant QRDBService's DeleteUser takes.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse) {
-      option (qrdb.v1.permission) = "tenants:delete";
+      option (qrdb.v1.permission) = "users:delete";
   }
   // ListUsers takes users:list, the grant QRDBService's ListUsers takes.
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse) {
@@ -167,17 +170,25 @@ service IAMService {
   }
 
   // Delegated Administration
+  // CreateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc CreateAdminAssignment(CreateAdminAssignmentRequest) returns (AdminAssignment);
+  // GetAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc GetAdminAssignment(GetAdminAssignmentRequest) returns (AdminAssignment);
+  // UpdateAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc UpdateAdminAssignment(UpdateAdminAssignmentRequest) returns (AdminAssignment);
+  // DeleteAdminAssignment carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc DeleteAdminAssignment(DeleteAdminAssignmentRequest) returns (DeleteAdminAssignmentResponse);
+  // ListAdminAssignments carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc ListAdminAssignments(ListAdminAssignmentsRequest) returns (AdminAssignmentList);
+  // CheckAdminPermission carries no permission option: its handler looks the assignment up by ID with no tenant check, so it stays default-denied.
   rpc CheckAdminPermission(CheckAdminPermissionRequest) returns (CheckAdminPermissionResponse);
   // StartImpersonation mirrors REST POST /api/v1/admin/impersonation/start and takes its users:update grant.
   rpc StartImpersonation(StartImpersonationRequest) returns (ImpersonationSession) {
       option (qrdb.v1.permission) = "users:update";
   }
+  // EndImpersonation carries no permission option: its handler looks the impersonation session up by ID with no tenant check, so it stays default-denied.
   rpc EndImpersonation(EndImpersonationRequest) returns (EndImpersonationResponse);
+  // GetActiveImpersonations carries no permission option: its handler looks the target user's sessions up by ID with no tenant check, so it stays default-denied.
   rpc GetActiveImpersonations(GetActiveImpersonationsRequest) returns (ImpersonationSessionList);
 
   // GDPR Consent Management
@@ -199,7 +210,9 @@ service IAMService {
   }
 
   // GDPR Data Export
+  // RequestExport carries no permission option: it starts export generation in the background with no further check, so it stays default-denied.
   rpc RequestExport(RequestExportRequest) returns (DataExportRequest);
+  // GetExportStatus carries no permission option: its handler looks the export request up by ID with no tenant check, so it stays default-denied.
   rpc GetExportStatus(GetExportStatusRequest) returns (DataExportRequest);
   rpc GenerateExport(GenerateExportRequest) returns (UserDataExport);
 
@@ -208,8 +221,10 @@ service IAMService {
   rpc RequestDeletion(RequestDeletionRequest) returns (DataDeletionRequest) {
       option (qrdb.v1.permission) = "tenants:create";
   }
+  // CancelDeletion carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
   rpc CancelDeletion(CancelDeletionRequest) returns (CancelDeletionResponse);
   rpc ProcessDeletion(ProcessDeletionRequest) returns (DeletionSummary);
+  // GetDeletionStatus carries no permission option: its handler looks the deletion request up by ID with no tenant check, so it stays default-denied.
   rpc GetDeletionStatus(GetDeletionStatusRequest) returns (DataDeletionRequest);
 }
 
