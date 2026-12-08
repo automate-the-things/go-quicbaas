@@ -69,28 +69,9 @@ type (
 	// POST /api/v1/barrier/shamir/initialize. Secret is base64 on the wire.
 	barrierShamirInitializeRequest = qrdbtransport.BarrierInitializeShamirRequest
 
-	// barrierShamirUnsealShareRequest is the JSON payload for
-	// POST /api/v1/barrier/shamir/unseal-share.
-	barrierShamirUnsealShareRequest = qrdbtransport.BarrierUnsealShareRequest
-
-	// barrierShamirUnsealSharesRequest is the JSON payload for
-	// POST /api/v1/barrier/shamir/unseal-shares.
-	barrierShamirUnsealSharesRequest = qrdbtransport.BarrierUnsealSharesRequest
-
-	// barrierRekeyRequest is the JSON payload for POST /api/v1/barrier/rekey.
-	barrierRekeyRequest = qrdbtransport.BarrierRekeyRequest
-
 	// barrierRecoveryGenerateRequest is the JSON payload for
 	// POST /api/v1/barrier/recovery/generate.
 	barrierRecoveryGenerateRequest = qrdbtransport.BarrierGenerateRecoveryKeysRequest
-
-	// barrierRecoveryRecoverRequest is the JSON payload for
-	// POST /api/v1/barrier/recovery/recover.
-	barrierRecoveryRecoverRequest = qrdbtransport.BarrierRecoverWithKeysRequest
-
-	// barrierRootTokenRequest is the JSON payload for
-	// POST /api/v1/barrier/root-token.
-	barrierRootTokenRequest = qrdbtransport.BarrierGenerateRootTokenRequest
 )
 
 // barrierEnableEncryptionRequest is the JSON payload for
@@ -283,15 +264,6 @@ func shamirInitToResponse(info *service.ShamirInitInfo) map[string]interface{} {
 	}
 }
 
-// unsealShareProgressToResponse maps an UnsealShareProgress to its JSON shape.
-func unsealShareProgressToResponse(p *service.UnsealShareProgress) map[string]interface{} {
-	return map[string]interface{}{
-		"required":  p.Required,
-		"submitted": p.Submitted,
-		"complete":  p.Complete,
-	}
-}
-
 // recoveryKeysToResponse maps a RecoveryKeysInfo to its JSON shape. Recovery
 // share material is never present; officers claim shares via the qrdb
 // recovery share-claim flow.
@@ -301,17 +273,6 @@ func recoveryKeysToResponse(info *service.RecoveryKeysInfo) map[string]interface
 		"total":       info.Total,
 		"share_count": info.ShareCount,
 	}
-}
-
-// rootTokenToResponse maps a RootTokenInfo to its JSON shape.
-func rootTokenToResponse(info *service.RootTokenInfo) map[string]interface{} {
-	resp := map[string]interface{}{
-		"token": info.Token,
-	}
-	if !info.CreatedAt.IsZero() {
-		resp["created_at"] = info.CreatedAt.UTC().Format(barrierTimeFormat)
-	}
-	return resp
 }
 
 // ---------------------------------------------------------------------------
@@ -399,7 +360,6 @@ func (s *Server) HandleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 	}
 
 	var req barrierShamirInitializeRequest
-	defer wipeCredential(&req.Secret)()
 	if !readBarrierJSON(w, r, &req) {
 		return
 	}
@@ -416,86 +376,7 @@ func (s *Server) HandleBarrierShamirInitialize(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), req.Secret, req.Threshold, req.TotalShares)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, shamirInitToResponse(info))
-}
-
-// HandleBarrierShamirUnsealShare handles POST /api/v1/barrier/shamir/unseal-share.
-func (s *Server) HandleBarrierShamirUnsealShare(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierShamirUnsealShareRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Share == "" {
-		RespondBadRequest(w, r, "share is required")
-		return
-	}
-
-	progress, err := s.barrierSvc.BarrierUnsealWithShare(r.Context(), req.Share)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, unsealShareProgressToResponse(progress))
-}
-
-// HandleBarrierShamirUnsealShares handles POST /api/v1/barrier/shamir/unseal-shares.
-func (s *Server) HandleBarrierShamirUnsealShares(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierShamirUnsealSharesRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if len(req.Shares) == 0 {
-		RespondBadRequest(w, r, "shares is required")
-		return
-	}
-
-	if err := s.barrierSvc.BarrierUnsealWithShares(r.Context(), req.Shares); err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// HandleBarrierRekey handles POST /api/v1/barrier/rekey.
-func (s *Server) HandleBarrierRekey(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierRekeyRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if req.Threshold <= 0 {
-		RespondBadRequest(w, r, "threshold must be greater than 0")
-		return
-	}
-	if req.Total <= 0 {
-		RespondBadRequest(w, r, "total must be greater than 0")
-		return
-	}
-	if req.Threshold > req.Total {
-		RespondBadRequest(w, r, "threshold cannot exceed total")
-		return
-	}
-
-	info, err := s.barrierSvc.BarrierRekey(r.Context(), req.Threshold, req.Total)
+	info, err := s.barrierSvc.BarrierInitializeShamir(r.Context(), req.Threshold, req.TotalShares)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
@@ -518,45 +399,14 @@ func (s *Server) HandleBarrierRecoveryGenerate(w http.ResponseWriter, r *http.Re
 		RespondBadRequest(w, r, "threshold must be greater than 0")
 		return
 	}
-	if req.Total <= 0 {
-		RespondBadRequest(w, r, "total must be greater than 0")
-		return
-	}
-	if req.Threshold > req.Total {
-		RespondBadRequest(w, r, "threshold cannot exceed total")
-		return
-	}
 
-	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(r.Context(), req.Threshold, req.Total)
+	info, err := s.barrierSvc.BarrierGenerateRecoveryKeys(r.Context(), req.Threshold)
 	if err != nil {
 		s.handleServiceError(w, r, err)
 		return
 	}
 
 	RespondJSON(w, r, http.StatusOK, recoveryKeysToResponse(info))
-}
-
-// HandleBarrierRecoveryRecover handles POST /api/v1/barrier/recovery/recover.
-func (s *Server) HandleBarrierRecoveryRecover(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierRecoveryRecoverRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if len(req.Keys) == 0 {
-		RespondBadRequest(w, r, "keys is required")
-		return
-	}
-
-	if err := s.barrierSvc.BarrierRecoverWithKeys(r.Context(), req.Keys); err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // HandleBarrierRecoveryDelete handles DELETE /api/v1/barrier/recovery.
@@ -594,30 +444,6 @@ func (s *Server) HandleBarrierRecoveryStatus(w http.ResponseWriter, r *http.Requ
 	RespondJSON(w, r, http.StatusOK, map[string]interface{}{
 		"has_keys": hasKeys,
 	})
-}
-
-// HandleBarrierRootToken handles POST /api/v1/barrier/root-token.
-func (s *Server) HandleBarrierRootToken(w http.ResponseWriter, r *http.Request) {
-	if !s.requireBarrierService(w, r) {
-		return
-	}
-
-	var req barrierRootTokenRequest
-	if !readBarrierJSON(w, r, &req) {
-		return
-	}
-	if len(req.Shares) == 0 {
-		RespondBadRequest(w, r, "shares is required")
-		return
-	}
-
-	info, err := s.barrierSvc.BarrierGenerateRootToken(r.Context(), req.Shares)
-	if err != nil {
-		s.handleServiceError(w, r, err)
-		return
-	}
-
-	RespondJSON(w, r, http.StatusOK, rootTokenToResponse(info))
 }
 
 // HandleBarrierEnableEncryption handles
