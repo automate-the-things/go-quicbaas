@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -133,4 +134,37 @@ func TestTaskTools_ActForTheBoundTenant(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "acme", gotTenant)
 	assert.Equal(t, "acme", gotCtxTenant)
+}
+
+// healthTenantAgent records the tenant HealthCheck runs for.
+type healthTenantAgent struct {
+	mockAgentService
+	mu        sync.Mutex
+	called    bool
+	gotTenant string
+}
+
+func (h *healthTenantAgent) HealthCheck(ctx context.Context) (*orchestration.HealthCheckReport, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.called = true
+	h.gotTenant = orchestration.TenantFromContext(ctx)
+	return &orchestration.HealthCheckReport{}, nil
+}
+
+func TestExecuteAgentHealth_BindsTheTenant(t *testing.T) {
+	t.Parallel()
+
+	svc := &healthTenantAgent{}
+	reg := newFleetRegistry(t, svc)
+	_, err := reg.executeAgentHealth(tenantctx.WithTenant(context.Background(), "t1"), map[string]interface{}{})
+	require.NoError(t, err)
+	assert.True(t, svc.called)
+	assert.Equal(t, "t1", svc.gotTenant)
+
+	unbound := &healthTenantAgent{}
+	_, err = newFleetRegistry(t, unbound).executeAgentHealth(context.Background(), map[string]interface{}{})
+	var missing *tenantctx.MissingTenantError
+	require.ErrorAs(t, err, &missing)
+	assert.False(t, unbound.called, "an unbound caller must not reach HealthCheck")
 }
