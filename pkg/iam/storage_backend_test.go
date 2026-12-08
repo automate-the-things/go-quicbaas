@@ -48,6 +48,14 @@ func (m *mockKVStore) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // CompareAndSwap replaces key's value only while it still holds expected.
+func (m *mockKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
 func (m *mockKVStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
 	cur, ok := m.data[key]
 	if !ok || string(cur) != string(expected) {
@@ -1405,6 +1413,14 @@ func (m *mockKVStore91) Get(_ context.Context, key string) ([]byte, error) {
 }
 
 // CompareAndSwap replaces key's value only while it still holds expected.
+func (m *mockKVStore91) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
 func (m *mockKVStore91) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
 	cur, ok := m.data[key]
 	if !ok || string(cur) != string(expected) {
@@ -3170,6 +3186,32 @@ func TestBackendStorage_CreateTenant_AlreadyExists(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for duplicate tenant")
 	}
+}
+
+// kvWithoutPutIfAbsent exposes only the KVStore interface of the store it
+// wraps, hiding PutIfAbsent.
+type kvWithoutPutIfAbsent struct {
+	interfaces.KVStore
+}
+
+// TestBackendStorage_CreateTenant_RefusesKVWithoutPutIfAbsent pins that
+// CreateTenant never falls back to a racy get-then-put: a kv without
+// PutIfAbsent is refused and nothing is written, and on a kv with it a second
+// create of one ID answers ErrAlreadyExists.
+func TestBackendStorage_CreateTenant_RefusesKVWithoutPutIfAbsent(t *testing.T) {
+	ctx := context.Background()
+	inner := newMockKVStore()
+	storage := NewBackendStorage(kvWithoutPutIfAbsent{KVStore: inner})
+
+	err := storage.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme"})
+	require.Error(t, err)
+	require.ErrorIs(t, err, errTenantCreateUnsupported)
+	assert.Empty(t, inner.(*mockKVStore).data, "a refused create wrote nothing")
+
+	atomic := NewBackendStorage(inner)
+	require.NoError(t, atomic.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme"}))
+	err = atomic.CreateTenant(ctx, &Tenant{ID: "acme", Name: "Acme again"})
+	require.ErrorIs(t, err, ErrAlreadyExists)
 }
 
 // Test CreateRole already exists

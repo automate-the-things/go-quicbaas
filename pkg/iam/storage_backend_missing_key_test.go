@@ -34,6 +34,16 @@ func newNilOnMissingKVStore() *nilOnMissingKVStore {
 	return &nilOnMissingKVStore{data: make(map[string][]byte)}
 }
 
+func (s *nilOnMissingKVStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; ok {
+		return false, nil
+	}
+	s.data[key] = append([]byte(nil), value...)
+	return true, nil
+}
+
 func (s *nilOnMissingKVStore) Put(_ context.Context, key string, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

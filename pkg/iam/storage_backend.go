@@ -368,43 +368,43 @@ func (s *BackendStorage) deleteAppsWithIndexes(ctx context.Context, appPrefix st
 // TenantStorage implementation
 // -----------------------------------------------------------------------------
 
-// CreateTenant stores a new tenant.
+// CreateTenant stores a new tenant. The record is created atomically with
+// the kv's PutIfAbsent, so two creates of one ID cannot both write (the
+// second would overwrite the first's SelfRegistration); a kv without
+// PutIfAbsent is refused rather than raced with a get-then-put.
 func (s *BackendStorage) CreateTenant(ctx context.Context, tenant *Tenant) error {
 	key := tenantKey(tenant.ID)
 	ctx = tenantCatalogContext(ctx)
+
+	reserver, ok := s.kv.(tenantRecordCreator)
+	if !ok {
+		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: errTenantCreateUnsupported}
+	}
 
 	data, err := json.Marshal(tenant)
 	if err != nil {
 		return &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.tenant.create", Err: err}
 	}
 
-	// A kv with PutIfAbsent creates the record atomically, so two creates of
-	// one ID cannot both write (the second would overwrite the first's
-	// SelfRegistration).
-	if reserver, ok := s.kv.(tenantRecordCreator); ok {
-		stored, err := reserver.PutIfAbsent(ctx, key, data)
-		if err != nil {
-			return err
-		}
-		if !stored {
-			return ErrAlreadyExists
-		}
-		return nil
+	stored, err := reserver.PutIfAbsent(ctx, key, data)
+	if err != nil {
+		return err
 	}
-
-	// Check if tenant already exists
-	if _, err := s.get(ctx, key); err == nil {
+	if !stored {
 		return ErrAlreadyExists
 	}
-
-	return s.put(ctx, key, data)
+	return nil
 }
 
-// tenantRecordCreator is the optional kv capability CreateTenant uses to
-// write a new tenant record only when its key is absent.
+// tenantRecordCreator is the kv capability CreateTenant requires to write a
+// new tenant record only when its key is absent.
 type tenantRecordCreator interface {
 	PutIfAbsent(ctx context.Context, key string, value []byte) (stored bool, err error)
 }
+
+// errTenantCreateUnsupported is CreateTenant's answer on a kv that cannot
+// create a record only when its key is absent.
+var errTenantCreateUnsupported = errors.New("iam: tenant storage cannot create a tenant record atomically")
 
 // GetTenant retrieves a tenant by ID.
 func (s *BackendStorage) GetTenant(ctx context.Context, id string) (*Tenant, error) {
