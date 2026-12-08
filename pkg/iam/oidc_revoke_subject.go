@@ -56,15 +56,14 @@ func (e *CredentialRevocationError) Unwrap() error {
 // the account with qrdb user id uid holds in tenantID, which is what logging
 // out everywhere has to end: a login keeps no session record, so deleting
 // session records alone leaves its bearer and refresh credential usable.
-// Credentials are matched by their recorded owner and not by subject, because
+// Credentials are matched on Token.UserID only and not by subject, because
 // each login method puts a different subject on them (the decimal uid for a
 // hardware login, the ceremony subject for a session login), and a subject
-// string can name another account. A pre-upgrade token of tenantID that
-// records no owner and whose login session is unknown (no sid, or a sid with
-// no session record) cannot be attributed, so it is revoked as well: logout
-// fails closed, over-revoking inside the one tenant and never across
-// tenants. Each token is revoked under its own tenant. It returns how many tokens it revoked, and every failure joined: a
-// logout that could not revoke a credential must not report success.
+// string can name another account. A token with no recorded owner (a
+// service-account token records no user) is never revoked by an account's
+// logout-all. Each token is revoked under its own tenant. It returns how many
+// tokens it revoked, and every failure joined: a logout that could not
+// revoke a credential must not report success.
 func (p *OIDCProvider) RevokeSubjectCredentials(ctx context.Context, tenantID string, uid uint64) (int, error) {
 	if tenantID == "" {
 		return 0, &CredentialRevocationInputError{Field: "tenant_id"}
