@@ -119,7 +119,6 @@ func (m *mockTenantClient) TenantBarrierUnseal(_ context.Context, req *qrdbtrans
 	return m.unsealErr
 }
 
-
 func (m *mockTenantClient) TenantBarrierSeal(_ context.Context, req *qrdbtransport.TenantBarrierSealRequest) error {
 	m.sealReq = req
 	return m.sealErr
