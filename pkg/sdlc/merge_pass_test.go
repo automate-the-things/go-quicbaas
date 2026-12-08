@@ -1,6 +1,7 @@
 package sdlc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -360,5 +361,140 @@ func TestSF_MR_02_PlanMergePassLeavesInputUnchanged(t *testing.T) {
 	}
 	if len(candidates[0].Review.Reviews) != len(reviews) || candidates[0].Review.Reviews[1].Reviewer != "bob" {
 		t.Fatalf("reviews changed: %+v", candidates[0].Review.Reviews)
+	}
+}
+
+// Every forge backend is a merger: the pass needs nothing else.
+var _ PullRequestMerger = ForgeBackend(nil)
+
+type recordedMerge struct {
+	repo   RepoRef
+	number int
+	spec   MergeSpec
+	head   string
+}
+
+// recordingMerger records each MergePullRequest call and answers err.
+type recordingMerger struct {
+	calls []recordedMerge
+	err   error
+}
+
+func (m *recordingMerger) MergePullRequest(_ context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error {
+	m.calls = append(m.calls, recordedMerge{repo: repo, number: number, spec: spec, head: expectedHead})
+	return m.err
+}
+
+func TestSF_MR_02_RunMergePassOneSquashPinnedToGatedHead(t *testing.T) {
+	repo := RepoRef{Owner: "acme", Repo: "api"}
+	candidates := []MergeCandidate{
+		planCandidate(11, 30, "head0011", true),
+		planCandidate(12, 5, "head0012", false),
+		planCandidate(13, 10, "head0013", true),
+	}
+	merger := &recordingMerger{}
+	result, err := RunMergePass(context.Background(), merger, repo, "", &recordingMergeStrategy{}, candidates)
+	if err != nil {
+		t.Fatalf("RunMergePass: %v", err)
+	}
+	if len(merger.calls) != 1 {
+		t.Fatalf("MergePullRequest called %d times, want once per pass", len(merger.calls))
+	}
+	call := merger.calls[0]
+	if call.repo != repo || call.number != 13 {
+		t.Fatalf("merged %+v #%d, want acme/api #13, the cheaper mergeable", call.repo, call.number)
+	}
+	if call.head != "head0013" {
+		t.Fatalf("expectedHead = %q, want the gated head head0013", call.head)
+	}
+	if call.spec != result.Plan.Spec || call.spec.Method != "squash" || call.spec.CommitTitle != "change 13 (#13)" {
+		t.Fatalf("spec = %+v, want the strategy's squash %+v unchanged", call.spec, result.Plan.Spec)
+	}
+	if !result.Merged || result.PullRequest != 13 || result.Head != "head0013" {
+		t.Fatalf("result = %+v, want merged #13 at head0013", result)
+	}
+}
+
+func TestSF_MR_02_RunMergePassRedOrPendingGateNoMerge(t *testing.T) {
+	red := greenMergeCandidate()
+	red.Review.Checks[1].Status = CheckFailure
+	pending := greenMergeCandidate()
+	pending.Review.Checks[1].Status = CheckPending
+	cases := []struct {
+		name       string
+		candidates []MergeCandidate
+	}{
+		{"all refused", []MergeCandidate{planCandidate(11, 1, "head0011", false), planCandidate(12, 2, "head0012", false)}},
+		{"red required check", []MergeCandidate{red}},
+		{"pending required check", []MergeCandidate{pending}},
+		{"no candidates", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			merger := &recordingMerger{}
+			result, err := RunMergePass(context.Background(), merger, RepoRef{Owner: "acme", Repo: "api"}, "", &recordingMergeStrategy{}, tc.candidates)
+			if err != nil {
+				t.Fatalf("RunMergePass: %v", err)
+			}
+			if len(merger.calls) != 0 {
+				t.Fatalf("MergePullRequest called %d times, want none", len(merger.calls))
+			}
+			if result.Merged || result.Plan.Selected || result.PullRequest != 0 || result.Head != "" {
+				t.Fatalf("result = %+v, want nothing selected or merged", result)
+			}
+			if len(result.Plan.Refused) != len(tc.candidates) {
+				t.Fatalf("Refused = %d, want every candidate (%d)", len(result.Plan.Refused), len(tc.candidates))
+			}
+		})
+	}
+}
+
+func TestSF_MR_02_RunMergePassHeadMovedStopsThePass(t *testing.T) {
+	candidates := []MergeCandidate{
+		planCandidate(11, 30, "head0011", true),
+		planCandidate(13, 10, "head0013", true),
+	}
+	merger := &recordingMerger{err: &HeadMovedError{Subject: "pull request #13", Reviewed: "head0013", Current: "pushed"}}
+	result, err := RunMergePass(context.Background(), merger, RepoRef{Owner: "acme", Repo: "api"}, "", &recordingMergeStrategy{}, candidates)
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("err = %v, want ErrHeadMoved", err)
+	}
+	var moved *HeadMovedError
+	if !errors.As(err, &moved) || moved.Current != "pushed" {
+		t.Fatalf("err = %v, want the forge's *HeadMovedError", err)
+	}
+	if result.Merged {
+		t.Fatal("Merged = true after the forge refused a moved head")
+	}
+	if len(merger.calls) != 1 || merger.calls[0].number != 13 {
+		t.Fatalf("calls = %+v, want one call for #13 and no try of #11", merger.calls)
+	}
+	if result.PullRequest != 13 || result.Head != "head0013" {
+		t.Fatalf("result = %+v, want the tried #13 at head0013", result)
+	}
+}
+
+func TestSF_MR_02_RunMergePassNoMergerOrStrategyNoCall(t *testing.T) {
+	candidates := []MergeCandidate{planCandidate(13, 10, "head0013", true)}
+	repo := RepoRef{Owner: "acme", Repo: "api"}
+
+	if _, err := RunMergePass(context.Background(), nil, repo, "", &recordingMergeStrategy{}, candidates); err == nil {
+		t.Fatal("nil merger: want an error")
+	}
+
+	merger := &recordingMerger{}
+	if _, err := RunMergePass(context.Background(), merger, repo, "", nil, candidates); err == nil {
+		t.Fatal("nil strategy: want an error")
+	}
+	planErr := errors.New("no title")
+	result, err := RunMergePass(context.Background(), merger, repo, "", &recordingMergeStrategy{err: planErr}, candidates)
+	if !errors.Is(err, planErr) {
+		t.Fatalf("strategy error: err = %v, want it wrapped", err)
+	}
+	if result.Merged || result.PullRequest != 0 {
+		t.Fatalf("strategy error: result = %+v, want nothing tried", result)
+	}
+	if len(merger.calls) != 0 {
+		t.Fatalf("MergePullRequest called %d times, want none", len(merger.calls))
 	}
 }
