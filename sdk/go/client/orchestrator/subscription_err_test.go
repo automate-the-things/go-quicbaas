@@ -133,6 +133,20 @@ func TestSubscribeSessionEvents_WrappedEOFIsCleanEnd(t *testing.T) {
 	assert.NoError(t, got[0].Err)
 }
 
+// TestSubscribeSessionEvents_StreamClosedIsCleanEnd covers the embedded
+// transport: a stream the handler finished and closed returns an error that
+// wraps transport.ErrStreamClosed, and the channel closes with no Err value.
+func TestSubscribeSessionEvents_StreamClosedIsCleanEnd(t *testing.T) {
+	ms := scriptedStream(
+		[]interface{}{&SessionEventEnvelope{SessionID: "s1", Sequence: 1}},
+		errors.Wrap(transport.ErrStreamClosed, errors.CodeConnection, "embedded.stream.Recv", "cannot receive on closed stream"),
+	)
+	got := subscribeSessionWith(t, ms)
+
+	require.Len(t, got, 1)
+	assert.NoError(t, got[0].Err)
+}
+
 func TestSubscribeSessionEvents_ErrorMessageReachesChannel(t *testing.T) {
 	ms := scriptedStream(
 		[]interface{}{errors.NewInternal("svc", "handler failed")},
@@ -187,6 +201,22 @@ func TestSubscribeJobEvents_CleanEndDeliversNoErr(t *testing.T) {
 	ms := scriptedStream(
 		[]interface{}{&JobEvent{JobID: "job_1", Type: "progress"}},
 		io.EOF,
+	)
+	c := NewClient(streamTransport(ms))
+	ch, err := c.SubscribeJobEvents(context.Background(), &SubscribeJobEventsRequest{TenantID: "tenant-1", JobID: "job_1"})
+	require.NoError(t, err)
+	got := drainJobEvents(t, ch)
+
+	require.Len(t, got, 1)
+	assert.NoError(t, got[0].Err)
+}
+
+// TestSubscribeJobEvents_StreamClosedIsCleanEnd is the job-event form of the
+// embedded closed-stream case: no Err value reaches the channel.
+func TestSubscribeJobEvents_StreamClosedIsCleanEnd(t *testing.T) {
+	ms := scriptedStream(
+		[]interface{}{&JobEvent{JobID: "job_1", Type: "progress"}},
+		errors.Wrap(transport.ErrStreamClosed, errors.CodeConnection, "embedded.stream.Recv", "cannot receive on closed stream"),
 	)
 	c := NewClient(streamTransport(ms))
 	ch, err := c.SubscribeJobEvents(context.Background(), &SubscribeJobEventsRequest{TenantID: "tenant-1", JobID: "job_1"})
