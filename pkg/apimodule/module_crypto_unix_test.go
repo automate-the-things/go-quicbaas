@@ -77,8 +77,10 @@ func nodeCrypto(t *testing.T, calls map[string]int) pb.CryptoServer {
 }
 
 type cryptoPeerCase struct {
-	name    string
-	call    func(ctx context.Context, s pb.CryptoServer) error
+	name string
+	call func(ctx context.Context, s pb.CryptoServer) error
+	// tcpCode is the code a TCP peer gets: codes.OK for a method served to
+	// it, the refusal code for one that stays local-only (HMAC).
 	tcpCode codes.Code
 }
 
@@ -89,11 +91,11 @@ func cryptoPeerCases() []cryptoPeerCase {
 		{"Sign", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.Sign(ctx, &pb.SignRequest{KeyId: "k1", Message: msg})
 			return err
-		}, codes.Unimplemented},
+		}, codes.OK},
 		{"Verify", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: msg, Signature: msg})
 			return err
-		}, codes.Unimplemented},
+		}, codes.OK},
 		{"GenerateHMAC", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.GenerateHMAC(ctx, &pb.HMACRequest{KeyId: "k1", Message: msg})
 			return err
@@ -105,15 +107,15 @@ func cryptoPeerCases() []cryptoPeerCase {
 		{"Rewrap", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.Rewrap(ctx, &pb.RewrapRequest{KeyId: "k1", Ciphertext: msg})
 			return err
-		}, codes.Unimplemented},
+		}, codes.OK},
 		{"GenerateDataKey", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.GenerateDataKey(ctx, &pb.GenerateDataKeyRequest{KeyId: "k1", KeySpec: spec, Context: []byte("aad")})
 			return err
-		}, codes.InvalidArgument},
+		}, codes.OK},
 		{"GenerateWrappedDataKey", func(ctx context.Context, s pb.CryptoServer) error {
 			_, err := s.GenerateWrappedDataKey(ctx, &pb.GenerateWrappedDataKeyRequest{KeyId: "k1", KeySpec: spec, Context: []byte("aad")})
 			return err
-		}, codes.InvalidArgument},
+		}, codes.OK},
 	}
 }
 
@@ -138,7 +140,12 @@ func TestModule_Crypto_UnixPeerServedEveryMethod(t *testing.T) {
 // TestModule_Crypto_TCPPeerStillRefused: the same methods stay refused to a
 // TCP peer and never reach the backend.
 func TestModule_Crypto_TCPPeerStillRefused(t *testing.T) {
+	refused := 0
 	for _, tc := range cryptoPeerCases() {
+		if tc.tcpCode == codes.OK {
+			continue
+		}
+		refused++
 		t.Run(tc.name, func(t *testing.T) {
 			calls := map[string]int{}
 			err := tc.call(tcpCryptoCtx, nodeCrypto(t, calls))
@@ -146,10 +153,27 @@ func TestModule_Crypto_TCPPeerStillRefused(t *testing.T) {
 			assert.Zero(t, calls[tc.name])
 		})
 	}
-	t.Run("Sign without peer", func(t *testing.T) {
+	assert.Equal(t, 2, refused, "only GenerateHMAC and VerifyHMAC stay refused to TCP peers")
+	t.Run("GenerateHMAC without peer", func(t *testing.T) {
 		calls := map[string]int{}
-		err := cryptoPeerCases()[0].call(context.Background(), nodeCrypto(t, calls))
+		_, err := nodeCrypto(t, calls).GenerateHMAC(context.Background(), &pb.HMACRequest{KeyId: "k1", Message: []byte("m")})
 		assert.Equal(t, codes.Unimplemented, status.Code(err), "got %v", err)
-		assert.Zero(t, calls["Sign"])
+		assert.Zero(t, calls["GenerateHMAC"])
 	})
+}
+
+func TestModule_Crypto_TCPPeerServedSignRewrapAndDataKeys(t *testing.T) {
+	served := 0
+	for _, tc := range cryptoPeerCases() {
+		if tc.tcpCode != codes.OK {
+			continue
+		}
+		served++
+		t.Run(tc.name, func(t *testing.T) {
+			calls := map[string]int{}
+			require.NoError(t, tc.call(tcpCryptoCtx, nodeCrypto(t, calls)))
+			assert.Equal(t, 1, calls[tc.name])
+		})
+	}
+	assert.Equal(t, 5, served, "Sign, Verify, Rewrap, GenerateDataKey and GenerateWrappedDataKey are served to TCP peers")
 }
