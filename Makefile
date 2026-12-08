@@ -4327,14 +4327,16 @@ WORKER_IMAGE_REGISTRY ?=
 # build behaves exactly as it always has. `export` with no value passes
 # through whatever the caller's environment or command line already set
 # (`make build-worker-image DEVCACHE_GOPROXY=http://...`), without writing a
-# host, port or path into this file.
+# host, port or path into this file. They reach the worker build ONLY as
+# BuildKit secrets (devcache_goproxy, devcache_npm_registry), passed when set,
+# never as build args: a build arg's value is recorded in the image history.
 export DEVCACHE_GOPROXY
 export DEVCACHE_NPM_REGISTRY
 
 .PHONY: build-worker-image
 build-worker-image: ## Build the Software Factory worker image (quicbaas-software-factory-worker:<version>-cc<claude>-cx<codex>)
 	@echo "$(BLUE)Building the Software Factory worker image ($(WORKER_IMAGE_LOCAL_REF))...$(NC)"
-	$(DOCKER) build --pull \
+	DOCKER_BUILDKIT=1 $(DOCKER) build --pull \
 		--build-arg GO_VERSION=$(GO_VERSION) \
 		--build-arg GOLANGCI_VERSION=$(GOLANGCI_VERSION) \
 		--build-arg GOSEC_VERSION=$(GOSEC_VERSION) \
@@ -4387,8 +4389,8 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg QUICBAAS_VERSION=$(VERSION) \
 		--build-arg AGENT_UID=$(WORKER_IMAGE_UID) \
 		--build-arg AGENT_GID=$(WORKER_IMAGE_GID) \
-		--build-arg DEVCACHE_GOPROXY \
-		--build-arg DEVCACHE_NPM_REGISTRY \
+		$${DEVCACHE_GOPROXY:+--secret id=devcache_goproxy,env=DEVCACHE_GOPROXY} \
+		$${DEVCACHE_NPM_REGISTRY:+--secret id=devcache_npm_registry,env=DEVCACHE_NPM_REGISTRY} \
 		-f $(WORKER_IMAGE_DIR)/Dockerfile \
 		--label $(DOCKER_RUN_LABEL) \
 		-t $(WORKER_IMAGE_REPO):$(WORKER_IMAGE_TAG) \
