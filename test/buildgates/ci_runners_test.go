@@ -92,6 +92,11 @@ func runnerJobs(body []byte) ([]ciJob, string) {
 	}
 	var out []ciJob
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		// A reusable-workflow call (ci-template v1.81's failure-issue job)
+		// takes no runner of its own: the called workflow's jobs pick theirs.
+		if mapValue(jobs.Content[i+1], "uses") != nil {
+			continue
+		}
 		out = append(out, ciJob{jobs.Content[i].Value, mapValue(jobs.Content[i+1], "runs-on")})
 	}
 	return out, ""

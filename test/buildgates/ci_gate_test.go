@@ -65,6 +65,9 @@ var (
 // matrix and checks it as `full` (ci-template v1.67).
 var nonGatingJobs = map[string]bool{
 	"publish-images": true,
+	// ci-template v1.81: the failure-issue job calls failure-issue.yml on a
+	// schedule run only; it is not in CI Gate's needs and is not required.
+	"failure-issue": true,
 }
 
 // gateNeeds returns the jobs listed in the gate job's `needs: [...]` line.
@@ -532,12 +535,12 @@ func TestPullRequestWorkflowsCancelSupersededRuns(t *testing.T) {
 	const want = "concurrency:\n" +
 		"  group: ${{ github.workflow }}-${{ github.ref }}-${{ " + mainRunKey + " || 'latest' }}\n" +
 		"  cancel-in-progress: true\n"
-	// ci.yml carries the ci-template's canonical block (v1.61): one group per
+	// ci.yml carries the ci-template's canonical block (v1.61, v1.81): one group per
 	// push to main, one per other main event, one per schedule repository,
 	// one per other ref.
 	const ciWant = "concurrency:\n" +
 		"  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || " + ciMainPushKey + " || " + ciMainRunKey + " || github.ref }}\n" +
-		"  cancel-in-progress: true\n"
+		"  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}\n"
 	for _, path := range workflowFiles(t) {
 		body := readFile(t, path)
 		if path == ciWorkflowPath {
