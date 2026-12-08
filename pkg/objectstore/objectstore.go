@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -39,6 +40,22 @@ type Store interface {
 	GetWithContext(ctx context.Context, key string) (io.ReadCloser, error)
 	DeleteWithContext(ctx context.Context, key string) error
 	ListWithContext(ctx context.Context, prefix string) ([]string, error)
+}
+
+// Metadata describes a stored object: its size in bytes and the time it was
+// last written.
+type Metadata struct {
+	Size         int64
+	LastModified time.Time
+}
+
+// MetadataReader is implemented by a Store that can report an object's
+// metadata. It is optional: QrdbStore does not implement it, because the
+// go-qrdb object-storage engine records no modification time. A caller that
+// needs an object's age must treat a Store without it as one whose age cannot
+// be read.
+type MetadataReader interface {
+	GetMetadata(ctx context.Context, key string) (*Metadata, error)
 }
 
 // QrdbStore adapts a go-qrdb storage engine to Store.

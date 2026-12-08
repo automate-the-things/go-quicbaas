@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/platformtoken"
 	"github.com/jeremyhahn/go-quicbaas/test/integration/dataplane"
 )
@@ -112,10 +113,10 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		// Embedding mirrors REST /api/v1/embedding and the MCP embedding tools.
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate", "embedding", "embed"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate", "embedding", "embed"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "embedding", "embed"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "admin", "capabilities"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders", "embedding", "list_models"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo", "embedding", "list_models"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "embedding", "list_models"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "admin", "capabilities"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats", "embedding", "list_models"},
 		// Per-tenant barrier (quicbaas.tenant.v1.TenantBarrier).
 		{"/quicbaas.tenant.v1.TenantBarrier/Init", "tenant_barrier", "init"},
@@ -405,6 +406,8 @@ func TestStreamAuthorizationInterceptor_AllowAndDeny(t *testing.T) {
 type scopeSetAuthorizer struct {
 	token string
 	scp   map[string]bool
+	// tenant is the tenant of the authorized identity; "" keeps "t1".
+	tenant string
 }
 
 func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _, _, _ string) (*platformtoken.AuthorizedContext, error) {
@@ -414,7 +417,11 @@ func (a *scopeSetAuthorizer) Authorize(_ context.Context, token, requiredPerm, _
 	if !a.scp[requiredPerm] {
 		return nil, &platformtoken.ScopeDeniedError{Required: requiredPerm}
 	}
-	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: "t1"}, nil
+	tenant := a.tenant
+	if tenant == "" {
+		tenant = "t1"
+	}
+	return &platformtoken.AuthorizedContext{Subject: "u1", TenantID: tenant}, nil
 }
 
 // TestAuthorizationInterceptor_IntegrationDataPlaneRole pins the integration
@@ -482,6 +489,65 @@ func TestAuthorizationInterceptor_IntegrationDataPlaneRole(t *testing.T) {
 		&grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/CreateRole"},
 		func(context.Context, interface{}) (interface{}, error) { return nil, nil })
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
+}
+
+// TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute pins the
+// BatchExecute RPC to batch:execute (#1925): a bearer holding only that
+// permission is admitted, and one holding every KV verb but not it is refused.
+func TestAuthorizationInterceptor_BatchExecuteNeedsBatchExecute(t *testing.T) {
+	info := &grpc.UnaryServerInfo{FullMethod: "/quicbaas.v1.QuicBaaS/BatchExecute"}
+	handler := func(context.Context, interface{}) (interface{}, error) { return "served", nil }
+
+	only := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "batch", scp: map[string]bool{"batch:execute": true}})
+	resp, err := only(ctxWithBearer("batch"), nil, info, handler)
+	require.NoError(t, err, "batch:execute alone must authorize BatchExecute")
+	assert.Equal(t, "served", resp)
+
+	without := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{token: "kv", scp: map[string]bool{
+		"kv:read": true, "kv:write": true, "kv:delete": true,
+	}})
+	_, err = without(ctxWithBearer("kv"), nil, info, handler)
+	assert.Equal(t, codes.PermissionDenied, status.Code(err), "a bearer without batch:execute must be refused")
+}
+
+// TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery: a
+// non-system tenant identity is admitted to BatchExecute with batch:execute
+// and to Query with kv:range, the handler runs bound to that tenant, and each
+// is refused without its permission.
+func TestAuthorizationInterceptor_NonSystemTenantBatchExecuteAndQuery(t *testing.T) {
+	cases := []struct {
+		method, perm, other string
+	}{
+		{"/quicbaas.v1.QuicBaaS/BatchExecute", "batch:execute", "kv:range"},
+		{"/quicbaas.v1.QuicBaaS/Query", "kv:range", "batch:execute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			info := &grpc.UnaryServerInfo{FullMethod: tc.method}
+			var seen string
+			var bound bool
+			handler := func(ctx context.Context, _ interface{}) (interface{}, error) {
+				seen, bound = tenantctx.Lookup(ctx)
+				return "served", nil
+			}
+
+			allowed := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.perm: true}, tenant: "tenant-a",
+			})
+			resp, err := allowed(ctxWithBearer("tok"), nil, info, handler)
+			require.NoError(t, err, "%s must authorize %s for a tenant", tc.perm, tc.method)
+			assert.Equal(t, "served", resp)
+			assert.True(t, bound, "the handler must run bound to a tenant")
+			assert.Equal(t, "tenant-a", seen)
+
+			denied := UnaryAuthorizationInterceptor(&scopeSetAuthorizer{
+				token: "tok", scp: map[string]bool{tc.other: true}, tenant: "tenant-a",
+			})
+			_, err = denied(ctxWithBearer("tok"), nil, info, handler)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err),
+				"a tenant bearer without %s must be refused %s", tc.perm, tc.method)
+		})
+	}
 }
 
 // TestGRPCPermissions_EveryMethodMapped is a descriptor-exhaustive guard that

@@ -517,6 +517,20 @@ type objstoreMockStorage struct {
 	getWithContextFn    func(ctx context.Context, key string) (io.ReadCloser, error)
 	deleteWithContextFn func(ctx context.Context, key string) error
 	listWithContextFn   func(ctx context.Context, prefix string) ([]string, error)
+
+	// lastModified is what GetMetadata reports as an object's LastModified
+	// (zero when unset); set it with setLastModified.
+	lastModified map[string]time.Time
+}
+
+// setLastModified sets the LastModified that GetMetadata reports for key.
+func (m *objstoreMockStorage) setLastModified(key string, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastModified == nil {
+		m.lastModified = make(map[string]time.Time)
+	}
+	m.lastModified[key] = at
 }
 
 func newObjstoreMockStorage() *objstoreMockStorage {
@@ -567,6 +581,17 @@ func (m *objstoreMockStorage) GetWithContext(ctx context.Context, key string) (i
 		return nil, errors.New("not found")
 	}
 	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// GetMetadata implements objectstore.MetadataReader
+func (m *objstoreMockStorage) GetMetadata(ctx context.Context, key string) (*objectstore.Metadata, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	data, ok := m.objects[key]
+	if !ok {
+		return nil, errors.New("not found")
+	}
+	return &objectstore.Metadata{Size: int64(len(data)), LastModified: m.lastModified[key]}, nil
 }
 
 // Delete implements objectstore.Store
