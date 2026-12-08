@@ -67,6 +67,10 @@ export type {
   TimeSeriesClient,
   TSPoint,
   TSQueryResponse,
+  TSQueryRequest,
+  TSGroupedResult,
+  TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   ObjectsClient,
   ObjectEntry,
   ObjectListResponse,
@@ -95,6 +99,10 @@ export type {
   ListProvidersRequest,
   ListProvidersResponse,
   SetProviderStatusResponse,
+  EmbeddingCacheStats,
+  ClearEmbeddingCacheRequest,
+  ClearEmbeddingCacheResponse,
+  EmbeddingProviderDetails,
 } from './embedding_sdk.js';
 export type {
   MessagingClient,
@@ -280,6 +288,7 @@ export type {
 export type {
   CryptoClient,
   HashAlgorithm as CryptoHashAlgorithm,
+  SignaturePadding as CryptoSignaturePadding,
   CryptoEncryptRequest,
   CryptoEncryptResponse,
   CryptoDecryptRequest,
