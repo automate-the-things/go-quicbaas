@@ -237,7 +237,7 @@ func (s *certificateService) IssueCertificate(ctx context.Context, req *IssueCer
 		return nil, ErrCertMissingCommonName
 	}
 
-	tenantID, err := prepareTenantContext(ctx)
+	tenantID, err := caTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -283,8 +283,10 @@ func (s *certificateService) SignCSR(ctx context.Context, req *SignCSRRequest) (
 	// the tenant from the verified peer certificate. The TenantID flows on the
 	// transport request to every server-side CA adapter (embedded, REST, gRPC,
 	// QUIC, MCP, Unix); the trust domain and SPIFFE kind are resolved by the
-	// adapter from its operator config and the requested profile.
-	tenantID, err := prepareTenantContext(ctx)
+	// adapter from its operator config and the requested profile. go-xkms
+	// v0.66 refuses a request that names no tenant, so the system tenant is
+	// named as tenantctx.SystemTenantID (caTenant), never "".
+	tenantID, err := caTenant(ctx)
 	if err != nil {
 		return nil, err
 	}
