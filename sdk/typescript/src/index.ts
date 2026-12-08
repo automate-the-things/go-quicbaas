@@ -67,6 +67,10 @@ export type {
   TimeSeriesClient,
   TSPoint,
   TSQueryResponse,
+  TSQueryRequest,
+  TSGroupedResult,
+  TSDeleteSeriesOptions,
+  TSRetentionPolicy,
   ObjectsClient,
   ObjectEntry,
   ObjectListResponse,
@@ -284,6 +288,7 @@ export type {
 export type {
   CryptoClient,
   HashAlgorithm as CryptoHashAlgorithm,
+  SignaturePadding as CryptoSignaturePadding,
   CryptoEncryptRequest,
   CryptoEncryptResponse,
   CryptoDecryptRequest,
