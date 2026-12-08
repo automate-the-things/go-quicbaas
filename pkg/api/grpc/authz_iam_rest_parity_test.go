@@ -22,6 +22,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	iampb "github.com/jeremyhahn/go-quicbaas/api/proto/iam"
 )
 
 // iamRESTParityGrants is the grant REST requires for the route each of these
@@ -71,6 +73,9 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
 	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+	// PUT .../users/{user_id}; a request naming roles or attributes also
+	// takes roles:assign, a lifecycle write users:enable or users:disable.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
@@ -164,6 +169,50 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 				return "ok", nil
 			}
 			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
+				&grpc.UnaryServerInfo{FullMethod: method}, handler)
+			require.Error(t, err)
+			assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			assert.Equal(t, (&UnmappedMethodError{Method: method}).Error(), status.Convert(err).Message())
+			assert.False(t, called, "handler must not run")
+			assert.Empty(t, authz.asked, "the authorizer must not be asked")
+		})
+	}
+}
+
+// TestIAMGRPCRoleAssignmentStaysUnmapped pins IAMService AssignRole and
+// RevokeRole default-denied on gRPC pending the owner's ruling on their
+// grant: a caller in the target tenant holding both the tenant-scoped grants
+// (roles:assign, roles:unassign) and the REST twins' grants (tenants:create,
+// tenants:delete) is still refused before the handler or the authorizer runs.
+func TestIAMGRPCRoleAssignmentStaysUnmapped(t *testing.T) {
+	const tenant = "tenant-a"
+	requests := map[string]interface{}{
+		"/quicbaas.iam.v1.IAMService/AssignRole": &iampb.AssignRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"},
+		"/quicbaas.iam.v1.IAMService/RevokeRole": &iampb.RevokeRoleRequest{TenantId: tenant, UserId: "user-1", Role: "tenant_admin"},
+	}
+	for method, req := range requests {
+		t.Run(method, func(t *testing.T) {
+			_, mapped := grpcMethodPermissions[method]
+			assert.False(t, mapped, "%s must carry no grant", method)
+			assert.False(t, publicGRPCMethods[method], "%s must not be public", method)
+
+			authz := &grantSetAuthorizer{
+				token:    "tok",
+				subject:  "caller-1",
+				tenantID: tenant,
+				granted: map[string]bool{
+					"roles:assign":   true,
+					"roles:unassign": true,
+					"tenants:create": true,
+					"tenants:delete": true,
+				},
+			}
+			called := false
+			handler := func(context.Context, interface{}) (interface{}, error) {
+				called = true
+				return "ok", nil
+			}
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), req,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))

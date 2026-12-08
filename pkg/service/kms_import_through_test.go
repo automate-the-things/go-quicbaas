@@ -52,6 +52,14 @@ import (
 // backend and returns it with a cleanup function.
 func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 	t.Helper()
+	return realKMSManagerWithKeyNamesForTest(t, nil)
+}
+
+// realKMSManagerWithKeyNamesForTest is realKMSManagerForTest with the key
+// ownership store given, so a second node's backend can share it as nodes of
+// one cluster do; nil gives the backend a store of its own.
+func realKMSManagerWithKeyNamesForTest(t *testing.T, keyNames xkmssdk.StorageBackend) (*kms.KMSService, func()) {
+	t.Helper()
 
 	dbxkms.Reset()
 
@@ -79,8 +87,9 @@ func realKMSManagerForTest(t *testing.T) (*kms.KMSService, func()) {
 	}))
 
 	backend, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      newMockLogger(),
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       newMockLogger(),
+		KeyNameStore: keyNames,
 	})
 	require.NoError(t, err)
 
