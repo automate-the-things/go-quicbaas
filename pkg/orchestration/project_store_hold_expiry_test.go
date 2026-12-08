@@ -162,12 +162,22 @@ type stallingKV struct {
 	stall func()
 }
 
-func (k *stallingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+func (k *stallingKV) CommitIfCurrent(ctx context.Context, guards, puts map[string][]byte) (bool, error) {
 	if stall := k.stall; stall != nil {
 		k.stall = nil
 		stall()
 	}
-	return k.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	return forwardCommitIfCurrent(ctx, k.AtomicKVStore, guards, puts)
+}
+
+// forwardCommitIfCurrent hands a test wrapper's transaction to the store it
+// wraps, refusing as a store without one would.
+func forwardCommitIfCurrent(ctx context.Context, inner any, guards, puts map[string][]byte) (bool, error) {
+	transactor, ok := inner.(guardedTransactor)
+	if !ok {
+		return false, ErrNoTransaction
+	}
+	return transactor.CommitIfCurrent(ctx, guards, puts)
 }
 
 func TestProjectStore_StalledRenameLosesAnExpiredHold(t *testing.T) {
