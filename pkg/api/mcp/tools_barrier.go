@@ -943,7 +943,7 @@ func buildMigrationOptions(targetStrategy string, args map[string]interface{}) (
 	}
 	if passphrase := credentialArg(args, "passphrase"); len(passphrase) > 0 {
 		defer secure.Wipe(passphrase)
-		creds, err := qrdbsdk.CredentialsFor(passphrase)
+		creds, err := qrdbsdk.CredentialsFor(ctx, passphrase)
 		if err != nil {
 			return qrdbsdk.MigrationOptions{}, err
 		}

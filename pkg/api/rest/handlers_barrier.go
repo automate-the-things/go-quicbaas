@@ -666,7 +666,7 @@ func (s *Server) HandleBarrierEnableEncryption(w http.ResponseWriter, r *http.Re
 		ShamirTotal:     req.ShamirTotal,
 	}
 	if len(req.Passphrase) > 0 {
-		creds, credErr := qrdbsdk.CredentialsFor(req.Passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(r.Context(), req.Passphrase)
 		if credErr != nil {
 			s.handleServiceError(w, r, credErr)
 			return
@@ -734,7 +734,7 @@ func (s *Server) HandleBarrierWireEnableEncryption(w http.ResponseWriter, r *htt
 		ShamirTotal:     req.ShamirTotal,
 	}
 	if len(req.Passphrase) > 0 {
-		creds, credErr := qrdbsdk.CredentialsFor(req.Passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(r.Context(), req.Passphrase)
 		if credErr != nil {
 			s.handleServiceError(w, r, credErr)
 			return

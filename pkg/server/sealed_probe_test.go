@@ -92,7 +92,7 @@ func TestServerSealedProbe_InitializedSealedDataPlaneBarrierReportsSealed(t *tes
 	defer func() { assert.NoError(t, closer.Close()) }()
 
 	ctx := t.Context()
-	creds, err := qrdbsdk.CredentialsFor([]byte("sealed-probe-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("sealed-probe-unit-test-passphrase"))
 	require.NoError(t, err, "protect the probe passphrase")
 	defer creds.Secret.Destroy()
 	require.NoError(t, barrier.Initialize(ctx, creds), "initialize the data-plane barrier")
