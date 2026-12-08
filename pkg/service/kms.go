@@ -462,6 +462,11 @@ func (k *kmsServiceImpl) SafetyReport(ctx context.Context, req *SafetyReportRequ
 
 // GenerateKey creates a new cryptographic key with specified parameters.
 func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyRequest) (*GenerateKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.Name = xkmsKeyID(canonical.Name)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -652,6 +657,11 @@ func (k *kmsServiceImpl) GenerateKey(ctx context.Context, req *GenerateKeyReques
 
 // ImportKey imports an externally generated key into the KMS.
 func (k *kmsServiceImpl) ImportKey(ctx context.Context, req *ImportKeyRequest) (*ImportKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.Name = xkmsKeyID(canonical.Name)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -778,9 +788,17 @@ func importKeyErrorCode(err error) errors.ErrorCode {
 // overlong key ID, so a client validation failure is not reported as an
 // internal error. Any other class gets fallback.
 func managerErrorCode(err error, fallback errors.ErrorCode) errors.ErrorCode {
-	var qbErr *errors.QBError
-	if stderrors.As(err, &qbErr) && qbErr.Code == errors.ErrInvalidInput {
-		return errors.ErrInvalidInput
+	// The manager may wrap a validation error (go-xkms refusing a key ID)
+	// in its own error, so look through every QBError in the chain.
+	for e := err; e != nil; {
+		var qbErr *errors.QBError
+		if !stderrors.As(e, &qbErr) {
+			break
+		}
+		if qbErr.Code == errors.ErrInvalidInput {
+			return errors.ErrInvalidInput
+		}
+		e = stderrors.Unwrap(qbErr)
 	}
 	return fallback
 }
@@ -789,6 +807,11 @@ func managerErrorCode(err error, fallback errors.ErrorCode) errors.ErrorCode {
 // If a specific version is requested, it validates that the version exists.
 // If no version is specified (version=0), the current version is returned.
 func (k *kmsServiceImpl) GetKey(ctx context.Context, req *GetKeyRequest) (*GetKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -928,6 +951,11 @@ func (k *kmsServiceImpl) GetKey(ctx context.Context, req *GetKeyRequest) (*GetKe
 
 // GetPublicKey retrieves the public key component of an asymmetric key.
 func (k *kmsServiceImpl) GetPublicKey(ctx context.Context, req *GetPublicKeyRequest) (*GetPublicKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1038,7 +1066,9 @@ func (k *kmsServiceImpl) ListKeys(ctx context.Context, req *ListKeysRequest) (*L
 	prefix := ""
 	if req != nil && req.Filter != nil {
 		if p, ok := req.Filter["prefix"]; ok {
-			prefix = p
+			// A hierarchical prefix lists the keys stored under the
+			// mapped names.
+			prefix = xkmsKeyID(p)
 		}
 	}
 
@@ -1147,6 +1177,11 @@ func (k *kmsServiceImpl) ListKeys(ctx context.Context, req *ListKeysRequest) (*L
 
 // RotateKey creates a new version of an existing key.
 func (k *kmsServiceImpl) RotateKey(ctx context.Context, req *RotateKeyRequest) (*RotateKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1294,6 +1329,11 @@ func (k *kmsServiceImpl) RotateKey(ctx context.Context, req *RotateKeyRequest) (
 
 // RevokeKey marks a key version as revoked and unusable.
 func (k *kmsServiceImpl) RevokeKey(ctx context.Context, req *RevokeKeyRequest) (*RevokeKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1345,6 +1385,11 @@ func (k *kmsServiceImpl) RevokeKey(ctx context.Context, req *RevokeKeyRequest) (
 
 // DeleteKey permanently removes a key and all its versions.
 func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (*DeleteKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1427,6 +1472,11 @@ func (k *kmsServiceImpl) DeleteKey(ctx context.Context, req *DeleteKeyRequest) (
 
 // GetKeyMetadata retrieves metadata for a key without exposing key material.
 func (k *kmsServiceImpl) GetKeyMetadata(ctx context.Context, req *GetKeyMetadataRequest) (*GetKeyMetadataResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1472,6 +1522,11 @@ func (k *kmsServiceImpl) GetKeyMetadata(ctx context.Context, req *GetKeyMetadata
 
 // UpdateKeyMetadata updates mutable metadata fields for a key.
 func (k *kmsServiceImpl) UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMetadataRequest) (*UpdateKeyMetadataResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1558,6 +1613,11 @@ func (k *kmsServiceImpl) UpdateKeyMetadata(ctx context.Context, req *UpdateKeyMe
 // The policy is validated, the key is verified to exist, and then the policy
 // is stored under kms:policy:<keyID>.
 func (k *kmsServiceImpl) SetKeyPolicy(ctx context.Context, req *SetKeyPolicyRequest) (*SetKeyPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1622,6 +1682,11 @@ func (k *kmsServiceImpl) SetKeyPolicy(ctx context.Context, req *SetKeyPolicyRequ
 // When no policy has been stored, a default open policy is returned so that
 // callers can distinguish "key exists but no policy" from "key not found".
 func (k *kmsServiceImpl) GetKeyPolicy(ctx context.Context, req *GetKeyPolicyRequest) (*GetKeyPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -1683,6 +1748,11 @@ func (k *kmsServiceImpl) GetKeyPolicy(ctx context.Context, req *GetKeyPolicyRequ
 // DeleteKeyPolicy removes the access control policy for a key, restoring the
 // default-allow-all behaviour for authenticated principals.
 func (k *kmsServiceImpl) DeleteKeyPolicy(ctx context.Context, req *DeleteKeyPolicyRequest) (*DeleteKeyPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.DeleteKeyPolicy", "request is nil")
 	}
@@ -1781,6 +1851,11 @@ func (k *kmsServiceImpl) loadRotationPolicy(ctx context.Context, keyID string) (
 // operations use the "set_rotation_policy" operation string which is not mapped
 // to a crypto operation — the authz gate allows it unless DeniedPrincipals matches).
 func (k *kmsServiceImpl) SetKeyRotationPolicy(ctx context.Context, req *SetKeyRotationPolicyRequest) (*SetKeyRotationPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.SetKeyRotationPolicy", "request is nil")
 	}
@@ -1856,6 +1931,11 @@ func (k *kmsServiceImpl) SetKeyRotationPolicy(ctx context.Context, req *SetKeyRo
 // GetKeyRotationPolicy retrieves the current automatic rotation policy for a key.
 // Reads from KVStore first; falls back to key metadata for single-node deployments.
 func (k *kmsServiceImpl) GetKeyRotationPolicy(ctx context.Context, req *GetKeyRotationPolicyRequest) (*GetKeyRotationPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.GetKeyRotationPolicy", "request is nil")
 	}
@@ -1903,6 +1983,11 @@ func (k *kmsServiceImpl) GetKeyRotationPolicy(ctx context.Context, req *GetKeyRo
 // DeleteKeyRotationPolicy removes the rotation policy for a key, disabling
 // automatic rotation. The scheduler will no longer rotate this key.
 func (k *kmsServiceImpl) DeleteKeyRotationPolicy(ctx context.Context, req *DeleteKeyRotationPolicyRequest) (*DeleteKeyRotationPolicyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.DeleteKeyRotationPolicy", "request is nil")
 	}
@@ -2681,6 +2766,11 @@ func (k *kmsServiceImpl) disableKeyVersion(ctx context.Context, keyID string, ve
 // calls the appropriate KMS manager method (EnableKey or DisableKey),
 // and returns the status transition information.
 func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStatusRequest) (*UpdateKeyStatusResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
@@ -2814,6 +2904,11 @@ func (k *kmsServiceImpl) UpdateKeyStatus(ctx context.Context, req *UpdateKeyStat
 // This method retrieves key metadata and constructs version information
 // for all available versions of the specified key.
 func (k *kmsServiceImpl) ListKeyVersions(ctx context.Context, req *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	if k.metrics != nil {
 		defer func() {
