@@ -42,14 +42,19 @@ func TestCryptoService_CurrentVersionGate_MissingKeyIsNotFound(t *testing.T) {
 // gate reads the current version from the durable record, not the v1 its
 // caches hold.
 func TestCryptoService_Encrypt_WarmNodeAfterRotationOnAnotherNode(t *testing.T) {
-	managerA, cleanup := realKMSManagerForTest(t)
+	// The nodes share the key ownership store, as nodes of one cluster do: a
+	// rotated version is owned through the record the rotating node wrote.
+	keyNames, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	managerA, cleanup := realKMSManagerWithKeyNamesForTest(t, keyNames)
 	defer cleanup()
 	ctx := systemTenantCtx()
 	shared := kvstore.NewMemory()
 
 	backendB, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      newMockLogger(),
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       newMockLogger(),
+		KeyNameStore: keyNames,
 	})
 	require.NoError(t, err)
 	registryB := kms.NewBackendRegistry(nil)
@@ -103,14 +108,19 @@ func TestCryptoService_Encrypt_WarmNodeAfterRotationOnAnotherNode(t *testing.T) 
 // encrypting operation reads the new current version and starts its budget
 // over, so it is no longer refused.
 func TestCryptoService_Encrypt_BudgetResetsAfterRotationOnAnotherNode(t *testing.T) {
-	managerA, cleanup := realKMSManagerForTest(t)
+	// The nodes share the key ownership store, as nodes of one cluster do: a
+	// rotated version is owned through the record the rotating node wrote.
+	keyNames, err := xkmssdk.NewMemoryBackend()
+	require.NoError(t, err)
+	managerA, cleanup := realKMSManagerWithKeyNamesForTest(t, keyNames)
 	defer cleanup()
 	ctx := systemTenantCtx()
 	shared := kvstore.NewMemory()
 
 	backendB, err := kms.NewXKMSBackend(&kms.XKMSBackendConfig{
-		BackendType: config.BackendTypeSoftware,
-		Logger:      newMockLogger(),
+		BackendType:  config.BackendTypeSoftware,
+		Logger:       newMockLogger(),
+		KeyNameStore: keyNames,
 	})
 	require.NoError(t, err)
 	registryB := kms.NewBackendRegistry(nil)
