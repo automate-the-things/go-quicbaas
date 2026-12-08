@@ -7,7 +7,7 @@
 package iam
 
 import (
-	_ "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
+	_ "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -13545,7 +13545,7 @@ var File_api_proto_iam_iam_proto protoreflect.FileDescriptor
 
 const file_api_proto_iam_iam_proto_rawDesc = "" +
 	"\n" +
-	"\x17api/proto/iam/iam.proto\x12\x0fquicbaas.iam.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a%pkg/api/grpc/proto/qrdbv1/authz.proto\"\xdf\x01\n" +
+	"\x17api/proto/iam/iam.proto\x12\x0fquicbaas.iam.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x18qrdb/v1/permission.proto\"\xdf\x01\n" +
 	"\x06Tenant\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12;\n" +
