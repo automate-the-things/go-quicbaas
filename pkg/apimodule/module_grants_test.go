@@ -15,6 +15,7 @@ package apimodule
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +24,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/permscope"
 )
@@ -205,23 +207,60 @@ func TestNewModule_RegistersRoleGrants_NewBrokerDataPlaneServices(t *testing.T) 
 // ssh.proto (SSHService, still registered) declares the identical strings
 // for its own SSH-key operations, so their presence in the contributed set
 // proves nothing about whether kms.proto's KeyManagement/DEKManagement
-// leaked back in. ca:create/certs:generate/certs:read/piv:read are exclusive
-// to certificate.proto/piv.proto (grepped api/proto/*.proto to confirm), so
-// their absence is a clean signal.
+// leaked back in. ca:create and piv:read are exclusive to
+// certificate.proto/piv.proto, so their absence is a clean signal.
 // AttestationService is mounted (module.go) because the pinned go-xkms serves no Verifier RPCs.
+//
+// The guard is checked by service name too: the canonical xkms.v1
+// certificate, CA and PIV services belong to go-xkms's
+// ServiceModule (Phase 3); quicbaas must never re-register them. This row
+// (#1661) does register its own quicbaas.trustedca.v1.TrustedCAService
+// (grpcOnly), whose methods declare certs:generate and certs:read, so those
+// two permissions may now come from that one entry and from nothing else.
+// ca:create and piv:read stay absent from quicbaas's contribution.
 func TestNewModule_RegistersRoleGrants_XKMSWireServicesNotDuplicated(t *testing.T) {
+	for _, entry := range grpcRegistrations {
+		name := entry.desc.ServiceName
+		if !strings.HasPrefix(name, "xkms.") {
+			continue
+		}
+		for _, kind := range []string{"Certificate", "CA", "PIV"} {
+			assert.NotContains(t, name, kind,
+				"%s is go-xkms's ServiceModule's canonical xkms.v1 surface; registering it in quicbaas's grpcRegistrations would duplicate that surface", name)
+		}
+	}
+
 	set := map[string]struct{}{}
 	contributeGRPCPermissions(set)
-
-	for _, perm := range []string{
-		"ca:create",
-		"certs:generate",
-		"certs:read",
-		"piv:read",
-	} {
+	for _, perm := range []string{"ca:create", "piv:read"} {
 		_, ok := set[perm]
 		assert.False(t, ok,
 			"%s must not be contributed by quicbaas's own module -- it is go-xkms's ServiceModule's canonical xkms.v1 surface now (Phase 3); reintroducing it here would duplicate that surface", perm)
+	}
+
+	// certs:generate and certs:read come only from the TrustedCAService
+	// entry: with it removed, quicbaas contributes neither.
+	var without []grpcRegistration
+	found := false
+	for _, entry := range grpcRegistrations {
+		if entry.desc == &pb.TrustedCAService_ServiceDesc {
+			found = true
+			continue
+		}
+		without = append(without, entry)
+	}
+	require.True(t, found, "TrustedCAService must be registered in grpcRegistrations")
+
+	saved := grpcRegistrations
+	grpcRegistrations = without
+	t.Cleanup(func() { grpcRegistrations = saved })
+
+	rest := map[string]struct{}{}
+	contributeGRPCPermissions(rest)
+	for _, perm := range []string{"certs:generate", "certs:read"} {
+		_, ok := rest[perm]
+		assert.False(t, ok,
+			"%s must be contributed only by the TrustedCAService entry; any other quicbaas registration declaring it would duplicate go-xkms's xkms.v1 certificate surface", perm)
 	}
 }
 
