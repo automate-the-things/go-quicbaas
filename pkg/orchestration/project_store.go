@@ -955,6 +955,12 @@ func (s *projectStore) update(ctx context.Context, project *Project) error {
 		return err
 	}
 
+	// Every update, a rename or not, ends in a guarded write: refuse a store
+	// that cannot guard one before choosing a path.
+	if s.swapper == nil {
+		return &ProjectStoreError{Message: "updating a project needs a store that can guard a write"}
+	}
+
 	unlockRecord := s.recordMu.lock(recordKey)
 	defer unlockRecord()
 
