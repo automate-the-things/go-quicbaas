@@ -1516,8 +1516,10 @@ func TestProjectStore_Update_FailedRenameTransactionWritesNothing(t *testing.T) 
 	if err != nil {
 		t.Fatalf("projectNameIndexKey: %v", err)
 	}
-	if _, err := kv.Get(ctx, newNameKey); !qerrors.IsNotFound(err) {
-		t.Fatalf("new name key after the failed rename: err = %v; want not found (hold released)", err)
+	// go-qrdb's memory store answers an absent key with (nil, nil); either
+	// form of absence means the hold was released, any value means it was not.
+	if raw, err := kv.Get(ctx, newNameKey); (err != nil && !qerrors.IsNotFound(err)) || raw != nil {
+		t.Fatalf("new name key after the failed rename = %q, %v; want absent (hold released)", raw, err)
 	}
 }
 
@@ -1589,7 +1591,7 @@ func TestProjectStore_NilValueIsMissing(t *testing.T) {
 // project in the tenant already holds is refused and changes nothing.
 func TestProjectStore_Update_RenameConflict(t *testing.T) {
 	ctx := context.Background()
-	store := NewInMemoryProjectStore()
+	store := NewProjectStore(newFakeTransactionKV())
 
 	if err := store.Create(ctx, newTestProject("id-1", "tenant-1", "alpha")); err != nil {
 		t.Fatalf("create alpha: %v", err)
