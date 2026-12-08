@@ -289,6 +289,20 @@ func (s *Server) startOrchestration() error {
 		if projectStore == nil {
 			projectStore = orchestration.NewProjectStore(orchKV, orchStoreOpts...)
 		}
+		// Clear the name holds of renames that crashed before their swap
+		// landed and whose expiry has passed; never fails start-up.
+		if clearer, ok := projectStore.(interface {
+			ClearExpiredNameHolds(context.Context) (int, error)
+		}); ok {
+			clearCtx, cancelClear := context.WithTimeout(context.Background(), 30*time.Second)
+			cleared, clearErr := clearer.ClearExpiredNameHolds(clearCtx)
+			cancelClear()
+			if clearErr != nil {
+				s.logger.Warn("Expired project name holds could not be cleared at startup; the next rename or create of each name clears it: " + clearErr.Error())
+			} else if cleared > 0 {
+				s.logger.Info("Cleared " + strconv.Itoa(cleared) + " expired project name holds left by crashed renames")
+			}
+		}
 		wirer.SetProjectAuthz(orchestration.NewProjectAuthz(projectStore))
 		s.logger.Info("Project authorization attached to orchestration service")
 
