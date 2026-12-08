@@ -20,6 +20,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 )
 
@@ -1297,6 +1299,11 @@ func TestCryptoService_Verify_Success(t *testing.T) {
 	assert.NotZero(t, resp.Timestamp)
 }
 
+// Review: "TestCryptoService_Verify_KeyVersion and TestCryptoService_VerifyHMAC_KeyVersion
+// (crypto_service_test.go) use a mock manager whose "current version 3" is
+// assumed to be the verifying version, so they encode the wrong assumption."
+// Sign makes every scheme Verify checks at version 1, so version 0 and 1
+// verify with the base key and report 1.
 func TestCryptoService_Verify_KeyVersion(t *testing.T) {
 	message := []byte("message to verify")
 	signature := append([]byte("sig:"), message...)
@@ -1311,37 +1318,47 @@ func TestCryptoService_Verify_KeyVersion(t *testing.T) {
 		registerMockKey(t, kmsMgr, "test-signing-key", 3)
 		return newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil), &calls
 	}
-
-	t.Run("version 0 reports the current version", func(t *testing.T) {
-		svc, calls := setup(t)
-		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature})
-		require.NoError(t, err)
-		assert.True(t, resp.Valid)
-		assert.Equal(t, uint64(3), resp.KeyVersion)
-		assert.Equal(t, 1, *calls)
-	})
-
-	t.Run("the current version is accepted and reported", func(t *testing.T) {
-		svc, calls := setup(t)
-		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 3})
-		require.NoError(t, err)
-		assert.True(t, resp.Valid)
-		assert.Equal(t, uint64(3), resp.KeyVersion)
-		assert.Equal(t, 1, *calls)
-	})
-
-	t.Run("another version is refused before verifying", func(t *testing.T) {
-		svc, calls := setup(t)
-		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 2})
+	requireInvalidInput := func(t *testing.T, resp *VerifyResponse, err error, calls int) {
+		t.Helper()
 		require.Error(t, err)
 		assert.Nil(t, resp)
 		var qbErr *quicbaasErrors.QBError
 		require.True(t, errors.As(err, &qbErr), "want QBError, got %v", err)
 		assert.Equal(t, quicbaasErrors.ErrInvalidInput, qbErr.Code)
-		assert.Zero(t, *calls, "the crypto manager must not be called")
+		assert.Zero(t, calls, "the crypto manager must not be called")
+	}
+
+	for _, version := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("version %d verifies with the base key and reports 1", version), func(t *testing.T) {
+			svc, calls := setup(t)
+			resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: version})
+			require.NoError(t, err)
+			assert.True(t, resp.Valid)
+			assert.Equal(t, uint64(1), resp.KeyVersion)
+			assert.Equal(t, 1, *calls)
+		})
+	}
+
+	t.Run("a version above the current one is refused", func(t *testing.T) {
+		svc, calls := setup(t)
+		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 4})
+		requireInvalidInput(t, resp, err, *calls)
+	})
+
+	t.Run("a later version without a version-aware manager is refused", func(t *testing.T) {
+		svc, calls := setup(t)
+		_, isVersionVerifier := svc.kmsManager.(interfaces.VersionVerifier)
+		require.False(t, isVersionVerifier, "the mock KMS manager must not verify by version")
+		resp, err := svc.Verify(systemTenantCtx(), &VerifyRequest{KeyID: "test-signing-key", Message: message, Signature: signature, KeyVersion: 2})
+		requireInvalidInput(t, resp, err, *calls)
 	})
 }
 
+// Review: "TestCryptoService_Verify_KeyVersion and TestCryptoService_VerifyHMAC_KeyVersion
+// (crypto_service_test.go) use a mock manager whose "current version 3" is
+// assumed to be the verifying version, so they encode the wrong assumption."
+// The HMAC key is not versioned and GenerateHMAC issues every MAC at
+// version 1, so only 0 and 1 are verified.
 func TestCryptoService_VerifyHMAC_KeyVersion(t *testing.T) {
 	message := []byte("message to authenticate")
 	mac := append([]byte("mac:"), message...)
@@ -1357,25 +1374,18 @@ func TestCryptoService_VerifyHMAC_KeyVersion(t *testing.T) {
 		return newCryptoService(cryptoMgr, kmsMgr, newMockLogger(), nil), &calls
 	}
 
-	t.Run("version 0 reports the current version", func(t *testing.T) {
-		svc, calls := setup(t)
-		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac})
-		require.NoError(t, err)
-		assert.True(t, resp.Valid)
-		assert.Equal(t, uint64(3), resp.KeyVersion)
-		assert.Equal(t, 1, *calls)
-	})
+	for _, version := range []uint64{0, 1} {
+		t.Run(fmt.Sprintf("version %d is verified and reports 1", version), func(t *testing.T) {
+			svc, calls := setup(t)
+			resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: version})
+			require.NoError(t, err)
+			assert.True(t, resp.Valid)
+			assert.Equal(t, uint64(1), resp.KeyVersion)
+			assert.Equal(t, 1, *calls)
+		})
+	}
 
-	t.Run("the current version is accepted and reported", func(t *testing.T) {
-		svc, calls := setup(t)
-		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: 3})
-		require.NoError(t, err)
-		assert.True(t, resp.Valid)
-		assert.Equal(t, uint64(3), resp.KeyVersion)
-		assert.Equal(t, 1, *calls)
-	})
-
-	t.Run("another version is refused before verifying", func(t *testing.T) {
+	t.Run("version 2 is refused before verifying", func(t *testing.T) {
 		svc, calls := setup(t)
 		resp, err := svc.VerifyHMAC(systemTenantCtx(), &VerifyHMACRequest{KeyID: "test-hmac-key", Message: message, HMAC: mac, KeyVersion: 2})
 		require.Error(t, err)

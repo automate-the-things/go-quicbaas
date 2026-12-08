@@ -1304,10 +1304,15 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		return nil, err
 	}
 
-	// The manager verifies with the key's current version, so that is the
-	// version reported, and an explicit version that differs is refused
-	// rather than echoed as if it had been checked.
-	keyVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
+	// A signature is checked against the key version it names. Version 0
+	// means 1: Sign makes every PKCS#1 v1.5, ECDSA and Ed25519 signature
+	// (the schemes Verify checks) with the base key material, version 1. The
+	// current version is read only to refuse a version the key does not have.
+	keyVersion := req.KeyVersion
+	if keyVersion == 0 {
+		keyVersion = 1
+	}
+	currentVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
 	if err != nil {
 		t.metrics.verifyOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("verify_error").Inc()
@@ -1316,11 +1321,11 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		}
 		return nil, WrapError(err, errors.ErrUnavailable, "crypto.Verify", "key version unavailable")
 	}
-	if req.KeyVersion != 0 && req.KeyVersion != keyVersion {
+	if keyVersion > currentVersion {
 		t.metrics.verifyOperationsTotal.With(req.KeyID, "validation_error").Inc()
 		t.metrics.errorsByType.With("validation_error").Inc()
 		return nil, NewError(errors.ErrInvalidInput, "crypto.Verify",
-			fmt.Sprintf("key version %d does not match the key's current version %d", req.KeyVersion, keyVersion))
+			fmt.Sprintf("key version %d is above the key's current version %d", keyVersion, currentVersion))
 	}
 
 	// Default to SHA-256 if not specified
@@ -1329,8 +1334,14 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 		hashAlg = "SHA256"
 	}
 
-	// Perform verification
-	valid, err := t.cryptoManager.Verify(ctx, scopedKeyID, req.Message, req.Signature, hashAlg)
+	// Version 1 is the base key the manager verifies with; a later version
+	// goes to the KMS manager's version-aware verify, never to the base key.
+	valid, err := t.verifyWithVersion(ctx, scopedKeyID, keyVersion, req, hashAlg)
+	if err != nil && keyVersion != 1 && IsInvalidInput(err) {
+		t.metrics.verifyOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, err
+	}
 	if err != nil {
 		t.metrics.verifyOperationsTotal.With(req.KeyID, "error").Inc()
 		t.metrics.errorsByType.With("verify_error").Inc()
@@ -1359,6 +1370,27 @@ func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*Verify
 	}
 
 	return resp, nil
+}
+
+// verifyWithVersion checks req.Signature against key version keyVersion.
+// Version 1 is the base key material the crypto manager verifies with; a
+// later version is checked by the KMS manager's VersionVerifier over the
+// hashed message. A manager without VersionVerifier is refused as invalid
+// input: it never falls back to the base key.
+func (t *cryptoService) verifyWithVersion(ctx context.Context, scopedKeyID string, keyVersion uint64, req *VerifyRequest, hashAlg string) (bool, error) {
+	if keyVersion == 1 {
+		return t.cryptoManager.Verify(ctx, scopedKeyID, req.Message, req.Signature, hashAlg)
+	}
+	verifier, ok := t.kmsManager.(interfaces.VersionVerifier)
+	if !ok {
+		return false, NewError(errors.ErrInvalidInput, "crypto.Verify",
+			fmt.Sprintf("verification with key version %d is not supported", keyVersion))
+	}
+	digest, err := t.cryptoManager.Hash(ctx, req.Message, hashAlg)
+	if err != nil {
+		return false, err
+	}
+	return verifier.VerifyVersion(ctx, scopedKeyID, conv.ClampUint64ToInt(keyVersion), digest, req.Signature, hashAlg)
 }
 
 // =============================================================================
@@ -1460,22 +1492,18 @@ func (t *cryptoService) VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) 
 		return nil, err
 	}
 
-	// The crypto manager verifies with the key's current version, so report
-	// that version and refuse a request that names another one.
-	keyVersion, err := t.currentKeyVersion(ctx, scopedKeyID)
-	if err != nil {
-		t.metrics.hmacOperationsTotal.With(req.KeyID, "error").Inc()
-		t.metrics.errorsByType.With("verify_hmac_error").Inc()
-		if isKeyNotFound(err) {
-			return nil, keyOperationError(errors.ErrNotFound, "crypto.VerifyHMAC", "get key version", err)
-		}
-		return nil, WrapError(err, errors.ErrUnavailable, "crypto.VerifyHMAC", "key version unavailable")
+	// The HMAC key material is not versioned: GenerateHMAC issues every MAC
+	// at version 1. So 0 means 1, 1 is verified and reported, and any other
+	// version is refused before the manager is called.
+	keyVersion := req.KeyVersion
+	if keyVersion == 0 {
+		keyVersion = 1
 	}
-	if req.KeyVersion != 0 && req.KeyVersion != keyVersion {
+	if keyVersion != 1 {
 		t.metrics.hmacOperationsTotal.With(req.KeyID, "invalid").Inc()
 		t.metrics.errorsByType.With("validation_error").Inc()
 		return nil, NewError(errors.ErrInvalidInput, "crypto.VerifyHMAC",
-			fmt.Sprintf("key version %d does not match the key's current version %d", req.KeyVersion, keyVersion))
+			fmt.Sprintf("key version %d is not an HMAC key version: HMACs are issued at version 1", keyVersion))
 	}
 
 	// Default to SHA-256 if not specified
