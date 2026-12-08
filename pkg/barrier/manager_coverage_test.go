@@ -22,6 +22,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/seal"
+	"github.com/jeremyhahn/go-qrdb/pkg/seal/sealtest"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
@@ -118,9 +120,9 @@ func (s *fakeStrategy) Close() error { return nil }
 // caller own the backend instance. Capture distributors are wired for both
 // the ceremony (init/rekey) and recovery share-distribution paths and
 // returned alongside the barrier so tests can pull the sealed shares.
-func newShamirBarrierWithBackend(t *testing.T, backend qrdbsdk.StorageBackend) (*qrdbsdk.StorageBarrier, *captureDistributor, *captureDistributor) {
+func newShamirBarrierWithBackend(t *testing.T, backend qrdbsdk.StorageBackend) (*qrdbsdk.StorageBarrier, *sealtest.Custody) {
 	t.Helper()
-	soft, err := qrdbsdk.NewSoftwareStrategy([]byte("test-passphrase"))
+	soft, err := qrdbsdk.NewSoftwareStrategy(t.Context(), []byte("test-passphrase"))
 	require.NoError(t, err)
 	shamirStrat, err := qrdbsdk.NewShamirStrategy(2, 3)
 	require.NoError(t, err)
@@ -131,22 +133,18 @@ func newShamirBarrierWithBackend(t *testing.T, backend qrdbsdk.StorageBackend) (
 	}
 	b, err := qrdbsdk.NewStorageBarrier(slog.Default(), backend, cfg, shamirStrat, soft)
 	require.NoError(t, err)
-	dist := newCaptureDistributor()
-	b.SetCeremonyDistributor(dist)
-	recovery := newCaptureDistributor()
-	b.SetRecoveryDistributor(recovery)
-	return b, dist, recovery
+	custody := sealtest.NewCustody("so1", "so2", "so3")
+	custody.Distributor.SetHolders(seal.DomainRecovery, "r1", "r2", "r3", "r4")
+	custody.Install(b)
+	return b, custody
 }
 
 // unsealShamir fully unseals a freshly initialized shamir barrier by
 // submitting threshold shares. It returns the init shares for reuse.
-func unsealShamir(t *testing.T, mgr *Manager, shares [][]byte, threshold int) {
+func unsealShamir(t *testing.T, mgr *Manager, b *qrdbsdk.StorageBarrier, custody *sealtest.Custody) {
 	t.Helper()
-	ctx := context.Background()
-	for i := 0; i < threshold; i++ {
-		_, err := mgr.Unseal(ctx, shares[i])
-		require.NoError(t, err)
-	}
+	_, err := custody.Quorum(t.Context(), b, seal.DomainUnseal, seal.OpUnseal, "so1", "so2")
+	require.NoError(t, err)
 	require.False(t, mgr.IsSealed(), "barrier should be unsealed after threshold shares")
 }
 
@@ -154,16 +152,16 @@ func unsealShamir(t *testing.T, mgr *Manager, shares [][]byte, threshold int) {
 // sealed to the ceremony distributor. Per the share-free contract the init
 // response itself must carry no share material; this helper asserts that
 // invariant on every initialization.
-func initAndCollectShares(t *testing.T, mgr *Manager, dist *captureDistributor, total, threshold int) [][]byte {
+func initAndCollectShares(t *testing.T, mgr *Manager, custody *sealtest.Custody, total, threshold int) {
 	t.Helper()
 	resp, err := mgr.Initialize(context.Background(), total, threshold)
 	require.NoError(t, err)
 	// Share-free contract: SealInitResponse has no share fields by type, so
 	// the init response cannot carry share material.
 	require.IsType(t, (*service.SealInitResponse)(nil), resp)
-	shares := dist.ShareBytes()
-	require.Len(t, shares, total, "shares must be sealed to the ceremony distributor")
-	return shares
+	for _, h := range []string{"so1", "so2", "so3"} {
+		require.NotEmpty(t, custody.Distributor.Share(seal.DomainUnseal, h), "shares must be sealed to the ceremony distributor")
+	}
 }
 
 // =============================================================================
@@ -185,60 +183,29 @@ func TestManager_Initialize_InitializeShamirError(t *testing.T) {
 // Unseal error path
 // =============================================================================
 
-func TestManager_Unseal_AlreadyUnsealedError(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
-	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
-	require.NoError(t, err)
-
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-	unsealShamir(t, mgr, shares, 2)
-
-	// Submitting another share once the barrier is already unsealed must
-	// surface the underlying barrier error through Manager.Unseal.
-	_, err = mgr.Unseal(context.Background(), shares[2])
-	require.Error(t, err)
-}
-
 // =============================================================================
 // Rekey default-parameter branches
 // =============================================================================
-
-func TestManager_Rekey_DefaultsFromConfig(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
-	mgr, err := NewManager(b, &Config{Threshold: 2, TotalShares: 3}, &testLogger{})
-	require.NoError(t, err)
-
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-	unsealShamir(t, mgr, shares, 2)
-
-	// Pass 0/0 so Rekey falls back to the manager's configured values.
-	resp, err := mgr.Rekey(context.Background(), 0, 0)
-	require.NoError(t, err)
-	// Share-free contract: RekeyResponse has no share fields by type.
-	r := resp.(*service.RekeyResponse)
-	assert.Len(t, dist.ShareBytes(), 3, "config defaults must drive the distributed share count")
-	assert.Equal(t, uint64(2), r.Version)
-	assert.Equal(t, 2, mgr.config.Threshold)
-	assert.Equal(t, 3, mgr.config.TotalShares)
-}
 
 // =============================================================================
 // GenerateRecoveryKeys success path
 // =============================================================================
 
 func TestManager_GenerateRecoveryKeys_Success(t *testing.T) {
-	b, dist, recovery := newShamirBarrier(t)
+	b, custody := newShamirBarrier(t)
 	logger := &testLogger{}
 	mgr, err := NewManager(b, DefaultConfig(), logger)
 	require.NoError(t, err)
 
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-	unsealShamir(t, mgr, shares, 2)
+	initAndCollectShares(t, mgr, custody, 3, 2)
+	unsealShamir(t, mgr, b, custody)
 
-	keys, err := mgr.GenerateRecoveryKeys(context.Background(), 2, 4)
+	keys, err := mgr.GenerateRecoveryKeys(context.Background(), 2)
 	require.NoError(t, err)
 	assert.Empty(t, keys, "share-free contract: recovery key material must never be returned")
-	assert.Len(t, recovery.ShareBytes(), 4, "recovery shares must be sealed to the recovery distributor")
+	for _, h := range []string{"r1", "r2", "r3", "r4"} {
+		assert.NotEmpty(t, custody.Distributor.Share(seal.DomainRecovery, h), "recovery shares must be sealed to the recovery holders")
+	}
 	assert.NotEmpty(t, logger.infoFmt, "expected an audit log line on success")
 }
 
@@ -247,16 +214,16 @@ func TestManager_GenerateRecoveryKeys_Success(t *testing.T) {
 // =============================================================================
 
 func TestManager_DeleteRecoveryKeys_Success(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
+	b, custody := newShamirBarrier(t)
 	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
 	require.NoError(t, err)
 
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-	unsealShamir(t, mgr, shares, 2)
+	initAndCollectShares(t, mgr, custody, 3, 2)
+	unsealShamir(t, mgr, b, custody)
 
 	// Generate recovery metadata, then delete it on an unsealed barrier so the
 	// real Delete call succeeds (not the sealed no-op shortcut).
-	_, err = mgr.GenerateRecoveryKeys(context.Background(), 2, 4)
+	_, err = mgr.GenerateRecoveryKeys(context.Background(), 2)
 	require.NoError(t, err)
 
 	err = mgr.DeleteRecoveryKeys(context.Background())
@@ -265,12 +232,12 @@ func TestManager_DeleteRecoveryKeys_Success(t *testing.T) {
 
 func TestManager_DeleteRecoveryKeys_BackendError(t *testing.T) {
 	backend := &deleteFaultBackend{inner: qrdbsdk.NewMemoryBackend(), deleteErr: errDeleteFault}
-	b, dist, _ := newShamirBarrierWithBackend(t, backend)
+	b, custody := newShamirBarrierWithBackend(t, backend)
 	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
 	require.NoError(t, err)
 
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-	unsealShamir(t, mgr, shares, 2)
+	initAndCollectShares(t, mgr, custody, 3, 2)
+	unsealShamir(t, mgr, b, custody)
 
 	// Unsealed + injected Delete failure: the error must propagate (it is not
 	// ErrSealed, so the idempotent no-op shortcut does not apply).
@@ -282,47 +249,6 @@ func TestManager_DeleteRecoveryKeys_BackendError(t *testing.T) {
 // =============================================================================
 // GenerateRootToken success path
 // =============================================================================
-
-func TestManager_GenerateRootToken_Success(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
-	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
-	require.NoError(t, err)
-
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-
-	// GenerateRootToken proves knowledge of the master key from threshold
-	// shares; it works against the sealed root key envelope.
-	token, err := mgr.GenerateRootToken(context.Background(), StrategyShamirShares, shares[:2])
-	require.NoError(t, err)
-	assert.NotEmpty(t, token)
-}
-
-func TestManager_GenerateRootToken_RecoveryKeysStrategyAccepted(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
-	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
-	require.NoError(t, err)
-
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-
-	token, err := mgr.GenerateRootToken(context.Background(), StrategyRecoveryKeys, shares[:2])
-	require.NoError(t, err)
-	assert.NotEmpty(t, token)
-}
-
-func TestManager_GenerateRootToken_BarrierError(t *testing.T) {
-	b, dist, _ := newShamirBarrier(t)
-	mgr, err := NewManager(b, DefaultConfig(), &testLogger{})
-	require.NoError(t, err)
-
-	shares := initAndCollectShares(t, mgr, dist, 3, 2)
-
-	// Fewer than threshold shares: strategy validation passes but the barrier
-	// rejects the quorum, exercising the error-return branch.
-	_, err = mgr.GenerateRootToken(context.Background(), StrategyShamirShares, shares[:1])
-	require.Error(t, err)
-	var ie *InvalidStrategyError
-	assert.False(t, errors.As(err, &ie), "error must come from the barrier, not strategy validation")
-}
 
 // =============================================================================
 // BuildStrategyChain PKCS#11 Available()-true / -false branches
