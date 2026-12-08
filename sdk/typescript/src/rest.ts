@@ -3972,6 +3972,15 @@ function unixToISO(t: number | undefined): string {
   return new Date(t * 1000).toISOString();
 }
 
+// The REST sign handler sends an RFC 3339 string; older replies send Unix seconds.
+function signTimestampToISO(t: number | string | undefined): string {
+  if (typeof t === 'string') {
+    const d = new Date(t);
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString();
+  }
+  return unixToISO(t);
+}
+
 // ---------------------------------------------------------------------------
 // RestCAClient — /api/v1/certificate/* and /api/v1/xkms/ca/* surface.
 // ---------------------------------------------------------------------------
@@ -4311,22 +4320,43 @@ export class RestCryptoClient implements CryptoClient {
       key_version: number;
       signature: string;
       hash_algorithm: CryptoSignResponse['hash_algorithm'];
-      timestamp: number;
+      timestamp: number | string;
+      padding?: string;
+      pss_salt_length?: number;
     }>(`/api/v1/crypto/sign/${encodeURIComponent(req.key_name)}`, {
       method: 'POST',
       body: JSON.stringify({
         message: req.message,
         hash_algorithm: req.hash_algorithm,
         pre_hashed: req.pre_hashed,
+        padding: req.padding,
+        pss_salt_length: req.pss_salt_length,
+        mgf1_hash: req.mgf1_hash,
       }),
     });
-    return {
+    // A PSS signature is returned only when the reply confirms the server
+    // applied PSS with the requested salt rule; a server that predates the
+    // confirmation (or ignored the padding) signs PKCS#1 v1.5.
+    if (
+      req.padding === 'PSS' &&
+      (wire.padding !== 'PSS' || wire.pss_salt_length !== (req.pss_salt_length ?? 0))
+    ) {
+      throw new Error('server did not confirm RSA-PSS');
+    }
+    const resp: CryptoSignResponse = {
       key_id: wire.key_id,
       key_version: wire.key_version,
       signature: wire.signature,
       hash_algorithm: wire.hash_algorithm,
-      timestamp: unixToISO(wire.timestamp),
+      timestamp: signTimestampToISO(wire.timestamp),
     };
+    if (wire.padding === 'PSS' || wire.padding === 'PKCS1V15') {
+      resp.padding = wire.padding;
+    }
+    if (wire.pss_salt_length !== undefined) {
+      resp.pss_salt_length = wire.pss_salt_length;
+    }
+    return resp;
   }
 
   async verify(req: CryptoVerifyRequest): Promise<CryptoVerifyResponse> {
