@@ -298,7 +298,7 @@ RUN set -eux; \
 # lands in the image with NO build context -- this Dockerfile is built with
 # `docker build --file -` and an EMPTY context directory (see
 # pkg/orchestration/container_image.go buildImageArgs), which rules out a
-# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* build arg
+# plain COPY from a build directory. Unconfigured -- no DEVCACHE_* secret
 # set, or a cache that does not answer -- it changes nothing: every tool it
 # feeds keeps its default behaviour.
 #
@@ -730,8 +730,10 @@ RUN set -eux; \
 # TypeScript 7 (the native rewrite) no longer ships. The server resolves
 # `typescript` from its own prefix, where this install puts it.
 #
-# DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). NO
-# DEFAULT and NEVER an ENV, for the same reason as the Go caches above.
+# DEVCACHE_NPM_REGISTRY: the fleet's npm cache (devops.md section 2a). It
+# comes in as the BuildKit secret devcache_npm_registry, never an ARG or ENV,
+# for the same reason as the Go cache above, and is exported only inside the
+# RUNs that install from npm.
 # devcache-env (installed earlier in this stage) sets npm_config_registry
 # only when it is set and the cache answers; unset or unreachable, npm keeps
 # its own default registry. It is eval'd in every RUN that installs from npm.
@@ -755,14 +757,15 @@ ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 ARG BASH_LANGUAGE_SERVER_VERSION
 ARG YAML_LANGUAGE_SERVER_VERSION
-ARG DEVCACHE_NPM_REGISTRY
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry set -eux; \
     for pin in NPM_VERSION PYRIGHT_VERSION TYPESCRIPT_VERSION TYPESCRIPT_LANGUAGE_SERVER_VERSION BASH_LANGUAGE_SERVER_VERSION YAML_LANGUAGE_SERVER_VERSION; do \
         if [ -z "$(printenv "$pin")" ]; then \
             echo "$pin is a required build argument. Build with 'make build-worker-image', which passes the repository's pins." >&2; \
             exit 1; \
         fi; \
     done; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || true)"; \
+    export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
     npm install -g "npm@${NPM_VERSION}"; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
@@ -850,12 +853,14 @@ RUN set -eux; \
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG GEMINI_CLI_VERSION
-RUN set -eux; \
+RUN --mount=type=secret,id=devcache_npm_registry set -eux; \
     if [ -z "${CLAUDE_CODE_VERSION:-}" ] || [ -z "${CODEX_VERSION:-}" ] || [ -z "${GEMINI_CLI_VERSION:-}" ]; then \
         echo "CLAUDE_CODE_VERSION, CODEX_VERSION and GEMINI_CLI_VERSION are required build arguments." >&2; \
         echo "Build with 'make build-worker-image', which passes the Makefile's pins." >&2; \
         exit 1; \
     fi; \
+    DEVCACHE_NPM_REGISTRY="$(cat /run/secrets/devcache_npm_registry 2>/dev/null || true)"; \
+    export DEVCACHE_NPM_REGISTRY; \
     eval "$(devcache-env)"; \
     npm install -g --allow-scripts="@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
         "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
