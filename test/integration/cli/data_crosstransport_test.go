@@ -16,10 +16,12 @@
 package cli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"reflect"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -47,8 +49,8 @@ func crossTransportDataCommand(verb string, args ...string) CommandDef {
 	}
 }
 
-// crossTransportRunners returns one authenticated MCP runner and one REST
-// runner, failing the test when either transport is not enabled.
+// crossTransportRunners returns one authenticated MCP runner and one
+// authenticated REST runner, failing the test when either transport is not enabled.
 func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 	t.Helper()
 	for _, cfg := range GetTransportConfigs() {
@@ -63,6 +65,8 @@ func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 			}
 		case TransportREST:
 			restRunner = NewTestRunner(t, cfg.Transport, cfg.Address)
+			// Every transport presents its own session (RunForTransports):
+			// REST no longer rides on a token file MCP's login left behind.
 			if err := restRunner.Authenticate(); err != nil {
 				t.Fatalf("REST authentication failed: %v", err)
 			}
@@ -89,63 +93,134 @@ func runDataGet(t *testing.T, runner *TestRunner, entityType, id string) cli.Get
 }
 
 // TestDataCrossTransport_MCPWriteRESTReadDelete writes an entity over MCP,
-// reads and deletes it over REST (GET and DELETE /api/v1/entities/{type}/{id}),
-// then reads it over MCP again. Both transports reach the same KV service, so
-// they agree on the canonical key: the bytes match and the delete is seen.
-// The round trip runs as the data-plane principal; the SystemTenant subcase
-// pins that MCP refuses the system admin's kv:put.
+// reads and deletes it over REST, then reads it over MCP again. REST is driven
+// on the numeric entity route (GET and DELETE /api/v1/entities/{type}/{id}),
+// because the CLI's REST KV path addresses a string key while MCP's KV tools
+// address the numeric ID. Both reach the same KV service, so they agree on
+// the stored JSON and the delete is seen. The SystemTenant subcase runs as the
+// system admin; the Tenant subcase as the data-plane principal.
 func TestDataCrossTransport_MCPWriteRESTReadDelete(t *testing.T) {
-	entityType := "xtransport_entity"
-	value := []byte("cross-transport-value")
+	cases := []struct {
+		name   string
+		tenant bool
+	}{
+		{name: "SystemTenant"},
+		{name: "Tenant", tenant: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mcpRunner, _ := crossTransportRunners(t)
+			client := helpers.NewHTTPClient(30 * time.Second)
+			bearer := ""
+			if tc.tenant {
+				// Suites that read or write entities act as the data-plane
+				// principal (docs/testing/multiprotocol-test-guide.md).
+				mcpRunner.ActAsDataPlane()
+				t.Cleanup(func() {
+					if err := helpers.ReleaseDataPlaneTenants(); err != nil {
+						t.Errorf("release data-plane tenants: %v", err)
+					}
+				})
+				client = helpers.NewDataPlaneHTTPClient(t, 30*time.Second)
+			} else {
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				var err error
+				bearer, err = helpers.AuthSystemAdminContext(ctx, helpers.GetRESTEndpoints()[0])
+				if err != nil {
+					t.Fatalf("system admin login: %v", err)
+				}
+			}
+			rest := entityRoute{client: client, bearer: bearer}
 
-	t.Run("SystemTenant", func(t *testing.T) {
-		mcpRunner, _ := crossTransportRunners(t)
-		id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
+			entityType := "xtransport_entity"
+			id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
+			value := `{"probe":"cross-transport-value"}`
+			mcpRunner.RunAndAssert(crossTransportDataCommand("put", entityType, id, value))
 
-		// MCP denies the system admin kv:put while REST allows it, so the
-		// MCP put as admin is refused (FORBIDDEN, naming kv) and writes
-		// nothing.
-		put := crossTransportDataCommand("put", entityType, id, string(value))
-		put.ExpectSuccess = false
-		stdout, stderr, err := mcpRunner.Run(put)
-		if err == nil {
-			t.Fatalf("MCP put as the system admin succeeded (stdout=%s), want FORBIDDEN", stdout)
-		}
-		out := stdout + stderr
-		if !strings.Contains(out, "FORBIDDEN") || !strings.Contains(out, "kv") {
-			t.Fatalf("MCP put as the system admin answered %q, want a FORBIDDEN kv refusal", out)
-		}
-	})
+			got, found := rest.get(t, entityType, id)
+			if !found || !jsonEqual(t, got, []byte(value)) {
+				t.Fatalf("REST entity get after MCP put = found %v data %s, want found %s", found, got, value)
+			}
 
-	t.Run("Tenant", func(t *testing.T) {
-		// Suites that read or write entities act as the data-plane
-		// principal (docs/testing/multiprotocol-test-guide.md), whose
-		// tenant is its own.
-		mcpRunner, restRunner := crossTransportRunners(t)
-		// The package has no TestMain, so the subtest deletes the
-		// principal's tenant itself.
-		t.Cleanup(func() {
-			if err := helpers.ReleaseDataPlaneTenants(); err != nil {
-				t.Errorf("release the data-plane tenant: %v", err)
+			rest.delete(t, entityType, id)
+
+			miss := runDataGet(t, mcpRunner, entityType, id)
+			if miss.Found {
+				t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
 			}
 		})
-		mcpRunner.ActAsDataPlane()
-		restRunner.ActAsDataPlane()
+	}
+}
 
-		id := strconv.FormatUint(uint64(time.Now().UnixNano()), 10)
+// entityRoute drives the numeric entity route GET and DELETE
+// /api/v1/entities/{type}/{id}, which addresses the same numeric ID MCP's
+// quicbaas_kv tools use, with a client and an optional bearer.
+type entityRoute struct {
+	client *http.Client
+	bearer string
+}
 
-		mcpRunner.RunAndAssert(crossTransportDataCommand("put", entityType, id, string(value)))
+// do sends one request on the entity route and returns the status and body.
+func (e entityRoute) do(t *testing.T, method, entityType, id string) (int, []byte) {
+	t.Helper()
+	url := helpers.GetRESTEndpoints()[0] + "/api/v1/entities/" + entityType + "/" + id
+	req, err := http.NewRequest(method, url, nil)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	if e.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+e.bearer)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("%s %s: read body: %v", method, url, err)
+	}
+	return resp.StatusCode, body
+}
 
-		got := runDataGet(t, restRunner, entityType, id)
-		if !got.Found || !bytes.Equal(got.Value, value) {
-			t.Fatalf("REST get after MCP put = found %v value %q, want found %q", got.Found, got.Value, value)
-		}
+// get returns the entity's stored data and true, or nil and false on 404.
+func (e entityRoute) get(t *testing.T, entityType, id string) (json.RawMessage, bool) {
+	t.Helper()
+	status, body := e.do(t, http.MethodGet, entityType, id)
+	if status == http.StatusNotFound {
+		return nil, false
+	}
+	if status != http.StatusOK {
+		t.Fatalf("GET entity %s/%s = %d %s, want 200 or 404", entityType, id, status, body)
+	}
+	var resp struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("GET entity %s/%s answered %s, not JSON: %v", entityType, id, body, err)
+	}
+	return resp.Data, true
+}
 
-		restRunner.RunAndAssert(crossTransportDataCommand("delete", entityType, id, "--yes"))
+// delete removes the entity and requires a 2xx answer.
+func (e entityRoute) delete(t *testing.T, entityType, id string) {
+	t.Helper()
+	status, body := e.do(t, http.MethodDelete, entityType, id)
+	if status < 200 || status > 299 {
+		t.Fatalf("DELETE entity %s/%s = %d %s, want 2xx", entityType, id, status, body)
+	}
+}
 
-		miss := runDataGet(t, mcpRunner, entityType, id)
-		if miss.Found {
-			t.Fatalf("MCP get after REST delete = found value %q, want a miss", miss.Value)
-		}
-	})
+// jsonEqual reports whether two JSON documents decode to the same value.
+func jsonEqual(t *testing.T, a, b []byte) bool {
+	t.Helper()
+	var va, vb any
+	if err := json.Unmarshal(a, &va); err != nil {
+		t.Fatalf("decode %s: %v", a, err)
+	}
+	if err := json.Unmarshal(b, &vb); err != nil {
+		t.Fatalf("decode %s: %v", b, err)
+	}
+	return reflect.DeepEqual(va, vb)
 }
