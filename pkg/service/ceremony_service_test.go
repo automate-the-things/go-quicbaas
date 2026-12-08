@@ -129,7 +129,7 @@ func TestCeremonyService_CeremonyInitialize_Success(t *testing.T) {
 	// Verify the officer slice and scalar fields were mapped onto the
 	// transport request.
 	require.NotNil(t, mc.initReq)
-	assert.Equal(t, "so-pin", mc.initReq.SOPin)
+	assert.Equal(t, "so-pin", string(mc.initReq.SOPin))
 	assert.Equal(t, 2, mc.initReq.Threshold)
 	require.Len(t, mc.initReq.Officers, 2)
 	assert.Equal(t, "alice", mc.initReq.Officers[0].Username)
