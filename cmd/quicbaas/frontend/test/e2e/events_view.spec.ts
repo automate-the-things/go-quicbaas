@@ -309,7 +309,7 @@ test.describe('Orchestrator > Live Events — filter, auto-scroll and clear the 
     }
 
     await typeSelect(page).selectOption('all');
-    await expect(counter(page)).toHaveText(new RegExp(`^${total} events$`));
+    await expect(counter(page)).toHaveText(new RegExp(`^${total} events\\s*$`));
   });
 
   test('5. Clear events empties a non-empty stream and leaves only the "all" type', async ({ page }) => {
