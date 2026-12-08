@@ -2264,6 +2264,10 @@ func (s *Server) startService() error {
 		builder = builder.WithContainerAttestor(s.opts.containerAttestor)
 		s.logger.Info("Container attestor attached to service builder")
 	}
+	if s.opts.measuredLaunch != nil {
+		builder = builder.WithMeasuredLaunch(*s.opts.measuredLaunch)
+		s.logger.Info("Measured launch attached to service builder")
+	}
 
 	// Wire the Certificate Authority into the service builder so the
 	// CertificateService inside QuicBaaS can issue and revoke certificates
@@ -2357,9 +2361,6 @@ func (s *Server) startService() error {
 		s.logger.Info("secret resolver registry wired into QuicBaaS facade")
 	}
 
-	// Update the ShardedClient's transport factory with the service reference
-	// for embedded transport mode (needed when creating embedded SDK clients).
-	s.qrdbClient.factory.kvService = svc
 	svc.SetQRDBClient(s.qrdbClient)
 	s.logger.Info("qrdb ShardedClient attached to service")
 
