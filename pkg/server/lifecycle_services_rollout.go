@@ -5,10 +5,14 @@ import (
 	"errors"
 	"strconv"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/rollout"
+	qbshards "github.com/jeremyhahn/go-quicbaas/pkg/shards"
 )
 
 // servicePlaneRoller builds the node's one rollout controller over plane:
@@ -35,6 +39,18 @@ func (s *Server) servicePlaneRoller(rt service.ServicePlaneRuntime, plane *servi
 		ID: s.servicePlaneRollerID(), Guard: guard, KV: kv, Leader: leader, Verifier: keyring,
 		Strategy: strategy,
 	}}
+}
+
+// servicePlaneLeader is the leadership the rollout controller checks before
+// each step. A cluster-like node asks go-qrdb, live, who leads the platform
+// shard, as the clustered scheduler does (schedulerClustering). A standalone
+// node is its own leader: it answers nil, which rollout.Controller reads as
+// always leader.
+func (s *Server) servicePlaneLeader(shard *qrdbsdk.Client) scheduler.LeaderChecker {
+	if shard == nil || !config.IsClusterLikeMode(s.getEffectiveMode()) {
+		return nil
+	}
+	return service.NewQRDBLeaderChecker(shard, qbshards.PlatformShardID, s.config.Raft.NodeID)
 }
 
 // servicePlaneResumer is the Roller the node's recovery asks to take over

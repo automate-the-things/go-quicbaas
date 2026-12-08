@@ -61,7 +61,7 @@ func (s *Server) servicePlaneResolver(rt service.ServicePlaneRuntime) service.Se
 		if err != nil {
 			return nil, err
 		}
-		leader := service.NewQRDBLeaderChecker(shard, qbshards.PlatformShardID, s.config.Raft.NodeID)
+		leader := s.servicePlaneLeader(shard)
 		if r := s.servicePlaneRoller(rt, built, writer, serviceplane.QRDBReader(shard.KV()), leader); r != nil {
 			built.SetRoller(r)
 		}
