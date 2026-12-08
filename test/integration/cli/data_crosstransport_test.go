@@ -45,8 +45,8 @@ func crossTransportDataCommand(verb string, args ...string) CommandDef {
 	}
 }
 
-// crossTransportRunners returns one authenticated MCP runner and one REST
-// runner, failing the test when either transport is not enabled.
+// crossTransportRunners returns one authenticated MCP runner and one
+// authenticated REST runner, failing the test when either transport is not enabled.
 func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 	t.Helper()
 	for _, cfg := range GetTransportConfigs() {
@@ -61,6 +61,11 @@ func crossTransportRunners(t *testing.T) (mcpRunner, restRunner *TestRunner) {
 			}
 		case TransportREST:
 			restRunner = NewTestRunner(t, cfg.Transport, cfg.Address)
+			// Every transport presents its own session (RunForTransports):
+			// REST no longer rides on a token file MCP's login left behind.
+			if err := restRunner.Authenticate(); err != nil {
+				t.Fatalf("REST authentication failed: %v", err)
+			}
 		}
 	}
 	if mcpRunner == nil || restRunner == nil {
