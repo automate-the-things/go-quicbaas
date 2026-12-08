@@ -1533,7 +1533,9 @@ func (s *BackendStorage) ListTokensByUser(ctx context.Context, userID string) ([
 }
 
 // ListTokensByOwner lists the tokens issued to account uid in tenantID,
-// matched on the recorded owner and not on the subject string.
+// matched on the recorded owner (Token.UserID) and not on the subject
+// string. A token with no recorded owner, such as a service-account token,
+// is never listed for any account.
 func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string, uid uint64) ([]*Token, error) {
 	if uid == 0 {
 		return nil, dberrors.New(dberrors.ErrInvalidInput, "iam.BackendStorage.ListTokensByOwner", "uid is required")
@@ -1544,20 +1546,12 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	}
 	tokens := make([]*Token, 0)
 	seen := make(map[string]struct{})
-	sessionOwners := make(map[string]bool)
 	for _, data := range values {
 		var token Token
 		if err := json.Unmarshal(data, &token); err != nil {
 			continue
 		}
-		owned := tokenOwnedBy(&token, tenantID, uid)
-		if !owned && preUpgradeSessionToken(&token, tenantID) {
-			owned, err = s.sessionOwnedBy(ctx, sessionOwners, token.SessionID, tenantID, uid)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if !owned {
+		if !tokenOwnedBy(&token, tenantID, uid) {
 			continue
 		}
 		if _, dup := seen[token.JTI]; dup {
@@ -1569,59 +1563,11 @@ func (s *BackendStorage) ListTokensByOwner(ctx context.Context, tenantID string,
 	return tokens, nil
 }
 
-// tokenOwnedBy reports whether token was issued to account uid in tenantID.
-// A refresh token stored before Token.UserID existed carries the owner only
-// in its frozen session, so that is read as well.
+// tokenOwnedBy reports whether token was issued to account uid in tenantID:
+// Token.UserID is the only owner record. A token with no UserID has no
+// owner and is never attributed to an account.
 func tokenOwnedBy(token *Token, tenantID string, uid uint64) bool {
-	if token == nil || token.TenantID != tenantID {
-		return false
-	}
-	if token.UserID == uid {
-		return true
-	}
-	return token.UserID == 0 && token.Session != nil && token.Session.UserID == uid
-}
-
-// preUpgradeSessionToken reports whether token is a credential of tenantID
-// stored before Token.UserID existed that records its owner nowhere but,
-// at most, in the login session it was minted for (an access token: no
-// UserID, no frozen Session, a sid or none). Its owner is read from that
-// session record by sessionOwnedBy; with no sid it is unattributable.
-func preUpgradeSessionToken(token *Token, tenantID string) bool {
-	return token != nil && token.TenantID == tenantID && token.UserID == 0 &&
-		token.Session == nil
-}
-
-// sessionOwnedBy reports whether the login session sessionID belongs to
-// account uid in tenantID, reading the session record. A token with no sid,
-// or whose sid has no record (a login that kept none, or one already gone),
-// cannot be attributed to any account, so it is listed for every account of
-// the tenant and logout-all revokes it: fail closed, over-revoking inside the
-// one tenant and never across tenants. A sid whose record exists keeps the
-// owner check, so another account's session (or a session of another tenant)
-// stays live. Any other read error is returned, so logout-all fails rather
-// than reporting success with the account's credentials still live. Answers
-// are memoised in cache, keyed by sid, since one login usually minted
-// several tokens.
-func (s *BackendStorage) sessionOwnedBy(ctx context.Context, cache map[string]bool, sessionID, tenantID string, uid uint64) (bool, error) {
-	if sessionID == "" {
-		return true, nil
-	}
-	if owned, ok := cache[sessionID]; ok {
-		return owned, nil
-	}
-	sessions := &BackendSessionStorage{kv: s.kv}
-	session, err := sessions.GetSession(withTenant(ctx, tenantID), sessionID)
-	if err != nil {
-		if dberrors.IsNotFound(err) {
-			cache[sessionID] = true
-			return true, nil
-		}
-		return false, err
-	}
-	owned := session != nil && session.TenantID == tenantID && session.UserID == uid
-	cache[sessionID] = owned
-	return owned, nil
+	return token != nil && token.TenantID == tenantID && token.UserID == uid
 }
 
 // RevokeUserTokens revokes all tokens for a user.

@@ -97,7 +97,8 @@ func TestRevokeSubjectCredentials_AcrossLoginMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateAccessToken: %v", err)
 	}
-	// A refresh credential stored before ownership was recorded on the token.
+	// A refresh credential with no Token.UserID: its owner sits only in the
+	// frozen session, so it records no owner and logout-all leaves it alone.
 	legacy := &Token{
 		JTI:       "legacy-refresh",
 		Subject:   strconv.FormatUint(refreshUserID, 10),
@@ -124,8 +125,67 @@ func TestRevokeSubjectCredentials_AcrossLoginMethods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IsTokenRevoked: %v", err)
 	}
-	if !revoked {
-		t.Fatal("legacy refresh credential owned through its session was not revoked")
+	if revoked {
+		t.Fatal("refresh credential with no Token.UserID (no recorded owner) was revoked by logout-all")
+	}
+}
+
+// TestRevokeSubjectCredentials_SparesServiceAccountAndOtherAccount pins that
+// one account's logout-all never revokes a service-account token of the
+// tenant (it records no user) nor another account's token.
+func TestRevokeSubjectCredentials_SparesServiceAccountAndOtherAccount(t *testing.T) {
+	ctx := context.Background()
+	provider, storage := newSessionRefreshProvider(t, 15*time.Minute, 24*time.Hour)
+
+	ownerBearer, _, err := provider.IssueSessionToken(ctx, SessionIdentity{
+		Subject: "user-42", TenantID: "acme", UserID: refreshUserID, AuthMethod: "fido2",
+	})
+	if err != nil {
+		t.Fatalf("IssueSessionToken owner: %v", err)
+	}
+	now := time.Now()
+	other := &Token{
+		JTI: "other-account-token", Subject: "user-43", TenantID: "acme", UserID: refreshUserID + 1,
+		Scopes: []string{"openid"}, Issued: now, Expires: now.Add(time.Hour), TokenType: TokenTypeAccess,
+	}
+	if err := storage.StoreToken(withTokenTenant(ctx, "acme"), other); err != nil {
+		t.Fatalf("StoreToken other: %v", err)
+	}
+	svc, err := provider.tokenService.IssueServiceAccountTokens(ctx, ServiceAccountTokenOptions{
+		ClientID:           "svc-client",
+		TenantID:           "acme",
+		Scope:              "openid",
+		CertThumbprintS256: "dGh1bWJwcmludA",
+		AttestMethod:       "manual",
+		AMR:                []string{"mtls"},
+	})
+	if err != nil {
+		t.Fatalf("IssueServiceAccountTokens: %v", err)
+	}
+	jtis := map[string]string{"other": other.JTI}
+	for name, bearer := range map[string]string{"owner": ownerBearer, "service-account": svc.AccessToken} {
+		claims, err := provider.ValidateAccessToken(ctx, bearer)
+		if err != nil {
+			t.Fatalf("%s bearer does not validate before logout-all: %v", name, err)
+		}
+		jtis[name] = claims.JTI
+	}
+
+	if _, err := provider.RevokeSubjectCredentials(ctx, "acme", refreshUserID); err != nil {
+		t.Fatalf("RevokeSubjectCredentials: %v", err)
+	}
+
+	for name, want := range map[string]bool{"owner": true, "other": false, "service-account": false} {
+		revoked, err := storage.IsTokenRevoked(withTokenTenant(ctx, "acme"), jtis[name])
+		if err != nil {
+			t.Fatalf("IsTokenRevoked %s: %v", name, err)
+		}
+		if revoked != want {
+			t.Fatalf("%s token revoked=%v after the owner's logout-all, want %v", name, revoked, want)
+		}
+	}
+	if _, err := provider.ValidateAccessToken(ctx, svc.AccessToken); err != nil {
+		t.Fatalf("service-account bearer no longer validates after an account's logout-all: %v", err)
 	}
 }
 
