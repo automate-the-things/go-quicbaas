@@ -1975,8 +1975,11 @@ func TestUserCRUD_AllProtocols(t *testing.T) {
 
 			// Update
 			t.Run("Update", func(t *testing.T) {
-				if expectRefusedOnGRPC(t, protocol, func() error {
-					_, err := admin.UpdateUser(ctx, tenantID, userID, "Updated Test User")
+				// UpdateUser takes tenants:create (its REST route's grant), a
+				// grant only the system tenant holds, so the tenant's admin is
+				// refused on gRPC and the Unix socket.
+				if expectCrossScopeRefusedOnGRPC(t, protocol, func() error {
+					_, err := client.UpdateUser(ctx, tenantID, userID, "Updated Test User")
 					return err
 				}) {
 					return
