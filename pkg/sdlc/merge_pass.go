@@ -2,6 +2,7 @@ package sdlc
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -347,4 +348,59 @@ func PlanMergePass(repo RepoRef, repoURL string, strategy Strategy, candidates [
 	plan.Spec = spec
 	plan.Closes = closes
 	return plan, nil
+}
+
+// PullRequestMerger is the one forge call a merge pass makes. ForgeBackend
+// satisfies it; the pass needs nothing else from the forge.
+type PullRequestMerger interface {
+	MergePullRequest(ctx context.Context, repo RepoRef, number int, spec MergeSpec, expectedHead string) error
+}
+
+// MergePassResult is what one merge pass did.
+type MergePassResult struct {
+	// Plan is the dry run the pass acted on.
+	Plan MergePassPlan
+
+	// Merged is true only when the forge accepted the merge.
+	Merged bool
+
+	// PullRequest is the pull request the pass tried to merge, zero when the
+	// plan selected none.
+	PullRequest int
+
+	// Head is the head the merge was pinned to, empty when none was tried.
+	Head string
+}
+
+// RunMergePass makes at most one merge: it runs the dry run (gate, order,
+// PlanMergePass) and, when a pull request was selected, asks the forge to
+// squash it exactly once, pinned to the head the gate passed. A red or
+// pending gate selects nothing and makes no forge call. When the forge
+// refuses (the head moved after the gate, or any other error) the pass
+// reports Merged false with the error wrapped, so errors.Is(err,
+// ErrHeadMoved) holds, and does not try the next candidate: that one is
+// judged again in a later pass against the new main tip. The factory merges
+// itself; this never arms forge auto-merge.
+func RunMergePass(ctx context.Context, merger PullRequestMerger, repo RepoRef, repoURL string, strategy Strategy, candidates []MergeCandidate) (MergePassResult, error) {
+	if merger == nil {
+		return MergePassResult{}, errors.New("run merge pass: no merger")
+	}
+	plan, err := PlanMergePass(repo, repoURL, strategy, candidates)
+	result := MergePassResult{Plan: plan}
+	if err != nil {
+		return result, fmt.Errorf("run merge pass: %w", err)
+	}
+	if !plan.Selected {
+		return result, nil
+	}
+	if plan.ExpectedHead == "" {
+		return result, fmt.Errorf("run merge pass: pull request #%d has no gated head to pin the merge to", plan.PullRequest)
+	}
+	result.PullRequest = plan.PullRequest
+	result.Head = plan.ExpectedHead
+	if err := merger.MergePullRequest(ctx, repo, plan.PullRequest, plan.Spec, plan.ExpectedHead); err != nil {
+		return result, fmt.Errorf("run merge pass: merge pull request #%d at %s: %w", plan.PullRequest, plan.ExpectedHead, err)
+	}
+	result.Merged = true
+	return result, nil
 }
