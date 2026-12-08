@@ -200,9 +200,7 @@ func TestCovPush_StartDatabases_WithService(t *testing.T) {
 	srv.config.Databases.DataDir = filepath.Join(t.TempDir(), "databases")
 	srv.quicBaaSService = testutil.NewMockQuicBaaS()
 
-	srv.qrdbClient = NewShardedClient(nil,
-		WithStorageConfig(&srv.config.Storage),
-	)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	err = srv.startDatabases()
 	assert.NoError(t, err)
@@ -219,9 +217,7 @@ func TestCovPush_StartDatabases_DefaultDataDir(t *testing.T) {
 	srv.config.Storage.DataDir = t.TempDir()
 	srv.quicBaaSService = testutil.NewMockQuicBaaS()
 
-	srv.qrdbClient = NewShardedClient(nil,
-		WithStorageConfig(&srv.config.Storage),
-	)
+	srv.qrdbClient = newDetachedShardedClient()
 
 	err = srv.startDatabases()
 	assert.NoError(t, err)
@@ -916,6 +912,7 @@ func TestCovPush_StartCatalogManager_Disabled(t *testing.T) {
 
 func TestCovPush_StartCatalogManager_EnabledNoBackends(t *testing.T) {
 	saveAndRestoreSeams(t)
+	useMemoryCatalogKV(t)
 	cfg := createFTConfig(t)
 	cfg.ObjectStorage.Enabled = true
 	cfg.ObjectStorage.Backends = nil
@@ -937,6 +934,7 @@ func TestCovPush_StartCatalogManager_EnabledNoBackends(t *testing.T) {
 
 func TestCovPush_StartCatalogManager_WorkerCreationErrors(t *testing.T) {
 	saveAndRestoreSeams(t)
+	useMemoryCatalogKV(t)
 	cfg := createFTConfig(t)
 	cfg.ObjectStorage.Enabled = true
 	cfg.ObjectStorage.Backends = map[string]*config.StorageBackendConfig{

@@ -248,6 +248,7 @@ FROM debian:trixie-slim
 # OPENJDK_MAJOR pin (toolchain.mk), is the Java a Java project builds with
 # (go-quicbaas#1746). gcovr is the coverage report trusted-firmware's
 # `make test` runs (go-quicbaas#1829).
+# file, cpio and wget are what go-trusted-platform's netboot and iso tests run (go-quicbaas#3117).
 ARG OPENJDK_MAJOR
 RUN set -eux; \
     if [ -z "${OPENJDK_MAJOR}" ]; then \
@@ -285,6 +286,9 @@ RUN set -eux; \
         libicu76 \
         "openjdk-${OPENJDK_MAJOR}-jdk-headless" \
         gcovr \
+        file \
+        cpio \
+        wget \
         jq; \
     rm -rf /var/lib/apt/lists/*; \
     java -version 2>&1 | head -1 | grep -qF "\"${OPENJDK_MAJOR}."
@@ -1298,6 +1302,12 @@ RUN jq --version
 # GCOVR SURVIVES THE PROOF. trusted-firmware's make test runs it
 # (go-quicbaas#1829), so it is asserted after the proof layer like jq.
 RUN gcovr --version
+
+# FILE, CPIO AND WGET SURVIVE THE PROOF. go-trusted-platform's netboot and iso
+# tests run them (go-quicbaas#3117), so they are asserted like gcovr.
+RUN file --version
+RUN cpio --version
+RUN wget --version
 
 # A SIGNED COMMIT SUCCEEDS AS THIS UID. This is the regression that would break
 # publishing silently, so the build proves it.
