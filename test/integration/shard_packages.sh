@@ -51,12 +51,13 @@ unknown() {
 cli_files() {
 	case "$1" in
 	cli-1)
-		echo account_test.go attestation_verifier_test.go \
+		echo account_test.go attestation_measured_launch_test.go attestation_verifier_test.go \
 			barrier_start_config_test.go ca_test.go call_deadline_test.go \
 			ceremony_test.go cli_e2e_test.go credential_probe_test.go \
 			crypto_test.go fleet_test.go iam_audit_test.go \
 			iam_federation_test.go iam_tenant_test.go \
-			runner_admin_cert_test.go scheduler_test.go vector_test.go
+			runner_admin_cert_test.go runner_trust_paths_test.go \
+			scheduler_test.go vector_test.go
 		;;
 	cli-2)
 		echo backup_test.go cache_test.go credential_test.go data_test.go \
@@ -133,6 +134,7 @@ in_shard() {
 		*/test/integration/helpers | */test/integration/kms | \
 		*/test/integration/lifecycle | */test/integration/placement | \
 		*/test/integration/routing | */test/integration/server | \
+		*/test/integration/multiprotocol | \
 		*/test/integration/session_attach | */test/integration/storage/object | \
 		*/test/integration/transactions | */test/integration/vector | \
 		*/test/integration/vector/grpcauthz | */test/integration/workerimage) owners=rest2 ;;

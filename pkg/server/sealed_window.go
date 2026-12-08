@@ -196,13 +196,10 @@ func newSealedWindowClient(s *Server, cs *CeremonyServices) (*qrdbsdk.Client, er
 // typed SealedNodeUnavailableError — and is unreachable anyway because the
 // sealed-phase listeners deny everything off-allowlist.
 func (s *Server) buildSealedWindowFacade() (service.QuicBaaS, *ShardedClient, error) {
-	embeddedCfg := &config.QRDBConfig{Transport: config.QRDBTransportEmbedded}
 	sharded := &ShardedClient{
-		factory:    newTransportFactory(embeddedCfg, nil, nil),
 		nodeClient: s.sealedWindowClient,
 		// The sealed-window client's lifetime is owned by the sealed-window
 		// phase (closed in stopSealedTransports), not by the ShardedClient.
-		nodeOwned: true,
 	}
 
 	svcConfig := &service.ServiceConfig{
@@ -486,8 +483,9 @@ func (s *Server) stopSealedTransports() error {
 // sealedListenAddress resolves the listen address for a sealed-window
 // listener: the dedicated sealed-phase bind host (loopback unless
 // Server.SealedBindHost opts into a routable address) joined with the
-// protocol port. Server.Host deliberately does not apply
-// while sealed; it governs only the post-unseal full-boot listeners.
+// protocol port. Server.Host and the per-protocol BindAddress overrides
+// deliberately do not apply while sealed; they govern only the post-unseal
+// full-boot listeners.
 func sealedListenAddress(cfg *config.Config, port int) string {
 	return net.JoinHostPort(cfg.Server.ResolveSealedBindHost(), strconv.Itoa(port))
 }

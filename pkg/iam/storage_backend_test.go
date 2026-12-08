@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -1066,7 +1067,7 @@ func TestFederationManager_DeleteProvider_CascadeLinks(t *testing.T) {
 	}
 
 	// Delete provider
-	err = manager.DeleteProvider(ctx, "tenant-1", saved.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant-1", saved.ID)
 	if err != nil {
 		t.Fatalf("DeleteProvider failed: %v", err)
 	}
@@ -1131,7 +1132,7 @@ func TestFederationManager_WithNilAudit(t *testing.T) {
 	}
 
 	// Delete should also work
-	err = manager.DeleteProvider(ctx, "tenant-1", saved.ID)
+	err = manager.DeleteProvider(withRolesAssign(ctx), "tenant-1", saved.ID)
 	if err != nil {
 		t.Fatalf("DeleteProvider (no audit) failed: %v", err)
 	}
@@ -1192,6 +1193,73 @@ func TestFederationManager_BeginLogin_GeneratesUniqueNonces(t *testing.T) {
 			t.Errorf("duplicate nonce generated: %s", redirect.State)
 		}
 		nonces[redirect.State] = true
+	}
+}
+
+// The backend state store tenant-encodes the nonce it saves; the redirect
+// must carry that token so the callback finds the state again.
+func TestFederationManager_BeginLogin_BackendStateRoundTrip(t *testing.T) {
+	providerStorage := NewMemoryProviderStorage()
+	linkStorage := NewMemoryFederationStorage()
+	kv := newRoutingTestKV()
+	kv.barrierTenant("tenant-1")
+	stateStorage := NewBackendStateStorage(kv, nil)
+
+	identityStore := NewIdentityStore(IdentityStoreOptions{
+		UserStorage: newMockUserStorage(),
+		RoleStorage: newMockRoleStorage(),
+	})
+
+	manager, err := NewFederationManager(
+		WithProviderStorage(providerStorage),
+		WithLinkStorage(linkStorage),
+		WithStateStorage(stateStorage),
+		WithFederationIdentityStore(identityStore),
+	)
+	if err != nil {
+		t.Fatalf("NewFederationManager failed: %v", err)
+	}
+
+	ctx := context.Background()
+	provider := &ExternalProvider{
+		TenantID:      "tenant-1",
+		Name:          "state-roundtrip",
+		Type:          ProviderTypeOIDC,
+		Enabled:       true,
+		ClientID:      "client-id",
+		ClientSecret:  "client-secret",
+		AuthURL:       "https://auth.example.com/authorize",
+		TokenURL:      "https://auth.example.com/token",
+		IssuerURL:     "https://auth.example.com",
+		AutoProvision: true,
+	}
+	if err := manager.RegisterProvider(ctx, provider); err != nil {
+		t.Fatalf("RegisterProvider failed: %v", err)
+	}
+
+	redirect, err := manager.BeginLogin(ctx, "tenant-1", "state-roundtrip", "https://app.example.com/callback")
+	if err != nil {
+		t.Fatalf("BeginLogin failed: %v", err)
+	}
+	if tenantID, _ := decodeTenantID(redirect.State); tenantID != "tenant-1" {
+		t.Fatalf("redirect state decodes tenant %q, want tenant-1", tenantID)
+	}
+	parsed, err := url.Parse(redirect.AuthURL)
+	if err != nil {
+		t.Fatalf("parse AuthURL: %v", err)
+	}
+	if got := parsed.Query().Get("state"); got != redirect.State {
+		t.Fatalf("AuthURL state = %q, want %q", got, redirect.State)
+	}
+	state, err := stateStorage.GetState(context.Background(), redirect.State)
+	if err != nil {
+		t.Fatalf("GetState(redirect.State) failed: %v", err)
+	}
+	if state.ProviderID != provider.ID {
+		t.Fatalf("state ProviderID = %q, want %q", state.ProviderID, provider.ID)
+	}
+	if !state.ProviderCreated.Equal(provider.Created) {
+		t.Fatalf("state ProviderCreated = %v, want %v", state.ProviderCreated, provider.Created)
 	}
 }
 
