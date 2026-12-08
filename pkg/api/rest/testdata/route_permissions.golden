@@ -267,6 +267,7 @@ GET /api/v1/vector/admin/compact/progress permission vector:get_compaction_progr
 GET /api/v1/vector/admin/stats/global permission vector:get_index_stats
 GET /api/v1/vector/cluster/stats permission vector:get_index_stats
 GET /api/v1/vector/health permission vector:namespace_list
+GET /api/v1/vector/index/progress permission vector:get_rebuild_progress
 GET /api/v1/vector/namespaces/ permission vector:namespace_list
 GET /api/v1/vector/namespaces/{namespace} permission vector:namespace_info
 GET /api/v1/vector/namespaces/{namespace}/index/progress permission vector:get_rebuild_progress
