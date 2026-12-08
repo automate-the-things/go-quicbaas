@@ -126,6 +126,23 @@ func (ea *embeddedFleetNode) stop(ctx context.Context) error {
 // Stored as a field added below via the embedding approach.
 // We use a sync.Mutex-guarded pointer to keep the zero value safe.
 
+// embeddedMeasuredLaunchRuntime returns the measured-launch runtime the
+// service built (WithMeasuredLaunch) as the embedded node's container
+// runtime, or nil when there is none. The service's own instance is used,
+// not a fresh wrapper: AttestContainer reads the launch bindings recorded
+// on it.
+func (s *Server) embeddedMeasuredLaunchRuntime() orchestration.ContainerRuntime {
+	provider, ok := s.quicBaaSService.(service.MeasuredLaunchRuntimeProvider)
+	if !ok {
+		return nil
+	}
+	rt := provider.MeasuredLaunchRuntime()
+	if rt == nil {
+		return nil
+	}
+	return rt
+}
+
 // startEmbeddedFleetNode initialises and starts the in-process fleet node runtime.
 // Call order requirements (all enforced by the caller in lifecycle order):
 //  1. s.xkmsCA must be initialized (CA up, TLS enabled)
@@ -261,8 +278,14 @@ func (s *Server) startEmbeddedFleetNode() error {
 	// sessions in containers this node keeps only the backends that spawn
 	// nothing, leaving the rest to that agent, and with nothing to sandbox it
 	// runs opt-in. An explicit Required spawn placed here still fails closed.
+	//
+	// The exception is a measured launch (WithMeasuredLaunch): the service
+	// built that runtime itself, and only launches through that instance are
+	// recorded where AttestContainer looks. This node then launches through
+	// it and keeps every backend and the configured policy.
+	measuredRuntime := s.embeddedMeasuredLaunchRuntime()
 	kinds := cfg.Backends
-	if sandboxPolicy != orchestration.SandboxPolicyOptIn {
+	if sandboxPolicy != orchestration.SandboxPolicyOptIn && measuredRuntime == nil {
 		kinds = containerFreeEmbeddedBackends(kinds)
 		if len(kinds) == 0 {
 			if err := s.removeStaleEmbeddedRegistration(context.Background(), nodeID); err != nil {
@@ -303,13 +326,14 @@ func (s *Server) startEmbeddedFleetNode() error {
 
 	// Construct fleet node Runtime.
 	runtime, rtErr := fleet.NewRuntime(fleet.RuntimeConfig{
-		Backends:      backends,
-		SandboxPolicy: sandboxPolicy,
-		ImageMap:      imageMap,
-		ImageRegistry: cfg.ImageRegistry,
-		AutoPull:      cfg.AutoPull,
-		Logger:        log,
-		WorkDir:       cfg.DataDir,
+		Backends:         backends,
+		ContainerRuntime: measuredRuntime,
+		SandboxPolicy:    sandboxPolicy,
+		ImageMap:         imageMap,
+		ImageRegistry:    cfg.ImageRegistry,
+		AutoPull:         cfg.AutoPull,
+		Logger:           log,
+		WorkDir:          cfg.DataDir,
 		// The embedded fleet node shares this host with the orchestrator, so it
 		// enforces the SAME bind-mount policy the orchestrator does: the
 		// managed projects root (tenant-scoped) plus the operator's allowlist.
