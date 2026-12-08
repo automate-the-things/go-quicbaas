@@ -26,8 +26,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	stderrors "errors"
+	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +62,7 @@ func startNode(t *testing.T, rt *serviceplanetest.Runtime, withPlane bool) quicb
 	if withPlane {
 		plane = &service.ServicePlaneRuntime{
 			Launcher: rt.Launcher, Grants: rt.Grants, Verifier: rt.Verifier,
-			Appraiser: passingAppraiser{},
+			Appraiser: passingAppraiser{}, TransparencyLog: &receiptLog{},
 		}
 	}
 	client, _ := startNodeWith(t, plane)
@@ -77,7 +80,7 @@ func (passingAppraiser) Appraise(context.Context, string, string, rollout.Slot, 
 // startNodeWith starts an embedded node with the given service plane
 // runtime (nil: no plane) and returns an SDK client bound to it and the
 // node's service.
-func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Client, service.QuicBaaS) {
+func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime, configure ...func(*config.Config)) (quicbaas.Client, service.QuicBaaS) {
 	t.Helper()
 	dataDir := t.TempDir()
 	cfg := config.EmbeddedConfig()
@@ -87,6 +90,9 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Clie
 	cfg.Raft.NodeID = 1
 	cfg.Logging.Level = "error"
 	cfg.Server.Embedded = true
+	for _, c := range configure {
+		c(cfg)
+	}
 
 	var opts []server.ServerOption
 	if rt != nil {
@@ -106,6 +112,27 @@ func startNodeWith(t *testing.T, rt *service.ServicePlaneRuntime) (quicbaas.Clie
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return client, svc
+}
+
+// receiptLog is a transparency log that answers a receipt for each append,
+// so a rollout's switch can record its records.
+type receiptLog struct{ n atomic.Int64 }
+
+func (l *receiptLog) Append(context.Context, rollout.Record) (rollout.Receipt, error) {
+	n := l.n.Add(1)
+	return rollout.Receipt{ID: fmt.Sprintf("receipt-%d", n)}, nil
+}
+
+// freePort returns a TCP port on the loopback that was free a moment ago.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok, "a TCP listener answers a *net.TCPAddr")
+	port := addr.Port
+	require.NoError(t, ln.Close())
+	return port
 }
 
 func signed(t *testing.T, rt *serviceplanetest.Runtime, tenant, name string) *quicbaas.SignedServiceManifest {
@@ -167,6 +194,12 @@ func startRealGrantsNode(t *testing.T) (quicbaas.Client, service.QuicBaaS, *serv
 	rt := serviceplanetest.NewRuntime(t)
 	client, svc := startNodeWith(t, &service.ServicePlaneRuntime{
 		Launcher: rt.Launcher, Verifier: rt.Verifier, Domain: "svc.example.test",
+		TransparencyLog: &receiptLog{},
+	}, func(cfg *config.Config) {
+		// The real grants need the node's ACME service, which the node
+		// composes only when REST listens on a port.
+		cfg.Server.REST.Enabled = true
+		cfg.Server.REST.Port = freePort(t)
 	})
 	_, err := nodeIAM(t, svc).CreateTenant(context.Background(), &service.CreateTenantRequest{ID: "acme", Name: "acme"})
 	require.NoError(t, err, "create tenant acme")
