@@ -2363,7 +2363,6 @@ func TestMemoryStorage_ErrorPaths(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "key not found")
 	})
-
 }
 
 // TestLoader_LoadFromEnv_EnvironmentVariables tests LoadFromEnv with environment variables
