@@ -622,10 +622,13 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 	// From here on this finish owns the tenant it just created. Any failure
 	// removes it again, so the name is not left taken by a tenant nobody
 	// administers and a retry of the same registration gets the same ID. Only
-	// the three successful responses below and a failed provisioning keep it.
+	// the three successful responses below and the adoption-conflict 409 keep it.
+	// A tenant that existed before this request was refused above and is never
+	// removed: the rollback runs only when tenantCreatedHere.
+	tenantCreatedHere := true
 	tenantKept := false
 	defer func() {
-		if !tenantKept {
+		if tenantCreatedHere && !tenantKept {
 			h.rollBackSelfRegisteredTenant(ctx, tenantMgr, sess.tenantID)
 		}
 	}()
@@ -663,14 +666,12 @@ func (h *IAMHandler) RegisterSelfFinish(w http.ResponseWriter, r *http.Request) 
 		return lister.ListCredentials(ctx, sess.tenantID, sess.email)
 	}
 	createdUser, err := provisionRegistrant(ctx, identityStore, sess, userState, listCreds, attestation.CredentialID())
-	if err != nil {
-		// A failed provisioning keeps the tenant, as the refusal always has:
-		// provisionRegistrant may have found an account this finish did not
-		// create, and DeleteTenant would remove it with the tenant. The rollback
-		// only removes what this finish itself created.
-		tenantKept = true
-	}
 	if errors.Is(err, errRegistrationConflict) {
+		// The refusal keeps the tenant: the account it found is not this
+		// registration's, and DeleteTenant would remove it with the tenant.
+		// Any other provisioning failure falls through to the rollback, which
+		// removes the tenant this request created, so no orphan is left.
+		tenantKept = true
 		RespondIAMError(w, r, http.StatusConflict,
 			NewIAMAPIError(ErrRegistrationConflict, "the account is not this registration's"))
 		return
