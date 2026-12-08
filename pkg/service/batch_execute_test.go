@@ -175,6 +175,23 @@ func TestBatchService_BatchExecute_QRDBFailure(t *testing.T) {
 	assert.Len(t, mockQRDB.capturedBatchCalls(), 1)
 }
 
+// TestBatchService_BatchExecute_NoTenantRefused checks that a batch whose
+// context carries no tenant is refused before anything is committed.
+func TestBatchService_BatchExecute_NoTenantRefused(t *testing.T) {
+	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
+	svc := createTestService(t, withQRDBClientProvider(mockQRDB))
+
+	resp, err := svc.BatchExecute(context.Background(), &BatchExecuteRequest{
+		Operations: []*BatchExecuteOperation{
+			{Type: BatchExecutePut, EntityType: "users", Key: "user-1", Value: []byte("Alice")},
+			{Type: BatchExecuteDelete, EntityType: "users", Key: "user-old"},
+		},
+	})
+	require.Error(t, err, "a context with no tenant must be refused")
+	assert.Nil(t, resp)
+	assert.Empty(t, mockQRDB.capturedBatchCalls(), "no batch may reach qrdb without a tenant")
+}
+
 // TestBatchExecuteResponse checks the per-operation result mapping, including
 // a qrdb response shorter than the request.
 func TestBatchExecuteResponse(t *testing.T) {
