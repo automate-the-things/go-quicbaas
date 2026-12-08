@@ -2,6 +2,8 @@ package sdlc
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"slices"
 )
 
@@ -72,8 +74,9 @@ type MergeRefusal struct {
 // the gate reads nothing itself.
 type MergeCandidate struct {
 	// PullRequest is the forge's view of the pull request. Its HeadSHA,
-	// Draft, State and Merged override the same facts in Review, so a
-	// verdict is always judged against the head the forge reports now.
+	// Draft, State and Merged override the same facts in Review, and so
+	// does its Author when the forge names one, so a verdict is always
+	// judged against the head and opener the forge reports now.
 	PullRequest ForgePullRequest
 
 	// BaseSHA is the commit the pull request's head is built on.
@@ -99,10 +102,12 @@ type MergeCandidate struct {
 // MergeGateResult is the merge gate's answer: Mergeable only when Reasons is
 // empty, and otherwise every reason the pull request may not merge.
 type MergeGateResult struct {
-	Mergeable bool
-	HeadSHA   string
-	Approvals int
-	Reasons   []MergeRefusal
+	// PullRequest is the number of the pull request judged.
+	PullRequest int
+	Mergeable   bool
+	HeadSHA     string
+	Approvals   int
+	Reasons     []MergeRefusal
 }
 
 // EvaluateMergeGate decides whether a pull request may merge, listing every
@@ -115,7 +120,7 @@ type MergeGateResult struct {
 // its own that a count of the checks present cannot see.
 func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 	pr := c.PullRequest
-	result := MergeGateResult{HeadSHA: pr.HeadSHA}
+	result := MergeGateResult{PullRequest: pr.Number, HeadSHA: pr.HeadSHA}
 	refuse := func(r MergeRefusal) { result.Reasons = append(result.Reasons, r) }
 
 	if pr.Draft {
@@ -158,6 +163,9 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateResult {
 // request is listed, and so is the approval count behind them.
 func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 	in.HeadSHA = pr.HeadSHA
+	if pr.Author != "" {
+		in.AuthorLogin = pr.Author
+	}
 	in.PullRequestState = PullRequestState(pr.State)
 	if pr.Merged {
 		in.PullRequestState = PullRequestMerged
@@ -184,7 +192,7 @@ func reviewRefusals(in GateInput, pr ForgePullRequest) (int, []MergeRefusal) {
 			reviews = slices.DeleteFunc(slices.Clone(reviews), func(r ReviewRecord) bool {
 				return r.Reviewer == reviewer
 			})
-		case GateBlockedInsufficientApprovals, GateBlockedReviewerNotIndependent:
+		case GateBlockedInsufficientApprovals, GateBlockedReviewerNotIndependent, GateBlockedSelfApproval:
 			return decision.Approvals, append(refusals, MergeRefusal{Code: MergeRefusedApprovalNotOnHead,
 				Gate: decision.Reason, Detail: decision.Detail})
 		default:
@@ -269,4 +277,74 @@ func OrderByReverifyCost(candidates []MergeCandidate) []MergeCandidate {
 		)
 	})
 	return ordered
+}
+
+// MergePassPlan is the dry run of one merge pass: which pull request would
+// merge, against which head, how, and why every other one would not. It is
+// a plan only; nothing has been merged.
+type MergePassPlan struct {
+	// Selected is true when a pull request passed the gate and its merge
+	// was composed. At most one is selected per pass.
+	Selected bool
+
+	// PullRequest is the selected pull request's number, zero when none.
+	PullRequest int
+
+	// ExpectedHead is the head the gate passed. A merge made from this plan
+	// must pin it, so a head pushed after the gate cannot land unverified.
+	ExpectedHead string
+
+	// Spec is the strategy's merge for the selected pull request.
+	Spec MergeSpec
+
+	// Closes are the issues the selected pull request's body closes, in
+	// ascending order.
+	Closes []int
+
+	// Refused is the gate's answer for every candidate it refused, in merge
+	// order. A mergeable candidate after the selected one is not refused;
+	// it waits for a later pass, judged again against the new main tip.
+	Refused []MergeGateResult
+}
+
+// PlanMergePass is the dry run of a merge pass. It orders the candidates by
+// re-verification cost, gates each, selects the first mergeable one and has
+// the strategy compose its merge. It is pure: it reads only its arguments,
+// calls no forge and does not change the candidates.
+func PlanMergePass(repo RepoRef, repoURL string, strategy Strategy, candidates []MergeCandidate) (MergePassPlan, error) {
+	if strategy == nil {
+		return MergePassPlan{}, errors.New("plan merge pass: no strategy")
+	}
+	var plan MergePassPlan
+	var selected *ForgePullRequest
+	for _, c := range OrderByReverifyCost(candidates) {
+		result := EvaluateMergeGate(c)
+		switch {
+		case !result.Mergeable:
+			plan.Refused = append(plan.Refused, result)
+		case selected == nil:
+			pr := c.PullRequest
+			selected = &pr
+			plan.ExpectedHead = result.HeadSHA
+		}
+	}
+	if selected == nil {
+		return plan, nil
+	}
+
+	closes := ClosingIssueNumbers(repo, repoURL, selected.Body)
+	ref := PullRequestRef{Number: selected.Number, Title: selected.Title, SourceBranch: selected.HeadRef}
+	if len(closes) > 0 {
+		ref.IssueNumber = closes[0]
+	}
+	spec, err := strategy.PlanMerge(ref)
+	if err != nil {
+		return MergePassPlan{Refused: plan.Refused},
+			fmt.Errorf("plan merge pass: compose the merge of pull request #%d: %w", selected.Number, err)
+	}
+	plan.Selected = true
+	plan.PullRequest = selected.Number
+	plan.Spec = spec
+	plan.Closes = closes
+	return plan, nil
 }
