@@ -987,18 +987,6 @@ func (s *projectStore) rename(ctx context.Context, recordKey, oldName string, ex
 	return true, nil
 }
 
-// writeRecord marshals and stores a project record. It returns the concrete
-// error type so callers can hand the failure straight to
-// releaseNameReservation; callers must nil-check before returning it as an
-// error interface.
-func (s *projectStore) writeRecord(ctx context.Context, recordKey string, project *Project) *ProjectStoreError {
-	data, err := marshalProject(project)
-	if err != nil {
-		return err
-	}
-	return s.putRecord(ctx, recordKey, data)
-}
-
 // marshalProject encodes a project record.
 func marshalProject(project *Project) ([]byte, *ProjectStoreError) {
 	data, err := json.Marshal(project)
@@ -1006,14 +994,6 @@ func marshalProject(project *Project) ([]byte, *ProjectStoreError) {
 		return nil, &ProjectStoreError{Message: "failed to marshal project: " + err.Error()}
 	}
 	return data, nil
-}
-
-// putRecord stores an encoded project record.
-func (s *projectStore) putRecord(ctx context.Context, recordKey string, data []byte) *ProjectStoreError {
-	if err := s.kv.Put(ctx, recordKey, data); err != nil {
-		return &ProjectStoreError{Message: "failed to write project: " + err.Error()}
-	}
-	return nil
 }
 
 // =============================================================================
