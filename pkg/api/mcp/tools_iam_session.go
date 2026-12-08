@@ -17,9 +17,13 @@ package mcp
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	api "github.com/jeremyhahn/go-quicbaas/pkg/api"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -48,6 +52,73 @@ func (r *ToolRegistry) getSessionManager(ctx context.Context) (service.SessionMa
 	return mgr, nil
 }
 
+// sessionSubject returns the authenticated caller a self-service session tool
+// acts for. It fails closed when no authenticated subject is bound.
+func sessionSubject(ctx context.Context, op string) (interfaces.Subject, error) {
+	subject, ok := auth.SubjectFromContext(ctx)
+	if !ok || !subject.Authenticated || subject.ID == "" {
+		return subject, api.NewInsufficientPermissionsError(op)
+	}
+	return subject, nil
+}
+
+// callerAccount returns the caller's resolved account ID and tenant. The
+// account is resolved through service.CallerAccountResolver, never read from
+// subject.ID: that is the login name, and a username may be all digits.
+func (r *ToolRegistry) callerAccount(ctx context.Context, op string) (uint64, string, error) {
+	subject, err := sessionSubject(ctx, op)
+	if err != nil {
+		return 0, "", err
+	}
+	resolver, ok := r.service.(service.CallerAccountResolver)
+	if !ok {
+		return 0, "", api.NewServiceUnavailableError("session")
+	}
+	userID, err := resolver.ResolveCallerAccount(ctx, subject)
+	if err != nil {
+		if service.IsCallerAccountRefused(err) {
+			return 0, "", api.NewInsufficientPermissionsError(op)
+		}
+		return 0, "", err
+	}
+	return userID, subject.TenantID, nil
+}
+
+// sessionOwner resolves the user and tenant a list or revoke-all call acts
+// on: always the caller's resolved account (ruling 207). A user_id or
+// tenant_id naming anyone else is refused, never honoured.
+func (r *ToolRegistry) sessionOwner(ctx context.Context, args map[string]interface{}, op string) (uint64, string, error) {
+	userID, tenantID, err := r.callerAccount(ctx, op)
+	if err != nil {
+		return 0, "", err
+	}
+	if _, named := args["user_id"]; named && getString(args, "user_id") != strconv.FormatUint(userID, 10) {
+		return 0, "", api.NewInsufficientPermissionsError(op)
+	}
+	if argTenant := getString(args, "tenant_id"); argTenant != "" && argTenant != tenantID {
+		return 0, "", api.NewInsufficientPermissionsError(op)
+	}
+	return userID, tenantID, nil
+}
+
+// callerSession loads sessionID and refuses it unless the caller's resolved
+// account owns it, as
+// the embedded transport's requireSessionOwner does.
+func (r *ToolRegistry) callerSession(ctx context.Context, sessionMgr service.SessionManager, sessionID, op string) (*iam.SessionExt, error) {
+	userID, tenantID, err := r.callerAccount(ctx, op)
+	if err != nil {
+		return nil, err
+	}
+	session, err := sessionMgr.Get(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if !session.OwnedBy(strconv.FormatUint(userID, 10), tenantID) {
+		return nil, api.NewInsufficientPermissionsError(op)
+	}
+	return session, nil
+}
+
 // =============================================================================
 // Session Tools Registration
 // =============================================================================
@@ -55,7 +126,7 @@ func (r *ToolRegistry) getSessionManager(ctx context.Context) (service.SessionMa
 func (r *ToolRegistry) registerSessionTools() {
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_iam_session_get",
-		Description: "Retrieve a session by ID",
+		Description: "Retrieve one of the authenticated caller's own sessions by ID",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -70,26 +141,25 @@ func (r *ToolRegistry) registerSessionTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_iam_session_list",
-		Description: "List sessions for a user in a tenant",
+		Description: "List the authenticated caller's own sessions",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Tenant ID",
+					"description": "Optional; must be the caller's own tenant ID",
 				},
 				"user_id": map[string]interface{}{
 					"type":        "string",
-					"description": "User ID to list sessions for",
+					"description": "Optional; must be the caller's own user ID",
 				},
 			},
-			"required": []string{"tenant_id", "user_id"},
 		},
 	})
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_iam_session_revoke",
-		Description: "Revoke a specific session",
+		Description: "Revoke one of the authenticated caller's own sessions",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -104,20 +174,19 @@ func (r *ToolRegistry) registerSessionTools() {
 
 	r.addTool(ToolDefinition{
 		Name:        "quicbaas_iam_session_revoke_all",
-		Description: "Revoke all sessions for a user in a tenant",
+		Description: "Revoke all of the authenticated caller's own sessions",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
 				"tenant_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Tenant ID",
+					"description": "Optional; must be the caller's own tenant ID",
 				},
 				"user_id": map[string]interface{}{
 					"type":        "string",
-					"description": "User ID whose sessions to revoke",
+					"description": "Optional; must be the caller's own user ID",
 				},
 			},
-			"required": []string{"tenant_id", "user_id"},
 		},
 	})
 
@@ -140,7 +209,7 @@ func (r *ToolRegistry) registerSessionTools() {
 					"description": "Session ID to keep active",
 				},
 			},
-			"required": []string{"tenant_id", "user_id", "keep_session_id"},
+			"required": []string{"keep_session_id"},
 		},
 	})
 
@@ -170,29 +239,35 @@ func (r *ToolRegistry) executeIAMSessionGet(ctx context.Context, args map[string
 		return nil, err
 	}
 
-	session, err := sessionMgr.Get(ctx, getString(args, "session_id"))
+	session, err := r.callerSession(ctx, sessionMgr, getString(args, "session_id"), "mcp.iam.session.get")
 	if err != nil {
 		return nil, err
 	}
-	return marshalResult(session)
+	return marshalResult(session.View())
 }
 
 func (r *ToolRegistry) executeIAMSessionList(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	userID, tenantID, err := r.sessionOwner(ctx, args, "mcp.iam.session.list")
+	if err != nil {
+		return nil, err
+	}
 	sessionMgr, err := r.getSessionManager(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	userID, err := getUserID(args)
+	sessions, err := sessionMgr.List(ctx, userID, tenantID)
 	if err != nil {
 		return nil, err
 	}
-	sessions, err := sessionMgr.List(ctx, userID, getString(args, "tenant_id"))
-	if err != nil {
-		return nil, err
+	views := make([]*iam.SessionView, 0, len(sessions))
+	for _, s := range sessions {
+		if s != nil {
+			views = append(views, s.View())
+		}
 	}
 	return marshalResult(map[string]interface{}{
-		"sessions":  sessions,
+		"sessions":  views,
 		"timestamp": time.Now(),
 	})
 }
@@ -203,16 +278,14 @@ func (r *ToolRegistry) executeIAMSessionRevoke(ctx context.Context, args map[str
 		return nil, err
 	}
 
-	sessionID := getString(args, "session_id")
-
-	// Verify session exists before attempting revocation.
-	_, getErr := sessionMgr.Get(ctx, sessionID)
-	if getErr != nil {
-		return nil, getErr
+	// Ownership is checked before the revoke: a refused caller must not be
+	// able to destroy a session it was never allowed to see.
+	session, err := r.callerSession(ctx, sessionMgr, getString(args, "session_id"), "mcp.iam.session.revoke")
+	if err != nil {
+		return nil, err
 	}
 
-	err = sessionMgr.Revoke(ctx, sessionID)
-	if err != nil {
+	if err := sessionMgr.Revoke(ctx, session.ID); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{
@@ -222,17 +295,16 @@ func (r *ToolRegistry) executeIAMSessionRevoke(ctx context.Context, args map[str
 }
 
 func (r *ToolRegistry) executeIAMSessionRevokeAll(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	userID, tenantID, err := r.sessionOwner(ctx, args, "mcp.iam.session.revoke_all")
+	if err != nil {
+		return nil, err
+	}
 	sessionMgr, err := r.getSessionManager(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	userID, err := getUserID(args)
-	if err != nil {
-		return nil, err
-	}
-	err = sessionMgr.RevokeAllForUser(ctx, userID, getString(args, "tenant_id"))
-	if err != nil {
+	if err := sessionMgr.RevokeAllForUser(ctx, userID, tenantID); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{
@@ -242,21 +314,20 @@ func (r *ToolRegistry) executeIAMSessionRevokeAll(ctx context.Context, args map[
 }
 
 func (r *ToolRegistry) executeIAMSessionRevokeOthers(ctx context.Context, args map[string]interface{}) (interface{}, error) {
+	const op = "mcp.iam.session.revoke_others"
+	userID, tenantID, err := r.sessionOwner(ctx, args, op)
+	if err != nil {
+		return nil, err
+	}
 	sessionMgr, err := r.getSessionManager(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	userID, err := getUserID(args)
+	session, err := r.callerSession(ctx, sessionMgr, getString(args, "keep_session_id"), op)
 	if err != nil {
 		return nil, err
 	}
-	err = sessionMgr.RevokeAllExcept(ctx,
-		userID,
-		getString(args, "tenant_id"),
-		getString(args, "keep_session_id"),
-	)
-	if err != nil {
+	if err := sessionMgr.RevokeAllExcept(ctx, userID, tenantID, session.ID); err != nil {
 		return nil, err
 	}
 	return marshalResult(map[string]interface{}{
@@ -276,9 +347,16 @@ func (r *ToolRegistry) executeIAMSessionTouch(ctx context.Context, args map[stri
 		return nil, err
 	}
 
+	// Ownership is checked before the touch, as for get and revoke: a caller
+	// must not keep alive a session it was never allowed to see.
+	session, err := r.callerSession(ctx, sessionMgr, sessionID, "mcp.iam.session.touch")
+	if err != nil {
+		return nil, err
+	}
+
 	// UpdateActivity stamps server time; it refuses and removes an expired
 	// session, and its error is returned unchanged.
-	if err := sessionMgr.UpdateActivity(ctx, sessionID); err != nil {
+	if err := sessionMgr.UpdateActivity(ctx, session.ID); err != nil {
 		return nil, err
 	}
 

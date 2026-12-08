@@ -729,10 +729,10 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	// the provider inventory.
 	"quicbaas_embedding_generate":       {"embedding", "embed"},
 	"quicbaas_embedding_batch":          {"embedding", "embed"},
-	"quicbaas_embedding_cache_clear":    {"embedding", "embed"},
+	"quicbaas_embedding_cache_clear":    {"admin", "capabilities"},
 	"quicbaas_embedding_list_providers": {"embedding", "list_models"},
 	"quicbaas_embedding_get_provider":   {"embedding", "list_models"},
-	"quicbaas_embedding_set_default":    {"embedding", "list_models"},
+	"quicbaas_embedding_set_default":    {"admin", "capabilities"},
 	"quicbaas_embedding_cache_stats":    {"embedding", "list_models"},
 
 	// RAG -> rag, matching the REST rules for /api/v1/rag
@@ -838,12 +838,15 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_policy_test":               {"tenants", "create"},
 	"quicbaas_iam_policy_validate":           {"tenants", "create"},
 
-	"quicbaas_iam_session_get":             {"users", "read"},
-	"quicbaas_iam_session_list":            {"users", "read"},
+	// get, list, revoke and revoke_all act only on the caller's own sessions
+	// and serve the SDK Auth session verbs, so they declare what the embedded
+	// transport's quicbaas.Auth session verbs declare (ruling 207).
+	"quicbaas_iam_session_get":             {"user_authfactors", "login"},
+	"quicbaas_iam_session_list":            {"user_authfactors", "login"},
 	"quicbaas_iam_session_touch":           {"users", "update"},
-	"quicbaas_iam_session_revoke":          {"users", "update"},
-	"quicbaas_iam_session_revoke_all":      {"users", "update"},
-	"quicbaas_iam_session_revoke_others":   {"users", "update"},
+	"quicbaas_iam_session_revoke":          {"user_authfactors", "login"},
+	"quicbaas_iam_session_revoke_all":      {"user_authfactors", "login"},
+	"quicbaas_iam_session_revoke_others":   {"user_authfactors", "login"},
 	"quicbaas_iam_impersonation_start":     {"users", "update"},
 	"quicbaas_iam_impersonation_end":       {"users", "update"},
 	"quicbaas_iam_impersonation_list":      {"users", "read"},
