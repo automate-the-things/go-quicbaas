@@ -676,13 +676,13 @@ func (s *projectStore) ClearExpiredNameHolds(ctx context.Context) (int, error) {
 // name lock, provided the key still holds raw and raw is still an expired
 // hold of a rename that never landed.
 func (s *projectStore) clearExpiredNameHold(ctx context.Context, key, raw string) (bool, error) {
-	rest := strings.TrimPrefix(key, projectNameKeyspace)
-	sep := keySeparator + "name" + keySeparator
-	idx := strings.Index(rest, sep)
-	if idx <= 0 {
+	// A name key is projectNameKeyspace + tenantID + keySeparator + name;
+	// neither segment may contain keySeparator, and the rebuild below
+	// rejects any key that does not have exactly that shape.
+	tenantID, name, ok := strings.Cut(strings.TrimPrefix(key, projectNameKeyspace), keySeparator)
+	if !ok || tenantID == "" {
 		return false, nil
 	}
-	tenantID, name := rest[:idx], rest[idx+len(sep):]
 	if rebuilt, keyErr := projectNameIndexKey(tenantID, name); keyErr != nil || rebuilt != key {
 		return false, nil
 	}
