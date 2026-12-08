@@ -317,7 +317,7 @@ func (s *TenantBarrierGRPCServer) EnableEncryption(ctx context.Context, req *pb.
 	}
 	if passphrase := req.GetPassphrase(); len(passphrase) > 0 {
 		defer secure.Wipe(passphrase)
-		creds, credErr := qrdbsdk.CredentialsFor(passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(ctx, passphrase)
 		if credErr != nil {
 			return nil, status.Error(codes.Internal, credErr.Error())
 		}

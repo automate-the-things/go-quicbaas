@@ -97,7 +97,7 @@ func buildTestBarrierRegistry(t *testing.T) *qrdbsdk.BarrierRegistry {
 		sysStrategy,
 	)
 	require.NoError(t, err)
-	sysCreds, err := qrdbsdk.CredentialsFor([]byte("test-sys-pass"))
+	sysCreds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("test-sys-pass"))
 	require.NoError(t, err)
 	defer sysCreds.Secret.Destroy()
 	require.NoError(t, sysBarrier.Initialize(ctx, sysCreds))
@@ -202,7 +202,7 @@ func TestTenantCredentialRouting_TenantIsolation(t *testing.T) {
 		tenantAStrategy,
 	)
 	require.NoError(t, err)
-	tenantCreds, err := qrdbsdk.CredentialsFor([]byte("tenant-a-pass"))
+	tenantCreds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("tenant-a-pass"))
 	require.NoError(t, err)
 	defer tenantCreds.Secret.Destroy()
 	require.NoError(t, tb.Barrier().Initialize(ctx, tenantCreds))

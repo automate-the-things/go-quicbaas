@@ -373,7 +373,7 @@ func TestNodeBarrierServerOptions_SealDisabledProbeArmsOnSealedBarrier(t *testin
 	srv.publishDataPlaneBarrier(barrier)
 
 	probe := srv.SealedWindowProbe()
-	creds, err := qrdbsdk.CredentialsFor([]byte("seal-disabled-probe-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("seal-disabled-probe-unit-test-passphrase"))
 	if err != nil {
 		t.Fatalf("protect the passphrase: %v", err)
 	}
@@ -415,7 +415,7 @@ func TestNodeBarrierServerOptions_NativeGRPCGatedBySealedBarrier(t *testing.T) {
 		t.Fatalf("build the data-plane barrier: barrier=%v closer=%v err=%v", barrier, closer, err)
 	}
 	t.Cleanup(func() { _ = closer.Close() })
-	creds, err := qrdbsdk.CredentialsFor([]byte("native-grpc-sealed-gate-unit-test-passphrase"))
+	creds, err := qrdbsdk.CredentialsFor(t.Context(), []byte("native-grpc-sealed-gate-unit-test-passphrase"))
 	if err != nil {
 		t.Fatalf("protect the passphrase: %v", err)
 	}

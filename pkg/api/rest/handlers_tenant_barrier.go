@@ -298,7 +298,7 @@ func (s *Server) HandleTenantBarrierEnableEncryption(w http.ResponseWriter, r *h
 		ShamirTotal:     body.ShamirTotal,
 	}
 	if len(body.Passphrase) > 0 {
-		creds, credErr := qrdbsdk.CredentialsFor(body.Passphrase)
+		creds, credErr := qrdbsdk.CredentialsFor(r.Context(), body.Passphrase)
 		if credErr != nil {
 			s.handleServiceError(w, r, credErr)
 			return
