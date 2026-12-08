@@ -21,7 +21,6 @@ type realNodeProvider struct{ client *qrdbsdk.Client }
 
 func (p *realNodeProvider) ForShard(uint64) (*qrdbsdk.Client, error) { return p.client, nil }
 func (p *realNodeProvider) Close() error                             { return nil }
-func (p *realNodeProvider) IsEmbedded() bool                         { return true }
 
 // TestTransactionService_Transaction_MixedReadWrite_RealNode drives a
 // transaction that reads and writes one key against a real qrdb node. A
