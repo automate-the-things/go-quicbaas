@@ -111,15 +111,19 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.KV/ListEntityTypes": handleListEntityTypes,
 
 	// Batch operations
-	"quicbaas.Batch/Put":    handleBatchPut,
-	"quicbaas.Batch/Get":    handleBatchGet,
-	"quicbaas.Batch/Delete": handleBatchDelete,
+	"quicbaas.Batch/Put":     handleBatchPut,
+	"quicbaas.Batch/Get":     handleBatchGet,
+	"quicbaas.Batch/Delete":  handleBatchDelete,
+	"quicbaas.Batch/Execute": handleBatchExecute,
 
 	// Transaction operations
 	"quicbaas.Transaction/Execute": handleTransaction,
 
 	// Capabilities report
 	"quicbaas.Capabilities/Get": handleCapabilitiesGet,
+
+	// Query operations (Query and ScanIndex are streams)
+	"quicbaas.Query/Execute": handleQueryExecute,
 
 	// Cluster operations
 	"quicbaas.Cluster/Status":             handleClusterStatus,
@@ -403,6 +407,26 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.PIV/ExportPIVCertificate": handlePIVExportCertificate,
 	"quicbaas.PIV/GeneratePIVCSR":       handlePIVGenerateCSR,
 
+	// TPMPolicy: Security().TPMPolicy(), answered by the go-xkms
+	// TPMPolicyService the node composes.
+	"quicbaas.TPMPolicy/TPMPolicyCreate":          tpmPolicyHandler("TPMPolicyCreate"),
+	"quicbaas.TPMPolicy/TPMPolicyGet":             tpmPolicyHandler("TPMPolicyGet"),
+	"quicbaas.TPMPolicy/TPMPolicyList":            tpmPolicyHandler("TPMPolicyList"),
+	"quicbaas.TPMPolicy/TPMPolicyUpdate":          tpmPolicyHandler("TPMPolicyUpdate"),
+	"quicbaas.TPMPolicy/TPMPolicyRevoke":          tpmPolicyHandler("TPMPolicyRevoke"),
+	"quicbaas.TPMPolicy/TPMPolicyVerify":          tpmPolicyHandler("TPMPolicyVerify"),
+	"quicbaas.TPMPolicy/TPMPolicyDelete":          tpmPolicyHandler("TPMPolicyDelete"),
+	"quicbaas.TPMPolicy/TPMPolicyObjects":         tpmPolicyHandler("TPMPolicyObjects"),
+	"quicbaas.TPMPolicy/TPMPolicySetAutoUnseal":   tpmPolicyHandler("TPMPolicySetAutoUnseal"),
+	"quicbaas.TPMPolicy/TPMPolicySetDescription":  tpmPolicyHandler("TPMPolicySetDescription"),
+	"quicbaas.TPMPolicy/TPMObjectPolicy":          tpmPolicyHandler("TPMObjectPolicy"),
+	"quicbaas.TPMPolicy/TPMPolicyRotateAuthority": tpmPolicyHandler("TPMPolicyRotateAuthority"),
+	"quicbaas.TPMPolicy/GetTenantTPMMode":         tpmPolicyHandler("GetTenantTPMMode"),
+	"quicbaas.TPMPolicy/SetTenantTPMMode":         tpmPolicyHandler("SetTenantTPMMode"),
+	"quicbaas.TPMPolicy/TenantVTPMStatus":         tpmPolicyHandler("TenantVTPMStatus"),
+	"quicbaas.TPMPolicy/TenantVTPMStart":          tpmPolicyHandler("TenantVTPMStart"),
+	"quicbaas.TPMPolicy/TenantVTPMStop":           tpmPolicyHandler("TenantVTPMStop"),
+
 	// FIDO2: the tenant-scoped WebAuthn ceremony surface
 	// (Security().Auth().FIDO2()), xkms wire types verbatim; the tenant
 	// rides the context (transport.ContextWithTenant).
@@ -592,6 +616,7 @@ var unaryHandlers = map[string]handlerFunc{
 	"quicbaas.ObjectStorage/BatchPutObjects":    handleObjBatchPutObjects,
 	"quicbaas.ObjectStorage/BatchGetObjects":    handleObjBatchGetObjects,
 	"quicbaas.ObjectStorage/BatchDeleteObjects": handleObjBatchDeleteObjects,
+	"quicbaas.ObjectTransfer/FetchObject":       handleTransferFetchObject,
 
 	// Messaging service handlers
 	"quicbaas.Messaging/CreateChannel":   handleMessagingCreateChannel,
@@ -610,14 +635,17 @@ var unaryHandlers = map[string]handlerFunc{
 
 // streamHandlers maps service/method to stream handler functions for O(1) dispatch.
 var streamHandlers = map[string]streamHandlerFunc{
-	"quicbaas.KV/List":                         handleListStream,
-	"quicbaas.KV/Watch":                        handleWatchStream,
-	"quicbaas.Query/Query":                     handleQueryStream,
-	"quicbaas.Query/ScanIndex":                 handleScanIndexStream,
-	"quicbaas.TimeSeries/Query":                handleTimeSeriesQueryStream,
-	"quicbaas.Orchestrator/SubscribeJobEvents": handleSubscribeJobEventsStream,
-	"quicbaas.Orchestrator/InferenceStream":    handleOrchestratorInferenceStream,
-	registryService + "/Watch":                 handleRegistryWatchStream,
+	"quicbaas.KV/List":                           handleListStream,
+	"quicbaas.KV/Watch":                          handleWatchStream,
+	"quicbaas.Query/Query":                       handleQueryStream,
+	"quicbaas.Query/ScanIndex":                   handleScanIndexStream,
+	"quicbaas.TimeSeries/Query":                  handleTimeSeriesQueryStream,
+	"quicbaas.Orchestrator/SubscribeJobEvents":   handleSubscribeJobEventsStream,
+	"quicbaas.Orchestrator/InferenceStream":      handleOrchestratorInferenceStream,
+	registryService + "/Watch":                   handleRegistryWatchStream,
+	"quicbaas.ObjectStorage/StreamPutObject":     handleObjStreamPutObject,
+	"quicbaas.ObjectStorage/StreamGetObject":     handleObjStreamGetObject,
+	"quicbaas.ObjectTransfer/StreamFetchObjects": handleTransferStreamFetchObjects,
 }
 
 // New creates a new embedded transport with the given service.
