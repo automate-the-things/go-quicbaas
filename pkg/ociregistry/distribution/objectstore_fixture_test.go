@@ -14,7 +14,6 @@
 package distribution_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -36,11 +35,7 @@ func newWireObjectStorage(t *testing.T) *ociregistry.QuicBaaSStorage {
 	require.NoError(t, err)
 	logAdapter := logger.NewAdapter(log)
 
-	catalogStorage, err := catalog.NewPebbleStorage(&catalog.PebbleStorageConfig{
-		Path:       filepath.Join(t.TempDir(), "catalog"),
-		CacheSize:  8 * 1024 * 1024,
-		SyncWrites: true,
-	})
+	catalogStorage, err := catalog.NewKVStorage(catalog.NewMemoryKV())
 	require.NoError(t, err)
 	catalogManager, err := catalog.NewCatalogManager(&catalog.ManagerConfig{Storage: catalogStorage, Logger: logAdapter})
 	require.NoError(t, err)
