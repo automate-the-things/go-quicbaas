@@ -178,6 +178,11 @@ func (t *cryptoService) initMetrics() {
 
 // Encrypt encrypts plaintext data using a named encryption key.
 func (t *cryptoService) Encrypt(ctx context.Context, req *EncryptRequest) (*EncryptResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("encrypt").Observe(time.Since(start).Seconds())
@@ -317,6 +322,11 @@ func sharedBatchContext(contexts [][]byte) ([]byte, bool) {
 
 // Decrypt decrypts ciphertext that was encrypted with a named key.
 func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*DecryptResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("decrypt").Observe(time.Since(start).Seconds())
@@ -820,6 +830,11 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 
 // Sign creates a digital signature of data using a named signing key.
 func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("sign").Observe(time.Since(start).Seconds())
@@ -969,6 +984,11 @@ func (t *cryptoService) Sign(ctx context.Context, req *SignRequest) (*SignRespon
 
 // Verify verifies a digital signature against data using a named key.
 func (t *cryptoService) Verify(ctx context.Context, req *VerifyRequest) (*VerifyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	start := time.Now()
 	defer func() {
 		t.metrics.operationDuration.With("verify").Observe(time.Since(start).Seconds())

@@ -42,6 +42,11 @@ func (k *kmsServiceImpl) SetAuditLogger(logger KMSAuditLogger) {
 
 // SetKeySafety sets AEAD safety limits for a key.
 func (k *kmsServiceImpl) SetKeySafety(ctx context.Context, req *SetKeySafetyRequest) (*SetKeySafetyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.SetKeySafety", "request is nil")
 	}
@@ -116,6 +121,11 @@ func (k *kmsServiceImpl) SetKeySafety(ctx context.Context, req *SetKeySafetyRequ
 
 // ClearKeySafety clears AEAD safety limits for a key, reverting to server defaults.
 func (k *kmsServiceImpl) ClearKeySafety(ctx context.Context, req *ClearKeySafetyRequest) (*ClearKeySafetyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.ClearKeySafety", "request is nil")
 	}
@@ -252,4 +262,29 @@ func isValidWrappingAlgorithm(algorithm string) bool {
 		"ECDH-ES+A256KW": true,
 	}
 	return validAlgorithms[algorithm]
+}
+
+// xkmsKeyPathSeparator stands in for "/" in a hierarchical key name. go-xkms
+// accepts only a-z, A-Z, 0-9, "-", "_" and "." in a key ID, so a name such as
+// "team/prod/api-key" is stored as "team_-prod_-api-key".
+const xkmsKeyPathSeparator = "_-"
+
+// xkmsKeyID maps a caller's key name to the key ID go-xkms stores the key
+// under. A name without "/" is its own key ID; each "/" of a hierarchical
+// name becomes xkmsKeyPathSeparator. The mapping is idempotent (a key ID
+// maps to itself), so the KeyID a call returns names the same key when it
+// is passed back, and every verb canonicalises its key name through it
+// before key policies, metadata or the manager see it.
+func xkmsKeyID(name string) string {
+	if !strings.Contains(name, "/") {
+		return name
+	}
+	// A name in the reserved tenant namespace is left as it is, so the
+	// reserved-namespace check of each verb sees the raw name: it is
+	// refused outside a tenant and stored under the tenant's own prefix
+	// inside one.
+	if strings.HasPrefix(name, kmsTenantKeyPrefix) {
+		return name
+	}
+	return strings.ReplaceAll(name, "/", xkmsKeyPathSeparator)
 }

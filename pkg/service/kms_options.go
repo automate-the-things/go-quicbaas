@@ -110,6 +110,12 @@ func extractAuditContext(ctx context.Context) (username, userID, ipAddr string) 
 // The source key's material is encrypted using the wrapping key,
 // allowing secure transport of the key to another system.
 func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (*ExportKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		canonical.WrappingKeyID = xkmsKeyID(canonical.WrappingKeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.ExportKey", "request is nil")
 	}
@@ -261,6 +267,13 @@ func (k *kmsServiceImpl) ExportKey(ctx context.Context, req *ExportKeyRequest) (
 // The wrapped key material is decrypted using the wrapping key,
 // then imported as a new key with the specified attributes.
 func (k *kmsServiceImpl) UnwrapKey(ctx context.Context, req *UnwrapKeyRequest) (*UnwrapKeyResponse, error) {
+	if req != nil {
+		canonical := *req
+		canonical.KeyID = xkmsKeyID(canonical.KeyID)
+		canonical.WrappingKeyID = xkmsKeyID(canonical.WrappingKeyID)
+		canonical.SourceKeyID = xkmsKeyID(canonical.SourceKeyID)
+		req = &canonical
+	}
 	if req == nil {
 		return nil, NewError(errors.ErrInvalidInput, "kms.UnwrapKey", "request is nil")
 	}
