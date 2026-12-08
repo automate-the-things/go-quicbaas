@@ -115,10 +115,10 @@ func TestGRPCResourceAndAction_Mapped(t *testing.T) {
 		// Embedding mirrors REST /api/v1/embedding and the MCP embedding tools.
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGenerate", "embedding", "embed"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingBatchGenerate", "embedding", "embed"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "embedding", "embed"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingClearCache", "admin", "capabilities"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingListProviders", "embedding", "list_models"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetProviderInfo", "embedding", "list_models"},
-		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "embedding", "list_models"},
+		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingSetDefaultProvider", "admin", "capabilities"},
 		{"/quicbaas.embedding.v1.EmbeddingService/EmbeddingGetCacheStats", "embedding", "list_models"},
 		// Per-tenant barrier (quicbaas.tenant.v1.TenantBarrier).
 		{"/quicbaas.tenant.v1.TenantBarrier/Init", "tenant_barrier", "init"},

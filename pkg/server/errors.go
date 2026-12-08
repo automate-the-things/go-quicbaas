@@ -89,6 +89,12 @@ var (
 	// ErrServerCertPath is returned when a configured server TLS cert or key
 	// path is unset or absent.
 	ErrServerCertPath = errors.New("server: configured TLS cert/key path refused")
+
+	// ErrCatalogNeedsQRDB indicates object storage was started on a server
+	// with no live qrdb node. The object catalog is stored in go-qrdb, so the
+	// catalog fails closed rather than falling back to a store that is not
+	// durable.
+	ErrCatalogNeedsQRDB = errors.New("object storage catalog requires a qrdb node")
 )
 
 // ServerCauseError wraps a server operation error with an underlying cause.
@@ -659,8 +665,8 @@ type AdminBundleNotDeliveredError struct{}
 // Error implements the error interface.
 func (e *AdminBundleNotDeliveredError) Error() string {
 	return "first-boot: the admin bundle was not delivered, so the operator has " +
-		"no private key for the bound certificate; reissue-on-re-entry is not " +
-		"implemented — wipe and re-bootstrap"
+		"no private key for the bound certificate; the CA issued no credential " +
+		"to deliver — wipe and re-bootstrap"
 }
 
 // Unwrap returns the sentinel error for errors.Is support.

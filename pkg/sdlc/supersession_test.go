@@ -657,3 +657,9 @@ func assertRecords(t *testing.T, got, want []SupersessionRecord) {
 		}
 	}
 }
+
+// greenChecks is one passing CI check on sha, shared by the forge review and
+// supersession tests.
+func greenChecks(sha string) []CheckRecord {
+	return []CheckRecord{{Name: "ci", HeadSHA: sha, Status: CheckSuccess}}
+}
