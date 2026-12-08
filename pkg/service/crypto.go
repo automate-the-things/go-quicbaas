@@ -680,10 +680,17 @@ func (t *cryptoService) Rewrap(ctx context.Context, req *RewrapRequest) (*Rewrap
 		return nil, WrapError(err, errors.ErrUnavailable, "service.Rewrap", "key version changed during the operation")
 	}
 
+	// The versions reported are the ones the ciphertexts record: the
+	// source version from the input, the destination from the output. An
+	// input that records no version reports 0 (unknown).
+	var oldKeyVersion uint64
+	if v, err := kms.CiphertextKeyVersion(req.Ciphertext); err == nil {
+		oldKeyVersion = v
+	}
 	resp := &RewrapResponse{
 		KeyID:         req.KeyID,
-		OldKeyVersion: 1, // Would be extracted from ciphertext metadata
-		NewKeyVersion: 2, // Would be current key version
+		OldKeyVersion: oldKeyVersion,
+		NewKeyVersion: t.keyVersion(ctx, scopedKeyID, newCiphertext),
 		Ciphertext:    newCiphertext,
 		Nonce:         req.Nonce,
 		Timestamp:     time.Now(),
@@ -963,6 +970,16 @@ func (t *cryptoService) GenerateDataKey(ctx context.Context, req *GenerateDataKe
 		clear(plaintext)
 		var sealErr error
 		plaintext, wrapped, sealErr = t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
+		if sealErr == nil && len(req.Context) > 0 {
+			// The backend wraps without AAD: rewrap the DEK under the
+			// same KEK bound to the caller's context, so the blob only
+			// decrypts with that context. The context-free wrap is dropped.
+			wrapped, sealErr = t.cryptoManager.Encrypt(ctx, scopedKeyID, plaintext, req.Context)
+			if sealErr != nil {
+				clear(plaintext)
+				plaintext, wrapped = nil, nil
+			}
+		}
 		return [][]byte{wrapped}, sealErr
 	})
 	switch stage {
@@ -1050,7 +1067,16 @@ func (t *cryptoService) GenerateWrappedDataKey(ctx context.Context, req *Generat
 	var wrapped []byte
 	stage, err := t.sealAtCheckedVersion(ctx, scopedKeyID, "service.GenerateWrappedDataKey", 1, conv.ClampIntToUint64(keyBytes), func() ([][]byte, error) {
 		var sealErr error
-		_, wrapped, sealErr = t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
+		var plaintext []byte
+		plaintext, wrapped, sealErr = t.kmsManager.GenerateDataKey(ctx, kekAttrs, keyBytes)
+		if sealErr == nil && len(req.Context) > 0 {
+			// Bind the caller's context as AAD; see GenerateDataKey.
+			wrapped, sealErr = t.cryptoManager.Encrypt(ctx, scopedKeyID, plaintext, req.Context)
+			if sealErr != nil {
+				wrapped = nil
+			}
+		}
+		clear(plaintext)
 		return [][]byte{wrapped}, sealErr
 	})
 	switch stage {
