@@ -63,6 +63,7 @@ type Transport struct {
 	projectHandler      *projectRESTHandler
 	sdlcHandler         *sdlcRESTHandler
 	promptHandler       *promptRESTHandler
+	batchHandler        *batchRESTHandler
 	accountHandler      *accountRESTHandler
 	sshHandler          *sshRESTHandler
 	certificateHandler  *certificateRESTHandler
@@ -179,6 +180,7 @@ func New(cfg *transport.Config, opts ...Option) (*Transport, error) {
 	// Initialize SDLC project registration handler
 	t.sdlcHandler = newSDLCRESTHandler(t)
 	t.promptHandler = newPromptRESTHandler(t)
+	t.batchHandler = newBatchRESTHandler(t)
 
 	// Initialize pooled provider account handler
 	t.accountHandler = newAccountRESTHandler(t)
@@ -418,6 +420,9 @@ func (t *Transport) Request(ctx context.Context, service, method string, req int
 	}
 	if isPromptsService(service) {
 		return t.promptHandler.handleRequest(ctx, method, req)
+	}
+	if isBatchService(service) {
+		return t.batchHandler.handleRequest(ctx, method, req)
 	}
 
 	// Route SSH requests through the SSH handler. The routes it targets are
@@ -1383,6 +1388,12 @@ func (t *Transport) mapSchedulerMethod(method string) (string, string) {
 		return "/api/v1/scheduler/jobs/{id}/history", http.MethodGet
 	case "GetStatus":
 		return "/api/v1/scheduler/status", http.MethodGet
+
+	// Remote handlers (go-quicbaas#1955)
+	case "ListRemoteRuns":
+		return "/api/v1/scheduler/remote-runs", http.MethodGet
+	case "CompleteRemoteRun":
+		return "/api/v1/scheduler/remote-runs/complete", http.MethodPost
 
 	// Workload placement: nodes and placements
 	case "RegisterNode":
