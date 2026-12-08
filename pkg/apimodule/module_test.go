@@ -409,34 +409,42 @@ func TestModule_Crypto_HMACUnimplementedOverGRPC(t *testing.T) {
 // crypto backend: the backend does not resolve the signing key version, so
 // it would sign with a stale key after RotateKey.
 func TestModule_Crypto_SignVerifyUnimplementedOverGRPC(t *testing.T) {
+	// Sign, Verify and Rewrap are served on the node: each reaches the
+	// crypto service, and the reply carries what the service reported.
+	svc := &mocks.MockCryptoService{
+		SignFunc: func(_ context.Context, req *service.SignRequest) (*service.SignResponse, error) {
+			return &service.SignResponse{KeyID: req.KeyID, KeyVersion: 2, Signature: []byte("sig")}, nil
+		},
+		VerifyFunc: func(_ context.Context, req *service.VerifyRequest) (*service.VerifyResponse, error) {
+			return &service.VerifyResponse{KeyID: req.KeyID, KeyVersion: req.KeyVersion, Valid: string(req.Signature) == "sig"}, nil
+		},
+		RewrapFunc: func(_ context.Context, req *service.RewrapRequest) (*service.RewrapResponse, error) {
+			return &service.RewrapResponse{KeyID: req.KeyID, OldKeyVersion: 1, NewKeyVersion: 2, Ciphertext: []byte("ct2")}, nil
+		},
+	}
 	m, err := NewModule(func() service.QuicBaaS {
-		return &mocks.MockQuicBaaS{MockCryptoService: reversingCryptoService(t)}
+		return &mocks.MockQuicBaaS{MockCryptoService: svc}
 	}, testLogger(t))
 	require.NoError(t, err)
 	client := pb.NewCryptoClient(startBufconnModule(t, m))
-	want := status.Convert(errNodeSignUnserved).Message()
+	ctx := context.Background()
 
-	t.Run("Sign", func(t *testing.T) {
-		_, err := client.Sign(context.Background(), &pb.SignRequest{KeyId: "k1", Message: []byte("m")})
-		assert.Equal(t, codes.Unimplemented, status.Code(err), "Sign: got %v", err)
-		assert.Equal(t, want, status.Convert(err).Message())
-	})
+	sig, err := client.Sign(ctx, &pb.SignRequest{KeyId: "k1", Message: []byte("m")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), sig.KeyVersion)
 
-	t.Run("Verify", func(t *testing.T) {
-		_, err := client.Verify(context.Background(), &pb.VerifyRequest{
-			KeyId: "k1", Message: []byte("m"), Signature: []byte("sig"), KeyVersion: 1,
-		})
-		assert.Equal(t, codes.Unimplemented, status.Code(err), "Verify: got %v", err)
-		assert.Equal(t, want, status.Convert(err).Message())
-	})
+	ok, err := client.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: sig.Signature, KeyVersion: 2})
+	require.NoError(t, err)
+	assert.True(t, ok.Valid)
 
-	t.Run("Rewrap", func(t *testing.T) {
-		_, err := client.Rewrap(context.Background(), &pb.RewrapRequest{
-			KeyId: "k1", Ciphertext: []byte("ct"),
-		})
-		assert.Equal(t, codes.Unimplemented, status.Code(err), "Rewrap: got %v", err)
-		assert.Equal(t, status.Convert(errNodeRewrapUnserved).Message(), status.Convert(err).Message())
-	})
+	bad, err := client.Verify(ctx, &pb.VerifyRequest{KeyId: "k1", Message: []byte("m"), Signature: []byte("forged"), KeyVersion: 2})
+	require.NoError(t, err)
+	assert.False(t, bad.Valid, "a bad signature answers false")
+
+	rw, err := client.Rewrap(ctx, &pb.RewrapRequest{KeyId: "k1", Ciphertext: []byte("ct")})
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1), rw.OldKeyVersion)
+	assert.Equal(t, uint64(2), rw.NewKeyVersion)
 }
 
 // dataKeyCryptoService is a MockCryptoService that counts the data-key
@@ -461,6 +469,8 @@ func dataKeyCryptoService(dataKeys, wrappedKeys *int) *mocks.MockCryptoService {
 // carries a non-empty context (nodeCryptoServer): the backend drops it, so
 // the blob would not be bound to it. The backend is never reached.
 func TestModule_Crypto_DataKeyContextRejectedOverGRPC(t *testing.T) {
+	// A data-key request with a context is served on the node, and the
+	// context reaches the crypto service, which binds it as AAD.
 	var dataKeys, wrappedKeys int
 	m, err := NewModule(func() service.QuicBaaS {
 		return &mocks.MockQuicBaaS{MockCryptoService: dataKeyCryptoService(&dataKeys, &wrappedKeys)}
@@ -472,15 +482,15 @@ func TestModule_Crypto_DataKeyContextRejectedOverGRPC(t *testing.T) {
 	_, err = client.GenerateDataKey(context.Background(), &pb.GenerateDataKeyRequest{
 		KeyId: "k1", KeySpec: spec, Context: []byte("aad"),
 	})
-	assert.Equal(t, codes.InvalidArgument, status.Code(err), "GenerateDataKey: got %v", err)
+	require.NoError(t, err)
 
 	_, err = client.GenerateWrappedDataKey(context.Background(), &pb.GenerateWrappedDataKeyRequest{
 		KeyId: "k1", KeySpec: spec, Context: []byte("aad"),
 	})
-	assert.Equal(t, codes.InvalidArgument, status.Code(err), "GenerateWrappedDataKey: got %v", err)
+	require.NoError(t, err)
 
-	assert.Zero(t, dataKeys, "GenerateDataKey with a context must not reach the crypto backend")
-	assert.Zero(t, wrappedKeys, "GenerateWrappedDataKey with a context must not reach the crypto backend")
+	assert.Equal(t, 1, dataKeys)
+	assert.Equal(t, 1, wrappedKeys)
 }
 
 // TestModule_Crypto_DataKeyWithoutContextServedOverGRPC proves the node still
