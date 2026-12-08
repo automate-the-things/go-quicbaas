@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
@@ -70,6 +71,11 @@ func (a *xkmsCAServicer) tcgRequest(ctx context.Context, op, commonName, organiz
 	}
 	tenantID, err := a.resolveTenant(ctx, op, tenant)
 	if err != nil {
+		// An unbound caller is no system tenant either: refuse it as one.
+		var missing *tenantctx.MissingTenantError
+		if errors.As(err, &missing) {
+			return nil, nil, fmt.Errorf("%w: %w", ErrXKMSCATCGTenantUnsupported, err)
+		}
 		return nil, nil, err
 	}
 	// The pinned go-xkms TCG issuers record no issuing tenant on EK, AK,

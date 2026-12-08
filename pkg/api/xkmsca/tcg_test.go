@@ -161,14 +161,8 @@ func TestXKMSTCGCAServicer_RefusesNonSystemTenants(t *testing.T) {
 			require.Error(t, err)
 			_, err = svc.EnrollDevice(ctx, &xkmstransport.EnrollDeviceRequest{CommonName: "d", PackedCSR: []byte{1}, TenantID: tenant})
 			require.Error(t, err)
-			switch name {
-			case "tenant":
+			if name != "named" {
 				assert.ErrorIs(t, err, ErrXKMSCATCGTenantUnsupported)
-			case "unbound":
-				// An unbound call is refused before the tenant check: the
-				// servicer never issues as a default tenant.
-				var missing *tenantctx.MissingTenantError
-				assert.ErrorAs(t, err, &missing)
 			}
 			assert.Nil(t, ca.gotReq, "the CA was reached for a refused tenant")
 			assert.Nil(t, ca.gotPacked, "the CA was reached for a refused tenant")
