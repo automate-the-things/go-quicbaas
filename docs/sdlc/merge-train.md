@@ -76,6 +76,7 @@ worker budget, with its worker still there — for the train's answer:
 | ejected `head_moved`, `unreviewed` | back to `reviewing`: the gate judges the pull request as it is now |
 | ejected `closed` | the pull request is read once: merged → `completing` as landed; closed unmerged → the attempt ends `superseded`; open again → back to `reviewing` |
 | ejected `unsigned` | parked `escalated` for a person: the change carries a commit no trusted key signed, and neither the gate nor another train can change that (see [Rotating the signing key](../projects/user.md#rotate-the-signing-key)) |
+| ejected `attribution` | parked `escalated` for a person, as `unsigned`: the change carries a commit whose message has an AI attribution trailer, and the factory never rewrites a pushed branch to remove it |
 
 The queue entry (`TrainEntry`, one per task) is the module's record of the
 train's decision; the delivery polls it. The one forge read in the wait is for
@@ -131,7 +132,9 @@ project's key exactly as a worker's is:
    project's trusted signing keys; a car carrying one no trusted key signed is
    ejected `unsigned`, naming the commit, and the rest of the train rides on.
    Checked only at the push, one such commit abandoned the whole train and the
-   next train failed identically, for ever.
+   next train failed identically, for ever. The same per-car check refuses a
+   commit whose message carries an AI attribution trailer, ejected
+   `attribution`.
 3. Push `queue/<n>` through the one publication path (every outgoing commit's
    signature verified, a plain push, never a force). The ledger is re-read
    immediately before: a train the ledger no longer names is not pushed.
@@ -433,3 +436,11 @@ keeps the comment as the record.
   reviewer and fixed and landed, merged alone with the reason recorded,
   withdrawn, refused on a node with no train.
 - `merge_train_scheduler_test.go`.
+
+## The live GitHub train e2e
+
+`cmd/quicbaasd/sdlc_train_github_e2e_test.go` (build tags `integration && github_live`) runs a real node bound with forge type `github` to a scratch repository, and proves that a train of approved pull requests — one of them a pull request the daemon did not open, brought in with `adopt` — lands through one `queue/<n>` pull request as a squash with its branches deleted, and that a car which breaks the queue CI is ejected by bisection while the rest land.
+It reads `GITHUB_ITEST_TOKEN`, `GITHUB_ITEST_REVIEWER_TOKEN`, `GITHUB_ITEST_OWNER`, `GITHUB_ITEST_REPO` and the optional `GITHUB_ITEST_BASE_URL` through `pkg/testutil/githubitest`, which cuts a per-run base branch and commits `testdata/queue-ci.yml` to it as `.github/workflows/queue-ci.yml`.
+That workflow's one job, `ci-gate`, runs only for `queue/*` heads and fails when the tree holds a file named `BREAK-CI`, which is how the red test breaks one car.
+With any required variable unset every test fails, naming each missing variable; none skips.
+The blanket integration run does not build it; run it with `make integration-test-train-github`.
