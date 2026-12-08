@@ -1,6 +1,8 @@
 package sdlc
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -17,7 +19,7 @@ func greenMergeCandidate() MergeCandidate {
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	return MergeCandidate{
 		PullRequest: ForgePullRequest{
-			Number: 7, State: "open", HeadSHA: mergeTestHead, BaseRef: "main", Mergeable: true,
+			Number: 7, State: "open", HeadSHA: mergeTestHead, BaseRef: "main", Mergeable: true, Author: "dave",
 		},
 		BaseSHA:    mergeTestMain,
 		MainTipSHA: mergeTestMain,
@@ -94,6 +96,14 @@ func TestSF_MR_01_EvaluateMergeGate(t *testing.T) {
 				{Reviewer: "carol", Verdict: VerdictRequestChanges, HeadSHA: mergeTestHead, SubmittedAt: later},
 			}
 		}, want: []MergeRefusalCode{MergeRefusedChangesRequested, MergeRefusedChangesRequested, MergeRefusedApprovalNotOnHead}},
+		{name: "opener unknown", mutate: func(c *MergeCandidate) { c.PullRequest.Author = "" },
+			want: []MergeRefusalCode{MergeRefusedReview}},
+		{name: "opener from the review input", mutate: func(c *MergeCandidate) {
+			c.PullRequest.Author = ""
+			c.Review.AuthorLogin = "dave"
+		}, want: nil},
+		{name: "approval by the opener", mutate: func(c *MergeCandidate) { c.PullRequest.Author = "alice" },
+			want: []MergeRefusalCode{MergeRefusedApprovalNotOnHead}},
 		{name: "closed pull request", mutate: func(c *MergeCandidate) { c.PullRequest.State = "closed" },
 			want: []MergeRefusalCode{MergeRefusedReview}},
 		{name: "head moved after approval and checks", mutate: func(c *MergeCandidate) {
@@ -182,5 +192,173 @@ func TestSF_MR_04_OrderByReverifyCost(t *testing.T) {
 				t.Fatalf("input reordered: %v, was %v", after, before)
 			}
 		})
+	}
+}
+
+// recordingMergeStrategy composes a merge from the pull request it is given
+// and records every call, so a test sees what the pass asked it.
+type recordingMergeStrategy struct {
+	calls []PullRequestRef
+	err   error
+}
+
+func (s *recordingMergeStrategy) Name() string { return "recording" }
+
+func (s *recordingMergeStrategy) PlanBranch(IssueRef) (BranchPlan, error) { return BranchPlan{}, nil }
+
+func (s *recordingMergeStrategy) PlanMerge(pr PullRequestRef) (MergeSpec, error) {
+	s.calls = append(s.calls, pr)
+	if s.err != nil {
+		return MergeSpec{}, s.err
+	}
+	return MergeSpec{Method: "squash", CommitTitle: fmt.Sprintf("%s (#%d)", pr.Title, pr.Number)}, nil
+}
+
+func (s *recordingMergeStrategy) PostMerge(MergedRef) ([]Step, error) { return nil, nil }
+
+func planCandidate(number, cost int, head string, mergeable bool) MergeCandidate {
+	c := greenMergeCandidate()
+	c.PullRequest.Number = number
+	c.PullRequest.Title = fmt.Sprintf("change %d", number)
+	c.PullRequest.HeadRef = fmt.Sprintf("row/%d", number)
+	c.PullRequest.Body = fmt.Sprintf("Closes #%d\n\nRefs #1", number+100)
+	c.PullRequest.Mergeable = mergeable
+	c.ReverifyCost = cost
+	if head != mergeTestHead {
+		c.PullRequest.HeadSHA = head
+		for i := range c.Review.Reviews {
+			c.Review.Reviews[i].HeadSHA = head
+		}
+		for i := range c.Review.Checks {
+			c.Review.Checks[i].HeadSHA = head
+		}
+	}
+	return c
+}
+
+func TestSF_MR_02_PlanMergePassSelectsCheapestMergeable(t *testing.T) {
+	repo := RepoRef{Owner: "acme", Repo: "api"}
+	candidates := []MergeCandidate{
+		planCandidate(11, 30, "head0011", true),
+		planCandidate(12, 5, "head0012", false),
+		planCandidate(13, 10, "head0013", true),
+		planCandidate(14, 20, "head0014", true),
+	}
+	strategy := &recordingMergeStrategy{}
+	plan, err := PlanMergePass(repo, "", strategy, candidates)
+	if err != nil {
+		t.Fatalf("PlanMergePass: %v", err)
+	}
+	if !plan.Selected || plan.PullRequest != 13 {
+		t.Fatalf("selected %v #%d, want #13", plan.Selected, plan.PullRequest)
+	}
+	if plan.ExpectedHead != "head0013" {
+		t.Fatalf("ExpectedHead = %q, want the gated head head0013", plan.ExpectedHead)
+	}
+	if len(strategy.calls) != 1 {
+		t.Fatalf("PlanMerge called %d times, want once: one merge per pass", len(strategy.calls))
+	}
+	want := PullRequestRef{Number: 13, Title: "change 13", IssueNumber: 113, SourceBranch: "row/13"}
+	if strategy.calls[0] != want {
+		t.Fatalf("PlanMerge got %+v, want %+v", strategy.calls[0], want)
+	}
+	if plan.Spec.CommitTitle != "change 13 (#13)" || plan.Spec.Method != "squash" {
+		t.Fatalf("Spec = %+v, want the strategy's merge", plan.Spec)
+	}
+	if !slices.Equal(plan.Closes, []int{113}) {
+		t.Fatalf("Closes = %v, want [113]", plan.Closes)
+	}
+	if len(plan.Refused) != 1 || plan.Refused[0].PullRequest != 12 ||
+		!slices.Equal(mergeCodes(plan.Refused[0]), []MergeRefusalCode{MergeRefusedNotMergeable}) {
+		t.Fatalf("Refused = %+v, want only #12 not mergeable", plan.Refused)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassAllRefusedSelectsNone(t *testing.T) {
+	candidates := []MergeCandidate{
+		planCandidate(21, 2, "head0021", false),
+		planCandidate(22, 1, "head0022", false),
+	}
+	strategy := &recordingMergeStrategy{}
+	plan, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", strategy, candidates)
+	if err != nil {
+		t.Fatalf("PlanMergePass: %v", err)
+	}
+	if plan.Selected || plan.PullRequest != 0 || plan.ExpectedHead != "" || plan.Closes != nil {
+		t.Fatalf("plan selected something: %+v", plan)
+	}
+	if len(strategy.calls) != 0 {
+		t.Fatalf("PlanMerge called %d times with nothing mergeable", len(strategy.calls))
+	}
+	if len(plan.Refused) != 2 || plan.Refused[0].PullRequest != 22 || plan.Refused[1].PullRequest != 21 {
+		t.Fatalf("Refused = %+v, want #22 then #21", plan.Refused)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassNoCandidates(t *testing.T) {
+	plan, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", &recordingMergeStrategy{}, nil)
+	if err != nil || plan.Selected || len(plan.Refused) != 0 {
+		t.Fatalf("plan = %+v, err = %v; want an empty plan", plan, err)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassClosesNoIssue(t *testing.T) {
+	c := planCandidate(31, 1, "head0031", true)
+	c.PullRequest.Body = "Refs #2"
+	strategy := &recordingMergeStrategy{}
+	plan, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", strategy, []MergeCandidate{c})
+	if err != nil {
+		t.Fatalf("PlanMergePass: %v", err)
+	}
+	if !plan.Selected || len(plan.Closes) != 0 || strategy.calls[0].IssueNumber != 0 {
+		t.Fatalf("plan = %+v, calls = %+v; want selected, closing no issue", plan, strategy.calls)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassNilStrategy(t *testing.T) {
+	plan, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", nil,
+		[]MergeCandidate{planCandidate(41, 1, "head0041", true)})
+	if err == nil {
+		t.Fatal("PlanMergePass with no strategy: want an error")
+	}
+	if plan.Selected {
+		t.Fatalf("plan selected #%d with no strategy", plan.PullRequest)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassStrategyError(t *testing.T) {
+	boom := errors.New("strategy refuses")
+	candidates := []MergeCandidate{
+		planCandidate(51, 1, "head0051", true),
+		planCandidate(52, 2, "head0052", false),
+	}
+	plan, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", &recordingMergeStrategy{err: boom}, candidates)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the strategy's error", err)
+	}
+	if plan.Selected || plan.ExpectedHead != "" {
+		t.Fatalf("plan = %+v; want nothing selected when the merge cannot be composed", plan)
+	}
+	if len(plan.Refused) != 1 || plan.Refused[0].PullRequest != 52 {
+		t.Fatalf("Refused = %+v, want #52", plan.Refused)
+	}
+}
+
+func TestSF_MR_02_PlanMergePassLeavesInputUnchanged(t *testing.T) {
+	candidates := []MergeCandidate{
+		planCandidate(61, 9, "head0061", true),
+		planCandidate(62, 1, "head0062", true),
+	}
+	candidates[0].Review.Reviews = append(candidates[0].Review.Reviews,
+		ReviewRecord{Reviewer: "bob", Verdict: VerdictRequestChanges, HeadSHA: "head0061"})
+	reviews := slices.Clone(candidates[0].Review.Reviews)
+	if _, err := PlanMergePass(RepoRef{Owner: "acme", Repo: "api"}, "", &recordingMergeStrategy{}, candidates); err != nil {
+		t.Fatalf("PlanMergePass: %v", err)
+	}
+	if candidates[0].PullRequest.Number != 61 || candidates[1].PullRequest.Number != 62 {
+		t.Fatalf("candidates reordered: #%d, #%d", candidates[0].PullRequest.Number, candidates[1].PullRequest.Number)
+	}
+	if len(candidates[0].Review.Reviews) != len(reviews) || candidates[0].Review.Reviews[1].Reviewer != "bob" {
+		t.Fatalf("reviews changed: %+v", candidates[0].Review.Reviews)
 	}
 }
