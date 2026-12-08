@@ -163,8 +163,9 @@ func TestXKMSBackend_MigrationRacingRotationKeepsRotatedRecord(t *testing.T) {
 	createKeyNameTestKey(t, legacy, "ledger")
 
 	registry := newRaceRegistry()
-	nodeA := newRegistryTestBackend(t, registry)
-	nodeB := newRegistryTestBackend(t, registry)
+	keyNames := newSharedKeyNameStore(t)
+	nodeA := newSharedRegistryTestBackend(t, registry, keyNames)
+	nodeB := newSharedRegistryTestBackend(t, registry, keyNames)
 	recordKey := nodeA.versionRecordKey("ledger")
 
 	registry.armPause(recordKey, false)
@@ -196,7 +197,7 @@ func TestXKMSBackend_MigrationRacingRotationKeepsRotatedRecord(t *testing.T) {
 
 	ciphertext, err := nodeB.Encrypt(ctx, "ledger", []byte("sealed under v2"), nil)
 	require.NoError(t, err)
-	fresh := newRegistryTestBackend(t, registry)
+	fresh := newSharedRegistryTestBackend(t, registry, keyNames)
 	plaintext, err := fresh.Decrypt(ctx, "ledger", ciphertext, nil)
 	require.NoError(t, err, "a fresh reader accepts version-2 ciphertext")
 	assert.Equal(t, []byte("sealed under v2"), plaintext)
