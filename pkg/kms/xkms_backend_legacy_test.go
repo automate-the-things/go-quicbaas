@@ -53,6 +53,20 @@ func seedLegacySymmetricKey(t *testing.T, backend *XKMSBackend, name string, ver
 	return ciphertext
 }
 
+// seedLegacySymmetricVersion stores version of parent under
+// legacySymmetricKeyType as RotateKey wrote it before the type changed: the
+// "<parent>_v<n>" material plus an ownership record naming parent, which a
+// literal version needs to be owned as parent's version (see ownsXKMSKeyAs).
+func seedLegacySymmetricVersion(t *testing.T, backend *XKMSBackend, parent string, version int, plaintext []byte) []byte {
+	t.Helper()
+	versionedKeyID := backend.buildVersionedKeyID(parent, version)
+	ciphertext := seedLegacySymmetricKey(t, backend, versionedKeyID, version, plaintext)
+	attrs := backend.xkmsKeyAttributes(versionedKeyID, AlgAES256GCM)
+	attrs.KeyType = legacySymmetricKeyType
+	require.NoError(t, backend.claimXKMSKeyAs(context.Background(), attrs, parent))
+	return ciphertext
+}
+
 // seedEncodedLegacySymmetricKey stores keyID, an ID whose go-xkms name is
 // encoded, under the legacy type with the ownership record the backend wrote
 // before the upgrade (as parent's version when parent is set), and returns
@@ -194,11 +208,29 @@ func TestXKMSBackend_ALegacyRotatedVersionStillDecryptsAfterTheUpgrade(t *testin
 
 	seedLegacySymmetricKey(t, backend, "rotated-key", 1, []byte("v1"))
 	plaintext := []byte("encrypted by version 2 before the upgrade")
-	ciphertext := seedLegacySymmetricKey(t, backend, backend.buildVersionedKeyID("rotated-key", 2), 2, plaintext)
+	ciphertext := seedLegacySymmetricVersion(t, backend, "rotated-key", 2, plaintext)
 
 	decrypted, err := backend.Decrypt(ctx, "rotated-key", ciphertext, nil)
 	require.NoError(t, err, "data a legacy rotated version encrypted must still decrypt")
 	require.Equal(t, plaintext, decrypted)
+}
+
+// TestXKMSBackend_AnUnclaimedLegacyKeyIsNeverTakenAsAVersion proves the legacy
+// type does not loosen the version ownership rule: a literal key stored under
+// legacySymmetricKeyType with a version's name but no record naming the
+// parent is an independent key, so it never decrypts as the parent's version.
+func TestXKMSBackend_AnUnclaimedLegacyKeyIsNeverTakenAsAVersion(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	backend, err := NewXKMSBackend(&XKMSBackendConfig{BackendType: config.BackendTypeSoftware, Logger: &mockLogger{}})
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	seedLegacySymmetricKey(t, backend, "parent-key", 1, []byte("v1"))
+	ciphertext := seedLegacySymmetricKey(t, backend, backend.buildVersionedKeyID("parent-key", 2), 2, []byte("independent"))
+
+	_, err = backend.Decrypt(ctx, "parent-key", ciphertext, nil)
+	require.ErrorIs(t, err, ErrKeyNotFound, "an unclaimed legacy key must not serve as another key's version")
 }
 
 // A new key never shadows a legacy key of the same name: create and import
@@ -302,7 +334,7 @@ func TestXKMSBackend_RotationNeverShadowsALegacyVersion(t *testing.T) {
 
 	seedLegacySymmetricKey(t, backend, "rotating-key", 1, []byte("v1"))
 	plaintext := []byte("encrypted by legacy version 2")
-	ciphertext := seedLegacySymmetricKey(t, backend, backend.buildVersionedKeyID("rotating-key", 2), 2, plaintext)
+	ciphertext := seedLegacySymmetricVersion(t, backend, "rotating-key", 2, plaintext)
 
 	_, err = backend.GetKeyMetadata(ctx, "rotating-key")
 	require.NoError(t, err)
