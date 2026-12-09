@@ -1795,6 +1795,10 @@ type fakeContainer struct {
 	// and a probe is refused the way any unmodelled git subcommand is.
 	tree map[string]string
 
+	// shows is what "git show <ref>:<path>" answers, keyed "<ref>:<path>". An
+	// absent key exits 128 the way git does for a path the ref does not hold.
+	shows map[string]string
+
 	// origins is what "git remote get-url origin" answers, per directory. A
 	// clone records the URL it cloned from; a TEST overwrites one to model
 	// the fault the pre-flight exists for — an attempt directory a dead
@@ -2258,6 +2262,18 @@ func (c *fakeContainer) exec(containerID string, spec *orchestration.ExecSpec) (
 		}
 		c.pushes = append(c.pushes, pushedRef{Branch: branch, RemoteBranch: remote, Args: append([]string(nil), args[1:]...)})
 		return &orchestration.ExecResult{}, nil
+	case "show":
+		if len(args) != 2 {
+			return nil, &InvalidInputError{Field: "cmd", Message: "this container models only git show <ref>:<path>"}
+		}
+		if content, ok := c.shows[args[1]]; ok {
+			return &orchestration.ExecResult{Stdout: content}, nil
+		}
+		ref, file, _ := strings.Cut(args[1], ":")
+		return &orchestration.ExecResult{
+			ExitCode: 128,
+			Stderr:   "fatal: path '" + file + "' does not exist in '" + ref + "'\n",
+		}, nil
 	case "ls-files":
 		if c.tree == nil {
 			return nil, &InvalidInputError{Field: "cmd", Message: "this container does not model git ls-files"}
