@@ -191,6 +191,9 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 		}
 		return h.doRequest(ctx, http.MethodDelete, "/api/v1/tenants/"+tenantID+"/users/"+userID+"/roles/"+roleID, nil)
 
+	case "ListRoleBindings", "AddRoleBinding", "RemoveRoleBinding":
+		return h.handleUserRoleBindingRequest(ctx, method, tenantID, reqMap)
+
 	case "Approve", "Reject":
 		// POST /api/v1/iam/users/{user_id}/approve?tenant_id={tenant_id}
 		// POST /api/v1/iam/users/{user_id}/reject?tenant_id={tenant_id}, body {"reason": ...}
@@ -220,6 +223,49 @@ func (h *iamRESTHandler) handleUserRequest(ctx context.Context, method string, r
 
 	default:
 		return nil, errors.NewUnimplemented("iamRESTHandler.handleUserRequest", "unsupported method: "+method)
+	}
+}
+
+// handleUserRoleBindingRequest maps the user role-binding verbs onto
+// /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings:
+//
+//	ListRoleBindings  GET    .../role-bindings
+//	AddRoleBinding    POST   .../role-bindings, body {"role_id", "binding_tenant_id"}
+//	RemoveRoleBinding DELETE .../role-bindings/{role}?binding_tenant_id=...
+//
+// A blank binding tenant is left off the body and the query, so the server
+// scopes the binding to the user's own tenant.
+func (h *iamRESTHandler) handleUserRoleBindingRequest(ctx context.Context, method, tenantID string, reqMap map[string]interface{}) (interface{}, error) {
+	const op = "iamRESTHandler.handleUserRoleBindingRequest"
+	userID := getString(reqMap, "user_id")
+	if userID == "" {
+		return nil, errors.NewInvalidInput(op, "user_id is required")
+	}
+	path := "/api/v1/tenants/" + url.PathEscape(tenantID) + "/users/" + url.PathEscape(userID) + "/role-bindings"
+	roleID := getString(reqMap, "role_id")
+	bindingTenantID := getString(reqMap, "binding_tenant_id")
+
+	switch method {
+	case "ListRoleBindings":
+		return h.doRequest(ctx, http.MethodGet, path, nil)
+	case "AddRoleBinding":
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		body := map[string]interface{}{"role_id": roleID}
+		if bindingTenantID != "" {
+			body["binding_tenant_id"] = bindingTenantID
+		}
+		return h.doRequest(ctx, http.MethodPost, path, body)
+	default: // RemoveRoleBinding
+		if roleID == "" {
+			return nil, errors.NewInvalidInput(op, "role_id is required")
+		}
+		path += "/" + url.PathEscape(roleID)
+		if bindingTenantID != "" {
+			path += "?binding_tenant_id=" + url.QueryEscape(bindingTenantID)
+		}
+		return h.doRequest(ctx, http.MethodDelete, path, nil)
 	}
 }
 

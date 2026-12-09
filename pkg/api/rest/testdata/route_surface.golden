@@ -57,6 +57,7 @@ DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/deletion/{deletion_id}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/links/{provider_id}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll/{enrollment_id}
+DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings/{role}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/
@@ -258,6 +259,7 @@ GET /api/v1/tenants/{tenant_id}/users/{user_id}/gdpr/export/{export_id}/download
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/links/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/backup-codes
+GET /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 GET /api/v1/tenants/{tenant_id}/users/{user_id}/webauthn/credentials/
 GET /api/v1/tenants/{tenant}/quotas
@@ -546,6 +548,7 @@ POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/challenge
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/enroll
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/mfa/verify-challenge
+POST /api/v1/tenants/{tenant_id}/users/{user_id}/role-bindings
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles
 POST /api/v1/tenants/{tenant_id}/users/{user_id}/sessions/
 POST /api/v1/timeseries/query
