@@ -1982,7 +1982,7 @@ func (c *tpmPolicyTransportClient) TPMPolicyList(ctx context.Context, req *xkmst
 	return tpmPolicyCall[xkmstransport.TPMPolicyListResponse](ctx, c.t, "TPMPolicyList", req, req == nil)
 }
 
-func (c *tpmPolicyTransportClient) TPMPolicyUpdate(ctx context.Context, req *xkmstransport.TPMPolicyRequest) (*xkmstransport.TPMPolicy, error) {
+func (c *tpmPolicyTransportClient) TPMPolicyUpdate(ctx context.Context, req *xkmstransport.TPMPolicyUpdateRequest) (*xkmstransport.TPMPolicy, error) {
 	return tpmPolicyCall[xkmstransport.TPMPolicy](ctx, c.t, "TPMPolicyUpdate", req, req == nil)
 }
 

@@ -245,22 +245,6 @@ func (t *Transport) OfficerList(ctx context.Context) ([]*qrdbtransport.OfficerSt
 	return wire.Officers, nil
 }
 
-// OfficerClaimStatus returns per-officer claim status (no share data) by
-// calling the qrdb_barrier_officer_claim_status MCP tool.
-func (t *Transport) OfficerClaimStatus(ctx context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_officer_claim_status", nil)
-	if err != nil {
-		return nil, err
-	}
-	var wire struct {
-		Officers []*qrdbtransport.OfficerStatus `json:"officers"`
-	}
-	if err := remarshalBarrier(raw, &wire); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.OfficerClaimStatus", "failed to decode response")
-	}
-	return wire.Officers, nil
-}
-
 // ShareClaimBegin issues a challenge nonce to the named Security Officer by
 // calling the qrdb_barrier_share_claim_begin MCP tool.
 func (t *Transport) ShareClaimBegin(ctx context.Context, req *qrdbtransport.ShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {

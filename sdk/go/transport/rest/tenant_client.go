@@ -381,20 +381,6 @@ func (c *TenantClient) TenantBarrierOfficerList(ctx context.Context, tenantID st
 	return wire.Officers, nil
 }
 
-// TenantBarrierOfficerClaimStatus maps to
-// GET /v1/tenants/{id}/barrier/officers/claim-status.
-func (c *TenantClient) TenantBarrierOfficerClaimStatus(ctx context.Context, tenantID string) ([]*qrdbtransport.OfficerStatus, error) {
-	path, err := tenantPath("TenantBarrierOfficerClaimStatus", false, tenantID, "/officers/claim-status")
-	if err != nil {
-		return nil, err
-	}
-	var wire officersWireResponse
-	if err := c.doTenantResult(ctx, "TenantBarrierOfficerClaimStatus", http.MethodGet, path, nil, &wire); err != nil {
-		return nil, err
-	}
-	return wire.Officers, nil
-}
-
 // TenantBarrierShareClaimBegin maps to
 // POST /v1/tenants/{id}/barrier/officers/{username}/claim/begin.
 func (c *TenantClient) TenantBarrierShareClaimBegin(ctx context.Context, req *qrdbtransport.TenantShareClaimBeginRequest) (*qrdbtransport.ShareClaimBeginResponse, error) {
