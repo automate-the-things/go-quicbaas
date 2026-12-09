@@ -338,7 +338,7 @@
   </div>
 
   <!-- Review policy -->
-  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
     <div>
       <label class="label py-1" for="{idPrefix}-sdlc-required-approvals">
         <span class="label-text text-xs">Required Approvals</span>
@@ -376,6 +376,20 @@
         placeholder="0 = default (3)"
         bind:value={binding.maxReviewRounds}
       />
+    </div>
+    <div>
+      <label class="label py-1" for="{idPrefix}-sdlc-open-pr-cap">
+        <span class="label-text text-xs">Open-PR Cap</span>
+      </label>
+      <input
+        id="{idPrefix}-sdlc-open-pr-cap"
+        type="number"
+        min="1"
+        step="1"
+        class="input input-bordered input-sm w-full"
+        bind:value={binding.openPRCap}
+      />
+      <p class="text-xs opacity-60 mt-1">Open non-draft pull requests allowed at once for this repository.</p>
     </div>
   </div>
 
