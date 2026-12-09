@@ -431,6 +431,13 @@ type UpdateUserOptions struct {
 	// Roles is the list of role IDs assigned to the user
 	Roles *[]string
 
+	// RoleBindings, when non-nil, replaces the user's go-qrdb tenant-scoped
+	// role bindings; an empty slice clears them. A binding with a blank
+	// TenantID is bound in the user's own tenant. Every binding's role must
+	// exist in its tenant. go-qrdb's user update decides whether a binding in
+	// another tenant is allowed (only a system user may hold one).
+	RoleBindings *[]qrdbsdk.RoleBinding
+
 	// Lifecycle, when non-empty, transitions the account to that state. The
 	// move is checked against qrdb's transition table, so an illegal one is
 	// refused by the store rather than written.
