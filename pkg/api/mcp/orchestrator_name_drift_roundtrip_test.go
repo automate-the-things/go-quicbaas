@@ -18,6 +18,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func registryMCPTransport(t *testing.T, reg *ToolRegistry, onCall func(tool stri
 		})
 	}
 
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := httptest.NewServer(mcpserver.NewStreamableHTTPServer(srv))
 	tr, err := sdkmcp.New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
 	if err != nil {
 		httpSrv.Close()

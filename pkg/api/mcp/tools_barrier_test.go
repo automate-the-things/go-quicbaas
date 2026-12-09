@@ -49,19 +49,11 @@ type fakeBarrierService struct {
 	gotSealPIN      []byte
 	shamirInit      *service.ShamirInitInfo
 	shamirInitErr   error
-	unsealShare     *service.UnsealShareProgress
-	unsealShareErr  error
-	unsealSharesErr error
-	rekey           *service.ShamirInitInfo
-	rekeyErr        error
 	recoveryKeys    *service.RecoveryKeysInfo
 	recoveryKeysErr error
-	recoverErr      error
 	deleteRecErr    error
 	hasRecoveryKeys bool
 	hasRecoveryErr  error
-	rootToken       *service.RootTokenInfo
-	rootTokenErr    error
 
 	enableEncryptionErr error
 
@@ -70,15 +62,7 @@ type fakeBarrierService struct {
 	gotUnsealSecret      string
 	gotShamirThr         int
 	gotShamirTotal       int
-	gotShamirSecret      string
-	gotShare             string
-	gotShares            []string
-	gotRekeyThr          int
-	gotRekeyTotal        int
 	gotRecGenThr         int
-	gotRecGenTotal       int
-	gotRecKeys           []string
-	gotRootShares        []string
 	gotEnableEncSecret   []byte
 	gotEnableEncTenantID string
 	gotEnableEncOpts     qrdbsdk.MigrationOptions
@@ -109,38 +93,15 @@ func (f *fakeBarrierService) BarrierSeal(_ context.Context, req *service.Barrier
 	return f.sealErr
 }
 
-func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, secret []byte, threshold, total int) (*service.ShamirInitInfo, error) {
-	f.gotShamirSecret = string(secret)
+func (f *fakeBarrierService) BarrierInitializeShamir(_ context.Context, threshold, total int) (*service.ShamirInitInfo, error) {
 	f.gotShamirThr = threshold
 	f.gotShamirTotal = total
 	return f.shamirInit, f.shamirInitErr
 }
 
-func (f *fakeBarrierService) BarrierUnsealWithShare(_ context.Context, share string) (*service.UnsealShareProgress, error) {
-	f.gotShare = share
-	return f.unsealShare, f.unsealShareErr
-}
-
-func (f *fakeBarrierService) BarrierUnsealWithShares(_ context.Context, shares []string) error {
-	f.gotShares = append([]string(nil), shares...)
-	return f.unsealSharesErr
-}
-
-func (f *fakeBarrierService) BarrierRekey(_ context.Context, threshold, total int) (*service.ShamirInitInfo, error) {
-	f.gotRekeyThr = threshold
-	f.gotRekeyTotal = total
-	return f.rekey, f.rekeyErr
-}
-
-func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, threshold, total int) (*service.RecoveryKeysInfo, error) {
+func (f *fakeBarrierService) BarrierGenerateRecoveryKeys(_ context.Context, threshold int) (*service.RecoveryKeysInfo, error) {
 	f.gotRecGenThr = threshold
-	f.gotRecGenTotal = total
 	return f.recoveryKeys, f.recoveryKeysErr
-}
-
-func (f *fakeBarrierService) BarrierRecoverWithKeys(_ context.Context, keys []string) error {
-	f.gotRecKeys = append([]string(nil), keys...)
-	return f.recoverErr
 }
 
 func (f *fakeBarrierService) BarrierDeleteRecoveryKeys(_ context.Context) error {
@@ -151,11 +112,6 @@ func (f *fakeBarrierService) BarrierHasRecoveryKeys(_ context.Context) (bool, er
 	return f.hasRecoveryKeys, f.hasRecoveryErr
 }
 
-func (f *fakeBarrierService) BarrierGenerateRootToken(_ context.Context, shares []string) (*service.RootTokenInfo, error) {
-	f.gotRootShares = append([]string(nil), shares...)
-	return f.rootToken, f.rootTokenErr
-}
-
 func (f *fakeBarrierService) EnableEncryption(_ context.Context, tenantID string, opts qrdbsdk.MigrationOptions) error {
 	f.gotEnableEncTenantID = tenantID
 	f.gotEnableEncOpts = opts
@@ -163,11 +119,12 @@ func (f *fakeBarrierService) EnableEncryption(_ context.Context, tenantID string
 	// returns, so the plaintext has to be read out from in here.
 	f.gotEnableEncSecret = nil
 	if opts.Credentials.Secret != nil {
-		if plain, err := opts.Credentials.Secret.Open(); err == nil {
+		if plain, err := opts.Credentials.Secret.Open(context.Background()); err == nil {
 			defer plain.Destroy()
-			if b, openErr := plain.Open(); openErr == nil {
+			_ = plain.WithBytes(func(b []byte) error {
 				f.gotEnableEncSecret = append([]byte(nil), b...)
-			}
+				return nil
+			})
 		}
 	}
 	return f.enableEncryptionErr

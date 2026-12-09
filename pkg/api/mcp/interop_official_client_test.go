@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ func connectOfficialClient(t *testing.T) *mcp.ClientSession {
 		mcpserver.WithToolCapabilities(false))
 	module.RegisterMCP(srv)
 
-	httpSrv := mcpserver.NewTestStreamableHTTPServer(srv)
+	httpSrv := httptest.NewServer(mcpserver.NewStreamableHTTPServer(srv))
 	t.Cleanup(httpSrv.Close)
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "go-sdk-interop", Version: "1.8.0"}, nil)
