@@ -1196,6 +1196,8 @@ func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T)
 		}
 		ctx := tenantctx.WithTenant(context.Background(), "tenant1")
 		const key = "test:overwritten"
+		// The catalog holds the entry under the tenant's scoped key.
+		scopedKey := osTenantScopedKey("tenant1", key)
 
 		_, err := svc.PutObject(ctx, &PutObjectRequest{Key: key, Value: []byte("v1"), TenantID: "tenant1"})
 		require.NoError(t, err)
@@ -1205,7 +1207,7 @@ func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T)
 		require.NoError(t, err)
 
 		catalogMgr.mu.RLock()
-		v2Ref := catalogMgr.entries[key].PrimaryStore.ObjectRef
+		v2Ref := catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef
 		catalogMgr.mu.RUnlock()
 
 		// Let any in-flight access-time update finish.
@@ -1217,7 +1219,7 @@ func TestObjectStorage_GetAccessTimeDoesNotRestoreOverwrittenEntry(t *testing.T)
 			}
 			catalogMgr.mu.RLock()
 			defer catalogMgr.mu.RUnlock()
-			return catalogMgr.entries[key].PrimaryStore.ObjectRef == v2Ref
+			return catalogMgr.entries[scopedKey].PrimaryStore.ObjectRef == v2Ref
 		}, 2*time.Second, 10*time.Millisecond, "iteration %d", i)
 	}
 }
