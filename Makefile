@@ -4353,6 +4353,9 @@ build-worker-image: ## Build the Software Factory worker image (quicbaas-softwar
 		--build-arg GH_VERSION=$(GH_VERSION) \
 		--build-arg GH_SHA256_X86_64=$(GH_SHA256_X86_64) \
 		--build-arg GH_SHA256_AARCH64=$(GH_SHA256_AARCH64) \
+		--build-arg GITLEAKS_VERSION=$(GITLEAKS_VERSION) \
+		--build-arg GITLEAKS_SHA256_X86_64=$(GITLEAKS_SHA256_X86_64) \
+		--build-arg GITLEAKS_SHA256_AARCH64=$(GITLEAKS_SHA256_AARCH64) \
 		--build-arg PROTOC_VERSION=$(PROTOC_VERSION) \
 		--build-arg PROTOC_SHA256_X86_64=$(PROTOC_SHA256_X86_64) \
 		--build-arg PROTOC_SHA256_AARCH64=$(PROTOC_SHA256_AARCH64) \
