@@ -16,6 +16,11 @@
 #     networks and volumes (same label);
 #   - a container outside compose whose name starts with <prefix>, when stale,
 #     with its anonymous volumes.
+#   - a volume of a compose project whose name starts with <prefix> and that
+#     has no container left, when created at least <min-age-seconds> ago;
+#   - a buildx builder named buildx_buildkit_<prefix>buildx-..., in any state,
+#     when created at least <min-age-seconds> ago, with its state volume, and
+#     such a builder's state volume that no container uses.
 # v2 (ci-template v1.23, Tenant Agent m674 item 3, 2026-10-18; the go-qrdb
 # #814 pattern): images too. The integration image is named by its content,
 # <prefix>it:<hash> (`make -s it-image`, ci-standard.md §9), and every job and
@@ -82,6 +87,8 @@
 # REAP_BUDGET seconds (default 300) have passed since it started. A container
 # whose inspect does not answer in time is kept, like a live one; an item the
 # budget leaves is the next job's reap. Either is a warning, never a failure.
+# The orphan-volume and buildx-builder reaps run under the same bound and
+# budget.
 #
 # A failed removal is reported and skipped: the reaper never fails the job.
 # REAP_DRY_RUN=1 prints what would be removed and removes nothing.
@@ -210,6 +217,23 @@ for project in $(dk ps -a --filter label=com.docker.compose.project \
   reaped=$((reaped + 1))
 done
 
+# Volumes of a compose project with no container left, once at least <min-age-seconds> old.
+while read -r vol project; do
+  case $project in "$prefix"*) ;; *) continue ;; esac
+  in_budget || break
+  if ! users=$(dk ps -aq --filter "label=com.docker.compose.project=$project" 2>/dev/null); then
+    echo "keep  volume $vol (could not list the containers of project $project)"
+    continue
+  fi
+  [ -z "$users" ] || continue
+  created=$(dk volume inspect -f '{{.CreatedAt}}' "$vol" 2>/dev/null) || continue
+  t=$(date -d "$created" +%s 2>/dev/null) || continue
+  [ $((now - t)) -ge "$min_age" ] || continue
+  echo "reap  volume $vol (project $project has no container)"
+  run docker volume rm "$vol" || echo "warn  volume $vol not removed"
+done < <(dk volume ls --filter label=com.docker.compose.project \
+  --format '{{.Name}} {{.Label "com.docker.compose.project"}}')
+
 # Containers outside compose.
 while read -r id name project; do
   [ -z "$project" ] || continue
@@ -221,6 +245,50 @@ while read -r id name project; do
   fi
 done < <(dk ps -a --filter "name=^$prefix" \
   --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}')
+
+# Orphaned buildx builders. scripts/ci-buildx-builder.sh names a job's builder
+# <prefix>buildx-<run>-..., which buildx runs as the container
+# buildx_buildkit_<builder>0 with the volume buildx_buildkit_<builder>0_state.
+# A job whose runner is killed never runs its always() rm step. A job never
+# outlives its timeout, so a builder created at least <min-age-seconds> ago is
+# an orphan in any state, running included: it goes with its state volume.
+bx="buildx_buildkit_${prefix}buildx-"
+while read -r id name; do
+  case $name in "$bx"*) ;; *) continue ;; esac
+  in_budget || break
+  if ! out=$(dk inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$id" 2>/dev/null); then
+    echo "keep  buildx builder $name (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r _ _ created <<<"$out" || continue
+  t=$(date -d "$created" +%s 2>/dev/null) || continue
+  if [ $((now - t)) -lt "$min_age" ]; then
+    echo "keep  buildx builder $name (created within ${min_age}s)"
+    continue
+  fi
+  echo "reap  buildx builder $name"
+  if ! run docker rm -f -v "$id"; then
+    echo "warn  buildx builder $name not removed"
+    continue
+  fi
+  vol="${name}_state"
+  if dk volume inspect "$vol" >/dev/null 2>&1; then
+    run docker volume rm "$vol" || echo "warn  volume $vol not removed"
+  fi
+done < <(dk ps -a --filter "name=^$bx" --format '{{.ID}} {{.Names}}')
+
+# State volumes of this repository's builders with no container left.
+for vol in $(dk volume ls -q --filter "name=$bx"); do
+  case $vol in "$bx"*_state) ;; *) continue ;; esac
+  in_budget || break
+  if ! users=$(dk ps -aq --filter "volume=$vol" 2>/dev/null); then
+    echo "keep  volume $vol (could not list the containers using it)"
+    continue
+  fi
+  [ -z "$users" ] || continue
+  echo "reap  volume $vol (its buildx builder is gone)"
+  run docker volume rm "$vol" || echo "warn  volume $vol not removed"
+done
 
 # Content-addressed integration images (v2, above), under the image lock (v5).
 images=0
