@@ -124,6 +124,11 @@ type VectorScanOptions struct {
 	IncludeVectors bool
 	// IncludeMetadata includes metadata in results.
 	IncludeMetadata bool
+	// PauseTrackedWrites applies to full scans only: the storage may hold
+	// the writes of the namespace made through this node while it confirms
+	// the scan, so a scan that overlaps sustained writes completes. Listings
+	// ignore it.
+	PauseTrackedWrites bool
 }
 
 // VectorStorageStats holds storage statistics for a namespace.
