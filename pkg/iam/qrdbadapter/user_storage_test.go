@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -633,6 +634,174 @@ func TestDeleteRole_StripsEveryHolderOverQRDBAdapter(t *testing.T) {
 	}
 	if _, err := roles.GetRole(ctx, testTenant, roleID); !errors.Is(err, iam.ErrRoleNotFound) {
 		t.Fatalf("GetRole after DeleteRole: err = %v, want iam.ErrRoleNotFound", err)
+	}
+}
+
+// lockedUserServicer serialises calls into the fake servicer, which keeps its
+// records in a plain map and is not safe to call from several goroutines.
+type lockedUserServicer struct {
+	mu  sync.Mutex
+	svc *fakeUserServicer
+}
+
+func (l *lockedUserServicer) CreateUser(ctx context.Context, req *qrdbsdk.CreateUserRequest) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.CreateUser(ctx, req)
+}
+
+func (l *lockedUserServicer) GetUser(ctx context.Context, id uint64) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.GetUser(ctx, id)
+}
+
+func (l *lockedUserServicer) GetUserByUsername(ctx context.Context, tenantID, username string) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.GetUserByUsername(ctx, tenantID, username)
+}
+
+func (l *lockedUserServicer) GetUserByEmail(ctx context.Context, tenantID, email string) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.GetUserByEmail(ctx, tenantID, email)
+}
+
+func (l *lockedUserServicer) UserByCertThumbprint(ctx context.Context, thumbprint string) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.UserByCertThumbprint(ctx, thumbprint)
+}
+
+func (l *lockedUserServicer) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.RemoveCertBinding(ctx, userID, thumbprint)
+}
+
+func (l *lockedUserServicer) AddCertBinding(ctx context.Context, userID uint64, thumbprint string, at int64) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.AddCertBinding(ctx, userID, thumbprint, at)
+}
+
+func (l *lockedUserServicer) UpdateUser(ctx context.Context, req *qrdbsdk.UpdateUserRequest) (*qrdbsdk.User, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.UpdateUser(ctx, req)
+}
+
+func (l *lockedUserServicer) DeleteUser(ctx context.Context, id uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.DeleteUser(ctx, id)
+}
+
+func (l *lockedUserServicer) ListUsers(ctx context.Context, req *qrdbsdk.ListUsersRequest) (*qrdbsdk.ListUsersResponse, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.ListUsers(ctx, req)
+}
+
+func (l *lockedUserServicer) EnableUser(ctx context.Context, id uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.EnableUser(ctx, id)
+}
+
+func (l *lockedUserServicer) DisableUser(ctx context.Context, id uint64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.svc.DisableUser(ctx, id)
+}
+
+var _ qrdbsdk.UserServicer = (*lockedUserServicer)(nil)
+
+// A swap whose expected list is stale writes nothing; one whose list matches
+// writes the new list.
+func TestSwapUserRoles_OnlyWritesOverTheListThatWasRead(t *testing.T) {
+	ctx := context.Background()
+	svc := newFakeUserServicer()
+	u := svc.seed(&qrdbsdk.User{Username: "swap", Email: "swap@example.com", TenantID: testTenant, RoleIDs: []string{"role-a"}})
+	users := newTestUserStorage(t, svc)
+
+	swapped, err := users.SwapUserRoles(ctx, testTenant, u.ID, []string{"role-b"}, []string{"role-c"})
+	if err != nil || swapped {
+		t.Fatalf("stale swap = (%v, %v), want (false, nil)", swapped, err)
+	}
+	if got := svc.users[u.ID].RoleIDs; !slices.Equal(got, []string{"role-a"}) {
+		t.Fatalf("roles after stale swap = %v, want [role-a]", got)
+	}
+
+	swapped, err = users.SwapUserRoles(ctx, testTenant, u.ID, []string{"role-a"}, []string{"role-a", "role-b"})
+	if err != nil || !swapped {
+		t.Fatalf("matching swap = (%v, %v), want (true, nil)", swapped, err)
+	}
+	if got := svc.users[u.ID].RoleIDs; !slices.Equal(got, []string{"role-a", "role-b"}) {
+		t.Fatalf("roles after swap = %v, want [role-a role-b]", got)
+	}
+}
+
+// Many concurrent revoke-A / assign-B pairs over the qrdb adapter, each side
+// on its own adapter instance in this process: every user ends without A and
+// with B.
+func TestConcurrentRoleRevokeAndAssign_QRDBAdapter(t *testing.T) {
+	const (
+		rounds = 200
+		roleA  = "role-race-a"
+		roleB  = "role-race-b"
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	fake := newFakeUserServicer()
+	svc := &lockedUserServicer{svc: fake}
+	roles := iam.NewMemoryStorage()
+	for _, id := range []string{roleA, roleB} {
+		if err := roles.CreateRole(ctx, &iam.Role{ID: id, TenantID: testTenant, Name: id}); err != nil {
+			t.Fatalf("CreateRole %s: %v", id, err)
+		}
+	}
+	revoker := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: newTestUserStorage(t, svc), RoleStorage: roles})
+	assigner := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: newTestUserStorage(t, svc), RoleStorage: roles})
+
+	for i := range rounds {
+		svc.mu.Lock()
+		u := fake.seed(&qrdbsdk.User{
+			Username: fmt.Sprintf("race%d", i),
+			Email:    fmt.Sprintf("race%d@example.com", i),
+			TenantID: testTenant,
+			RoleIDs:  []string{roleA},
+		})
+		svc.mu.Unlock()
+
+		var wg sync.WaitGroup
+		var revokeErr, assignErr error
+		start := make(chan struct{})
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			revokeErr = revoker.RevokeRole(ctx, testTenant, u.ID, roleA)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			assignErr = assigner.AssignRole(ctx, testTenant, u.ID, roleB)
+		}()
+		close(start)
+		wg.Wait()
+		if revokeErr != nil || assignErr != nil {
+			t.Fatalf("round %d: revoke err = %v, assign err = %v", i, revokeErr, assignErr)
+		}
+
+		svc.mu.Lock()
+		got := slices.Clone(fake.users[u.ID].RoleIDs)
+		svc.mu.Unlock()
+		if slices.Contains(got, roleA) || !slices.Contains(got, roleB) {
+			t.Fatalf("round %d: roles = %v, want %s revoked and %s assigned", i, got, roleA, roleB)
+		}
 	}
 }
 
