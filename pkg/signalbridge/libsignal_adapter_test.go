@@ -27,6 +27,9 @@ import (
 func TestLibSignalAdapter_GenerateIdentityKeyPair(t *testing.T) {
 	a := NewLibSignalAdapter()
 	mat, err := a.GenerateIdentityKeyPair()
+	if fipsOnlyRefused(t, err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
@@ -52,6 +55,9 @@ func TestLibSignalAdapter_LoadIdentityKeyPair_BadInput(t *testing.T) {
 func TestLibSignalAdapter_LoadIdentityKeyPair_RoundTrip(t *testing.T) {
 	a := NewLibSignalAdapter()
 	mat, err := a.GenerateIdentityKeyPair()
+	if fipsOnlyRefused(t, err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
@@ -64,7 +70,9 @@ func TestLibSignalAdapter_LoadIdentityKeyPair_RoundTrip(t *testing.T) {
 // TestLibSignalAdapter_GeneratePreKeyBundle produces upload material.
 func TestLibSignalAdapter_GeneratePreKeyBundle(t *testing.T) {
 	a := NewLibSignalAdapter()
-	if _, err := a.GenerateIdentityKeyPair(); err != nil {
+	if _, err := a.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return
+	} else if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
 	bundle, err := a.GeneratePreKeyBundle(SignalAccount{ACI: "x"}, 5, 2)
@@ -113,7 +121,9 @@ func TestLibSignalAdapter_Encrypt_NoIdentity(t *testing.T) {
 // session-reset marker envelope without touching crypto.
 func TestLibSignalAdapter_Encrypt_SessionReset(t *testing.T) {
 	a := NewLibSignalAdapter()
-	if _, err := a.GenerateIdentityKeyPair(); err != nil {
+	if _, err := a.GenerateIdentityKeyPair(); fipsOnlyRefused(t, err) {
+		return
+	} else if err != nil {
 		t.Fatalf("gen: %v", err)
 	}
 	envs, err := a.Encrypt(context.Background(), SignalAccount{}, OutboundMessage{
@@ -154,6 +164,9 @@ func TestLibSignalAdapter_EncryptDecrypt_RoundTrip(t *testing.T) {
 
 	// Both parties have identities.
 	aliceMat, err := alice.GenerateIdentityKeyPair()
+	if fipsOnlyRefused(t, err) {
+		return
+	}
 	if err != nil {
 		t.Fatalf("alice id: %v", err)
 	}
