@@ -322,6 +322,10 @@ func TestPlanDockerfile_Errors(t *testing.T) {
 		{"COPY --chmod too short", "FROM img:1\nCOPY --chmod=75 <<EOF /x\ny\nEOF\n", 2, "octal"},
 		{"COPY --chmod too long", "FROM img:1\nCOPY --chmod=17777 <<EOF /x\ny\nEOF\n", 2, "octal"},
 		{"no FROM", "ARG A=1\n", 0, "no FROM"},
+		{"RUN --mount secret with no id", "FROM img:1\nRUN --mount=type=secret true\n", 2, "--mount"},
+		{"RUN --mount secret required", "FROM img:1\nRUN --mount=type=secret,id=s,required=true true\n", 2, "--mount"},
+		{"RUN --mount secret with a target", "FROM img:1\nRUN --mount=type=secret,id=s,target=/x true\n", 2, "--mount"},
+		{"RUN with a second flag", "FROM img:1\nRUN --mount=type=secret,id=s --network=none true\n", 2, "--network"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -340,6 +344,22 @@ func TestPlanDockerfile_Errors(t *testing.T) {
 		require.ErrorIs(t, err, errFakeBase)
 		assert.Contains(t, err.Error(), "line 2")
 	})
+}
+
+// TestPlanDockerfile_RunSecretMountIsAbsent: the in-process build has no
+// secret store, so a RUN with a secret mount plans exactly as the same RUN
+// with no flag.
+func TestPlanDockerfile_RunSecretMountIsAbsent(t *testing.T) {
+	src := "FROM img:1\nRUN --mount=type=secret,id=s true\nRUN true\n"
+	plan, err := planSource(t, src, buildPlanOptions{}, newFakeBases())
+	require.NoError(t, err)
+	require.Len(t, plan.Stages, 1)
+	steps := plan.Stages[0].Steps
+	require.Len(t, steps, 2)
+	assert.Equal(t, steps[1].Argv, steps[0].Argv)
+	assert.Equal(t, steps[1].Env, steps[0].Env)
+	assert.Equal(t, steps[1].User, steps[0].User)
+	assert.Equal(t, steps[1].WorkDir, steps[0].WorkDir)
 }
 
 func TestPlanDockerfile_UnusedArgs(t *testing.T) {
