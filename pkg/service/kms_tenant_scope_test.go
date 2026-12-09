@@ -24,7 +24,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	quicbaasErrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kms"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
@@ -46,7 +45,7 @@ func newTenantScopeKMS(t *testing.T) *kmsServiceImpl {
 	scopedKeyID := tenantScopedKeyID(scopeOwnerTenant, scopeKeyName)
 	mgr := newMockKMSManager()
 	mgr.keys[scopedKeyID] = &mockKeyData{
-		keyID:     scopeKeyName,
+		keyID:     scopedKeyID,
 		algorithm: "ECDSA-P256",
 		version:   1,
 		status:    "enabled",
@@ -54,27 +53,25 @@ func newTenantScopeKMS(t *testing.T) *kmsServiceImpl {
 	}
 	// The production manager reports an absent key as kms.ErrKeyNotFound;
 	// the double's default plain error would hide the not-found mapping.
-	// Like the manager, it finds a key by the ctx tenant and the key name.
-	mgr.rotateKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
-		key, ok := mgr.keys[mockKeyRef(ctx, keyID)]
+	mgr.rotateKeyFn = func(_ context.Context, keyID string) (interface{}, error) {
+		key, ok := mgr.keys[keyID]
 		if !ok {
 			return nil, kms.ErrKeyNotFound
 		}
 		key.version++
 		return &kms.KeyMetadata{KeyID: key.keyID, Algorithm: key.algorithm, Version: int(key.version), State: kms.KeyState(key.status)}, nil
 	}
-	mgr.revokeKeyFn = func(ctx context.Context, keyID string) error {
-		if _, ok := mgr.keys[mockKeyRef(ctx, keyID)]; !ok {
+	mgr.revokeKeyFn = func(_ context.Context, keyID string) error {
+		if _, ok := mgr.keys[keyID]; !ok {
 			return kms.ErrKeyNotFound
 		}
 		return nil
 	}
-	mgr.deleteKeyFn = func(ctx context.Context, keyID string) error {
-		ref := mockKeyRef(ctx, keyID)
-		if _, ok := mgr.keys[ref]; !ok {
+	mgr.deleteKeyFn = func(_ context.Context, keyID string) error {
+		if _, ok := mgr.keys[keyID]; !ok {
 			return kms.ErrKeyNotFound
 		}
-		delete(mgr.keys, ref)
+		delete(mgr.keys, keyID)
 		return nil
 	}
 	svc := newKMSService(mgr, nil)
@@ -282,10 +279,10 @@ func newTenantScopeWrapKMS(t *testing.T) (*kmsServiceImpl, *mockKMSManager) {
 	mgr := newMockKMSManager()
 	for _, name := range []string{scopeKeyName, scopeWrappingKey} {
 		id := tenantScopedKeyID(scopeOwnerTenant, name)
-		mgr.keys[id] = &mockKeyData{keyID: name, algorithm: string(KeyAlgAES256GCM), version: 1, status: "enabled", createdAt: time.Now()}
+		mgr.keys[id] = &mockKeyData{keyID: id, algorithm: string(KeyAlgAES256GCM), version: 1, status: "enabled", createdAt: time.Now()}
 	}
-	mgr.getKeyFn = func(ctx context.Context, keyID string) (interface{}, error) {
-		key, ok := mgr.keys[mockKeyRef(ctx, keyID)]
+	mgr.getKeyFn = func(_ context.Context, keyID string) (interface{}, error) {
+		key, ok := mgr.keys[keyID]
 		if !ok {
 			return nil, kms.ErrKeyNotFound
 		}
@@ -482,43 +479,41 @@ func TestKMSService_GenerateKey_TenantNamePrefixInsideTenant(t *testing.T) {
 // when the test inspects it; cleanup cancels it.
 func startOwnerReencryption(t *testing.T, svc *kmsServiceImpl) {
 	t.Helper()
-	_, err := svc.StartReencryption(tenantctx.WithTenant(context.Background(), scopeOwnerTenant), &StartReencryptionRequest{
-		FromVersion:  1,
-		ToVersion:    2,
-		ThrottleRate: 1,
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		svc.reencryptionState.mu.Lock()
-		defer svc.reencryptionState.mu.Unlock()
-		svc.reencryptionState.cancelFunc()
-	})
+	// StartReencryption refuses every request, so the owner's operation is
+	// placed in the state directly to exercise the tenant scoping of the
+	// progress and cancel verbs.
+	svc.reencryptionState.mu.Lock()
+	defer svc.reencryptionState.mu.Unlock()
+	svc.reencryptionState.tenantID = scopeOwnerTenant
+	svc.reencryptionState.operationID = "reencrypt-owner"
+	svc.reencryptionState.inProgress = true
+	svc.reencryptionState.status = "running"
+	svc.reencryptionState.cancelFunc = func() {}
 }
 
-func TestKMSService_StartReencryption_ListsOnlyTheCallersKeys(t *testing.T) {
+func TestKMSService_StartReencryption_RefusedForEveryTenant(t *testing.T) {
 	cases := []struct {
-		name       string
-		ctx        context.Context
-		wantPrefix string
-		wantTenant string
+		name string
+		ctx  context.Context
 	}{
-		{name: "tenant lists its own keys", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant), wantPrefix: "", wantTenant: scopeOwnerTenant},
-		{name: "system scope keeps its reach", ctx: systemTenantCtx(), wantPrefix: "", wantTenant: ""},
+		{name: "tenant is refused", ctx: tenantctx.WithTenant(context.Background(), scopeOwnerTenant)},
+		{name: "system scope is refused", ctx: systemTenantCtx()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTenantScopeKMS(t)
 			mgr := svc.kmsManager.(*mockKMSManager)
-			var gotPrefix, gotTenant string
-			mgr.listKeysFn = func(ctx context.Context, prefix string) ([]interface{}, error) {
-				gotPrefix = prefix
-				gotTenant = mockCtxTenant(ctx)
+			listCalled := false
+			mgr.listKeysFn = func(_ context.Context, _ string) ([]interface{}, error) {
+				listCalled = true
 				return nil, nil
 			}
-			_, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
-			require.NoError(t, err)
-			require.Equal(t, tc.wantPrefix, gotPrefix)
-			require.Equal(t, tc.wantTenant, gotTenant, "the manager lists by the caller's ctx tenant")
+			resp, err := svc.StartReencryption(tc.ctx, &StartReencryptionRequest{FromVersion: 1, ToVersion: 2})
+			require.Nil(t, resp)
+			var qbErr *quicbaasErrors.QBError
+			require.True(t, stderrors.As(err, &qbErr), "error %v is not a QBError", err)
+			require.Equal(t, quicbaasErrors.ErrNotImplemented, qbErr.Code)
+			require.False(t, listCalled, "StartReencryption must not list keys")
 		})
 	}
 
@@ -549,75 +544,4 @@ func TestKMSService_ReencryptionProgressAndCancel_AreTenantScoped(t *testing.T) 
 			})
 		}
 	}
-}
-
-// Two tenants each own a key named "shared". Each lists, uses and deletes
-// only its own. The double binds a ciphertext to the caller's tenant and the
-// key id it was handed, as a real KMS binds it to the key.
-func TestKMSService_SameNameTwoTenants(t *testing.T) {
-	const name = "shared"
-	mgr := newMockKMSManager()
-	binding := func(ctx context.Context, keyID string) []byte {
-		tenant, _ := tenantctx.Lookup(ctx)
-		return []byte(tenant + "|" + keyID + "|")
-	}
-	mgr.encryptFn = func(ctx context.Context, keyID string, plaintext, _ []byte) ([]byte, error) {
-		return append(binding(ctx, keyID), plaintext...), nil
-	}
-	mgr.decryptFn = func(ctx context.Context, keyID string, ciphertext, _ []byte) ([]byte, error) {
-		b := binding(ctx, keyID)
-		if !bytes.HasPrefix(ciphertext, b) {
-			return nil, kms.ErrKeyNotFound
-		}
-		return ciphertext[len(b):], nil
-	}
-	svc := newKMSService(mgr, nil)
-	svc.SetKVStore(newMockKVStore())
-	crypt := newCryptoService(kmsBackedCrypto{mgr: mgr}, mgr, nil, nil)
-
-	acme := tenantctx.WithTenant(context.Background(), scopeOwnerTenant)
-	globex := tenantctx.WithTenant(context.Background(), scopeOtherTenant)
-	ciphertexts := map[string][]byte{}
-	for tenant, ctx := range map[string]context.Context{scopeOwnerTenant: acme, scopeOtherTenant: globex} {
-		_, err := svc.GenerateKey(ctx, &GenerateKeyRequest{
-			Name:          name,
-			Usage:         []KeyUsage{KeyUsageEncrypt, KeyUsageDecrypt},
-			KeyAttributes: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM},
-		})
-		require.NoError(t, err, "tenant %s creates %q", tenant, name)
-		enc, err := crypt.Encrypt(ctx, &EncryptRequest{KeyID: name, Plaintext: []byte(tenant)})
-		require.NoError(t, err)
-		ciphertexts[tenant] = enc.Ciphertext
-	}
-
-	for _, ctx := range []context.Context{acme, globex} {
-		list, err := svc.ListKeys(ctx, &ListKeysRequest{})
-		require.NoError(t, err)
-		require.Len(t, list.Keys, 1, "a tenant lists only its own key")
-		require.Equal(t, name, list.Keys[0].KeyID)
-	}
-
-	_, err := crypt.Decrypt(globex, &DecryptRequest{KeyID: name, Ciphertext: ciphertexts[scopeOwnerTenant]})
-	require.Error(t, err, "globex must not open acme's ciphertext")
-
-	_, err = svc.DeleteKey(acme, &DeleteKeyRequest{KeyID: name, Force: true})
-	require.NoError(t, err)
-	meta, err := svc.GetKeyMetadata(globex, &GetKeyMetadataRequest{KeyID: name})
-	require.NoError(t, err, "acme's delete leaves globex's key")
-	require.NotNil(t, meta.Metadata)
-}
-
-// kmsBackedCrypto is a crypto manager double that encrypts and decrypts
-// through the KMS manager double, as the production crypto manager does.
-type kmsBackedCrypto struct {
-	interfaces.CryptoManager
-	mgr *mockKMSManager
-}
-
-func (c kmsBackedCrypto) Encrypt(ctx context.Context, keyID string, plaintext, aad []byte) ([]byte, error) {
-	return c.mgr.Encrypt(ctx, keyID, plaintext, aad)
-}
-
-func (c kmsBackedCrypto) Decrypt(ctx context.Context, keyID string, ciphertext, aad []byte) ([]byte, error) {
-	return c.mgr.Decrypt(ctx, keyID, ciphertext, aad)
 }

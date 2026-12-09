@@ -719,7 +719,7 @@ func acmeKeyVersionFixture(t *testing.T, keyName string) (*kmsServiceImpl, *cryp
 
 	acmeKMS := tenantctx.WithTenant(context.Background(), "acme")
 	_, err := manager.GenerateKey(acmeKMS, &xkmssdk.KeyAttributes{
-		CN:                 keyName,
+		CN:                 tenantScopedKeyID("acme", keyName),
 		StoreType:          "software",
 		KeyType:            xkmssdk.KeyTypeEncryption,
 		SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM,
@@ -748,7 +748,7 @@ func TestCheckKeyAuthz_RotatedVersion_AllowedOnBaseKeyMayUseIt(t *testing.T) {
 		Policy: &KeyPolicy{KeyID: "k", AllowedPrincipals: []string{"alice"}},
 	})
 	require.NoError(t, err)
-	_, err = manager.RotateKey(acmeKMS, "k")
+	_, err = manager.RotateKey(acmeKMS, tenantScopedKeyID("acme", "k"))
 	require.NoError(t, err)
 
 	_, err = cs.Encrypt(alice, &EncryptRequest{KeyID: "k_v2", Plaintext: []byte("x")})
