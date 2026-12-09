@@ -45,7 +45,7 @@ func (m *mockIAMClient) AddPolicy(policy *Policy) {
 	m.policies = append(m.policies, policy)
 }
 
-func (m *mockIAMClient) FetchPolicies(_ string, _ []string) ([]*Policy, error) {
+func (m *mockIAMClient) FetchPolicies(_ context.Context, _ string, _ []string) ([]*Policy, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.fetchError != nil {
@@ -56,7 +56,7 @@ func (m *mockIAMClient) FetchPolicies(_ string, _ []string) ([]*Policy, error) {
 	return out, nil
 }
 
-func (m *mockIAMClient) Subscribe(_ string, _ []string) (<-chan *PolicyUpdate, error) {
+func (m *mockIAMClient) Subscribe(_ context.Context, _ string, _ []string) (<-chan *PolicyUpdate, error) {
 	ch := make(chan *PolicyUpdate)
 	close(ch)
 	return ch, nil
