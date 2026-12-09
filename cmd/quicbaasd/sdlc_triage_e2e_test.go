@@ -161,3 +161,75 @@ func putUnlabelledIssue(number int, title string) {
 	loopForge.issues[number] = &sdlc.ForgeIssue{Number: number, Title: title, Body: e2eIssueBody, State: "open",
 		URL: "http://forge.e2e/issues/" + strconv.Itoa(number)}
 }
+
+// awaitTriageJob waits for a triage job to reach want, and returns it.
+func awaitTriageJob(t *testing.T, rig *triageRig, want orchestration.JobState) *orchestration.JobStatus {
+	t.Helper()
+	var found *orchestration.JobStatus
+	require.Eventually(t, func() bool {
+		jobs, err := rig.srv.Service().Agent().ListJobs(factoryCtx(), loopE2ETenant, nil)
+		if err != nil {
+			return false
+		}
+		for _, job := range jobs {
+			if job.Runner == sdlc.TriageRunnerName && job.State == want {
+				found = job
+				return true
+			}
+		}
+		return false
+	}, 90*time.Second, 50*time.Millisecond, "no %s job reached %s", sdlc.TriageRunnerName, want)
+	return found
+}
+
+// requireNoFailedTriageJob fails the test if any triage job failed.
+func requireNoFailedTriageJob(t *testing.T, rig *triageRig) {
+	t.Helper()
+	jobs, err := rig.srv.Service().Agent().ListJobs(factoryCtx(), loopE2ETenant, nil)
+	require.NoError(t, err)
+	for _, job := range jobs {
+		if job.Runner == sdlc.TriageRunnerName {
+			require.NotEqual(t, orchestration.JobStateFailed, job.State, "a triage job failed: %s", job.Description)
+		}
+	}
+}
+
+func TestSDLCTriage_VerdictsLandAsLabelAndComment(t *testing.T) {
+	const (
+		readyTitle  = "Make the widget report its size"
+		askingTitle = "The gadget misbehaves sometimes"
+		question    = "Which gadget version shows the fault, and what input triggers it?"
+	)
+	rig := startTriageFactory(t, map[string]string{
+		readyTitle: "The objective is scoped and verifiable against the widget's tests.\n\n" +
+			sdlc.TriageDeclarationMarker + " " + "ready",
+		askingTitle: "The issue names no version and no reproduction.\n\n" +
+			sdlc.TriageQuestionMarker + " " + question + "\n" +
+			sdlc.TriageDeclarationMarker + " " + "needs-info",
+	})
+	putUnlabelledIssue(81, readyTitle)
+	putUnlabelledIssue(82, askingTitle)
+
+	require.Eventually(t, func() bool {
+		return hasLabel(loopForge.issueLabels(81), "task:ready") && hasLabel(loopForge.issueLabels(82), e2eNeedsInfoLabel)
+	}, 90*time.Second, 50*time.Millisecond, "the verdicts did not land: #81 %v, #82 %v",
+		loopForge.issueLabels(81), loopForge.issueLabels(82))
+	awaitTriageJob(t, rig, orchestration.JobStateCompleted)
+	requireNoFailedTriageJob(t, rig)
+
+	require.NotContains(t, loopForge.issueLabels(81), e2eNeedsInfoLabel, "the ready issue was asked for information")
+	require.NotContains(t, loopForge.issueLabels(82), "task:ready", "the issue that lacks facts was admitted to delivery")
+
+	asked := false
+	for _, comment := range loopForge.commentsOn(82) {
+		if strings.Contains(comment.Body, question) {
+			asked = true
+		}
+	}
+	require.True(t, asked, "no comment on #82 carries the triage question: %v", loopForge.commentsOn(82))
+
+	judged := rig.triage.judgedTitles()
+	require.Contains(t, judged, readyTitle, "the triage agent never judged #81")
+	require.Contains(t, judged, askingTitle, "the triage agent never judged #82")
+	require.Positive(t, rig.triage.spawnCount(), "triage did not run on the binding's triage agent")
+}
