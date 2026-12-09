@@ -298,6 +298,7 @@ func (s *QRDBUserStorage) UpdateUser(ctx context.Context, u *iam.User) error {
 		AuthMethods:  orEmptySlice(core.AuthMethods),
 		Attributes:   orEmptyMap(core.Attributes),
 		CertBindings: orEmptyCertBindings(core.CertBindings),
+		RoleBindings: orEmptyRoleBindings(core.RoleBindings),
 		Lifecycle:    core.Lifecycle,
 		LastAuth:     core.LastAuth,
 	}); err != nil {
@@ -346,6 +347,9 @@ func (s *QRDBUserStorage) UpdateUserFields(ctx context.Context, u *iam.User, fie
 	}
 	if fields&iam.UserFieldCertBindings != 0 {
 		req.CertBindings = orEmptyCertBindings(core.CertBindings)
+	}
+	if fields&iam.UserFieldRoleBindings != 0 {
+		req.RoleBindings = orEmptyRoleBindings(core.RoleBindings)
 	}
 	if fields&iam.UserFieldLifecycle != 0 {
 		req.Lifecycle = core.Lifecycle
@@ -511,6 +515,16 @@ func orEmptyMap(in map[string]string) map[string]string {
 func orEmptyCertBindings(in []qrdbsdk.CertBinding) []qrdbsdk.CertBinding {
 	if in == nil {
 		return []qrdbsdk.CertBinding{}
+	}
+	return in
+}
+
+// orEmptyRoleBindings forces a non-nil slice: go-qrdb reads a nil RoleBindings
+// as "leave the stored set alone" and an empty one as "clear it", so a write
+// that names the field with no bindings clears them.
+func orEmptyRoleBindings(in []qrdbsdk.RoleBinding) []qrdbsdk.RoleBinding {
+	if in == nil {
+		return []qrdbsdk.RoleBinding{}
 	}
 	return in
 }
