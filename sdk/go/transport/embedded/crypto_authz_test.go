@@ -113,6 +113,7 @@ func TestTransport_CryptoAuthzAllowsInProcessCaller(t *testing.T) {
 			_, err = tr.Request(tc.ctx, "quicbaas.Crypto", "Decrypt", &service.DecryptRequest{
 				KeyID:      kmstenant.KeyName,
 				Ciphertext: encrypted.Ciphertext,
+				KeyVersion: encrypted.KeyVersion,
 			})
 			require.NoError(t, err)
 			require.Equal(t, int32(2), cryptoMgr.calls.Load())
