@@ -400,9 +400,11 @@ The Go floors are applied in one `go get`, so a floor that requires another
 listed module above that module's floor fails the build instead of lowering it
 (x/net v0.63.0 requires x/text v0.44.0).
 npm's own bundled packages are raised with `NPM_BUNDLED_DEPENDENCY_FLOORS`.
-npm 12.2.3 bundles fixed copies of brace-expansion and undici, so the list is
-empty (it has no line in `toolchain.mk`) until a future npm bundles a copy
-with a fixable HIGH and needs a floor again. With entries, after the npm upgrade, the build `npm pack`s each
+npm 12.2.3 bundles fixed copies of brace-expansion and undici and bundles tar
+7.5.22, so the list has one entry: tar 7.5.24, the patch release that fixes
+CVE-2026-140242. The other HIGH tar findings are fixed only in tar 8.x, which
+npm 12.2.3 cannot run (its pacote uses tar 7's stream interface), so they stay
+open until an npm release bundles tar 8. With entries, after the npm upgrade, the build `npm pack`s each
 `name@version=integrity` entry through the same registry as the rest of the npm
 layer, checks the tarball against the pinned registry integrity, and unpacks
 it over npm's copy. It fails if npm already bundles the floor or newer, no
