@@ -81,21 +81,44 @@ func TestObjectStorage_OverwriteByOtherTenantRefused(t *testing.T) {
 	svc, catalogMgr, _, storage := createObjstoreTestService(t)
 	ctxA := tenantctx.WithTenant(context.Background(), "tenant-a")
 	ctxB := tenantctx.WithTenant(context.Background(), "tenant-b")
+	system := tenantctx.WithSystem(context.Background())
 
 	_, err := svc.PutObject(ctxA, &PutObjectRequest{Key: "shared:k", Value: []byte("a-bytes")})
 	require.NoError(t, err)
 	require.Equal(t, 1, backendObjectCount(storage))
 
+	// Tenant B's put of the same key lands in B's own namespace: it never
+	// reaches tenant A's entry or A's stored bytes.
 	_, err = svc.PutObject(ctxB, &PutObjectRequest{Key: "shared:k", Value: []byte("b-bytes")})
-	require.Error(t, err)
-	var qbErr *dberrors.QBError
-	require.ErrorAs(t, err, &qbErr)
-	assert.Equal(t, dberrors.ErrForbidden, qbErr.Code)
+	require.NoError(t, err)
+	assert.Equal(t, 2, backendObjectCount(storage))
 
 	resp, err := svc.GetObject(ctxA, &GetObjectRequest{Key: "shared:k"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("a-bytes"), resp.Value)
-	assert.Equal(t, 1, backendObjectCount(storage))
+	resp, err = svc.GetObject(ctxB, &GetObjectRequest{Key: "shared:k"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("b-bytes"), resp.Value)
+
+	// A put whose catalog key names another owner's entry is refused and
+	// leaves that entry's bytes in place: the unscoped system caller writing
+	// the registry's own catalog key.
+	registry := objectscope.WithRegistryScope(tenantctx.WithSystem(context.Background()))
+	_, err = svc.PutObject(registry, &PutObjectRequest{Key: "blob:owned", Value: []byte("layer")})
+	require.NoError(t, err)
+	require.Equal(t, 3, backendObjectCount(storage))
+	_, err = svc.PutObject(system, &PutObjectRequest{
+		Key:   osTenantScopedKey(objectscope.RegistryScope, "blob:owned"),
+		Value: []byte("overwrite"),
+	})
+	require.Error(t, err)
+	var qbErr *dberrors.QBError
+	require.ErrorAs(t, err, &qbErr)
+	assert.Equal(t, dberrors.ErrForbidden, qbErr.Code)
+	got, err := svc.GetObject(registry, &GetObjectRequest{Key: "blob:owned"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("layer"), got.Value)
+	assert.Equal(t, 3, backendObjectCount(storage))
 
 	catalogMgr.getFn = func(ctx context.Context, key string) (*catalog.CatalogEntry, error) {
 		return nil, errors.New("catalog unavailable")
@@ -103,7 +126,7 @@ func TestObjectStorage_OverwriteByOtherTenantRefused(t *testing.T) {
 	_, err = svc.PutObject(ctxA, &PutObjectRequest{Key: "other:k", Value: []byte("x")})
 	require.Error(t, err)
 	catalogMgr.getFn = nil
-	assert.Equal(t, 1, backendObjectCount(storage))
+	assert.Equal(t, 3, backendObjectCount(storage))
 }
 
 // TestObjectStorage_RegistryScopeHiddenFromObjectAPI checks that an object
@@ -134,9 +157,24 @@ func TestObjectStorage_RegistryScopeHiddenFromObjectAPI(t *testing.T) {
 		_, err = svc.DeleteObject(ctx, &DeleteObjectRequest{Key: "blob:registry/x"})
 		assert.Error(t, err, name)
 
+		// The caller's put of the same key lands in its own namespace and
+		// stays out of the registry's: the registry still reads "layer" below.
 		_, err = svc.PutObject(ctx, &PutObjectRequest{Key: "blob:registry/x", Value: []byte("other")})
-		assert.Error(t, err, name)
+		require.NoError(t, err, name)
+		own, err := svc.GetObject(ctx, &GetObjectRequest{Key: "blob:registry/x"})
+		require.NoError(t, err, name)
+		assert.Equal(t, []byte("other"), own.Value, name)
 	}
+
+	// The unscoped system caller cannot address the registry's entry through
+	// its scoped catalog key either.
+	scopedKey := osTenantScopedKey(objectscope.RegistryScope, "blob:registry/x")
+	_, err = svc.GetObject(system, &GetObjectRequest{Key: scopedKey})
+	assert.Error(t, err)
+	_, err = svc.DeleteObject(system, &DeleteObjectRequest{Key: scopedKey})
+	assert.Error(t, err)
+	_, err = svc.PutObject(system, &PutObjectRequest{Key: scopedKey, Value: []byte("other")})
+	assert.Error(t, err)
 
 	// A tenant cannot claim the registry scope by name.
 	_, err = svc.PutObject(tenantctx.WithTenant(context.Background(), objectscope.RegistryScope),
