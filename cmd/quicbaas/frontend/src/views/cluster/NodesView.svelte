@@ -28,6 +28,7 @@
   import StatCard from '../../components/core/StatCard.svelte';
   import { getSDKClient } from '../../stores/sdkClient.ts';
   import { authStore } from '../../stores/auth.svelte.ts';
+  import { isTransportRefusal } from '../../lib/transportRefusal.ts';
   import { Network, Server, Crown } from 'lucide-svelte';
   import type { ClusterNodeInfo, ListClusterNodesResponse } from '@quicbaas/sdk';
   import type { Component } from 'svelte';
@@ -58,7 +59,6 @@
     try {
       const client = await getSDKClient();
       if (forSession !== authStore.sessionKey) return;
-      if (!client.cluster) { result = null; error = UNAVAILABLE; return; }
       const resp = await client.cluster.listNodes();
       // An answer for a session that has since been replaced belongs to the
       // principal who asked for it, not to whoever is signed in now.
@@ -66,6 +66,7 @@
       result = resp;
     } catch (e) {
       if (forSession !== authStore.sessionKey) return;
+      if (isTransportRefusal(e)) { result = null; error = UNAVAILABLE; return; }
       error = e instanceof Error ? e.message : 'Failed to load cluster nodes';
     } finally {
       if (forSession === authStore.sessionKey) loading = false;

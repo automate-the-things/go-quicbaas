@@ -11,6 +11,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import { flushSync, tick } from 'svelte';
+import { TransportNotSupportedError, GrpcWebNotImplementedError } from '@quicbaas/sdk';
 
 vi.mock('../src/stores/sdkClient.ts', () => ({
   getSDKClient: vi.fn(),
@@ -267,15 +268,28 @@ describe('NodesView', () => {
     await waitFor(() => expect(mockListNodes).toHaveBeenCalledTimes(2));
   });
 
-  it('shows that cluster nodes are not available when the client has none', async () => {
-    vi.mocked(getSDKClient).mockResolvedValue({ cluster: null } as never);
+  it('shows that cluster nodes are not available when the transport refuses the family', async () => {
+    mockListNodes.mockRejectedValue(
+      new TransportNotSupportedError('wails', 'cluster', 'no Wails binding', 'listNodes'),
+    );
     render(NodesView);
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
         'Cluster nodes are not available over this connection',
       ),
     );
-    expect(mockListNodes).not.toHaveBeenCalled();
+    expect(screen.queryByText(/does not carry/)).not.toBeInTheDocument();
+  });
+
+  it('shows that cluster nodes are not available over gRPC-Web', async () => {
+    mockListNodes.mockRejectedValue(new GrpcWebNotImplementedError('cluster.listNodes'));
+    render(NodesView);
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Cluster nodes are not available over this connection',
+      ),
+    );
+    expect(screen.queryByText(/not implemented/)).not.toBeInTheDocument();
   });
 });
 
