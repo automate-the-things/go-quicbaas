@@ -20,25 +20,8 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/config"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
+	dbxkms "github.com/jeremyhahn/go-quicbaas/pkg/xkms"
 )
-
-// newPSSTenantBackend initialises go-xkms (newPortedXKMS) and returns a
-// backend with a ctx bound to tenant "acme": keys are bare names under the
-// tenant.
-func newPSSTenantBackend(t *testing.T) (context.Context, *XKMSBackend) {
-	t.Helper()
-	ctx := tenantctx.WithTenant(context.Background(), "acme")
-	newPortedXKMS(t)
-	return ctx, newPortedBackend(t, ctx)
-}
-
-// pssDropCached drops acme's cached metadata for name, so the next read is cold.
-func pssDropCached(kb *XKMSBackend, name string) {
-	kb.mu.Lock()
-	delete(kb.metadata, keyRef{tenantID: "acme", name: name})
-	kb.mu.Unlock()
-}
 
 func TestXKMSBackend_SignPSS_Software(t *testing.T) {
 	cleanup := initXKMSForTest(t)
@@ -281,17 +264,19 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 		assert.True(t, errors.Is(err, ErrPSSNotSupported), "got %v", err)
 	})
 
-	// Main's ownership-record subcase, in the tenant model: another tenant's
-	// RSA key of the same name is not found.
-	t.Run("another tenant's RSA key of the same name is not found", func(t *testing.T) {
-		acme, kb := newPSSTenantBackend(t)
-		globex := tenantctx.WithTenant(context.Background(), "globex")
-		rsaID := "pss-unowned"
-		_, err := kb.CreateKey(acme, kb.algorithmToKeyAttributes(rsaID, AlgRSA2048))
+	t.Run("RSA key without ownership record is refused", func(t *testing.T) {
+		store := newKeyNameGuardXKMS(t)
+		kb := newOwnerTestBackend(t, ctx, store)
+		rsaID := "tenant/acme/pss-unowned"
+		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(rsaID, AlgRSA2048))
 		require.NoError(t, err)
 
-		sig, _, err := kb.SignPSS(globex, rsaID, digest, crypto.SHA256, 0)
-		require.ErrorIs(t, err, ErrKeyNotFound)
+		released, err := kb.releaseXKMSKey(ctx, kb.xkmsKeyAttributes(rsaID, AlgRSA2048))
+		require.NoError(t, err)
+		require.True(t, released, "ownership record must exist before release")
+
+		sig, _, err := kb.SignPSS(ctx, rsaID, digest, crypto.SHA256, 0)
+		require.Error(t, err)
 		assert.Nil(t, sig)
 	})
 }
@@ -299,8 +284,10 @@ func TestXKMSBackend_SignPSS_RefusesNonRSAAndUnownedKeys(t *testing.T) {
 // TestXKMSBackend_SignPSS_SignsCurrentVersion proves a PSS signature after a
 // rotation comes from the newest key version and reports that version.
 func TestXKMSBackend_SignPSS_SignsCurrentVersionAfterRotate(t *testing.T) {
-	ctx, kb := newPSSTenantBackend(t)
-	id := "pss-rotated"
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-rotated"
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 
@@ -353,8 +340,10 @@ func TestXKMSBackend_SignPSS_SignsCurrentVersionAfterRotate(t *testing.T) {
 // A key read with no cached metadata (as after a restart) signs PSS with its
 // last rotated version, which the backend recovers from the claimed versions.
 func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
-	ctx, kb := newPSSTenantBackend(t)
-	id := "pss-recovered"
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-recovered"
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 	_, err = kb.RotateKey(ctx, id)
@@ -362,7 +351,9 @@ func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
 	_, err = kb.RotateKey(ctx, id)
 	require.NoError(t, err)
 
-	pssDropCached(kb, id)
+	kb.mu.Lock()
+	delete(kb.metadata, id)
+	kb.mu.Unlock()
 
 	meta, err := kb.GetKeyMetadata(ctx, id)
 	require.NoError(t, err)
@@ -394,9 +385,11 @@ func TestXKMSBackend_GetKeyMetadata_RecoversRotatedVersion(t *testing.T) {
 // name starts at version 1 after a cold read and never signs with the
 // deleted key's material. Both an encoded and a literal key name are covered.
 func TestXKMSBackend_DeleteKey_DeletesRotatedVersions(t *testing.T) {
-	for _, id := range []string{"pss-recreated", "recreated"} {
+	for _, id := range []string{"tenant/acme/pss-recreated", "recreated"} {
 		t.Run(id, func(t *testing.T) {
-			ctx, kb := newPSSTenantBackend(t)
+			ctx := context.Background()
+			store := newKeyNameGuardXKMS(t)
+			kb := newOwnerTestBackend(t, ctx, store)
 
 			_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 			require.NoError(t, err)
@@ -409,8 +402,8 @@ func TestXKMSBackend_DeleteKey_DeletesRotatedVersions(t *testing.T) {
 			_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 			require.NoError(t, err)
 
-			// A new backend over the same go-xkms store has no metadata cache.
-			cold := newPortedBackend(t, ctx)
+			// A new backend over the same store has no metadata cache.
+			cold := newOwnerTestBackend(t, ctx, store)
 			meta, err := cold.GetKeyMetadata(ctx, id)
 			require.NoError(t, err)
 			assert.Equal(t, 1, meta.Version, "the recreated key does not resume the deleted versions")
@@ -440,21 +433,25 @@ func TestXKMSBackend_DeleteKey_DeletesRotatedVersions(t *testing.T) {
 // "release"'s rotated version on a cold lookup, while a literal key rotated
 // through this backend still recovers its version.
 func TestXKMSBackend_LiteralKeyVersionNeedsParentRecord(t *testing.T) {
-	// Main's ownership-record case, in the tenant model: a "<id>_v<n>" key of
-	// another tenant is never a version of this tenant's key.
-	ctx, kb := newPSSTenantBackend(t)
-	globex := tenantctx.WithTenant(context.Background(), "globex")
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+
+	_, decoded := decodeXKMSKeyName(kb.xkmsKeyAttributes("release", AlgRSA2048).CN)
+	require.False(t, decoded, "the test needs a literal key name")
 
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes("release", AlgRSA2048))
 	require.NoError(t, err)
-	_, err = kb.CreateKey(globex, kb.algorithmToKeyAttributes(kb.buildVersionedKeyID("release", 2), AlgRSA2048))
+	_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes(kb.buildVersionedKeyID("release", 2), AlgRSA2048))
 	require.NoError(t, err)
 
-	pssDropCached(kb, "release")
+	kb.mu.Lock()
+	delete(kb.metadata, "release")
+	kb.mu.Unlock()
 
 	meta, err := kb.GetKeyMetadata(ctx, "release")
 	require.NoError(t, err)
-	assert.Equal(t, 1, meta.Version, "another tenant's key is not a version")
+	assert.Equal(t, 1, meta.Version, "an independent literal key is not a version")
 
 	sum := sha256.Sum256([]byte("literal key"))
 	sig, version, err := kb.SignPSS(ctx, "release", sum[:], crypto.SHA256, 0)
@@ -471,15 +468,15 @@ func TestXKMSBackend_LiteralKeyVersionNeedsParentRecord(t *testing.T) {
 
 	_, err = kb.ExportPublicKeyVersion(ctx, "release", 2)
 	require.ErrorIs(t, err, ErrKeyNotFound)
-	_, err = kb.xkmsVersionSigner(ctx, "acme", "release", 2, AlgRSA2048)
-	require.ErrorIs(t, err, ErrKeyNotFound)
 
-	// A key rotated through this backend keeps its version.
+	// A literal key rotated through this backend keeps its version.
 	_, err = kb.CreateKey(ctx, kb.algorithmToKeyAttributes("sysrot", AlgRSA2048))
 	require.NoError(t, err)
 	_, err = kb.RotateKey(ctx, "sysrot")
 	require.NoError(t, err)
-	pssDropCached(kb, "sysrot")
+	kb.mu.Lock()
+	delete(kb.metadata, "sysrot")
+	kb.mu.Unlock()
 
 	meta, err = kb.GetKeyMetadata(ctx, "sysrot")
 	require.NoError(t, err)
@@ -495,17 +492,15 @@ func TestXKMSBackend_LiteralKeyVersionNeedsParentRecord(t *testing.T) {
 	require.True(t, ok)
 	require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, sum[:], sig,
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}))
-
-	// Another tenant reads neither key.
-	_, err = kb.GetKeyMetadata(globex, "sysrot")
-	require.ErrorIs(t, err, ErrKeyNotFound)
 }
 
 // RotateKey runs concurrently with PSS signing and version export; run with
 // -race, the metadata reads and the rotation's update do not race.
 func TestXKMSBackend_RotateKey_ConcurrentWithSignPSS(t *testing.T) {
-	ctx, kb := newPSSTenantBackend(t)
-	id := "pss-concurrent"
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-concurrent"
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 
@@ -552,8 +547,10 @@ func TestXKMSBackend_RotateKey_ConcurrentWithSignPSS(t *testing.T) {
 // Both SignPSS methods refuse a hash other than SHA-256/384/512 with
 // ErrPSSHash instead of panicking in hash.Size.
 func TestSignPSS_RefusesUnsupportedHash(t *testing.T) {
-	ctx, kb := newPSSTenantBackend(t)
-	id := "pss-hash"
+	ctx := context.Background()
+	store := newKeyNameGuardXKMS(t)
+	kb := newOwnerTestBackend(t, ctx, store)
+	id := "tenant/acme/pss-hash"
 	_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 	require.NoError(t, err)
 	svc := &KMSService{}
@@ -577,12 +574,13 @@ func TestSignPSS_RefusesUnsupportedHash(t *testing.T) {
 // key signs, and a key whose material was replaced natively after the claim
 // is not found.
 func TestXKMSBackend_SignPSS_SignsWithOwnedSigner(t *testing.T) {
+	ctx := context.Background()
 	sum := sha256.Sum256([]byte("owned pss signer"))
 	digest := sum[:]
 
 	t.Run("owned tenant key signs", func(t *testing.T) {
-		ctx, kb := newPSSTenantBackend(t)
-		id := "pss-owned"
+		kb := newOwnerTestBackend(t, ctx, newKeyNameGuardXKMS(t))
+		id := "tenant/acme/pss-owned"
 		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 		require.NoError(t, err)
 
@@ -598,22 +596,25 @@ func TestXKMSBackend_SignPSS_SignsWithOwnedSigner(t *testing.T) {
 		require.NoError(t, rsa.VerifyPSS(pub, crypto.SHA256, digest, sig, opts))
 	})
 
-	// Main's "natively replaced material" subcase, in the tenant model: the
-	// signer of another tenant's key of the same name is not found.
-	t.Run("another tenant's key of the same name is not found", func(t *testing.T) {
-		acme, kb := newPSSTenantBackend(t)
-		globex := tenantctx.WithTenant(context.Background(), "globex")
-		id := "pss-replaced"
-		_, err := kb.CreateKey(acme, kb.algorithmToKeyAttributes(id, AlgRSA2048))
+	t.Run("natively replaced material is not found", func(t *testing.T) {
+		kb := newOwnerTestBackend(t, ctx, newKeyNameGuardXKMS(t))
+		id := "tenant/acme/pss-replaced"
+		_, err := kb.CreateKey(ctx, kb.algorithmToKeyAttributes(id, AlgRSA2048))
 		require.NoError(t, err)
-		_, err = kb.ExportPublicKey(acme, id)
+		_, err = kb.ExportPublicKey(ctx, id)
 		require.NoError(t, err)
 
-		signer, err := kb.xkmsVersionSigner(globex, "globex", id, 1, AlgRSA2048)
+		attrs := kb.xkmsKeyAttributes(id, AlgRSA2048)
+		attrs.StoreType = xkmssdk.StoreType(string(config.BackendTypeSoftware))
+		require.NoError(t, dbxkms.DeleteKey(ctx, attrs))
+		_, err = dbxkms.GenerateKeyWithBackend(ctx, "software", attrs)
+		require.NoError(t, err)
+
+		signer, err := kb.ownedXKMSSigner(ctx, id, AlgRSA2048)
 		require.ErrorIs(t, err, ErrKeyNotFound)
 		assert.Nil(t, signer)
 
-		sig, _, err := kb.SignPSS(globex, id, digest, crypto.SHA256, 0)
+		sig, _, err := kb.SignPSS(ctx, id, digest, crypto.SHA256, 0)
 		require.ErrorIs(t, err, ErrKeyNotFound)
 		assert.Nil(t, sig)
 	})
@@ -715,8 +716,15 @@ func TestXKMSBackend_SignPSS_RefusesBadDigestAndSaltLength(t *testing.T) {
 	require.ErrorIs(t, err, ErrPSSSaltLength)
 	assert.Nil(t, sig)
 
-	// The longest salt the modulus allows still signs.
-	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, 256-32-2)
+	// The longest salt allowed still signs: the modulus bound, or the hash length under FIPS 140-only mode, which refuses one byte more as the caller's error.
+	maxSalt := 256 - 32 - 2
+	if fips140.Enabled() {
+		maxSalt = 32
+		sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt+1)
+		require.ErrorIs(t, err, ErrPSSSaltLength)
+		assert.Nil(t, sig)
+	}
+	sig, _, err = backend.SignPSS(ctx, rsaID, sum[:], crypto.SHA256, maxSalt)
 	require.NoError(t, err)
 	assert.NotEmpty(t, sig)
 }

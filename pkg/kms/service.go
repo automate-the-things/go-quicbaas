@@ -286,6 +286,13 @@ func (s *KMSService) GenerateKey(ctx context.Context, attrs *kctypes.KeyAttribut
 	// Create key via backend
 	metadata, err := backend.CreateKey(ctx, attrs)
 	if err != nil {
+		if stderrors.Is(err, ErrXKMSKeyIDTooLong) {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "KMSService.GenerateKey",
+				Err:  err,
+			}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "KMSService.GenerateKey",
@@ -367,10 +374,15 @@ func (s *KMSService) ImportKey(ctx context.Context, keyID string, material []byt
 	}
 
 	// Import key via backend
-	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, map[string]interface{}{
-		"exportable": exportable,
-	})
+	metadata, err := backend.ImportKey(ctx, keyID, material, algorithm, map[string]interface{}{"exportable": exportable})
 	if err != nil {
+		if stderrors.Is(err, ErrXKMSKeyIDTooLong) {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "KMSService.ImportKey",
+				Err:  err,
+			}
+		}
 		return nil, &errors.QBError{
 			Code: errors.ErrInternal,
 			Op:   "KMSService.ImportKey",
@@ -693,6 +705,13 @@ func (s *KMSService) RotateKey(ctx context.Context, keyID string) (interface{}, 
 	// Rotate key via backend
 	metadata, err := backend.RotateKey(ctx, keyID)
 	if err != nil {
+		if stderrors.Is(err, ErrXKMSKeyIDTooLong) {
+			return nil, &errors.QBError{
+				Code: errors.ErrInvalidInput,
+				Op:   "KMSService.RotateKey",
+				Err:  err,
+			}
+		}
 		if stderrors.Is(err, ErrKeyNotFound) {
 			return nil, &errors.QBError{
 				Code: errors.ErrNotFound,
@@ -1234,7 +1253,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 		}
 	}
 
-	if err := s.validateKeyForOperation(keyTenant(ctx), keyID, OpSign); err != nil {
+	if err := s.validateKeyForOperation(keyID, OpSign); err != nil {
 		return nil, 0, &errors.QBError{
 			Code: errors.ErrInvalidInput,
 			Op:   "KMSService.SignPSS",
@@ -1272,7 +1291,7 @@ func (s *KMSService) SignPSS(ctx context.Context, keyID string, digest []byte, h
 		}
 	}
 
-	if err := s.store.IncrementUsage(storeKeyID(keyTenant(ctx), keyID)); err != nil {
+	if err := s.store.IncrementUsage(keyID); err != nil {
 		if s.logger != nil {
 			s.logger.WithFields(map[string]interface{}{
 				"key_id": keyID,
