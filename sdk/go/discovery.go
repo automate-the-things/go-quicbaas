@@ -29,7 +29,7 @@
 package quicbaas
 
 import (
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbcluster "github.com/jeremyhahn/go-qrdb/sdk/go/cluster"
 )
 
 // ---------------------------------------------------------------------------
@@ -37,51 +37,51 @@ import (
 // ---------------------------------------------------------------------------
 
 // Peer is a discovered cluster peer.
-type Peer = qrdbsdk.Peer
+type Peer = qrdbcluster.Peer
 
 // DiscoveryBackend is the behavior implemented by every runtime discovery
 // method.
-type DiscoveryBackend = qrdbsdk.DiscoveryBackend
+type DiscoveryBackend = qrdbcluster.DiscoveryBackend
 
 // DiscoveryRuntimeConfig is the shared runtime discovery configuration. It is
 // named DiscoveryRuntimeConfig (not DiscoveryConfig) to avoid clashing with
 // the quicbaas server-config alias in server.go.
-type DiscoveryRuntimeConfig = qrdbsdk.DiscoveryConfig
+type DiscoveryRuntimeConfig = qrdbcluster.DiscoveryConfig
 
 // DiscoveryStaticConfig configures static (fixed peer-list) discovery.
-type DiscoveryStaticConfig = qrdbsdk.DiscoveryStaticConfig
+type DiscoveryStaticConfig = qrdbcluster.DiscoveryStaticConfig
 
 // DiscoveryMulticastConfig configures multicast (LAN announcement) discovery.
-type DiscoveryMulticastConfig = qrdbsdk.DiscoveryMulticastConfig
+type DiscoveryMulticastConfig = qrdbcluster.DiscoveryMulticastConfig
 
 // DiscoveryDNSConfig configures DNS SRV-record discovery.
-type DiscoveryDNSConfig = qrdbsdk.DiscoveryDNSConfig
+type DiscoveryDNSConfig = qrdbcluster.DiscoveryDNSConfig
 
 // DiscoveryTokenConfig configures token-server (HTTP) discovery.
-type DiscoveryTokenConfig = qrdbsdk.DiscoveryTokenConfig
+type DiscoveryTokenConfig = qrdbcluster.DiscoveryTokenConfig
 
 // DiscoveryManager fans out across multiple discovery methods.
-type DiscoveryManager = qrdbsdk.DiscoveryManager
+type DiscoveryManager = qrdbcluster.DiscoveryManager
 
 // DiscoveryManagerConfig configures a DiscoveryManager.
-type DiscoveryManagerConfig = qrdbsdk.DiscoveryManagerConfig
+type DiscoveryManagerConfig = qrdbcluster.DiscoveryManagerConfig
 
 // Runtime discovery constructors.
 var (
 	// NewDiscoveryManager builds a discovery Manager from its config.
-	NewDiscoveryManager = qrdbsdk.NewDiscoveryManager
+	NewDiscoveryManager = qrdbcluster.NewDiscoveryManager
 
 	// NewStaticDiscovery builds a static discovery method.
-	NewStaticDiscovery = qrdbsdk.NewStaticDiscovery
+	NewStaticDiscovery = qrdbcluster.NewStaticDiscovery
 
 	// NewMulticastDiscovery builds a multicast discovery method.
-	NewMulticastDiscovery = qrdbsdk.NewMulticastDiscovery
+	NewMulticastDiscovery = qrdbcluster.NewMulticastDiscovery
 
 	// NewDNSDiscovery builds a DNS SRV discovery method.
-	NewDNSDiscovery = qrdbsdk.NewDNSDiscovery
+	NewDNSDiscovery = qrdbcluster.NewDNSDiscovery
 
 	// NewTokenDiscovery builds a token-server discovery method.
-	NewTokenDiscovery = qrdbsdk.NewTokenDiscovery
+	NewTokenDiscovery = qrdbcluster.NewTokenDiscovery
 )
 
 // ---------------------------------------------------------------------------
@@ -89,13 +89,13 @@ var (
 // ---------------------------------------------------------------------------
 
 // DiscoveryOptions configures cluster-formation discovery (BuildDiscovery).
-type DiscoveryOptions = qrdbsdk.DiscoveryOptions
+type DiscoveryOptions = qrdbcluster.DiscoveryOptions
 
 // Cluster-formation constructors.
 var (
 	// BuildDiscovery constructs a DiscoveryBackend from DiscoveryOptions.
-	BuildDiscovery = qrdbsdk.BuildDiscovery
+	BuildDiscovery = qrdbcluster.BuildDiscovery
 
 	// BootstrapShard forms or joins a Raft shard using peer discovery.
-	BootstrapShard = qrdbsdk.BootstrapShard
+	BootstrapShard = qrdbcluster.BootstrapShard
 )

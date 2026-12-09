@@ -62,16 +62,6 @@ type QRDBDEKServicer = qrdbservice.DEKServicer
 // embedded transport.
 type QRDBTenantServicer = qrdbsdk.ServiceTenantServicer
 
-// QRDBCustodianGroupServicer is a re-export of the qrdb
-// ceremony.CustodianGroupServicer interface. Required to enable custodian
-// group operations through the embedded transport.
-type QRDBCustodianGroupServicer = qrdbsdk.CustodianGroupServicer
-
-// QRDBShareServicer is a re-export of the qrdb ceremony.ShareServicer
-// interface. Required to enable Shamir share submission and tracking
-// through the embedded transport.
-type QRDBShareServicer = qrdbsdk.ShareServicer
-
 // QRDBTimeSeriesServicer is a re-export of the qrdb
 // timeseries.TimeSeriesServicer interface. Required to serve
 // Search().QRDBTimeSeries() through the embedded transport.
@@ -177,13 +167,6 @@ type QRDBEmbeddedServicers struct {
 	// Tenant exposes per-tenant lifecycle operations including the
 	// per-tenant barrier (init / unseal / seal / status). Optional.
 	Tenant QRDBTenantServicer
-
-	// CustodianGroup exposes the Shamir custodian-group management surface
-	// (create groups, add/remove members, distribute shares). Optional.
-	CustodianGroup QRDBCustodianGroupServicer
-
-	// Share exposes Shamir share submission and tracking. Optional.
-	Share QRDBShareServicer
 
 	// AuthFactor exposes authentication factor enrollment and verification.
 	// Optional.
