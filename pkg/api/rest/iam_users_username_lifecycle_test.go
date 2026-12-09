@@ -25,10 +25,13 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 )
 
 // This file covers the REST dialect, which the QUIC transport also speaks: the
@@ -58,6 +61,33 @@ func putUser(t *testing.T, handler *IAMHandler, tenantID, userID, body string) *
 	req := httptest.NewRequest(http.MethodPut,
 		"/api/v1/tenants/"+tenantID+"/users/"+userID, strings.NewReader(body))
 	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	handler.UpdateUser(w, req)
+	return w
+}
+
+// putUserAsTenantAdmin is putUser as a tenant-admin service token of the
+// tenant (no bound user, so never self) whose authorizer grants
+// tenants:create, for an update that changes a credential field.
+func putUserAsTenantAdmin(t *testing.T, handler *IAMHandler, tenantID, userID, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	handler.server.SetBarrierScopeAuthorizer(&scopeAuthorizerStub{})
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", tenantID)
+	rctx.URLParams.Add("user_id", userID)
+	req := httptest.NewRequest(http.MethodPut,
+		"/api/v1/tenants/"+tenantID+"/users/"+userID, strings.NewReader(body))
+	ctx := callerRouteContext(req.Context(), rctx)
+	ctx = qrdbsdk.WithIdentity(ctx, auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: "admin-svc", TenantID: tenantID}, 0))
+	ctx = auth.SubjectIntoContext(ctx, interfaces.Subject{
+		ID:            "admin-svc",
+		Username:      "admin-svc",
+		TenantID:      tenantID,
+		IDKind:        interfaces.SubjectIDUsername,
+		Authenticated: true,
+	})
+	req = req.WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	handler.UpdateUser(w, req)
@@ -104,7 +134,8 @@ func TestREST_UpdateUserChangesUsernameAndDisplayNameIndependently(t *testing.T)
 	userID, _ := created["id"].(string)
 	require.NotEmpty(t, userID)
 
-	w = putUser(t, handler, "acme", userID, `{"username":"davey","name":"Dave Two"}`)
+	// A username change is a credential change, so a tenant admin makes it.
+	w = putUserAsTenantAdmin(t, handler, "acme", userID, `{"username":"davey","name":"Dave Two"}`)
 	require.Equal(t, http.StatusOK, w.Code, "UpdateUser failed: %s", w.Body.String())
 
 	var updated map[string]interface{}
@@ -163,7 +194,17 @@ func TestREST_UpdateUserStillAcceptsALegitimateLifecycle(t *testing.T) {
 	userID, _ := created["id"].(string)
 	require.NotEmpty(t, userID)
 
-	w = putUser(t, handler, "acme", userID, `{"lifecycle":"suspended"}`)
+	// Suspending the account asks users:disable, so the caller holds it.
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("tenant_id", "acme")
+	rctx.URLParams.Add("user_id", userID)
+	req := httptest.NewRequest(http.MethodPut,
+		"/api/v1/tenants/acme/users/"+userID, strings.NewReader(`{"lifecycle":"suspended"}`))
+	req = req.WithContext(callerRouteContext(req.Context(), rctx))
+	req.Header.Set("Content-Type", "application/json")
+	req = asRoleAssigner(handler, req)
+	w = httptest.NewRecorder()
+	handler.UpdateUser(w, req)
 	require.Equal(t, http.StatusOK, w.Code, "UpdateUser failed: %s", w.Body.String())
 
 	storedID, err := strconv.ParseUint(userID, 10, 64)
