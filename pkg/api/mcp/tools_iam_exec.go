@@ -26,11 +26,16 @@ import (
 // tenant_id argument. The argument is caller-supplied, so it is checked against
 // the caller's own tenant before the handler sees it.
 var iamTenantScopedTools = map[string]struct{}{
-	"quicbaas_iam_user_create":     {},
-	"quicbaas_iam_user_get":        {},
-	"quicbaas_iam_user_update":     {},
-	"quicbaas_iam_user_delete":     {},
-	"quicbaas_iam_user_list":       {},
+	"quicbaas_iam_user_create": {},
+	"quicbaas_iam_user_get":    {},
+	"quicbaas_iam_user_update": {},
+	"quicbaas_iam_user_delete": {},
+	"quicbaas_iam_user_list":   {},
+
+	"quicbaas_iam_user_list_role_bindings":  {},
+	"quicbaas_iam_user_add_role_binding":    {},
+	"quicbaas_iam_user_remove_role_binding": {},
+
 	"quicbaas_iam_user_approve":    {},
 	"quicbaas_iam_user_reject":     {},
 	"quicbaas_iam_role_create":     {},
@@ -154,6 +159,12 @@ func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map
 		return r.executeIAMUserAssignRole(ctx, args)
 	case "quicbaas_iam_user_revoke_role":
 		return r.executeIAMUserRevokeRole(ctx, args)
+	case "quicbaas_iam_user_list_role_bindings":
+		return r.executeIAMUserListRoleBindings(ctx, args)
+	case "quicbaas_iam_user_add_role_binding":
+		return r.executeIAMUserAddRoleBinding(ctx, args)
+	case "quicbaas_iam_user_remove_role_binding":
+		return r.executeIAMUserRemoveRoleBinding(ctx, args)
 	case "quicbaas_iam_user_approve":
 		return r.executeIAMUserApprove(ctx, args)
 	case "quicbaas_iam_user_reject":
