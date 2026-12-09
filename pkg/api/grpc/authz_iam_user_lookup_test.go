@@ -52,7 +52,7 @@ func TestIAMUserLookupGRPCAuthorization(t *testing.T) {
 					called := false
 					handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-					_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+					_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 					assert.Equal(t, "users:read", authorizer.lastPerm)
 					assert.Equal(t, tc.allowed, called)
 					if tc.allowed {
@@ -76,7 +76,7 @@ func TestIAMUserLookupGRPC_ThroughGate(t *testing.T) {
 			grantedPerm: "users:read",
 			authzCtx:    &platformtoken.AuthorizedContext{Subject: "u1", TenantID: tenant},
 		}
-		return UnaryAuthorizationInterceptor(authorizer), ctxWithBearer("good")
+		return UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{})), ctxWithBearer("good")
 	}
 
 	t.Run("GetUser", func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestIAMUserListGRPCAuthorization(t *testing.T) {
 			called := false
 			handler := func(context.Context, interface{}) (interface{}, error) { called = true; return nil, nil }
 
-			_, err := UnaryAuthorizationInterceptor(authorizer)(ctxWithBearer("good"), nil, info, handler)
+			_, err := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("good"), nil, info, handler)
 			assert.Equal(t, "users:list", authorizer.lastPerm)
 			assert.Equal(t, tc.allowed, called)
 			if tc.allowed {
