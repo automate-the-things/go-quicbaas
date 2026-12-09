@@ -14,6 +14,7 @@
 package server
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"log/slog"
@@ -286,7 +287,7 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 		tpmConfig.PlatformPCRBank = xkmssdk.PCRBankSHA256
 	}
 	if tpmConfig.EK == nil {
-		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue(context.Background(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +300,7 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 		}
 	}
 	if tpmConfig.SSRK == nil {
-		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+		hierarchyAuth, err := xkmssdk.NewLiteralSecretValue(context.Background(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 		if err != nil {
 			return nil, err
 		}

@@ -60,7 +60,7 @@ func TestClusterCAKeyProtection_ProtectionFailureIsFatal(t *testing.T) {
 
 	sentinel := errors.New("mlock refused: cannot allocate locked pages")
 	restore := newClusterCAPassphrase
-	newClusterCAPassphrase = func([]byte) (*secure.Secret, error) { return nil, sentinel }
+	newClusterCAPassphrase = func(context.Context, []byte) (*secure.Secret, error) { return nil, sentinel }
 	defer func() { newClusterCAPassphrase = restore }()
 
 	_, err := s.clusterCAKeyProtection()
