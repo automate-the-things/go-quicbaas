@@ -71,8 +71,6 @@ func batchRequest[T any](method string, req interface{}) (*T, error) {
 	return r, nil
 }
 
-<<<<<<< HEAD
-=======
 // refuseShardSelection refuses a shard the /api/v1/batch routes cannot
 // carry, so a shard-specific batch never runs on shard 1 instead.
 func refuseShardSelection(method string, shardIDs ...uint64) error {
@@ -84,7 +82,6 @@ func refuseShardSelection(method string, shardIDs ...uint64) error {
 	return nil
 }
 
->>>>>>> origin/main
 // Wire shapes of the /api/v1/batch routes (pkg/api/rest/types.go).
 type (
 	batchExecuteWireOp struct {
@@ -160,8 +157,6 @@ func (h *batchRESTHandler) handlePut(ctx context.Context, req interface{}) (inte
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< HEAD
-=======
 	shards := []uint64{r.ShardID}
 	for _, put := range r.Requests {
 		shards = append(shards, put.ShardID)
@@ -169,7 +164,6 @@ func (h *batchRESTHandler) handlePut(ctx context.Context, req interface{}) (inte
 	if err := refuseShardSelection("Put", shards...); err != nil {
 		return nil, err
 	}
->>>>>>> origin/main
 	ops := make([]batchEntityWireOp, len(r.Requests))
 	for i, put := range r.Requests {
 		ops[i] = batchEntityWireOp{EntityType: put.EntityType, ID: put.ID, Data: put.Data}
@@ -193,8 +187,6 @@ func (h *batchRESTHandler) handleGet(ctx context.Context, req interface{}) (inte
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< HEAD
-=======
 	shards := []uint64{r.ShardID}
 	for _, get := range r.Requests {
 		shards = append(shards, get.ShardID)
@@ -202,7 +194,6 @@ func (h *batchRESTHandler) handleGet(ctx context.Context, req interface{}) (inte
 	if err := refuseShardSelection("Get", shards...); err != nil {
 		return nil, err
 	}
->>>>>>> origin/main
 	ops := make([]batchEntityWireOp, len(r.Requests))
 	for i, get := range r.Requests {
 		ops[i] = batchEntityWireOp{EntityType: get.EntityType, ID: get.ID}
@@ -223,8 +214,6 @@ func (h *batchRESTHandler) handleDelete(ctx context.Context, req interface{}) (i
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< HEAD
-=======
 	shards := []uint64{r.ShardID}
 	for _, del := range r.Requests {
 		shards = append(shards, del.ShardID)
@@ -232,7 +221,6 @@ func (h *batchRESTHandler) handleDelete(ctx context.Context, req interface{}) (i
 	if err := refuseShardSelection("Delete", shards...); err != nil {
 		return nil, err
 	}
->>>>>>> origin/main
 	ops := make([]batchEntityWireOp, len(r.Requests))
 	for i, del := range r.Requests {
 		ops[i] = batchEntityWireOp{EntityType: del.EntityType, ID: del.ID}

@@ -2955,8 +2955,6 @@ func TestStreamGetReader_BytesRead(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-=======
 // TestStreamGetReader_ErrorMessageIsTheFailure checks a stream that ends in an
 // error surfaces that error from Read and ReadMetadata.
 func TestStreamGetReader_ErrorMessageIsTheFailure(t *testing.T) {
@@ -2997,7 +2995,6 @@ func TestStreamGetReader_RejectsUnexpectedMessages(t *testing.T) {
 	}
 }
 
->>>>>>> origin/main
 // errStreamBroken is a mid-stream transport failure that is not io.EOF.
 var errStreamBroken = stderrors.New("stream broken")
 
@@ -3070,8 +3067,6 @@ func TestStreamGetReader_ReadAll_RecvEOF(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-=======
 // TestStreamGetReader_ReadAll_RecvEOFBeforeTotalSize covers a transport
 // io.EOF that arrives before the advertised object size: the download is
 // truncated and must fail with io.ErrUnexpectedEOF, never a clean EOF.
@@ -3253,7 +3248,6 @@ func TestStreamGetReader_ReadAll_SizeOnlyInLastChunk(t *testing.T) {
 	}
 }
 
->>>>>>> origin/main
 func TestStreamGetReader_ReadAll_RecvFailure(t *testing.T) {
 	stream := chunkStream(errStreamBroken,
 		&ObjectChunk{Data: []byte("hello "), TotalSize: 11},
@@ -3278,11 +3272,7 @@ func TestStreamGetReader_ReadAll_RecvFailure(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-func TestStreamGetReader_ReadAfterEOF(t *testing.T) {
-=======
 func TestStreamGetReader_ReadAfterEOF_BufferedLastChunk(t *testing.T) {
->>>>>>> origin/main
 	stream := chunkStream(errStreamBroken,
 		&ObjectChunk{Data: []byte("hi"), TotalSize: 2, IsLast: true},
 	)
