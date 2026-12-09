@@ -14,6 +14,7 @@
 package sdlc
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -126,12 +127,12 @@ func TestSF_LN_02_OpenPRBranch(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		checkLaneLaunch(t, tt.name, LaneLaunchPolicy{}, green, tt.pulls, tt.c, tt.want)
+		checkLaneLaunch(t, tt.name, LaneLaunchPolicy{OpenPRCap: 3}, green, tt.pulls, tt.c, tt.want)
 	}
 }
 
 // TestSF_LN_03_RedBaseAndCap: a red base admits only main-fix work, and the
-// open-PR cap (per repository, default 3, counting non-draft pulls) refuses
+// open-PR cap (per repository, no default (F11), counting non-draft pulls) refuses
 // new work that has no open pull request of its own.
 func TestSF_LN_03_RedBaseAndCap(t *testing.T) {
 	green := BaseState{Branch: "main", CI: CISuccess}
@@ -146,64 +147,71 @@ func TestSF_LN_03_RedBaseAndCap(t *testing.T) {
 		want   LaneLaunchDecision
 	}{
 		{
-			name: "red base refuses without main-fix",
-			base: red,
-			c:    LaneLaunchCandidate{Issue: 7, Labels: []string{"bug", "task:ready"}},
-			want: LaneLaunchDecision{Reason: LaneLaunchRedBase},
+			name:   "red base refuses without main-fix",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   red,
+			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"bug", "task:ready"}},
+			want:   LaneLaunchDecision{Reason: LaneLaunchRedBase},
 		},
 		{
-			name:  "red base refuses even with an open PR for the work",
-			base:  red,
-			pulls: []LaneLaunchPull{match},
-			c:     LaneLaunchCandidate{Issue: 7},
-			want:  LaneLaunchDecision{Reason: LaneLaunchRedBase},
+			name:   "red base refuses even with an open PR for the work",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   red,
+			pulls:  []LaneLaunchPull{match},
+			c:      LaneLaunchCandidate{Issue: 7},
+			want:   LaneLaunchDecision{Reason: LaneLaunchRedBase},
 		},
 		{
-			name: "red base admits main-fix",
-			base: red,
-			c:    LaneLaunchCandidate{Issue: 7, Labels: []string{"Main-Fix"}},
-			want: LaneLaunchDecision{Admit: true},
+			name:   "red base admits main-fix",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   red,
+			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"Main-Fix"}},
+			want:   LaneLaunchDecision{Admit: true},
 		},
 		{
-			name:  "red base admits main-fix on its open PR",
-			base:  red,
-			pulls: []LaneLaunchPull{match},
-			c:     LaneLaunchCandidate{Issue: 7, Labels: []string{"main-fix"}},
-			want:  LaneLaunchDecision{Admit: true, Branch: "row/7-work", PullRequest: 42},
+			name:   "red base admits main-fix on its open PR",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   red,
+			pulls:  []LaneLaunchPull{match},
+			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"main-fix"}},
+			want:   LaneLaunchDecision{Admit: true, Branch: "row/7-work", PullRequest: 42},
 		},
 		{
 			name:   "custom label admits",
-			policy: LaneLaunchPolicy{MainFixLabel: "hotfix"},
+			policy: LaneLaunchPolicy{OpenPRCap: 3, MainFixLabel: "hotfix"},
 			base:   red,
 			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"hotfix"}},
 			want:   LaneLaunchDecision{Admit: true},
 		},
 		{
 			name:   "custom label refuses the default label",
-			policy: LaneLaunchPolicy{MainFixLabel: "hotfix"},
+			policy: LaneLaunchPolicy{OpenPRCap: 3, MainFixLabel: "hotfix"},
 			base:   red,
 			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"main-fix"}},
 			want:   LaneLaunchDecision{Reason: LaneLaunchRedBase},
 		},
 		{
-			name: "pending base is not red",
-			base: BaseState{CI: CIPending},
-			c:    LaneLaunchCandidate{Issue: 7},
-			want: LaneLaunchDecision{Admit: true},
+			name:   "pending base is not red",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   BaseState{CI: CIPending},
+			c:      LaneLaunchCandidate{Issue: 7},
+			want:   LaneLaunchDecision{Admit: true},
 		},
 		{
-			name:  "three non-draft PRs refuse at the default cap",
-			base:  green,
-			pulls: launchPulls(false, false, false),
-			c:     LaneLaunchCandidate{Issue: 7},
-			want:  LaneLaunchDecision{Reason: LaneLaunchOpenPRCap},
+			name:   "three non-draft PRs refuse at a cap of 3",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   green,
+			pulls:  launchPulls(false, false, false),
+			c:      LaneLaunchCandidate{Issue: 7},
+			want:   LaneLaunchDecision{Reason: LaneLaunchOpenPRCap},
 		},
 		{
-			name:  "two non-draft and one draft admit",
-			base:  green,
-			pulls: launchPulls(false, true, false),
-			c:     LaneLaunchCandidate{Issue: 7},
-			want:  LaneLaunchDecision{Admit: true},
+			name:   "two non-draft and one draft admit",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   green,
+			pulls:  launchPulls(false, true, false),
+			c:      LaneLaunchCandidate{Issue: 7},
+			want:   LaneLaunchDecision{Admit: true},
 		},
 		{
 			name:   "cap one refuses with one open PR",
@@ -222,22 +230,40 @@ func TestSF_LN_03_RedBaseAndCap(t *testing.T) {
 			want:   LaneLaunchDecision{Admit: true},
 		},
 		{
-			name:  "main-fix on a red base still meets the cap",
-			base:  red,
-			pulls: launchPulls(false, false, false),
-			c:     LaneLaunchCandidate{Issue: 7, Labels: []string{"main-fix"}},
-			want:  LaneLaunchDecision{Reason: LaneLaunchOpenPRCap},
+			name:   "main-fix on a red base still meets the cap",
+			policy: LaneLaunchPolicy{OpenPRCap: 3},
+			base:   red,
+			pulls:  launchPulls(false, false, false),
+			c:      LaneLaunchCandidate{Issue: 7, Labels: []string{"main-fix"}},
+			want:   LaneLaunchDecision{Reason: LaneLaunchOpenPRCap},
 		},
 	}
 	for _, tt := range tests {
 		checkLaneLaunch(t, tt.name, tt.policy, tt.base, tt.pulls, tt.c, tt.want)
 	}
 
-	if _, err := GateLaneLaunch(LaneLaunchPolicy{OpenPRCap: -1}, green, nil, LaneLaunchCandidate{Issue: 7}); err == nil {
-		t.Fatal("a negative OpenPRCap returned no error")
+	// F11: the cap has no default; zero or negative fails closed.
+	for _, limit := range []int{0, -1} {
+		if _, err := GateLaneLaunch(LaneLaunchPolicy{OpenPRCap: limit}, green, nil, LaneLaunchCandidate{Issue: 7}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("OpenPRCap %d: err = %v, want ErrInvalidInput", limit, err)
+		}
 	}
-	if DefaultLaneLaunchOpenPRCap != 3 {
-		t.Fatalf("DefaultLaneLaunchOpenPRCap = %d, want 3", DefaultLaneLaunchOpenPRCap)
+}
+
+// TestSF_LN_03_LaneLaunchPolicyFor: the launch policy's cap is the binding's
+// per-repository OpenPRCap (F11), and the main-fix label is the default one.
+func TestSF_LN_03_LaneLaunchPolicyFor(t *testing.T) {
+	binding := testBinding()
+	binding.OpenPRCap = 5
+	policy, err := LaneLaunchPolicyFor(binding)
+	if err != nil {
+		t.Fatalf("LaneLaunchPolicyFor: %v", err)
+	}
+	if policy.OpenPRCap != 5 || policy.MainFixLabel != DefaultMainFixLabel {
+		t.Fatalf("policy = %+v, want OpenPRCap 5 and label %q", policy, DefaultMainFixLabel)
+	}
+	if _, err := LaneLaunchPolicyFor(nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil binding: err = %v, want ErrInvalidInput", err)
 	}
 }
 
@@ -247,8 +273,10 @@ func TestLaneLaunchPullsFrom(t *testing.T) {
 		t.Fatalf("nil pulls = %+v, want nil", got)
 	}
 	prs := []ForgePullRequest{
-		{Number: 5, HeadRef: "row/7-work", Draft: true, Title: "Closes #99", Body: "Closes #7\nfixes #8 and refs #9"},
-		{Number: 6, HeadRef: "row/x", Body: "nothing closes here"},
+		{Number: 5, State: "open", HeadRef: "row/7-work", Draft: true, Title: "Closes #99", Body: "Closes #7\nfixes #8 and refs #9"},
+		{Number: 3, State: "closed", HeadRef: "row/closed", Body: "Closes #7"},
+		{Number: 4, State: "open", Merged: true, HeadRef: "row/merged", Body: "Closes #7"},
+		{Number: 6, State: "OPEN", HeadRef: "row/x", Body: "nothing closes here"},
 	}
 	got := LaneLaunchPullsFrom(prs, repo, "")
 	if len(got) != 2 {
