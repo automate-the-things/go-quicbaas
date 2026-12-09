@@ -15,7 +15,19 @@
 
 package rest
 
-import "testing"
+import (
+	"context"
+	"errors"
+	"testing"
+
+	qrdbauth "github.com/jeremyhahn/go-qrdb/pkg/auth"
+	"github.com/jeremyhahn/go-qrdb/pkg/auth/rbac"
+	"github.com/jeremyhahn/go-qrdb/pkg/permission"
+	"github.com/jeremyhahn/go-qrdb/pkg/role"
+	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
+
+	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
+)
 
 // =============================================================================
 // go-quicbaas#3104 — the embedding operations that change state every tenant
@@ -25,8 +37,8 @@ import "testing"
 //
 // The gRPC and MCP planes pin the same grant:
 //
-//	gRPC: pkg/api/grpc/embedding_admin_perms_test.go
-//	MCP:  pkg/api/mcp/authz_qrdb.go (quicbaas_embedding_cache_clear,
+//	gRPC: pkg/api/grpc/authz_embedding_parity_test.go
+//	MCP:  pkg/api/mcp/embedding_admin_perms_test.go (quicbaas_embedding_cache_clear,
 //	      quicbaas_embedding_set_default)
 // =============================================================================
 
@@ -102,5 +114,58 @@ func TestEmbeddingAdminRoutes_OtherEmbeddingRoutesUnchanged(t *testing.T) {
 		if got := fp.resource + ":" + fp.action; got != perm {
 			t.Errorf("route %q requires %s, want %s", key, got, perm)
 		}
+	}
+}
+
+// failingRoleServicer fails every role resolution, so a refusal proves the
+// authorizer fails closed when it cannot learn the caller's grants.
+type failingRoleServicer struct {
+	role.RoleServicer
+}
+
+func (failingRoleServicer) ResolvePermissions(context.Context, []string) ([]permission.Permission, error) {
+	return nil, errors.New("role store unavailable")
+}
+
+// authorizeEmbeddingAdminRoute runs go-qrdb's real RBAC authorizer for the
+// frozen permission of method pattern, for a principal of identityTenant
+// acting in targetTenant whose roles resolve through servicer.
+func authorizeEmbeddingAdminRoute(t *testing.T, servicer role.RoleServicer, method, pattern, identityTenant, targetTenant string) error {
+	t.Helper()
+	quicbaaspermission.Register()
+	resource, action, ok := routePermissionForPath(pattern, method)
+	if !ok {
+		t.Fatalf("%s %s resolved no frozen permission", method, pattern)
+	}
+	authorizer := rbac.New(servicer)
+	identity := &qrdbauth.Identity{Subject: "embedding-caller", TenantID: identityTenant, Roles: []string{"admin"}}
+	ctx := tenant.WithTenantID(context.Background(), targetTenant)
+	return authorizer.Authorize(ctx, identity, resource, action)
+}
+
+// TestEmbeddingAdminRoutes_RealAuthorizer asks the real RBAC authorizer, not
+// a string compare, whether each embedding admin route refuses an
+// embedding-only caller and admits a system-tenant admin (#3104).
+func TestEmbeddingAdminRoutes_RealAuthorizer(t *testing.T) {
+	for _, r := range embeddingAdminRoutes {
+		key := r.method + " " + r.pattern
+		t.Run(key, func(t *testing.T) {
+			for _, grant := range []permission.Permission{"embedding:embed", "embedding:list_models"} {
+				svc := &singleGrantRoleServicer{granted: grant}
+				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, "tenant-a", "tenant-a"); err == nil {
+					t.Errorf("%s admits a %s-only caller in its own tenant", key, grant)
+				}
+				if err := authorizeEmbeddingAdminRoute(t, svc, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+					t.Errorf("%s admits a %s-only caller in the system tenant", key, grant)
+				}
+			}
+			admin := &singleGrantRoleServicer{granted: "admin:capabilities"}
+			if err := authorizeEmbeddingAdminRoute(t, admin, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err != nil {
+				t.Errorf("%s refuses an admin:capabilities caller in the system tenant: %v", key, err)
+			}
+			if err := authorizeEmbeddingAdminRoute(t, failingRoleServicer{}, r.method, r.pattern, tenant.SystemTenantID, tenant.SystemTenantID); err == nil {
+				t.Errorf("%s admits a caller whose roles failed to resolve", key)
+			}
+		})
 	}
 }
