@@ -73,6 +73,24 @@ func (f *faultDSStore) failWritesUnder(prefix string, err error) *faultDSStore {
 
 var _ interfaces.KVStore = (*faultDSStore)(nil)
 
+// CompareAndSwap fails as Put does when putErr decides key fails, and
+// otherwise delegates to the inner store's compare-and-swap: the lease
+// manager writes renewals and revocations only through a swap.
+func (f *faultDSStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if f.putErr != nil {
+		if err := f.putErr(key); err != nil {
+			return false, err
+		}
+	}
+	cas, ok := f.inner.(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("faultDSStore: inner store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
 func (f *faultDSStore) Put(ctx context.Context, key string, value []byte) error {
 	if f.putErr != nil {
 		if err := f.putErr(key); err != nil {

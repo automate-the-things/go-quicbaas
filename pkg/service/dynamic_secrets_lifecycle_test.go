@@ -46,6 +46,19 @@ func (r *tenantRoutedDSStore) resolve(ctx context.Context) interfaces.KVStore {
 	return r.storeOf(tenantID)
 }
 
+// CompareAndSwap routes the swap to the tenant's store, as Put routes a
+// write: the lease manager writes renewals and revocations only through a
+// swap.
+func (r *tenantRoutedDSStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	cas, ok := r.resolve(ctx).(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	})
+	if !ok {
+		return false, stderrors.New("tenantRoutedDSStore: tenant store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
 func (r *tenantRoutedDSStore) Put(ctx context.Context, key string, value []byte) error {
 	return r.resolve(ctx).Put(ctx, key, value)
 }

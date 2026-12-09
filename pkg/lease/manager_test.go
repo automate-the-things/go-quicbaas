@@ -65,6 +65,15 @@ type afterScanKV struct {
 	afterScan func()
 }
 
+// CompareAndSwap delegates to the wrapped store's compare-and-swap.
+func (s *afterScanKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	cas, ok := s.KVStore.(casStore)
+	if !ok {
+		return false, dberrors.Newf(dberrors.ErrInternal, "afterScanKV.CompareAndSwap", "wrapped store offers no compare-and-swap")
+	}
+	return cas.CompareAndSwap(ctx, key, expected, next)
+}
+
 func (s *afterScanKV) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
 	err := s.KVStore.Scan(ctx, prefix, fn)
 	if s.afterScan != nil {
@@ -629,7 +638,43 @@ func TestRenewLease_StoreFault(t *testing.T) {
 
 	var storeErr *LeaseStoreError
 	require.ErrorAs(t, err, &storeErr)
-	assert.Equal(t, "put", storeErr.Operation)
+	// Review: "pkg/lease/manager.go:1084-1095 writeLease falls back to an
+	// unguarded Put when the lease store has no CompareAndSwap." The
+	// fallback is gone: a renewal always writes through the swap.
+	assert.Equal(t, "compare-and-swap", storeErr.Operation)
+}
+
+// noCASKV exposes only interfaces.KVStore, hiding the wrapped store's
+// CompareAndSwap.
+type noCASKV struct {
+	interfaces.KVStore
+}
+
+// TestWriteLease_StoreWithoutCASIsRefused shows that renew and revoke refuse
+// a store without compare-and-swap and leave the stored lease unchanged,
+// rather than falling back to an unguarded Put.
+func TestWriteLease_StoreWithoutCASIsRefused(t *testing.T) {
+	ctx := context.Background()
+	inner := kvstore.NewMemory()
+	mgr := newTestManagerOn(t, &noCASKV{KVStore: inner}, 0)
+
+	created, err := mgr.CreateLease(ctx, "p", time.Hour, nil)
+	require.NoError(t, err)
+
+	before, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	require.NoError(t, err)
+
+	_, err = mgr.RenewLease(ctx, created.LeaseID, 2*time.Hour)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "compare-and-swap")
+
+	err = mgr.RevokeLease(ctx, created.LeaseID)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "compare-and-swap")
+
+	after, err := inner.Get(ctx, leaseKey(created.LeaseID))
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused write must leave the stored lease unchanged")
 }
 
 // =============================================================================
