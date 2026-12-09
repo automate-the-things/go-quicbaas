@@ -1227,7 +1227,7 @@ var grpcMethodPermissions = map[string]methodPermission{
 	//
 	// Scope: ONLY the families whose servicers buildQRDBRegisterOptions
 	// actually wires — barrier, backup, ceremony, credential, user,
-	// user-auth-factor, timeseries — plus Health (public, above), Status, and
+	// user-auth-factor, timeseries, tenant DEK — plus Health (public, above), Status, and
 	// the audit query service registerQRDBService wires next to them.
 	// The KV, MVCC, batch, transaction, collection and index methods dispatch
 	// through the node's registry, and time-series through its scoped
@@ -1278,6 +1278,16 @@ var grpcMethodPermissions = map[string]methodPermission{
 	"/qrdb.v1.QRDBService/TSGetRetention": {"timeseries", "get_retention"},
 	"/qrdb.v1.QRDBService/TSSetRetention": {"timeseries", "set_retention"},
 	"/qrdb.v1.QRDBService/TSListMetrics":  {"timeseries", "list_metrics"},
+
+	// ---- qrdb.v1.QRDBService: tenant DEK keyring ----
+	// Each RPC carries the narrowest permission go-qrdb itself enforces, its
+	// (qrdb.v1.permission) method option in qrdbv1/qrdb.proto.
+	"/qrdb.v1.QRDBService/TenantDEKStatus":  {"dek", "status"},
+	"/qrdb.v1.QRDBService/TenantDEKRotate":  {"dek", "rotate"},
+	"/qrdb.v1.QRDBService/TenantDEKRetire":  {"dek", "retire"},
+	"/qrdb.v1.QRDBService/TenantDEKEncrypt": {"dek", "encrypt"},
+	"/qrdb.v1.QRDBService/TenantDEKDecrypt": {"dek", "decrypt"},
+	"/qrdb.v1.QRDBService/TenantDEKRewrap":  {"dek", "rewrap"},
 
 	// ---- qrdb.v1.QRDBService: system barrier lifecycle ----
 	"/qrdb.v1.QRDBService/BarrierInitialize":        {"seal", "bootstrap"},
