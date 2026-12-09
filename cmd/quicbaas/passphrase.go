@@ -348,8 +348,28 @@ func readPassphraseLimited(r io.Reader, op string) (*secure.Buffer, error) {
 	}
 	defer scratch.Destroy()
 
-	//secure:unborrowed allocates-protected the terminal reader fills the scratch protected buffer one byte at a time.
-	dst := scratch.Bytes()
+	// The terminal reader fills the scratch protected buffer one byte at a
+	// time inside its borrow, and the trimmed passphrase is moved into its
+	// own protected buffer before the borrow ends.
+	var buf *secure.Buffer
+	werr := scratch.WithBytes(func(dst []byte) error {
+		var ferr error
+		buf, ferr = fillPassphraseFromReader(r, op, dst)
+		return ferr
+	})
+	if werr != nil {
+		if buf != nil {
+			buf.Destroy()
+		}
+		return nil, werr
+	}
+	return buf, nil
+}
+
+// fillPassphraseFromReader reads one passphrase line from r into dst (the
+// borrowed scratch window) and moves the trimmed value into its own
+// protected buffer. It returns (nil, nil) for empty input.
+func fillPassphraseFromReader(r io.Reader, op string, dst []byte) (*secure.Buffer, error) {
 	n := 0
 	for n < len(dst) {
 		m, rerr := r.Read(dst[n : n+1])
