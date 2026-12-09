@@ -141,8 +141,8 @@ type Manager struct {
 	// leaseMu serializes every read-modify-write of a stored lease (renew,
 	// revoke, the reaper's expiry claim) within this process: the in-process
 	// fast path. Across nodes, which share the store but not leaseMu, each
-	// write is a compare-and-swap from the bytes it loaded when the store
-	// offers one (casStore), so a write that lost a race to another node
+	// write is a compare-and-swap from the bytes it loaded (casStore; a store
+	// without one is refused), so a write that lost a race to another node
 	// fails and is re-decided rather than overwriting it. The reaper's claim
 	// is durable (Lease.ExpiryClaimedAt), so another node's renewal sees it.
 	leaseMu sync.Mutex
@@ -1077,22 +1077,13 @@ func (m *Manager) loadLeaseRaw(ctx context.Context, op, leaseID string) (*Lease,
 }
 
 // writeLease writes next over a stored lease the caller loaded as
-// expectedRaw. When the store offers a compare-and-swap it writes through
-// swapLease, and reports false if another node wrote the lease since the
-// load; otherwise it writes through storeLease, leaseMu (held by the caller)
-// serializing it. It returns the bytes written.
+// expectedRaw, always through swapLease's compare-and-swap, and reports
+// false if another node wrote the lease since the load. A store without a
+// compare-and-swap is refused: there is no unguarded Put fallback, since
+// leaseMu serializes writes only within this process. It returns the bytes
+// written.
 func (m *Manager) writeLease(ctx context.Context, op string, expectedRaw []byte, next *Lease) ([]byte, bool, error) {
-	if _, ok := m.store.(casStore); ok {
-		return m.swapLease(ctx, op, expectedRaw, next)
-	}
-	data, err := json.Marshal(next)
-	if err != nil {
-		return nil, false, errors.Wrapf(err, errors.ErrInternal, op, "failed to marshal lease")
-	}
-	if err := m.store.Put(ctx, leaseKey(next.LeaseID), data); err != nil {
-		return nil, false, NewLeaseStoreError(op, "put", next.LeaseID, err)
-	}
-	return data, true, nil
+	return m.swapLease(ctx, op, expectedRaw, next)
 }
 
 // swapLease replaces the stored lease with next only while the store still
