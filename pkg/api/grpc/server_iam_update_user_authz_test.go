@@ -60,7 +60,9 @@ func certCallerContext(subject, tenantID, bearer string) context.Context {
 // viewer in tenant acme, returning the user's id.
 func seedUpdateUserAuthz(t *testing.T, srv *IAMServer, mem *iam.MemoryStorage) (string, uint64) {
 	t.Helper()
-	ctx := callerContext("acme")
+	// The seed writes roles, so it runs as an authenticated caller: the
+	// argument check refuses an anonymous role write.
+	ctx := authenticatedCallerContext("acme")
 	store := iam.NewIdentityStore(iam.IdentityStoreOptions{UserStorage: mem, RoleStorage: mem})
 	for _, id := range []string{"viewer", "admin"} {
 		_, err := store.CreateRole(ctx, "acme", iam.CreateRoleOptions{
