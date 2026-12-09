@@ -454,6 +454,9 @@ var grpcMethodPermissions = withSharedIAMPermissions(map[string]methodPermission
 	// gRPC has no verified-self exemption (as for UpdateUser's credential
 	// fields), so the method asks tenants:delete outright.
 	"/quicbaas.iam.v1.FederationService/UnlinkAccount": {"tenants", "delete"},
+	// Creating an account link keeps the tenant-admin grant; tenant-level,
+	// so it stays out of pkg/authzmap.
+	"/quicbaas.iam.v1.FederationService/LinkAccount": {"tenants", "create"},
 
 	// ---- quicbaas.iam.v1.SessionService ----
 	//
