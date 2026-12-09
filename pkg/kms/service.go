@@ -1425,6 +1425,99 @@ func (s *KMSService) Verify(ctx context.Context, keyID string, digest, signature
 	return valid, nil
 }
 
+// VersionVerifyBackend is implemented by backends that verify a signature
+// against a specific key version.
+type VersionVerifyBackend interface {
+	VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error)
+}
+
+// ErrVersionVerifyNotSupported means the key's backend cannot verify against
+// a specific key version.
+var ErrVersionVerifyNotSupported = stderrors.New("verification with a specific key version is not supported")
+
+// VerifyVersion verifies a pre-hashed digest against the given key version.
+// It never falls back to Verify: a backend without VersionVerifyBackend is
+// refused.
+func (s *KMSService) VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error) {
+	if keyID == "" {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrKeyIDEmpty,
+		}
+	}
+
+	if len(digest) == 0 {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrDigestEmpty,
+		}
+	}
+
+	if len(signature) == 0 {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrSignatureEmpty,
+		}
+	}
+
+	if ctx.Err() != nil {
+		return false, &errors.QBError{
+			Code: errors.ErrTimeout,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ctx.Err(),
+		}
+	}
+
+	if err := s.validateKeyForOperation(keyID, OpVerify); err != nil {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  err,
+		}
+	}
+
+	backend, err := s.getBackendByKeyID(ctx, keyID)
+	if err != nil {
+		return false, api.NewBackendRoutingError("KMSService.VerifyVersion", err)
+	}
+
+	versionBackend, ok := backend.(VersionVerifyBackend)
+	if !ok {
+		return false, &errors.QBError{
+			Code: errors.ErrInvalidInput,
+			Op:   "KMSService.VerifyVersion",
+			Err:  ErrVersionVerifyNotSupported,
+		}
+	}
+
+	valid, err := versionBackend.VerifyVersion(ctx, keyID, version, digest, signature, algorithm)
+	if err != nil {
+		code := errors.ErrInternal
+		if stderrors.Is(err, ErrKeyNotFound) {
+			code = errors.ErrNotFound
+		}
+		return false, &errors.QBError{
+			Code: code,
+			Op:   "KMSService.VerifyVersion",
+			Err:  err,
+		}
+	}
+
+	if err := s.store.IncrementUsage(keyID); err != nil {
+		if s.logger != nil {
+			s.logger.WithFields(map[string]interface{}{
+				"key_id": keyID,
+				"error":  err.Error(),
+			}).Warn("Failed to increment usage counter")
+		}
+	}
+
+	return valid, nil
+}
+
 // GenerateDataKey generates a new data encryption key.
 // attrs.CN specifies the KEK (key encryption key) to use for wrapping.
 // keyBytes specifies the size of the DEK in bytes.

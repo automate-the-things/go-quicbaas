@@ -2066,12 +2066,41 @@ func (kb *XKMSBackend) Verify(ctx context.Context, keyID string, digest, signatu
 		return false, api.NewSignerRetrievalError("XKMSBackend.Verify", err)
 	}
 
-	// Get the public key from the signer
-	pubKey := signer.Public()
+	return kb.verifyDigestWithPublicKey("XKMSBackend.Verify", signer.Public(), digest, signature, algorithm)
+}
 
-	// Verify the signature directly based on key type
-	// The digest is already hashed, so we verify directly without re-hashing
-	switch pk := pubKey.(type) {
+// VerifyVersion verifies a pre-hashed digest against the public key of the
+// given key version: version 1 is the base key, a later version the material
+// RotateKey created. A version the key does not have is ErrKeyNotFound, as in
+// ExportPublicKeyVersion.
+func (kb *XKMSBackend) VerifyVersion(ctx context.Context, keyID string, version int, digest, signature []byte, algorithm string) (bool, error) {
+	if !kb.IsAvailable(ctx) {
+		return false, ErrBackendNotReady
+	}
+	if err := refuseReservedKeyName("XKMSBackend.VerifyVersion", keyID); err != nil {
+		return false, err
+	}
+
+	meta, err := kb.GetKeyMetadata(ctx, keyID)
+	if err != nil {
+		return false, api.NewKeyMetadataRetrievalError("XKMSBackend.VerifyVersion", err)
+	}
+	if version < 1 || version > meta.Version {
+		return false, ErrKeyNotFound
+	}
+
+	signer, err := kb.ownedXKMSVersionSigner(ctx, keyID, version, meta.Algorithm)
+	if err != nil {
+		return false, err
+	}
+
+	return kb.verifyDigestWithPublicKey("XKMSBackend.VerifyVersion", signer.Public(), digest, signature, algorithm)
+}
+
+// verifyDigestWithPublicKey checks a signature over an already hashed digest
+// with pub, without hashing again.
+func (kb *XKMSBackend) verifyDigestWithPublicKey(op string, pub crypto.PublicKey, digest, signature []byte, algorithm string) (bool, error) {
+	switch pk := pub.(type) {
 	case *ecdsa.PublicKey:
 		return ecdsa.VerifyASN1(pk, digest, signature), nil
 	case *rsa.PublicKey:
@@ -2083,7 +2112,7 @@ func (kb *XKMSBackend) Verify(ctx context.Context, keyID string, digest, signatu
 		// what we have since the caller should have handled this appropriately
 		return ed25519.Verify(pk, digest, signature), nil
 	default:
-		return false, api.NewUnsupportedPublicKeyTypeError("XKMSBackend.Verify", fmt.Sprintf("%T", pubKey))
+		return false, api.NewUnsupportedPublicKeyTypeError(op, fmt.Sprintf("%T", pub))
 	}
 }
 
