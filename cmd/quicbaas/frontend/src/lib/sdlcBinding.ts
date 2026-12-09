@@ -246,6 +246,12 @@ export interface BindingFormState {
   /** The reviewer profiles; the first is the project's default. */
   reviewerProfiles: ReviewerProfileRow[];
   maxReviewRounds: number;
+  /**
+   * openPRCap is the per-repository cap on open non-draft pull requests;
+   * drafts are not counted. It has no default: the server refuses a bind
+   * without a positive cap.
+   */
+  openPRCap: number;
   rankingDefaultPriority: number;
   rankingAnalyzerName: string;
   rankingDeclaredDependents: string;
@@ -289,6 +295,8 @@ export function emptyBindingForm(): BindingFormState {
     reviewers: [],
     reviewerProfiles: [],
     maxReviewRounds: 3,
+    // No default cap: the operator chooses one, and the form refuses zero.
+    openPRCap: 0,
     rankingDefaultPriority: 0,
     rankingAnalyzerName: '',
     rankingDeclaredDependents: '',
@@ -330,6 +338,7 @@ export function bindingFormFrom(binding: ProjectBinding): BindingFormState {
       .map((login) => ({ login, family: reviewers[login] ?? '' })),
     reviewerProfiles: reviewerProfilesFrom(binding),
     maxReviewRounds: binding.max_review_rounds ?? empty.maxReviewRounds,
+    openPRCap: binding.open_pr_cap ?? 0,
     rankingDefaultPriority: binding.ranking?.default_priority ?? 0,
     rankingAnalyzerName: binding.ranking?.analyzer_name ?? '',
     rankingDeclaredDependents: (binding.ranking?.declared_dependents ?? []).join(', '),
@@ -417,6 +426,9 @@ export function validateBindingForm(form: BindingFormState, availableForges: str
     return 'The checks settle window must not be negative.';
   }
   if (form.maxReviewRounds < 0) return 'Max review rounds must not be negative.';
+  if (!Number.isInteger(form.openPRCap) || form.openPRCap < 1) {
+    return 'Open-PR cap must be a whole number of at least 1';
+  }
   for (const row of form.reviewers) {
     if (row.login.trim() === '' || row.family.trim() === '') {
       return 'Every reviewer maps a non-empty login to a non-empty model family.';
@@ -528,6 +540,7 @@ export function bindingFrom(projectID: string, form: BindingFormState, base?: Pr
       reviewers: rowsToRecord(form.reviewers.map((row) => ({ key: row.login, value: row.family }))),
     },
     max_review_rounds: form.maxReviewRounds > 0 ? form.maxReviewRounds : undefined,
+    open_pr_cap: form.openPRCap,
     rulers: form.rulers.length > 0 ? [...form.rulers] : undefined,
     ranking: {
       default_priority: form.rankingDefaultPriority !== 0 ? form.rankingDefaultPriority : undefined,
