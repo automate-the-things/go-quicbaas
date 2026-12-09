@@ -15,7 +15,7 @@
 
 package server
 
-import qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+import qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 // qrdbEmbeddingServerOptions returns nil when vector support is not compiled,
 // so the node serves no go-qrdb embedding routes.

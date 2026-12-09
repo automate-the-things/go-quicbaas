@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbsdksrv "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
