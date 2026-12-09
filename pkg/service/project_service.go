@@ -692,6 +692,30 @@ func (s *projectServiceImpl) refuseBound(ctx context.Context, tenantID, projectI
 	return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
 }
 
+// ProjectBindingSealer is the binding store's seal of a project's empty
+// binding slot, so a binding write pending from before cannot apply.
+type ProjectBindingSealer interface {
+	SealBindingSlot(ctx context.Context, tenantID, projectID string) (bool, error)
+}
+
+// sealBindings seals projectID's binding slot under the delete fence: a
+// binding found there refuses the delete with *ProjectBoundError, and a seal
+// that fails refuses it as an unreadable binding store does.
+func (s *projectServiceImpl) sealBindings(ctx context.Context, tenantID, projectID string) error {
+	sealer, ok := s.bindings.(ProjectBindingSealer)
+	if !ok || sealer == nil {
+		return nil
+	}
+	bound, err := sealer.SealBindingSlot(ctx, tenantID, projectID)
+	if err != nil {
+		return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+	}
+	if bound {
+		return &ProjectBoundError{TenantID: tenantID, ProjectID: projectID}
+	}
+	return nil
+}
+
 // ProjectDeleteFence is the delete's half of the fence that closes the window
 // between its binding check and the delete (go-quicbaas#1303). The SDLC store
 // implements it beside the bindings; a binding reader without it gets the
@@ -1466,6 +1490,13 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 			_ = settle(outcome)
 		}
 	}()
+
+	// The slot is sealed under the fence, so a binding write still pending
+	// from an abandoned bind cannot land after this delete
+	// (go-quicbaas#1303).
+	if err := s.sealBindings(ctx, req.TenantID, req.ProjectID); err != nil {
+		return nil, err
+	}
 
 	// Refused before the teardown, so a refused delete leaves the managed
 	// workspace intact.
