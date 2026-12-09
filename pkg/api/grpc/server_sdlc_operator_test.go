@@ -50,6 +50,17 @@ func TestSDLCConverters_ProfileSurvivesTheWire(t *testing.T) {
 	}
 }
 
+func TestSDLCConverters_OpenPRCapSurvivesTheWire(t *testing.T) {
+	binding := profiledProtoBinding()
+	binding.OpenPRCap = 3
+	if back := bindingFromProto(bindingToProto(binding)); back.OpenPRCap != 3 {
+		t.Fatalf("open_pr_cap = %d, want 3: a rebind through gRPC would drop it", back.OpenPRCap)
+	}
+	if none := bindingFromProto(bindingToProto(&sdlc.ProjectBinding{ProjectID: "p"})); none.OpenPRCap != 0 {
+		t.Fatalf("the converters invented a cap: %d", none.OpenPRCap)
+	}
+}
+
 func TestSDLCConverters_ForgeIssue(t *testing.T) {
 	if forgeIssueToProto(nil) != nil {
 		t.Fatal("a nil issue became a message")
