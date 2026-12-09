@@ -35,6 +35,7 @@ var (
 	iamUserRoles        []string
 	iamUserRole         string
 	iamUserRejectReason string
+	iamUserAuthMethods  []string
 )
 
 // newIAMUserCommand creates the user command group.
@@ -190,7 +191,10 @@ Examples:
   quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice Smith"
 
   # Create user with roles
-  quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice" --roles admin,developer`,
+  quicbaas iam user create alice@acme.com --tenant acme-corp --name "Alice" --roles admin,developer
+
+  # Create a user who activates with a PIV certificate (iam invite activate-piv)
+  quicbaas iam user create bob@acme.com --tenant acme-corp --name "Bob" --auth-methods piv`,
 		Args: cobra.ExactArgs(1),
 		RunE: runIAMUserCreateCommand,
 	}
@@ -198,6 +202,7 @@ Examples:
 	cmd.Flags().StringVar(&iamUserName, "name", "", "User display name (required)")
 	cmd.Flags().StringSliceVar(&iamUserRoles, "roles", []string{}, "Roles to assign (comma-separated)")
 	cmd.Flags().StringVar(&iamUserRole, "role", "", "Single role to assign (alternative to --roles)")
+	cmd.Flags().StringSliceVar(&iamUserAuthMethods, "auth-methods", nil, "Login methods the invite activates (webauthn, piv); default webauthn")
 	cmd.MarkFlagRequired("name")
 
 	return cmd
@@ -239,6 +244,7 @@ func runIAMUserCreateCommand(cmd *cobra.Command, args []string) error {
 		Email:       email,
 		DisplayName: iamUserName,
 		Roles:       roles,
+		AuthMethods: iamUserAuthMethods,
 	})
 	if err != nil {
 		return formatError(err)
