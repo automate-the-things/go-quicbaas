@@ -206,14 +206,15 @@ func TestCommitFile_PutsBase64ContentOnTheBranch(t *testing.T) {
 
 // signedObjectSHA is git's object id for a commit object.
 func signedObjectSHA(signed []byte) string {
-	sum := sha1.Sum([]byte("commit " + strconv.Itoa(len(signed)) + "\x00" + string(signed))) // #nosec G401 -- git's object id.
+	// Git object ids are SHA-1 by git's format, not a security use.
+	var sum [sha1.Size]byte
+	fips140.WithoutEnforcement(func() {
+		sum = sha1.Sum([]byte("commit " + strconv.Itoa(len(signed)) + "\x00" + string(signed))) // #nosec G401 -- git's object id.
+	})
 	return hex.EncodeToString(sum[:])
 }
 
 func TestCommitFileSigned_BuildsTheSignedCommitThroughTheGitDataAPI(t *testing.T) {
-	if fips140.Enabled() {
-		t.Skip("git object ids are SHA-1, which FIPS 140-only mode refuses")
-	}
 	var payload []byte
 	sign := func(p []byte) ([]byte, []byte, error) {
 		payload = append([]byte(nil), p...)
