@@ -81,7 +81,7 @@ func TestQRDBDataTenantGuard_TenantDEKMethods(t *testing.T) {
 // carrying authzCtx, then the tenant guard, for the qrdb Put method.
 func qrdbDataGuardFullChain(t *testing.T, authzCtx *platformtoken.AuthorizedContext) (bool, string, error) {
 	t.Helper()
-	authz := UnaryAuthorizationInterceptor(&fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put", authzCtx: authzCtx})
+	authz := UnaryAuthorizationInterceptor(&fakeValidatorAuthorizer{token: "good", grantedPerm: "kv:put", authzCtx: authzCtx}, WithRBACAuthorizer(allowRBAC{}))
 	guard := UnaryQRDBDataTenantInterceptor()
 	const method = "/qrdb.v1.QRDBService/Put"
 	info := &grpc.UnaryServerInfo{FullMethod: method}
