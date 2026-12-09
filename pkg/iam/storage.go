@@ -484,6 +484,9 @@ const (
 	UserFieldAttributes
 	UserFieldCertBindings
 	UserFieldLifecycle
+	// UserFieldRoleBindings names go-qrdb's tenant-scoped role bindings;
+	// an empty set clears them.
+	UserFieldRoleBindings
 )
 
 // PartialUserUpdater is the optional interface a store implements for an

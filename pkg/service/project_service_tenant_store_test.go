@@ -108,6 +108,17 @@ func (r *routingKV) CompareAndDelete(ctx context.Context, key string, expected [
 	return deleter.CompareAndDelete(ctx, key, expected)
 }
 
+// CompareAndSwap forwards the guarded swap the project store's Update needs.
+func (r *routingKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapper, ok := r.partition(ctx).(interface {
+		CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	})
+	if !ok {
+		return false, errors.New("routingKV: partition cannot guard a swap")
+	}
+	return swapper.CompareAndSwap(ctx, key, expected, next)
+}
+
 var _ interfaces.KVStore = (*routingKV)(nil)
 
 // TestProjectService_RoutedStoreFindsProjectUnderRequestTenant is the unit-level
