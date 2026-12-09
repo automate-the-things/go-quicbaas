@@ -1,4 +1,18 @@
-# ci-template: v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# ci-template: v1.83.0 rules (hold on a change request standing at the head) + v1.82.0 (queue runner label appended beside the pool label) + v1.81.1 rules (#3201: run-name, cancel-in-progress false on push, merge_group and schedule, failure-issue job, govulncheck when go.mod or go.sum changes) + v1.80 rules (#3009: unit-passes split, gosec to scans.yml nightly; #3022: merge queue proof) + v1.77 + v1.76 + v1.73 deltas (handbook template, delta port after go-luks2 #535) + v1.70 deltas (handbook 02f7a05, 61df783) + v1.67 deltas (handbook 9272cac) + v1.66 deltas (handbook 32e4d41) + v1.65 deltas (handbook 6d217fc) + v1.64 deltas (handbook 129788e) + v1.53 (handbook 3110a0b) + v1.59 runner selection + v1.52 + v1.51 + v1.50 + v1.48 + v1.49 (delta port onto v1.34.1 + v1.42 hermetic gate + v1.43 hosted first + v1.46 runner rule; customized)
+# v1.83.0 (delta port): `Hold a pull request run` also holds a pull_request
+# run whose head carries a standing change request from a reviewer in
+# REVIEW_APPROVERS or CODEX_REVIEWER; CI Gate reports it HELD. A failed
+# review read holds nothing. Tests: testdata/hold-tests.py H12-H26.
+# v1.82.0 (delta port): on a merge_group run CI_QUEUE_RUNNER_LABEL is
+# appended to each self-hosted list beside the pool label (v1.68 replaced
+# it). Here #2427 keeps merge_group hosted, so no list takes it; the step
+# and integration.yml's copy stay equal (runner-select-tests.py G, Q).
+# v1.81.1 (#3201, delta port): run-name, cancel-in-progress false on push,
+# merge_group and schedule, the failure-issue job (schedule only; ci.yml
+# has no schedule here) and govulncheck when go.mod or go.sum changes.
+# v1.74, v1.78 and v1.79 are not carried: govulncheck is v1.81's rule, the
+# template harness has no Go wrapper here, and the runner selection is
+# this repository's (#2427).
 # v1.80 (#3009, delta port of the rules, not the template file): the
 # unit-passes job is one matrix leg per UNIT_PASSES target (#3001:
 # COVERAGE_PASSES with the tag passes filtered) plus a checks leg, behind the aggregated `Unit tests [checks, Go SDK, tag passes,
@@ -871,6 +885,10 @@
 # host-specific steps are guarded on github.server_url (devops.md §1).
 
 name: CI
+# v1.81 (handbook template v1.81.1): a pull_request run's run-name names
+# its PR number, base and head, so pr-closed.yml cancels only that PR's
+# runs. Every other event keeps a plain title: event and ref.
+run-name: "${{ github.event_name == 'pull_request' && format('CI: PR #{0} into {1} at {2}', github.event.pull_request.number, github.event.pull_request.base.ref, github.event.pull_request.head.sha) || format('CI: {0} on {1}', github.event_name, github.ref_name) }}"
 
 on:
   push:
@@ -913,7 +931,7 @@ on:
 # so no queue run cancels another; the queue itself removes entries.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && format('schedule-{0}', github.repository) || github.ref == 'refs/heads/main' && github.event_name == 'push' && format('main-push-{0}', github.sha) || github.ref == 'refs/heads/main' && format('main-{0}', github.event_name) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'merge_group' && github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -1049,6 +1067,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
+      gomod: ${{ steps.diff.outputs.gomod }}             # v1.81: the PR changes a go.mod or go.sum
       verdict: ${{ steps.guard.outputs.verdict }}
       proof: ${{ steps.guard.outputs.proof }}   # v1.30
       # v1.80: the tree this run tests; on a merge_group run, the jobs a green
@@ -1075,6 +1094,7 @@ jobs:
       # event payload's draft and labels and no conflict check: any doubt
       # runs the tier. It checks nothing out and runs no repository code.
       # merge_group, push, schedule and workflow_dispatch are never held.
+      # v1.83.0: so is a run whose head carries a standing change request.
       - name: Hold a pull request run (v1.67)
         id: hold
         if: ${{ github.event_name == 'pull_request' }}
@@ -1085,6 +1105,11 @@ jobs:
           EV_DRAFT: ${{ github.event.pull_request.draft }}
           EV_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           HOLD_LABELS: 'needs-owner'   # v1.69: needs-owner only
+          # v1.83.0 (Tenant review F2): only these reviewers' change requests
+          # hold a run (code-review.yml's allowlist and the Codex reviewer);
+          # on a public repository any account can request changes.
+          REVIEW_APPROVERS: ${{ vars.REVIEW_APPROVERS || 'jeremyhahn,automatethethings-codex-review[bot],automatethethings-agent[bot],dept-software-agent[bot]' }}
+          CODEX_REVIEWER: ${{ vars.CODEX_REVIEWER }}
         run: |
           set -uo pipefail
           draft=$EV_DRAFT state=
@@ -1106,13 +1131,48 @@ jobs:
               [ "$try" = 3 ] || sleep 5
             done
           fi
+          # v1.83.0: a change request standing at the head holds the run
+          # until a new head arrives: each allowlisted reviewer's latest
+          # approve, change request or dismissal counts (REVIEW_APPROVERS and
+          # CODEX_REVIEWER; any other account's review is not read), and only
+          # one on this head. Any read that fails holds nothing (any doubt
+          # runs the tier). No PR read (off github.com, a failed read): no
+          # review read, and the step goes on under bash -e (Tenant review F1).
+          changereq='' head=''
+          if [ -n "$state" ]; then
+            head=$(jq -r '.head.sha // empty' "$RUNNER_TEMP/pr.json") || head=
+          fi
+          if [ -n "$head" ]; then
+            revs='[]' page=1
+            while :; do
+              code=$(curl -sS --max-time 30 -o "$RUNNER_TEMP/reviews.json" -w '%{http_code}' \
+                -H @<(printf 'Authorization: Bearer %s\n' "$JOB_TOKEN") \
+                -H 'Accept: application/vnd.github+json' "$PR_API/reviews?per_page=100&page=$page") || code="curl exit $?"
+              if [ "$code" != 200 ] || ! jq -e 'type == "array"' "$RUNNER_TEMP/reviews.json" >/dev/null 2>&1; then
+                echo "::warning::the review read got HTTP $code: no change-request check is made"
+                revs= && break
+              fi
+              [ "$(jq length "$RUNNER_TEMP/reviews.json")" -gt 0 ] || break
+              revs=$(jq -c --argjson a "$revs" '$a + .' "$RUNNER_TEMP/reviews.json")
+              page=$((page + 1))
+            done
+            if [ -n "$revs" ]; then
+              changereq=$(jq -r --arg h "$head" --arg l "${REVIEW_APPROVERS:-},${CODEX_REVIEWER:-}" '
+                ($l | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $ok
+                | [.[] | select((.user.login // "") as $u | any($ok[]; . == $u))
+                       | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+                | group_by(.user.id) | map(max_by(.submitted_at // "")) | map(select(.state == "CHANGES_REQUESTED" and .commit_id == $h))
+                | map(.user.login // "?") | join(" ")' <<<"$revs")
+            fi
+          fi
           reason=
           if [ "$draft" = true ]; then reason="draft"; fi
           if [ "$state" = dirty ]; then reason="${reason:+$reason, }conflicts with the base (mergeable_state dirty)"; fi
+          if [ -n "$changereq" ]; then reason="${reason:+$reason, }changes requested at the head by $changereq"; fi
           for l in $HOLD_LABELS; do
             if grep -qxF -- "$l" <<<"$labels"; then reason="${reason:+$reason, }label $l"; fi
           done
-          echo "draft: $draft; mergeable_state: ${state:-not read}; labels: $(tr '\n' ' ' <<<"$labels")"
+          echo "draft: $draft; mergeable_state: ${state:-not read}; changes requested at the head: ${changereq:-none}; labels: $(tr '\n' ' ' <<<"$labels")"
           if [ -n "$reason" ]; then echo "::notice::held: $reason; every job skips and CI Gate reports HELD"; fi
           echo "reason=$reason" >> "$GITHUB_OUTPUT"
 
@@ -1299,6 +1359,8 @@ jobs:
       # replaces the pool label in each self-hosted list (<label>-docker for
       # bigdisk-docker); a push to main never takes it. Here #2427 keeps
       # merge_group hosted. Tests: runner-select-tests.py part Q.
+      # v1.82 (Tenant Agent order 2026-12-09 03:34Z): it is appended to each
+      # self-hosted list instead, beside the pool label.
       - name: Balanced runner pool (ruling 1137)
         id: runner
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -1336,7 +1398,8 @@ jobs:
           # runner matched. Unset or empty: unchanged, as in v1.66 (a label no
           # runner has yet would leave the jobs waiting for ever). An invalid
           # value: unchanged, with a ::warning. A pull request and a hosted
-          # selection never take it.
+          # selection never take it. v1.82: appended beside the pool label,
+          # not in its place; see queued() below.
           QEXTRA=
           case "$EVENT" in
             merge_group)
@@ -1350,13 +1413,16 @@ jobs:
               fi ;;
           esac
           selfhosted() { printf '["self-hosted","linux","x64","%s"]' "$1"; }
-          # queued <runs-on JSON>: a self-hosted list replaced by the queue
-          # label, QEXTRA-docker for a host-Docker list (its pool label ends
-          # in -docker), QEXTRA for any other; a hosted value unchanged.
+          # queued <runs-on JSON>: v1.82 (Tenant Agent order 2026-12-09
+          # 03:34Z) appends the queue label to a self-hosted list and keeps
+          # its pool label: [self-hosted, linux, x64, bigdisk, QEXTRA] and
+          # [self-hosted, linux, x64, bigdisk-docker, QEXTRA]. Only a runner
+          # that carries both labels takes the job. v1.68 replaced the pool
+          # label with QEXTRA or QEXTRA-docker, which no runner carried. A
+          # hosted value is unchanged.
           queued() {
             case "$1" in
-              '['*'-docker"]') selfhosted "$QEXTRA-docker" ;;
-              '['*) selfhosted "$QEXTRA" ;;
+              '['*']') printf '%s,"%s"]' "${1%]}" "$QEXTRA" ;;
               *) printf '%s' "$1" ;;
             esac
           }
@@ -1364,7 +1430,7 @@ jobs:
             local r=$1 rd=$2
             if [ -n "$QEXTRA" ] && { [ "${r:0:1}" = "[" ] || [ "${rd:0:1}" = "[" ]; }; then
               r=$(queued "$r") rd=$(queued "$rd")
-              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on the queue runner label $QEXTRA (host-Docker jobs: $QEXTRA-docker) from CI_QUEUE_RUNNER_LABEL, in place of its pool label (ci-template v1.68)"
+              echo "::notice::runner selection: a merge_group run; every self-hosted job of this run runs only on a runner with its pool label and the queue runner label $QEXTRA from CI_QUEUE_RUNNER_LABEL (ci-template v1.82)"
             fi
             echo "runner: $r; runner_docker: $rd"
             { echo "runner=$r"; echo "runner_docker=$rd"; } >> "$GITHUB_OUTPUT"
@@ -1574,7 +1640,16 @@ jobs:
           # CI_FULL_TIER on a pull_request) whose changed files all miss
           # INTEGRATION_PATTERN; any doubt (the diff unread or empty) runs
           # Integration.
-          lint_gates=true integration_paths=true
+          lint_gates=true integration_paths=true gomod=false
+          # v1.81: gomod is true on a PR whose diff changes a go.mod or go.sum,
+          # ci:full or not, and on a PR whose diff cannot be read.
+          if [ "$EVENT" = pull_request ]; then
+            if ! names=$(git diff --name-only --no-renames "$BASE_SHA...HEAD"); then
+              gomod=true
+            elif printf '%s\n' "$names" | grep -qE '(^|/)go\.(mod|sum)$'; then
+              gomod=true
+            fi
+          fi
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_TIER" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE_SHA...HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
@@ -1589,6 +1664,8 @@ jobs:
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
+          echo "go.mod or go.sum changed: $gomod"
+          echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
       # the heavy jobs only for what the pull request run did not test. A
@@ -1775,6 +1852,14 @@ jobs:
       - name: Code review workflow tests (v5.18.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
+      # code-review v5.19.0: the codex runner probe, the head approval and
+      # .github/sensitive-paths; code-review-claude.yml v1.2.1 beside it.
+      - name: Code review workflow tests (v5.19.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
+      - name: Claude review workflow tests (code-review-claude v1.2.1)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -2085,6 +2170,18 @@ jobs:
       # v1.42 (ruling 742 (1)): `make deps-check` left this job. It reads the
       # module proxy, so its answer changes with no change to the tree;
       # scans.yml runs it on dispatch on main. The Makefile keeps the target.
+
+      # v1.81: govulncheck runs on a pull request only when its diff changes
+      # a go.mod or go.sum (preflight output `gomod`, true too when the diff
+      # cannot be read). It reads the vulnerability database, so the stage
+      # gets the network. The tag list takes commas.
+      - name: govulncheck (go.mod or go.sum changed, v1.81)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' && needs.preflight.outputs.gomod == 'true' }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+        run: |
+          tags=$(printf '%s' "$GO_BUILD_TAGS" | tr -s ' ' ',')
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "govulncheck -tags '$tags' ./..."
 
       - name: Tear down
         if: always()
@@ -3580,3 +3677,20 @@ jobs:
           # v1.80: gitleaks runs on pull_request and merge_group, so it is diff.
           check gitleaks    "${{ needs.gitleaks.result }}" diff
           exit $BAD
+
+  # v1.81: on a schedule run on github.com this job calls failure-issue.yml
+  # v1: a failed run opens or updates the workflow's ONE issue listing the
+  # failed jobs; a green schedule run closes it. It is not in CI Gate's
+  # needs and is not a required check. CUSTOMIZE (go-quicbaas): ci.yml has
+  # no schedule trigger (header note), so the job never runs here; it is
+  # kept so the file follows the template. needs lists every job above.
+  failure-issue:
+    name: Failure issue (schedule, v1.81)
+    needs: [preflight, publish-images, lint, lint-secure-analyzer, lint-vet, image, unit, coverage, unit-pass, unit-passes, lint-gates, integration, gitleaks, ci-gate]
+    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    permissions:
+      issues: write
+    uses: ./.github/workflows/failure-issue.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      gate-job: ci-gate
