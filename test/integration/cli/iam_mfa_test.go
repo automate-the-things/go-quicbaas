@@ -37,17 +37,17 @@ func TestIAMMFAStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-status")
+		tenantID := SharedTenantKey(t, "mfa-status")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
 		stdout, stderr, err := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -67,13 +67,10 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-json")
+		tenantID := SharedTenantKey(t, "mfa-json")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa status json",
@@ -84,6 +81,9 @@ func TestIAMMFAStatusJSON(t *testing.T) {
 		}
 		stdout, stderr, err := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -109,19 +109,21 @@ func TestIAMMFAEnroll(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-enroll")
+		tenantID := SharedTenantKey(t, "mfa-enroll")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
-			// Disable MFA before deleting tenant to clean up state
+			// Disable MFA to clean up state
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		stdout, stderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -146,13 +148,12 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-method")
+		tenantID := SharedTenantKey(t, "mfa-method")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		enrollCmd := CommandDef{
@@ -165,6 +166,9 @@ func TestIAMMFAEnrollWithMethod(t *testing.T) {
 		}
 		stdout, stderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -192,19 +196,21 @@ func TestIAMMFAVerifyInvalidCode(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-verify")
+		tenantID := SharedTenantKey(t, "mfa-verify")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll first so we have a valid enrollment to verify against
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		stdout, enrollStderr, err := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+enrollStderr)
@@ -253,18 +259,18 @@ func TestIAMMFADisableNotEnrolled(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-dis-nop")
+		tenantID := SharedTenantKey(t, "mfa-dis-nop")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		disableCmd := IAMMFADisableCommand(tenantID, userID)
 		disableCmd.ExpectSuccess = false // May fail for unenrolled user
 		stdout, stderr, err := runner.Run(disableCmd)
 		if runner.IsSkipped(disableCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, err, stdout+stderr) {
 			return
 		}
 		skipIfNoMFAService(t, err, stdout+stderr)
@@ -298,13 +304,12 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcs")
+		tenantID := SharedTenantKey(t, "mfa-bcs")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll user in MFA first (backup codes status requires MFA enrollment).
@@ -314,6 +319,9 @@ func TestIAMMFABackupCodesStatus(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
@@ -348,13 +356,10 @@ func TestIAMMFABackupCodesStatusJSON(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcj")
+		tenantID := SharedTenantKey(t, "mfa-bcj")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		statusCmd := CommandDef{
 			Name:           "iam mfa backup-codes status json",
@@ -390,13 +395,12 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-bcg")
+		tenantID := SharedTenantKey(t, "mfa-bcg")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
 		defer func() {
 			runner.Run(IAMMFADisableCommand(tenantID, userID))
-			runner.Run(IAMTenantDeleteCommand(tenantID))
 		}()
 
 		// Enroll user in MFA first (backup codes typically require MFA enrollment).
@@ -406,6 +410,9 @@ func TestIAMMFABackupCodesGenerate(t *testing.T) {
 		enrollCmd := IAMMFAEnrollCommand(tenantID, userID)
 		enrollStdout, enrollStderr, enrollErr := runner.Run(enrollCmd)
 		if runner.IsSkipped(enrollCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, enrollErr, enrollStdout+enrollStderr) {
 			return
 		}
 		skipIfNoMFAService(t, enrollErr, enrollStdout+enrollStderr)
@@ -453,18 +460,18 @@ func TestIAMMFALifecycle(t *testing.T) {
 			return
 		}
 
-		tenantID := UniqueKey("mfa-life")
+		tenantID := SharedTenantKey(t, "mfa-life")
 
 		runner.ActAsTenantAdmin(tenantID)
 		userID := createTenantUserID(t, runner, tenantID, "mfa-user")
-		defer func() {
-			runner.Run(IAMTenantDeleteCommand(tenantID))
-		}()
 
 		// Step 1: Check initial MFA status (should not be enabled)
 		statusCmd := IAMMFAStatusCommand(tenantID, userID)
 		statusStdout, statusStderr, statusErr := runner.Run(statusCmd)
 		if runner.IsSkipped(statusCmd) {
+			return
+		}
+		if refusedAsUnmappedOnMCP(t, runner, statusErr, statusStdout+statusStderr) {
 			return
 		}
 		skipIfNoMFAService(t, statusErr, statusStdout+statusStderr)
@@ -556,6 +563,10 @@ func extractEnrollmentID(stdout string) string {
 	return ""
 }
 
+// The MFA tools carry no MCP permission registration on purpose
+// (pkg/api/mcp/authz_qrdb_unmapped.go), so each test first asserts that MCP
+// refuses its first MFA command and ends there on MCP.
+//
 // skipIfNoMFAService skips the test when the node does not serve the gRPC
 // MFAService: pkg/server registers it only on nodes with an MFA manager, and
 // the integration node has none, so gRPC/unix answer UNIMPLEMENTED. Any other

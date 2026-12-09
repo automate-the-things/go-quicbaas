@@ -142,10 +142,11 @@
 #   - No `schedule:` trigger and no soak job. No workflow here schedules
 #     itself (owner ruling 2026-10-11, test/buildgates): the nightly full
 #     tier is a workflow_dispatch on main and nightly.yml. Soak loops the
-#     integration suite, which does not gate yet (below), so it waits for it.
-#   - The integration job runs on every non-docs pull request as before and
-#     is not in CI Gate until row #1700 closes (CA m787); it then takes the
-#     template's full-tier `if:` and a `full` check line.
+#     integration suite and is not part of this workflow.
+#   - The integration job runs on every non-docs pull request as package
+#     shards (test/integration/shard_packages.sh), each on its own compose
+#     stack within its own limit, and gates: CI Gate needs every shard and
+#     checks it as `code`.
 #   - The integration image keeps its per-run name (IT_IMAGE) with no lease,
 #     no content hash and no Alpine index sum (v1.23, v1.25, v1.29): every
 #     job runs on a single-use runner (a hosted VM),
@@ -2226,21 +2227,32 @@ jobs:
   # stack is named per run under the repo's prefix, the job reaps stale stacks
   # first (v1.18) and keeps its own teardown last under `if: always()`.
   integration:
-    name: Integration [integration image]
+    name: Integration [integration image] (${{ matrix.shard }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     # CUSTOMIZE (go-quicbaas): the suite runs on every non-docs pull request
-    # and does not gate yet (row #1700, header note). v1.26: never on a
-    # draft; v1.30: only on the guard's `run`. When it gates, it takes the
-    # template's full-tier `if:` and a `full` check line in CI Gate.
-    timeout-minutes: 120      # CUSTOMIZE
+    # as package shards (test/integration/shard_packages.sh), each on its own
+    # compose stack within its own limit, and gates: CI Gate needs every
+    # shard and checks the job as `code`. v1.26: never on a draft; v1.30:
+    # only on the guard's `run`.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {shard: cli, minutes: 90}
+          - {shard: iam, minutes: 60}
+          - {shard: core, minutes: 90}
+          - {shard: rest, minutes: 90}
+    # CUSTOMIZE: setup takes about 17 minutes, plus the shard's per-package
+    # limits in test/integration/run_packages.sh.
+    timeout-minutes: ${{ matrix.minutes }}
     needs: preflight   # v1.34
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       # the GPU runner's and the big-disk hosts' 8g sidecar cap (#2200); no cap only on a GitHub-hosted runner (the preflight runner_docker output is "ubuntu-latest").
       IN_IMAGE_MEMORY: ${{ (github.server_url != 'https://github.com' || needs.preflight.outputs.runner_docker != '"ubuntu-latest"') && '8g' || 'none' }}
-      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}
-      IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}
+      IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+      IT_IMAGE: ${{ github.event.repository.name }}-ci-it:${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
       # No credential reaches a job. A runner that injects a git credential
       # through GIT_CONFIG_* stops the job here, before any later step can
@@ -2299,7 +2311,7 @@ jobs:
           : > "$RUNNER_TEMP/gomodauth.env"
 
       - name: make integration-test (integration image)
-        run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS"
+        run: make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" GO_BUILD_TAGS="$GO_BUILD_TAGS" QUICBAAS_TEST_SHARD="${{ matrix.shard }}"
 
       # go-quicbaas (#2034): a server-side failure reaches the suite only as an
       # opaque 500 or a timeout, and the target's 200-line tail of every
@@ -2318,7 +2330,11 @@ jobs:
         if: always()
         run: |
           rm -f "$RUNNER_TEMP/gomodauth.env"
-          IT_IMAGE="$IT_IMAGE" docker compose -f build/docker/devcontainer/compose.yaml -p "$IT_PROJECT" down --volumes || true
+          # go-quicbaas: the stack is the integration compose file's, so its
+          # teardown names that file; the devcontainer file took the
+          # containers down but left every named volume of a cancelled run.
+          make cluster-down-integration IT_PROJECT="$IT_PROJECT" IT_IMAGE="$IT_IMAGE" ||
+            echo "integration: stack teardown failed"
           docker image rm "$IT_IMAGE" || true
 
   # CUSTOMIZE: further stages run in the image job as steps of the same
@@ -2371,10 +2387,10 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below. publish-images is outside the gate (see its comment).
-    # Integration still runs on every PR but does not gate until row #1700
-    # closes (CA m787). Restore it then in needs and as a full check line,
-    # and drop it from nonGatingJobs in test/buildgates/ci_gate_test.go.
-    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates]
+    # Integration runs as package shards (test/integration/shard_packages.sh)
+    # and gates: CI Gate needs every shard and checks the job as `code`; over
+    # the matrix, needs.integration.result is failure if any shard fails.
+    needs: [preflight, lint, image, unit, coverage, unit-passes, lint-gates, integration]
     steps:
       - name: Fail closed on any non-success
         env:
@@ -2443,4 +2459,5 @@ jobs:
           check coverage    "${{ needs.coverage.result }}" code
           check unit-passes "${{ needs.unit-passes.result }}" code
           check lint-gates  "${{ needs.lint-gates.result }}" scoped
+          check integration "${{ needs.integration.result }}" code
           exit $BAD

@@ -172,3 +172,13 @@ func AdminTarget(ctx context.Context, op, requested string) (context.Context, st
 	}
 	return ContextForTarget(ctx, op, requested)
 }
+
+// DataTarget resolves the tenant a read of a tenant's own data (its users and
+// their records) names. The system principal manages tenants, it does not read
+// their data: unlike AdminTarget, a system-tenant caller that names another
+// tenant is refused with CrossTenantError. Every caller otherwise resolves
+// exactly as ContextForTarget does: a tenant caller names only itself and an
+// unbound context is refused.
+func DataTarget(ctx context.Context, op, requested string) (context.Context, string, error) {
+	return ContextForTarget(ctx, op, requested)
+}
