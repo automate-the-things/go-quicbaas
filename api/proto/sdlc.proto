@@ -305,6 +305,12 @@ message ProjectBinding {
     // standard profile, or "ai-native". A bind replaces the whole record, so
     // a transport that did not carry it would drop the profile on a rebind.
     string profile                    = 22;
+
+    // open_pr_cap is the repository's cap on open non-draft pull requests
+    // (SF-TR-02); at the cap a new pull request stays draft. Required and
+    // positive, with no default. A bind replaces the whole record, so every
+    // transport carries it.
+    int32 open_pr_cap                 = 23;
 }
 
 // PullRequest is the pull request an attempt opened.
