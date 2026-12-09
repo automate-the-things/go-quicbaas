@@ -44,6 +44,9 @@ func isSystemAdminCommand(args []string) bool {
 	if len(args) < 2 {
 		return false
 	}
+	if isTenantDataRead(args) {
+		return false
+	}
 	return systemAdminCommands[args[0]+" "+args[1]]
 }
 
