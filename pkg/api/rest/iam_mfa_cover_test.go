@@ -121,8 +121,7 @@ func mfaRequest(t *testing.T, method string, body interface{}, params map[string
 	if body != nil {
 		req.ContentLength = int64(buf.Len())
 	}
-	// The MFA verbs are self-service: the caller owns the URL account.
-	return asAccountOwner(withChiParams(req, params))
+	return withChiParams(req, params)
 }
 
 func TestMFA_FullFlow(t *testing.T) {

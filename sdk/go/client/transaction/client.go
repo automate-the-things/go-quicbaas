@@ -120,8 +120,7 @@ type TxnOpType int
 const (
 	// TxnOpPut creates or updates a key.
 	TxnOpPut TxnOpType = iota
-	// TxnOpGet names a read. A transaction refuses it with invalid input;
-	// read a key with the KV client's Get instead.
+	// TxnOpGet retrieves a key value.
 	TxnOpGet
 	// TxnOpDelete deletes a key.
 	TxnOpDelete

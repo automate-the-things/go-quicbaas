@@ -847,7 +847,6 @@ func TestGetIAMService_NilIAMService(t *testing.T) {
 
 func TestExecuteIAMTool_Routes(t *testing.T) {
 	reg := newIAMTestRegistry(&mockIAMService{})
-	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 	ctx := tenantctx.WithTenant(context.Background(), "t1")
 
 	policyMap := map[string]interface{}{"name": "test-policy", "spec_yaml": "rules: []"}
@@ -938,13 +937,7 @@ func TestExecuteIAMTool_Routes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			callCtx := ctx
-			if _, ok := tt.args["roles"]; ok {
-				// A user write carrying roles needs an authenticated caller
-				// holding roles:assign (#2068).
-				callCtx = withCaller(ctx)
-			}
-			result, err := reg.executeIAMTool(callCtx, tt.toolName, tt.args)
+			result, err := reg.executeIAMTool(ctx, tt.toolName, tt.args)
 			require.NoError(t, err)
 			require.NotNil(t, result)
 		})
@@ -1713,8 +1706,7 @@ func TestExecuteIAMUserCreate_RolesForwarded(t *testing.T) {
 		"roles":     []interface{}{"role-a", "role-b"},
 	}
 
-	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
-	result, err := reg.executeIAMUserCreate(callerContext(), args)
+	result, err := reg.executeIAMUserCreate(context.Background(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, captured)
@@ -1738,8 +1730,7 @@ func TestExecuteIAMUserCreate_UnknownRoleError(t *testing.T) {
 		"roles":     []interface{}{"no-such-role"},
 	}
 
-	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
-	result, err := reg.executeIAMUserCreate(callerContext(), args)
+	result, err := reg.executeIAMUserCreate(context.Background(), args)
 	require.Error(t, err)
 	assert.Nil(t, result)
 	assert.True(t, dberrors.IsNotFound(err), "expected typed not-found, got %T: %v", err, err)
@@ -1760,8 +1751,6 @@ func TestExecuteIAMUserCreate_AttributesForwarded(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
-	// Attributes are a role assignment, so the caller holds roles:assign.
-	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
 	args := map[string]interface{}{
 		"tenant_id":  "t1",
@@ -1770,7 +1759,7 @@ func TestExecuteIAMUserCreate_AttributesForwarded(t *testing.T) {
 		"attributes": map[string]interface{}{"department": "engineering"},
 	}
 
-	result, err := reg.executeIAMUserCreate(callerContext(), args)
+	result, err := reg.executeIAMUserCreate(context.Background(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, captured)
@@ -1834,8 +1823,6 @@ func TestExecuteIAMUserUpdate_AttributesReachTheServiceInTheStoreShape(t *testin
 		},
 	}
 	reg := newIAMTestRegistry(mock)
-	// Attributes are a role assignment, so the caller holds roles:assign.
-	reg.SetRoleAssignmentAuthorizer(resolveTo(&rolesAssignAuthorizer{allow: true}))
 
 	args := map[string]interface{}{
 		"tenant_id":  "t1",
@@ -1843,7 +1830,7 @@ func TestExecuteIAMUserUpdate_AttributesReachTheServiceInTheStoreShape(t *testin
 		"attributes": map[string]interface{}{"clearance": "public"},
 	}
 
-	result, err := reg.executeIAMUserUpdate(callerContext(), args)
+	result, err := reg.executeIAMUserUpdate(context.Background(), args)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 

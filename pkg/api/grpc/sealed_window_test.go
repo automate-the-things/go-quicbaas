@@ -82,7 +82,7 @@ func newSealedAuthzChain(
 	bypass := sealedwindow.NewAuthBypass(probe, operational, sink)
 	return &sealedAuthzChain{
 		sealed: qrdbsdk.SealedWindowUnaryInterceptor(probe, sealedwindow.GRPCFullMethodAllowlist()),
-		authz:  UnaryAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{})),
+		authz:  UnaryAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass)),
 	}
 }
 
@@ -356,7 +356,7 @@ func TestStreamAuthorizationInterceptor_SealedWindowBypass(t *testing.T) {
 	sink := &grpcRecordingSink{}
 	bypass := sealedwindow.NewAuthBypass(probe, &grpcCeremonyStateProbe{}, sink)
 	authorizer := &countingAuthorizer{}
-	interceptor := StreamAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass), WithRBACAuthorizer(allowRBAC{}))
+	interceptor := StreamAuthorizationInterceptor(authorizer, WithSealedWindowAuthBypass(bypass))
 
 	served := false
 	err := interceptor(nil, &dummyStream{ctx: context.Background()},
@@ -383,7 +383,7 @@ func TestStreamAuthorizationInterceptor_SealedWindowBypass(t *testing.T) {
 // fail-closed posture byte-for-byte (nil predicate never bypasses).
 func TestUnaryAuthorizationInterceptor_NoBypassOption(t *testing.T) {
 	authorizer := &countingAuthorizer{}
-	interceptor := UnaryAuthorizationInterceptor(authorizer, WithRBACAuthorizer(allowRBAC{}))
+	interceptor := UnaryAuthorizationInterceptor(authorizer)
 
 	_, err := interceptor(context.Background(), nil,
 		&grpc.UnaryServerInfo{FullMethod: "/qrdb.v1.QRDBService/BarrierUnseal"},

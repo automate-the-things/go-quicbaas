@@ -669,7 +669,7 @@ func TestIAMHandler_DeleteUser_Success(t *testing.T) {
 }
 
 func TestIAMHandler_AssignRole_Success(t *testing.T) {
-	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -681,7 +681,6 @@ func TestIAMHandler_AssignRole_Success(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant1/users/user1/roles", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11"})
-	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.AssignRole(w, req)
@@ -690,7 +689,7 @@ func TestIAMHandler_AssignRole_Success(t *testing.T) {
 }
 
 func TestIAMHandler_RevokeRole_Success(t *testing.T) {
-	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	_, _, memStorage, handler, cleanup := setupIAMTestServer(t)
 	defer cleanup()
 
 	ctx := context.Background()
@@ -700,7 +699,6 @@ func TestIAMHandler_RevokeRole_Success(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodDelete, "/api/v1/tenants/tenant1/users/user1/roles/admin", nil)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1", "user_id": "11", "role": "admin"})
-	req = withRoleAssignCaller(server, req)
 	w := httptest.NewRecorder()
 
 	handler.RevokeRole(w, req)
@@ -886,7 +884,6 @@ func TestIAMHandler_CreateUser_WithRoles(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
-	req = asRoleAssigner(handler, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateUser(w, req)
@@ -917,7 +914,6 @@ func TestIAMHandler_CreateUser_UnknownRole_NotFoundNoUser(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req = withRoleAssignCaller(server, req)
 	req = withChiParams(req, map[string]string{"tenant_id": "tenant1"})
-	req = asRoleAssigner(handler, req)
 	w := httptest.NewRecorder()
 
 	handler.CreateUser(w, req)

@@ -60,23 +60,22 @@ var iamRESTParityGrants = map[string]methodPermission{
 	// POST /api/v1/admin/impersonation/start
 	"/quicbaas.iam.v1.IAMService/StartImpersonation": {"users", "update"},
 	// POST .../users/{user_id}/gdpr/consent
-	"/quicbaas.iam.v1.IAMService/GrantConsent": {"users", "update"},
+	"/quicbaas.iam.v1.IAMService/GrantConsent": {"tenants", "create"},
 	// PUT .../users/{user_id}/gdpr/consent/{purpose}/withdraw
-	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"users", "update"},
+	"/quicbaas.iam.v1.IAMService/WithdrawConsent": {"tenants", "create"},
 	// GET .../users/{user_id}/gdpr/consent/{purpose}
-	"/quicbaas.iam.v1.IAMService/GetConsent": {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/GetConsent": {"tenants", "read"},
 	// GET .../users/{user_id}/gdpr/consents
-	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"users", "read"},
+	"/quicbaas.iam.v1.IAMService/ListUserConsents": {"tenants", "read"},
 	// POST .../users/{user_id}/gdpr/export takes tenants:create on REST, but
 	// RequestExport is a deliberate exception: it stays unmapped on gRPC
 	// because the request starts export generation in the background with
 	// no further check (TestIAMGRPCErasureVerbsStayUnmapped).
 	// POST .../users/{user_id}/gdpr/deletion
-	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"users", "delete"},
-	// PUT .../users/{user_id}; a request naming roles also takes roles:assign
-	// and roles:unassign, attributes roles:assign, a lifecycle write
-	// users:enable or users:disable.
-	"/quicbaas.iam.v1.IAMService/UpdateUser": {"users", "update"},
+	"/quicbaas.iam.v1.IAMService/RequestDeletion": {"tenants", "create"},
+	// PUT .../users/{user_id}; a request naming roles or attributes also
+	// takes roles:assign, a lifecycle write users:enable or users:disable.
+	"/quicbaas.iam.v1.IAMService/UpdateUser": {"tenants", "create"},
 }
 
 func TestIAMRESTParityGRPCResourceAndAction(t *testing.T) {
@@ -116,7 +115,7 @@ func TestIAMGRPCRequestExportRefusedForTenantsCreate(t *testing.T) {
 		called = true
 		return "ok", nil
 	}
-	_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
+	_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
 		&grpc.UnaryServerInfo{FullMethod: method}, handler)
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
@@ -169,7 +168,7 @@ func TestIAMGRPCTenantUncheckedVerbsStayRefused(t *testing.T) {
 				called = true
 				return "ok", nil
 			}
-			_, err := UnaryAuthorizationInterceptor(authz, WithRBACAuthorizer(allowRBAC{}))(ctxWithBearer("tok"), nil,
+			_, err := UnaryAuthorizationInterceptor(authz)(ctxWithBearer("tok"), nil,
 				&grpc.UnaryServerInfo{FullMethod: method}, handler)
 			require.Error(t, err)
 			assert.Equal(t, codes.PermissionDenied, status.Code(err))

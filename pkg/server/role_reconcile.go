@@ -73,7 +73,7 @@ func (s *Server) reconcileTenantBuiltInRoles(ctx context.Context, roles builtInR
 		if err != nil {
 			return &RoleReconcileError{TenantID: tenantID, Cause: err}
 		}
-		if !iam.RoleReconcileChanged(report) {
+		if !report.Changed() {
 			continue
 		}
 		for _, r := range report.Roles {

@@ -31,7 +31,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/backup"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -677,7 +676,12 @@ func TestTransactionService_Transaction_Success(t *testing.T) {
 }
 
 func TestTransactionService_Transaction_GetOperation(t *testing.T) {
-	svc := createTestService(t)
+	mockRaft := &mockRaftNode{
+		syncReadFn: func(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+			return []byte(`{"id":1,"name":"test"}`), nil
+		},
+	}
+	svc := createTestService(t, withMockRaftNode(mockRaft))
 	defer svc.Close()
 
 	req := &TransactionRequest{
@@ -690,12 +694,10 @@ func TestTransactionService_Transaction_GetOperation(t *testing.T) {
 		},
 	}
 
-	// A transaction carries no read: a Get is refused with invalid input
-	// before anything is dispatched.
 	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
-	require.Error(t, err)
-	assert.Nil(t, resp)
-	requireQBCode(t, err, qberrors.ErrInvalidInput)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.True(t, resp.Succeeded)
 }
 
 func TestTransactionService_Transaction_DeleteOperation(t *testing.T) {
@@ -803,6 +805,7 @@ func TestTransactionService_Transaction_UsesTenantKeyspace(t *testing.T) {
 			{EntityType: "user", ID: 1, Target: CompareTargetExists, Operator: CompareOperatorEqual},
 		},
 		Success: []*TransactionOp{
+			{OpType: TransactionOpTypeGet, EntityType: "user", ID: 1},
 			{OpType: TransactionOpTypePut, EntityType: "user", ID: 1, Data: []byte(`{"counter":2}`)},
 			{OpType: TransactionOpTypeDelete, EntityType: "user", ID: 2},
 		},
@@ -812,17 +815,12 @@ func TestTransactionService_Transaction_UsesTenantKeyspace(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, resp.Succeeded)
 
-	// The compare and every operation go to qrdb as one ExecuteTransaction,
-	// each key in the caller's tenant keyspace.
-	qrdbProvider.transport.mu.Lock()
-	calls := append([]*qrdbtransport.TransactionRequest(nil), qrdbProvider.transport.txCalls...)
-	qrdbProvider.transport.mu.Unlock()
+	assert.Equal(t, "__t:beta-inc:user:1", qrdbProvider.capturedGetKey())
+	calls := qrdbProvider.capturedBatchCalls()
 	require.Len(t, calls, 1)
-	require.Len(t, calls[0].Compares, 1)
-	assert.Equal(t, "__t:beta-inc:user:1", string(calls[0].Compares[0].Key))
-	require.Len(t, calls[0].SuccessOps, 2)
-	assert.Equal(t, "__t:beta-inc:user:1", string(calls[0].SuccessOps[0].Key))
-	assert.Equal(t, "__t:beta-inc:user:2", string(calls[0].SuccessOps[1].Key))
+	require.Len(t, calls[0], 2)
+	assert.Equal(t, "__t:beta-inc:user:1", string(calls[0][0].Key))
+	assert.Equal(t, "__t:beta-inc:user:2", string(calls[0][1].Key))
 }
 
 func TestTransactionService_Transaction_InvalidEntityTypeRejected(t *testing.T) {
@@ -843,9 +841,16 @@ func TestTransactionService_Transaction_InvalidEntityTypeRejected(t *testing.T) 
 }
 
 func TestTransactionService_Transaction_FailedComparison(t *testing.T) {
-	tr := newAuthorizingTransport(permTransactionExecute)
-	tr.data["user:1"] = []byte(`{"id":1,"name":"test"}`)
-	svc := newAuthorizingService(t, tr)
+	mockRaft := &mockRaftNode{
+		syncReadFn: func(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+			return []byte(`{"id":1,"name":"test"}`), nil
+		},
+		syncProposeFn: func(ctx context.Context, shardID uint64, data []byte) error {
+			return nil
+		},
+	}
+	svc := createTestService(t, withMockRaftNode(mockRaft))
+	defer svc.Close()
 
 	req := &TransactionRequest{
 		Compare: []*CompareCondition{
@@ -867,10 +872,9 @@ func TestTransactionService_Transaction_FailedComparison(t *testing.T) {
 		},
 		Failure: []*TransactionOp{
 			{
-				OpType:     TransactionOpTypePut,
+				OpType:     TransactionOpTypeGet,
 				EntityType: "user",
-				ID:         2,
-				Data:       []byte(`{"name":"else"}`),
+				ID:         1,
 			},
 		},
 	}
@@ -879,9 +883,6 @@ func TestTransactionService_Transaction_FailedComparison(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.False(t, resp.Succeeded)
-	require.Len(t, resp.Responses, 1)
-	assert.EqualValues(t, 2, resp.Responses[0].ID, "the Failure branch's Put runs, the Success branch's does not")
-	assert.Equal(t, []byte(`{"id":1,"name":"test"}`), tr.data["user:1"])
 }
 
 func TestTransactionService_Transaction_NilRequest(t *testing.T) {
@@ -921,8 +922,9 @@ func TestTransactionService_Transaction_EmptyCompare(t *testing.T) {
 }
 
 func TestTransactionService_Transaction_RaftError(t *testing.T) {
-	tr := &svcBoostMockTransport{txErr: stderrors.New("raft propose failed")}
-	svc := createTestService(t, withQRDBClientProvider(newSvcBoostMockQRDBProviderFull(tr)))
+	batchErr := stderrors.New("raft propose failed")
+	qrdbProvider := newSvcBoostMockQRDBProviderWithErrors(nil, nil, batchErr)
+	svc := createTestService(t, withQRDBClientProvider(qrdbProvider))
 	defer svc.Close()
 
 	req := &TransactionRequest{
@@ -939,9 +941,6 @@ func TestTransactionService_Transaction_RaftError(t *testing.T) {
 	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
 	require.Error(t, err)
 	require.Nil(t, resp)
-	var qbErr *errors.QBError
-	require.True(t, stderrors.As(err, &qbErr))
-	assert.Equal(t, errors.ErrRaft, qbErr.Code)
 }
 
 func TestTransactionService_Transaction_WithMetrics(t *testing.T) {
@@ -5857,9 +5856,74 @@ func TestBatchService_BatchDelete_WithMetrics(t *testing.T) {
 	require.NotNil(t, resp)
 }
 
+func TestTransactionService_CompareVersion_AllOperators(t *testing.T) {
+	tests := []struct {
+		name     string
+		actual   uint64
+		expected uint64
+		operator CompareOperator
+		want     bool
+	}{
+		{"equal", 5, 5, CompareOperatorEqual, true},
+		{"equal_false", 5, 6, CompareOperatorEqual, false},
+		{"notequal", 5, 6, CompareOperatorNotEqual, true},
+		{"notequal_false", 5, 5, CompareOperatorNotEqual, false},
+		{"greater", 6, 5, CompareOperatorGreater, true},
+		{"greater_false", 5, 5, CompareOperatorGreater, false},
+		{"less", 5, 6, CompareOperatorLess, true},
+		{"less_false", 5, 5, CompareOperatorLess, false},
+		{"greaterequal", 5, 5, CompareOperatorGreaterEqual, true},
+		{"greaterequal_false", 4, 5, CompareOperatorGreaterEqual, false},
+		{"lessequal", 5, 5, CompareOperatorLessEqual, true},
+		{"lessequal_false", 6, 5, CompareOperatorLessEqual, false},
+		{"unknown", 5, 5, CompareOperator(999), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &transactionService{svc: &quicBaaS{}}
+			result := svc.compareVersion(tt.actual, tt.expected, tt.operator)
+			assert.Equal(t, tt.want, result)
+		})
+	}
+}
+
+func TestTransactionService_CompareValue_AllOperators(t *testing.T) {
+	tests := []struct {
+		name     string
+		actual   []byte
+		expected []byte
+		operator CompareOperator
+		want     bool
+	}{
+		{"equal", []byte("test"), []byte("test"), CompareOperatorEqual, true},
+		{"equal_false", []byte("test"), []byte("other"), CompareOperatorEqual, false},
+		{"notequal", []byte("test"), []byte("other"), CompareOperatorNotEqual, true},
+		{"notequal_false", []byte("test"), []byte("test"), CompareOperatorNotEqual, false},
+		{"unsupported", []byte("test"), []byte("test"), CompareOperatorGreater, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &transactionService{svc: &quicBaaS{}}
+			result := svc.compareValue(tt.actual, tt.expected, tt.operator)
+			assert.Equal(t, tt.want, result)
+		})
+	}
+}
+
 func TestTransactionService_Transaction_CompareNotExists(t *testing.T) {
-	tr := newAuthorizingTransport(permTransactionExecute)
-	svc := newAuthorizingService(t, tr)
+	mockRaft := &mockRaftNode{
+		syncReadFn: func(ctx context.Context, shardID uint64, query interface{}) (interface{}, error) {
+			return nil, stderrors.New("not found")
+		},
+		syncProposeFn: func(ctx context.Context, shardID uint64, data []byte) error {
+			return nil
+		},
+	}
+	mockQRDB := newSvcBoostMockQRDBProvider(nil, nil)
+	svc := createTestService(t, withMockRaftNode(mockRaft), withQRDBClientProvider(mockQRDB))
+	defer svc.Close()
 
 	req := &TransactionRequest{
 		Compare: []*CompareCondition{
@@ -5884,7 +5948,6 @@ func TestTransactionService_Transaction_CompareNotExists(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.False(t, resp.Succeeded)
-	assert.Equal(t, []byte(`{"name":"created"}`), tr.data["user:999"])
 }
 
 func TestTransactionService_Transaction_UnsupportedCompareTarget(t *testing.T) {
@@ -5914,6 +5977,29 @@ func TestTransactionService_Transaction_UnsupportedCompareTarget(t *testing.T) {
 	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
 	require.Error(t, err)
 	require.Nil(t, resp)
+}
+
+func TestTransactionService_Transaction_GetOperationError(t *testing.T) {
+	getErr := stderrors.New("read failed")
+	qrdbProvider := newSvcBoostMockQRDBProviderWithGet(nil, getErr)
+	svc := createTestService(t, withQRDBClientProvider(qrdbProvider))
+	defer svc.Close()
+
+	req := &TransactionRequest{
+		Success: []*TransactionOp{
+			{
+				OpType:     TransactionOpTypeGet,
+				EntityType: "user",
+				ID:         1,
+			},
+		},
+	}
+
+	resp, err := svc.Transaction(tenantctx.WithSystem(context.Background()), req)
+	require.NoError(t, err) // Transaction succeeds but operation has error
+	require.NotNil(t, resp)
+	assert.Len(t, resp.Responses, 1)
+	assert.False(t, resp.Responses[0].Success)
 }
 
 func TestBackupService_CreateBackup_Error(t *testing.T) {

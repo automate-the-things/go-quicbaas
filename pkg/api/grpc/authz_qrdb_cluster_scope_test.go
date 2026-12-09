@@ -46,7 +46,7 @@ const qrdbClusterPeersMethod = "/qrdb.v1.QRDBService/Peers"
 
 func callThroughInterceptor(t *testing.T, tenantID, method string) (bool, error) {
 	t.Helper()
-	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: tenantID}, WithRBACAuthorizer(allowRBAC{}))
+	interceptor := UnaryAuthorizationInterceptor(&tenantTokenAuthorizer{token: "good", tenantID: tenantID})
 	called := false
 	_, err := interceptor(ctxWithBearer("good"), nil,
 		&grpc.UnaryServerInfo{FullMethod: method},
