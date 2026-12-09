@@ -108,6 +108,14 @@ func (h *kmsRESTHandler) handleRequest(ctx context.Context, method string, req i
 		return h.handleDeleteKeyRotationPolicy(ctx, req)
 	case "BackendStatus":
 		return h.handleBackendStatus(ctx, req)
+	case "SetKeySafety":
+		return h.handleSetKeySafety(ctx, req)
+	case "ClearKeySafety":
+		return h.handleClearKeySafety(ctx, req)
+	case "Encrypt":
+		return h.handleEncrypt(ctx, req)
+	case "Decrypt":
+		return h.handleDecrypt(ctx, req)
 	default:
 		return h.transport.requestWithRetry(ctx, kmsServicePrefix, method, req)
 	}
@@ -926,6 +934,144 @@ func (h *kmsRESTHandler) handleBackendStatus(ctx context.Context, _ interface{})
 		Status:       wire.Status,
 		Capabilities: wire.Capabilities,
 		Timestamp:    time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// kmsSafetyConfigWire is the REST shape of a key's AEAD safety limits.
+type kmsSafetyConfigWire struct {
+	MaxOperations     uint64 `json:"max_operations,omitempty"`
+	MaxBytes          uint64 `json:"max_bytes,omitempty"`
+	WarningPercent    int    `json:"warning_percent,omitempty"`
+	AutoRotatePercent int    `json:"auto_rotate_percent,omitempty"`
+}
+
+// kmsSetKeySafetyWire is the REST reply of PUT /api/v1/kms/keys/{name}/safety.
+type kmsSetKeySafetyWire struct {
+	KeyID     string               `json:"key_id"`
+	Config    *kmsSafetyConfigWire `json:"config"`
+	Timestamp int64                `json:"timestamp"`
+}
+
+// kmsClearKeySafetyWire is the REST reply of DELETE /api/v1/kms/keys/{name}/safety.
+type kmsClearKeySafetyWire struct {
+	KeyID     string `json:"key_id"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+// kmsEncryptWire is the REST reply of POST /api/v1/kms/encrypt/{name}.
+type kmsEncryptWire struct {
+	KeyID      string `json:"key_id"`
+	KeyVersion uint64 `json:"key_version"`
+	Ciphertext []byte `json:"ciphertext"`
+	Nonce      []byte `json:"nonce,omitempty"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// kmsDecryptWire is the REST reply of POST /api/v1/kms/decrypt/{name}.
+type kmsDecryptWire struct {
+	KeyID      string `json:"key_id"`
+	KeyVersion uint64 `json:"key_version"`
+	Plaintext  []byte `json:"plaintext"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+// handleSetKeySafety sets a key's safety limits through PUT
+// /api/v1/kms/keys/{name}/safety; the key ID travels in the path.
+func (h *kmsRESTHandler) handleSetKeySafety(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.SetKeySafetyRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.SetKeySafety", "expected *service.SetKeySafetyRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.SetKeySafety", "key ID is required")
+	}
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(r.KeyID) + "/safety"
+	var wire kmsSetKeySafetyWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPut, endpoint, r, &wire); err != nil {
+		return nil, err
+	}
+	resp := &service.SetKeySafetyResponse{
+		KeyID:     wire.KeyID,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}
+	if wire.Config != nil {
+		resp.Config.MaxOperations = wire.Config.MaxOperations
+		resp.Config.MaxBytes = wire.Config.MaxBytes
+		resp.Config.WarningPercent = wire.Config.WarningPercent
+		resp.Config.AutoRotatePercent = wire.Config.AutoRotatePercent
+	}
+	return resp, nil
+}
+
+// handleClearKeySafety clears a key's safety limits through DELETE
+// /api/v1/kms/keys/{name}/safety.
+func (h *kmsRESTHandler) handleClearKeySafety(ctx context.Context, req interface{}) (interface{}, error) {
+	keyID, err := kmsKeyIDFromRequest(req, "rest.kms.ClearKeySafety")
+	if err != nil {
+		return nil, err
+	}
+	endpoint := "/api/v1/kms/keys/" + url.PathEscape(keyID) + "/safety"
+	var wire kmsClearKeySafetyWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodDelete, endpoint, nil, &wire); err != nil {
+		return nil, err
+	}
+	return &service.ClearKeySafetyResponse{
+		KeyID:     wire.KeyID,
+		Timestamp: time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleEncrypt encrypts through POST /api/v1/kms/encrypt/{name}.
+func (h *kmsRESTHandler) handleEncrypt(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.EncryptRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.Encrypt", "expected *service.EncryptRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.Encrypt", "key ID is required")
+	}
+	body := struct {
+		Plaintext []byte `json:"plaintext"`
+		Context   []byte `json:"context,omitempty"`
+	}{Plaintext: r.Plaintext, Context: r.Context}
+	endpoint := "/api/v1/kms/encrypt/" + url.PathEscape(r.KeyID)
+	var wire kmsEncryptWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &wire); err != nil {
+		return nil, err
+	}
+	return &service.EncryptResponse{
+		KeyID:      wire.KeyID,
+		KeyVersion: wire.KeyVersion,
+		Ciphertext: wire.Ciphertext,
+		Nonce:      wire.Nonce,
+		Timestamp:  time.Unix(wire.Timestamp, 0).UTC(),
+	}, nil
+}
+
+// handleDecrypt decrypts through POST /api/v1/kms/decrypt/{name}.
+func (h *kmsRESTHandler) handleDecrypt(ctx context.Context, req interface{}) (interface{}, error) {
+	r, ok := req.(*service.DecryptRequest)
+	if !ok || r == nil {
+		return nil, errors.NewInvalidInput("rest.kms.Decrypt", "expected *service.DecryptRequest")
+	}
+	if r.KeyID == "" {
+		return nil, errors.NewInvalidInput("rest.kms.Decrypt", "key ID is required")
+	}
+	body := struct {
+		Ciphertext []byte `json:"ciphertext"`
+		Context    []byte `json:"context,omitempty"`
+		KeyVersion uint64 `json:"key_version,omitempty"`
+	}{Ciphertext: r.Ciphertext, Context: r.Context, KeyVersion: r.KeyVersion}
+	endpoint := "/api/v1/kms/decrypt/" + url.PathEscape(r.KeyID)
+	var wire kmsDecryptWire
+	if err := h.transport.doJSONRequest(ctx, http.MethodPost, endpoint, body, &wire); err != nil {
+		return nil, err
+	}
+	return &service.DecryptResponse{
+		KeyID:      wire.KeyID,
+		KeyVersion: wire.KeyVersion,
+		Plaintext:  wire.Plaintext,
+		Timestamp:  time.Unix(wire.Timestamp, 0).UTC(),
 	}, nil
 }
 
