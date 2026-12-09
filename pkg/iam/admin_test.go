@@ -26,6 +26,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // ctxWithActor binds an authenticated principal into ctx exactly as the
@@ -35,7 +36,7 @@ import (
 // authenticate the caller it means to act as.
 func ctxWithActor(userID uint64) context.Context {
 	login := fmt.Sprintf("admin-%d", userID)
-	return auth.SubjectIntoContext(context.Background(), interfaces.Subject{
+	return auth.SubjectIntoContext(tenantctx.WithSystem(context.Background()), interfaces.Subject{
 		ID:            login,
 		Username:      login,
 		UserID:        userID,
@@ -233,7 +234,7 @@ func TestNewAdminManager(t *testing.T) {
 
 // TestAdminManager_CreateAssignment tests creating admin assignments.
 func TestAdminManager_CreateAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	now := time.Now().UTC()
 	futureTime := now.Add(24 * time.Hour)
 
@@ -425,7 +426,7 @@ func TestAdminManager_CreateAssignment(t *testing.T) {
 
 // TestAdminManager_GetAssignment tests retrieving admin assignments.
 func TestAdminManager_GetAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create a test assignment
@@ -493,7 +494,7 @@ func TestAdminManager_GetAssignment(t *testing.T) {
 
 // TestAdminManager_UpdateAssignment tests updating admin assignments.
 func TestAdminManager_UpdateAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	// Create a test assignment
@@ -668,7 +669,7 @@ func TestAdminManager_UpdateAssignment(t *testing.T) {
 
 // TestAdminManager_DeleteAssignment tests deleting admin assignments.
 func TestAdminManager_DeleteAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 
 	tests := []struct {
 		name        string
@@ -743,7 +744,7 @@ func TestAdminManager_DeleteAssignment(t *testing.T) {
 
 // TestAdminManager_ListAssignments tests listing admin assignments with filters.
 func TestAdminManager_ListAssignments(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create test assignments
@@ -920,7 +921,7 @@ func TestAdminManager_ListAssignments(t *testing.T) {
 
 // TestAdminManager_CheckPermission tests permission checking with various scenarios.
 func TestAdminManager_CheckPermission(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create test assignments
@@ -1151,7 +1152,7 @@ func TestAdminManager_CheckPermission(t *testing.T) {
 
 // TestAdminManager_StartImpersonation tests starting impersonation sessions.
 func TestAdminManager_StartImpersonation(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -1330,7 +1331,7 @@ func TestAdminManager_StartImpersonation(t *testing.T) {
 
 // TestAdminManager_EndImpersonation tests ending impersonation sessions.
 func TestAdminManager_EndImpersonation(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -1441,7 +1442,7 @@ func TestAdminManager_EndImpersonation(t *testing.T) {
 
 // TestAdminManager_GetActiveImpersonations tests retrieving active impersonation sessions.
 func TestAdminManager_GetActiveImpersonations(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -1849,7 +1850,7 @@ func TestAdminAssignment_Validate(t *testing.T) {
 
 // TestMemoryAdminStorage_CreateAssignment tests creating assignments in storage.
 func TestMemoryAdminStorage_CreateAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	assignment := createTestAssignment(123, AdminRoleUserAdmin)
@@ -1913,7 +1914,7 @@ func TestMemoryAdminStorage_CreateAssignment(t *testing.T) {
 
 // TestMemoryAdminStorage_GetAssignment tests retrieving assignments from storage.
 func TestMemoryAdminStorage_GetAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	assignment := createTestAssignment(123, AdminRoleUserAdmin)
@@ -1975,7 +1976,7 @@ func TestMemoryAdminStorage_GetAssignment(t *testing.T) {
 
 // TestMemoryAdminStorage_UpdateAssignment tests updating assignments in storage.
 func TestMemoryAdminStorage_UpdateAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	assignment := createTestAssignment(123, AdminRoleUserAdmin)
@@ -2049,7 +2050,7 @@ func TestMemoryAdminStorage_UpdateAssignment(t *testing.T) {
 
 // TestMemoryAdminStorage_DeleteAssignment tests deleting assignments from storage.
 func TestMemoryAdminStorage_DeleteAssignment(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	assignment := createTestAssignment(123, AdminRoleUserAdmin)
@@ -2103,7 +2104,7 @@ func TestMemoryAdminStorage_DeleteAssignment(t *testing.T) {
 
 // TestMemoryAdminStorage_ListAssignments tests listing assignments with filters.
 func TestMemoryAdminStorage_ListAssignments(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	// Create test data
@@ -2205,7 +2206,7 @@ func TestMemoryAdminStorage_ListAssignments(t *testing.T) {
 
 // TestMemoryAdminStorage_GetUserAssignments tests getting assignments for a user.
 func TestMemoryAdminStorage_GetUserAssignments(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryAdminStorage()
 
 	// Create test data
@@ -2282,7 +2283,7 @@ func TestMemoryAdminStorage_GetUserAssignments(t *testing.T) {
 
 // TestMemoryImpersonationStorage_CreateSession tests creating impersonation sessions.
 func TestMemoryImpersonationStorage_CreateSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	now := time.Now().UTC()
@@ -2355,7 +2356,7 @@ func TestMemoryImpersonationStorage_CreateSession(t *testing.T) {
 
 // TestMemoryImpersonationStorage_GetSession tests retrieving impersonation sessions.
 func TestMemoryImpersonationStorage_GetSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	now := time.Now().UTC()
@@ -2428,7 +2429,7 @@ func TestMemoryImpersonationStorage_GetSession(t *testing.T) {
 
 // TestMemoryImpersonationStorage_EndSession tests ending impersonation sessions.
 func TestMemoryImpersonationStorage_EndSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	now := time.Now().UTC()
@@ -2498,7 +2499,7 @@ func TestMemoryImpersonationStorage_EndSession(t *testing.T) {
 
 // TestMemoryImpersonationStorage_ListActiveImpersonations tests listing active sessions.
 func TestMemoryImpersonationStorage_ListActiveImpersonations(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	now := time.Now().UTC()
@@ -2600,7 +2601,7 @@ func TestMemoryImpersonationStorage_ListActiveImpersonations(t *testing.T) {
 
 // TestMemoryImpersonationStorage_DeleteExpiredSessions tests cleanup of expired sessions.
 func TestMemoryImpersonationStorage_DeleteExpiredSessions(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	now := time.Now().UTC()
@@ -2746,7 +2747,7 @@ func TestMatchResourcePattern(t *testing.T) {
 
 // TestAdminManager_CheckPermission_ResourceScopeMatching tests resource scope matching in permission checks.
 func TestAdminManager_CheckPermission_ResourceScopeMatching(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create admin with resource scope restrictions
@@ -2812,7 +2813,7 @@ func TestAdminManager_CheckPermission_ResourceScopeMatching(t *testing.T) {
 }
 
 func TestAdminManager_RecordImpersonatedOperation(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -2936,7 +2937,7 @@ func TestAdminManager_RecordImpersonatedOperation(t *testing.T) {
 }
 
 func TestAdminManager_RecordImpersonatedOperation_EndedSession(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, _ := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -2969,7 +2970,7 @@ func TestAdminManager_RecordImpersonatedOperation_EndedSession(t *testing.T) {
 }
 
 func TestAdminManager_ImpersonationAuditLogging(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	manager, auditLogger := createTestAdminManager(t)
 
 	// Create admin with impersonation permission
@@ -3051,7 +3052,7 @@ func TestAdminManager_ImpersonationAuditLogging(t *testing.T) {
 }
 
 func TestMemoryImpersonationStorage_IncrementOperationCount(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	// Create a session
@@ -3085,7 +3086,7 @@ func TestMemoryImpersonationStorage_IncrementOperationCount(t *testing.T) {
 }
 
 func TestMemoryImpersonationStorage_IncrementOperationCount_Errors(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantctx.WithSystem(context.Background())
 	storage := NewMemoryImpersonationStorage()
 
 	t.Run("EmptyID", func(t *testing.T) {
