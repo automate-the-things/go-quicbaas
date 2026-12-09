@@ -69,7 +69,7 @@ func (r *ToolRegistry) registerTCGCATools() {
 // tcgCA returns the wired CA's TCGCAService, or the typed
 // operation-not-supported error when no CA is wired or it has no TCG verbs.
 func (r *ToolRegistry) tcgCA(op string) (xkmstransport.TCGCAService, error) {
-	ca, err := r.trustedCA(op)
+	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}

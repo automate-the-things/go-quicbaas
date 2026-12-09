@@ -670,8 +670,7 @@ func (r *ToolRegistry) registerTrustedCATools() {
 				"csr_pem":       map[string]interface{}{"type": "string", "description": "PEM-encoded PKCS#10 CSR"},
 				"profile":       map[string]interface{}{"type": "string", "description": "Certificate profile (server, client, idevid)"},
 				"validity_days": map[string]interface{}{"type": "integer", "description": "Override default validity in days"},
-<<<<<<< HEAD
-				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant to scope the operation to"},
+				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
 				// Attestation proof (go-xkms SignCSRRequest): the CA verifies
 				// it or refuses the request; it is never ignored.
 				"attestation_format": map[string]interface{}{"type": "string", "description": "Attestation format (tpm2, yubikey-piv)"},
@@ -679,9 +678,6 @@ func (r *ToolRegistry) registerTrustedCATools() {
 				"attestation_data":   map[string]interface{}{"type": "string", "description": "Base64 attestation evidence"},
 				"attestation_sig":    map[string]interface{}{"type": "string", "description": "Base64 signature over the attestation data"},
 				"attestation_nonce":  map[string]interface{}{"type": "string", "description": "Base64 freshness nonce"},
-=======
-				"tenant_id":     map[string]interface{}{"type": "string", "description": "Tenant scope; defaults to the authenticated tenant"},
->>>>>>> origin/main
 			},
 			"required": []string{"csr_pem"},
 		},
@@ -2077,41 +2073,6 @@ func (r *ToolRegistry) handleXKMSFIDO2FinishAuthentication(ctx context.Context, 
 // CA Tool Handlers
 // =============================================================================
 
-<<<<<<< HEAD
-// trustedCAGate is the readiness check of the xkms.ca.* tools. A wired CA
-// is its own handle, as on the REST /api/v1/xkms/ca/* routes, so the global
-// xkms service gate applies only when none is wired.
-func (r *ToolRegistry) trustedCAGate() error {
-	if r.caSvc != nil {
-		return nil
-	}
-	return ensureXKMSInitialized()
-}
-
-// trustedCA returns the go-xkms CA the xkms.ca.* tools serve, or the typed
-// "operation not supported" error when the server wired none (#1330).
-func (r *ToolRegistry) trustedCA(op string) (transport.CAService, error) {
-	if err := r.trustedCAGate(); err != nil {
-		return nil, err
-	}
-	if r.caSvc == nil {
-		return nil, &XKMSOperationError{Operation: op, Cause: xkmssdk.ServiceErrOperationNotSupported}
-	}
-	return r.caSvc, nil
-}
-
-// handleTrustedCAGetBundle retrieves the CA certificate bundle.
-func (r *ToolRegistry) handleTrustedCAGetBundle(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	ca, err := r.trustedCA("ca.getBundle")
-	if err != nil {
-		return nil, err
-	}
-	return ca.GetCABundle(ctx, &transport.GetCABundleRequest{
-		StoreType: getString(args, "store_type"),
-		Algorithm: getString(args, "algorithm"),
-		TenantID:  getString(args, "tenant_id"),
-	})
-=======
 // caService resolves the xkms CA servicer behind the xkms.ca.* tools. The
 // tools serve through the same pkg/api/xkmsca adapter as the REST
 // /api/v1/xkms/ca/* routes, so both transports return the same results
@@ -2144,48 +2105,31 @@ func (r *ToolRegistry) handleTrustedCAGetBundle(ctx context.Context, args map[st
 	resp, err := ca.GetCABundle(ctx, &transport.GetCABundleRequest{
 		StoreType: getString(args, "store_type"),
 		Algorithm: getString(args, "algorithm"),
+		TenantID:  getString(args, "tenant_id"),
 	})
 	return caResult("ca.getBundle", resp, err)
->>>>>>> origin/main
 }
 
 // handleTrustedCAGetCert retrieves the CA certificate.
 func (r *ToolRegistry) handleTrustedCAGetCert(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-<<<<<<< HEAD
-	ca, err := r.trustedCA("ca.getCert")
-	if err != nil {
-		return nil, err
-	}
-	return ca.GetCACertificate(ctx, &transport.GetCACertificateRequest{
-		Identity: getString(args, "identity"),
-		TenantID: getString(args, "tenant_id"),
-	})
-=======
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
 	resp, err := ca.GetCACertificate(ctx, &transport.GetCACertificateRequest{
 		Identity: getString(args, "identity"),
+		TenantID: getString(args, "tenant_id"),
 	})
 	return caResult("ca.getCert", resp, err)
->>>>>>> origin/main
 }
 
 // handleTrustedCASignCSR signs a certificate signing request.
 func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-<<<<<<< HEAD
-	if err := r.trustedCAGate(); err != nil {
-		return nil, err
-	}
-=======
->>>>>>> origin/main
 	csrPEM := getString(args, "csr_pem")
 	if csrPEM == "" {
 		return nil, api.NewRequiredFieldError("csr_pem")
 	}
-<<<<<<< HEAD
-	ca, err := r.trustedCA("ca.signCSR")
+	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
@@ -2220,30 +2164,12 @@ func (r *ToolRegistry) handleTrustedCASignCSR(ctx context.Context, args map[stri
 		}
 		req.AttestationChain = append(req.AttestationChain, b)
 	}
-	return ca.SignCSR(ctx, req)
-=======
-	ca, err := r.caService()
-	if err != nil {
-		return nil, err
-	}
-	resp, err := ca.SignCSR(ctx, &transport.SignCSRRequest{
-		CSRPEM:       []byte(csrPEM),
-		Profile:      getString(args, "profile"),
-		ValidityDays: getInt(args, "validity_days"),
-		TenantID:     getString(args, "tenant_id"),
-	})
+	resp, err := ca.SignCSR(ctx, req)
 	return caResult("ca.signCSR", resp, err)
->>>>>>> origin/main
 }
 
 // handleTrustedCAIssueCert issues a new certificate.
 func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-<<<<<<< HEAD
-	if err := r.trustedCAGate(); err != nil {
-		return nil, err
-	}
-=======
->>>>>>> origin/main
 	profile := getString(args, "profile")
 	if profile == "" {
 		return nil, api.NewRequiredFieldError("profile")
@@ -2252,15 +2178,6 @@ func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[st
 	if commonName == "" {
 		return nil, api.NewRequiredFieldError("common_name")
 	}
-<<<<<<< HEAD
-	ca, err := r.trustedCA("ca.issueCert")
-	if err != nil {
-		return nil, err
-	}
-	return ca.IssueCertificate(ctx, &transport.IssueCertificateRequest{
-		CommonName:   commonName,
-		Profile:      profile,
-=======
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
@@ -2268,51 +2185,21 @@ func (r *ToolRegistry) handleTrustedCAIssueCert(ctx context.Context, args map[st
 	resp, err := ca.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		Profile:      profile,
 		CommonName:   commonName,
->>>>>>> origin/main
 		Organization: getString(args, "organization"),
 		SANs:         getStringSlice(args, "sans"),
 		ValidityDays: getInt(args, "validity_days"),
 		Algorithm:    getString(args, "algorithm"),
 		TenantID:     getString(args, "tenant_id"),
 	})
-<<<<<<< HEAD
-=======
 	return caResult("ca.issueCert", resp, err)
->>>>>>> origin/main
 }
 
 // handleTrustedCARevokeCert revokes a certificate by serial number.
 func (r *ToolRegistry) handleTrustedCARevokeCert(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-<<<<<<< HEAD
-	if err := r.trustedCAGate(); err != nil {
-		return nil, err
-	}
-=======
->>>>>>> origin/main
 	serialNumber := getString(args, "serial_number")
 	if serialNumber == "" {
 		return nil, api.NewRequiredFieldError("serial_number")
 	}
-<<<<<<< HEAD
-	ca, err := r.trustedCA("ca.revokeCert")
-	if err != nil {
-		return nil, err
-	}
-	return ca.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
-		SerialNumber: serialNumber,
-		Reason:       getInt(args, "reason"),
-		TenantID:     getString(args, "tenant_id"),
-	})
-}
-
-// handleTrustedCAGenerateCRL generates a certificate revocation list.
-func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-	ca, err := r.trustedCA("ca.generateCRL")
-	if err != nil {
-		return nil, err
-	}
-	return ca.GenerateCRL(ctx, &transport.GenerateCRLRequest{TenantID: getString(args, "tenant_id")})
-=======
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
@@ -2320,50 +2207,36 @@ func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, args map[
 	resp, err := ca.RevokeCertificate(ctx, &transport.RevokeCertificateRequest{
 		SerialNumber: serialNumber,
 		Reason:       getInt(args, "reason"),
+		TenantID:     getString(args, "tenant_id"),
 	})
 	return caResult("ca.revokeCert", resp, err)
 }
 
 // handleTrustedCAGenerateCRL generates a certificate revocation list.
-func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, _ map[string]interface{}) (interface{}, error) {
+func (r *ToolRegistry) handleTrustedCAGenerateCRL(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := ca.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
+	resp, err := ca.GenerateCRL(ctx, &transport.GenerateCRLRequest{TenantID: getString(args, "tenant_id")})
 	return caResult("ca.generateCRL", resp, err)
->>>>>>> origin/main
 }
 
 // handleTrustedCAIsRevoked checks if a certificate is revoked.
 func (r *ToolRegistry) handleTrustedCAIsRevoked(ctx context.Context, args map[string]interface{}) (interface{}, error) {
-<<<<<<< HEAD
-	if err := r.trustedCAGate(); err != nil {
-		return nil, err
-	}
-=======
->>>>>>> origin/main
 	serialNumber := getString(args, "serial_number")
 	if serialNumber == "" {
 		return nil, api.NewRequiredFieldError("serial_number")
 	}
-<<<<<<< HEAD
-	ca, err := r.trustedCA("ca.isRevoked")
-	if err != nil {
-		return nil, err
-	}
-	return ca.IsRevoked(ctx, &transport.IsRevokedRequest{
-		SerialNumber: serialNumber,
-		TenantID:     getString(args, "tenant_id"),
-	})
-=======
 	ca, err := r.caService()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := ca.IsRevoked(ctx, &transport.IsRevokedRequest{SerialNumber: serialNumber})
+	resp, err := ca.IsRevoked(ctx, &transport.IsRevokedRequest{
+		SerialNumber: serialNumber,
+		TenantID:     getString(args, "tenant_id"),
+	})
 	return caResult("ca.isRevoked", resp, err)
->>>>>>> origin/main
 }
 
 // =============================================================================

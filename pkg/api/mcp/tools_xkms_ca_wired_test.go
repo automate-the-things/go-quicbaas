@@ -65,6 +65,11 @@ func (f *recordingCAService) IsRevoked(_ context.Context, req *xkmstransport.IsR
 	return &xkmstransport.IsRevokedResponse{Revoked: true}, nil
 }
 
+// CRL completes xkmsca.Servicer, the type SetCAService takes.
+func (f *recordingCAService) CRL(context.Context) ([]byte, error) {
+	return nil, nil
+}
+
 // TestTrustedCAHandlersServeTheWiredCA pins #1330 on the server's MCP
 // transport: once the server wires the go-xkms CA (SetCAService), each
 // xkms.ca.* tool hands go-xkms's own request, built from the tool arguments,
@@ -128,9 +133,10 @@ func TestTrustedCAHandlersServeTheWiredCA(t *testing.T) {
 
 	resp, err := registry.handleTrustedCAIsRevoked(ctx, map[string]interface{}{"serial_number": "0a"})
 	require.NoError(t, err)
-	r, ok := resp.(*xkmstransport.IsRevokedResponse)
+	// caResult answers the CA's response as its JSON object.
+	r, ok := resp.(map[string]interface{})
 	require.True(t, ok, "IsRevoked returned %T", resp)
-	assert.True(t, r.Revoked)
+	assert.Equal(t, true, r["revoked"], "IsRevoked answered %v", r)
 
 	// The required arguments are still checked before the CA is reached.
 	ca.got = nil
