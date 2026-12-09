@@ -77,7 +77,8 @@ func qrdbWiredMethod(name string) bool {
 		strings.HasPrefix(name, "Credential") ||
 		strings.HasPrefix(name, "TS") ||
 		// Cluster admin and rebalance proxies (the SDK's QRDBCluster clients).
-		strings.HasPrefix(name, "Rebalance") {
+		strings.HasPrefix(name, "Rebalance") ||
+		strings.HasPrefix(name, "TenantDEK") {
 		return true
 	}
 	switch name {
@@ -353,6 +354,29 @@ func TestQRDBTimeSeriesPermissions_MatchProtoOption(t *testing.T) {
 	assert.Equal(t, 10, seen, "qrdb.v1 time-series RPC count")
 }
 
+// TestQRDBTenantDEKPermissions_MatchProtoOption pins every qrdb.v1 tenant DEK
+// RPC to the permission its (qrdb.v1.permission) method option declares.
+func TestQRDBTenantDEKPermissions_MatchProtoOption(t *testing.T) {
+	sd := qrdbServiceDescriptor(t, "qrdb.v1.QRDBService")
+	methods := sd.Methods()
+	seen := 0
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.Get(i)
+		name := string(m.Name())
+		if !strings.HasPrefix(name, "TenantDEK") {
+			continue
+		}
+		seen++
+		full := "/qrdb.v1.QRDBService/" + name
+		want, ok := protoPermissionOption(t, m)
+		require.True(t, ok, "%s must carry a qrdb.v1.permission option", full)
+		res, act, mapped := grpcResourceAndAction(full)
+		require.True(t, mapped, "%s must be mapped", full)
+		assert.Equal(t, want, res+":"+act, full)
+	}
+	assert.Equal(t, 6, seen, "qrdb.v1 tenant DEK RPC count")
+}
+
 // TestQRDBHealth_Public asserts the qrdb.v1 health probe bypasses the authz
 // gate entirely, matching the public posture of /quicbaas.v1.QuicBaaS/Health:
 // the qrdb SDK's gRPC and Unix transports probe it while building a client,
@@ -406,6 +430,8 @@ func TestUnaryAuthorizationInterceptor_QRDBAdmitDeny(t *testing.T) {
 		{"ts_query", "/qrdb.v1.QRDBService/TSQuery", "timeseries:query", "timeseries:write"},
 		{"ts_get_retention", "/qrdb.v1.QRDBService/TSGetRetention", "timeseries:get_retention", "timeseries:set_retention"},
 		{"ts_set_retention", "/qrdb.v1.QRDBService/TSSetRetention", "timeseries:set_retention", "timeseries:get_retention"},
+		{"dek_status", "/qrdb.v1.QRDBService/TenantDEKStatus", "dek:status", "dek:rotate"},
+		{"dek_rotate", "/qrdb.v1.QRDBService/TenantDEKRotate", "dek:rotate", "dek:status"},
 		{"placement_consent_answer", "/quicbaas.orchestrator.v1.OrchestratorService/AnswerFleetPlacementConsent", "placement:consent", "placement:read"},
 		{"placement_consent_list", "/quicbaas.orchestrator.v1.OrchestratorService/ListFleetPlacementConsents", "placement:read", "placement:consent"},
 	}
