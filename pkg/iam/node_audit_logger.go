@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package server
+package iam
 
 import (
 	"context"
@@ -28,29 +28,26 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // nodeAuditMaxScan bounds how many chain events NodeAuditLogger.Query walks
 // (via the sink's opaque cursor) while assembling one page: the node chain
 // has no offset-based pagination, only cursor chaining, so satisfying an
-// iam.AuditFilter's Offset/Limit contract means walking pages until enough
+// AuditFilter's Offset/Limit contract means walking pages until enough
 // post-filter matches accumulate. This caps that walk so a pathological
 // filter (a huge Offset against a huge chain) cannot loop unbounded.
 const nodeAuditMaxScan = 5000
 
-// NodeAuditLogger implements iam.AuditLogger backed by the embedded qrdb
+// NodeAuditLogger implements AuditLogger backed by the embedded qrdb
 // node's compliance-grade audit chain (Server.qrdbAuditSink,
 // qrdb_node.go newQRDBAuditSink) — the ONE audit plane every subsystem in
-// this daemon emits onto (P5.2 of the login-plane plan). It replaces the
-// per-tenant KV-backed DefaultAuditLogger and the in-memory gRPC fallback
-// (iam_init.go): there is no parallel logger anywhere in the stack, and no
+// this daemon emits onto (P5.2 of the login-plane plan). There is no parallel logger anywhere in the stack, and no
 // record is lost on restart — the sink itself is the durable, tamper-evident
 // HMAC-chained file logger (or, in embedded/test contexts without a
 // persistent path, the queryable in-memory ring the sink construction
 // already falls back to).
 //
-// Every iam.AuditEvent field with no direct qrdbsdk.NodeAuditEvent
+// Every AuditEvent field with no direct qrdbsdk.NodeAuditEvent
 // counterpart rides in Attributes, never dropped and never a second
 // parallel schema (P3 Option B).
 type NodeAuditLogger struct {
@@ -58,7 +55,7 @@ type NodeAuditLogger struct {
 }
 
 // NewNodeAuditLogger wraps sink (the node's audit chain) as an
-// iam.AuditLogger. sink must be non-nil; every IAM component that consumes
+// AuditLogger. sink must be non-nil; every IAM component that consumes
 // GetAuditLogger() shares this SAME instance, so audit events from every
 // emit site land on the ONE chain in a single, coherent order.
 func NewNodeAuditLogger(sink qrdbsdk.NodeAuditLogger) *NodeAuditLogger {
@@ -66,13 +63,13 @@ func NewNodeAuditLogger(sink qrdbsdk.NodeAuditLogger) *NodeAuditLogger {
 }
 
 // Compile-time interface check.
-var _ iam.AuditLogger = (*NodeAuditLogger)(nil)
+var _ AuditLogger = (*NodeAuditLogger)(nil)
 
 // Log synchronously emits event onto the node's audit chain. It fails closed:
 // when the sink reports that the event did not reach its durability boundary
 // (a *qrdbsdk.NodeAuditWriteError), Log returns that error so the caller does
 // not treat an unrecorded action as recorded (ruling 189, issue #827).
-func (l *NodeAuditLogger) Log(ctx context.Context, event *iam.AuditEvent) error {
+func (l *NodeAuditLogger) Log(ctx context.Context, event *AuditEvent) error {
 	if event == nil {
 		return &NilAuditEventError{}
 	}
@@ -86,14 +83,13 @@ func (l *NodeAuditLogger) Log(ctx context.Context, event *iam.AuditEvent) error 
 // LogAsync emits event onto the node's audit chain without blocking the
 // caller. The qrdbsdk.NodeAuditLogger.Emit contract is itself documented
 // non-blocking and best-effort, so no additional goroutine indirection is
-// needed here — unlike the retired DefaultAuditLogger, which needed its own
-// async channel because its synchronous Log wrote through to a KV store.
-func (l *NodeAuditLogger) LogAsync(event *iam.AuditEvent) {
+// needed here.
+func (l *NodeAuditLogger) LogAsync(event *AuditEvent) {
 	if event == nil {
 		return
 	}
 	stampAuditEvent(event)
-	// LogAsync has no error return (iam.AuditLogger), so a failed write is
+	// LogAsync has no error return (AuditLogger), so a failed write is
 	// logged rather than discarded. Callers that must not proceed on an
 	// unrecorded event use Log.
 	if err := l.sink.Emit(context.Background(), toNodeAuditEvent(event)); err != nil {
@@ -103,10 +99,9 @@ func (l *NodeAuditLogger) LogAsync(event *iam.AuditEvent) {
 	}
 }
 
-// stampAuditEvent assigns event's ID and Timestamp when unset, mirroring
-// the retired DefaultAuditLogger's Log/LogAsync contract so callers that
-// depended on auto-stamping keep working unchanged.
-func stampAuditEvent(event *iam.AuditEvent) {
+// stampAuditEvent assigns event's ID and Timestamp when unset, so callers
+// may rely on Log and LogAsync auto-stamping both.
+func stampAuditEvent(event *AuditEvent) {
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now()
 	}
@@ -119,17 +114,17 @@ func stampAuditEvent(event *iam.AuditEvent) {
 // chain. The chain paginates by opaque cursor, not by offset, and its
 // Filter carries only a single Outcome prefix (no EventTypes/Categories
 // lists) — so Query walks the chain via cursor chaining (bounded by
-// nodeAuditMaxScan), applies the full iam.AuditFilter server-side after
+// nodeAuditMaxScan), applies the full AuditFilter server-side after
 // translating each event back, and then applies Offset/Limit to the
 // post-filter result set.
-func (l *NodeAuditLogger) Query(ctx context.Context, filter *iam.AuditFilter) ([]*iam.AuditEvent, int, error) {
+func (l *NodeAuditLogger) Query(ctx context.Context, filter *AuditFilter) ([]*AuditEvent, int, error) {
 	if filter == nil {
-		filter = &iam.AuditFilter{}
+		filter = &AuditFilter{}
 	}
 	nf := toNodeAuditFilter(filter)
 	nf.Limit = 0 // walk full chain pages; post-filtering decides what counts
 
-	var matched []*iam.AuditEvent
+	var matched []*AuditEvent
 	cursor := ""
 	scanned := 0
 	for {
@@ -158,7 +153,7 @@ func (l *NodeAuditLogger) Query(ctx context.Context, filter *iam.AuditFilter) ([
 		limit = 100
 	}
 	if offset >= total {
-		return []*iam.AuditEvent{}, total, nil
+		return []*AuditEvent{}, total, nil
 	}
 	end := offset + limit
 	if end > total {
@@ -170,8 +165,8 @@ func (l *NodeAuditLogger) Query(ctx context.Context, filter *iam.AuditFilter) ([
 // GetEvent retrieves a specific audit event by ID. The node chain has no
 // ID-indexed lookup (events are queried by filter, not fetched by a
 // synthetic ID), so GetEvent scans a bounded window for the matching ID.
-func (l *NodeAuditLogger) GetEvent(ctx context.Context, tenantID, eventID string) (*iam.AuditEvent, error) {
-	events, _, err := l.Query(ctx, &iam.AuditFilter{TenantID: tenantID, Limit: nodeAuditMaxScan})
+func (l *NodeAuditLogger) GetEvent(ctx context.Context, tenantID, eventID string) (*AuditEvent, error) {
+	events, _, err := l.Query(ctx, &AuditFilter{TenantID: tenantID, Limit: nodeAuditMaxScan})
 	if err != nil {
 		return nil, err
 	}
@@ -220,27 +215,27 @@ func (e *AuditEventNotFoundError) Error() string {
 	return "audit: event " + e.EventID + " not found"
 }
 
-// Is reports true for iam.ErrAuditEventNotFound, so callers that map the
+// Is reports true for ErrAuditEventNotFound, so callers that map the
 // IAM sentinel (the REST audit handler's 404) match the node chain's error.
 func (e *AuditEventNotFoundError) Is(target error) bool {
-	return target == iam.ErrAuditEventNotFound
+	return target == ErrAuditEventNotFound
 }
 
 // ErrorCode reports the not-found class, the same class REST answers through
-// the iam.ErrAuditEventNotFound sentinel (pkg/api/rest/iam_audit.go). It makes
+// the ErrAuditEventNotFound sentinel (pkg/api/rest/iam_audit.go). It makes
 // the error a ClassifiedError, so MCP answers not found and keeps the message
 // that names the event instead of sanitizing it to an internal error.
 func (e *AuditEventNotFoundError) ErrorCode() qberrors.ErrorCode {
 	return qberrors.ErrNotFound
 }
 
-// --- iam.AuditEvent <-> qrdbsdk.NodeAuditEvent conversion (P3 Option B) ---
+// --- AuditEvent <-> qrdbsdk.NodeAuditEvent conversion (P3 Option B) ---
 
-// toNodeAuditEvent projects an iam.AuditEvent onto the node chain's fixed
+// toNodeAuditEvent projects an AuditEvent onto the node chain's fixed
 // schema. Every field with no direct counterpart is bucketed into
 // Attributes under an "iam_"/"actor_"/"resource_" prefixed key so it is
 // never dropped and round-trips through fromNodeAuditEvent.
-func toNodeAuditEvent(e *iam.AuditEvent) qrdbsdk.NodeAuditEvent {
+func toNodeAuditEvent(e *AuditEvent) qrdbsdk.NodeAuditEvent {
 	attrs := map[string]any{
 		"iam_id":         e.ID,
 		"iam_event_type": string(e.EventType),
@@ -329,7 +324,7 @@ func toNodeAuditEvent(e *iam.AuditEvent) qrdbsdk.NodeAuditEvent {
 // by Query to project chain events back into iam's read model. Attributes
 // bucketed by toNodeAuditEvent are unpacked back onto their original
 // fields.
-func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *iam.AuditEvent {
+func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *AuditEvent {
 	attrStr := func(key string) string {
 		if ne.Attributes == nil {
 			return ""
@@ -358,7 +353,7 @@ func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *iam.AuditEvent {
 		details = nil
 	}
 
-	actor := &iam.AuditActor{
+	actor := &AuditActor{
 		UserID:                ne.Actor,
 		Username:              attrStr("actor_username"),
 		Email:                 attrStr("actor_email"),
@@ -378,26 +373,26 @@ func fromNodeAuditEvent(ne *qrdbsdk.NodeAuditEvent) *iam.AuditEvent {
 		actor.Roles = strings.Split(ne.Role, ",")
 	}
 
-	var resource *iam.AuditResource
+	var resource *AuditResource
 	if ne.Resource != "" {
 		resType, resID, _ := strings.Cut(ne.Resource, ":")
-		resource = &iam.AuditResource{
+		resource = &AuditResource{
 			Type: resType,
 			ID:   resID,
 			Name: attrStr("resource_name"),
 		}
 	}
 
-	return &iam.AuditEvent{
+	return &AuditEvent{
 		ID:                     id,
 		TenantID:               ne.TenantID,
 		Timestamp:              ne.Timestamp,
-		EventType:              iam.AuditEventType(attrStr("iam_event_type")),
-		Category:               iam.AuditCategory(attrStr("iam_category")),
+		EventType:              AuditEventType(attrStr("iam_event_type")),
+		Category:               AuditCategory(attrStr("iam_category")),
 		Actor:                  actor,
 		Resource:               resource,
 		Action:                 ne.Action,
-		Outcome:                iam.AuditOutcome(ne.Outcome),
+		Outcome:                AuditOutcome(ne.Outcome),
 		Details:                details,
 		IPAddress:              ne.ClientIP,
 		UserAgent:              attrStr("user_agent"),
@@ -425,12 +420,12 @@ func nodeAuditContentID(ne *qrdbsdk.NodeAuditEvent) string {
 }
 
 // toNodeAuditFilter translates the tenant/time-range portion of an
-// iam.AuditFilter into a qrdbsdk.NodeAuditFilter. EventTypes/Categories/
+// AuditFilter into a qrdbsdk.NodeAuditFilter. EventTypes/Categories/
 // multi-value Outcomes/ActorID/ResourceID are NOT translated here — the
 // node Filter has no equivalent (a single Outcome prefix, single Actor/
 // Resource string) — Query applies them client-side via
 // auditEventMatchesFilter instead, so no criterion is silently dropped.
-func toNodeAuditFilter(f *iam.AuditFilter) qrdbsdk.NodeAuditFilter {
+func toNodeAuditFilter(f *AuditFilter) qrdbsdk.NodeAuditFilter {
 	nf := qrdbsdk.NodeAuditFilter{TenantID: f.TenantID}
 	if f.StartTime != nil {
 		nf.From = *f.StartTime
@@ -444,7 +439,7 @@ func toNodeAuditFilter(f *iam.AuditFilter) qrdbsdk.NodeAuditFilter {
 // auditEventMatchesFilter applies the criteria toNodeAuditFilter could not
 // express server-side: EventTypes, Categories, Outcomes (list),
 // ActorID, and ResourceID.
-func auditEventMatchesFilter(e *iam.AuditEvent, f *iam.AuditFilter) bool {
+func auditEventMatchesFilter(e *AuditEvent, f *AuditFilter) bool {
 	if len(f.EventTypes) > 0 {
 		found := false
 		for _, t := range f.EventTypes {

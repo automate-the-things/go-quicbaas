@@ -574,13 +574,6 @@ var (
 		Err:  &IAMMessageError{Message: "audit event not found"},
 	}
 
-	// ErrAuditStorageClosed is returned when operating on closed audit storage.
-	ErrAuditStorageClosed = &dberrors.QBError{
-		Code: dberrors.ErrForbidden,
-		Op:   "iam.audit",
-		Err:  &IAMMessageError{Message: "audit storage is closed"},
-	}
-
 	// ErrAuditEventExists is returned when an audit event is saved under an
 	// ID the store already holds. Overwriting it would silently erase an
 	// audit record, so the store refuses the second write.
