@@ -134,7 +134,9 @@ func NewAdminManager(opts AdminManagerOptions) (*AdminManager, error) {
 	}, nil
 }
 
-// CreateAssignment creates a new admin assignment.
+// CreateAssignment creates a new admin assignment. A non-system caller may
+// grant only within its own tenant: TenantIDs must be non-empty and name
+// only that tenant, else the request is refused as forbidden.
 func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -237,7 +239,9 @@ func (m *AdminManager) CreateAssignment(ctx context.Context, opts CreateAdminAss
 	return assignment, nil
 }
 
-// GetAssignment retrieves an admin assignment by ID.
+// GetAssignment retrieves an admin assignment by ID. A non-system caller
+// sees only assignments scoped wholly to its own tenant; any other ID
+// answers ErrAdminAssignmentNotFound.
 func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssignment, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -265,7 +269,9 @@ func (m *AdminManager) GetAssignment(ctx context.Context, id string) (*AdminAssi
 	return assignment, nil
 }
 
-// UpdateAssignment updates an existing admin assignment.
+// UpdateAssignment updates an existing admin assignment. A non-system
+// caller reaches only assignments scoped wholly to its own tenant (others
+// answer ErrAdminAssignmentNotFound) and cannot rescope one outside it.
 func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts UpdateAdminAssignmentOptions) (*AdminAssignment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -380,7 +386,9 @@ func (m *AdminManager) UpdateAssignment(ctx context.Context, id string, opts Upd
 	return assignment, nil
 }
 
-// DeleteAssignment deletes an admin assignment.
+// DeleteAssignment deletes an admin assignment. A non-system caller
+// reaches only assignments scoped wholly to its own tenant; any other ID
+// answers ErrAdminAssignmentNotFound.
 func (m *AdminManager) DeleteAssignment(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
