@@ -120,7 +120,7 @@ func readSharesFile(path, op string) (resolvedShares, func(), error) {
 	if path == "-" {
 		src = os.Stdin
 	} else {
-		f, err := os.Open(path) // #nosec G304 -- operator-named shares file
+		f, err := os.Open(path)
 		if err != nil {
 			return nil, noop, &BarrierSharesFileError{Path: path, Op: op, Err: err}
 		}
