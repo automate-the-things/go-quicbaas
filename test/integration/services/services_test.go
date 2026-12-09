@@ -285,12 +285,21 @@ func TestServices_DeployGrantsAllFiveOnARealNode(t *testing.T) {
 		"the identity grant is the workload's SVID: %q", rec.Grants["identity"])
 	assert.True(t, strings.HasSuffix(rec.Grants["rbac"], "@"+id),
 		"the rbac grant binds the workload principal: %q", rec.Grants["rbac"])
-	assert.Contains(t, rec.Grants["name"], "@web.acme.svc.example.test",
-		"the name grant registers under the runtime's domain")
+	// The name grant's ref is <lease>@<endpoint>: the name points at the
+	// address the launch published, and the host it answers to under the
+	// runtime's domain rides in the registration's metadata.
+	lease, addr, ok := strings.Cut(rec.Grants["name"], "@")
+	require.True(t, ok, "the name grant is <lease>@<endpoint>: %q", rec.Grants["name"])
+	assert.NotEmpty(t, lease, "the name grant carries its lease")
 
 	resolved, err := client.Registry().Resolve(acme, "web")
 	require.NoError(t, err)
 	require.NotEmpty(t, resolved.Instances, "the deployed service's name resolves")
+	inst := resolved.Instances[0]
+	assert.Equal(t, addr, inst.Address, "the name resolves to the granted endpoint")
+	assert.Equal(t, "web.acme.svc.example.test", inst.Metadata["host"],
+		"the name grant registers under the runtime's domain")
+	assert.Equal(t, id, inst.Metadata["spiffe_id"], "the name carries the workload's SPIFFE ID")
 
 	require.NoError(t, plane.Undeploy(acme, "web"))
 	resolved, err = client.Registry().Resolve(acme, "web")
@@ -342,12 +351,20 @@ func TestServices_TheDeployedWorkloadReadsItsCredentialsAndHoldsItsRole(t *testi
 	svid := readLeaf(t, svc, asWorkload, "services/web/svid")
 	require.Len(t, svid.URIs, 1, "the SVID names one SPIFFE ID")
 	assert.Equal(t, id, svid.URIs[0].String(), "the SVID's URI SAN is the workload's SPIFFE ID")
-	_, svidSerial, ok := strings.Cut(rec.Grants["identity"], "#")
+	// Credential refs are <hex serial>@<issuer>: the issuer lets revocation
+	// find the CA that signed it.
+	_, svidRef, ok := strings.Cut(rec.Grants["identity"], "#")
 	require.True(t, ok, "the identity grant carries the SVID serial: %q", rec.Grants["identity"])
+	svidSerial, svidIssuer, ok := strings.Cut(svidRef, "@")
+	require.True(t, ok, "the identity grant names its issuer: %q", rec.Grants["identity"])
+	assert.NotEmpty(t, svidIssuer, "the identity grant names its issuer")
 	assert.Equal(t, svidSerial, svid.SerialNumber.Text(16), "the stored SVID is the granted one")
 
 	leaf := readLeaf(t, svc, asWorkload, "services/web/tls")
-	assert.Equal(t, rec.Grants["certificate"], leaf.SerialNumber.Text(16), "the stored TLS leaf is the granted one")
+	leafSerial, leafIssuer, ok := strings.Cut(rec.Grants["certificate"], "@")
+	require.True(t, ok, "the certificate grant names its issuer: %q", rec.Grants["certificate"])
+	assert.NotEmpty(t, leafIssuer, "the certificate grant names its issuer")
+	assert.Equal(t, leafSerial, leaf.SerialNumber.Text(16), "the stored TLS leaf is the granted one")
 	assert.Contains(t, leaf.DNSNames, "web.acme.svc.example.test")
 
 	for _, path := range []string{"services/web/svid", "services/web/tls"} {
