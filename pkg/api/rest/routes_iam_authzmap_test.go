@@ -71,6 +71,14 @@ func TestInTenantIAMRoutes_PermissionFromAuthzmap(t *testing.T) {
 			continue
 		}
 		key := spec.Method + " " + spec.Pattern
+		if grant, pinned := tenantAdminUserRoutes[key]; pinned {
+			// Main's tenant-admin routes (#3130) keep their tenant grant and
+			// stay out of pkg/authzmap.
+			_, inTable := authzmap.RESTOperation(key)
+			assert.False(t, inTable, "tenant-admin route %s must not be in pkg/authzmap", key)
+			assert.Equal(t, grant, spec.Resource+":"+spec.Action, key)
+			continue
+		}
 		op, inTable := authzmap.RESTOperation(key)
 		if isInTenantIAMPattern(spec.Pattern) {
 			if !assert.True(t, inTable, "in-tenant IAM route %s has no pkg/authzmap entry", key) {
