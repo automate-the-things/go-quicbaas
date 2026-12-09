@@ -226,6 +226,8 @@ type RouteSpec struct {
 // authorization contract the REST PEP mapper computed for a route the LAST
 // time the freeze was regenerated, before the mapper was deleted (see the
 // package-level provenance comment in routes_permissions_generated.go).
+// Entries guarded by a registered permission are written with permEntry, so
+// their resource and action come from the constant.
 type frozenPermission struct {
 	auth     RouteAuth
 	resource string
@@ -679,6 +681,7 @@ func rawRouteSpecs() []RouteSpec {
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetNamespaceInfo }},
 		{Method: "PUT", Pattern: "/api/v1/vector/namespaces/{namespace}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleUpdateNamespace }},
 		{Method: "GET", Pattern: "/api/v1/vector/namespaces/{namespace}/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
+		{Method: "GET", Pattern: "/api/v1/vector/index/progress", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleGetIndexProgress }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/index/rebuild", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleRebuildIndex }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/by-id/{id}", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchByID }},
 		{Method: "POST", Pattern: "/api/v1/vector/namespaces/{namespace}/search/similar", Group: GroupAPI, Handler: func(s *Server) http.HandlerFunc { return s.HandleSearchSimilar }},
