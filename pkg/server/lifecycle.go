@@ -433,10 +433,11 @@ func (s *Server) initializeCA() error {
 	}
 
 	// Create certificate store
-	certAdapter := xkmssdk.NewStorageCertAdapter(certFileStorage)
-	cs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{
-		CertStorage: certAdapter,
-	})
+	certDAOs, err := xkmssdk.NewBackendDAOFactory(certFileStorage)
+	if err != nil {
+		return api.NewOperationFailedError("create certificate DAO factory", err)
+	}
+	cs, err := xkmssdk.NewCertStore(&xkmssdk.CertStoreConfig{DAOs: certDAOs})
 	if err != nil {
 		return api.NewOperationFailedError("create cert store", err)
 	}
@@ -531,7 +532,7 @@ func (s *Server) initializeCA() error {
 
 	// Create CA - derive KeyAttributes and CAConfig from the identity
 	issuingIdentity := caConfig.IssuingIdentity()
-	keyAttrs, err := issuingIdentity.ToKeyAttributes()
+	keyAttrs, err := issuingIdentity.ToKeyAttributes(context.Background())
 	if err != nil {
 		return api.NewOperationFailedError("derive CA key attributes", err)
 	}
@@ -739,7 +740,7 @@ func (s *Server) initializeCA() error {
 	// hardware backend — preventing the "key not found: tpm2:tls:..." boot crash.
 	keyConfig.KeyType = xkmssdk.KeyTypeStringTLS
 	keyConfig.StoreType = xkmssdk.StoreSoftware
-	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(keyConfig)
+	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(context.Background(), keyConfig)
 	if err != nil {
 		return api.NewOperationFailedError("parse server key config", err)
 	}
@@ -946,7 +947,7 @@ func (s *Server) issueTLSCertFromExternalCA() error {
 		}
 	}
 
-	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(keyConfig)
+	serverKeyAttrs, err := xkmssdk.KeyAttributesFromConfig(context.Background(), keyConfig)
 	if err != nil {
 		return api.NewOperationFailedError("parse server key config for external CA", err)
 	}
@@ -2394,7 +2395,8 @@ func (s *Server) startService() error {
 	// Wire the embedded node's identity clients into the GLOBAL XKMSService
 	// singleton (distinct from svc, quicbaas's own QuicBaaS facade above):
 	// mirrors xkmsd's own composition (go-xkms pkg/server/server.go's
-	// XKMSService.SetUserClients / SetUserAuthFactorClient call sites).
+	// XKMSService.SetUserClients call site; xkms no longer re-hosts
+	// go-qrdb's auth-factor services, so it takes no factor client).
 	// Without this the xkms ServiceModule's self-built REST surface (wired
 	// in unifiedModuleServerOptions, qrdb_node.go) has a nil users client,
 	// so BindUserCert, WebAuthn user resolution, and the credential
@@ -2417,8 +2419,7 @@ func (s *Server) startService() error {
 			// than holding a typed-nil client that would panic on first
 			// call (mirrors xkmsd's own nil-check at server.go:672-677).
 			if factors := client.UserAuthFactors(); factors != nil {
-				xkmsService.SetUserAuthFactorClient(factors)
-				// The same client lets a WebAuthn login REPLAY the attestation
+				// The auth-factor client lets a WebAuthn login REPLAY the attestation
 				// its factor recorded at enrollment onto the session it issues
 				// (#394). Before this the evidence was written at enrollment and
 				// read nowhere, so only the registering session carried it.
@@ -2429,7 +2430,7 @@ func (s *Server) startService() error {
 					issuer.SetAuthFactorClient(factors)
 				}
 			}
-			s.logger.Info("embedded qrdb node's user/role/user-auth-factor clients wired into xkms service")
+			s.logger.Info("embedded qrdb node's user/role clients wired into xkms service")
 		}
 	}
 
@@ -3088,7 +3089,11 @@ func (s *Server) keyVersionStore() (*xkmssdk.KeyVersionStore, error) {
 		return nil, err
 	}
 	router := newKeyVersionRouter(backend)
-	store, err := xkmssdk.NewKeyVersionStore(router)
+	daos, err := xkmssdk.NewBackendDAOFactory(router)
+	if err != nil {
+		return nil, err
+	}
+	store, err := xkmssdk.NewKeyVersionStore(daos)
 	if err != nil {
 		return nil, err
 	}

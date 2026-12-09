@@ -67,7 +67,7 @@ func TestLateBoundCeremonyCA_FailsClosedBeforeBinding(t *testing.T) {
 	_, err := ca.SignCSR(ctx, []byte("csr"), &qrdbsdk.SignCSROptions{})
 	requireCeremonyCAUnavailable(t, err, "SignCSR")
 
-	_, err = ca.CACertificate()
+	_, err = ca.CACertificate(context.Background())
 	requireCeremonyCAUnavailable(t, err, "CACertificate")
 
 	_, err = ca.CABundle()
@@ -94,7 +94,7 @@ func TestLateBoundCeremonyCA_ResolvesAfterBinding(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, bundle, "the bound CA must publish its bundle")
 
-	caCert, err := srv.ceremonyCA.CACertificate()
+	caCert, err := srv.ceremonyCA.CACertificate(context.Background())
 	require.NoError(t, err)
 	require.NotNil(t, caCert)
 
