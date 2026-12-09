@@ -35,8 +35,8 @@ func TestCiphertextKeyVersion(t *testing.T) {
 		want     uint64
 		wantErr  bool
 	}{
-		{name: "no metadata", metadata: nil, want: 1},
-		{name: "metadata without kv", metadata: map[string][]byte{"other": []byte("x")}, want: 1},
+		{name: "no metadata", metadata: nil, wantErr: true},
+		{name: "metadata without kv", metadata: map[string][]byte{"other": []byte("x")}, wantErr: true},
 		{name: "kv 1", metadata: map[string][]byte{keyVersionMetadataKey: []byte("1")}, want: 1},
 		{name: "kv 7", metadata: map[string][]byte{keyVersionMetadataKey: []byte("7")}, want: 7},
 		{name: "kv unparsable", metadata: map[string][]byte{keyVersionMetadataKey: []byte("abc")}, wantErr: true},

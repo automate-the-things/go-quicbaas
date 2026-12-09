@@ -1047,9 +1047,11 @@ func readRegistryRecord(ctx context.Context, reg interfaces.KVStore, key string)
 }
 
 // storedVersion is keyID's highest version held in go-xkms. With a registry
-// it is the version recorded at rotation (1 when none is recorded), so a
-// stored name that only looks like a version is never adopted. Without one,
-// it is the contiguous stored run keyID_v2..vN.
+// it is the version recorded at rotation. RotateKey is the only writer of
+// that record, so a key without one has never been rotated and is version 1:
+// nothing lists the store or writes a record on read, and a stored name that
+// only looks like a version is never adopted. Without a registry it is the
+// contiguous stored run keyID_v2..vN.
 func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, error) {
 	if reg := kb.keyRegistry(); reg != nil {
 		n, ok, err := kb.readVersionRecord(ctx, reg, keyID)
@@ -1057,7 +1059,7 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 			return 0, err
 		}
 		if !ok {
-			return kb.migrateVersionRecord(ctx, reg, keyID)
+			return 1, nil
 		}
 		return n, nil
 	}
@@ -1066,63 +1068,6 @@ func (kb *XKMSBackend) storedVersion(ctx context.Context, keyID string) (int, er
 		return 0, err
 	}
 	return kb.highestContiguousVersion(stored, keyID), nil
-}
-
-// migrateVersionRecord gives a stored key that has no version record one.
-//
-// The registry starts clean: a stored key without a record has version 1,
-// and a stored keyID_vN that only looks like a version is never adopted; it
-// stays an ordinary key. CreateKey writes no record, so this is how every key
-// gets its first one. A rotation then refuses with ErrVersionNameTaken while
-// keyID_v2 exists, rather than taking over an existing key. A key that is
-// not stored reports version 1 and no record is written for it.
-func (kb *XKMSBackend) migrateVersionRecord(ctx context.Context, reg interfaces.KVStore, keyID string) (int, error) {
-	stored, err := kb.listStoredKeyIDs(ctx, keyID)
-	if err != nil {
-		return 0, err
-	}
-	if _, ok := stored[keyID]; !ok {
-		return 1, nil
-	}
-	version := 1
-	recordKey := kb.versionRecordKey(keyID)
-	value := []byte(strconv.Itoa(version))
-	guarded, hasGuarded := reg.(interface {
-		PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error)
-	})
-	// A rotation on another node may record a version between the listing
-	// above and this write: the migrated record never overwrites one. A
-	// store with a guarded insert makes the absence check and the write one
-	// step; a lost insert re-reads the record that won.
-	if hasGuarded {
-		stored, err := guarded.PutIfAbsent(ctx, recordKey, value)
-		if err != nil {
-			return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", version, keyID, err)
-		}
-		if stored {
-			return version, nil
-		}
-		n, found, err := kb.readVersionRecord(ctx, reg, keyID)
-		if err != nil {
-			return 0, err
-		}
-		if !found {
-			return 0, fmt.Errorf("xkms key registry: version record of %q vanished after a lost insert", keyID)
-		}
-		return n, nil
-	}
-	// A store without a guarded insert can only check for a record first.
-	n, found, err := kb.readVersionRecord(ctx, reg, keyID)
-	if err != nil {
-		return 0, err
-	}
-	if found {
-		return n, nil
-	}
-	if err := reg.Put(ctx, recordKey, value); err != nil {
-		return 0, fmt.Errorf("xkms key registry: record migrated version %d of %q: %w", version, keyID, err)
-	}
-	return version, nil
 }
 
 // readVersionRecord reads keyID's durable version record, reporting whether
@@ -1738,7 +1683,7 @@ func (kb *XKMSBackend) Encrypt(ctx context.Context, keyID string, plaintext, aad
 	kb.mu.RUnlock()
 
 	// Determine which key to use based on version
-	// Version 1 uses the base key (backward compatible)
+	// Version 1 is the base key
 	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
 	var actualKeyID string
 	if version == 1 {
@@ -1797,9 +1742,9 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 		return nil, api.NewKeyMetadataRetrievalError("XKMSBackend.Decrypt", err)
 	}
 
-	// Read key version from encrypted data metadata. A blob without one
-	// (legacy data) is version 1; one that is not a positive integer is refused,
-	// so no relabelled version can select a key outside keyID's versions.
+	// Read key version from encrypted data metadata. Encrypt always writes
+	// it: a blob without one, or with one that is not a positive integer, is
+	// refused, so no relabelled version can select a key outside keyID's versions.
 	parsedVersion, err := encryptedKeyVersion(encrypted)
 	if err != nil {
 		return nil, api.NewCiphertextDeserializationError("XKMSBackend.Decrypt", err)
@@ -1832,7 +1777,7 @@ func (kb *XKMSBackend) Decrypt(ctx context.Context, keyID string, ciphertext, aa
 	}
 
 	// Determine which key to use based on version
-	// Version 1 uses the base key (backward compatible)
+	// Version 1 is the base key
 	// Version 2+ uses versioned keys (keyID:v2, keyID:v3, etc.)
 	var actualKeyID string
 	if version == 1 {

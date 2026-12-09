@@ -51,7 +51,7 @@ func newSharedRegistryTestBackend(t *testing.T, registry interfaces.KVStore, key
 // A system key stored under the literal name that a tenant key ID encodes to
 // is not that tenant's key: only a key whose owner record names the tenant key
 // ID resolves for it.
-func TestXKMSBackend_LegacyEncodedNameNotResolvedForTenant(t *testing.T) {
+func TestXKMSBackend_NativeEncodedNameNotResolvedForTenant(t *testing.T) {
 	cleanup := initXKMSForTest(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -118,91 +118,10 @@ func TestXKMSBackend_DeleteKeepsIndependentVersionNamedKey(t *testing.T) {
 // its version-2 ciphertext is refused rather than opened with ledger_v2's
 // material, ledger_v2 stays an ordinary key, rotation is refused while the
 // next version name is taken, and DeleteKey keeps ledger_v2.
-func TestXKMSBackend_PreRegistryVersionNamesAreNotAdopted(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	legacy := newKeyNameTestBackend(t)
-	createKeyNameTestKey(t, legacy, "ledger")
-	_, err := legacy.RotateKey(ctx, "ledger")
-	require.NoError(t, err)
-	v2Ciphertext, err := legacy.Encrypt(ctx, "ledger", []byte("sealed under v2"), nil)
-	require.NoError(t, err)
-	v, err := CiphertextKeyVersion(v2Ciphertext)
-	require.NoError(t, err)
-	require.Equal(t, uint64(2), v)
-
-	registry := kvstore.NewMemory()
-	upgraded := newRegistryTestBackend(t, registry)
-	current, err := upgraded.CurrentVersion(ctx, "ledger")
-	require.NoError(t, err)
-	assert.Equal(t, 1, current, "no pre-registry version name is adopted")
-	record, err := registry.Get(ctx, upgraded.versionRecordKey("ledger"))
-	require.NoError(t, err)
-	assert.Equal(t, "1", string(record), "the migrated version is recorded")
-
-	meta, err := upgraded.GetKeyMetadata(ctx, "ledger")
-	require.NoError(t, err)
-	assert.Equal(t, 1, meta.Version)
-	_, err = upgraded.Decrypt(ctx, "ledger", v2Ciphertext, nil)
-	assert.ErrorIs(t, err, ErrInvalidCiphertextKeyVersion, "no pre-registry version is read: ledger_v2's material never opens ledger's ciphertext")
-	record, err = registry.Get(ctx, upgraded.versionRecordKey("ledger"))
-	require.NoError(t, err)
-	assert.Equal(t, "1", string(record), "a refused read adopts no version")
-
-	_, err = upgraded.GetKeyMetadata(ctx, "ledger_v2")
-	require.NoError(t, err, "the pre-registry ledger_v2 is an ordinary key")
-
-	_, err = upgraded.RotateKey(ctx, "ledger")
-	assert.ErrorIs(t, err, ErrVersionNameTaken, "rotation does not take over the existing ledger_v2")
-
-	require.NoError(t, upgraded.DeleteKey(ctx, "ledger"))
-	stored, err := upgraded.listStoredKeyIDs(ctx, "ledger")
-	require.NoError(t, err)
-	assert.Equal(t, map[string]struct{}{"ledger_v2": {}}, stored,
-		"DeleteKey keeps the pre-registry ledger_v2 as an ordinary key")
-}
-
 // TestXKMSBackend_PreRegistryIndependentVersionNamedKeyIsPreserved: before
 // the registry, report and report_v2 could be created as independent keys.
 // The migration cannot tell report_v2 from a rotated version, so it stays
 // addressable and survives the deletion of report.
-func TestXKMSBackend_PreRegistryIndependentVersionNamedKeyIsPreserved(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	legacy := newKeyNameTestBackend(t)
-	createKeyNameTestKey(t, legacy, "report")
-	createKeyNameTestKey(t, legacy, "report_v2")
-
-	registry := kvstore.NewMemory()
-	upgraded := newRegistryTestBackend(t, registry)
-	_, err := upgraded.GetKeyMetadata(ctx, "report")
-	require.NoError(t, err)
-	_, err = upgraded.GetKeyMetadata(ctx, "report_v2")
-	require.NoError(t, err, "a pre-registry key named like a version stays addressable")
-	assertKeyRoundTrips(t, upgraded, "report_v2")
-	ct, err := upgraded.Encrypt(ctx, "report", []byte("p"), nil)
-	require.NoError(t, err)
-	v, err := CiphertextKeyVersion(ct)
-	require.NoError(t, err)
-	assert.Equal(t, uint64(1), v, "report keeps encrypting under its own material")
-	plaintext, err := newRegistryTestBackend(t, registry).Decrypt(ctx, "report", ct, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []byte("p"), plaintext)
-
-	require.NoError(t, upgraded.DeleteKey(ctx, "report"))
-
-	fresh := newRegistryTestBackend(t, registry)
-	_, err = fresh.GetKeyMetadata(ctx, "report")
-	assert.ErrorIs(t, err, ErrKeyNotFound)
-	_, err = fresh.GetKeyMetadata(ctx, "report_v2")
-	require.NoError(t, err, "deleting report keeps the independent report_v2")
-	assertKeyRoundTrips(t, fresh, "report_v2")
-}
-
 // TestXKMSBackend_MissingKeyWritesNoVersionRecord: a version lookup of a key
 // that is not stored reports version 1 and records nothing for it.
 func TestXKMSBackend_MissingKeyWritesNoVersionRecord(t *testing.T) {
@@ -218,6 +137,33 @@ func TestXKMSBackend_MissingKeyWritesNoVersionRecord(t *testing.T) {
 	exists, err := registry.Exists(ctx, backend.versionRecordKey("absent"))
 	require.NoError(t, err)
 	assert.False(t, exists)
+}
+
+// TestXKMSBackend_NewKeyIsVersionOneWithoutRecord: a key that has never been
+// rotated has no version record and is version 1; reading its version writes
+// none, and RotateKey is what records "2".
+func TestXKMSBackend_NewKeyIsVersionOneWithoutRecord(t *testing.T) {
+	cleanup := initXKMSForTest(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	registry := kvstore.NewMemory()
+	backend := newRegistryTestBackend(t, registry)
+	createKeyNameTestKey(t, backend, "fresh")
+	recordKey := backend.versionRecordKey("fresh")
+
+	version, err := backend.CurrentVersion(ctx, "fresh")
+	require.NoError(t, err)
+	assert.Equal(t, 1, version)
+	exists, err := registry.Exists(ctx, recordKey)
+	require.NoError(t, err)
+	assert.False(t, exists, "reading a never-rotated key's version must write no record")
+
+	_, err = backend.RotateKey(ctx, "fresh")
+	require.NoError(t, err)
+	record, err := registry.Get(ctx, recordKey)
+	require.NoError(t, err)
+	assert.Equal(t, "2", string(record))
 }
 
 // Decrypt reads the cached version while RotateKey changes it.

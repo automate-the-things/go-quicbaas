@@ -547,7 +547,15 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 	// The backend decrypts under the version the ciphertext names, so that is
 	// the version reported, and an explicit version that differs is refused.
 	keyVersion := req.KeyVersion
-	if v, verr := kms.CiphertextKeyVersion(req.Ciphertext); verr == nil {
+	v, verr := kms.CiphertextKeyVersion(req.Ciphertext)
+	if stderrors.Is(verr, kms.ErrInvalidCiphertextKeyVersion) {
+		// Every ciphertext the backend seals carries its key version: one
+		// without it, or with one that is not a positive integer, is refused.
+		t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, WrapError(verr, errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext key version is invalid")
+	}
+	if verr == nil {
 		if req.KeyVersion != 0 && req.KeyVersion != v {
 			t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
 			t.metrics.errorsByType.With("validation_error").Inc()
@@ -557,7 +565,9 @@ func (t *cryptoService) Decrypt(ctx context.Context, req *DecryptRequest) (*Decr
 		keyVersion = v
 	}
 	if keyVersion == 0 {
-		keyVersion = 1
+		t.metrics.decryptOperationsTotal.With(req.KeyID, "validation_error").Inc()
+		t.metrics.errorsByType.With("validation_error").Inc()
+		return nil, NewError(errors.ErrInvalidInput, "crypto.Decrypt", "ciphertext key version is invalid")
 	}
 
 	if err := t.checkVersionUsable(ctx, scopedKeyID, req.Ciphertext); err != nil {
