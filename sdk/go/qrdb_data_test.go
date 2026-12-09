@@ -30,6 +30,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
@@ -828,6 +829,237 @@ func TestQRDBData_GRPCCarriesBearerToken(t *testing.T) {
 	}
 	if _, err := data.Collections().ListCollections(ctx, "row1652db"); err != nil {
 		t.Fatalf("bearer-authenticated Collections().ListCollections: %v (server saw %q)", err, seen)
+	}
+}
+
+// putIfAbsentMethod is the store-decided create-if-absent RPC of go-qrdb.
+const putIfAbsentMethod = "/qrdb.v1.QRDBService/PutIfAbsent"
+
+// healthMethod is the probe the go-qrdb client sends when it connects.
+const healthMethod = "/qrdb.v1.QRDBService/Health"
+
+// putIfAbsentServer is a gRPC server that serves only PutIfAbsent, keeps
+// the keys it stored, and records every method and authorization header it
+// is called with.
+type putIfAbsentServer struct {
+	mu      sync.Mutex
+	methods []string
+	auths   []string
+	stored  map[string][]byte
+}
+
+func (s *putIfAbsentServer) handler(token string) grpc.StreamHandler {
+	return func(_ any, stream grpc.ServerStream) error {
+		method, _ := grpc.MethodFromServerStream(stream)
+		md, _ := metadata.FromIncomingContext(stream.Context())
+		s.mu.Lock()
+		s.methods = append(s.methods, method)
+		s.auths = append(s.auths, strings.Join(md.Get("authorization"), ","))
+		s.mu.Unlock()
+		if token != "" {
+			if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer "+token {
+				return status.Error(codes.Unauthenticated, "bearer token required")
+			}
+		}
+		if method != putIfAbsentMethod {
+			return status.Errorf(codes.Unimplemented, "method %s not served", method)
+		}
+		var req qrdbv1.PutIfAbsentRequest
+		if err := stream.RecvMsg(&req); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		_, exists := s.stored[req.GetKey()]
+		if !exists {
+			s.stored[req.GetKey()] = append([]byte(nil), req.GetValue()...)
+		}
+		s.mu.Unlock()
+		return stream.SendMsg(&qrdbv1.PutIfAbsentResponse{Stored: !exists})
+	}
+}
+
+// startPutIfAbsentServer serves PutIfAbsent on lis; a non-empty token makes
+// the server refuse any call without "Bearer <token>".
+func startPutIfAbsentServer(t *testing.T, lis net.Listener, token string) *putIfAbsentServer {
+	t.Helper()
+	s := &putIfAbsentServer{stored: map[string][]byte{}}
+	srv := grpc.NewServer(grpc.UnknownServiceHandler(s.handler(token)))
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	return s
+}
+
+// assertCreateIfAbsentOnce runs QRDBCreateIfAbsent twice on one key and
+// checks the server saw only PutIfAbsent, kept the first value, and carried
+// wantAuth on every call.
+func assertCreateIfAbsentOnce(t *testing.T, kv QRDBKVClient, s *putIfAbsentServer, wantAuth string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if created, err := QRDBCreateIfAbsent(ctx, kv, "issue3064/once", []byte("a")); err != nil || !created {
+		t.Fatalf("first QRDBCreateIfAbsent = %v, %v, want true, nil", created, err)
+	}
+	if created, err := QRDBCreateIfAbsent(ctx, kv, "issue3064/once", []byte("b")); err != nil || created {
+		t.Fatalf("second QRDBCreateIfAbsent = %v, %v, want false, nil", created, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if got := string(s.stored["issue3064/once"]); got != "a" {
+		t.Errorf("server holds %q, want %q", got, "a")
+	}
+	// The go-qrdb client probes Health when it connects; every other call
+	// must be the store-decided PutIfAbsent, never Put, Exists or Get.
+	var guarded int
+	for i, m := range s.methods {
+		if m == healthMethod {
+			continue
+		}
+		if m != putIfAbsentMethod {
+			t.Errorf("call %d reached %q, want only %q", i, m, putIfAbsentMethod)
+			continue
+		}
+		guarded++
+		if s.auths[i] != wantAuth {
+			t.Errorf("PutIfAbsent call %d carried authorization %q, want %q", i, s.auths[i], wantAuth)
+		}
+	}
+	if guarded != 2 {
+		t.Errorf("server saw %d PutIfAbsent calls in %q, want 2", guarded, s.methods)
+	}
+}
+
+func TestQRDBCreateIfAbsent_EmbeddedWritesOnce(t *testing.T) {
+	kv := &recordingKVService{}
+	tr, err := qrdbembedded.New(kv, stubAdminService{})
+	if err != nil {
+		t.Fatalf("embedded.New: %v", err)
+	}
+	node, err := qrdbsdk.NewClient(tr)
+	if err != nil {
+		t.Fatalf("qrdbsdk.NewClient: %v", err)
+	}
+	c := buildEmbeddedQRDBClient(t, QRDBEmbeddedServicers{KV: kv, Admin: stubAdminService{}, Data: node})
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	ctx := context.Background()
+	if created, err := QRDBCreateIfAbsent(ctx, data.KV(), "issue3064/once", []byte("a")); err != nil || !created {
+		t.Fatalf("first QRDBCreateIfAbsent = %v, %v, want true, nil", created, err)
+	}
+	if created, err := QRDBCreateIfAbsent(ctx, data.KV(), "issue3064/once", []byte("b")); err != nil || created {
+		t.Fatalf("second QRDBCreateIfAbsent = %v, %v, want false, nil", created, err)
+	}
+	if got, err := kv.get("issue3064/once"); err != nil || string(got) != "a" {
+		t.Fatalf("servicer holds %q (err %v), want %q", got, err, "a")
+	}
+	tctx := qrdbsdk.ContextWithTenant(ctx, "issue3064-tenant-b")
+	if _, err := QRDBCreateIfAbsent(tctx, data.KV(), "issue3064/tenant", []byte("b")); !sdkerrors.IsForbidden(err) {
+		t.Errorf("tenant-bound QRDBCreateIfAbsent: err %v, want Forbidden", err)
+	}
+	if got, err := kv.get("issue3064/tenant"); err == nil {
+		t.Errorf("servicer holds %q after a refused tenant-bound call, want no record", got)
+	}
+}
+
+func TestQRDBCreateIfAbsent_GRPCNoToken(t *testing.T) {
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	s := startPutIfAbsentServer(t, lis, "")
+	c := &client{opts: defaultOptions(), address: lis.Addr().String()}
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	assertCreateIfAbsentOnce(t, data.KV(), s, "")
+}
+
+func TestQRDBCreateIfAbsent_GRPCWithToken(t *testing.T) {
+	const token = "issue3064-token"
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	s := startPutIfAbsentServer(t, lis, token)
+	c := &client{opts: defaultOptions(), address: lis.Addr().String()}
+	WithAuthToken(token)(c.opts)
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	assertCreateIfAbsentOnce(t, data.KV(), s, "Bearer "+token)
+}
+
+func TestQRDBCreateIfAbsent_Unix(t *testing.T) {
+	const token = "issue3064-token"
+	dir, err := os.MkdirTemp("", "qb3064")
+	if err != nil {
+		t.Fatalf("socket dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "q.sock")
+	lis, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	s := startPutIfAbsentServer(t, lis, token)
+	c := &client{opts: defaultOptions(), address: sock}
+	c.opts.transportType = TransportUnix
+	c.opts.tlsEnabled = false
+	WithAuthToken(token)(c.opts)
+	t.Cleanup(func() { _ = c.Close() })
+	data, err := c.QRDBData()
+	if err != nil {
+		t.Fatalf("QRDBData(): %v", err)
+	}
+	assertCreateIfAbsentOnce(t, data.KV(), s, "Bearer "+token)
+}
+
+// unguardedKV is a KV client without the store-decided PutIfAbsent; any
+// read or write through it fails the test, so QRDBCreateIfAbsent must not
+// fall back to Exists, Get or Put.
+type unguardedKV struct {
+	QRDBKVClient
+	t *testing.T
+}
+
+func (u unguardedKV) Put(context.Context, string, []byte, ...qrdbtransport.WriteOption) error {
+	u.t.Error("QRDBCreateIfAbsent called Put on an unguarded client")
+	return nil
+}
+
+func (u unguardedKV) Get(context.Context, string, ...qrdbtransport.ReadOption) ([]byte, error) {
+	u.t.Error("QRDBCreateIfAbsent called Get on an unguarded client")
+	return nil, nil
+}
+
+func (u unguardedKV) Exists(context.Context, string, ...qrdbtransport.ReadOption) (bool, error) {
+	u.t.Error("QRDBCreateIfAbsent called Exists on an unguarded client")
+	return false, nil
+}
+
+func TestQRDBCreateIfAbsent_UnguardedClientIsUnimplemented(t *testing.T) {
+	kv := unguardedKV{t: t}
+	if _, ok := QRDBKVClient(kv).(QRDBGuardedKVClient); ok {
+		t.Fatal("unguardedKV must not be a QRDBGuardedKVClient")
+	}
+	created, err := QRDBCreateIfAbsent(context.Background(), kv, "issue3064/k", []byte("v"))
+	if created || !sdkerrors.IsUnimplemented(err) {
+		t.Fatalf("QRDBCreateIfAbsent on an unguarded client = %v, %v, want false, Unimplemented", created, err)
+	}
+}
+
+func TestQRDBCreateIfAbsent_InvalidInput(t *testing.T) {
+	if created, err := QRDBCreateIfAbsent(context.Background(), nil, "issue3064/k", []byte("v")); created || !sdkerrors.IsInvalidInput(err) {
+		t.Errorf("nil kv = %v, %v, want false, InvalidInput", created, err)
+	}
+	kv := unguardedKV{t: t}
+	if created, err := QRDBCreateIfAbsent(context.Background(), kv, "", []byte("v")); created || !sdkerrors.IsInvalidInput(err) {
+		t.Errorf("empty key = %v, %v, want false, InvalidInput", created, err)
 	}
 }
 

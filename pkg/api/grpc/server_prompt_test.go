@@ -276,7 +276,7 @@ func TestPromptServer_PermissionIsEnforced(t *testing.T) {
 				token:       "good",
 				grantedPerm: granted,
 				authzCtx:    &platformtoken.AuthorizedContext{Subject: pt.Author, TenantID: pt.Tenant},
-			})
+			}, WithRBACAuthorizer(allowRBAC{}))
 			_, err := interceptor(ctxWithBearer("good"), nil, info, handler)
 			if allowed {
 				require.NoError(t, err, "%s with %s", method, granted)
