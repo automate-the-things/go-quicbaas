@@ -30,6 +30,9 @@
  *   otherwise   → nanoseconds  (Go's UnixNano output range)
  */
 
+/** Go's zero time.Time (0001-01-01T00:00:00Z) in JS milliseconds. */
+const GO_ZERO_TIME_MS = -62_135_596_800_000;
+
 /**
  * Convert any supported timestamp representation to JS milliseconds.
  *
@@ -38,12 +41,16 @@
  *   • numeric string ("1778019596") — same auto-detection after coercion
  *   • ISO 8601 string ("2026-05-05T22:22:57.000Z") — SDK toISO() wrappers emit this
  *
- * Returns null for null, undefined, empty string, zero, or any value that
- * doesn't parse — the formatter wrappers turn that into an em-dash.
+ * Returns null for null, undefined, empty string, zero, Go's zero time.Time
+ * ("0001-01-01T00:00:00Z", or -62135596800 as Unix seconds, or any value at
+ * or before it in milliseconds or nanoseconds), or any value that doesn't
+ * parse — the formatter wrappers turn that into an em-dash.
  */
 export function toMillis(ts: number | string | null | undefined): number | null {
   if (ts === null || ts === undefined || ts === '') return null;
   if (typeof ts === 'string') {
+    // Go's zero time.Time: Date.parse accepts it, but it names no instant.
+    if (ts.startsWith('0001-01-01')) return null;
     // Numeric string → fall through to magnitude detection below.
     // Otherwise treat as a Date-parsable string (ISO 8601, RFC 2822, etc.).
     const asNum = Number(ts);
@@ -51,14 +58,18 @@ export function toMillis(ts: number | string | null | undefined): number | null 
       ts = asNum;
     } else {
       const parsed = Date.parse(ts);
-      return Number.isFinite(parsed) ? parsed : null;
+      if (!Number.isFinite(parsed) || parsed <= GO_ZERO_TIME_MS) return null;
+      return parsed;
     }
   }
   if (!Number.isFinite(ts) || ts === 0) return null;
   const abs = Math.abs(ts);
-  if (abs < 1e11) return ts * 1000;          // seconds → ms
-  if (abs < 1e14) return ts;                  // already ms
-  return ts / 1_000_000;                      // ns → ms
+  let ms: number;
+  if (abs < 1e11) ms = ts * 1000;             // seconds → ms
+  else if (abs < 1e14) ms = ts;               // already ms
+  else ms = ts / 1_000_000;                   // ns → ms
+  // Year one or earlier is Go's zero time.Time, not a real instant.
+  return ms <= GO_ZERO_TIME_MS ? null : ms;
 }
 
 /**
@@ -67,7 +78,8 @@ export function toMillis(ts: number | string | null | undefined): number | null 
  * Go's zero `time.Time` reaches the browser as a date, not as an absent field:
  * `encoding/json`'s `omitempty` does not apply to structs, so a `time.Time`
  * that was never set is written verbatim as "0001-01-01T00:00:00Z", and the
- * formatters above render it, faithfully, as "12/31/1". Measured on the
+ * formatters above render it as an em-dash (toMillis returns null for it),
+ * where they once rendered "12/31/1". Measured on the
  * burn-in node: a task with no deferral showed "Retry not before 12/31/1",
  * which reads as a fact about the task and is not one.
  *
