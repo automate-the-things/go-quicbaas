@@ -17,8 +17,10 @@ import (
 	"context"
 	"sync/atomic"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	"github.com/jeremyhahn/go-quicbaas/pkg/capabilities"
+	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -36,6 +38,67 @@ type streamHandlerFunc func(ctx context.Context, svc service.QuicBaaS, req inter
 type Transport struct {
 	service service.QuicBaaS
 	closed  atomic.Bool
+	// defaultTenant is the tenant an in-process call binds when its context
+	// names none (the client's WithTenant). Empty keeps the system tenant.
+	defaultTenant string
+}
+
+// Option configures a Transport built by New.
+type Option func(*Transport)
+
+// WithDefaultTenant makes every in-process call whose context names no
+// tenant (neither a bound tenantctx tenant nor transport.ContextWithTenant)
+// run as tenantID instead of the system tenant. A tenant the call names
+// itself still wins.
+func WithDefaultTenant(tenantID string) Option {
+	return func(t *Transport) {
+		t.defaultTenant = tenantID
+	}
+}
+
+// callTenant resolves the tenant an embedded call acts for from the go-qrdb
+// binding, the SDK's tenant metadata and the authenticated identity. An
+// identity that carries no tenant is refused, as is any pair of named tenants
+// that differ. An identity-only call acts for the identity's tenant; a call
+// with no source at all falls back to the transport's default tenant, before
+// inProcessTenant binds it.
+func (t *Transport) callTenant(ctx context.Context, op string) (context.Context, error) {
+	bound, boundOK := tenantctx.Lookup(ctx)
+	named := transport.TenantFromContext(ctx)
+	identity := qrdbsdk.IdentityFromContext(ctx)
+
+	if identity != nil && identity.TenantID == "" {
+		return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+			Err: &tenantctx.MissingTenantError{Operation: op}}
+	}
+
+	sources := make([]string, 0, 3)
+	if identity != nil {
+		sources = append(sources, identity.TenantID)
+	}
+	if bound != "" {
+		sources = append(sources, bound)
+	}
+	if named != "" {
+		sources = append(sources, named)
+	}
+	for _, other := range sources[min(1, len(sources)):] {
+		if other != sources[0] {
+			return nil, &qberrors.QBError{Code: qberrors.ErrForbidden, Op: op,
+				Err: &tenantctx.CrossTenantError{Operation: op, CallerTenant: sources[0], TargetTenant: other}}
+		}
+	}
+
+	switch {
+	case boundOK || named != "":
+		return ctx, nil
+	case identity != nil:
+		return tenantctx.WithTenant(ctx, identity.TenantID), nil
+	case t.defaultTenant != "":
+		return transport.ContextWithTenant(ctx, t.defaultTenant), nil
+	default:
+		return ctx, nil
+	}
 }
 
 // unaryHandlers maps service/method to handler functions for O(1) dispatch.
@@ -586,13 +649,19 @@ var streamHandlers = map[string]streamHandlerFunc{
 }
 
 // New creates a new embedded transport with the given service.
-func New(svc service.QuicBaaS) (*Transport, error) {
+func New(svc service.QuicBaaS, opts ...Option) (*Transport, error) {
 	if svc == nil {
 		return nil, ErrNilService
 	}
-	return &Transport{
+	t := &Transport{
 		service: svc,
-	}, nil
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(t)
+		}
+	}
+	return t, nil
 }
 
 // Request sends a unary request and returns the response.
@@ -612,6 +681,10 @@ func (t *Transport) Request(ctx context.Context, svcName, method string, req int
 		return nil, classifyServiceError(svcName, method, err)
 	}
 
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
 	if keyAuthorizedServices[svcName] {
 		ctx = inProcessPrincipal(ctx)
@@ -679,6 +752,10 @@ func (t *Transport) RequestStream(ctx context.Context, svcName, method string, r
 		return nil, NewStreamNotSupportedError(svcName, method)
 	}
 
+	ctx, err := t.callTenant(ctx, key)
+	if err != nil {
+		return nil, classifyServiceError(svcName, method, err)
+	}
 	ctx = inProcessTenant(ctx)
 	s := newStream(ctx, 100)
 
