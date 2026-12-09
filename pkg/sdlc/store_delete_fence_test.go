@@ -214,6 +214,133 @@ func TestDeleteFence_GoesStale(t *testing.T) {
 	}
 }
 
+// An unsettled fence (its delete may still apply) never goes stale and is
+// never cleared: only a tombstone or a settled release removes it.
+func TestDeleteFence_UnsettledNeverGoesStale(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return base }
+
+	t1, err := store.FenceProjectDelete(ctx, fenceTenant, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PendProjectDelete(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("PendProjectDelete = %v", err)
+	}
+	store.now = func() time.Time { return base.Add(3 * DeleteFenceTTL) }
+	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || !fenced {
+		t.Fatalf("an unsettled fence past the TTL: fenced=%v err=%v, want held", fenced, err)
+	}
+	if err := store.ClearProjectDeleteFence(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("ClearProjectDeleteFence = %v", err)
+	}
+	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || !fenced {
+		t.Fatalf("an unsettled fence was cleared: fenced=%v err=%v", fenced, err)
+	}
+	store.now = func() time.Time { return base.Add(DeleteFenceTTL - time.Second) }
+	var inProgress *DeleteInProgressError
+	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.As(err, &inProgress) {
+		t.Fatalf("fence over a young unsettled fence = %v, want *DeleteInProgressError", err)
+	}
+}
+
+// A retried delete takes over an unsettled fence whose holder stopped
+// renewing; the fence stays unsettled until the new holder releases it.
+func TestDeleteFence_UnsettledIsTakenOverAndStaysUnsettled(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return base }
+
+	t1, err := store.FenceProjectDelete(ctx, fenceTenant, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PendProjectDelete(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("PendProjectDelete = %v", err)
+	}
+	store.now = func() time.Time { return base.Add(DeleteFenceTTL) }
+	t2, err := store.FenceProjectDelete(ctx, fenceTenant, "p1")
+	if err != nil {
+		t.Fatalf("takeover of an unsettled fence = %v", err)
+	}
+	if t2 == t1 {
+		t.Fatal("the takeover kept the old token")
+	}
+	store.now = func() time.Time { return base.Add(3 * DeleteFenceTTL) }
+	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || !fenced {
+		t.Fatalf("the taken-over fence went stale: fenced=%v err=%v, want it unsettled", fenced, err)
+	}
+	var conflict *VersionConflictError
+	if err := store.RenewProjectDeleteFence(ctx, fenceTenant, "p1", t1); !errors.As(err, &conflict) {
+		t.Fatalf("renew with the old token = %v, want *VersionConflictError", err)
+	}
+	if err := store.ReleaseProjectDeleteFence(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("release with the old token = %v", err)
+	}
+	if fenced, _ := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); !fenced {
+		t.Fatal("the old token released the new holder's fence")
+	}
+	if err := store.ReleaseProjectDeleteFence(ctx, fenceTenant, "p1", t2); err != nil {
+		t.Fatalf("release with the holder's token = %v", err)
+	}
+	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || fenced {
+		t.Fatalf("after the release: fenced=%v err=%v, want not fenced", fenced, err)
+	}
+}
+
+// An unsettled fence becomes a tombstone, and a tombstone is never released.
+func TestDeleteFence_UnsettledBecomesATombstone(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return base }
+
+	t1, err := store.FenceProjectDelete(ctx, fenceTenant, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PendProjectDelete(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("PendProjectDelete = %v", err)
+	}
+	if err := store.MarkProjectDeleted(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("MarkProjectDeleted = %v", err)
+	}
+	if _, err := store.FenceProjectDelete(ctx, fenceTenant, "p1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fence over a tombstone = %v, want ErrNotFound", err)
+	}
+	if err := store.ReleaseProjectDeleteFence(ctx, fenceTenant, "p1", t1); err != nil {
+		t.Fatalf("release of a tombstone = %v", err)
+	}
+	if fenced, _ := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); !fenced {
+		t.Fatal("a tombstone was released")
+	}
+}
+
+// A delete whose fence went stale cannot mark it unsettled: another delete
+// may hold it by then.
+func TestDeleteFence_PendRefusesAStaleFence(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	store.now = func() time.Time { return base }
+
+	t1, err := store.FenceProjectDelete(ctx, fenceTenant, "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return base.Add(DeleteFenceTTL) }
+	var conflict *VersionConflictError
+	if err := store.PendProjectDelete(ctx, fenceTenant, "p1", t1); !errors.As(err, &conflict) {
+		t.Fatalf("pend of a stale fence = %v, want *VersionConflictError", err)
+	}
+	if fenced, err := store.ProjectDeleteFenced(ctx, fenceTenant, "p1"); err != nil || fenced {
+		t.Fatalf("after a refused pend: fenced=%v err=%v, want not fenced", fenced, err)
+	}
+}
+
 func TestDeleteFence_RefusesABadProjectID(t *testing.T) {
 	store := newTestStore(t)
 	if _, err := store.FenceProjectDelete(context.Background(), fenceTenant, ""); err == nil {
