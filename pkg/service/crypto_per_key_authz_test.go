@@ -106,7 +106,7 @@ func TestCryptoService_PerKeyAuthz(t *testing.T) {
 			_, err := svc.DecryptBatch(ctx, &DecryptBatchRequest{
 				KeyID: "authz-key",
 				// An EncryptedData envelope: the mounted KMS service reads its key version.
-				Items: []BatchDecryptItem{{Ciphertext: []byte("{}")}},
+				Items: []BatchDecryptItem{{Ciphertext: []byte(`{"metadata":{"kv":"MQ=="}}`)}},
 			})
 			return err
 		}},

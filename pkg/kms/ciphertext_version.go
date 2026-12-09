@@ -15,6 +15,7 @@ package kms
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 
 	kctypes "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -23,8 +24,8 @@ import (
 // CiphertextKeyVersion returns the key version a ciphertext produced by
 // XKMSBackend.Encrypt was sealed under. It decodes the ciphertext the way
 // XKMSBackend.Decrypt does and reads the version from the "kv" metadata entry.
-// A ciphertext without that entry, or with one that does not parse, is legacy
-// data sealed under version 1, as XKMSBackend.Decrypt assumes.
+// A ciphertext without that entry, or with one that does not parse, is refused
+// with ErrInvalidCiphertextKeyVersion, as XKMSBackend.Decrypt refuses it.
 func CiphertextKeyVersion(ciphertext []byte) (uint64, error) {
 	var encrypted kctypes.EncryptedData
 	if err := json.Unmarshal(ciphertext, &encrypted); err != nil {
@@ -34,13 +35,13 @@ func CiphertextKeyVersion(ciphertext []byte) (uint64, error) {
 }
 
 // encryptedKeyVersion returns the key version recorded in encrypted's metadata.
-// A blob without a version entry was sealed before versioning and is version 1.
-// A version entry that is not a positive decimal integer (no sign, no padding,
-// no trailing text) returns ErrInvalidCiphertextKeyVersion.
+// XKMSBackend.Encrypt always writes that entry, so a blob without one returns
+// ErrInvalidCiphertextKeyVersion, as does a version entry that is not a positive decimal integer (no sign, no padding,
+// no trailing text).
 func encryptedKeyVersion(encrypted *kctypes.EncryptedData) (uint64, error) {
 	versionBytes, ok := encrypted.Metadata[keyVersionMetadataKey]
 	if !ok {
-		return 1, nil
+		return 0, fmt.Errorf("missing key version: %w", ErrInvalidCiphertextKeyVersion)
 	}
 	version, err := strconv.ParseUint(string(versionBytes), 10, 31)
 	if err != nil || version < 1 {

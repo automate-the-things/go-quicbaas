@@ -148,11 +148,11 @@ func TestVersionNameBase(t *testing.T) {
 	}
 }
 
-// TestXKMSBackend_LegacyQBTNames checks that "/"-free system keys whose names
+// TestXKMSBackend_QBTSystemKeyNames checks that "/"-free system keys whose names
 // start with the encoded-name prefix stay usable under their own names, that
 // a system ID equal to the encoding of a tenant-scoped ID is refused, and
 // that tenant keys still round-trip through ListKeys.
-func TestXKMSBackend_LegacyQBTNames(t *testing.T) {
+func TestXKMSBackend_QBTSystemKeyNames(t *testing.T) {
 	ctx := context.Background()
 	// Fresh nodes resolve tenant keys through main's key-name store.
 	store := newKeyNameGuardXKMS(t)
@@ -282,6 +282,37 @@ func TestXKMSBackend_DecryptRefusesNonpositiveKeyVersion(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidCiphertextKeyVersion)
 		})
 	}
+
+	// A version past the key's rotated run is refused even when a key named
+	// like that version exists: the relabel selects no other key.
+	t.Run("kv 2026", func(t *testing.T) {
+		createKeyNameTestKey(t, backend, "nv-k_v2026")
+		baseBlob, err := backend.Encrypt(ctx, "nv-k", []byte("p"), nil)
+		require.NoError(t, err)
+		encrypted, err := backend.deserializeEncryptedData(baseBlob)
+		require.NoError(t, err)
+		encrypted.Metadata[keyVersionMetadataKey] = []byte("2026")
+		relabelled, err := backend.serializeEncryptedData(encrypted)
+		require.NoError(t, err)
+
+		_, err = newKeyNameTestBackend(t).Decrypt(ctx, "nv-k", relabelled, nil)
+		require.ErrorIs(t, err, ErrInvalidCiphertextKeyVersion)
+	})
+
+	// Encrypt always writes the key version: a blob without it is refused,
+	// not read as version 1.
+	t.Run("kv missing", func(t *testing.T) {
+		baseBlob, err := backend.Encrypt(ctx, "nv-k", []byte("p"), nil)
+		require.NoError(t, err)
+		encrypted, err := backend.deserializeEncryptedData(baseBlob)
+		require.NoError(t, err)
+		delete(encrypted.Metadata, keyVersionMetadataKey)
+		stripped, err := backend.serializeEncryptedData(encrypted)
+		require.NoError(t, err)
+
+		_, err = backend.Decrypt(ctx, "nv-k", stripped, nil)
+		require.ErrorIs(t, err, ErrInvalidCiphertextKeyVersion)
+	})
 }
 
 // createRawKeyNameTestKey stores keyID without CreateKey's name checks, the
@@ -291,64 +322,6 @@ func createRawKeyNameTestKey(t *testing.T, b *XKMSBackend, keyID string) {
 	attrs := b.xkmsKeyAttributes(keyID, "AES-256-GCM")
 	_, err := dbxkms.GenerateSymmetricKey(context.Background(), string(config.BackendTypeSoftware), attrs)
 	require.NoError(t, err)
-}
-
-func TestXKMSBackend_LegacySuffixKeyIsNotAVersion(t *testing.T) {
-	cleanup := initXKMSForTest(t)
-	defer cleanup()
-	ctx := context.Background()
-
-	backend := newKeyNameTestBackend(t)
-	createKeyNameTestKey(t, backend, "lg-report_v2026")
-	legacyBlob, err := backend.Encrypt(ctx, "lg-report_v2026", []byte("legacy"), nil)
-	require.NoError(t, err)
-	createRawKeyNameTestKey(t, backend, "lg-report")
-
-	fresh := newKeyNameTestBackend(t)
-	meta, err := fresh.GetKeyMetadata(ctx, "lg-report")
-	require.NoError(t, err)
-	require.Equal(t, 1, meta.Version)
-
-	plaintext, err := fresh.Decrypt(ctx, "lg-report_v2026", legacyBlob, nil)
-	require.NoError(t, err, "an independent key outside base's rotated run stays readable")
-	require.Equal(t, []byte("legacy"), plaintext)
-	assertKeyRoundTrips(t, fresh, "lg-report_v2026")
-
-	baseBlob, err := fresh.Encrypt(ctx, "lg-report", []byte("p"), nil)
-	require.NoError(t, err)
-	encrypted, err := fresh.deserializeEncryptedData(baseBlob)
-	require.NoError(t, err)
-	encrypted.Metadata[keyVersionMetadataKey] = []byte("2026")
-	relabelled, err := fresh.serializeEncryptedData(encrypted)
-	require.NoError(t, err)
-	_, err = fresh.Decrypt(ctx, "lg-report", relabelled, nil)
-	require.ErrorIs(t, err, ErrInvalidCiphertextKeyVersion)
-
-	require.NoError(t, fresh.DeleteKey(ctx, "lg-report"))
-	plaintext, err = newKeyNameTestBackend(t).Decrypt(ctx, "lg-report_v2026", legacyBlob, nil)
-	require.NoError(t, err, "deleting the base keeps an independent key")
-	require.Equal(t, []byte("legacy"), plaintext)
-
-	t.Run("rotate does not adopt", func(t *testing.T) {
-		b := newKeyNameTestBackend(t)
-		createKeyNameTestKey(t, b, "lg-adopt_v3")
-		adoptBlob, err := b.Encrypt(ctx, "lg-adopt_v3", []byte("adopt"), nil)
-		require.NoError(t, err)
-		createRawKeyNameTestKey(t, b, "lg-adopt")
-		_, err = b.GetKeyMetadata(ctx, "lg-adopt")
-		require.NoError(t, err)
-
-		_, err = b.RotateKey(ctx, "lg-adopt")
-		require.ErrorIs(t, err, ErrVersionNameTaken)
-
-		stored, err := b.listStoredKeyIDs(ctx, "lg-adopt_v")
-		require.NoError(t, err)
-		require.NotContains(t, stored, "lg-adopt_v2")
-
-		plaintext, err := newKeyNameTestBackend(t).Decrypt(ctx, "lg-adopt_v3", adoptBlob, nil)
-		require.NoError(t, err)
-		require.Equal(t, []byte("adopt"), plaintext)
-	})
 }
 
 func TestXKMSBackend_CreateKeyRefusesHidingName(t *testing.T) {
