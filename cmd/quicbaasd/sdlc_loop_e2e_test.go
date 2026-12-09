@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"os"
@@ -428,13 +429,30 @@ func (f *e2eForge) ListReviews(_ context.Context, _ sdlc.RepoRef, number int) ([
 	defer f.mu.Unlock()
 	var out []sdlc.ForgeReview
 	if head, ok := f.refused[number]; ok {
-		out = append(out, sdlc.ForgeReview{ID: 1, Reviewer: "codex", State: "REQUEST_CHANGES",
+		out = append(out, sdlc.ForgeReview{ID: e2eReviewID("REQUEST_CHANGES", head), Reviewer: "codex", State: "REQUEST_CHANGES",
 			Body: "keep the change inside the task's scope", HeadSHA: head, Submitted: time.Now()})
 	}
 	if head, ok := f.approved[number]; ok {
-		out = append(out, sdlc.ForgeReview{ID: 2, Reviewer: "codex", State: "APPROVED", Body: "lgtm", HeadSHA: head, Submitted: time.Now()})
+		out = append(out, sdlc.ForgeReview{ID: e2eReviewID("APPROVED", head), Reviewer: "codex", State: "APPROVED", Body: "lgtm", HeadSHA: head, Submitted: time.Now()})
 	}
 	return out, nil
+}
+
+// e2eReviewID is the forge's id for a verdict on a head. A real forge gives
+// every review its own id, and the engine records a review once per id, so a
+// fixed id would make an approval of a later head look like the approval it
+// already recorded on an earlier one. Derived from the verdict and the head,
+// it stays the same each time one review is listed and differs for a new one.
+func e2eReviewID(verdict, head string) int64 {
+	switch verdict {
+	case string(sdlc.VerdictApprove):
+		verdict = "APPROVED"
+	case string(sdlc.VerdictRequestChanges):
+		verdict = "REQUEST_CHANGES"
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(verdict + "\x00" + head))
+	return int64(h.Sum64() >> 1)
 }
 
 func (f *e2eForge) ListCheckRuns(_ context.Context, _ sdlc.RepoRef, sha string) ([]sdlc.ForgeCheckRun, error) {
@@ -503,7 +521,7 @@ func (f *e2eForge) SubmitReview(_ context.Context, _ sdlc.RepoRef, number int, s
 		f.refused[number] = submission.HeadSHA
 	}
 	return &sdlc.ForgeReview{
-		ID: 3, Reviewer: "codex", State: string(submission.Verdict),
+		ID: e2eReviewID(string(submission.Verdict), submission.HeadSHA), Reviewer: "codex", State: string(submission.Verdict),
 		Body: submission.Body, HeadSHA: submission.HeadSHA, Submitted: time.Now(),
 	}, nil
 }
