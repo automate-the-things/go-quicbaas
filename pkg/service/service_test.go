@@ -20,6 +20,7 @@ import (
 	stderrors "errors"
 	"math/big"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2757,6 +2758,7 @@ type vecTransport struct {
 	deleteVectorFn       func(ctx context.Context, req *qrdbtransport.DeleteVectorRequest) (*qrdbtransport.DeleteVectorResponse, error)
 	batchUpsertFn        func(ctx context.Context, req *qrdbtransport.BatchUpsertRequest) (*qrdbtransport.BatchUpsertResponse, error)
 	batchDeleteVectorsFn func(ctx context.Context, req *qrdbtransport.BatchDeleteVectorsRequest) (*qrdbtransport.BatchDeleteVectorsResponse, error)
+	updateMetadataFn     func(*qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error)
 }
 
 func (v *vecTransport) CreateNamespace(ctx context.Context, req *qrdbtransport.CreateNamespaceRequest) (*qrdbtransport.CreateNamespaceResponse, error) {
@@ -2824,6 +2826,9 @@ func (v *vecTransport) ListVectors(_ context.Context, _ *qrdbtransport.ListVecto
 }
 
 func (v *vecTransport) UpdateMetadata(_ context.Context, req *qrdbtransport.UpdateVectorMetadataRequest) (*qrdbtransport.UpdateVectorMetadataResponse, error) {
+	if v.updateMetadataFn != nil {
+		return v.updateMetadataFn(req)
+	}
 	return &qrdbtransport.UpdateVectorMetadataResponse{ID: req.ID, Version: 1, Success: true}, nil
 }
 
@@ -2972,7 +2977,14 @@ func newVecSvcWithSDK(t *testing.T, namespace string, dimension uint32) (*vector
 		indexFactory:   factory,
 	}
 	svc.initMetrics()
-	svc.indexes[namespace] = mockIndex
+	svc.indexes[vectorIndexKey("", namespace)] = mockIndex
+	// A namespace written as "tenant/<id>/<ns>" is what tenant <id>'s "<ns>"
+	// scopes to; tests reach it in that tenant, so seed that tenant's key too.
+	if rest, ok := strings.CutPrefix(namespace, "tenant/"); ok {
+		if tenantID, _, found := strings.Cut(rest, "/"); found {
+			svc.indexes[vectorIndexKey(tenantID, namespace)] = mockIndex
+		}
+	}
 
 	return svc, storage, vt, mockIndex
 }

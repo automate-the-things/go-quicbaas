@@ -500,7 +500,7 @@ func Execute(ctx context.Context, req *TxnRequest) (*TxnResponse, error)
 
 | Field | Type | Description |
 |-------|------|-------------|
-| Type | TxnOpType | TxnOpPut, TxnOpGet, TxnOpDelete |
+| Type | TxnOpType | TxnOpPut, TxnOpDelete (a transaction refuses TxnOpGet with invalid input; read with the KV client's Get) |
 | EntityType | string | Entity type/namespace |
 | Key | string | Key identifier |
 | Value | []byte | Value (for PUT operations) |
@@ -524,7 +524,7 @@ resp, err := client.Transaction().Execute(ctx, &quicbaas.TxnRequest{
         {Type: quicbaas.TxnOpPut, Key: "counter", Value: []byte("6")},
     },
     Failure: []quicbaas.TxnOp{
-        {Type: quicbaas.TxnOpGet, Key: "counter"},
+        {Type: quicbaas.TxnOpPut, Key: "counter-conflicts", Value: []byte("1")},
     },
 })
 ```

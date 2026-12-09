@@ -99,12 +99,19 @@ type ToolRegistry struct {
 	// case those tools return UserAuthFactorServiceUnavailableError.
 	userAuthFactorSvc qrdbsdk.UserAuthFactorServicer
 
+	// roleAssignAuthz decides roles:assign for the quicbaas_iam_user_create
+	// and quicbaas_iam_user_update tools when they carry roles. Wired
+	// post-construction via SetRoleAssignmentAuthorizer; nil during early boot
+	// and unit tests, in which case a role-bearing call is refused.
+	roleAssignAuthz func() qrdbsdk.Authorizer
+
 	// xkmsHandlers is this registry's xkms.* dispatch table. Each entry is
 	// a method value bound to this registry, so the table must never be
 	// shared between registries. xkmsHandlersOnce builds it on first use,
 	// which keeps registries made as struct literals working too.
 	xkmsHandlersOnce sync.Once
 	xkmsHandlers     map[string]XKMSToolHandler
+
 	// grantAuthorizer decides further caller permissions a tool needs, such
 	// as roles:assign for a linked provider delete; nil decides none.
 	grantAuthorizer qrdbsdk.Authorizer
