@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	"github.com/jeremyhahn/go-quicbaas/pkg/testutil"
 )
 
@@ -894,6 +895,33 @@ func TestGetAdminAssignment_NotFound(t *testing.T) {
 
 	// Verify response - should indicate not found
 	assert.True(t, rr.Code == http.StatusNotFound || rr.Code == http.StatusInternalServerError)
+}
+
+// TestGetAdminAssignment_CrossTenantIsNotFound checks that a tenant-a caller
+// asking for a tenant-b assignment by ID gets 404 and never the record
+// (#2861).
+func TestGetAdminAssignment_CrossTenantIsNotFound(t *testing.T) {
+	handler, mockSvc := newTestIAMHandler(t)
+
+	created, err := mockSvc.adminManager.CreateAssignment(tenantctx.WithSystem(context.Background()), iam.CreateAdminAssignmentOptions{
+		UserID:    50123,
+		AdminRole: iam.AdminRoleTenantAdmin,
+		TenantIDs: []string{"tenant-b"},
+		GrantedBy: "admin",
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest("GET", "/api/v1/admin/assignments/"+created.ID, nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("assignment_id", created.ID)
+	ctx := tenantctx.WithTenant(req.Context(), "tenant-a")
+	req = req.WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx))
+
+	rr := httptest.NewRecorder()
+	handler.GetAdminAssignment(rr, req)
+
+	assert.Equal(t, http.StatusNotFound, rr.Code)
+	assert.NotContains(t, rr.Body.String(), created.ID)
 }
 
 // TestGetAdminAssignment_MissingID tests error handling for missing assignment ID.
