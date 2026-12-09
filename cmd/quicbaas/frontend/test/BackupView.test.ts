@@ -27,6 +27,7 @@ import { navigate } from '../src/stores/navigation.svelte.ts';
 import { routerStore } from '../src/stores/router.svelte.ts';
 import { resetBackupOps, backupOps } from '../src/stores/backupOps.svelte.ts';
 import { flushSync } from 'svelte';
+import { TransportNotSupportedError, GrpcWebNotImplementedError } from '@quicbaas/sdk';
 
 const mockList = vi.fn();
 const mockCreate = vi.fn();
@@ -224,13 +225,32 @@ describe('BackupView', () => {
     await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
   });
 
-  it('shows that backups are not available when the client has none', async () => {
-    vi.mocked(getSDKClient).mockResolvedValue({ backups: null } as never);
+  it('shows that backups are not available when the transport refuses the family', async () => {
+    mockList.mockRejectedValue(new TransportNotSupportedError('wails', 'backups', 'no Wails binding', 'list'));
     render(BackupView);
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('Backups are not available over this connection'),
     );
-    expect(mockList).not.toHaveBeenCalled();
+    expect(screen.queryByText(/does not carry/)).not.toBeInTheDocument();
+  });
+
+  it('shows that backups are not available over gRPC-Web', async () => {
+    mockList.mockRejectedValue(new GrpcWebNotImplementedError('backups.list'));
+    render(BackupView);
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('Backups are not available over this connection'),
+    );
+    expect(screen.queryByText(/not implemented/)).not.toBeInTheDocument();
+  });
+
+  it('shows a refused create as not available', async () => {
+    mockCreate.mockRejectedValueOnce(new TransportNotSupportedError('wails', 'backups', 'no Wails binding', 'create'));
+    render(BackupView);
+    await waitFor(() => expect(screen.getByText('backup-1')).toBeInTheDocument());
+    await fireEvent.click(screen.getByRole('button', { name: /^create$/i }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith('error', 'Backups are not available over this connection'),
+    );
   });
 
   const restoreDialog = () => screen.getByRole('dialog', { name: 'Restore backup confirmation' });

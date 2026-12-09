@@ -28,6 +28,7 @@
   import { backupOps } from '../../stores/backupOps.svelte.ts';
   import { HardDrive } from 'lucide-svelte';
   import { formatDateTime } from '../../lib/time.ts';
+  import { isTransportRefusal } from '../../lib/transportRefusal.ts';
   import type { BackupInfo, VerifyBackupResponse } from '@quicbaas/sdk';
   import type { Component } from 'svelte';
 
@@ -96,7 +97,6 @@
     try {
       const client = await getSDKClient();
       if (gen !== listGen) return;
-      if (!client.backups) { backups = []; error = UNAVAILABLE; return; }
       // The server has no offset and applies the limit before it drops
       // unreadable records, so a short first page does not mean the list is
       // complete. Ask again with limit set to total_count whenever it exceeds
@@ -110,7 +110,9 @@
       backups = resp.backups ?? [];
       totalCount = resp.total_count ?? backups.length;
     } catch (e) {
-      if (gen === listGen) error = e instanceof Error ? e.message : 'Failed to load backups';
+      if (gen !== listGen) return;
+      if (isTransportRefusal(e)) { backups = []; error = UNAVAILABLE; return; }
+      error = e instanceof Error ? e.message : 'Failed to load backups';
     } finally {
       if (gen === listGen) loading = false;
     }
@@ -125,12 +127,11 @@
     backupOps.creating = true;
     try {
       const client = await getSDKClient();
-      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       const r = await client.backups.create();
       showToast('success', `Backup "${r.backup_id}" created`);
       backupOps.listVersion += 1;
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to create backup');
+      showToast('error', isTransportRefusal(e) ? UNAVAILABLE : e instanceof Error ? e.message : 'Failed to create backup');
     } finally {
       backupOps.creating = false;
     }
@@ -140,11 +141,10 @@
     setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
-      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       const resp = await client.backups.verify(b.backup_id);
       verifyResults = { ...verifyResults, [b.backup_id]: resp };
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to verify backup');
+      showToast('error', isTransportRefusal(e) ? UNAVAILABLE : e instanceof Error ? e.message : 'Failed to verify backup');
     } finally {
       setBusy(b.backup_id, false);
     }
@@ -156,12 +156,11 @@
     setBusy(b.backup_id, true);
     try {
       const client = await getSDKClient();
-      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       await client.backups.delete(b.backup_id);
       showToast('success', `Backup "${label}" deleted`);
       await loadBackups();
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to delete backup');
+      showToast('error', isTransportRefusal(e) ? UNAVAILABLE : e instanceof Error ? e.message : 'Failed to delete backup');
     } finally {
       setBusy(b.backup_id, false);
     }
@@ -181,11 +180,10 @@
     backupOps.restoringId = b.backup_id;
     try {
       const client = await getSDKClient();
-      if (!client.backups) { showToast('error', UNAVAILABLE); return; }
       await client.backups.restore(b.backup_id);
       showToast('success', `Backup "${b.backup_id}" restored into the live data`);
     } catch (e) {
-      showToast('error', e instanceof Error ? e.message : 'Failed to restore backup');
+      showToast('error', isTransportRefusal(e) ? UNAVAILABLE : e instanceof Error ? e.message : 'Failed to restore backup');
     } finally {
       backupOps.restoringId = null;
     }
