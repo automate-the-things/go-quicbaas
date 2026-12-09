@@ -1271,8 +1271,6 @@ var grpcMethodPermissions = map[string]methodPermission{
 	// see qrdbIdentityGatedMethods.
 	"/qrdb.v1.QRDBService/BarrierOfficerRegister":         {"seal", "officer_register"},
 	"/qrdb.v1.QRDBService/BarrierOfficerList":             {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierOfficerClaimStatus":      {"seal", "officer_list"},
-	"/qrdb.v1.QRDBService/BarrierShamirSealVote":          {"seal", "submit_seal_vote"},
 	"/qrdb.v1.QRDBService/BarrierRecoveryOfficerRegister": {"seal", "officer_register"},
 	// Recovery key lifecycle.
 	"/qrdb.v1.QRDBService/BarrierRecoveryGenerate": {"seal", "generate_recovery"},

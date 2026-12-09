@@ -333,9 +333,8 @@ func provisionTPM2Backend(cfg *xkmssdk.TPM2BackendConfig, keyDir string) (*xkmss
 	}
 
 	params := &xkmssdk.TPMParams{
-		Config:    tpmConfig,
-		BlobStore: storageFactory.BlobStore(),
-		Backend:   storageFactory.KeyBackend(),
+		Config:  tpmConfig,
+		Backend: storageFactory.KeyBackend(),
 	}
 
 	tpm, newErr := xkmssdk.NewTPM2(params)
@@ -412,7 +411,11 @@ func newTPM2BackendConfig(c config.TPM2SealConfig) (*xkmssdk.TPM2BackendConfig, 
 		return nil, err
 	}
 	backendCfg := tpm2BackendFields(c)
-	backendCfg.KeyStorage = keyStorage
+	keys, err := xkmssdk.NewTPMBackendBlobStore(slog.Default(), keyStorage)
+	if err != nil {
+		return nil, err
+	}
+	backendCfg.Keys = keys
 	return backendCfg, nil
 }
 

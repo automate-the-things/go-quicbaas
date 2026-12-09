@@ -281,6 +281,15 @@ func (p *qrdbUserAuthFactorServicerProxy) refuseAssertedAttestation(factor *qrdb
 	return iam.ValidateAuthFactorMetadata(factor.Metadata)
 }
 
+// FactorSetVersion implements qrdbsdk.UserAuthFactorServicer.
+func (p *qrdbUserAuthFactorServicerProxy) FactorSetVersion(ctx context.Context, userID uint64) (uint64, error) {
+	svc, err := p.servicer()
+	if err != nil {
+		return 0, err
+	}
+	return svc.FactorSetVersion(ctx, userID)
+}
+
 // qrdbAttestationRecorder resolves the node's trusted-server attestation
 // recorder, or nil while the node is not up. qrdb keeps AttestationRecorder off
 // every transport and client — no wire can produce a VerifiedAttestation — so
