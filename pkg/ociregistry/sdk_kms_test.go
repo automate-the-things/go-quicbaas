@@ -21,10 +21,11 @@ import (
 	"testing"
 	"time"
 
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+
 	quicbaas "github.com/jeremyhahn/go-quicbaas/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/kms"
 	sdkerrors "github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
-	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // errFakeKMSUnavailable is the coded error a transport returns when the KMS
