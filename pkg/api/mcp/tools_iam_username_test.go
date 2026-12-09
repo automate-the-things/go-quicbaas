@@ -72,8 +72,13 @@ func TestMCP_UserUpdateCarriesTheUsername(t *testing.T) {
 		},
 	}
 	reg := newIAMTestRegistry(mock)
+	// A username change is a credential change: the caller holds the
+	// tenant-admin grant (tenants:create) as well as users:update.
+	reg.SetRoleAssignmentAuthorizer(resolveTo(&grantAuthorizer{grants: map[string]bool{
+		"users:update": true, "tenants:create": true,
+	}}))
 
-	_, err := reg.executeIAMUserUpdate(context.Background(), map[string]interface{}{
+	_, err := reg.executeIAMUserUpdate(callerContext(), map[string]interface{}{
 		"tenant_id": "acme",
 		"user_id":   "1",
 		"username":  "jverne",
