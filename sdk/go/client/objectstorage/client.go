@@ -14,6 +14,7 @@
 package objectstorage
 
 import (
+	"bytes"
 	"context"
 	stderrors "errors"
 	"io"
@@ -821,8 +822,10 @@ func (w *streamPutWriter) Write(p []byte) (n int, err error) {
 		}
 		p = p[len(chunkData):]
 
+		// Send a copy: a transport may queue the chunk (the embedded one
+		// does), and io.Writer lets the caller reuse p once Write returns.
 		chunk := &streamPutChunk{
-			Data:       chunkData,
+			Data:       bytes.Clone(chunkData),
 			ChunkIndex: w.chunkIndex,
 			IsLast:     false,
 		}
@@ -947,25 +950,16 @@ func (r *streamGetReader) Read(p []byte) (n int, err error) {
 	}
 
 	// Receive next chunk from stream.
-	resp, err := r.stream.Recv()
-	if stderrors.Is(err, io.EOF) {
-		// A transport EOF ends the stream; the end of stream is checked
-		// against the advertised object size, so a truncated download is
-		// not reported as a complete one.
-		r.ended = true
-		return 0, r.endOfStream()
-	}
+	chunk, err := r.recvChunk("streamGetReader.Read")
 	if err != nil {
-		return 0, errors.Wrap(err, errors.CodeConnection, "streamGetReader.Read", "failed to receive chunk")
-	}
-
-	if resp == nil {
-		return 0, errors.NewInternal("streamGetReader.Read", "nil chunk from server")
-	}
-
-	chunk, ok := resp.(*ObjectChunk)
-	if !ok {
-		return 0, errors.NewInternal("streamGetReader.Read", "invalid chunk type")
+		if stderrors.Is(err, io.EOF) {
+			// A transport EOF ends the stream; the end of stream is checked
+			// against the advertised object size, so a truncated download is
+			// not reported as a complete one.
+			r.ended = true
+			return 0, r.endOfStream()
+		}
+		return 0, err
 	}
 
 	// A chunk may advertise the object size in the first or the last chunk;
@@ -1028,18 +1022,9 @@ func (r *streamGetReader) ReadMetadata() (*ObjectMetadata, error) {
 	}
 
 	// Receive first chunk to get metadata.
-	resp, err := r.stream.Recv()
+	chunk, err := r.recvChunk("streamGetReader.ReadMetadata")
 	if err != nil {
-		return nil, errors.Wrap(err, errors.CodeConnection, "streamGetReader.ReadMetadata", "failed to receive metadata")
-	}
-
-	if resp == nil {
-		return nil, errors.NewInternal("streamGetReader.ReadMetadata", "nil response from server")
-	}
-
-	chunk, ok := resp.(*ObjectChunk)
-	if !ok {
-		return nil, errors.NewInternal("streamGetReader.ReadMetadata", "invalid chunk type")
+		return nil, err
 	}
 
 	// Store metadata.
@@ -1050,6 +1035,11 @@ func (r *streamGetReader) ReadMetadata() (*ObjectMetadata, error) {
 		Key:  r.req.Key,
 		Size: r.totalSize,
 	}
+	// A single-chunk (or empty) object ends with this chunk: later Reads
+	// drain the buffer and then end the stream without calling Recv again.
+	if chunk.IsLast {
+		r.ended = true
+	}
 
 	// Buffer the data from first chunk.
 	if len(chunk.Data) > 0 {
@@ -1058,6 +1048,29 @@ func (r *streamGetReader) ReadMetadata() (*ObjectMetadata, error) {
 	}
 
 	return r.metadata, nil
+}
+
+// recvChunk receives the next chunk. A stream that ends in an error delivers
+// that error as its final message; it is returned as the stream's failure.
+func (r *streamGetReader) recvChunk(op string) (*ObjectChunk, error) {
+	resp, err := r.stream.Recv()
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeConnection, op, "failed to receive chunk")
+	}
+
+	switch m := resp.(type) {
+	case *ObjectChunk:
+		if m == nil {
+			return nil, errors.NewInternal(op, "nil chunk from server")
+		}
+		return m, nil
+	case error:
+		return nil, m
+	case nil:
+		return nil, errors.NewInternal(op, "nil chunk from server")
+	default:
+		return nil, errors.NewInternal(op, "invalid chunk type")
+	}
 }
 
 // TotalSize returns the total object size in bytes.
