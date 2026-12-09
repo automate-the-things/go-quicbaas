@@ -30,7 +30,7 @@ func TestTPMPolicy_Embedded_EveryVerbIsRouted(t *testing.T) {
 		{"TPMPolicyCreate", &xkmstransport.TPMPolicyCreateRequest{Name: "policy-a"}},
 		{"TPMPolicyGet", named},
 		{"TPMPolicyList", &xkmstransport.TPMPolicyListRequest{}},
-		{"TPMPolicyUpdate", named},
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyUpdateRequest{Name: "policy-a"}},
 		{"TPMPolicyRevoke", named},
 		{"TPMPolicyVerify", named},
 		{"TPMPolicyDelete", &xkmstransport.TPMPolicyDeleteRequest{Name: "policy-a"}},
@@ -90,7 +90,7 @@ func TestTPMPolicy_Embedded_UpdateReturnsBranchesAndPCRValues(t *testing.T) {
 	tr := newPIVTransport(t, nil)
 
 	resp, err := tr.Request(context.Background(), tpmPolicyServiceName, "TPMPolicyUpdate",
-		&xkmstransport.TPMPolicyRequest{TenantID: "tenant-a", Name: "policy-a"})
+		&xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a"})
 	if err != nil {
 		t.Fatalf("TPMPolicyUpdate: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestTPMPolicy_Embedded_ServiceErrorAndUninitialized(t *testing.T) {
 	fake := &fakeTPMPolicyService{err: stderrors.New("policy not found")}
 	withTPMPolicyService(t, fake)
 	tr := newPIVTransport(t, nil)
-	req := &xkmstransport.TPMPolicyRequest{Name: "policy-a"}
+	req := &xkmstransport.TPMPolicyUpdateRequest{Name: "policy-a"}
 	if _, err := tr.Request(context.Background(), tpmPolicyServiceName, "TPMPolicyUpdate", req); err == nil ||
 		!strings.Contains(err.Error(), "policy not found") {
 		t.Fatalf("service error: got %v", err)
@@ -231,7 +231,7 @@ func withTPMPolicyService(t *testing.T, svc xkmstransport.TPMPolicyService) {
 // each with an empty response, or policy and err where set.
 type fakeTPMPolicyService struct {
 	called  string
-	lastReq *xkmstransport.TPMPolicyRequest
+	lastReq *xkmstransport.TPMPolicyUpdateRequest
 	policy  *xkmstransport.TPMPolicy
 	err     error
 }
@@ -260,7 +260,7 @@ func (f *fakeTPMPolicyService) TPMPolicyList(_ context.Context, _ *xkmstransport
 	return &xkmstransport.TPMPolicyListResponse{}, nil
 }
 
-func (f *fakeTPMPolicyService) TPMPolicyUpdate(_ context.Context, r *xkmstransport.TPMPolicyRequest) (*xkmstransport.TPMPolicy, error) {
+func (f *fakeTPMPolicyService) TPMPolicyUpdate(_ context.Context, r *xkmstransport.TPMPolicyUpdateRequest) (*xkmstransport.TPMPolicy, error) {
 	f.lastReq = r
 	return f.pol("TPMPolicyUpdate")
 }
