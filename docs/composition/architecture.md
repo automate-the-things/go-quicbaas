@@ -453,14 +453,53 @@ registries, so a retry is safe.
   PINBackend override, CeremonyCA passthrough, and
   `XKMSCryptoError.Unwrap` traversal.
 
-## Relationship to the rest of the platform
+## The stack
+
+go-quicbaas is Layer 4. The whole stack, with go-trusted-platform on top and the hardware roots, is drawn in go-trusted-platform's [Stack Architecture](https://github.com/automate-the-things/go-trusted-platform/blob/main/docs/unified-architecture.md).
+
+```mermaid
+flowchart TB
+    tp["go-trusted-platform (Layer 5)<br/>embeds quicbaas.NewServer, or connects over the SDK"]
+    qb["go-quicbaas (Layer 4)<br/>composer, multi-protocol API, SDK, application services"]
+    xk["go-xkms (Layer 3)<br/>hardware and cloud crypto, CA, ACME"]
+    qr["go-qrdb (Layer 2)<br/>database and cluster engine"]
+    raft["go-quicraft (Layer 1)<br/>Raft over QUIC"]
+    enc["go-enclave (Layer 0)<br/>locked memory"]
+    luks["go-luks2 (Layer 0)<br/>LUKS2"]
+    tfw["trusted-firmware sdk/go<br/>AVR devices"]
+    remote["remote xkmsd"]
+
+    tp -->|"embedded, or unix / gRPC / REST / QUIC"| qb
+    qb -->|"XKMSCryptoConfig: composed in-process"| xk
+    qb -->|"one embedded node per process"| qr
+    qb -->|"AVR key backend"| tfw
+    qb -->|"TOTP secrets"| enc
+    qb -.->|"SSH keys only, REST (xkms.url)"| remote
+    xk -->|"datastore, ServiceModule"| qr
+    xk --> luks
+    xk --> enc
+    qr --> raft
+    qr --> enc
+    raft --> enc
+    luks --> enc
+```
 
 | Layer | Repo | Role | Composition seam |
 |-------|------|------|------------------|
 | L2 | go-qrdb | Software StorageBarrier + canonical first-boot + named credentials + **tenant-safe vector storage + persistent HNSW + embedding provider proxy** | `WithStrategyRegistry`, `WithPINBackend`, `WithFactorRegistry`, `WithCeremonyCA` |
 | L3 | go-xkms | All hardware backends + all hardware factors | Producers of `qrdbsdk.StrategyFactory` and `qrdbsdk.AuthFactorPlugin` |
 | **L4** | **go-quicbaas** | **Composer + multi-protocol facade + SDK frontage + RAG orchestration + LLM text generation + chunking + ranking + context assembly** | `XKMSCryptoOptions` is the single point where qrdb(L2) and xkms(L3) meet; go-quicbaas owns RAG pipeline logic and delegates vector ops to qrdb via SDK |
-| L5 | go-trusted-platform | Downstream consumer | Imports `sdk/go` only — never touches qrdb or xkms directly |
+| L5 | go-trusted-platform | Downstream consumer | `sdk/go` for every lower service; it also imports the root `api/proto`, `pkg/iam` and `pkg/errors`. It never imports qrdb or xkms |
+
+### Embedded and remote
+
+| Edge | Embedded | Remote |
+|---|---|---|
+| go-trusted-platform → go-quicbaas | `quicbaas.NewServer` in the host's process, with `quicbaas.WithModule` to mount a host's own `ServiceModule` | `quicbaasd`, reached through `NewClient` over gRPC (default), REST, QUIC, Unix socket or MCP (`sdk/go/transport/*`) |
+| go-quicbaas → go-qrdb | One go-qrdb node per process: `NewStandaloneNode` or `NewClusteredNode` (`pkg/server/qrdb_node.go`) | None. The go-xkms implementations cross into go-qrdb in-process, so a remote go-qrdb is refused (the removed `qrdb:` block is a `RemovedKeyError`) |
+| go-quicbaas → go-xkms | Backends composed into the go-qrdb seams at start (`XKMSCryptoConfig`, `pkg/server/backend_resolver_*.go`) | SSH keys only: `xkms.url` and `xkms.token` (`pkg/config/xkms.go`) build a REST client to a remote `xkmsd`. A remote `xkmsd` cluster as the key and crypto backend is planned and has no SPEC row |
+
+A clustered deployment runs several `quicbaasd` instances, each embedding its go-qrdb node, with Raft over QUIC between them. The layer above scales it apart from itself by switching its transport from embedded to gRPC or QUIC.
 
 ## Passphrase barrier auto-unseal (Phase F addition)
 
