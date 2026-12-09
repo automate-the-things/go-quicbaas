@@ -1795,7 +1795,8 @@ func (s *Server) startBackupManager() error {
 	var encryptionKey []byte
 	switch s.config.Backup.DefaultEncryption {
 	case "aes-256-gcm":
-		if s.config.Backup.EncryptionKey != "" {
+		switch {
+		case s.config.Backup.EncryptionKey != "":
 			encryption = backup.EncryptionAES256GCM
 			var err error
 			encryptionKey, err = base64.StdEncoding.DecodeString(s.config.Backup.EncryptionKey)
@@ -1805,13 +1806,13 @@ func (s *Server) startBackupManager() error {
 			if len(encryptionKey) != 32 {
 				return api.NewEncryptionKeySizeError("server.startBackupManager", 32, len(encryptionKey))
 			}
-		} else if namedTarget || !strings.EqualFold(storageBackend, "local") {
+		case namedTarget || !strings.EqualFold(storageBackend, "local"):
 			// Never fall back to plaintext for a named object_storage
 			// target or a non-local backend: it would receive unencrypted
 			// backups the operator asked to encrypt.
 			return api.NewConfigValidationError("server.startBackupManager",
 				"backup.default_encryption aes-256-gcm needs backup.encryption_key; set the key or set default_encryption to none")
-		} else {
+		default:
 			// The unnamed local default stays on this host: keep booting
 			// default configs, unencrypted, with a warning.
 			s.logger.WithFields(map[string]interface{}{"component": "server"}).Warn(
