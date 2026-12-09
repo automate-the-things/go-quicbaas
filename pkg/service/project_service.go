@@ -701,6 +701,8 @@ type ProjectDeleteFence interface {
 	ClearProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
 	MarkProjectDeleted(ctx context.Context, tenantID, projectID, token string) error
 	RenewProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
+	PendProjectDelete(ctx context.Context, tenantID, projectID, token string) error
+	ReleaseProjectDeleteFence(ctx context.Context, tenantID, projectID, token string) error
 }
 
 // fenceSettleTimeout bounds the detached write that settles a delete's fence.
@@ -713,7 +715,9 @@ const deleteFenceRenewEvery = sdlc.DeleteFenceTTL / 3
 // fenceOutcome: fenceDeleted once the project is gone turns the fence into a
 // tombstone (a bind whose fence read lands after the delete still sees it);
 // fenceCleared, after a refusal or a failed delete that left the project in
-// place, clears it; fenceLeftHeld leaves it to go stale. A fence that
+// place before the fence was marked unsettled, clears it; fenceReleased, after
+// a failed record delete the store settled in place, releases it;
+// fenceLeftHeld leaves it held. A fence that
 // cannot be placed refuses the delete, as an unreadable binding store does;
 // another delete in flight refuses it with *sdlc.DeleteInProgressError. The
 // settle runs detached from the request's cancellation: a fence left behind
@@ -724,22 +728,26 @@ const deleteFenceRenewEvery = sdlc.DeleteFenceTTL / 3
 // The fence is renewed while the delete works, every deleteFenceRenewEvery,
 // and check confirms it is still this delete's before a destructive step: a
 // fence that went stale may have let a bind through, and is never renewed.
-func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectID string) (settle func(fenceOutcome) error, check func() error, err error) {
+// pend confirms it the same way and marks it unsettled, right before the
+// record delete: from then on the fence never goes stale, and holds until a
+// tombstone or a release after the store settled the record.
+func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectID string) (settle func(fenceOutcome) error, check, pend func() error, err error) {
 	fence, ok := s.bindings.(ProjectDeleteFence)
 	if !ok || fence == nil {
-		return func(fenceOutcome) error { return nil }, func() error { return nil }, nil
+		noop := func() error { return nil }
+		return func(fenceOutcome) error { return nil }, noop, noop, nil
 	}
 	token, err := fence.FenceProjectDelete(ctx, tenantID, projectID)
 	if err != nil {
 		var inProgress *sdlc.DeleteInProgressError
 		switch {
 		case stderrors.As(err, &inProgress):
-			return nil, nil, err
+			return nil, nil, nil, err
 		case stderrors.Is(err, sdlc.ErrNotFound):
 			// A tombstone: the project was deleted under this request.
-			return nil, nil, &ProjectNotFoundError{TenantID: tenantID, ProjectID: projectID}
+			return nil, nil, nil, &ProjectNotFoundError{TenantID: tenantID, ProjectID: projectID}
 		}
-		return nil, nil, &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+		return nil, nil, nil, &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -775,6 +783,12 @@ func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectI
 		}
 		return nil
 	}
+	pend = func() error {
+		if err := fence.PendProjectDelete(ctx, tenantID, projectID, token); err != nil {
+			return &ProjectBindingCheckError{TenantID: tenantID, ProjectID: projectID, Cause: err}
+		}
+		return nil
+	}
 	return func(outcome fenceOutcome) error {
 		close(stop)
 		<-done
@@ -782,10 +796,12 @@ func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectI
 		defer cancel()
 		switch outcome {
 		case fenceLeftHeld:
-			slog.Default().Warn("project: a failed delete could not tell whether the project is gone; its delete fence is left to go stale",
-				"tenant_id", tenantID, "project_id", projectID, "fence_ttl", sdlc.DeleteFenceTTL)
+			slog.Default().Warn("project: a failed delete could not be settled; its delete fence stays held until a retried delete settles it",
+				"tenant_id", tenantID, "project_id", projectID)
 		case fenceCleared:
 			_ = fence.ClearProjectDeleteFence(settleCtx, tenantID, projectID, token)
+		case fenceReleased:
+			_ = fence.ReleaseProjectDeleteFence(settleCtx, tenantID, projectID, token)
 		case fenceDeleted:
 			if err := fence.MarkProjectDeleted(settleCtx, tenantID, projectID, token); err != nil {
 				slog.Default().Error("project: the delete fence could not be turned into a tombstone; a bind racing the delete may stand on the deleted project",
@@ -794,7 +810,7 @@ func (s *projectServiceImpl) fenceDelete(ctx context.Context, tenantID, projectI
 			}
 		}
 		return nil
-	}, check, nil
+	}, check, pend, nil
 }
 
 // fenceOutcome is how a delete settles its fence.
@@ -809,8 +825,13 @@ const (
 	// fenceLeftHeld leaves the fence as it is: whether the project is gone
 	// cannot be told, so it neither clears (a bind could then land on a
 	// deleted project) nor tombstones (a live project could never be bound
-	// again). It goes stale after sdlc.DeleteFenceTTL.
+	// again). The fence was marked unsettled before the record delete, so it
+	// never goes stale: it keeps binds out until a retried delete settles it.
 	fenceLeftHeld
+	// fenceReleased removes the unsettled fence: the record delete failed and
+	// the store re-stamped the project in place, so the pending delete can no
+	// longer apply.
+	fenceReleased
 )
 
 // settleFailedDelete decides a failed delete's fence outcome from what the
@@ -818,10 +839,10 @@ const (
 // removing the record (a failed name release, say), or with an unknown
 // outcome that may still apply later. A store that can settle the delete
 // does so: gone settles a tombstone, and a project it re-stamped (so the
-// pending delete can never apply) clears the fence. A store that cannot
+// pending delete can never apply) releases the fence. A store that cannot
 // settle is only read: gone settles a tombstone, and a present project leaves
-// the fence held, because a snapshot read cannot rule out a pending delete.
-// Any failure leaves the fence held.
+// the unsettled fence held, because a snapshot read cannot rule out a pending
+// delete. Any failure leaves the unsettled fence held.
 func (s *projectServiceImpl) settleFailedDelete(ctx context.Context, tenantID, projectID string) fenceOutcome {
 	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fenceSettleTimeout)
 	defer cancel()
@@ -835,7 +856,7 @@ func (s *projectServiceImpl) settleFailedDelete(ctx context.Context, tenantID, p
 		case gone:
 			return fenceDeleted
 		default:
-			return fenceCleared
+			return fenceReleased
 		}
 	}
 	_, err := s.store.Get(readCtx, tenantID, projectID)
@@ -1434,7 +1455,7 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 
 	// Fenced BEFORE the binding check, so a bind that commits after the check
 	// sees the fence and withdraws (go-quicbaas#1303).
-	settle, check, err := s.fenceDelete(ctx, req.TenantID, req.ProjectID)
+	settle, check, pend, err := s.fenceDelete(ctx, req.TenantID, req.ProjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1468,9 +1489,10 @@ func (s *projectServiceImpl) DeleteProject(ctx context.Context, req *DeleteProje
 		}
 	}
 
-	// The teardown may have outlasted the fence: confirm it is still this
-	// delete's before the record goes.
-	if err := check(); err != nil {
+	// The teardown may have outlasted the fence, so it is confirmed this
+	// delete's and marked unsettled before the record goes; from here only a
+	// tombstone or a settled release removes it.
+	if err := pend(); err != nil {
 		return nil, err
 	}
 	if err := s.store.Delete(ctx, req.TenantID, req.ProjectID); err != nil {
