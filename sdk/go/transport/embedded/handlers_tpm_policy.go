@@ -101,19 +101,21 @@ func routeTPMPolicy(ctx context.Context, svc xkmstransport.TPMPolicyService, met
 			return nil, err
 		}
 		return tpmPolicyResult(svc.TPMPolicyCreate(ctx, r))
-	case "TPMPolicyGet", "TPMPolicyUpdate", "TPMPolicyRevoke":
+	case "TPMPolicyGet", "TPMPolicyRevoke":
 		r, err := tpmPolicyAs[xkmstransport.TPMPolicyRequest](method, req)
 		if err != nil {
 			return nil, err
 		}
-		switch method {
-		case "TPMPolicyGet":
+		if method == "TPMPolicyGet" {
 			return tpmPolicyResult(svc.TPMPolicyGet(ctx, r))
-		case "TPMPolicyUpdate":
-			return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, r))
-		default:
-			return tpmPolicyResult(svc.TPMPolicyRevoke(ctx, r))
 		}
+		return tpmPolicyResult(svc.TPMPolicyRevoke(ctx, r))
+	case "TPMPolicyUpdate":
+		r, err := tpmPolicyAs[xkmstransport.TPMPolicyUpdateRequest](method, req)
+		if err != nil {
+			return nil, err
+		}
+		return tpmPolicyResult(svc.TPMPolicyUpdate(ctx, r))
 	case "TPMPolicyList":
 		r, err := tpmPolicyAs[xkmstransport.TPMPolicyListRequest](method, req)
 		if err != nil {

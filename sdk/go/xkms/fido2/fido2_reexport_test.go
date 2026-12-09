@@ -14,6 +14,7 @@
 package fido2_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -113,7 +114,7 @@ func TestFIDO2Reexports_AuthenticationConfigCarriesPIN(t *testing.T) {
 	if cfg == nil {
 		t.Fatal("DefaultAuthenticationConfig returned nil")
 	}
-	pin, err := secure.NewSecret([]byte("123456"))
+	pin, err := secure.NewSecret(context.Background(), []byte("123456"))
 	if err != nil {
 		t.Fatalf("NewSecret: %v", err)
 	}
