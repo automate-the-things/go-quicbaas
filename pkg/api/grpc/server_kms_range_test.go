@@ -311,7 +311,6 @@ func TestKMSHandlers_UnknownServiceAlgorithm(t *testing.T) {
 			requireRangeStatus(t, tt.call(srv), codes.Internal, tt.field)
 		})
 	}
-
 }
 
 // TestClientKMSSetKeyRotationPolicy_RetainVersionsOutOfRange proves that a
