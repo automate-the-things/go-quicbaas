@@ -302,6 +302,7 @@ var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermissio
 	"GET /api/v1/vector/admin/stats/global":                              {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
 	"GET /api/v1/vector/cluster/stats":                                   {auth: RouteAuthPermission, resource: "vector", action: "get_index_stats"},
 	"GET /api/v1/vector/health":                                          {auth: RouteAuthPermission, resource: "vector", action: "namespace_list"},
+	"GET /api/v1/vector/index/progress":                                  {auth: RouteAuthPermission, resource: "vector", action: "get_rebuild_progress"},
 	"GET /api/v1/vector/namespaces/":                                     {auth: RouteAuthPermission, resource: "vector", action: "namespace_list"},
 	"GET /api/v1/vector/namespaces/{namespace}":                          {auth: RouteAuthPermission, resource: "vector", action: "namespace_info"},
 	"GET /api/v1/vector/namespaces/{namespace}/index/progress":           {auth: RouteAuthPermission, resource: "vector", action: "get_rebuild_progress"},
