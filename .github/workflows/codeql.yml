@@ -1,0 +1,62 @@
+# CodeQL on main, in the merge queue and weekly, never on a pull request
+# (handbook codeql-template v1.2). A queued change is scanned in the merge
+# queue before it reaches main; a push to main, the weekly schedule and a
+# dispatch run it too. CodeQL is not in CI Gate and is not a required check:
+# a finding goes to the repository's code scanning alerts and never holds
+# the queue. Default setup is turned off for this repository, so CodeQL
+# does not also run on every pull request. Third-party actions are pinned
+# by commit.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keyed by event and sha, never cancelled: on merge_group github.sha is the
+# queue entry's own merge commit, so each entry has its own group.
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write  # upload the results to code scanning
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: autobuild
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
+            build-mode: none
+          - language: actions
+            build-mode: none
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
+        with:
+          category: /language:${{ matrix.language }}
