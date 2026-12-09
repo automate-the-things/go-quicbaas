@@ -1,6 +1,6 @@
 # The merge train — approved changes verified together, landed together
 
-> **Status: REFERENCE** · Last verified: 2026-10-11
+> **Status: REFERENCE** · Last verified: 2026-12-09
 > Supplement to the [SDLC feature folder](architecture.md): the merge
 > train that verifies approved changes together and lands them together.
 
@@ -26,6 +26,37 @@ their own (false for Gitea, and for GitHub, whose REST API has no merge-queue
 route — its queue is driven only through GraphQL and branch rulesets; true
 for GitLab, whose merge-train route exists on the tiers that carry it);
 nothing reads it yet.
+
+## The epic PR
+
+One pull request per epic, in place of trains. Every lane of an epic pushes
+its slice to the epic's one branch, `issue/<n>-<slug>` (the name
+`Strategy.PlanBranch` gives), and the epic has one pull request from it
+(`EpicPR`). Its body (`RenderEpicPRBody`) lists the `Closes` lines, sorted and
+deduplicated, the docs files changed and the open questions, or `None.`. The
+pull request stays a draft until it is labelled `task:ready`
+(`EpicPRIsDraft`), and it inherits `code-review`.
+
+A branch that is behind takes main by a merge, never a rebase. A merge onto a
+branch is the signed no-fast-forward merge of `pkg/sdlc/branch_merge.go`:
+
+- the head is fetched by branch, and what arrived must be the approved head;
+- the commits it brings must be signed by a key the project trusts, and carry
+  no AI attribution trailer;
+- a conflict is aborted with the conflicted files named, never resolved.
+
+The factory arms auto-merge and the merge queue on the pull request and never
+merges it itself. The train sections below describe the code that the train's
+removal deletes.
+
+## The open-PR cap
+
+`open_pr_cap` on each repository's binding (`ProjectBinding.OpenPRCap`) is a
+positive number with no default: `Validate` refuses a binding without one.
+`OpenPRCap` counts the open pull requests that are not drafts (a draft never
+counts). At the cap, a pull request stays a draft and verified work waits in
+its branch. It is the factory's one cap gate, and the lane launch gate calls
+it.
 
 ## When a project is trained
 
