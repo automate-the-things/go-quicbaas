@@ -493,16 +493,17 @@ func TestWriteThroughSave_UnknownUserStillEnrolls(t *testing.T) {
 // the login-resolvable factor already exists.
 func TestWriteThroughSave_IdempotentReRegistration(t *testing.T) {
 	t.Parallel()
-	factors := &fakeUserAuthFactorClient{
-		addErr: &qrdbtransport.FactorAlreadyEnrolledError{
-			Type:     qrdbtransport.FactorTypeFIDO2,
-			FactorID: "factor-1",
-		},
+	credID := []byte{1, 2, 3}
+	// The factor store lists the registrant's own active factor for the
+	// credential, so the already-enrolled answer is this account's.
+	factors := &listingAuthFactorClient{factors: []qrdbtransport.AuthFactorRecord{fido2FactorRecord(42, credID)}}
+	factors.addErr = &qrdbtransport.FactorAlreadyEnrolledError{
+		Type:     qrdbtransport.FactorTypeFIDO2,
+		FactorID: "factor-1",
 	}
 	wt, users, creds := newTestWriteThrough(t, factors)
 	seedUser(t, users, 42, "alice@example.com", "alice's yubikey")
 
-	credID := []byte{1, 2, 3}
 	if err := wt.Save(context.Background(), testCredential(42, credID)); err != nil {
 		t.Fatalf("a duplicate enrollment must not fail the ceremony: %v", err)
 	}
