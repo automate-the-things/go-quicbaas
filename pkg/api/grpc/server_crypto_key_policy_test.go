@@ -134,7 +134,7 @@ func cryptoKeyPolicyRPCs() []cryptoKeyPolicyRPC {
 			return err
 		}},
 		{"Decrypt", func(srv *CryptoServer, ctx context.Context, keyID string) error {
-			_, err := srv.Decrypt(ctx, &pb.CryptoDecryptRequest{KeyId: keyID, Ciphertext: []byte("ct")})
+			_, err := srv.Decrypt(ctx, &pb.CryptoDecryptRequest{KeyId: keyID, Ciphertext: []byte("ct"), KeyVersion: 1})
 			return err
 		}},
 		{"Sign", func(srv *CryptoServer, ctx context.Context, keyID string) error {
