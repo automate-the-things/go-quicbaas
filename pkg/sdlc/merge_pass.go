@@ -13,7 +13,11 @@
 
 package sdlc
 
-import "strings"
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
 
 // MergeCandidate is everything the merge gate reads about one open pull
 // request (SF-MR-01, SF-D-33; plan #2364 S1): the pull request as the forge
@@ -182,6 +186,44 @@ func EvaluateMergeGate(c MergeCandidate) MergeGateDecision {
 // (a finished run that did not succeed). Names match case-insensitively
 // after trimming, and a context listed twice is judged once. anyRequired reports
 // whether a non-empty context was required at all.
+// OrderForQueue returns the merge candidates in the order they enter the
+// merge queue (SF-MR-04, SF-D-33, plan #2364 S2): the rank of each PR's row
+// issue first, higher before lower, where the rank is
+// inputs.ComputedForIssue(rowIssues[c.Pull.Number]) over the repository's
+// priority inputs (release-blocker, priority label, milestone and blast
+// radius). A candidate with no row issue (an absent key or a nil value; a nil
+// map is valid) ranks as inputs.Computed(), the same as an unlabelled issue.
+// Equal ranks go by ascending PR number, and equal numbers keep their input
+// order.
+//
+// It is pure and deterministic: it reads no context, forge, store or clock,
+// and modifies neither the candidates, the map nor the issues. The result is
+// a new slice; an empty or nil input returns nil.
+func OrderForQueue(candidates []MergeCandidate, inputs PriorityInputs, rowIssues map[int]*ForgeIssue) []MergeCandidate {
+	if len(candidates) == 0 {
+		return nil
+	}
+	type ranked struct {
+		rank      int
+		candidate MergeCandidate
+	}
+	order := make([]ranked, len(candidates))
+	for i, c := range candidates {
+		order[i] = ranked{rank: inputs.ComputedForIssue(rowIssues[c.Pull.Number]), candidate: c}
+	}
+	slices.SortStableFunc(order, func(a, b ranked) int {
+		if byRank := cmp.Compare(b.rank, a.rank); byRank != 0 {
+			return byRank
+		}
+		return cmp.Compare(a.candidate.Pull.Number, b.candidate.Pull.Number)
+	})
+	out := make([]MergeCandidate, len(order))
+	for i, r := range order {
+		out[i] = r.candidate
+	}
+	return out
+}
+
 func judgeRequiredChecks(required []string, checks []CheckRecord, head string) (missing, pending, red []string, anyRequired bool) {
 	seen := make(map[string]bool, len(required))
 	for _, raw := range required {
