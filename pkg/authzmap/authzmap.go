@@ -95,7 +95,6 @@ const (
 	ProviderList   Operation = "providers.list"
 	ProviderUpdate Operation = "providers.update"
 	ProviderDelete Operation = "providers.delete"
-	LinkCreate     Operation = "links.create"
 	LinkList       Operation = "links.list"
 	LinkDelete     Operation = "links.delete"
 )
@@ -186,10 +185,7 @@ var operations = map[Operation]Permission{
 	ProviderList:   {"identity_providers", "list"},
 	ProviderUpdate: {"identity_providers", "update"},
 	ProviderDelete: {"identity_providers", "delete"},
-	// Creating an account link keeps the tenant-admin grant (owner ruling
-	// 361c): a user-profile editor cannot attach a foreign credential.
-	LinkCreate: {"tenants", "create"},
-	LinkList:   {"users", "read"},
+	LinkList:       {"users", "read"},
 	// REST's handler admits the verified account owner and asks
 	// tenants:delete for another user's link; gRPC UnlinkAccount has no
 	// verified-self exemption and stays in pkg/api/grpc's static table with
@@ -269,7 +265,6 @@ var restRoutes = map[string]Operation{
 	"GET " + tenantPrefix + "/providers/{provider_id}":                ProviderRead,
 	"PUT " + tenantPrefix + "/providers/{provider_id}":                ProviderUpdate,
 	"DELETE " + tenantPrefix + "/providers/{provider_id}":             ProviderDelete,
-	"POST " + tenantPrefix + "/users/{user_id}/links/":                LinkCreate,
 	"GET " + tenantPrefix + "/users/{user_id}/links/":                 LinkList,
 	"DELETE " + tenantPrefix + "/users/{user_id}/links/{provider_id}": LinkDelete,
 
@@ -348,7 +343,6 @@ var grpcMethods = map[string]Operation{
 	federationSvc + "ListProviders":  ProviderList,
 	federationSvc + "UpdateProvider": ProviderUpdate,
 	federationSvc + "DeleteProvider": ProviderDelete,
-	federationSvc + "LinkAccount":    LinkCreate,
 	federationSvc + "GetUserLinks":   LinkList,
 }
 

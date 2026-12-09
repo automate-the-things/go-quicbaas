@@ -69,6 +69,8 @@ import (
 // pkg/authzmap, the table gRPC reads too, so both transports require the
 // same resource permission.
 var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermission{
+	// Account-link create keeps tenants:create; tenant-level, so not in pkg/authzmap.
+	"POST /api/v1/tenants/{tenant_id}/users/{user_id}/links/":           {auth: RouteAuthPermission, resource: "tenants", action: "create"},
 	"DELETE /api/v1/admin/assignments/{assignment_id}":                  {auth: RouteAuthPermission, resource: "roles", action: "unassign"},
 	"DELETE /api/v1/admin/object-backends/{name}":                       {auth: RouteAuthPermission, resource: "roles", action: "unassign"},
 	"DELETE /api/v1/agent-accounts/{id}":                                permEntry(quicbaaspermission.AgentAccountDelete),
