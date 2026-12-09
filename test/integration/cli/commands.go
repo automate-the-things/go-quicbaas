@@ -85,11 +85,6 @@ func UniqueKey(prefix string) string {
 // KMS Key Commands
 // =============================================================================
 
-// kmsTransportsToSkip defines which transports to skip for KMS operations.
-// KMS operations are supported via gRPC, Unix, and MCP transports.
-// REST and QUIC do not have KMS service implementations.
-var kmsTransportsToSkip = []Transport{TransportREST, TransportQUIC}
-
 // KMSKeyCreateCommand returns a command to create a KMS key.
 // KMS operations are supported via gRPC, Unix, and MCP transports.
 func KMSKeyCreateCommand(keyName, algorithm string) CommandDef {
@@ -100,7 +95,6 @@ func KMSKeyCreateCommand(keyName, algorithm string) CommandDef {
 		ExpectOutput:   []string{keyName},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -114,7 +108,6 @@ func KMSKeyGetCommand(keyName string) CommandDef {
 		ExpectOutput:   []string{keyName},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -127,7 +120,6 @@ func KMSKeyListCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -141,7 +133,6 @@ func KMSKeyRotateCommand(keyName string) CommandDef {
 		ExpectOutput:   []string{keyName},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -159,7 +150,6 @@ func KMSKeyDeleteCommand(keyName string, force bool) CommandDef {
 		ExpectOutput:   []string{keyName},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -172,7 +162,6 @@ func KMSKeyEnableCommand(keyName string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -185,7 +174,6 @@ func KMSKeyDisableCommand(keyName string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -198,7 +186,6 @@ func KMSKeyVersionsCommand(keyName string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -215,7 +202,6 @@ func KMSEncryptCommand(keyName, plaintext string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -228,7 +214,6 @@ func KMSDecryptCommand(keyName, ciphertext string) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -377,7 +362,6 @@ func KMSKeyImportCommand(keyName, algorithm, material string) CommandDef {
 		ExpectOutput:   []string{keyName},
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -400,7 +384,6 @@ func KMSKeyExportCommand(keyName, wrappingKey, wrappingAlgorithm, format string)
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -413,7 +396,6 @@ func KMSKeyUnwrapCommand(keyName, wrappingKey, material, algorithm string) Comma
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -433,7 +415,6 @@ func KMSKeySetSafetyCommand(keyName string, maxOps, maxBytes uint64) CommandDef 
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -450,7 +431,6 @@ func KMSBackendStatusCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -463,7 +443,6 @@ func KMSBackendTestCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -484,7 +463,6 @@ func KMSSafetyCheckCommand(threshold int) CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
@@ -497,7 +475,6 @@ func KMSSafetyReportCommand() CommandDef {
 		ExpectSuccess:  true,
 		Timeout:        10 * time.Second,
 		RequiresUnseal: true,
-		SkipTransports: kmsTransportsToSkip,
 	}
 }
 
