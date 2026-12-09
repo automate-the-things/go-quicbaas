@@ -340,19 +340,9 @@ func buildDataPlaneBarrierService(
 	// barrier's CeremonyDistributor and RecoveryDistributor. Without this the
 	// officer / share / recovery verbs on the data-plane barrier fail with the
 	// typed "ceremony service not configured" error.
-	credCore, err := qrdbsdk.NewVersionedCredentialService(
-		&qrdbsdk.CredentialConfig{Strategy: qrdbsdk.CredentialStrategyBarrier},
-		barrier,
-		logger,
-	)
-	if err != nil {
-		closeDataPlaneBarrierPartial(strategies, pebble)
-		return nil, nil, nil, nil, &DataPlaneBarrierError{Stage: "construct credential service", Cause: err}
-	}
 	ceremonyCore, err := qrdbsdk.NewCeremonyService(
 		&qrdbsdk.CeremonyConfig{DataDir: sealDir},
 		barrier,
-		credCore,
 		logger,
 	)
 	if err != nil {
