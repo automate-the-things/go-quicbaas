@@ -1402,6 +1402,23 @@ var NewAttestationResults = pkgservice.NewAttestationResults
 // a store.
 var ErrAttestationResultsConfig = pkgservice.ErrAttestationResultsConfig
 
+// ClusterManifest is a cluster's signed list of the releases it may launch.
+type ClusterManifest = pkgservice.ClusterManifest
+
+// PutClusterManifestRequest carries a signed cluster manifest to store.
+type PutClusterManifestRequest = pkgservice.PutClusterManifestRequest
+
+// SignClusterManifest signs a cluster manifest as a DSSE envelope.
+var SignClusterManifest = pkgservice.SignClusterManifest
+
+var (
+	// ErrNoClusterManifest is returned when the tenant has no cluster manifest stored.
+	ErrNoClusterManifest = pkgservice.ErrNoClusterManifest
+
+	// ErrClusterManifestRollback is returned when a manifest's version does not advance the stored one.
+	ErrClusterManifestRollback = pkgservice.ErrClusterManifestRollback
+)
+
 // AttestationSubject returns the subject an attestation key's results are
 // recorded under.
 var AttestationSubject = pkgservice.AttestationSubject
