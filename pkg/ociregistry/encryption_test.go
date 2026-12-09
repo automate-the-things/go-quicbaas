@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/internal/aesgcm"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // Mock KMS client for testing.
@@ -668,8 +668,8 @@ func TestDecryptContent_TamperedCiphertext(t *testing.T) {
 }
 
 // A layer blob too short to hold a nonce and a tag must surface as the typed
-// pkg/crypto/aesgcm error inside DecryptionFailedError, not as the standard
-// library's opaque authentication failure.
+// platform AES-GCM's too-short error inside DecryptionFailedError, not as its
+// opaque authentication failure.
 func TestDecryptContent_TruncatedCiphertext(t *testing.T) {
 	dek, err := generateDEK()
 	if err != nil {
@@ -686,9 +686,8 @@ func TestDecryptContent_TruncatedCiphertext(t *testing.T) {
 	if !errors.As(err, &decryptErr) {
 		t.Fatalf("want DecryptionFailedError, got %T: %v", err, err)
 	}
-	var tooShort aesgcm.CiphertextTooShortError
-	if !errors.As(err, &tooShort) {
-		t.Errorf("want aesgcm.CiphertextTooShortError as the cause, got %v", decryptErr.Cause)
+	if !errors.Is(err, xkms.AESGCMErrCiphertextTooShort) {
+		t.Errorf("want xkms.AESGCMErrCiphertextTooShort as the cause, got %v", decryptErr.Cause)
 	}
 }
 

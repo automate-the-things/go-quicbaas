@@ -22,7 +22,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry/internal/aesgcm"
+	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 const (
@@ -34,19 +34,14 @@ const (
 
 	// NonceSize is the size of the GCM nonce in bytes, carried as the first
 	// NonceSize bytes of every sealed blob. It is a wire-format fact about the
-	// blob rather than a buffer size any caller allocates; pkg/crypto/aesgcm
-	// owns the framing.
-	NonceSize = aesgcm.NonceSize
+	// blob rather than a buffer size any caller allocates; the platform
+	// AES-GCM (the xkms SDK's AESGCM functions) owns the framing.
+	NonceSize = xkms.AESGCMNonceSize
 
 	// TagSize is the size of the GCM authentication tag in bytes, the blob's
 	// suffix. A sealed blob is therefore NonceSize + len(plaintext) + TagSize.
-	TagSize = aesgcm.TagSize
+	TagSize = xkms.AESGCMTagSize
 )
-
-// gcm seals layer content under each layer's DEK; the platform KMS wraps the
-// DEKs (sdk_kms.go). It is the platform's one AES-GCM implementation; pkg/registry constructs no cipher
-// of its own (#248).
-var gcm = aesgcm.NewAESGCM(rand.Reader)
 
 // Layer represents a container image layer.
 type Layer struct {
@@ -427,7 +422,7 @@ func generateDEK() ([]byte, error) {
 // cipher and carried inside the blob, which is what lets a
 // GODEBUG=fips140=only build run this path at all (#209).
 func encryptContent(plaintext, key []byte) ([]byte, error) {
-	sealed, err := gcm.Seal(key, plaintext, nil)
+	sealed, err := xkms.AESGCMEncrypt(key, plaintext)
 	if err != nil {
 		return nil, EncryptionFailedError{Cause: err}
 	}
@@ -438,7 +433,7 @@ func encryptContent(plaintext, key []byte) ([]byte, error) {
 // from the blob's prefix, so there is no separate nonce parameter to pair
 // wrongly with a ciphertext.
 func decryptContent(ciphertext, key []byte) ([]byte, error) {
-	plaintext, err := gcm.Open(key, ciphertext, nil)
+	plaintext, err := xkms.AESGCMDecrypt(key, ciphertext)
 	if err != nil {
 		return nil, DecryptionFailedError{Cause: err}
 	}

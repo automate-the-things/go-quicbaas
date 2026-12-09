@@ -14,6 +14,7 @@
 package distribution
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -426,7 +427,7 @@ func (h *OCIDistHandlers) headManifest(w http.ResponseWriter, r *http.Request) {
 		h.writeLookupError(w, r, err, "MANIFEST_UNKNOWN")
 		return
 	}
-	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Content-Type", manifestContentType(mediaType))
 	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
 	w.WriteHeader(http.StatusOK)
@@ -439,14 +440,12 @@ func (h *OCIDistHandlers) getManifest(w http.ResponseWriter, r *http.Request) {
 		h.writeLookupError(w, r, err, "MANIFEST_UNKNOWN")
 		return
 	}
-	w.Header().Set("Content-Type", mediaType)
+	w.Header().Set("Content-Type", manifestContentType(mediaType))
 	w.Header().Set("Docker-Content-Digest", manifestDigest(body))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", opaqueContentCSP)
 	w.WriteHeader(http.StatusOK)
-	// #nosec G705 -- not an HTML sink. putManifest constrains the stored
-	// media type to the manifest types in manifestMediaTypes, all of which
-	// are +json, and nosniff stops a browser second-guessing that.
-	_, _ = w.Write(body)
+	writeOpaque(w, body)
 }
 
 // defaultManifestMediaType is assumed when a push omits Content-Type, as the
@@ -472,6 +471,40 @@ var manifestMediaTypes = map[string]bool{
 func isManifestMediaType(mediaType string) bool {
 	base, _, _ := strings.Cut(mediaType, ";")
 	return manifestMediaTypes[strings.ToLower(strings.TrimSpace(base))]
+}
+
+// manifestContentType returns the Content-Type a manifest response carries.
+// It is always one of the server's own constants: the accepted manifest
+// media type that mediaType names (parameters dropped, matched
+// case-insensitively, as isManifestMediaType matches), or
+// defaultManifestMediaType for anything else. The stored media type is
+// never echoed as given, so no stored value can make a browser render a
+// manifest as markup.
+func manifestContentType(mediaType string) string {
+	base, _, _ := strings.Cut(mediaType, ";")
+	switch strings.ToLower(strings.TrimSpace(base)) {
+	case imageIndexMediaType:
+		return imageIndexMediaType
+	case "application/vnd.docker.distribution.manifest.v2+json":
+		return "application/vnd.docker.distribution.manifest.v2+json"
+	case "application/vnd.docker.distribution.manifest.list.v2+json":
+		return "application/vnd.docker.distribution.manifest.list.v2+json"
+	default:
+		return defaultManifestMediaType
+	}
+}
+
+// opaqueContentCSP is the Content-Security-Policy that manifest and blob
+// responses carry: a browser that renders one anyway runs no script and
+// loads nothing.
+const opaqueContentCSP = "default-src 'none'; sandbox"
+
+// writeOpaque sends b, a stored manifest or blob, as the response body
+// byte for byte. The client checks those bytes against their digest, so
+// they are copied, never re-encoded. Callers have already set a
+// server-chosen, non-HTML Content-Type, nosniff and opaqueContentCSP.
+func writeOpaque(w http.ResponseWriter, b []byte) {
+	_, _ = io.Copy(w, bytes.NewReader(b))
 }
 
 func (h *OCIDistHandlers) putManifest(w http.ResponseWriter, r *http.Request) {
@@ -571,6 +604,7 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", opaqueContentCSP)
 	w.Header().Set("Accept-Ranges", "bytes")
 	// A single byte range (RFC 9110 § 14) serves that slice with 206, so a
 	// client bounded per request (the SDK's exchange) can read a large
@@ -589,16 +623,12 @@ func (h *OCIDistHandlers) getBlob(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", end-start+1))
 		w.WriteHeader(http.StatusPartialContent)
-		// #nosec G705 -- as below: an octet-stream slice of a digest-keyed blob.
-		_, _ = w.Write(data[start : end+1])
+		writeOpaque(w, data[start:end+1])
 		return
 	}
 	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
 	w.WriteHeader(http.StatusOK)
-	// #nosec G705 -- not an HTML sink. A blob is served as
-	// application/octet-stream with nosniff, and the path that reaches it is
-	// keyed by content digest, so the bytes are whatever the digest names.
-	_, _ = w.Write(data)
+	writeOpaque(w, data)
 }
 
 func (h *OCIDistHandlers) startUpload(w http.ResponseWriter, r *http.Request) {
